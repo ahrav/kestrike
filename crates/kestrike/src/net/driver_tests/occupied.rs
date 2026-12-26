@@ -1,6 +1,7 @@
 //! The driver's set of occupied entries: what its build charges for it, and the entries a turn's passes read through it.
 
-use crate::net::driver::{DriverConfig, Request, Taken, take_read};
+use crate::net::driver::{DriverConfig, Outcome, Request, Taken, take_read};
+use crate::net::link::Faults;
 use crate::net::owner_tests::key;
 use crate::storage::EngineBudget;
 
@@ -24,7 +25,9 @@ fn the_build_charges_a_word_of_the_occupied_set_for_each_64_entries() {
 
 /// A PASS READS THE OPERATIONS THE TABLE HOLDS, over a table whose high-water mark stands far above its operations. A table of 64 entries takes 40 gets at once behind an owner that takes no turn, one in each of its first 40 entries, and a turn reads the 40 in order, twice: in its step pass and for its returned time. All but the gets of entries 5, 17 and 38 are then cancelled, taken and retired, so the mark stands at 40 over three operations. One more get takes the entry freed last, entry 3, the last of the four gets the engine held: it is the newest operation and stands in the lowest entry. The next turn reads those four in each of the two passes, from the lowest entry up, and no other entry. A pass that walks to the mark reads 40 entries, a pass that takes the operations in the order of their submits reads entry 3 last, and a removal that leaves its entry in the set reads the entry of a retired get.
 ///
-/// The owner then takes its turns again and the policy is shown a lost session. The turn whose poll takes the next session's activating READY reads the four entries three times: in its step, in the pass behind that READY, and for its returned time. The pass behind an unsent INVALIDATE takes its entries from the same walk, and no case here reaches it.
+/// With the owner still silent, one invalidate then takes entry 2, the entry freed last but one, and the link refuses every send toward the owner for one round. That turn's offer leaves the INVALIDATE unsent, so the turn reads the five operations three times: in its step, in the pass behind the unsent INVALIDATE, and for its returned time, each from the lowest entry up. A pass behind an unsent INVALIDATE that walks to the mark reads 40 entries there. The invalidate is cancelled and taken ahead of what follows, which leaves the four gets.
+///
+/// The owner then takes its turns again and the policy is shown a lost session. The turn whose poll takes the next session's activating READY reads the four entries three times: in its step, in the pass behind that READY, and for its returned time.
 ///
 /// In a build with debug assertions each turn reads the operations once more than these counts: the turn's debug assertion on the index of sent pending invalidates counts the pending ones through the driver's walk of every operation, which the record takes like any pass.
 #[test]
@@ -73,6 +76,30 @@ fn a_turn_reads_the_operations_under_a_mark_of_forty_in_entry_order_and_no_other
                 "the premise: the four gets stood through the turn"
             );
         }
+        // The entries freed last are those of the four gets the engine held, freed in entry order, so entry 3 went to the newest get and entry 2 takes the invalidate.
+        let asked = Request::Invalidate { low: 0, high: 9 };
+        let unsent = scene.submit(key(41), asked, &[], 10_000_000);
+        let refused = Faults {
+            would_block: 100,
+            ..Default::default()
+        };
+        scene.net.borrow_mut().set_faults(1, refused);
+        drop(take_read());
+        scene.round();
+        let read = take_read();
+        scene.net.borrow_mut().set_faults(1, Faults::default());
+        assert_eq!(
+            scene.driver.admitted_us(unsent),
+            None,
+            "the premise: the round's offer left the INVALIDATE unsent"
+        );
+        assert_eq!(
+            read,
+            [2, 3, 5, 17, 38].repeat(reads + 1),
+            "the turn of the unsent INVALIDATE reads the five operations once in each pass, the pass behind that INVALIDATE among them"
+        );
+        assert!(scene.cancel(unsent), "this call cancelled the invalidate");
+        assert_eq!(scene.end(unsent, 1).outcome, Outcome::Cancelled);
         scene.silent = false;
         let now = scene.now();
         scene.driver.lose_session(now);

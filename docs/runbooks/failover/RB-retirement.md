@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 48 |
+| Revision | 51 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -13,7 +13,7 @@
 | Decision authority | `{oncall}` requests and `{approver}` approves steps 4, 5, 6, 7 and F2; `{oncall}` decides the rest. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED (steps 4, 5, 6, 7 and F2) |
 | Execution ownership | `{oncall}` executes; `{approver}` observes steps 4, 5, 6, 7 and F2. |
-| Verification | Exit A: the owner entry reads `serving` on the same volume and `entries.flip` reads false. Exit B: the shard record names the spare active and the displaced volume reads retired. A stopped fence (step F1): the attachment listing omits the blocking instance, `fence-foreign` and `fence-overdue` stop rising, and the zone loop ends, detaches and marks the entry of the owner and of every other displaced host of the volume record. A stale request (step 1): the shard record names a later tenure than the request's, and the shard row does not read `RetirementRequested`. A request that stands, at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the shard record and the volume record read as before, the owner entry still reads the request, and the escalation is acknowledged. For a request parked before service without an owner entry, keep the evidence in hand and verify instead that any records read are unchanged and the escalation is acknowledged. |
+| Verification | Exit A: the owner entry reads `serving` on the same volume and `entries.flip` reads false. Exit B: the shard record names the spare active and the displaced volume reads retired. A stopped fence (step F1): the attachment listing omits the blocking instance, and the zone loop ends and detaches the entry of the owner and of every other displaced host of the volume record: the owner's then reads ended behind its mark, and another host's reads so too, or gone where it held no recorded pair. This shard's own records and listing decide: the counts of `fence-foreign` and `fence-overdue` are the zone's and can rise for another shard. A stale request (step 1): the shard record names a later tenure than the request's, and the shard row does not read `RetirementRequested`. A request that stands, at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the shard record and the volume record read as before, the owner entry still reads the request, and the escalation is acknowledged. For a request parked before service without an owner entry, keep the evidence in hand and verify instead that any records read are unchanged and the escalation is acknowledged. |
 | Escalation | `{escalation_owner}`; `{escalation_provider}` for the zone's diagnosis of a lost active volume (step 3), for a detach the listing keeps (steps 7 and F2) and for a volume whose own row stays unreadable (step F1). |
 | Entry points | `retirement-requested` (page); `retirement-parked-fresh` (ticket, this slug); `fence-foreign` and `fence-overdue` (page), which open step F1; the blocker `RetirementRequested`; an owner entry that reads `entries.metadata` `foreign-format` while `entries.serving` reads a state other than `withdrawn` or `closed`, which no alarm row reads and which opens [RB-blocker](RB-blocker.md#step-1-find-the-blocked-shard) first, since its steps M1 and M2 come ahead of exit B (step 2); `entries.recovery.next` `flip` with `entries.ended` `retire`, which the ticket row `shard-blocked` counts only at `E > 0`, while the owner's report is fresh and while the entry carries the shard record's tenure, `entries.tenure` `(g, 2E)` ([RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard)). A separately reported owner entry with `entries.recovery.next` `flip` and `entries.ended` `retire` opens step 1 even if its tenure is null or differs from the shard record's. In that case the entry joins no shard. Where the shard reads class `silent`, the ticket row `shard-silent` reads the zone count that includes it. Without an entry, open the same read-only check on a captured `Exit::Retire` or parked status labelled `retire` for this volume and incarnation. At `E = 0`, open step 1 on the ticket from a separate owner entry even when the shard reads class `fresh` and neither `retirement-requested` nor `shard-blocked` fires: `retirement-parked-fresh` reads that entry, `entries.ended` `retire` beside role `owner`, kind `fresh`, `next` `flip` and `entries.flip` false, on one report. It reads `next` `flip` so that the successor of the parked incarnation, which carries the label `retire` on its own entry, raises nothing once it acquires its tenure and requests nothing. The row reads the entry the report contract carries; since no production code builds that entry on this tree, the row fires in no deployment until a build seals it ([RB-activation step 5](RB-activation.md#step-5-operator-commands-exist-for-the-gated-steps)). |
 | Evidence | The report entry, the shard and volume records, the approvals, in `{evidence_store}`. |
@@ -280,23 +280,39 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
     - From the activation write on, each a retained refusal, whose marker the run writes as it refuses: `write`
       (no completion, or a status that does not end the tenure),
       `confirm` (a store error of a confirming write, or of the shard reread between the two, other than an
-      outage, an unknown outcome, a failed version condition or a write that was not sent) and `named` (the
-      confirming reread found the shard record naming a checkpoint). Each reads `next` `flip`, which selects
-      this branch: the same check with another `next` retained nothing.
+      outage, an unknown outcome, a write the store refused and a watermark the host's log did not record) and
+      `named` (the confirming reread found the shard record naming a checkpoint). Each reads `next` `flip`,
+      which selects this branch: the same check with another `next` retained nothing. A `confirm` whose store
+      class reads `unavailable`, `unknown`, `refused` or `log` is such a check: it reads `next` `restart`, asks
+      for no flip and wrote no marker (`confirm` in `failover/fresh.rs`), and
+      [RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request) carries it. The
+      class `refused` holds every refusal of the store: a failed version condition, a rejected request, a denied
+      principal and a write that was not sent. A `confirm` with store class `codec`
+      comes from a reread that did not decode or from a confirming write of a record this build cannot encode,
+      and the entry does not say which. Its marker stands as the others' do. While the shard record does not
+      decode, each start's role read refuses it and selects no sequence; a record that decodes and that this
+      build cannot encode parks the restart as `PastLimit` ahead of its local-record step
+      ([RB-blocker](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal)). Neither start reads the
+      marker.
       `entries.recovery.store` names a store error's class. The run writes no marker ahead of such a refusal,
       and the marker stands from its rename: a process that ended inside its first acquisition ahead of that
       rename, at the fencing boundary or behind it, left none, and its next start is a restart that reads the
       local record. A process that ended behind the rename and ahead of the run's return left the marker and
-      published no refusal: its next start reads the retained refusal, as the paragraph below states.
+      published no refusal. Its next start reads the retained refusal as the paragraph below states: a fresh
+      rerun at `E = 0` at its marker read, and a restart where it finds the local record. Where the retention
+      failed and unlinked the local record ahead of the process's end, a restart finds no local record and
+      refuses `Local::Absent` with no flip: nobody published a refusal, and that restart requests none.
     - `retention` with `next` `flip` wraps a refusal whose retention marker could not be written. With store
       class `unknown` it wraps `bump`: the bump's outcome is unknown. With another store class or none it
       wraps `write`, `confirm` or `named`, behind an acknowledged bump, and the record holds `E = 1`. Neither
       shows that nothing is
       retained. The marker is written by a rename and a sync of its directory (`retain_refusal` in
       `bind/authority.rs`): a write that failed before the rename left no marker, and one that failed at the
-      directory's open or sync left the marker in place and was written once more whole. A `retention` entry
-      behind such a marker shows that the second write failed as well, and the marker stays in place, where
-      the next fresh start reads it as a retained refusal (`persist` with `next` `flip`). The entry does not say which, and reading the owner host's state
+      directory's open or sync left the marker in place. A second, whole write follows only where the check
+      behind the failed one, of the state directory and of the marker's read, finds the marker standing. A
+      `retention` entry beside such a marker therefore shows a second write that failed as well, or that check
+      failing with no second write made, and the marker stays in place, where
+      a fresh start that reads it refuses as a retained refusal (`persist` with `next` `flip`). The entry does not say which, and reading the owner host's state
       directory is `TBD - BLOCKS EXECUTION`. The failed write removes the host's local record, by an unlink
       and a sync of the directory: the record remains only where the unlink itself failed, and a failure at the
       directory's open or sync follows the unlink. A request that wraps `bump` names the tenure the bump read
@@ -308,10 +324,15 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
 
     A retained refusal is a marker file `authority-refused-<hex>` in the owner host's own state directory
     (`REFUSAL_PREFIX` in `crates/kestrike/src/bind/authority.rs`), bound to the instance, the volume, the
-    attachment and the key incarnation. It stops every later start of that attachment: a fresh start at `E = 0`
-    reads `persist` with `next` `flip`, and a restart at `E > 0` reads `local` with `next` `flip`
-    (`Local::Retained`). A takeover by that host reads `local` with `next` `stop` and carries no retirement
-    request, and the standby goes on waiting ([RB-blocker](RB-blocker.md#a-stopped-takeover)). No run removes a marker, and the code reads every
+    attachment and the key incarnation. It stops every later start of that attachment that reads it: a fresh
+    start at `E = 0` reads the marker ahead of its local record and refuses `persist` with `next` `flip`, and a
+    restart at `E > 0` reads its local record first and, where that record stands, refuses `local` with `next`
+    `flip` (`Local::Retained`). A start whose role read is refused, and a restart that finds no local record,
+    read no marker. A takeover by that host refuses at its local-record step (`Local::Retained`) and carries no
+    retirement request, and the standby goes on waiting. From its next role read the wait's status carries that
+    attempt as kind `takeover`, check `local` and `next` `stop`, the label of every host-local refusal of a
+    takeover, so the entry alone does not show the marker ([RB-blocker](RB-blocker.md#a-stopped-takeover)). No
+    run removes a marker, and the code reads every
     marker the same way, whichever run wrote it: a marker that an earlier build left at the fencing boundary,
     behind a process that ended with no refusal, reads as a retained refusal too. A `persist` entry is
     therefore a retained refusal, a failed write, or another refusal of
@@ -489,12 +510,29 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   Each exit B of this rule, on the list, on the provider's diagnosis and behind a released hold, is the exit of
   a request the first decision does not hold.
   For a fresh acquisition's request (step 2):
-  - A retained refusal (`bump` with `unknown`, `write`, `confirm`, `named`, a `persist` shown retained,
-    and a restart's `local` with `next` `flip`) asks again on every start, and no operator act clears its marker:
-    never remove, rename or edit an `authority-refused-*` file. Exit A cannot end it. By default the request
-    stands and the operator escalates to `{escalation_owner}`. Exit B is the one exit that serves it. Taken on a
-    retained refusal, exit B is a declared loss both persons choose on the retention, which says nothing of the
-    volume's health, and their record says so.
+  - A retained refusal (`bump` with `unknown`, `write`, a `confirm` or `named` that reads `next` `flip`, a
+    `persist` shown retained, and a restart's `local` with `next` `flip`) asks again on every start that reads
+    its marker (step 2 states which starts do), and no operator act clears its marker:
+    never remove, rename or edit an `authority-refused-*` file. Exit A cannot end it. Exit B needs a spare: its
+    flip moves the shard to the volume the shard record names `spare` and refuses a record that names none
+    (`FlipRefusal::NoSpare`). A retained refusal provisions none, and no road of this build gives a shard a
+    spare for it at its first acquisition: creation leaves the record's spare unset (the reconciler's creation
+    of a shard, in `failover/reconcile.rs`, refuses a record that names one), a flip leaves it unset, and every
+    spare enters through the reconciler's write of a spare, which the zone loop calls for the replacement of a
+    volume it judged lost.
+    So read `spare` in the current shard record. Where it names none, the request stands with the volume
+    retained, and the operator escalates to `{escalation_owner}`. Where it names one, as behind such a
+    replacement, exit B stays under every rule of this step and of step 6, and taken on a retained refusal it
+    is a declared loss both persons choose on the retention, which says nothing of the volume's health, and
+    their record says so. A marker that an earlier build left stays kept under this build, as behind a Confirm
+    that the store refused: the code reads every marker the same way (step 2), and this rule holds for it.
+    A `confirm` with store class `regression`, `namespace` or `withdrawn` ends its park by itself, plain or
+    wrapped in `retention`: the host's store client withdrew, so the park's first role read is refused there
+    and ends the incarnation (`Rerun::Records` in `host/exit.rs`, `wait_with` in `host/serve.rs`), and no
+    process asks for the request any more. The marker of the plain form stays, and a later start that reads it
+    asks again. The cause is the host's withdrawn client, which no exit of this runbook removes: take the
+    evidence in hand to [RB-store-degraded](RB-store-degraded.md), whose restore checks apply to `regression`
+    and `namespace`.
   - A cause in the host's state directory or in the store that is not retained and left the record at `E = 0`
     (`local`, a `persist` shown to be a failed write, and a `bump` whose store class is none of `unknown`,
     `log` and `regression`) does not show that the volume cannot serve and is no ground for exit B. Its
@@ -554,27 +592,40 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
     with `next` `flip`, a retained refusal, which the first case of this list rules. Once the bump commits the
     next start is a restart, and it comes with no operator act: the parked process reads the restart role at
     its next role read and ends as a rerun (`wait` in `host/serve.rs`). Where it wraps `write`, `confirm` or
-    `named`, the record holds `E = 1` and the next start is a restart as well. The refusal removes the local
+    `named`, the record holds `E = 1` and the next start is a restart as well, once a role read decodes the
+    shard record: while the record does not decode, as behind a `confirm` whose reread did not decode, each
+    start stops at its role read (step 2). The refusal removes the local
     record
     when its marker write fails (`retain_refusal` in `bind/authority.rs`); where that removal succeeded, the
     restart finds no local record, refuses `Local::Absent` and asks for nothing, so exit A's restart would end
     the request and recover nothing. A removal that fails at the
     directory's open or sync follows its unlink, and the restart refuses `Local::Absent` as well. Where it
     failed at the unlink, the local record remains: the restart loads it, refuses `local` with `next` `flip`
-    where the marker landed (`local` in `bind/authority.rs`), which the first case of this list rules, and
-    otherwise judges the reservation at its Report #1. A restart that runs there bumps the record, and a
-    request that names `E = 1` is stale behind that bump. The
+    where it reads the marker that landed (`local` in `bind/authority.rs`), which the first case of this list
+    rules, and otherwise goes on. Where the shard record names a checkpoint the volume's layout cannot hold, as
+    behind a `retention` that wraps such a `named`, the restart parks as `named` ahead of its first device
+    command and of its bump (`completable` in `failover/restart.rs`): it requests nothing and leaves the
+    record at `E = 1`. Otherwise it goes on to its device steps and, where they pass, judges the reservation
+    at its Report #1. A request that names `E = 1` is admitted while the shard record holds that tenure, which
+    ends where such a restart's bump commits. The
     entry does not say which, and reading the owner host's state directory is `TBD - BLOCKS EXECUTION`. A
     `retention` that wraps `bump` is
     no ground for exit B either: it shows a store write of unknown outcome and a failed marker write, and
     nothing of the volume. In each of these cases the request stands while the entry reads it, at `E = 0` for
     a `retention` that wraps `bump` and at `E = 1` for one that wraps a later refusal; escalate to
     `{escalation_owner}`. A `retention` that wraps `write`, `confirm` or `named` stands at `E = 1` while its
-    process stays parked, and a restart follows only a new start of that process. A `retention` request that
-    wraps `bump` does not stand once its bump has committed: the restart's entry replaces it. Where that entry reads `local` with no flip request
-    (`Local::Absent`), no request is left to serve or to escalate; record the two entries and take the
-    host-local refusal through [RB-blocker](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal). Where
-    it reads `local` with `next` `flip`, or a check of the restart's Report #1, step 2 reads it as its own entry.
+    process stays parked, and a restart follows only a new start of that process. One such park ends by itself,
+    as the first case of this list states for a `confirm` whose store client withdrew. A `retention` request
+    that
+    wraps `bump` does not stand once its bump has committed: the restart that follows decides. Where that
+    restart refuses `Local::Absent`, it asks for nothing and parks, and its park supplies no owner entry
+    ([RB-blocker](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal)): no request is left to serve or
+    to escalate; record the `retention` entry and take the host-local refusal through that section, by the
+    evidence it names. Where the restart refuses `local` with `next` `flip`, or a check of its Report #1 that
+    requests the flip (an observed `not-holding` or `not-sole`), it raises a request of its own: return to step
+    1 with evidence of that restart. A Report #1 refusal with no flip, as `unheld`, `first-report` or
+    `recorded-holder`, renews no request and takes
+    [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check) by its check and `next`.
 - **Expected invariant:** exactly two exits exist.
 - **Timeout:** none.
 - **Deviation:** neither applies, as for a store cause that no operator act removes and for a registrant cause:
@@ -872,20 +923,22 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
 
 - **Effect:** IRREVERSIBLE for the attached instance's I/O, TWO-PERSON-REQUIRED
 - **Precondition:** step 6 committed the flip and the retire of the volume the owner's poll asked to retire on
-  `Attachment(Foreign)`, or step F1 named a stopped fence of the shard's owner and its stray attachment on the
-  active volume, with no flip committed; `{approver}` checked the target proof.
+  `Attachment(Foreign)`, or step F1 named a stopped fence of a displaced host of the shard and its stray attachment
+  on the active volume, with no flip committed; `{approver}` checked the target proof.
 - **Target proof:** behind step 6, the volume record reads retired and lists no attach, ended or gone entry whose
   instance is the attachment's. Behind step F1, the shard record still names the owner, the standby and the active
   volume that step F1 read, and the active volume's record lists no attach, ended or gone entry whose instance is
   the attachment's, nor a host whose newest entry binds no instance and for which the directory lists that
   instance; and the fence still stands: the owner's latest entry reads ended with no mark, or the standby's last
-  report carries the nomination, as step F1 reads it. In both, the attachment listing
+  report carries the nomination, as step F1 reads it, or, behind the owner's standing mark, the latest entry of
+  another displaced host reads live, or ended with no mark. In both, the attachment listing
   (`aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids <volume id>`) shows the
   instance.
 - **Action:** detach the attachment: `TBD - BLOCKS EXECUTION` (no production command sends `DetachVolume`;
   `VolumeActions` in `crates/kestrike-aws/src/ec2/actions.rs` has no production caller).
 - **Expected invariant:** no other attachment of the volume changes. Behind step F1, once the zone loop's
-  listings omit the instance, its next fenced end of the owner's entry proceeds and `fence-foreign` stops rising.
+  listings omit the instance, its next fenced end or mark of the displaced host proceeds and `fence-foreign` stops
+  rising.
 - **Timeout:** `{detach_wait}`.
 - **Deviation:** the listing keeps the attachment: escalate to `{escalation_provider}`.
 - **Retry or reconcile:** reread the listing before a second detach.
@@ -906,10 +959,12 @@ withdraws and asks for a retirement, which pages `enumeration-foreign` and `reti
 serve it. A lost or paused owner polls no listing, and its shard stays at the stopped fence, with no flip committed,
 until the stray instance leaves the listing. Each displaced host has one bound for each of its two waits,
 `FENCE_PERIODS` detach settle times: for its end, from the first survey that held the standby's nomination over its
-live entry, and for its mark, from the return of its first detach request, or from the first survey that showed the
+live entry or that showed it live beside an owner whose entry is ended, and for its mark, from the return of its first detach request, or from the first survey that showed the
 ended entry where no request was sent. Past the bound the loop alarms `Fence` for that host, whatever holds it back
 (`ZoneLoop::overdue_steps`). The loop holds these times in memory, so a loop that restarts counts each bound from its
-own first survey, and the page comes that much later. An entry that can take no mark alarms `Fence` with no bound. Two other
+own first survey, and the page comes that much later. An entry that can take no mark alarms `Fence` on
+each tick with no bound while the shard names an enrolled standby, and at the bound where it names none or while the
+loop warms up. Two other
 parts of the loop give the same two reasons: the fence of a loss flip, over the volume that the flip displaces, and
 the check of a replacement volume (`failover/zone_loop/replace.rs`). `ZoneLoop::count` in
 `failover/zone_loop/actuate.rs` reads no source: it counts each step alarm of either reason in the zone's status
@@ -940,8 +995,14 @@ nothing: step F1 reads every shard of the zone.
     `volumes-unread` stays quiet, so this row is where you see it;
   - the instance that `{directory_file}` lists for each host of a volume record;
   - the last report of the shard's named standby ([reading a host report](README.md#reading-a-host-report)), for the
-    nomination: its entry for the shard reads `entries.recovery.kind` `takeover`, `entries.recovery.outcome`
-    `refused` and `entries.recovery.check` `unfenced`. The tool that shows a report is `TBD - BLOCKS EXECUTION`.
+    nomination: its entry for the shard and its active volume reads `entries.phase` `standby`, `entries.role`
+    `standby` and no `entries.serving`, and beside them `entries.recovery.kind` `takeover`, `entries.recovery.outcome`
+    `refused` and `entries.recovery.check` `unfenced`. An entry that reads a serving state is no nomination, whatever
+    its recovery fields hold. Two more fields tell whether that nomination is this record's
+    and still counts (`nominates` in `failover/zone_loop/plan.rs`): `entries.tenure` names the shard record's
+    generation and twice its `E`, and `entries.recovery.age_us` plus the time since that report is at most the silent
+    window, `silent_periods` report periods (`ZoneBounds::silent_us`). Another
+    tenure or an older attempt is no nomination. The tool that shows a report is `TBD - BLOCKS EXECUTION`.
     Without it you cannot read a nomination, and the sources that ask for one stay candidates.
 
   An entry binds the instance its own field names; a host whose newest attach, ended or gone entry binds none binds the
@@ -950,18 +1011,22 @@ nothing: step F1 reads every shard of the zone.
   the named standby.
 
   Find the shards with a fence before you read any listing for a stray: a shard has one where the standby's report
-  carries the nomination, where the owner's latest entry on the active volume is no live attach, or where a receipt is
-  pending. A stray attachment on a shard with none of the three stops no fence, and this step leads to no detach of
-  it. Then hold each shard with a fence to these sources, in this order.
+  carries the nomination, where the owner's latest entry on the active volume is no live attach, or where a flip is
+  pending: a receipt pending at `Created` whose volume the shard record names spare. A receipt pending at `Open` or
+  `Issued`, or at `Created` ahead of that naming, holds no fence of a takeover back. A stray attachment on a shard
+  with none of the three stops no fence, and this step leads to no detach of
+  it. Then hold each shard with a fence to these sources, in this order. Behind a takeover the owner's entry is live and
+  no flip is pending, while a host that takeover displaced can keep its standing mark: hold each shard whose active
+  volume's record has such a host to the last source of `fence-overdue`, also where it has none of the three.
 
   For `fence-foreign`:
-  - A stopped fence of a takeover: no receipt is pending, the record names a standby, the active volume lists an
+  - A stopped fence of a takeover: no flip is pending, the record names a standby, the active volume lists an
     instance that no attach or ended entry of its record binds, and the loop has a fence to run: the owner's latest
     entry is no live attach and a displaced host has neither a mark nor a gone entry, or the standby's report carries
     the nomination. That instance is the stray attachment, and it stops the end and the mark of every displaced host
     of that shard. With the owner's entry live and no nomination read, no fence of this shard is shown: the
     owner's own poll judges the listing (`enumeration-foreign`).
-  - A stopped fence of a flip: a receipt is pending, and the active volume lists an instance that no attach, ended or
+  - A stopped fence of a flip: a flip is pending, and the active volume lists an instance that no attach, ended or
     gone entry of its record binds.
   - A replacement: the replacement volume lists an instance other than its attaching host's, or that one twice, or its
     record reads retired under a receipt at `Created`.
@@ -971,33 +1036,44 @@ nothing: step F1 reads every shard of the zone.
 
   For `fence-overdue`:
   - An end that is held back: a displaced host's latest entry reads live, and the standby's report carries the
-    nomination. One of these holds the end: the listing shows the host's instance and omits the standby's, which is
-    also the reading where the standby's entry binds no instance and its directory row names another host's instance,
-    listed or not; the volume
-    record holds its most entries and none that the fence's mark removes, by the rule that
+    nomination, or the owner's latest entry is no live attach. With no nomination nothing sends the end: the standby has
+    to report again, or the loop has to name another. Such a host can also be the next standby on its way in: the loop
+    attached it, and the shard record does not name it yet. The shard's row then reads `Enrolling` with that host;
+    detach nothing of it, since its enrollment, once it completes, ends this reading. The causes that follow are read
+    under a nomination. One of these holds the end: the listing shows the host's instance and omits the standby's, which
+    is also the reading where the standby's entry binds no instance and its directory row names another host's instance,
+    listed or not; the volume record has no room for a mark of each displaced host that still owes one, a free entry
+    or one that a mark removes for each of them, by the rule that
     [RB-attach-slots step 2](RB-attach-slots.md#step-2-choose-the-stall) states in its case `EntryCap`; the volume
     record's next sequence number is spent (it reads 4294967295); the host's entry binds no instance and the directory
-    lists none for it that is free; another entry of the record holds the host's instance; the owner's live entry has
-    no recorded pair of its own number; another displaced host of the shard holds one of the last three, or an entry
-    that can take no mark; the listing stays unread, or its source reports it late on each survey; the listing shows a
-    stray attachment, which `fence-foreign` pages for as well; or the shard awaits a
-    loss flip, where a receipt is pending at `Created`, held or unheld, and the shard record names its volume spare
-    (`flip_awaits` in `failover/zone_loop/plan.rs`). Under an unheld receipt that flip's own bound pages. An awaited
-    flip stops holding the end once the loop's own loss fence of that attempt passed its bound with no detach sent,
-    while the receipt holds no fence mark (`ZoneLoop::lapse`); the loop then sends the end itself. A build that writes
-    no fence mark has no lapse, and no build outside the tests writes one: there an awaited flip holds the end until
-    the flip, or until the abandon of the attempt, which under a held receipt follows the release. Behind the owner's
-    mark an awaited flip holds no other host's end.
+    lists none for it that is free; another entry of the record holds the host's instance; the owner's live entry has no
+    recorded pair of its own number; another displaced host of the shard holds one of the last three, or an entry that
+    can take no mark; the listing stays unread, or its source reports it late on each survey; the listing shows a stray
+    attachment, which `fence-foreign` pages for as well; or the shard awaits a loss flip, where a receipt is pending at
+    `Created`, held or unheld, and the shard record names its volume spare (`flip_awaits` in
+    `failover/zone_loop/plan.rs`). Under an unheld receipt that flip's own bound pages. An awaited flip stops holding
+    the end once the loop's own loss fence of that attempt passed its bound with no detach sent, while the receipt holds
+    no fence mark (`ZoneLoop::lapse`); the loop then sends the end itself. A build that writes no fence mark has no
+    lapse, and no build outside the tests writes one: there an awaited flip holds the end until the flip, or until the
+    abandon of the attempt, which under a held receipt follows the release. Behind the owner's mark an awaited flip
+    holds no other host's end.
+  - An entry that can take no mark: a displaced host's ended entry binds no instance, or its latest event is a detach
+    or a force-detach while the record holds an attach, a force-detach or an ended entry of the host with no fence
+    mark. The takeover asks more of the owner, a mark behind an entry that holds its pair: his latest entry reads gone,
+    or ended with no recorded pair of its own number, with a mark behind it or none (`takeover_fenced` in
+    `failover/reconcile.rs`), or the record holds no entry of him at all. A record written before ended entries were
+    stored, or one written by hand, can hold one.
+    The loop sends nothing for it, holds every end of the shard and counts it on each tick, from the bound on where
+    the shard names no enrolled standby or the loop warms up. Read this source ahead of
+    the next three: such an entry's instance can still be listed, and step F2 has no fence to serve there.
   - A displaced host's fence with the instance still listed: the host's latest entry reads ended with no mark behind
     it, and the active volume lists the instance that entry binds.
   - A displaced host's fence with the instance gone: the same entry, and the volume's row reads and omits that
     instance. The mark waits for two listings `detach_settle_us` apart, or for a free entry of a record that holds its
-    most entries.
+    most entries, or, where the record has fewer free entries than hosts that owe a mark, for the detach of another
+    displaced host whose instance a gone entry binds. It also waits while the listing shows the instance of a host
+    that holds a standing mark, which the last source below names.
   - A displaced host's fence with no listing: the same entry, and the volume's listing stays unread.
-  - An entry that can take no mark: a displaced host's ended entry binds no instance, or its latest event is a detach
-    or a force-detach while the record holds an attach, a force-detach or an ended entry of the host with no fence
-    mark. A record written before ended entries were stored, or one written by hand, can hold one. The loop sends
-    nothing for it, holds every end of the shard and counts it on each tick.
   - An ended owner with no standby: the owner's latest entry reads ended with no mark, and the shard record names no
     standby or one with no recorded pair, so no fence step runs.
   - A loss path that a takeover closed: a receipt is pending at `Created` with its volume named spare, the owner holds
@@ -1013,7 +1089,12 @@ nothing: step F1 reads every shard of the zone.
     same bound for its volume, its attaching host or its naming as spare (FENCE-STAGE in
     `failover/zone_loop/replace.rs`).
   - A marked predecessor: a host with a standing mark whose ended entry's instance the listing shows again. The loop
-    counts it on each tick that lists it, with no bound.
+    counts it on each tick that lists it, with no bound, also where only a step's own listing shows it or the row
+    holds an ID that is no instance ID beside it. Such a host can stand in a complete fence: it can list again right
+    behind the last mark, or the last write can have left behind a clean listing and land ahead of the loop's next
+    actuation. The records do not tell the two apart. Where a host comes and goes in the listing, each sighting starts
+    the two listings of the write that is still owed again, and `fence-overdue` counts the host that owes it from the
+    bound on.
 - **Expected invariant:** the shard record names the same owner, standby and active volume, and the receipt the same
   attempt and phase, at every read of this step.
 - **Timeout:** none.
@@ -1062,12 +1143,18 @@ nothing: step F1 reads every shard of the zone.
     the process that holds the device keeps it. For the owner's instance go to
     [step F2](#step-f2-force-the-detach-of-a-fenced-instance); for another displaced host's escalate to
     `{escalation_provider}` with the row and the volume record.
-  - The fenced instance gone and no mark: with fewer than `MAX_EVENTS` entries, or with a gone entry of another host
-    whose instance is not listed, the mark follows two settle periods behind the detach; read the record again then.
-    A full record: as for an end held back, above.
+  - The fenced instance gone and no mark: where the record has room for a mark of each displaced host that still owes
+    one, as an end held back asks above, the mark follows two settle periods behind the detach; read the record again
+    then. A record below `MAX_EVENTS` entries has that room only with as many free or removable entries as marks owed.
+    A record short of it: as for a full record under an end held back, above.
   - An entry that can take no mark, an owner's entry with no pair, or an ended owner with no standby: no step of this
     procedure changes a record, so escalate to `{escalation_owner}` with the shard record and the volume record, and
-    detach nothing.
+    detach nothing. An ended owner with no standby waits for a standby that the loop can still name. The other two end
+    by no act of the loop: each end of the shard stays held back and the count rises on every tick, until the volume
+    record holds another entry for that host or the shard record names another active volume. State the two ways out in
+    the escalation. One is a repair of that entry in the volume record, which no production command makes
+    (`TBD - BLOCKS EXECUTION`). The other is the loss flip, for a volume that EC2 reports lost alone
+    ([RB-correlated-hold](RB-correlated-hold.md#a-volume-lost-alone)): it asks that host for no mark.
   - The listing unread: where `complete.volumes` reads false, go to
     [RB-route-control-plane](RB-route-control-plane.md) for `volumes-unread`. Where it reads true, the row of this
     volume alone is unreadable: escalate to `{escalation_provider}` with the row. The fence goes on once the row reads.
@@ -1076,14 +1163,20 @@ nothing: step F1 reads every shard of the zone.
     record, the volume record and the receipt.
   - A flip's fence with an instance still listed: read its `State` as above. It reads `attached`: the loop asks again.
     It reads `detaching` or `busy`: escalate to `{escalation_provider}` with the row and the volume record, and leave
-    the instance to the loop's own detach; step F2 serves the owner's fence alone. A spare that waits: [RB-correlated-hold step 5](RB-correlated-hold.md#step-5-watch-the-replacement). A loss no
-    longer confirmed: the flip writes nothing until the loss confirms again; go to
+    the instance to the loop's own detach; step F2 serves the owner's fence alone. A spare that waits:
+    [RB-correlated-hold step 5](RB-correlated-hold.md#step-5-watch-the-replacement). A loss no longer confirmed: where
+    the running loop itself sent a detach for this attempt's fence, the evidence it keeps stands in place of the
+    reading, and the flip follows two clean listings of the active volume on a complete view; a loop that restarted
+    since waits until the loss confirms again. Go to
     [RB-correlated-hold step 1](RB-correlated-hold.md#step-1-list-the-zones-impaired-and-lost-volumes) and escalate to
     `{escalation_owner}` where the volume reads healthy.
   - A flip short of its fence: watch the replacement by
     [RB-correlated-hold step A1](RB-correlated-hold.md#step-a1-watch-the-replacement), as for a loss flip awaited.
   - A marked predecessor that is listed again: escalate to `{escalation_owner}` with the shard record, the volume
-    record and the row, since the mark said that this attachment had left.
+    record and the row, since the mark said that this attachment had left. Until the listing omits it the loop writes
+    no further mark of the shard and no gone entry of a host that the fence still waits for, and it asks the detach
+    again. Where every other displaced host is fenced already, nothing holds the takeover back: its preempt is what
+    stops the listed host.
 - **Retry or reconcile:** read the rows and the records again after one tick of the zone loop.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the alarm, the rows, the shard and volume records, in `{evidence_store}`.
@@ -1092,13 +1185,20 @@ nothing: step F1 reads every shard of the zone.
 
 - **Effect:** IRREVERSIBLE for the attached instance's I/O on the volume, TWO-PERSON-REQUIRED
 - **Precondition:** step F1 named the owner's fence with the fenced instance still listed, its attachment's `State`
-  reads `detaching` or `busy`, and `fence-overdue` still counts, so the first graceful detach stayed busy past the
-  page's bound (`FENCE_PERIODS`, three settle periods); `{approver}` checked the target proof.
+  reads `detaching` or `busy`, and this owner's own wait passed the page's bound (`FENCE_PERIODS`, three settle
+  periods): two reads of his entry and of the row, at least that far apart, both show the entry ended with no mark and
+  the instance `detaching` or `busy`. The count of `fence-overdue` is the zone's and can rise for another host, so it
+  shows no wait of this owner. `{approver}` checked the target proof.
 - **Target proof:** read together, right before the act: the shard record names the owner, the standby and the active
-  volume that step F1 read; the owner's latest entry on the active volume's record reads ended with its pair and no
-  mark behind it, and names the instance, or names none and the directory lists the instance for that host; the
-  standby's last report carries the nomination, as step F1 reads it; and the volume's row lists that instance
-  `detaching` or `busy`, and no instance that no entry of the record binds.
+  volume that step F1 read; no receipt is pending at `Created`, held or unheld, whose volume the shard record names
+  spare, since the loop writes no mark of the owner over such a receipt and the forced detach would then serve no
+  takeover; the owner's latest entry on the active volume's record reads ended with its pair and no
+  mark behind it, and names the instance; no other attach or ended entry of the record names that instance, and the
+  directory lists it for no other host whose newest attach, ended or gone entry names none; the named standby's latest
+  entry is a live attach with its recorded pair, and the volume's row lists its instance `attached`; and that row
+  lists the owner's instance `detaching` or `busy`, and no instance that no entry of the record binds. The nomination
+  is no part of the proof: behind the owner's ended entry the loop goes on without one, and a standby that restarted
+  has lost it.
 - **Action:** `TBD - BLOCKS EXECUTION` (no production command sends `DetachVolume`). The act is a forced detach of that
   one attachment, `DetachVolume` with `Force`, by the volume's ID and the instance's ID.
 - **Expected invariant:** the row then omits the instance and keeps every other attachment. The act writes no record:
@@ -1109,10 +1209,10 @@ nothing: step F1 reads every shard of the zone.
   and no write was acknowledged behind that row. Those runs stop at the holder's first error. That no later command of
   such a process reaches the volume is a premise that stays unverified
   (`takeover-reservation-provider-premises` in `verification/obligations.json`).
-- **Timeout:** `{detach_wait}` for the row, then two settle periods and a tick for the mark.
+- **Timeout:** `{detach_wait}` for the row, then two settle periods and two ticks for the mark.
 - **Deviation:** the row keeps the attachment: escalate to `{escalation_provider}`. The row omits it and no mark
-  follows: step F1 again. The standby's report no longer carries the nomination, or the shard record names another
-  owner or standby: do not force the detach; step F1 again.
+  follows: step F1 again. The shard record names another owner or standby, the row omits the standby's instance, or a
+  receipt is pending at `Created` with its volume named spare: do not force the detach; step F1 again.
 - **Retry or reconcile:** reread the row and the target proof before a second request.
 - **Rollback or roll-forward:** none: attaching the instance again would undo the fence.
 - **Evidence:** both persons, the target proof's reads, and the row before and after, in `{evidence_store}`.
