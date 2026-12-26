@@ -44,7 +44,7 @@ mod refusal {
     /// A default build asked to serve, to initialize or for nothing exits 2 with the refusal alone on standard
     /// error and nothing on standard output, and the empty state directory it was started in, and named, stays
     /// empty. The three command lines a lab build answers, `init --config FILE`, `reset --config FILE` and
-    /// `run --config FILE --incarnation N --ended LABEL`, are
+    /// `run --config FILE --incarnation N --ended LABEL --takeover STATE`, are
     /// among the invocations. The case observes the process's exit, its two streams and that directory; it
     /// reads no open the process makes. A process still running at [`DEADLINE`] is killed and fails the case.
     #[test]
@@ -60,6 +60,8 @@ mod refusal {
             "1",
             "--ended",
             "none",
+            "--takeover",
+            "unsettled",
         ];
         let invocations: [&[&str]; 10] = [
             &["owner", "run", named],

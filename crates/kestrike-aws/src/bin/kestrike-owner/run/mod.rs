@@ -2,7 +2,7 @@
 //! to a serving tenure or to the incarnation's one exit, with each open's line on standard output and a
 //! status that names the end.
 //!
-//! `run --config FILE --incarnation N --ended LABEL`, in this order:
+//! `run --config FILE --incarnation N --ended LABEL --takeover STATE`, in this order:
 //!
 //! 1. The command line is read: `N` is the incarnation its starter assigns the run, and `LABEL` the label of
 //!    the volume's last end, or `none`. Another form ends the run with status 2 and the usage text.
