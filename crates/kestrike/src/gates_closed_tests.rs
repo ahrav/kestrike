@@ -4440,9 +4440,18 @@ fn a_file_taken_out_of_the_map_is_read_as_absent_and_the_tree_reads_clean_behind
     let kept = Kept::new();
     let absent = Reading::of(&files).kept(&kept, "", RECONCILE, "", || "absent");
     let standing = Reading::of(tree()).kept(&kept, "", RECONCILE, &tree()[RECONCILE], || "tree");
-    let again = Reading::of(tree()).kept(&kept, "", RECONCILE, &tree()[RECONCILE], || "again");
-    assert_eq!((absent, standing, again), ("absent", "tree", "tree"));
+    assert_eq!((absent, standing), ("absent", "tree"));
     assert_eq!(findings(tree()), [""; 0]);
+}
+
+/// The edited map's entry for `GATE` is a copy of the tree's text at another address.
+#[test]
+fn an_unchanged_file_of_an_edited_map_takes_the_tree_s_reading() {
+    let files = edited(tree().clone(), RECONCILE, |text| format!("{text}\n"));
+    let kept = Kept::new();
+    let standing = Reading::of(tree()).kept(&kept, "", GATE, &tree()[GATE], || "tree");
+    let reused = Reading::of(&files).kept(&kept, "", GATE, &files[GATE], || "again");
+    assert_eq!((standing, reused), ("tree", "tree"));
 }
 
 /// `findings` reads each file of the caller's map under that file's own path.
@@ -4461,13 +4470,20 @@ fn a_file_under_another_file_s_text_is_found_at_its_own_path_and_the_tree_reads_
     );
     const ADDED: &str = "scripts/added.sh";
     assert!(!tree().contains_key(ADDED));
-    let mut files = tree().clone();
+    let mut files = edited(files, LAUNCHER, |_| tree()[LAUNCHER].clone());
     files.insert(ADDED.to_owned(), tree()[LANE].clone());
     assert_eq!(
         findings(&files),
         [
             "clause 4: scripts/added.sh holds kestrike_lab, and the file can set a cfg",
             "clause 6: scripts/added.sh holds KESTRIKE_LAB_SETTER, and the file can set a build's environment",
+        ]
+    );
+    files.insert(ADDED.to_owned(), format!("export {MARKER}=added\n"));
+    assert_eq!(
+        findings(&files),
+        [
+            "clause 6: scripts/added.sh holds KESTRIKE_LAB_SETTER, and the file can set a build's environment"
         ]
     );
     assert_eq!(findings(tree()), [""; 0]);
