@@ -3124,8 +3124,6 @@ fn a_store_directory_replaced_behind_its_check_redirects_no_open() {
         ["page-1-0", "page-2-0", "shard-1", "shard-2", "watermark"],
         "the run's writes stand in the directory its check opened"
     );
-    // The reload and both raises write the open file in place: the bump raises a mark the table holds, and the
-    // shard create brings one new mark, which finds a free slot.
     let marks = |bytes: &[u8]| {
         let stood = Watermark::decode(bytes).expect("the watermark decodes");
         [SHARD, SHARD + 1].map(|shard| {
@@ -3139,12 +3137,13 @@ fn a_store_directory_replaced_behind_its_check_redirects_no_open() {
         "premise: ahead of the run the watermark holds shard 1's mark of the second bump and none of shard 2"
     );
     assert_eq!(
-        (held["watermark"].0, marks(&held["watermark"].2)),
         (
-            mark.metadata().unwrap().ino(),
-            [Some((4, (1, 3))), Some((1, (1, 3)))]
+            mark.metadata().unwrap().nlink(),
+            marks(&held["watermark"].2)
         ),
-        "the watermark is the file that stood before the run, raised to the run's bump and the created shard"
+        (0, [Some((4, (1, 3))), Some((1, (1, 3)))]),
+        "(the links of the file that stood before the run, which its reload replaced; the watermark, raised to \
+         the run's bump and the created shard)"
     );
     drop(lock);
     replaced.remove(&state);
@@ -3617,8 +3616,8 @@ fn a_failed_sync_behind_a_publication_refuses_with_the_watermark_in_place_and_a_
     use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
     let eio = "Input/output error (os error 5)";
     let renamed = (RecordStep::Rename, None);
-    let synced = (RecordStep::DirectorySync, Some(Scripted::Pass));
-    let unlinked = Some((RecordStep::Unlink, None));
+    let replaced = (RecordStep::Unlink, None);
+    let unlinked = Some(replaced);
     for (passed, ahead, behind, published, refusal) in [
         (
             1,
@@ -3629,7 +3628,7 @@ fn a_failed_sync_behind_a_publication_refuses_with_the_watermark_in_place_and_a_
         ),
         (
             2,
-            synced,
+            replaced,
             None,
             vec!["watermark"],
             format!("soak watermark: {eio}"),
@@ -3667,7 +3666,7 @@ fn a_failed_sync_behind_a_publication_refuses_with_the_watermark_in_place_and_a_
                 .last_chunk::<4>()
                 .map(|tail| &tail[4 - last.len()..]),
             Some(&last[..]),
-            "{passed}: the run's last steps: a publication's faulted sync follows its rename, the reload's the publication's passed sync, and a record's create unlinks its name behind its faulted sync"
+            "{passed}: the run's last steps: a publication's faulted sync follows its rename, the reload's its unlink of the file it read, and a record's create unlinks its name behind its faulted sync"
         );
         assert_eq!(refused, Err(refusal), "{passed}");
         let standing = entries(&state.join(STORE_DIR));
@@ -3801,6 +3800,7 @@ fn a_run_over_a_shard_name_that_outlived_a_failed_directory_sync_syncs_a_new_ent
     let mut lock = lock(&state);
     let mut outcomes = vec![(RecordStep::DirectorySync, Scripted::Pass); 4];
     outcomes.push((RecordStep::DirectorySync, Scripted::Errno(libc::EIO)));
+    outcomes.push((RecordStep::Unlink, Scripted::Pass));
     outcomes.push((RecordStep::Unlink, Scripted::Errno(libc::EIO)));
     let (failed, _) = scripted_run(
         &outcomes,
@@ -5147,6 +5147,71 @@ fn a_join_writes_no_older_log_that_takes_the_name_behind_its_read() {
         (joined, kept),
         (true, (true, true)),
         "(whether the join is refused; whether the format 3 log at the name keeps its inode and its bytes)"
+    );
+}
+
+#[test]
+fn a_shared_log_behind_a_failed_one_syncs_a_new_entry_ahead_of_its_first_mark() {
+    let mut seen = Vec::new();
+    for stopped in [false, true] {
+        let state = state(&format!("shared-log-renewed-{stopped}"));
+        let mut lock = lock(&state);
+        volume_session(&mut lock, "vol-0a").unwrap();
+        let record = shard_record(&state);
+        let (mut client, _) = gated_client(&lock).unwrap();
+        for shard in [3, 2] {
+            let shard = Shard::new(shard).unwrap();
+            client
+                .create_shard(ShardRecord { shard, ..record })
+                .map(drop)
+                .unwrap();
+        }
+        drop(client);
+        let log = state.join(STORE_DIR).join("watermark");
+        let first = File::open(&log).unwrap();
+        let bytes = fs::read(&log).unwrap();
+        assert_ne!(
+            Watermark::decode(&bytes).unwrap().encode().unwrap(),
+            bytes,
+            "premise: the log's slots stand in the order of its raises, against key order"
+        );
+        if stopped {
+            let stop = |step| {
+                if step == RecordStep::Unlink {
+                    std::panic::panic_any("the open stops ahead of its unlink");
+                }
+            };
+            let run = || scripted_run(&[], stop, || gated_client(&lock).map(drop));
+            let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+            assert!(ended.is_err(), "premise: the open stopped");
+            drop(crate::bind::record_step::SCRIPT.take());
+        }
+        let (opened, steps) = entry_steps(&log, || false, || gated_client(&lock));
+        let stood = first.metadata().unwrap().ino();
+        let synced = synced_again(stood, &steps);
+        let kept = fs::read(&log).unwrap() == bytes;
+        let joined = gated_client(&lock).map(drop);
+        let opened = opened.map(drop);
+        let left = names(&state.join(STORE_DIR));
+        drop(lock);
+        remove(&state);
+        seen.push((opened, synced, kept, joined, left));
+    }
+    let left = [
+        "page-1-0",
+        "page-2-0",
+        "page-3-0",
+        "shard-1",
+        "shard-2",
+        "shard-3",
+        "watermark",
+    ];
+    let row = || (Ok(()), true, true, Ok(()), left.map(str::to_owned).to_vec());
+    assert_eq!(
+        seen,
+        [row(), row()],
+        "a first shared open of a directory, and one behind an open that stopped ahead of its unlink: (the open; \
+         whether it syncs a new entry of the log; whether the log keeps its bytes; a join; the store's entries)"
     );
 }
 

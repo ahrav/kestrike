@@ -327,8 +327,9 @@ fn a_replaced_log_file_under_two_other_names_refuses_an_in_place_raise_as_replac
 }
 
 #[test]
-fn a_log_file_renamed_or_linked_after_the_reload_s_read_refuses_the_reload_ahead_of_its_write_back()
-{
+fn a_log_file_renamed_or_linked_after_the_reload_s_read_refuses_the_reload_ahead_of_its_exchange() {
+    use std::os::unix::fs::MetadataExt;
+
     use super::watermark::DECODED;
 
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-displaced", 0o700);
@@ -372,8 +373,13 @@ fn a_log_file_renamed_or_linked_after_the_reload_s_read_refuses_the_reload_ahead
             "{case}: premise: the reload decoded the file"
         );
         let reloaded = reloaded.map_err(|error| (error.kind(), error.to_string() == LINKED));
-        let unwritten = read.metadata().unwrap().modified().unwrap() == past;
-        seen.push((case, reloaded, unwritten));
+        let read = read.metadata().unwrap();
+        seen.push((
+            case,
+            reloaded,
+            read.modified().unwrap() == past,
+            read.nlink(),
+        ));
         for name in [&path, &other, &one, &two] {
             std::fs::remove_file(name).ok();
         }
@@ -384,14 +390,14 @@ fn a_log_file_renamed_or_linked_after_the_reload_s_read_refuses_the_reload_ahead
     assert_eq!(
         seen,
         [
-            ("linked", linked, true),
-            ("renamed aside", renamed.clone(), true),
-            ("linked and replaced", renamed.clone(), true),
-            ("linked twice and replaced", renamed, true),
-            ("control", Ok(ours), false),
+            ("linked", linked, true, 2),
+            ("renamed aside", renamed.clone(), true, 1),
+            ("linked and replaced", renamed.clone(), true, 1),
+            ("linked twice and replaced", renamed, true, 2),
+            ("control", Ok(ours), true, 0),
         ],
-        "each case: the reload, with whether its error's text names the hard link, and whether the file the \
-         reload read keeps the modification time set ahead of the reload"
+        "each case: the reload, with whether its error's text names the hard link; whether the file the reload \
+         read keeps the modification time set ahead of the reload; and that file's link count"
     );
 }
 
@@ -819,7 +825,7 @@ fn a_log_s_sweep_keeps_a_marked_stage_beside_a_log_with_a_second_hard_link_and_w
 }
 
 #[test]
-fn a_log_s_sweep_keeps_a_marked_stage_whose_layout_an_in_place_raise_left() {
+fn a_log_s_sweep_removes_a_marked_stage_that_holds_the_log_s_marks_in_the_order_of_its_raises() {
     use std::os::fd::AsFd;
     use std::os::unix::fs::OpenOptionsExt;
 
@@ -862,17 +868,27 @@ fn a_log_s_sweep_keeps_a_marked_stage_whose_layout_an_in_place_raise_left() {
         seen.push((kept, left));
     }
     let live = std::fs::read(&log_path).unwrap();
+    assert_eq!(live, raised, "the live log stands");
+    log.record(&marked(later, 3)).unwrap();
+    put(&raised);
+    let kept = log
+        .swept(held.as_fd())
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    seen.push((kept, std::fs::read(&staging).ok()));
     std::fs::remove_dir_all(&directory).unwrap();
     let kept = "kept the staging entry \"watermark.tmp\": bytes its record's proof refuses";
     assert_eq!(
         seen,
         [
-            (vec![kept.to_owned()], Some(raised.clone())),
-            (vec![], None)
+            (vec![], None),
+            (vec![], None),
+            (vec![kept.to_owned()], Some(raised))
         ],
-        "(the reports, the stage): the raised layout, then the same marks as a whole record writes them"
+        "(the reports, the stage): the raised layout beside the log it equals, the same marks as a whole record \
+         writes them, and the raised layout beside a log that lacks one of its marks"
     );
-    assert_eq!(live, raised, "the live log stands");
 }
 
 #[test]

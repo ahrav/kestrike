@@ -41,8 +41,9 @@ version word is answered ahead of the parse.
   service reads, where its bytes are the
   table a whole record writes for those marks, the file a crash between the
   record writer's link and its rename leaves, or the marks of the `watermark`
-  beside it in key order in that file's slot count, the file a stop inside a
-  converting reload leaves. A build that writes the other format the service
+  beside it in that file's slot count, the file a stop inside a reload
+  leaves: in key order for a file of either format, and in any slot order for
+  a format 2 file. A build that writes the other format the service
   reads leaves such a file in that format, and the open removes it on the
   same conditions. Before that removal the open reads the
   `watermark`, writes its bytes back and syncs it. The open
@@ -1146,8 +1147,8 @@ The mount is one of two premises under the bytes a crash leaves, and the
 disk under the mount is the other. A raise rewrites the 64-byte slots of its
 marks in place and syncs the file's data once, or replaces the file whole
 where it brings two or more new marks or finds no free slot, and each
-start's reload writes a format 2 file back over itself and replaces a
-format 3 file whole,
+start's reload replaces the file whole, with a synced copy of a format 2 file
+and with the conversion of a format 3 file,
 so the disk must write a 512-byte sector
 whole or not at all (the row SECTOR-ATOMIC of `docs/storage-assumptions.md`)
 and must hold what a returned sync wrote.

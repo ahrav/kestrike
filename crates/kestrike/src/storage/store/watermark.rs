@@ -10,10 +10,8 @@
 //! The encoding this build writes, format 2, is a 64-byte header and a table of 64-byte slots. Each slot holds one
 //! mark or the free marker and closes with a digest of its index and bytes; the marks fill a prefix of the table.
 //! [`FileLog`] raises a set of marks by rewriting their slots in place, then one data sync, and replaces the file
-//! whole on a record, on a raise that brings two or more new marks, and when a new mark finds no free slot. A reload
-//! of a format 2 file writes the bytes it read back over themselves with one write, one data sync and a directory
-//! sync, so a crash during it leaves each sector holding the bytes the device held or the
-//! bytes the reload read. Outside a failed writeback, either the path names the file the reload read and those bytes
+//! whole on a record, on a raise that brings two or more new marks, and when a new mark finds no free slot.
+//! Outside a failed writeback, either the path names the file the reload read and those bytes
 //! differ at most in the slots of the one raise whose sync did not return, or the path names the previous file of a
 //! record whose directory sync was unconfirmed; either way the file loads a watermark whose every mark is its value
 //! before or after that raise or record. A slot at a
@@ -42,6 +40,7 @@ use std::path::PathBuf;
 use sha2::{Digest, Sha256};
 
 use super::{Key, Version};
+use crate::bind::Mappings;
 use crate::bind::record_step::{RecordStep, step};
 use crate::failover::flip::cleared;
 use crate::failover::records::{
@@ -236,10 +235,8 @@ pub trait WatermarkLog {
     /// That holds where no sync reported a failed writeback. Behind a sync of the log's file or of its directory
     /// that returned an error, a `reload` that returns successfully is no proof of repair: a file system can
     /// report a failed writeback once and answer the next sync with success while the bytes or the directory
-    /// entry are still off the device. Where the path still names the recorded file, in the format this build
-    /// writes, [`FileLog`]'s reload behind a record whose directory sync failed writes that file's bytes back
-    /// and syncs it and the directory: it rewrites the file and makes no rename, so it writes no directory
-    /// entry again. Behind a crash the path can name an earlier file, or none, and the reload acts on the file
+    /// entry are still off the device.
+    /// Behind a crash the path can name an earlier file, or none, and the reload acts on the file
     /// it finds: it converts one of the other format and refuses an absent one `NotFound`. The failure is held
     /// by the process that saw it alone, whose client stays withdrawn: no opener carries it across a restart,
     /// so a later process's successful reload says nothing of it. A caller that saw a sync fail does not take
@@ -878,8 +875,7 @@ struct Table {
 /// order starting at slot 0. If the table's slot count differs from the count returned by [`Watermark::doubled`],
 /// the sweep also requires `None` for every observation because a conversion writes `None` for each one.
 enum Staged {
-    /// The bytes fail to decode, or they hold marks outside the layouts that a writer stages: marks out of key
-    /// order, or, in format `FORMAT`, bytes that differ from [`Watermark::encoded`] over the table's slot count.
+    /// The bytes fail to decode, or they hold marks outside the layouts that a writer stages.
     /// For the other format, the decoder verifies each slot's digest against its index and bytes and requires
     /// zero bytes in unused fields.
     Unproved,
@@ -912,6 +908,9 @@ impl Staged {
             return Self::Unmarked;
         }
         let ordered = indices.values().copied().eq(0..indices.len());
+        if version == FORMAT && !ordered {
+            return Self::Converted(staged, slots);
+        }
         if !ordered {
             return Self::Unproved;
         }
@@ -1299,8 +1298,7 @@ impl WatermarkLog for FileLog {
     /// ahead of the reload; behind a raise or a record whose sync did not return, the format 3 file keeps that
     /// write's own crash outcomes until the record's directory sync returns, and a reload that returns the marks
     /// has made them durable. A record whose directory sync fails returns that error with the new file in place;
-    /// behind it the log stands outside this guarantee, as behind any failed writeback, and the next reload writes
-    /// the format 2 file's bytes back and syncs the directory without making the exchange again.
+    /// behind it the log stands outside this guarantee, as behind any failed writeback.
     ///
     /// The reload returns the record's error, with the format 3 file or the new one in place, and `NotFound` when
     /// the path names another file than the one it wrote once the directory is synced. Its record is the
@@ -1422,9 +1420,9 @@ impl FileLog {
         } = read;
         let table = match version == FORMAT {
             true => {
-                file.write_all_at(&bytes, 0)?;
-                file.sync_data()?;
-                crate::bind::Mappings::sync_in(&self.dir)?;
+                let renewed = Mappings::renewed_in(&self.dir, &self.name, &bytes, &file);
+                let file = renewed.map_err(unconverted)?;
+                owned(&file, owner)?;
                 Table {
                     file,
                     slots,
@@ -1487,7 +1485,6 @@ fn written(
     published: Published<'_>,
     owner: u32,
 ) -> io::Result<Table> {
-    use crate::bind::Mappings;
     if slots > MAX_SLOTS {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -1499,13 +1496,7 @@ fn written(
             Mappings::create_kept_in(dir, name, &bytes).map_err(|(error, _)| error)?
         }
     };
-    let meta = file.metadata()?;
-    if !private(&meta, owner) || meta.nlink() > 1 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "the recorded file is not the log's user's alone with mode 0600, or the file has a second name",
-        ));
-    }
+    owned(&file, owner)?;
     let indices = mark
         .marks
         .keys()
@@ -1548,6 +1539,17 @@ fn unconverted(error: io::Error) -> io::Error {
             .into_inner()
             .map_or_else(|| kind.into(), |cause| io::Error::new(kind, cause)),
         false => io::Error::new(kind, error),
+    }
+}
+
+fn owned(file: &File, owner: u32) -> io::Result<()> {
+    let meta = file.metadata()?;
+    match private(&meta, owner) && meta.nlink() <= 1 {
+        true => Ok(()),
+        false => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the recorded file is not the log's user's alone with mode 0600, or the file has a second name",
+        )),
     }
 }
 

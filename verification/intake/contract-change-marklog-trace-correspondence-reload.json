@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-marklog-trace-correspondence-reload",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record marklog-trace-correspondence states what the replayed code does at each open that the model has no step for. The clause on the reload now reads that the reload writes the file's bytes to a new file, exchanges it with the file read and syncs it and the directory, in place of a write of the bytes back over the file and a sync of the file and the directory. The bytes the replay reads back are the same, so no trace, no comparison and no test of the record changes, and the model text is unchanged.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "marklog-trace-correspondence",
+    "reason": "A directory sync that failed behind a whole replacement of the log can leave the new file's entry off the device, and a later sync of the unchanged entry can succeed. The reload now changes the entry ahead of its own sync. The added case soak::store::tests::a_shared_log_behind_a_failed_one_syncs_a_new_entry_ahead_of_its_first_mark reads the inode at the log's name ahead of each record step."
+  }
+}

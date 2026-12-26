@@ -172,6 +172,17 @@ fn encoded3(marks: &[(Entry, Mark, Observed)], slots: usize) -> Vec<u8> {
     format3(bodies, slots)
 }
 
+fn encoded2(marks: &[(Entry, Mark, Observed)], slots: usize) -> Vec<u8> {
+    let mut out = header(2, slots)[..SLOT].to_vec();
+    for index in 0..slots {
+        out.extend(match marks.get(index) {
+            Some((entry, mark, _)) => super::slot(index, *entry, mark),
+            None => super::sealed(index, [super::FREE]),
+        });
+    }
+    out
+}
+
 /// The committed files: this build's format 2 encoding of [`committed`], and the format 3 file of the same marks
 /// with their presences in a table of 64 slots, whose bytes the build that writes format 3 is to encode.
 const V2: &[u8] = include_bytes!("fixtures/watermark-v2.marks");
@@ -630,7 +641,7 @@ fn the_reload_of_a_format_3_file_leaves_a_whole_format_2_file_of_the_source_s_sl
     let again = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
     assert_eq!(again.as_ref(), Ok(&raised), "a reload of the format 2 file");
     let lengths = (std::fs::read(&path).unwrap().len(), inode(&path) == written);
-    assert_eq!(lengths, (SLOT * 71, true), "written back in place");
+    assert_eq!(lengths, (SLOT * 71, false), "a copy in the file's place");
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
@@ -691,7 +702,6 @@ fn the_reload_of_a_format_3_file_leaves_a_private_file_under_a_umask_that_narrow
             assert_eq!(mode(), 0o600, "the recorded file's mode");
             assert_eq!(next.load().map_err(kind).as_ref(), Ok(&expected));
             SCRIPT.set(None);
-            // The reload of the format 2 file writes in place and renames nothing.
             assert_eq!(
                 *renamed.borrow(),
                 [Some(0o600), Some(0o600)],
@@ -3250,6 +3260,24 @@ fn the_sweep_removes_a_format_3_stage_in_a_layout_its_writer_stages_and_keeps_an
             "a record's table with its marks against key order",
             encoded3(&reversed, 80),
             watermark(earlier).encode().unwrap(),
+            false,
+        ),
+        (
+            "a renewed log's file against key order beside the format 2 log of these marks",
+            encoded2(&reversed, 80),
+            encoded2(&marks, 80),
+            true,
+        ),
+        (
+            "a renewed log's file against key order beside a format 2 log of earlier marks",
+            encoded2(&reversed, 80),
+            encoded2(earlier, 80),
+            false,
+        ),
+        (
+            "a renewed log's file against key order beside these marks in another slot count",
+            encoded2(&reversed, 80),
+            encoded2(&marks, 82),
             false,
         ),
         (
