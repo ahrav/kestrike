@@ -1552,10 +1552,14 @@ judge scans is refused by its name, and one the checkout does not hold is passed
 The lane keeps Cargo's dependency record of each build in the evidence: `kani-list.d` behind the
 listing's build and `<stem>.d` behind each batch (`kani.d`, or `kani-N.d` for batch N). Cargo writes
 the record beside the library it builds, `kani/<target>/debug/libkestrike.d` of the lane's target
-directory, when a build finishes. The lane removes the `kani` directory of its target directory
-ahead of the listing, since Cargo's fingerprint compares file times and takes a build that an
+directory, when a build finishes. Each of the lanes `kani` and `kani-compare` takes an exclusive
+lock (`flock`) on the file `kani-target.lock` beside its target directory, ahead of provisioning,
+and holds it until the lane's shell exits; each command the lane starts inherits the lock's
+descriptor. Where the lock is held, the lane fails with the lock's path and builds nothing. Under
+the lock the lane removes the `kani` directory of its target directory,
+since Cargo's fingerprint compares file times and takes a build that an
 earlier run left there, from another checkout or behind a copy that keeps file times, as the build
-of this checkout's sources. It removes the record ahead of
+of this checkout's sources. The lane `kani` removes the record ahead of
 each batch, so the copy it keeps is that build's own and a batch whose build does not finish has
 no `.d` file. The target directory is `kani-target` under `RUNNER_TEMP`, or under `TMPDIR` or
 `/tmp` where that is unset. The lane resolves that name from the top and builds in the resolved

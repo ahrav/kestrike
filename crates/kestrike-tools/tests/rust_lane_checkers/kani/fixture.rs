@@ -260,7 +260,17 @@ impl BatchLane {
         overrides: &[(&str, &str)],
         ignored: &[libc::c_int],
     ) -> Command {
-        let mut command = kani_command(&self.lane, &self.top, options, &["kani", profile], &[]);
+        self.started(options, &["kani", profile], overrides, ignored)
+    }
+
+    fn started(
+        &self,
+        options: &[&str],
+        words: &[&str],
+        overrides: &[(&str, &str)],
+        ignored: &[libc::c_int],
+    ) -> Command {
+        let mut command = kani_command(&self.lane, &self.top, options, words, &[]);
         git_env(&mut command);
         for &signal in ignored {
             ignoring(&mut command, signal);
@@ -281,6 +291,13 @@ impl BatchLane {
 
     pub(super) fn run(&self, profile: &str, overrides: &[(&str, &str)]) -> Run {
         self.run_from(&[], profile, overrides, &[])
+    }
+
+    pub(super) fn compared(&self, harness: &str, overrides: &[(&str, &str)]) -> Run {
+        cleared(&self.lane.path("kani-runs.txt"));
+        let words = ["kani-compare", harness];
+        self.lane
+            .run_within(self.started(&[], &words, overrides, &[]), RUN)
     }
 
     pub(super) fn run_from(
@@ -398,6 +415,9 @@ fresh() {
         printf 'error: %s of an earlier build stands in the target directory\n' "${found[0]}" >&2
         exit 101
     }
+    [ -z "${STUB_LOCKS:-}" ] || {
+        if flock -n "$1.lock" true 2> /dev/null; then echo free; else echo held; fi >> "$STUB_LOCKS"
+    }
 }
 if [ "$1 ${2:-} ${3:-}" = 'kani --lib list' ]; then
     fresh "$CARGO_TARGET_DIR"
@@ -416,6 +436,7 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 printf '%s\n' "${names[*]}" >> "$STUB_KANI_LOG"
+fresh "$target"
 for name in "${names[@]}"; do
     [ "$name" != "${STUB_REBUILT:-}" ] || other=" ${STUB_TOP// /\\ }/crates/kestrike/src/lib.rs.orig"
     [ "$name" != "${STUB_UNBUILT:-}" ] || unbuilt=1

@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::PathBuf;
 use std::process::Command;
@@ -273,6 +274,78 @@ fn a_kani_run_removes_an_earlier_build_from_its_target_directory_ahead_of_the_li
              of the checkout's files"
         );
     }
+}
+
+#[test]
+fn a_comparison_removes_an_earlier_build_from_its_target_directory_ahead_of_its_first_arm() {
+    let fixture = BatchLane::new();
+    let libraries = earlier(&fixture);
+    let step = fixture.compared(&fixture.pr[0][0], &[]);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    for arm in ["without", "with"] {
+        assert_eq!(
+            read_file(&fixture.evidence.join(format!("compare-{arm}.exit"))),
+            "0\n",
+            "the stand-in's {arm} arm exits 101 beside a library of an earlier build"
+        );
+    }
+    for library in &libraries {
+        assert!(!exists(library), "{library:?}");
+    }
+}
+
+#[test]
+fn a_kani_lane_holds_its_target_directory_s_lock_and_refuses_a_directory_another_holds() {
+    let fixture = BatchLane::new();
+    let harness = fixture.pr[0][0].clone();
+    let target = fs::canonicalize(fixture.lane.dir())
+        .expect("the lane's directory resolves")
+        .join("kani-target");
+    let held = fs::File::create(fixture.lane.path("kani-target.lock")).expect("the lock opens");
+    // SAFETY: `flock` takes the descriptor of `held`, which stays open until the drop below.
+    let taken = unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    assert_eq!(taken, 0, "the premise: the case holds the lock");
+    let libraries = earlier(&fixture);
+    for compare in [false, true] {
+        let step = if compare {
+            fixture.compared(&harness, &[])
+        } else {
+            fixture.run("pr", &[])
+        };
+        assert_eq!(step.code, Some(1), "{compare} {step:?}");
+        assert_eq!(
+            fixture.lane.read("evidence/failure.txt"),
+            format!(
+                "the lock {0}.lock of the Kani target directory {0} is held: another Kani lane, \
+                 or a process that one left, builds there; wait for it to end, or set \
+                 RUNNER_TEMP or TMPDIR to another directory\n",
+                target.display()
+            ),
+            "{compare}"
+        );
+        assert!(
+            libraries.iter().all(|library| exists(library)),
+            "the lane removed a build from a directory whose lock it does not hold: {compare}"
+        );
+        assert!(
+            !exists(&fixture.evidence.join("provision.txt")) && fixture.ran().is_empty(),
+            "the lane went on without the lock: {compare}"
+        );
+    }
+    drop(held);
+    let locks = fixture.lane.path("locks.txt");
+    let logged = [("STUB_LOCKS", locks.to_str().expect("the path is UTF-8"))];
+    let step = fixture.run("pr", &logged);
+    assert_eq!(step.code, Some(0), "{step:?}");
+    let step = fixture.compared(&harness, &logged);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    let states = read_file(&locks);
+    let states: Vec<&str> = states.lines().collect();
+    assert_eq!(
+        states,
+        vec!["held"; 1 + fixture.pr.len() + 2],
+        "the listing, each batch and each arm of a comparison start under the lane's lock"
+    );
 }
 
 #[test]

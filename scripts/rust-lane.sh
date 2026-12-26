@@ -2124,7 +2124,7 @@ seconds_of() {
 # Clears the ambient compiler configuration, sets its caller's `root` and `jobs`, the latter from the default worker
 # count in its argument, provisions Kani and exports the environment of a Kani run.
 kani_setup() {
-  local survived target placed top
+  local survived target placed top lock code=0
   root="$HOME/.cache/kestrike-kani/$KANI"
   # Cargo replaces or wraps rustc, retargets and reflags a build from these
   # variables and from every config file it discovers under CARGO_HOME and the
@@ -2162,6 +2162,16 @@ kani_setup() {
   placed=$(realpath -m -- "$target") && top=$(pwd -P) || fail "the Kani target directory $target does not resolve"
   [[ "$placed/" != "$top"/* ]] \
     || fail "the Kani target directory $placed stands in the checkout $top; set RUNNER_TEMP or TMPDIR to a directory outside it"
+  # The lane holds an exclusive lock on `$placed.lock` until its shell exits, and each command it starts inherits
+  # the lock's descriptor. Under the lock the lane removes the `kani` directory, because Cargo judges a build
+  # fresh by file times.
+  { mkdir -p -- "$placed" && exec {lock}>> "$placed.lock"; } 2> /dev/null && [ -f "/proc/self/fd/$lock" ] \
+    || fail "the lane could not open $placed.lock, the lock of the Kani target directory $placed, as a file"
+  flock -n "$lock" 2> /dev/null || code=$?
+  [ "$code" -ne 1 ] \
+    || fail "the lock $placed.lock of the Kani target directory $placed is held: another Kani lane, or a process that one left, builds there; wait for it to end, or set RUNNER_TEMP or TMPDIR to another directory"
+  [ "$code" -eq 0 ] || fail "flock exited $code on $placed.lock, the lock of the Kani target directory $placed; the lane needs flock on PATH"
+  (trap - ERR; set +h; command -p rm -rf -- "$placed/kani")
   step provision deadline 40m bash scripts/rust-lane.sh kani-toolchain
   export KANI_HOME="$root/home" PATH="$root/bin:$PATH" KANI_TARGET="$placed"
   # Two malloc arenas keep kani-driver's resident set about 1 GiB lower at
@@ -2244,7 +2254,6 @@ kani() {
   # `cargo kani list` builds the package under Kani and writes kani-list.json in its directory. The lane removes that
   # file first, so the listing it judges is the one this step wrote.
   [ "$listed" -eq 0 ] || rm -f crates/kestrike/kani-list.json
-  [ "$listed" -eq 0 ] || (trap - ERR; set +h; command -p rm -rf -- "$KANI_TARGET/kani")
   [ "$listed" -eq 0 ] \
     || step list deadline 20m env -C crates/kestrike CARGO_TARGET_DIR="$KANI_TARGET" cargo kani --lib list --format json
   [ "$listed" -eq 0 ] || [ -f crates/kestrike/kani-list.json ] || fail "cargo kani --lib list wrote no kani-list.json"

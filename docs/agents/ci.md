@@ -1378,8 +1378,10 @@ when the step's test selection or the nightly pin changes.
   `kani-N.end` and `kani-N.d` for batch N. The `.d` file is the dependency
   record Cargo wrote beside the library of the batch's build, and
   `kani-list.d` is that record of the listing's build
-  ([The Kani judge](tools.md#the-kani-judge)). The lane removes the builds
-  of earlier runs from the target directory ahead of the listing and the
+  ([The Kani judge](tools.md#the-kani-judge)). Under an exclusive lock on
+  its target directory, which `kani-compare` takes as well, the lane removes
+  the builds of earlier runs from that directory ahead of provisioning, and
+  it removes the
   record ahead of each batch, so a batch whose build does
   not finish writes no `.d` file. The tool `lane-supervise`
   writes the end file, which states
