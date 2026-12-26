@@ -1026,7 +1026,7 @@
   {"case": "a_committed_deploy_guide_reads_roll_due_as_a_bound_that_only_capturing_and_rolling_duties_end",
    "document": "docs/runbooks/failover/RB-route-deploy.md",
    "region": [{"cells": "handoff-due", "cell": 4}],
-   "in": ["An owner whose duties hold a capture policy and a roll cap starts the bound roll itself once its local checks hold, which need a record that names a standby or states `Instance` or `Attached` reach",
+   "in": ["An owner whose duties hold a capture policy and a roll cap starts the bound roll itself once its local checks hold, which need a record that names a standby, or one that states `Instance` or `Attached` reach beside a composition of the next start and a tenure whose open is the least period old",
           "an idle capture pass (`roll_starts` in `host/duties_roll.rs`)",
           "while the owner's entry reads `entries.roll_due` true, or reads `entries.roll_active` true with no earlier check of the admission refusing first (`owner_ready` in `failover/rollout/gate.rs`",
           "An owner whose duties hold no capture policy or no roll cap starts no bound roll",
