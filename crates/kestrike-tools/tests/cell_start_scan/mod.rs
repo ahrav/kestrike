@@ -7,6 +7,7 @@
 //! call's tokens as items. The two definition cases check by syntax alone that the head form's `head_form!` in `binding.rs`
 //! expands to its call's tokens and that the start form's in `binding_start.rs` expands to nothing.
 
+mod library;
 mod planted;
 mod rows;
 mod scan;
@@ -25,6 +26,13 @@ use syn::visit::{self, Visit};
 
 const LIMIT: usize = 4 << 20;
 const FORMS: [&str; 2] = ["binding.rs", "binding_start.rs"];
+
+fn library() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike/src")
+}
+
+/// The cell's directory, relative to the library's sources.
+const CELL: &str = "storage/device/spdk/hardware_tests/cell/";
 
 fn cell() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -537,6 +545,7 @@ fn the_spawner_the_scan_credits_by_its_path_makes_its_one_start_under_its_own_gu
         "use crate::bind::fixture::spawn_quiet",
         "quiet spawn_quiet",
         "run child::run_through quiet",
+        "child_only child::marked",
         " type child::ExactChild",
         "spawn child::ExactChild::spawn_through quiet",
         "spawn_under child::ExactChild::spawn_under_through quiet",

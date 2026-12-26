@@ -287,7 +287,7 @@ fn commanded(
     )?;
     let what = Text::from("acceptance record");
     let data = hit_gate::read_file(&path("--record", RECORD), Form::Text, &what, None)?;
-    let record = hit_gate::parse(&data, &what)?;
+    let record = hit_gate::parse_unique(&data, &what)?;
     match word {
         "check" => {
             let (gates, unrun) = check(&record, &ctx)?;
@@ -310,7 +310,7 @@ fn commanded(
         .get("--inputs")
         .expect("the reader requires `--inputs` of `judge`");
     let raw = hit_gate::read_file(Path::new(given), Form::Text, &what, None)?;
-    let inputs = hit_gate::parse(&raw, &what)?;
+    let inputs = hit_gate::parse_unique(&raw, &what)?;
     let (record_sha256, inputs_sha256) =
         (Text::from(hexdigest(&data)), Text::from(hexdigest(&raw)));
     drop((data, raw));

@@ -532,7 +532,8 @@ fn an_exit_first_seen_after_the_deadline_counts_as_an_exit() {
 
 /// A signal recorded once the deadline has passed but before the wait's poll reads the record is read by
 /// that poll, which reads the record before the clock: the delivery is spent, so the stop's grace runs to
-/// its end and only a further signal would end it early.
+/// its end and only a further signal would end it early. The child's start counts in the run's 15 seconds
+/// and in the 30 seconds to the watch of its worker.
 #[test]
 fn a_signal_recorded_by_the_deciding_poll_keeps_the_grace() {
     let scratch = Scratch::new("weaken-after-deadline");
