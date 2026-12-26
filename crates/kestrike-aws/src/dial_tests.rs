@@ -716,7 +716,7 @@ fn a_probe_reads_nothing_from_the_socket_and_ends_at_the_tcp_transport() {
 #[derive(Debug)]
 struct Holding {
     below: Drained<Scripted>,
-    held: Option<Vec<u8>>,
+    answer: Option<Result<Vec<u8>, io::ErrorKind>>,
 }
 
 impl Transport for Holding {
@@ -729,8 +729,10 @@ impl Transport for Holding {
     }
 
     fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
-        let Some(held) = self.held.take() else {
-            return self.below.await_input(timeout);
+        let held = match self.answer.take() {
+            None => return self.below.await_input(timeout),
+            Some(Err(kind)) => return Err(ureq::Error::Io(kind.into())),
+            Some(Ok(held)) => held,
         };
         let buffers = self.below.buffers();
         buffers.input_append_buf()[..held.len()].copy_from_slice(&held);
@@ -745,18 +747,20 @@ impl Transport for Holding {
 
 #[test]
 fn a_layer_that_answers_a_probe_from_what_it_holds_reads_as_closed() {
-    for held in [&b"unasked"[..], &b""[..]] {
+    let owed_write_timed_out = Err(io::ErrorKind::TimedOut);
+    for answer in [Ok(&b"unasked"[..]), Ok(&b""[..]), owed_write_timed_out] {
         let probing = Arc::new(AtomicBool::new(false));
         let transport = Holding {
             below: drained(Scripted::new(64, [], true), &probing),
-            held: Some(held.to_vec()),
+            answer: Some(answer.map(<[u8]>::to_vec)),
         };
         let mut whole = Whole { transport, probing };
-        assert!(!whole.is_open(), "{held:?}");
+        assert!(!whole.is_open(), "{answer:?}");
         assert!(!whole.probing.load(Ordering::SeqCst));
+        let held = answer.unwrap_or_default();
         assert_eq!(whole.buffers().input(), held);
         whole.buffers().input_consume(held.len());
-        assert!(whole.is_open(), "{held:?}");
+        assert!(whole.is_open(), "{answer:?}");
     }
 }
 
