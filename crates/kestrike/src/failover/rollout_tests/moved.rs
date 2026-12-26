@@ -179,6 +179,27 @@ fn a_moved_exit_in_a_stale_report_charges_its_host_nothing() {
 }
 
 #[test]
+fn a_record_that_names_another_shard_than_the_fact_that_holds_it_ends_no_planned_exit() {
+    let mut world = World::new();
+    handed(&mut world, 3, 1, 2, ExitStatus::Withdrawn);
+    let foreign = ShardRecord {
+        shard: shard(4),
+        ..world.records[&shard(3)]
+    };
+    let gate = gate_with(2, 2);
+    let mut observation = world.observation();
+    let own = gate.flight(&observation);
+    assert_eq!((own.hosts.contains(&host(1)), own.transfers), (false, 0));
+    let fact = (observation.shards.iter_mut()).find(|fact| fact.shard == shard(3));
+    fact.unwrap().record = Some(&foreign);
+    let flight = gate.flight(&observation);
+    assert_eq!(
+        (flight.hosts.contains(&host(1)), flight.transfers),
+        (true, 1)
+    );
+}
+
+#[test]
 fn a_live_exit_or_roll_reported_behind_a_moved_exit_holds_its_host() {
     let mut world = World::new();
     handed(&mut world, 3, 1, 2, ExitStatus::Withdrawn);

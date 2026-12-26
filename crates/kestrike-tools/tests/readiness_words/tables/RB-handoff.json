@@ -834,7 +834,7 @@
           "let planned = entry.withdrawal == Some(Withdrawal::Planned);",
           ".and_then(ActivatedEpoch::new)",
           ".is_some_and(|reached| (record.generation, reached.get()) > (generation, epoch.get()));",
-          "record.owner != host && above",
+          "record.shard == entry.shard && record.owner != host && above",
           "waits && planned && passed"]},
   {"case": "a_committed_handoff_decision_carries_the_first_fact_behind_busy_and_marks_a_receipt",
    "document": "crates/kestrike/src/failover/rollout/gate.rs",
