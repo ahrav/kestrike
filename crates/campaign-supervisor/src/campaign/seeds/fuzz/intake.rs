@@ -1937,24 +1937,8 @@ impl Session<'_> {
             build: &last.build,
             provenance: same.then_some(&self.worker.provenance),
         };
-        let mut directories = Vec::new();
-        for name in run.names().map_err(held)? {
-            let text = name.to_string_lossy();
-            let canonical = |number: &str| {
-                let parsed = number.parse::<u64>();
-                parsed.is_ok_and(|parsed| parsed.to_string() == number)
-            };
-            let worker = text.strip_prefix('w').is_some_and(canonical);
-            let known = (worker || text == "merge") && !refused(&text);
-            let known = known.then(|| Name::new(&text));
-            let Some(known) = known.flatten() else {
-                continue;
-            };
-            if let Found::Directory(_) = run.found(&known).map_err(held)? {
-                directories.push(name);
-            }
-        }
-        directories.sort();
+        let mut directories = artifact_directories(&run)?;
+        directories.retain(|name| !refused(&name.to_string_lossy()));
         for name in directories {
             let failure = Failure::new("campaign", &[], &run, &name)?;
             let failure = failure.under(self.root, &["runs", &number]);
@@ -2025,6 +2009,54 @@ impl Session<'_> {
             "runs/{number} gives another entry than the directory this run made"
         )))
     }
+}
+
+fn canonical(number: &str) -> bool {
+    let parsed = number.parse::<u64>();
+    parsed.is_ok_and(|parsed| parsed.to_string() == number)
+}
+
+fn artifact_directories(run: &HeldDir) -> Result<Vec<OsString>, Error> {
+    let mut directories = Vec::new();
+    for name in run.names().map_err(held)? {
+        let text = name.to_string_lossy();
+        let worker = text.strip_prefix('w').is_some_and(canonical);
+        let known = (worker || text == "merge").then(|| Name::new(&text));
+        let Some(known) = known.flatten() else {
+            continue;
+        };
+        if let Found::Directory(_) = run.found(&known).map_err(held)? {
+            directories.push(name);
+        }
+    }
+    directories.sort();
+    Ok(directories)
+}
+
+/// `unfiled` returns, as `runs/N/NAME` in sorted order, each artifact
+/// directory under `root` that holds a failure's file.
+pub(super) fn unfiled(root: &HeldDir) -> Result<Vec<String>, Error> {
+    let Some(runs) = directory(root, OsStr::new("runs"))? else {
+        return Ok(Vec::new());
+    };
+    let mut holding = Vec::new();
+    for number in runs.names().map_err(held)? {
+        let text = number.to_string_lossy();
+        let run = Name::new(&text).filter(|_| canonical(&text));
+        let Some(Found::Directory(_)) =
+            run.map(|run| runs.found(&run)).transpose().map_err(held)?
+        else {
+            continue;
+        };
+        let run = entered(&runs, &number)?;
+        for name in artifact_directories(&run)? {
+            if failing(&entered(&run, &name)?)? {
+                holding.push(format!("runs/{text}/{}", name.to_string_lossy()));
+            }
+        }
+    }
+    holding.sort();
+    Ok(holding)
 }
 
 #[cfg(test)]

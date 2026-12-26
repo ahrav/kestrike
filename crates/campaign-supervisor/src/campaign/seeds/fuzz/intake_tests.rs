@@ -864,7 +864,59 @@ fn the_257th_key_is_stored_under_other_and_pauses_the_root() {
         "{:?}",
         next.as_ref().err()
     );
+    let unfiled = "; failure files that have no line stand in runs/0/w1";
+    assert!(
+        matches!(&next, Err(Error::Held(reason)) if reason.ends_with(unfiled)),
+        "{:?}",
+        next.as_ref().err()
+    );
     assert_eq!(snapshot(&plan.root), before);
+}
+
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn a_worker_that_the_stop_of_a_full_key_table_ended_is_taken_in_with_its_failure() {
+    let _processes = processes();
+    let host = Delegation::new("intake-full-stop");
+    let case = Case::new();
+    let mut plan = plan(&case, 2);
+    plan.seconds = 30;
+    let fuzz = format!(
+        "case $artifacts in\n\
+         */w1) printf j > \"$artifacts/first-failure.input\"\n\
+         printf '%s\\n' 'the claim of w1' > \"$artifacts/first-failure.claim\"\n\
+         while :; do sleep 0.05; done;;\n\
+         */w0) while [ ! -e w1/first-failure.claim ]; do sleep 0.05; done\n{};;\n\
+         esac\n{PASSING}",
+        failing("i", "the claim of w0")
+    );
+    let worker = worker(&case, "worker.sh", &fuzz, COPYING);
+    let locked = claim(&plan.root).unwrap();
+    let session = started(&plan, &worker, PEN, &locked).unwrap();
+    let full = (0..KEYS).map(|key| (format!("key {key}"), 1));
+    session.filing.lock().unwrap().record.keys.extend(full);
+    let ran = session.fuzzed(&host.root()).unwrap();
+    assert_eq!(ran.ending, "key table full");
+    let ended = |output: &str| {
+        let ended = ran.workers.iter().find(|ended| ended.output == output);
+        let ended = ended.unwrap_or_else(|| panic!("no {output}"));
+        let filed = ended.filed.as_ref();
+        (
+            ended.stopped,
+            filed.map(|filed| (filed.key.as_str(), filed.rerun)),
+        )
+    };
+    assert_eq!(
+        ended("w0.stderr"),
+        (false, Some((OTHER, Some("unreproduced"))))
+    );
+    assert_eq!(ended("w1.stderr"), (true, Some((OTHER, None))));
+    assert_eq!(count(&plan.root, OTHER), Some(2));
+    assert_eq!(
+        names(&session.directory.join("w1")),
+        ["first-failure.claim", "first-failure.input"]
+    );
+    assert_eq!(findings(&plan.root).len(), 1);
 }
 
 /// A run killed between a worker's failure and its intake leaves the

@@ -1359,9 +1359,17 @@ fn opened<'a>(
         ));
     }
     if intake::known(root, super::OTHER)? {
+        let unfiled = intake::unfiled(root)?;
+        let unfiled = match unfiled.is_empty() {
+            true => String::new(),
+            false => format!(
+                "; failure files that have no line stand in {}",
+                unfiled.join(", ")
+            ),
+        };
         return Err(Error::Held(format!(
             "the root holds a failure past its {} keys; keep it as the record and start a \
-             new root with its corpus",
+             new root with its corpus{unfiled}",
             super::KEYS
         )));
     }
@@ -1895,6 +1903,13 @@ impl Session<'_> {
                 if count >= FAILED {
                     let _ = self.stop.set("failed workers");
                 }
+            } else if one.stopped
+                && intake::failing(&failure.artifacts)?
+                && intake::known(self.root, super::OTHER)?
+            {
+                let filed =
+                    self.intake(&self.base(), &self.origin(), &failure, Some((pen, slot)))?;
+                one.filed = Some(filed);
             }
             ended.push(one);
             if !failed {
