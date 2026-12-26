@@ -4133,6 +4133,24 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_it_is_gi
         behind_held,
         "the start behind a refused open stands behind the last accepted one, start 4"
     );
+    let round = Given {
+        instant: Some(Instant::PrefixUncertified),
+        ..Given::default()
+    };
+    let refused = ahead(&cycle, &round).unwrap_err();
+    assert!(
+        refused.ends_with("it is given stream rounds 1"),
+        "{refused}"
+    );
+    cycle.started(6);
+    opened(&cycle, 6, Opened::Cold);
+    assert_eq!(super::commands::armed(&exercise(&cycle), &round), 0);
+    assert_eq!(ahead(&cycle, &round), Ok(()));
+    assert_eq!(
+        admitted(&cycle),
+        [false; 4],
+        "the one round of `prefix-uncertified` sizes the tenure"
+    );
 }
 
 #[test]

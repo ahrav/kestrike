@@ -24,7 +24,8 @@
 //!   unchanged, in the order they were asked, but for one: in a cycle whose damage record is of the kind
 //!   `journal-blocks-uncertified`, [`Tap`] returns a miss in the place of an error answer to the read of a key
 //!   that the record names and that has a ledger row above its stated end ([`overwritten`]). An error answer
-//!   serves no byte. One for any other key, and any in another cycle, ends the standing check with no result.
+//!   serves no byte. One for any other key, one behind the check's own refill and any in another cycle ends the
+//!   standing check with no result.
 //! - ROW-BEHIND-ACK: the stream of `fill` and the refills of `reuse` append a ledger row only behind the owner's
 //!   acknowledgment under the open record's session. `reuse` and `check`, whose cell's check refills a key
 //!   that missed, each exit 2 ahead of their connection where the session of the last start's open wrote an
@@ -127,7 +128,7 @@ use super::super::cell::state;
 use super::super::cell::tools::{Clock, Printed};
 use super::super::cell::units::{Live, Stopped, Systemd, Units, ended};
 use super::commands::usage;
-use super::damage::{self, Behind, overwritten};
+use super::damage::{self, Behind};
 use super::instants::{self, Armed, Given, Instant, Record};
 
 /// The period at which a command reads the state directory for the owner's record.
@@ -738,7 +739,7 @@ pub(super) fn filling_with<C: Call>(
             // The instant's one round behind the pattern, with no pause between two refills.
             (0, Some(Instant::PrefixUncertified)) => {
                 let round = Given {
-                    rounds: 1,
+                    rounds: given.streamed(),
                     pace_ms: 0,
                     ..*given
                 };
@@ -974,7 +975,8 @@ impl Interrupted {
     /// `halved` holds the start's record to the count of acknowledged acts at which a watch over `keys` keys is
     /// armed, half of them, as [`instants::Watch::armed`] reads it: a hold's record and a record that names a
     /// range are each written by an armed watch alone, on a turn that counts no fewer acknowledged acts than
-    /// the turn that armed it. `reuse` and `check` call it with their exercise's count of keys, which the
+    /// the turn that armed it. The watch of `prefix-uncertified` is armed behind more, every act of its fill, so
+    /// the half is a lower bound there. `reuse` and `check` call it with their exercise's count of keys, which the
     /// owner's command hands its watch, for each interrupted start whose record they read.
     ///
     /// # Errors
@@ -1368,9 +1370,9 @@ pub(crate) fn reusing<C: Call>(
 
 /// The keys the standing check read, those of them whose first answer was a miss, the session of its first
 /// reply, whether the open it connected behind was refused, so that the owner it reads is an adopted one,
-/// each refill that its owner acknowledged: the key, the version and the reply's session, and, in the order
-/// read, the keys whose read ended in an error answer that [`Tap`] returned as a miss, which are none of the
-/// missed ones.
+/// each refill that its owner acknowledged: the key, the version and the reply's session, the keys that
+/// [`overwritten`] named ahead of the reads, and, in the order read, those of them whose first read ended in an
+/// error answer, which are none of the missed ones.
 #[derive(Default)]
 struct Reads {
     read: BTreeSet<u64>,
@@ -1378,17 +1380,17 @@ struct Reads {
     session: Option<u64>,
     adopted: bool,
     refilled: Vec<(u64, u64, u64)>,
+    overwritten: BTreeSet<u64>,
     unreadable: Vec<u64>,
 }
 
 /// `Tap` is the `Call` the standing check reads through. It hands each request to its connection and returns
-/// the reply unchanged, but for an error answer to the read of a key of `overwritten`, which it returns as a miss
-/// and notes. It notes the key of each read whose first answer is a miss and each refill that the owner
-/// acknowledges.
+/// the reply unchanged, but for an error answer to the first read of a key that [`Reads`] holds as overwritten,
+/// which it returns as a miss and notes. It notes the key of each read whose first answer is a miss and each
+/// refill that the owner acknowledges.
 struct Tap<'n, C> {
     call: C,
     reads: &'n RefCell<Reads>,
-    overwritten: BTreeSet<u64>,
 }
 
 impl<C: Call> Call for Tap<'_, C> {
@@ -1400,12 +1402,9 @@ impl<C: Call> Call for Tap<'_, C> {
         if first && reply.replied == Replied::Miss {
             reads.missed.insert(request.key);
         }
-        let excused = request.op == Op::Get && self.overwritten.contains(&request.key);
-        if excused && reply.replied == Replied::Error {
+        if first && reply.replied == Replied::Error && reads.overwritten.contains(&request.key) {
             reply.replied = Replied::Miss;
-            if first {
-                reads.unreadable.push(request.key);
-            }
+            reads.unreadable.push(request.key);
         }
         if request.op == Op::Fill && reply.replied == Replied::Acked {
             let refill = (request.key, request.version, reply.session);
@@ -1413,6 +1412,22 @@ impl<C: Call> Call for Tap<'_, C> {
         }
         Ok(reply)
     }
+}
+
+/// `overwritten` names the keys whose read behind `opening`, the open of start `last`, can end in the owner's error:
+/// those that [`Behind::excused`] names, by `ledger` as it stands ahead of the standing check's reads and refills. It
+/// names none in a cycle of another kind than `journal-blocks-uncertified`, and none where the cycle's records are
+/// refused: an error answer then ends the standing check, and a check that reads on tells the refusal behind its
+/// reads.
+fn overwritten(base: &Base, (last, opening): (u64, &Opening), ledger: &Ledger) -> BTreeSet<u64> {
+    let dir = base.state.as_path();
+    let excused = || {
+        let behind = Behind::read(dir, base, last)?.ok_or("no damage")?;
+        let interrupted = Interrupted::all(dir, base, (last, opening))?;
+        let above = behind.killed(&interrupted, ledger)?.ok_or("no kill")?;
+        Ok::<_, String>(behind.excused(&above, ledger))
+    };
+    excused().unwrap_or_default()
 }
 
 /// `written` holds a reuse record's counts to those a `reuse` writes. [`tried`] counts a key as read ahead of its
@@ -1596,7 +1611,9 @@ pub(super) struct Stream {
 /// an ask's number, a number that is not held to the fill's own ask; the reuse
 /// record covers fewer ranges than the record names and names no hit with other bytes, at which
 /// a reuse ends; or the instant is `streaming` and the interrupted session's rows behind the stream's `acts`
-/// number the stream's rounds times its `refilled` keys, so the kill interrupted no refill.
+/// number the stream's rounds times its `refilled` keys, so the kill interrupted no refill. A start that was held
+/// at `prefix-uncertified` is no result here either: its cycle is judged behind the damage that its hold is for,
+/// and a `damage` that failed behind its first write leaves blocks zeroed with no record.
 pub(super) fn unreached(
     interrupted: &Interrupted,
     reused: Option<&Reused>,
@@ -1605,6 +1622,11 @@ pub(super) fn unreached(
 ) -> Option<String> {
     let (start, instant) = (interrupted.ordinal, interrupted.instant()?);
     let word = instant.word();
+    if instant == Instant::PrefixUncertified {
+        return Some(format!(
+            "start {start} was armed with {word}, and no damage record of the cycle stands behind it"
+        ));
+    }
     let Some(record) = &interrupted.record else {
         return Some(format!(
             "start {start} was armed with {word} and its owner left no record"
@@ -2567,7 +2589,8 @@ fn judged(
         // reason to withhold a result.
         let withheld = behind.unmade().or(unplaced).or(beyond);
         let withheld = withheld.filter(|_| stood(&result).is_none());
-        report["damage"] = behind.ruled(&opening, (ledger, missed), killed.as_ref(), &mut result);
+        let above = killed.as_ref().map(|above| (above, &reads.overwritten));
+        report["damage"] = behind.ruled(&opening, (ledger, missed), above, &mut result);
         if killed.is_some() {
             report["damage"]["unreadable"] = json!(reads.unreadable);
         }
@@ -3158,19 +3181,18 @@ pub(crate) fn checking<C: Call>(
     let unended_fill = Cell::new(false);
     let tapped = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
         reads.borrow_mut().adopted = opening.open == Opened::Refused;
-        let mut excused = BTreeSet::new();
         if let (Opened::Warm | Opened::Cold, Some(session)) = (opening.open, opening.session) {
             let ledger = scanned(exercise)?;
             if let Some(why) = unended(pattern, &ledger, session) {
                 unended_fill.set(true);
                 return Err(format!("{why}\n{USAGE}"));
             }
-            excused = overwritten(&exercise.base, (start, opening), &ledger);
+            let excused = overwritten(&exercise.base, (start, opening), &ledger);
+            reads.borrow_mut().overwritten = excused;
         }
         connect(exercise, pattern, opening).map(|call| Tap {
             call,
             reads: &reads,
-            overwritten: excused,
         })
     };
     let mut handed = None;

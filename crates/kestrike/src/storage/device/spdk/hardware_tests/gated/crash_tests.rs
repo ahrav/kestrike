@@ -838,11 +838,7 @@ impl<C: Call> Call for Changing<'_, C> {
     }
 }
 
-pub(super) fn check_with(
-    exercise: &Exercise,
-    miss: Option<u64>,
-    ordinal: u64,
-) -> (i32, Value, Value) {
+fn check_with(exercise: &Exercise, miss: Option<u64>, ordinal: u64) -> (i32, Value, Value) {
     let seen = Seen {
         boot: None,
         host_time: false,
@@ -1883,9 +1879,9 @@ fn check_behind(exercise: &Exercise, behind: impl FnOnce()) -> (i32, String) {
 
 /// A connection that passes each call through and answers the read of one key with a hit of the stated bytes at
 /// version 0, which the standing check resolves to the issued version whose content the bytes equal.
-pub(super) struct Stale<C> {
-    pub(super) call: C,
-    pub(super) hit: Option<(u64, Vec<u8>)>,
+struct Stale<C> {
+    call: C,
+    hit: Option<(u64, Vec<u8>)>,
 }
 
 impl<C: Call> Call for Stale<C> {

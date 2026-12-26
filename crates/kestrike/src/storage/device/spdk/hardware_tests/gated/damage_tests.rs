@@ -24,12 +24,11 @@ use super::super::cell::units::{Live, Units};
 use super::commands_tests::Lingering;
 use super::crash::{Interrupted, checking, filled};
 use super::crash_tests::{
-    Cycle, SESSION, Stale, armed, check, check_with, driven, fill, held_record, rows_of, tagged,
-    tenure,
+    Cycle, SESSION, armed, check, driven, fill, held_record, rows_of, tagged, tenure,
 };
 use super::damage::{
-    Account, Behind, Damage, Kind, Place, UNACCOUNTED, Volume, chosen, damage_command, damaging,
-    owing, refused, served,
+    Account, Behind, Damage, Kind, Place, Reads, UNACCOUNTED, Volume, chosen, damage_command,
+    damaging, owing, refused, served, tail, tail_damaged,
 };
 use super::hold_tests::Scratch;
 use super::instants::{Flight, Given, Instant, Record, line, recorded};
@@ -216,14 +215,42 @@ fn idle() -> Lingering {
     Lingering::default()
 }
 
-/// `check` over a connection that answers the reads of `key` with a hit of `bytes`, whatever the owner answers.
-fn check_hitting(exercise: &Exercise, key: u64, bytes: Vec<u8>) -> (i32, String) {
+/// A connection that answers each read of `key` as `replied`, whatever the owner answers.
+struct Answering<C> {
+    call: C,
+    key: u64,
+    replied: Replied,
+}
+
+impl<C: Call> Call for Answering<C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let mut reply = self.call.call(request)?;
+        if (request.op, request.key) == (Op::Get, self.key) {
+            reply.replied = self.replied.clone();
+        }
+        Ok(reply)
+    }
+}
+
+/// `check` over a connection that answers the reads of `key` as `replied`.
+fn check_answering(exercise: &Exercise, key: u64, replied: Replied) -> (i32, String) {
     let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
         let call = commands::remote(exercise, acts, opening)?;
-        let hit = Some((key, bytes));
-        Ok(Stale { call, hit })
+        Ok(Answering { call, key, replied })
     };
     check_over(exercise, (commands::answering, connect))
+}
+
+/// `check` over a connection that answers the reads of `key` with a hit of `bytes` at version 0, which the standing
+/// check resolves to the issued version whose content they equal.
+fn check_hitting(exercise: &Exercise, key: u64, bytes: Vec<u8>) -> (i32, String) {
+    let hit = Replied::Hit {
+        version: 0,
+        bytes,
+        at_us: None,
+        judged_error: false,
+    };
+    check_answering(exercise, key, hit)
 }
 
 /// `check` over `seams`: whether an owner listens, and the connection to it.
@@ -358,7 +385,7 @@ fn each_kind_takes_the_unit_at_its_place_and_inside_the_exercise_s_bytes() {
         }
     };
     let taken = |kind, record: &ShardRecord, cap: u64| {
-        let (place, offset) = chosen(kind, (record, &layout), None, cap * 4096).ok()?;
+        let (place, offset) = chosen(kind, (record, &layout), cap * 4096).ok()?;
         let number = match place {
             Place::Unit { unit, .. } => unit.into(),
             Place::Block { lsn, .. } => lsn,
@@ -384,6 +411,61 @@ fn each_kind_takes_the_unit_at_its_place_and_inside_the_exercise_s_bytes() {
         let taken = taken(kind, &record(suffix, units), cap);
         assert_eq!(taken, place, "{kind:?}: {suffix:?}, {units:?}, {cap}");
     }
+    // Behind a kill: the region's 16 places hold blocks 8 to 23 at once, and its last unit is unit 32.
+    let hold = |session, (persisted, head)| {
+        let mut hold = held_record("prefix-uncertified", (0, 0), &[]);
+        hold.session = session;
+        (hold.journal.persisted, hold.journal.head) = (persisted, head);
+        hold
+    };
+    let first = Some((9 + 8 + 12) * 4096);
+    let tails = [
+        (9, (4, 8, 12), (13, 23), 33, first),
+        (9, (4, 8, 12), (13, 24), 33, None),
+        (9, (4, 8, 12), (13, 23), 32, None),
+        (9, (4, 8, 12), (12, 23), 33, None),
+        // A checkpoint whose cut lies above the stated end.
+        (9, (4, 13, 12), (14, 15), 33, None),
+        (8, (4, 8, 12), (13, 23), 33, None),
+    ];
+    for (session, suffix, journal, cap, offset) in tails {
+        let (record, hold) = (record(suffix, None), hold(session, journal));
+        let taken = tail((&record, &layout), &hold, cap * 4096).ok();
+        let taken = taken.map(|(_, offset)| offset);
+        assert_eq!(taken, offset, "{session}: {suffix:?}, {journal:?}, {cap}");
+    }
+    // Blocks 30 to 33 lie at the region's last two places and its first two.
+    let record = record((24, 0, 30), None);
+    let suffix = record.ancestry.as_slice()[0];
+    let reads = Reads {
+        record: &record,
+        layout: &layout,
+        reader: 11,
+    };
+    let path = laid.scratch.path().join("prefix");
+    let zeroed = |written| {
+        std::fs::write(&path, vec![0xff_u8; 33 * IO_UNIT]).unwrap();
+        let mut options = std::fs::OpenOptions::new();
+        let file = options.read(true).write(true).open(&path).unwrap();
+        let (mut volume, of) = (Volume::over(file), (&suffix, 33, written));
+        let row = tail_damaged(&mut volume, Kind::BlocksUncertified, &reads, of);
+        let bytes = std::fs::read(&path).unwrap();
+        let zero = |unit: &[u8]| unit.iter().all(|byte| *byte == 0);
+        let units = bytes.chunks(IO_UNIT).map(zero);
+        let zeroed: Vec<usize> = (0..)
+            .zip(units)
+            .filter(|(_, zero)| *zero)
+            .map(|(at, _)| at)
+            .collect();
+        (row.ok(), zeroed)
+    };
+    let row = Some("block-header".to_owned());
+    assert_eq!(zeroed(30), (row, vec![17, 18, 31, 32]));
+    assert_eq!(
+        zeroed(31),
+        (None, vec![]),
+        "block 30 is written and fails its reader"
+    );
 }
 
 #[test]
@@ -709,7 +791,8 @@ struct Cut {
 
 impl Cut {
     /// The lane can certify the whole prefix while the owner is parked, which leaves no written block above the end:
-    /// the cycle is then run again.
+    /// the cycle is then run again. An owner that never holds, since the lane certified ahead of its last turn, ends
+    /// the fill at its limit and fails the case.
     fn new() -> Self {
         let cut = (0..8).find_map(|_| Self::held());
         cut.expect("a hold whose prefix the lane leaves above the store's end")
@@ -783,7 +866,7 @@ fn read_each(exercise: &Exercise, acts: &Acts) -> Vec<(u64, Replied)> {
 }
 
 #[test]
-fn damage_behind_a_kill_zeroes_the_blocks_above_the_store_s_end_and_each_owed_key_reads_exact() {
+fn damage_behind_a_kill_zeroes_the_blocks_above_the_store_s_end_and_names_the_keys_behind_it() {
     let mut cut = Cut::new();
     let (stated, head) = (cut.stated, cut.hold.journal.head);
     let volume = cut.laid.volume(&marker(MARKER));
@@ -813,58 +896,11 @@ fn damage_behind_a_kill_zeroes_the_blocks_above_the_store_s_end_and_each_owed_ke
             false => assert!(unit == was, "unit {at} changed"),
         }
     }
-    cut.laid.land(&volume);
-    let (acts, filled) = (cut.laid.cycle.acts.clone(), cut.laid.filled());
-    assert!(
-        filled.iter().any(|key| !cut.above.contains(key)),
-        "an owed key"
-    );
-    let exercise = cut.laid.cycle.exercise.clone();
-    let (second, read) = cut
-        .laid
-        .start((2, &cut.given), |_| read_each(&exercise, &acts));
-    assert_eq!(second.open, Opened::Warm);
-    for (key, replied) in read {
-        let owed = filled.contains(&key) && !cut.above.contains(&key);
-        match replied {
-            Replied::Hit { bytes, .. } => {
-                let exact = acts.intact(key, acts.issued(key), &bytes);
-                assert!(exact && filled.contains(&key), "key {key}");
-            }
-            other => assert!(!owed, "key {key}: {other:?}"),
-        }
-    }
-}
-
-/// A connection that answers each read of `key` as `replied`, whatever the owner answers.
-struct Answering<C> {
-    call: C,
-    key: u64,
-    replied: Replied,
-}
-
-impl<C: Call> Call for Answering<C> {
-    fn call(&mut self, request: Request) -> Result<Reply, String> {
-        let mut reply = self.call.call(request)?;
-        if (request.op, request.key) == (Op::Get, self.key) {
-            reply.replied = self.replied.clone();
-        }
-        Ok(reply)
-    }
-}
-
-/// `check` over a connection that answers the reads of `key` as `replied`.
-fn check_answering(exercise: &Exercise, key: u64, replied: Replied) -> (i32, String) {
-    let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-        let call = commands::remote(exercise, acts, opening)?;
-        Ok(Answering { call, key, replied })
-    };
-    check_over(exercise, (commands::answering, connect))
 }
 
 /// The refills behind the stated end each take the extent that the one ahead of them freed, so the entry that the
-/// recovery restores for a named key can lie over another key's object: the owner's own answers here hold an error for
-/// each such key.
+/// recovery restores for a named key can lie over another key's object. The owner's own answer to its read is then an
+/// error, which the plain check here passes as it passes the one that a connection gives in the owner's place.
 #[test]
 fn a_check_behind_the_zeroed_tail_passes_a_miss_and_an_error_of_a_named_key_and_no_other_error() {
     let mut cut = Cut::new();
@@ -881,11 +917,19 @@ fn a_check_behind_the_zeroed_tail_passes_a_miss_and_an_error_of_a_named_key_and_
     let exercise = cut.laid.cycle.exercise.clone();
     let dir = exercise.base.state.clone();
     let (second, ()) = cut.laid.start((2, &cut.given), |_| {
-        let errors: Vec<u64> = (read_each(&exercise, &acts).into_iter())
-            .filter(|(_, replied)| *replied == Replied::Error)
-            .map(|(key, _)| key)
-            .collect();
-        assert!(errors.iter().all(|key| cut.above.contains(key)));
+        for (key, replied) in read_each(&exercise, &acts) {
+            let live = filled.contains(&key);
+            match replied {
+                Replied::Hit { bytes, .. } => {
+                    assert!(
+                        live && acts.intact(key, acts.issued(key), &bytes),
+                        "key {key}"
+                    );
+                }
+                Replied::Miss => assert!(!live || cut.above.contains(&key), "key {key}"),
+                other => assert!(cut.above.contains(&key), "key {key}: {other:?}"),
+            }
+        }
         let rows = || {
             let book = Book::open(&dir, &exercise.header()).unwrap();
             book.unwrap().0.lines.len()
@@ -899,8 +943,11 @@ fn a_check_behind_the_zeroed_tail_passes_a_miss_and_an_error_of_a_named_key_and_
         };
         let written = rows();
         ruled(check(&exercise), (true, "warm"), "opened warm");
-        assert_eq!(listed("unreadable"), errors, "in the order read");
         assert_eq!(rows(), written, "the check refilled nothing");
+        let damage = dir.join(record_name("damage", 1));
+        std::fs::remove_file(&damage).unwrap();
+        assert_eq!(check(&exercise), none(), "a hold and no damage record");
+        std::fs::write(&damage, line(&record)).unwrap();
         // The verdict, and the lists of the report that hold the key.
         let judged = |key, replied, ok, code, lists: &[&str]| {
             let checked = check_answering(&exercise, key, replied);
@@ -920,6 +967,8 @@ fn a_check_behind_the_zeroed_tail_passes_a_miss_and_an_error_of_a_named_key_and_
         let owes = "check:missed-fill";
         judged(named, miss.clone(), true, "opened warm", &["named"]);
         judged(named, error, true, "opened warm", &["unreadable"]);
+        let mismatched = check_answering(&exercise, named, Replied::Mismatched);
+        assert_eq!(mismatched, none(), "an answer that is no error");
         judged(owed, miss.clone(), false, owes, &["unnamed"]);
         unjudged(owed);
         judged(gone, miss.clone(), true, "opened warm", &[]);
@@ -928,7 +977,7 @@ fn a_check_behind_the_zeroed_tail_passes_a_miss_and_an_error_of_a_named_key_and_
         let recorded_as = |change: &dyn Fn(&mut Damage)| {
             let mut record = record.clone();
             change(&mut record);
-            std::fs::write(dir.join(record_name("damage", 1)), line(&record)).unwrap();
+            std::fs::write(&damage, line(&record)).unwrap();
         };
         // A record that names a key with no row above the end lifts nothing.
         recorded_as(&|record| record.keys.push(owed));
@@ -943,6 +992,17 @@ fn a_check_behind_the_zeroed_tail_passes_a_miss_and_an_error_of_a_named_key_and_
             record.suffix.as_mut().unwrap().certified = 0;
         });
         ruled(intact(), (false, "warm"), "check:2");
+        // A fill that the recovered owner acknowledged is one it must serve.
+        recorded_as(&|_| ());
+        let (_, opening) = last_open(&exercise, &exercise.snapshot().unwrap()).unwrap();
+        let book = Book::open(&dir, &exercise.header());
+        let (ledger, mut book) = book.unwrap().unwrap();
+        let row = *ledger.last(named).unwrap();
+        let refill = book.append(Op::Fill, row.key, row.version, opening.session.unwrap());
+        refill.unwrap();
+        drop(book);
+        judged(named, Replied::Miss, false, UNACCOUNTED, &["unnamed"]);
+        unjudged(named);
     });
     assert_eq!(second.open, Opened::Warm);
 }
@@ -1007,14 +1067,35 @@ fn a_key_is_owed_by_rows_at_or_below_the_stated_end_and_excused_by_one_above_it_
     };
     for (rows, keys, missed, code, named) in cases {
         let (ledger, behind) = (rows_of(rows), behind(tail, keys));
-        let killed = behind.killed(&[start(Some(hold(&[1, 2, 3])))], &ledger);
-        let killed = killed.unwrap().expect("a killed session");
-        let mut result = json!({"ok": true, "reason_code": warm});
+        let above = behind.killed(&[start(Some(hold(&[1, 2, 3])))], &ledger);
+        let above = above.unwrap().expect("a killed session");
+        let excused = behind.excused(&above, &ledger);
         let missed = missed.iter().copied().collect();
-        let report = behind.ruled(&opening, (&ledger, &missed), Some(&killed), &mut result);
-        let read = (&result["reason_code"], &report["named"]);
-        assert_eq!(read, (&json!(code), &json!(named)), "{rows:?}, {missed:?}");
-        assert_eq!(result["ok"], code == warm);
+        let judged = |open, ok: bool, reason: &str| {
+            let mut result = json!({"ok": ok, "reason_code": reason});
+            let killed = Some((&above, &excused));
+            let opening = Opening {
+                open,
+                ..opening.clone()
+            };
+            let report = behind.ruled(&opening, (&ledger, &missed), killed, &mut result);
+            (
+                result["reason_code"].clone(),
+                report["named"].clone(),
+                result["ok"] == true,
+            )
+        };
+        let read = (json!(code), json!(named), code == warm);
+        assert_eq!(
+            judged(Opened::Warm, true, warm),
+            read,
+            "{rows:?}, {missed:?}"
+        );
+        // A failure of the standing check stays, whatever the misses are.
+        for (open, standing) in [(Opened::Cold, "check:3"), (Opened::Refused, "check:open")] {
+            let (code, _, ok) = judged(open, false, standing);
+            assert_eq!((code, ok), (json!(standing), false));
+        }
     }
     let mut flying = hold(&[1, 2, 3]);
     flying.in_flight = Some(Flight {

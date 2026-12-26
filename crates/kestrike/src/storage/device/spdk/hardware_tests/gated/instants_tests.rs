@@ -2023,8 +2023,8 @@ fn a_prefix_hold_waits_for_every_act_and_a_written_block_above_the_certified_end
     // Two keys, so half of the first fills are acknowledged with the first act.
     let watch = Watch::of(&dir, &base, (1, 2), held, park).unwrap();
     let acts = super::sizing::Pattern {
-        fills: 3,
-        invalidations: 0,
+        fills: 2,
+        invalidations: 1,
     };
     let _watching = watching(watch.arming(acts));
     let tenure = Handed {

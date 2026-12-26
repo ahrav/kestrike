@@ -117,6 +117,16 @@ impl Instant {
     pub(crate) fn held(self) -> bool {
         self != Self::Streaming
     }
+
+    /// The rounds of refills that a fill of this instant sends behind the pattern, which size its tenure: `stream`
+    /// beside `streaming`, one beside `prefix-uncertified` and none beside the others.
+    fn rounds(self, stream: u64) -> u64 {
+        match self {
+            Self::Streaming => stream,
+            Self::PrefixUncertified => 1,
+            Self::PayloadWrite | Self::SuffixWrite => 0,
+        }
+    }
 }
 
 impl TryFrom<String> for Instant {
@@ -249,13 +259,10 @@ impl Given {
         [INSTANT, ROUNDS, PACE].map(Reader::name).to_vec()
     }
 
-    /// The rounds of the stream that sizes the tenure: `rounds` beside `streaming`, and 0 beside every other
-    /// instant.
+    /// The rounds of refills that size the tenure, as [`Instant::rounds`] states them, and 0 beside no instant.
     pub(crate) fn streamed(&self) -> u64 {
-        match self.instant {
-            Some(Instant::Streaming) => self.rounds,
-            _ => 0,
-        }
+        self.instant
+            .map_or(0, |instant| instant.rounds(self.rounds))
     }
 
     /// `streams` holds the stream of a `streaming` start to its domain, as [`stream_admitted`] does; a held
@@ -271,12 +278,10 @@ impl Given {
         }
     }
 
-    /// The refills that the fill of this instant sends behind `acts`: for each key that [`refilled`] counts,
-    /// `rounds` beside `streaming`, one beside `prefix-uncertified`, and 0 beside every other instant. `None`
-    /// where the count passes `u64`.
+    /// The refills that the fill of this instant sends behind `acts`: [`Given::streamed`]'s rounds for each key that
+    /// [`refilled`] counts. `None` where the count passes `u64`.
     pub(crate) fn refills(&self, acts: &Pattern) -> Option<u64> {
-        let once = u64::from(self.instant == Some(Instant::PrefixUncertified));
-        self.streamed().max(once).checked_mul(refilled(acts))
+        self.streamed().checked_mul(refilled(acts))
     }
 }
 
@@ -295,7 +300,8 @@ pub(crate) fn refilled(acts: &Pattern) -> u64 {
 /// `recorded` returns an error that names the record and none of its text: for an entry it cannot read, for text
 /// that is no JSON object, for a record of another form, run, cycle or ordinal, for one that lacks a member of `T`
 /// or holds one outside it, and for text that is another than `line`'s rendering of the record read (padded or
-/// on several lines, a member twice, members in another order, an absent member that reads as none).
+/// on several lines, a member twice, members in another order, an absent member that reads as none, unless the
+/// rendering leaves that member out, as it does [`Record::ends`]).
 pub(crate) fn recorded<T: DeserializeOwned + Serialize>(
     dir: &Path,
     kind: &str,
@@ -392,10 +398,10 @@ pub(crate) fn earlier(
 }
 
 /// `same_stream` holds the start that comes next in `dir` to the stream of the start it stands behind. It accepts
-/// `given` where [`earlier`] finds no such start, and where `given` streams the rounds that start's armed record
-/// states: none where that start holds no armed record or the record of a held instant. An accepted start that
+/// `given` where [`earlier`] finds no such start, and where `given` streams the rounds that start was armed with,
+/// as [`Instant::rounds`] states them: none where that start holds no armed record. An accepted start that
 /// was given an instant holds its armed record, since its owner's command lodges the record ahead of its tenure.
-/// It compares the rounds alone: they size a tenure, and a held word and a pace size none.
+/// It compares the rounds alone: they size a tenure, and a word with no rounds and a pace size none.
 ///
 /// # Errors
 ///
@@ -407,8 +413,9 @@ pub(crate) fn same_stream(dir: &Path, base: &Base, given: &Given) -> Result<(), 
     let Some((before, _)) = earlier(dir, base, last.saturating_add(1))? else {
         return Ok(());
     };
-    let armed = Armed::read(dir, base, before)?.and_then(|armed| armed.rounds);
-    let (armed, given) = (armed.unwrap_or(0), given.streamed());
+    let armed = Armed::read(dir, base, before)?;
+    let armed = armed.map_or(0, |armed| armed.instant.rounds(armed.rounds.unwrap_or(0)));
+    let given = given.streamed();
     if armed == given {
         return Ok(());
     }
@@ -759,7 +766,7 @@ pub(crate) struct Record {
     pub(crate) reuse: Option<Reuse>,
     /// The sample of the journal's end of each acknowledged act, in the acknowledgments' order. A hold at
     /// `prefix-uncertified` alone states it: every other record has no such member.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) ends: Option<Vec<u64>>,
 }
 
