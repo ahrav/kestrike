@@ -338,7 +338,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "RDone",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "Stage::Ending(status) =>", "digest": "9d1e4cb4a8a8fea752dd54f800cc0ad8581c3cc9fae6c14865421807d62debea"}
+        {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "Stage::Ending(status) =>", "digest": "9eb145697f66aaa2f339d52a7bdac9d5c46fbea636eef24ee1d2e8f62b440b70"}
       ],
       "note": "The scan delivers `ReadEvent::Done` once for an ending read and keeps the record until its last command's terminal, so no chunk follows. A complete read is the model's `r.chunks = Chunks`, a cancel or a deadline its `Deadlines`, and a read quiesced by `Volume::close` or a device stop its `stop # \"running\"`. A read that ends `Quiesced` on an open volume because serving authority refused it or its submit, a lost volume, a device error, a short read and a header or chunk mismatch also reach `Ending` in the code and have no model disjunct. A record of no payload completes in the code with no chunk, where the model's read always takes `Chunks` chunks."
     },
@@ -763,7 +763,7 @@
       "anchors": [
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::RecoveryMutation => \"recovery-mutation\","},
         {"path": "crates/kestrike/src/storage/recovery/delta_replay.rs", "quote": "pub fn patch(", "digest": "2ddf40c5f7d5a5bd7cd9048fe575016a4f7bce937ec49b9f39ee2bd83d6b2153"},
-        {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "pub(super) fn convert(job: Convert) -> Converted", "digest": "8321ab178b24cf5cc7926757d71a5c0fb6ee7a1048921380143c65dd48720b6a"},
+        {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "pub(super) fn convert(job: Convert) -> Converted", "digest": "e472152d6f236de254865cb1764219568e351d0a9811f7682310a1b83cd6b1fa"},
         {"path": "crates/kestrike/src/storage/portable/recovery.rs", "quote": "pub(crate) fn retained(&self, pair: (u64, u32)) -> Result<u32, Withheld>", "digest": "bc3a0360395f22627b8f884d866483315c4ba64d9dc97b50c13cd9b17923fd71"},
         {"path": "crates/kestrike/src/storage/publish.rs", "quote": "fn publish_from<P: Platform, B: Binding>(", "digest": "5a77ab942b8647810c43961f8d59c50fdee3dc032e10f1eade284a31fdb95585"},
         {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "fn publish(&mut self)", "digest": "5ebb8b9bc1a6af8946f7b7e461ba0e7c57c54171add464c9abae4893f8c6a300"},
