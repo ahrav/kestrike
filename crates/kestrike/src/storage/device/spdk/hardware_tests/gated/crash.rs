@@ -396,12 +396,14 @@ impl Drop for Ended<'_> {
 /// under the lock of `limit`, which the fill holds from its reading of the wait's start until the limit stands: a
 /// record that finds no limit there was read ahead of that wait.
 /// Beside a held instant it refuses a matching record that counts fewer acknowledged acts than a watch over `keys`
-/// keys is armed behind, as [`halfway`] reads it, and beside `streaming` a matching record that names a range: no
-/// owner writes either one. It refuses such a record ahead of its look at the limit and of its take of the word.
+/// keys is armed behind, as [`halfway`] reads it, and beside `streaming` a matching record that names a range or
+/// counts fewer acts than the fill asked behind. It refuses a matching record of either that states another act in
+/// flight than [`flown`] admits. No owner writes one of these. It refuses such a record ahead of its look at the
+/// limit and of its take of the word.
 /// It returns `Ok(false)` with no line written when `done` is raised while `sent` is unset: the fill wrote no
 /// request of an act whole, whatever record stands for its start. It returns `Ok(false)` with no line written as
-/// well where it read a matching record behind the limit, and where that record finds `word` closed: by a call's
-/// error, or by the fill's end.
+/// well where it read a matching record behind the limit, and where that record finds `word` closed: by a call
+/// that ended with no acknowledgment, or by the fill's end.
 ///
 /// # Errors
 ///
@@ -429,13 +431,18 @@ pub(super) fn watched(
             false => None,
         };
         if let Some(record) = read {
+            flown(&record, ordinal)?;
             if instant.held() {
                 halfway(&record, ordinal, keys)?;
-            } else if !record.ranges.is_empty() {
+            } else if !record.ranges.is_empty() || record.acked < asks_behind(keys) {
                 return Err(format!(
-                    "{} names a range, and a watch beside {} records none",
+                    "{} answers the fill's ask with {} ranges behind {} acknowledged acts, and an owner beside {} \
+                     answers it with none, behind {} or more",
                     record_name("instant", ordinal),
-                    instant.word()
+                    record.ranges.len(),
+                    record.acked,
+                    instant.word(),
+                    asks_behind(keys)
                 ));
             }
             let limit = limit.lock().unwrap();
@@ -477,6 +484,30 @@ fn halfway(record: &Record, ordinal: u64, keys: u64) -> Result<(), String> {
         record.acked,
         keys / 2
     ))
+}
+
+/// `flown` admits `record`, the owner's record of start `ordinal`, where it states no act in flight, a fill or an
+/// invalidation: the owner's wire counts those two in flight and no other act.
+///
+/// # Errors
+///
+/// `flown` returns an error for a record with another act in flight, which names the record and none of its text.
+fn flown(record: &Record, ordinal: u64) -> Result<(), String> {
+    let counted = [Op::Fill.word(), Op::Invalidate.word()];
+    match &record.in_flight {
+        Some(flight) if !counted.contains(&flight.op.as_str()) => Err(format!(
+            "{} states an act in flight that is neither a fill nor an invalidation, and an owner's record states \
+             one of those two alone",
+            record_name("instant", ordinal)
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The count of acknowledged acts behind which a streaming fill of `keys` keys asks for the owner's record. The
+/// owner counts an act ahead of its acknowledgment's reply, so its answer to that ask counts as many or more.
+fn asks_behind(keys: u64) -> u64 {
+    (keys / 2).max(1)
 }
 
 /// `refill` sends the fill of `key` at `version` and appends its ledger row behind the owner's acknowledgment.
@@ -761,7 +792,7 @@ pub(super) fn filling_with<C: Call>(
     let (sent, word) = (&noted.sent, &noted.word);
     let limit = &Mutex::new(None);
     let unrelayed = &noted.lost;
-    let half = (exercise.keys / 2).max(1);
+    let half = asks_behind(exercise.keys);
     let ask = (given.instant == Some(Instant::Streaming)).then_some((at, half, asking));
     let any_launch = Base {
         launch: None,
@@ -948,15 +979,8 @@ impl Interrupted {
         }
         let armed = Armed::read(dir, base, ordinal)?;
         let name = record_name("instant", ordinal);
-        // The owner's wire counts a fill or an invalidation in flight and no other act.
-        let flown = record.as_ref().and_then(|record| record.in_flight.as_ref());
-        if let Some(flight) = flown
-            && ![Op::Fill.word(), Op::Invalidate.word()].contains(&flight.op.as_str())
-        {
-            return Err(format!(
-                "{name} states an act in flight that is neither a fill nor an invalidation, and an owner's \
-                 record states one of those two alone"
-            ));
+        if let Some(record) = &record {
+            flown(record, ordinal)?;
         }
         let hold = record.as_ref().filter(|record| record.ask.is_none());
         if let Some(hold) = hold {

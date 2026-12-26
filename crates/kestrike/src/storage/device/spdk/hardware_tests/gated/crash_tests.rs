@@ -11891,29 +11891,44 @@ fn a_watcher_relays_a_record_read_a_microsecond_inside_the_limit_of_the_fill_s_w
 }
 
 /// The watcher refuses a record that fits its fill and that no owner writes: a hold that counts one acknowledged act
-/// fewer than half of the keys, behind which an owner arms its watch, and a streaming answer that names a range,
-/// which an armed watch alone takes. It ends with an error, prints no line and leaves the word open. The same hold
-/// at half of the keys and the same answer with no range are relayed.
+/// fewer than half of the keys, behind which an owner arms its watch, a hold with a `get` in flight, which the
+/// owner's wire counts nowhere, a streaming answer that names a range, which an armed watch alone takes, with a
+/// fill in flight or none, and a streaming answer that counts one act fewer than the fill asked behind. It ends
+/// with an error, prints no line and leaves the word open. The same hold at half of the keys, the same answer with
+/// no range at the count of the ask, and each with a fill in flight, are relayed.
 #[test]
-fn a_watcher_refuses_a_hold_behind_fewer_acts_than_half_of_the_keys_and_a_streaming_answer_that_names_a_range()
+fn a_watcher_refuses_a_record_that_fits_its_fill_and_that_no_owner_writes_and_relays_the_same_record_as_one_writes_it()
  {
     let half = KEYS / 2;
     let (bare, ranged): (&[[u64; 2]], &[[u64; 2]]) = (&[], &[[4096, 8192]]);
+    let (held, streaming) = (Instant::PayloadWrite, Instant::Streaming);
+    let (fill, get) = (Some(Op::Fill), Some(Op::Get));
     let rows = [
+        (held, half - 1, None, bare, Some("is armed behind 4")),
+        (held, half, get, bare, Some("neither a fill nor")),
+        (held, half, None, bare, None),
+        (held, half, fill, bare, None),
+        (streaming, half, None, ranged, Some("with 1 ranges")),
+        (streaming, half, fill, ranged, Some("with 1 ranges")),
         (
-            Instant::PayloadWrite,
+            streaming,
             half - 1,
+            None,
             bare,
-            Some("is armed behind 4"),
+            Some("behind 3 acknowledged"),
         ),
-        (Instant::PayloadWrite, half, bare, None),
-        (Instant::Streaming, half, ranged, Some("names a range")),
-        (Instant::Streaming, half, bare, None),
+        (streaming, half, None, bare, None),
+        (streaming, half, fill, bare, None),
     ];
-    for (instant, acked, ranges, refusal) in rows {
+    for (instant, acked, flies, ranges, refusal) in rows {
         let cycle = Cycle::new();
         let mut record = fitting(instant, ranges);
         (record.acked, record.owed) = (acked, acked);
+        record.in_flight = flies.map(|op| super::instants::Flight {
+            op: op.word().to_owned(),
+            key: 0,
+            version: 1,
+        });
         let name = record_name("instant", 1);
         state::publish(cycle.dir(), &name, line(&record).as_bytes()).unwrap();
         let read = Record::read(cycle.dir(), cycle.base(), 1);
@@ -11924,7 +11939,7 @@ fn a_watcher_refuses_a_hold_behind_fewer_acts_than_half_of_the_keys_and_a_stream
         );
         let word = std::sync::OnceLock::new();
         let (relayed, out, open) = last_turn(&cycle, instant, &word, (None, &clock_us));
-        let row = format!("{instant:?}, {acked} acts, {ranges:?}: {relayed:?}: {out}");
+        let row = format!("{instant:?}, {acked} acts, {flies:?}, {ranges:?}: {relayed:?}: {out}");
         assert_eq!(out.contains("INSTANT"), refusal.is_none(), "{row}");
         assert_eq!(
             (out.is_empty(), open),
