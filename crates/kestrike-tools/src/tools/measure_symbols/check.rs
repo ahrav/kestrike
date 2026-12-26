@@ -94,13 +94,16 @@ pub(super) fn judged<'r>(rows: &'r [Row]) -> Vec<(&'r str, &'static str)> {
     if !placed().any(|row| row.name() == "main") {
         refused.push(("main", "the table defines no function main"));
     }
-    let crate_defined = placed().any(|row| {
+    let of_crate = |row: &&Row| {
         rust(row.name())
             .and_then(mangled::paths)
             .is_some_and(|paths| CRATES.contains(&paths[0].crate_name.as_str()))
-    });
-    if !crate_defined {
+    };
+    if !placed().any(|row| of_crate(&row)) {
         refused.push(("kestrike", "the table defines no function of the crate"));
+    } else if !placed().any(|row| row.local() && of_crate(&row)) {
+        let why = "the table defines no local function of the crate";
+        refused.push(("kestrike", why));
     }
     refused
 }

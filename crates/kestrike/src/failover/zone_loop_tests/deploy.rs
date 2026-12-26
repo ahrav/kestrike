@@ -64,7 +64,7 @@ use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::storage::store::sim::MemLog;
 use crate::storage::store::{Client, Key, Store, WatermarkLog};
 
-use super::actuate::Cell as Actuated;
+use super::actuate::{Cell as Actuated, Stalled};
 use super::directory::{host_key, instance};
 use super::observe::{Fixture, S, START, ZONE, entry, error, in_use, volume};
 use super::replace::{receipt, warning};
@@ -396,6 +396,31 @@ fn an_admitted_transfer_sends_one_request_to_the_owner_bound_to_its_record_and_n
         )
         .is_err()
     );
+}
+
+#[test]
+fn a_deploy_phase_whose_clock_reads_a_tick_past_its_survey_delivers_nothing_and_keeps_its_action() {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    let command = zone.handoff(7);
+    zone.fixture.zone.command(command).unwrap();
+    let gate = StandbyGate::qualified();
+    for _ in 0..4 {
+        zone.publish();
+        let survey = zone.survey();
+        one_gate_answer(&zone.fixture.zone, &survey, zone.now_us);
+        let clock = Stalled::new(zone.now_us, Some(zone.now_us + 10 * S));
+        let world = &mut zone.fixture.world;
+        (zone.fixture.zone)
+            .actuate(&gate, &survey, clock, world)
+            .unwrap();
+        zone.now_us += 10 * S;
+    }
+    assert!(zone.fixture.world.requests.is_empty());
+    assert_eq!(zone.unreleased(), 1);
+    zone.step();
+    assert_eq!(zone.requests().len(), 1);
 }
 
 fn unknown_delivery_failures() -> (Vec<&'static str>, Vec<Sequence>) {
@@ -1114,6 +1139,76 @@ fn a_reopened_phase_keeps_the_queued_commands_and_a_resend_past_the_progress_bou
         Err(crate::failover::zone_loop::deploy::OpenRefusal::RetryWindow)
     );
     assert_eq!(zone.unreleased(), 1);
+}
+
+#[test]
+fn an_open_whose_longest_life_is_at_most_one_tick_is_refused_and_leaves_the_phase_closed() {
+    use crate::failover::zone_loop::deploy::OpenRefusal;
+    let mut zone = Zone::new();
+    let gate = StandbyGate::qualified();
+    let with_life =
+        |life_us: u64| Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, life_us).unwrap();
+    let refused = (zone.fixture.zone).open_served(&gate, with_life(10 * S), deadline(), 100);
+    assert_eq!(
+        (refused, zone.fixture.zone.rebuilt()),
+        (Err(OpenRefusal::Life), None),
+        "a longest life of one tick: an authorization taken on one tick has ended by the next"
+    );
+    let opened = (zone.fixture.zone).open_served(&gate, with_life(10 * S + 1), deadline(), 100);
+    assert_eq!((opened, zone.fixture.zone.rebuilt()), (Ok(()), Some(false)));
+}
+
+#[test]
+fn a_start_under_a_finite_authorization_sends_its_restart_inside_the_longest_life() {
+    fn until(zone: &Zone, until_us: u64) -> Command {
+        match zone.start() {
+            Command::Start {
+                release,
+                authorization,
+            } => Command::Start {
+                release,
+                authorization: crate::failover::rollout::Authorization {
+                    until_us,
+                    ..authorization
+                },
+            },
+            other => other,
+        }
+    }
+    let life_us = 60 * S;
+    let mut zone = Zone::new();
+    for number in 1..=zone.fixture.hosts {
+        zone.fixture.digests.insert(number, OLD);
+    }
+    let gate = StandbyGate::qualified();
+    let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, life_us).unwrap();
+    let opened = (zone.fixture.zone).open_served(&gate, bounds, deadline(), 100);
+    assert_eq!(opened, Ok(()));
+    zone.rebuild(Vec::new());
+    zone.step();
+    let beyond = until(&zone, zone.now_us + life_us + 1);
+    zone.fixture.zone.command(beyond).unwrap();
+    zone.step();
+    let refused = zone.fixture.zone.deployed().unwrap().clone();
+    assert_eq!(
+        refused.decisions,
+        [Decision::Refused(Reason::Authorization)],
+        "one microsecond beyond the longest life above the deciding tick's clock"
+    );
+    let inside = until(&zone, zone.now_us + life_us);
+    zone.fixture.zone.command(inside).unwrap();
+    zone.step();
+    let started = zone.fixture.zone.deployed().unwrap().clone();
+    assert_eq!(started.decisions, [Decision::Accepted]);
+    for _ in 0..2 {
+        zone.step();
+    }
+    let kinds: Vec<Kind> = zone.requests().iter().map(|request| request.kind).collect();
+    assert_eq!(
+        kinds,
+        [Kind::Restart],
+        "the restart's first copy reaches the sink while the authorization is current"
+    );
 }
 
 /// A later directory omits the zone's one shard, whose stored record still names its owner. The loop's view holds
