@@ -127,7 +127,7 @@ fn shape() -> Shape {
 fn the_duties_own_passes_name_new_checkpoints_of_the_tenure_by_publishes_off_the_owner_s_thread() {
     let setup = owner_setup();
     let shape = shape();
-    let plan = Plan::new(&shape, 24, 8).unwrap();
+    let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
     let arena = shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, &shape);
     let stop = AtomicBool::new(false);
@@ -183,7 +183,7 @@ fn the_duties_own_passes_name_new_checkpoints_of_the_tenure_by_publishes_off_the
 fn a_tenure_that_spent_its_checkpoint_slots_ends_as_a_fault() {
     let setup = owner_setup();
     let shape = shape();
-    let plan = Plan::new(&shape, 24, 3).unwrap();
+    let plan = Plan::new(&shape, &[24], 24, 3).unwrap();
     assert_eq!(plan.layout.slots, 3);
     let arena = shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, &shape);
@@ -213,7 +213,7 @@ fn a_tenure_that_spent_its_checkpoint_slots_ends_as_a_fault() {
 #[test]
 fn a_boot_clock_that_does_not_read_ends_the_tenure_behind_its_driver_s_stop() {
     let shape = shape();
-    let plan = Plan::new(&shape, 24, 8).unwrap();
+    let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
     let arena = shape.arena(TestPlatform::heap(4096));
     let unread = "the boot clock does not read".to_owned();
     let first = Err(Cut::new(unread.clone()));
@@ -257,7 +257,7 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
         state.join(format!("{STORE_DIR}.retiring")),
     );
     let shape = shape();
-    let plan = Plan::new(&shape, 24, 8).unwrap();
+    let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
     let arena = shape.arena(TestPlatform::heap(4096));
     let stop = AtomicBool::new(true);
     let refused = |doubled: Doubled, arena, change: fn(&mut Sim<'_>), named: &str| {
@@ -308,7 +308,7 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
         record: Some(Record::parse(few.as_bytes()).unwrap()),
         ..shape.clone()
     };
-    let few = Plan::new(&few, 24, 8).unwrap();
+    let few = Plan::new(&few, &[24], 24, 8).unwrap();
     let burst = "table depth: 7 for 5 commands beside a write and a burst of 8";
     let mut rig = Sim::shaped(&arena, &shape);
     rig.depth = 7;
@@ -373,7 +373,7 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
 #[test]
 fn a_host_local_record_that_changed_behind_the_checks_refuses_the_connect() {
     let shape = shape();
-    let plan = Plan::new(&shape, 24, 8).unwrap();
+    let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
     let arena = shape.arena(TestPlatform::heap(4096));
     let stood = local_record();
     let key = stood.pair().key;
@@ -417,7 +417,7 @@ fn a_host_local_record_that_changed_behind_the_checks_refuses_the_connect() {
 #[test]
 fn a_tenure_returns_behind_its_driver_s_stop_and_a_failed_stop_reads_unproven() {
     let shape = shape();
-    let plan = Plan::new(&shape, 24, 8).unwrap();
+    let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
     let arena = shape.arena(TestPlatform::heap(4096));
     let conflict = DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
     for (status, fails) in [

@@ -258,8 +258,7 @@ where
     if held != Ok(adapter.pair()) {
         return Err(Cut::new(format!("the local record: {held:?}")));
     }
-    let (pools, limits) = (rig.arena().config(), adapter.limits());
-    plan.carried((rig.cap(), &rig.planner()), pools, limits)
+    plan.carried((rig.cap(), &rig.planner()), rig.arena(), adapter.limits())
         .map_err(Cut::new)?;
     let state = local.lock.directory().anchored();
     if condemned_at_draw(&state)? {
@@ -369,10 +368,12 @@ where
     checked(rig, adapter, (plan, &local))?;
     let limits = adapter.limits();
     let (bounds, periods) = timed(limits)?;
-    let storage = plan.storage().map_err(Cut::new)?;
     let (arena, planner) = (rig.arena(), rig.planner());
     let responses = arena.config().pool(PoolKind::ReadResponse).count;
     let config = plan.endpoint(responses).map_err(Cut::new)?;
+    let storage = plan.storage().map_err(Cut::new)?;
+    plan.attachable(&storage, arena, (&planner, limits))
+        .map_err(Cut::new)?;
     let lock = local.lock;
     let (mut client, (shard, host, namespace)) =
         crate::soak::gated_client(lock).map_err(Cut::new)?;
