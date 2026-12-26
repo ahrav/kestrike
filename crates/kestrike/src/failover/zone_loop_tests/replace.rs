@@ -1041,7 +1041,7 @@ pub(super) fn peer_flip(
     let mut peer = peer(cell);
     let peers = cell.fixture.directory().peers();
     let gate = StandbyGate::qualified();
-    let witness = peer.displacement(&gate, shard(1), target, spare, &peers)?;
+    let witness = peer.displacement(&gate, shard(1), target, spare, &peers, &[])?;
     let listings = witness.emptied([S, 2 * S]);
     let timing = Settle {
         requested: 0,
@@ -1195,6 +1195,7 @@ pub(super) fn open_at(
         held: false,
         released,
         fence: None,
+        judged: None,
     };
     reconciler_client(cell.store())
         .create(Key::Replacement(lost.shard), open.clone())
@@ -3306,6 +3307,7 @@ fn a_receipt_past_the_next_generation_takes_no_effect() {
         held: false,
         released: false,
         fence: None,
+        judged: None,
     };
     let mut client = reconciler_client(cell.store());
     client
@@ -3349,6 +3351,7 @@ fn a_superseded_issued_receipt_alarms_on_the_next_loss() {
         held: false,
         released: false,
         fence: None,
+        judged: None,
     };
     let mut client = reconciler_client(cell.store());
     client
@@ -3880,6 +3883,7 @@ fn one_slot_under(superseded: bool, mut config: ZoneConfig) -> OneSlot {
     config.replacements_inflight_max = 2;
     let mut cell = Cell::with(2, 3, true, config.validate().unwrap());
     cell.run_until(200, Cell::designated);
+    cell.fixture.waiting = false;
     let before = [cell.shard(1), cell.shard(3)];
     let owner = before[0].owner;
     assert_eq!(before[1].owner, owner);
@@ -4962,6 +4966,42 @@ fn a_debt_ends_on_the_second_report_of_one_boot_that_lists_its_volume_under_a_kn
             replace_hosts(&later),
             free,
             "survey {round} behind the count"
+        );
+    }
+}
+
+/// The final entry of a hold on a collided or metadata-failed load lists its volume as every entry of that volume
+/// does: beside a known attachment gauge, the second report of one boot that holds such an entry of the debt's
+/// volume ends the debt, and the first leaves it.
+#[test]
+fn a_debt_ends_on_the_second_report_of_one_boot_that_holds_a_held_load_s_entry_with_no_refusal() {
+    use crate::failover::report::Metadata;
+    use crate::failover::report::tests::held_unrefused;
+    for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+        let OneSlot {
+            mut cell,
+            owner,
+            first,
+            ..
+        } = one_slot_recorded();
+        requested(&mut cell);
+        let generation = cell.shard(1).generation.get();
+        let held = held_unrefused(&entry(first.as_str(), 1, generation, 1), ending);
+        let listing = |cell: &mut Cell| {
+            cell.survey_of(|at| match crate::failover::sim::host(at) == owner {
+                true => vec![held],
+                false => Vec::new(),
+            })
+        };
+        assert_eq!(
+            replace_hosts(&listing(&mut cell)),
+            [(1, Some(owner)), (3, None)],
+            "{ending:?}: the first report"
+        );
+        assert_eq!(
+            replace_hosts(&listing(&mut cell)),
+            [(1, Some(owner)), (3, Some(owner))],
+            "{ending:?}: the boot's second report"
         );
     }
 }
@@ -6328,6 +6368,7 @@ fn a_failed_attach_record_write_keeps_no_replacement_on_a_host_the_plan_refuses(
 fn a_replacement_on_its_shard_s_census_host_needs_a_slot_beside_that_reservation() {
     let mut cell = Cell::with(2, 3, true, super::config::config_of(8).validate().unwrap());
     cell.run_until(200, Cell::designated);
+    cell.fixture.waiting = false;
     let lost = cell.shard(1);
     let standby = lost.standby.unwrap();
     let census = super::actuate::census_of(cell.store()).unwrap();
@@ -7169,6 +7210,7 @@ fn a_displaced_volume_is_retired_after_the_directory_omits_its_shard() {
 
 #[test]
 fn a_displaced_volume_s_retirement_stands_as_a_debt_while_its_shard_s_record_is_wide() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     for listed in [true, false] {
         let (mut cell, lost) = lost_zone();
         let first = lost.active;

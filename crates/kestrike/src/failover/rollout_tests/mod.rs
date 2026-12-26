@@ -9,7 +9,7 @@ use crate::failover::records::Host;
 use crate::failover::records::{ERA, NamedCheckpoint, ShardRecord, VolumeId};
 use crate::failover::report::tests::{bare, unavailable_headroom, unobserved};
 use crate::failover::report::{
-    BuildIdentity, Exit, ExitOperation, ExitStatus, Gauge, Headroom, HostReport, Metadata,
+    BuildIdentity, Exit, ExitOperation, ExitStatus, Gauge, Headroom, HostReport, Metadata, Phase,
     RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, Resume, Retention, VolumeEntry,
     Withdrawal, WriterId,
 };
@@ -30,11 +30,13 @@ mod detail;
 mod gate;
 mod handed;
 mod handover;
+mod histories;
 mod host_move;
 mod landed;
 mod moved;
 mod moves;
 mod operator_hold;
+mod parked;
 mod presumed;
 mod refused;
 mod release;
@@ -161,7 +163,9 @@ pub(crate) struct World {
     pub(crate) misplaced: Vec<Shard>,
     /// Shards whose standby's entry reads this value for `named`, where the standby's wait publishes `Some(true)`.
     pub(crate) unnamed: Vec<(Shard, Option<bool>)>,
+    pub(crate) detached: Vec<Shard>,
     pub(crate) unread: Vec<Shard>,
+    pub(crate) capped: Vec<Shard>,
     /// Entries a host keeps reporting for a shard it no longer owns: a transfer's outgoing owner and its exit.
     pub(crate) departed: Vec<(Host, VolumeEntry)>,
     /// Hosts still report volumes for these shards when the directory omits them from the view.
@@ -283,7 +287,9 @@ impl World {
             unlisted: Vec::new(),
             misplaced: Vec::new(),
             unnamed: Vec::new(),
+            detached: Vec::new(),
             unread: Vec::new(),
+            capped: Vec::new(),
             departed: Vec::new(),
             omitted: Vec::new(),
             relist: Some,
@@ -330,6 +336,9 @@ impl World {
                 }
                 if let Some((_, named)) = self.unnamed.iter().find(|(of, _)| *of == record.shard) {
                     entry.named = *named;
+                }
+                if self.detached.contains(&record.shard) {
+                    entry.readiness = Some(crate::storage::Readiness::Detached);
                 }
                 entry
             });
@@ -400,6 +409,7 @@ impl World {
                     state,
                     blocker,
                     enrolled: !self.unenrolled.contains(&record.shard),
+                    capped: self.capped.contains(&record.shard),
                 }
             })
             .collect();
