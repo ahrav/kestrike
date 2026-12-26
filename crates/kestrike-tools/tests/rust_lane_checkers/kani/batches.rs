@@ -246,6 +246,23 @@ fn a_kani_listing_that_leaves_no_dependency_record_fails_the_lane_ahead_of_its_f
 }
 
 #[test]
+fn a_kani_run_removes_an_earlier_build_from_its_target_directory_ahead_of_the_listing() {
+    let fixture = BatchLane::new();
+    let earlier = fixture
+        .lane
+        .path("kani-target/kani/stub/debug/deps/libkestrike-earlier.rlib");
+    made(earlier.parent().expect("the library has a directory"));
+    written(&earlier, "the library of another source\n");
+    let step = fixture.run("pr", &[]);
+    assert_eq!(step.code, Some(0), "{step:?}");
+    assert!(
+        !exists(&earlier),
+        "the listing built beside the library of an earlier run, which Cargo takes as fresh by \
+         the times of the checkout's files"
+    );
+}
+
+#[test]
 fn a_kani_target_directory_in_the_checkout_fails_the_lane_ahead_of_provisioning() {
     let fixture = BatchLane::new();
     let top = fs::canonicalize(&fixture.top).expect("the top resolves");

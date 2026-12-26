@@ -2244,7 +2244,7 @@ kani() {
   # `cargo kani list` builds the package under Kani and writes kani-list.json in its directory. The lane removes that
   # file first, so the listing it judges is the one this step wrote.
   [ "$listed" -eq 0 ] || rm -f crates/kestrike/kani-list.json
-  [ "$listed" -eq 0 ] || kani_unbuilt
+  [ "$listed" -eq 0 ] || (trap - ERR; set +h; command -p rm -rf -- "$KANI_TARGET/kani")
   [ "$listed" -eq 0 ] \
     || step list deadline 20m env -C crates/kestrike CARGO_TARGET_DIR="$KANI_TARGET" cargo kani --lib list --format json
   [ "$listed" -eq 0 ] || [ -f crates/kestrike/kani-list.json ] || fail "cargo kani --lib list wrote no kani-list.json"
