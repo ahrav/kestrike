@@ -25,6 +25,7 @@ use kestrike_tools::{git, json, python};
 
 use crate::pre_push_checks::push::{BINARY, Tool, finished};
 
+mod catalog;
 mod declaration;
 mod pointer;
 mod row;
@@ -157,21 +158,23 @@ const NOTICE: &str = "verify-receipts: saved-join-only: ";
 const CRASH: &str = "verify-receipts: crash: ";
 
 /// `noticed` is the admission's `saved-join-only` notice over one Quint record that no gate
-/// withholds.
+/// withholds. Its reason is what the admission read, the upload's path list, and says
+/// nothing of the artifact's files, which the admission does not read.
 fn noticed() -> String {
     format!(
-        "{NOTICE}aggregation refuses the quint lane and credits none of its 1 records, because the evidence-quint upload carries no shard run"
+        "{NOTICE}aggregation refuses the quint lane and credits none of its 1 records, because the path list of the evidence-quint upload names no shards directory"
     )
 }
 
-/// `unlisted` puts `saved`, names of the join's saved files, in the place of the directory of
-/// the shard runs in the path list of the `evidence-quint` upload, in the workflow of the
-/// pointer cases' fixture at `top`.
-fn unlisted(top: &Path, saved: &[&str]) {
+/// `unlisted` puts `names`, each a path below the join's evidence directory, in the place of
+/// the directory of the shard runs in the path list of the `evidence-quint` upload, in the
+/// workflow of the pointer cases' fixture at `top`: names of the join's saved files, or a
+/// spelling of the directory that the admission reads as no name of it.
+fn unlisted(top: &Path, names: &[&str]) {
     let workflow = fs::read_to_string(top.join(pointer::WORKFLOW)).expect("the workflow reads");
     let line = |name: &&str| format!("            ${{{{ env.EVIDENCE }}}}/{name}\n");
-    let saved: String = saved.iter().map(line).collect();
-    let unlisted = workflow.replace(&line(&"shards"), &saved);
+    let names: String = names.iter().map(line).collect();
+    let unlisted = workflow.replace(&line(&"shards"), &names);
     assert_ne!(
         unlisted, workflow,
         "the fixture's upload lists the directory"

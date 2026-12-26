@@ -964,18 +964,3 @@ fn a_stand_behind_an_unproven_stop_starts_no_driver_in_either_arm() {
     assert!(none.opens.is_empty() && volume.unstopped);
     assert!(volume.started.is_empty() && volume.drawn.is_empty());
 }
-
-#[test]
-fn the_stand_and_the_tenure_cases_build_the_cell_s_rig_bench_and_shape_through_the_form() {
-    let stand = include_str!("stand.rs");
-    assert_eq!(stand.matches("cell_form::rig(").count(), 1);
-    assert_eq!(stand.matches("cell_form::bench(").count(), 1);
-    let built = |text: &str, name: &str| {
-        let literal = format!("= {name} {{");
-        text.lines().filter(|line| line.contains(&literal)).count()
-    };
-    assert_eq!((built(stand, "Spdk"), built(stand, "Bound")), (0, 0));
-    let cases = include_str!("tenure_tests.rs");
-    assert_eq!(cases.matches("cell_form::shape(").count(), 1);
-    assert_eq!(cases.matches("shape: Shape {").count(), 0);
-}

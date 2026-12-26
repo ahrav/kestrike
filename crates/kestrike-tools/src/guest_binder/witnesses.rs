@@ -19,6 +19,9 @@ pub const REPORTS: [&str; 7] = [
 
 const TOOLS: &str = "namespace tools ready";
 
+/// On a mismatch, [`namespace_gaps`] lists up to [`LISTED`] actual reports and counts the rest.
+pub(super) const LISTED: usize = 32;
+
 /// A witness matches a whole report alone, and only its first position counts, so a later repeat
 /// changes no verdict.
 pub fn ordered<S: AsRef<str>>(reports: &[S]) -> bool {
@@ -44,10 +47,15 @@ pub fn namespace_gaps<S: AsRef<str>>(reports: &[S], ids: &[Text]) -> Vec<String>
         .chain(ids.iter().map(witness))
         .collect();
     if sorted(&members) != sorted(&expected) {
+        let shown = &members[..members.len().min(LISTED)];
+        let rest = match members.len().saturating_sub(LISTED) {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
         return vec![format!(
-            "namespace witnesses differ: expected {}, got {}",
+            "namespace witnesses differ: expected {}, got {}{rest}",
             listed(&expected),
-            listed(&members)
+            listed(shown)
         )];
     }
     let earliest = expected

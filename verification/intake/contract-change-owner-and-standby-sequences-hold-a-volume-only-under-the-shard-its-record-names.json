@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-owner-and-standby-sequences-hold-a-volume-only-under-the-shard-its-record-names",
+  "kind": "contract-change",
+  "changed": "The invariant of owner-and-standby-sequences-hold-a-volume-only-under-the-shard-its-record-names changes in its limits, at the clause on what a retirement request holds. The clause said that a request holds neither the shard whose check raised it nor a version of the volume record, and that a request served under the shard that the volume's record names passes the step's own test of the name. A request now holds the shard it was issued for (Retirement::shard). Retirement::admit refuses Stale::Target for a record of another shard, and Reconciler::flip_for and Reconciler::retire_spare refuse a request of their own role that was issued for another shard Stale ahead of their first store request, behind their test of the role, which refuses a request of the other role Conflict whichever shard issued it, so a request is served under the shard it was issued for alone. It still holds no version of the volume record, and each step still takes its shard from its caller and judges the volume record its own read returns.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "owner-and-standby-sequences-hold-a-volume-only-under-the-shard-its-record-names",
+    "reason": "The limits state it in the clause that begins \"a request holds the shard it was issued for\", and name the record that states the refusal whole, a-retirement-request-is-served-for-its-issuing-shard-alone. failover::request_shard_tests::a_request_issued_for_one_shard_is_refused_by_every_step_of_another_before_any_write routes one shard's request to another over two shard records equal in generation, owner and attempts, and fails where the admission compares no shard or a step reads before it refuses; its two rows of the other role hand the flip the first shard's spare request and the spare retirement its active request, and fail where a step tests the shard ahead of the role. a_request_is_admitted_and_served_by_the_shard_whose_record_it_was_issued_over holds the served half, the flip and the spare retirement each on a fresh table that holds what the tables of the refusal rows hold."
+  }
+}

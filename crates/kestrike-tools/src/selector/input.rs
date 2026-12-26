@@ -202,7 +202,9 @@ fn decoded(
     if let Err(error) = closing(file) {
         return Err(unreadable(path, error));
     }
-    String::from_utf8(outcome?).map_err(|error| unreadable(path, error.utf8_error()))
+    let bytes = outcome?;
+    crate::hit_gate::noted(path, Some(&bytes));
+    String::from_utf8(bytes).map_err(|error| unreadable(path, error.utf8_error()))
 }
 
 /// `normalized` gives a decoded text as [`read`] and [`read_bytes`] give it.

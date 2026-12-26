@@ -1,7 +1,7 @@
 use super::acceptance::{
     AtomicReading, CacheReading, DeviceAcceptance, LossReading, LossState, Mechanism, Named,
     Observation, OpenReport, OwnershipReading, Provenance, Supply, SupplyRefusal, SupplyVerdict,
-    Unreported, attaches_kind, attaches_row, mechanism,
+    Unreported, attaches_kind, attaches_row, hdd_on_ebs, mechanism,
 };
 use std::mem::offset_of;
 
@@ -1539,6 +1539,32 @@ fn form_over_writes_the_kind_s_read_share_into_the_facts_it_returns() {
 }
 
 #[test]
+fn hdd_on_ebs_holds_for_the_hdd_row_of_the_ebs_controller_alone() {
+    let rows = [
+        (DeviceKind::Ebs, EBS, EBS_PCI, false),
+        (DeviceKind::Nvme, NVME_CD01, CD01, false),
+        (DeviceKind::Hdd, HDD_CD02, CD02, false),
+        (DeviceKind::Hdd, HDD_8061, EBS_PCI, true),
+    ];
+    assert_eq!(
+        by_key(rows.map(|row| (row.0, row.2)).to_vec(), |key| *key),
+        by_key(identities().to_vec(), |key| *key),
+        "premise: the rows are the identity table's"
+    );
+    for (kind, fields, pci, expected) in rows {
+        let (returned, _) = DeviceAcceptance::form_over(
+            kind,
+            "0000:00:1f.0".to_owned(),
+            fields.model.to_owned(),
+            pci,
+            facts(fields),
+            true,
+        );
+        assert_eq!(hdd_on_ebs(&returned), expected, "{kind} at {pci:04x?}");
+    }
+}
+
+#[test]
 fn no_sealed_verdict_row_attaches_outside_the_assumed_supplies_so_the_recovery_block_writes_the_atomic_root_alone()
  {
     use crate::failover::rollout::{Family, FormatSet};
@@ -1566,7 +1592,12 @@ fn no_sealed_verdict_row_attaches_outside_the_assumed_supplies_so_the_recovery_b
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
     let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
     assert_eq!(versions.reads, (atomic, sealed));
-    assert_eq!(versions.writes, (atomic, atomic));
+    let written = if cfg!(feature = "measure") {
+        sealed
+    } else {
+        atomic
+    };
+    assert_eq!(versions.writes, (atomic, written));
 }
 
 #[test]
