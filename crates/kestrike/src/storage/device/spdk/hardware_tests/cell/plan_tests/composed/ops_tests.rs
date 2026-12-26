@@ -4,12 +4,12 @@ use std::num::NonZeroUsize;
 use std::rc::Rc;
 
 use super::cell::ops::{Class, Local, Op, Ops, Outcome, Request};
-use super::cell::owner::{Cut, ENGINE_BUDGET, Storages, open, stop};
+use super::cell::owner::{Cut, ENGINE_BUDGET, Shape, Storages, open, stop};
 use super::cell::owner_tests::{Scratch, shape};
 use super::cell::sim::Sim;
 use super::cell::timed::{Bounds, Ends, Mode, Row, Sample, counted};
 use super::ops::{Counted, Ended, Reporting, Word, taken};
-use super::rig::substitute;
+use super::rig::{Composed, substitute};
 use super::rig_tests::member;
 use crate::storage::DeviceStatus;
 use crate::storage::device::sim::{Fault, Stage};
@@ -744,4 +744,51 @@ fn an_invalidation_counts_as_absent_by_the_lookup_taken_at_its_own_preparation()
         assert_eq!(phase.tally.issued[Word::Invalidate as usize], 1, "{why}");
         assert_eq!(phase.tally.absent, absent, "{why}");
     }
+}
+
+#[test]
+fn a_maintenance_call_evicts_between_its_two_readings_of_the_clock() {
+    let shape = Shape {
+        keys: 512,
+        ..shape()
+    };
+    let scratch = Scratch::new();
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::new(&arena, shape.bytes);
+    let mut rig = Composed::over(&mut sim, &shape, member(ENGINE_BUDGET));
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let storage = tenure.volume().storage();
+    let evicted = RefCell::new(Vec::new());
+    let mut clock = || {
+        evicted.borrow_mut().push(storage.maintain_totals().evicted);
+        Some(0)
+    };
+    let local = Local::new(&mut rig, &mut tenure, 6, &shape.classes).expect("a reader");
+    let words = Ended::default();
+    let of = (storage, shape.classes.as_slice(), u64::MAX);
+    let mut ops = Counted::over(local, of, &mut clock, &words, false).unwrap();
+    let mut ended = Vec::new();
+    for key in 0..shape.keys {
+        let large = Request {
+            op: Op::Fill,
+            key,
+            version: 1,
+            class: 1,
+        };
+        ended.extend(ops.start(key, large).map(|outcome| (key, outcome)));
+        while ops.ops.in_flight() > 0 {
+            ops.step(&mut ended);
+        }
+    }
+    let total = ops.evicted();
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+    let evicted = evicted.into_inner();
+    let within: u64 = (evicted.as_chunks().0.iter())
+        .map(|&[from, to]| to - from)
+        .sum();
+    assert!(total > 0, "the fills take the volume below its low mark");
+    assert_eq!(within, total, "the evictions between a call's two readings");
 }
