@@ -5,6 +5,9 @@
 
 use std::rc::Rc;
 
+#[path = "warm_clock_order_tests.rs"]
+mod clock_order_tests;
+
 use super::super::super::checkpoint::tests::{Inline, slot_image_under};
 use super::super::super::config::StorageConfig;
 use super::super::super::device::Operation;
