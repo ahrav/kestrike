@@ -707,11 +707,16 @@ They unset `LC_ALL` with their own names and then export `LC_ALL=C`, with
 in their case, and each program the commands start runs under the C locale,
 whatever value, attribute or reference the shell holds under `LC_ALL`.
 Build the decoder in a clean checkout of `main`'s head with
-`cargo build --release -p kestrike --bin kestrike-record`, on a host that holds
-the native SPDK install the crate links (the build stops and names it where it
-is missing), record that checkout's commit (`git rev-parse HEAD`) when it
-builds, put the checkout's `target/release` directory on `PATH`, since the
-commands call the decoder by its name, and record the commit with each decode.
+`KESTRIKE_SOURCE_REVISION="$(git rev-parse HEAD)" cargo build --release -p kestrike --bin kestrike-record`,
+on a host that holds the native SPDK install the crate links (the build stops
+and names it where it is missing), and put the checkout's `target/release`
+directory on `PATH`, since the commands call the decoder by its name. With
+each decode, record the first line that `kestrike-record --version` prints in
+the shell that runs the commands, the decoder's name and the revision its
+build was given, in place of the checkout's commit: the line is of the program
+that the name resolves to there, so another build ahead on `PATH` shows by its
+own revision or by `unrecorded`, and a decode under either is made again with
+the built decoder.
 A decoder older than a record's writer refuses a later format with `Length` or
 `Version`: on either refusal from a build of a commit behind `main`'s head,
 build again from `main`'s head and decode again before the step takes its
