@@ -444,7 +444,7 @@ fn a_stopped_scan_has_written_the_lines_it_found() {
     let _ = child.kill();
     let ended = child.wait().unwrap();
     let held = fs::read_to_string(&report).unwrap();
-    let first = named(&image, "nothing compared");
+    let first = opened::named(&image, "nothing compared");
     let _ = fs::remove_dir_all(&dir);
     assert_eq!(
         ended.signal(),
@@ -658,7 +658,7 @@ fn a_report_at_the_file_size_limit_exits_2_and_not_by_the_limit_s_signal() {
     assert_eq!(status(&output), Some(2), "{output:?}");
     assert!(stderr.contains(": writing the report of "), "{stderr}");
     let held = fs::read(&report).unwrap();
-    let first = named(&many, "nothing compared") + "\n";
+    let first = opened::named(&many, "nothing compared") + "\n";
     assert!(
         held.starts_with(first.as_bytes())
             && held.len() > first.len()
@@ -1309,7 +1309,7 @@ mod opened {
             .collect()
     }
 
-    fn named(image: &Path, compared: &str) -> String {
+    pub(super) fn named(image: &Path, compared: &str) -> String {
         let meta = fs::metadata(image).unwrap();
         let device = meta.dev();
         format!(
