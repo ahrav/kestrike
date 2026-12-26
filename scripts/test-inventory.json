@@ -8671,7 +8671,7 @@
             "^fleet: scheduled zone: 41 checks passed$",
             "^fleet: scheduled repair-and-host: 90 checks and 25 crash cells passed$",
             "^fleet: scheduled roots-and-replays: 7 checks passed$",
-            "^fleet: scheduled alarms: 123 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule$"
+            "^fleet: scheduled alarms: 124 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule$"
           ]
         }
       ]
