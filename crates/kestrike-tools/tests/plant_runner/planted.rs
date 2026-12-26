@@ -339,7 +339,9 @@ fn a_patch_that_adds_a_lockfile_leaves_no_verdict() {
     assert!(fx.calls(&[]).is_empty());
 }
 
-/// Commit signing in the caller's configuration signs no scratch commit.
+/// Commit signing in the caller's configuration signs no scratch commit. The signer, started by its
+/// path ahead of the run, writes its mark and exits 1 as its text says, so the mark's absence behind
+/// the run shows that the commit started no signer.
 #[test]
 fn commit_signing_in_the_caller_s_configuration_signs_no_scratch_commit() {
     let mut fx = Fixture::new();
@@ -359,6 +361,13 @@ fn commit_signing_in_the_caller_s_configuration_signs_no_scratch_commit() {
         ),
     )
     .expect("written");
+    let signed = fx.scratch.join("signed");
+    let control = std::process::Command::new(&signer)
+        .status()
+        .expect("the signer starts");
+    assert_eq!(control.code(), Some(1), "the signer ends as its text says");
+    assert!(signed.exists(), "the signer writes its mark where it runs");
+    std::fs::remove_file(&signed).expect("the mark is removed");
     let done = fx.run(&["p-miss"], &[]);
     assert_eq!(done.code, 0, "{}", done.stderr);
     fx.verdict("p-miss", "missed", "each expected profile reached 300 runs");

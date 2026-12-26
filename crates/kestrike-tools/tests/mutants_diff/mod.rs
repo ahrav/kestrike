@@ -1855,6 +1855,15 @@ fn the_user_diff_settings_and_hooks_leave_the_patch_and_the_worktree_unchanged()
             shell_word(&fx.state.join("hooked"))
         ),
     );
+    // The hook writes its mark when started by its path, so the mark's absence behind the run shows
+    // that the worktree add started no hook.
+    let hooked = fx.state.join("hooked");
+    let control = std::process::Command::new(&hook)
+        .status()
+        .expect("the hook starts");
+    assert!(control.success(), "the hook ends with status 0: {control}");
+    assert!(hooked.exists(), "the hook writes its mark where it runs");
+    fs::remove_file(&hooked).expect("the mark is removed");
     let name = format!("{SOURCE}/long.rs:10:1: m");
     fx.plan(&Plan::caught(&listed(
         &format!("{SOURCE}/long.rs"),
