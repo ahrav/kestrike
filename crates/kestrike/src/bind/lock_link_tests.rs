@@ -365,13 +365,13 @@ fn the_device_lock_pins_a_standing_lock_file_by_the_module_s_bounded_open() {
     assert_eq!(
         (overflow, taken, acquired.checked_sub(read)),
         (Ok(()), Ok(()), Some(3)),
-        "(the overflow user ID's read, the device lock taken, the acquisition's opens through the bind \
-         module's bounded open beyond that read, worked by hand: the lock directory's open, the entry's pin \
-         and the open of the regular file through the pin). The counter holds that module's opens alone, so \
-         a directory open or a pin made through the standard library's open leaves two. On a GNU target a \
-         FIFO at the name shows neither wrong form, since such a pin keeps `O_PATH` there: the standard \
-         library clears from its custom flags what the C library's access mask holds, and under a mask that \
-         holds `O_PATH` the pin is an open for reading"
+        "(the overflow user ID's read, the device lock taken, the acquisition's opens beyond that read). The \
+         opens are those of the bind module's bounded open, three by hand: the lock directory's open, the \
+         entry's pin and the open of the regular file through the pin. The counter holds that module's opens \
+         alone, so a directory open or a pin made through the standard library's open leaves two. On a GNU \
+         target a FIFO at the name shows neither wrong form, since such a pin keeps `O_PATH` there: the \
+         standard library clears from its custom flags what the C library's access mask holds, and under a \
+         mask that holds `O_PATH` the pin is an open for reading"
     );
 }
 
