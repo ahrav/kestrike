@@ -3076,29 +3076,44 @@ fn a_handoff_that_a_rebuild_ended_and_that_completes_on_the_next_tick_settles_it
         "tick 3: the view omits shard 1, and host 1 is its kept baseline"
     );
     world.omitted.clear();
-    let mut standing = replaced.clone();
-    let mut gate = Gate::succeeding(bounds(), &replaced);
-    assert_eq!(gate.rebuild([], [], None, world.now_us), Ok(()));
-    world.later(20);
-    world.complete(&moved[0]);
-    let abandon = Command::Abandon { id: moved[0].id };
-    tick(&mut standing, &mut world.clone(), vec![abandon]);
-    tick(&mut gate, &mut world.clone(), Vec::new());
-    assert_eq!(
-        (kept_shards(&standing), kept_shards(&gate)),
-        (vec![], vec![]),
-        "tick 4: the handoff completes, with its exit, its target's lineage recovery and the window passed, \
-         on the tick of the replaced gate's abandon and of the reopened gate's first tick behind its rebuild"
-    );
-    world.later(1);
-    let on_replaced = tick(&mut standing, &mut world.clone(), vec![Command::Resume]);
-    let on_reopened = tick(&mut gate, &mut world, vec![Command::Resume]);
-    let idle = (State::Idle, Some(Reason::NoWave));
-    assert_eq!(
-        (read(&on_replaced), read(&on_reopened)),
-        (idle, idle),
-        "tick 5: a resume, with host 3 still the owner"
-    );
+    for cleared in [false, true] {
+        let mut world = world.clone();
+        let mut standing = replaced.clone();
+        let mut gate = Gate::succeeding(bounds(), &replaced);
+        assert_eq!(gate.rebuild([], [], None, world.now_us), Ok(()));
+        world.later(20);
+        world.complete(&moved[0]);
+        if cleared {
+            world.records.get_mut(&shard(1)).unwrap().standby = None;
+        }
+        let abandon = Command::Abandon { id: moved[0].id };
+        tick(&mut standing, &mut world.clone(), vec![abandon]);
+        tick(&mut gate, &mut world.clone(), Vec::new());
+        let on_replaced = match cleared {
+            true => vec![1],
+            false => vec![],
+        };
+        assert_eq!(
+            (kept_shards(&standing), kept_shards(&gate)),
+            (on_replaced, vec![]),
+            "tick 4, cleared {cleared}: the handoff completes, with its exit, its target's lineage recovery \
+             and the window passed, on the tick of the replaced gate's abandon and of the reopened gate's \
+             first tick behind its rebuild; with no standby the replaced gate's row stays unverified"
+        );
+        world.later(1);
+        let on_replaced = tick(&mut standing, &mut world.clone(), vec![Command::Resume]);
+        let on_reopened = tick(&mut gate, &mut world, vec![Command::Resume]);
+        let idle = (State::Idle, Some(Reason::NoWave));
+        let behind_the_abandon = match cleared {
+            true => (State::Halted, Some(Reason::Takeover)),
+            false => idle,
+        };
+        assert_eq!(
+            (read(&on_replaced), read(&on_reopened)),
+            (behind_the_abandon, idle),
+            "tick 5, cleared {cleared}: a resume, with host 3 still the owner"
+        );
+    }
 }
 
 #[test]

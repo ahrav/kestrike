@@ -1198,50 +1198,51 @@ fn a_successor_reads_a_handoff_that_a_reopen_ended_complete_inside_the_row_s_win
 }
 
 #[test]
-fn an_ended_handoff_waits_for_a_fresh_report_of_its_target_and_completes_on_the_tick_that_reads_one()
- {
-    for left in [false, true] {
-        let (mut gate, mut world, action) = ended_handoff(10, false);
-        world.complete(&action);
-        world.records.get_mut(&shard(1)).unwrap().standby = None;
-        world.hosts.get_mut(&host(3)).unwrap().fresh = false;
-        world.later(1);
-        let stale = tick(&mut gate, &mut world, Vec::new());
-        assert_eq!(
-            (read(&stale), kept_shards(&gate)),
-            (ALARMED, vec![1]),
-            "left {left}: the first fitting tick holds no fresh report of host 3"
-        );
-        assert_eq!(
-            gate.deliverable(action.id, &world.observation()),
-            Err(Reason::Unknown),
-            "left {left}: the row stays ended"
-        );
-        world.hosts.get_mut(&host(3)).unwrap().fresh = true;
-        if left {
-            world.departed.clear();
-        }
-        world.later(1);
-        let fresh = tick(&mut gate, &mut world, Vec::new());
-        assert_eq!(
-            (read(&fresh), kept_shards(&gate)),
-            (ALARMED, Vec::new()),
-            "left {left}: the first tick read host 1's exit, and this one reads host 3's recovery"
-        );
-        world.later(1);
-        let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
-        assert_eq!(
-            (resumed.decisions, gate.halt()),
-            (vec![Decision::Accepted], None),
-            "left {left}"
-        );
-    }
+fn an_ended_handoff_is_read_on_its_first_fitting_tick_alone() {
+    let (mut gate, mut world, action) = ended_handoff(10, false);
+    world.complete(&action);
+    world.records.get_mut(&shard(1)).unwrap().standby = None;
+    world.hosts.get_mut(&host(3)).unwrap().fresh = false;
+    world.later(1);
+    let stale = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (read(&stale), kept_shards(&gate)),
+        (ALARMED, vec![1]),
+        "the first fitting tick holds no fresh report of host 3"
+    );
+    assert_eq!(
+        gate.deliverable(action.id, &world.observation()),
+        Err(Reason::Unknown),
+        "the row stays ended"
+    );
+    world.hosts.get_mut(&host(3)).unwrap().fresh = true;
+    world.later(1);
+    let fresh = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (read(&fresh), kept_shards(&gate)),
+        (ALARMED, vec![1]),
+        "the second fitting tick reads host 3's recovery and records no owner"
+    );
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (resumed.decisions, gate.halt()),
+        (vec![Decision::Accepted], Some(Reason::Takeover)),
+        "the `Resume` compares host 3 with the kept owner"
+    );
+    world.later(1);
+    let again = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (again.decisions, gate.halt(), kept_shards(&gate)),
+        (vec![Decision::Accepted], None, Vec::new()),
+        "one further `Resume` ends that halt"
+    );
 }
 
 #[test]
 fn an_ended_handoff_short_of_one_completion_fact_keeps_its_mark_and_halts_takeover_behind_the_resume()
  {
-    let rows: [(&str, bool, Change); 6] = [
+    let rows: [(&str, bool, Change); 7] = [
         ("host 1 reports no exit", false, |world| {
             world.departed.clear()
         }),
@@ -1261,6 +1262,10 @@ fn an_ended_handoff_short_of_one_completion_fact_keeps_its_mark_and_halts_takeov
         ),
         ("host 1 reports a resume in place", true, |world| {
             world.departed.last_mut().unwrap().1.exit = exit(operation(7), resumed())
+        }),
+        ("host 1 reports the transfer refused", true, |world| {
+            let refused = ExitStatus::Restarting(Restart::TransferRefused);
+            world.departed.last_mut().unwrap().1.exit = exit(operation(7), refused)
         }),
     ];
     for (name, latched, short) in rows {
@@ -1282,45 +1287,6 @@ fn an_ended_handoff_short_of_one_completion_fact_keeps_its_mark_and_halts_takeov
             (resumed.decisions, gate.halt()),
             (vec![Decision::Accepted], Some(Reason::Takeover)),
             "{name}"
-        );
-    }
-}
-
-#[test]
-fn an_ended_handoff_waits_no_longer_once_a_tick_reads_against_it_or_past_its_progress_bound() {
-    let waiting = Some(Reason::StoreRegression);
-    let rows: [(&str, Option<Reason>, Change); 5] = [
-        ("no report reads against the handoff", waiting, |_| {}),
-        ("host 1 reports the transfer refused", None, |world| {
-            let refused = ExitStatus::Restarting(Restart::TransferRefused);
-            world.entry(1).exit = exit(operation(7), refused)
-        }),
-        ("host 1 reports a resume in place", None, |world| {
-            world.entry(1).exit = exit(operation(7), resumed())
-        }),
-        ("host 4 owns the shard", None, |world| {
-            take_over(world, 1, 4)
-        }),
-        ("the row stands past its progress bound", None, |world| {
-            world.later(10_000)
-        }),
-    ];
-    for (name, halt, read_against) in rows {
-        let (mut gate, mut world, _) = ended_handoff(10, false);
-        world.hosts.get_mut(&host(3)).unwrap().fresh = false;
-        read_against(&mut world);
-        for command in [None, Some(Command::Resume), Some(Command::Resume)] {
-            world.later(1);
-            tick(&mut gate, &mut world, command.into_iter().collect());
-        }
-        assert_eq!(gate.halt(), None, "{name}");
-        world.inputs.store_alarm = true;
-        world.later(1);
-        tick(&mut gate, &mut world, Vec::new());
-        assert_eq!(
-            gate.halt(),
-            halt,
-            "{name}: a gate that waits on the handoff reads the store alarm, and an idle gate reads none"
         );
     }
 }

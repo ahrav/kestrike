@@ -1108,44 +1108,23 @@ impl Latched {
     }
 }
 
-enum Completion {
-    Complete,
-    Waiting,
-    Spent,
-}
-
 impl Admitted {
-    fn completion(&mut self, observation: &Observation<'_>, bounds: &Bounds) -> Completion {
+    fn completes(&self, observation: &Observation<'_>, bounds: &Bounds) -> bool {
         let Some(to) = target(&self.action) else {
-            return Completion::Spent;
+            return false;
         };
-        let grade = (self.latched).read(&self.action, observation, bounds, true);
-        let against = matches!(grade, Grade::Unhealthy(_))
-            || matches!(self.latched, Latched::Taken | Latched::Refused)
-            || self.resumed_us.is_some();
-        if against {
-            return Completion::Spent;
-        }
+        let mut latched = self.latched;
+        let grade = latched.read(&self.action, observation, bounds, true);
         let (shard, generation, attempts) = self.action.shard;
         let record = observation.shard(shard).and_then(|fact| fact.record);
         let moved = |record: &ShardRecord| record.owner == to && record.generation == generation;
         let bumped = |record: &ShardRecord| {
             (attempts.checked_add(2)).is_some_and(|floor| record.attempts >= floor)
         };
-        if self.latched == Latched::Both && record.is_some_and(|read| moved(read) && bumped(read)) {
-            return Completion::Complete;
-        }
-        let admitted = (self.action.host, generation, attempts);
-        let standing =
-            |record: &ShardRecord| (record.owner, record.generation, record.attempts) == admitted;
-        let age = observation.now_us.saturating_sub(self.action.admitted_us);
-        let waits = observation.report(to).is_none()
-            && record.is_none_or(|read| moved(read) || standing(read))
-            && age <= bounds.progress_us;
-        match waits {
-            true => Completion::Waiting,
-            false => Completion::Spent,
-        }
+        latched == Latched::Both
+            && !matches!(grade, Grade::Unhealthy(_))
+            && self.resumed_us.is_none()
+            && record.is_some_and(|read| moved(read) && bumped(read))
     }
 
     fn against(&mut self, observation: &Observation<'_>, bounds: &Bounds) {
@@ -2701,14 +2680,8 @@ impl Gate {
                 admitted.action.saved = true;
             }
             let ended = self.began.ended.contains(&admitted.action.id.bytes());
-            if ended && target(&admitted.action).is_some() {
-                match admitted.completion(observation, &self.bounds) {
-                    Completion::Complete => verified.push(admitted.action),
-                    Completion::Waiting => {
-                        self.omitted.insert(admitted.action.id.bytes());
-                    }
-                    Completion::Spent => {}
-                }
+            if ended && admitted.completes(observation, &self.bounds) {
+                verified.push(admitted.action);
             }
             let read = admitted.read(observation, &self.bounds, backed);
             let released = admitted.progress == Progress::Unverified

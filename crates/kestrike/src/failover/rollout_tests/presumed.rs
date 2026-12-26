@@ -456,3 +456,40 @@ fn an_abandon_of_a_transfer_that_a_presumed_gate_counted_as_sent_notes_its_targe
         );
     }
 }
+
+#[test]
+fn a_copy_that_the_phase_sends_replaces_the_presumed_send_of_its_transfer() {
+    let mut world = World::new();
+    let mut earlier = gate();
+    let command = handoff(&world, 1, 7);
+    let admitted = earlier.tick(&world.observation(), vec![command]);
+    let action = admitted.admitted[0];
+    let mut gate = Gate::new(bounds());
+    gate.presume();
+    let record = earlier.handover();
+    let rebuilt = gate.rebuild(earlier.logged(), [], record, world.now_us);
+    assert_eq!(rebuilt, Ok(()));
+    world.later(1);
+    tick(&mut gate, &mut world, Vec::new());
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (resumed.decisions, gate.halt()),
+        (vec![Decision::Accepted], None)
+    );
+    world.later(1);
+    let sending = world.observation();
+    assert_eq!(gate.deliverable(action.id, &sending), Ok(()));
+    gate.sent(action.id);
+    take_over(&mut world, 1, 3);
+    world.records.get_mut(&shard(1)).unwrap().standby = None;
+    world.hosts.get_mut(&host(3)).unwrap().fresh = false;
+    world.later(1);
+    let abandon = Command::Abandon { id: action.id };
+    let ended = tick(&mut gate, &mut world, vec![abandon]);
+    assert_eq!(
+        (ended.decisions, gate.halt()),
+        (vec![Decision::Accepted], None),
+        "the abandoned transfer was sent, so it explains host 3 on the tick of the abandon as any sent one does"
+    );
+}
