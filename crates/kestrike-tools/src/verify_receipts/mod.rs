@@ -164,7 +164,7 @@ pub use lane_evidence::lane_evidence;
 pub use lane_listings::{LaneJudge, libtest_roots};
 pub use module_walk::{CFG_ATOMS, ModuleWalk, Read, WALK_NAMES, Walked, cfg_met};
 #[cfg(target_os = "linux")]
-pub use peak::peak_gap;
+pub use peak::{peak_gap, run_gap};
 pub use policy::PENDING_JOBS;
 pub use ratchet::ratchet_judgment;
 #[cfg(target_os = "linux")]
@@ -272,7 +272,7 @@ mod source_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod starts_tests;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 #[cfg(test)]
 mod views_tests;
 #[cfg(test)]

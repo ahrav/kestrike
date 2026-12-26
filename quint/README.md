@@ -9679,7 +9679,7 @@ against the reconciler and not against the model: it compares the digest
 each trace records with the model file's bytes, reads the actions of the
 model's `step` from its text, and runs no state of the model.
 `bash scripts/tool.sh endbind_fixtures --quint QUINT --output DIR` writes the
-traces from that declaration. The model's 68 runner cases stand in the same
+traces from that declaration. The model's 69 runner cases stand in the same
 declaration; the runner's dispatch does not list the family, so `safety`
 below is checked only where a person runs those cases under
 `quint verify --backend tlc`.
@@ -9753,7 +9753,7 @@ The model leaves out, and so the replay of its traces does not show:
 | `WitnessHolds` | No gone mark's second read refuses over a moved entry: the entry a detach witness names stays as the witness left it until it is gone. |
 | `KindMovesForward` | An entry's kind stays, or moves from attach to ended or from ended to gone. |
 | `EndReturnsBehindItsWriteBack` | An end returns `ended` or `found` in the step that commits its write of the shard record at the version it read. |
-| `RefusedWritesNothing` | An end that holds a refusal of its volume read stands ahead of its shard read, which ends it, so it reaches no write. |
+| `RefusedWritesNothing` | An end that holds a refusal of its volume read stands ahead of its shard read, which ends it, so it reaches no write. An end at its volume write ends an attach under a named instance, and one at its shard write stands behind an entry that reads ended or gone. |
 
 ## Parked table model
 
