@@ -4314,7 +4314,7 @@ impl Gate {
             .filter(|admitted| admitted.action.host == host && admitted.action.id != action.id)
             .filter(|admitted| !own(admitted) && !beside(admitted))
             .map(|admitted| admitted.action.admitted_us)
-            .chain(self.seeded.filter(|_| !held))
+            .chain(self.seeded.filter(|_| !free))
             .max();
         if last.is_some_and(|last| observation.now_us < last.saturating_add(self.bounds.spacing_us))
         {

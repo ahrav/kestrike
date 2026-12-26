@@ -1436,34 +1436,43 @@ fn a_row_that_a_second_rebuild_restores_waits_out_the_spacing_of_a_row_of_the_fi
 #[test]
 fn a_successor_withholds_a_restored_row_that_the_earlier_gate_withheld_inside_its_host_s_spacing() {
     let spaced = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 1_000, u64::MAX).unwrap();
-    let mut world = World::new();
-    let mut earlier = Gate::new(spaced);
-    earlier.rebuild([], [], None, 0).unwrap();
-    let command = handoff(&world, 1, 7);
-    let live = tick(&mut earlier, &mut world, vec![command]).admitted[0];
-    resumed_in_place(&mut world, &live, live.id);
-    let abandon = Command::Abandon { id: live.id };
-    let ended = earlier.tick(&world.observation(), vec![abandon]);
-    assert_eq!(ended.decisions, [Decision::Accepted]);
-    let restored = logged_transfer(&world, 9, 5);
-    assert_eq!(earlier.rebuild([restored], [], None, world.now_us), Ok(()));
-    let withheld = earlier.deliverable(restored.id, &world.observation());
-    assert_eq!(withheld, Err(Reason::Spacing));
-    let taken_us = world.now_us;
-    let mut successor = Gate::new(spaced);
-    let taken = successor.rebuild(earlier.logged(), [], earlier.handover(), taken_us);
-    assert_eq!(taken, Ok(()));
-    for (behind_us, expected) in [
-        (0, Err(Reason::Spacing)),
-        (999, Err(Reason::Spacing)),
-        (1_000, Ok(())),
-    ] {
-        world.now_us = taken_us + behind_us;
-        assert_eq!(
-            successor.deliverable(restored.id, &world.observation()),
-            expected,
-            "{behind_us} us behind the successor's rebuild"
-        );
+    for verified in [false, true] {
+        let mut world = World::new();
+        let mut earlier = Gate::new(spaced);
+        earlier.rebuild([], [], None, 0).unwrap();
+        let command = handoff(&world, 1, 7);
+        let live = tick(&mut earlier, &mut world, vec![command]).admitted[0];
+        if verified {
+            world.later(21);
+            world.complete(&live);
+            tick(&mut earlier, &mut world, Vec::new());
+        } else {
+            resumed_in_place(&mut world, &live, live.id);
+            let abandon = Command::Abandon { id: live.id };
+            let ended = earlier.tick(&world.observation(), vec![abandon]);
+            assert_eq!(ended.decisions, [Decision::Accepted]);
+        }
+        assert_eq!(earlier.unreleased().count(), 0, "verified {verified}");
+        let restored = logged_transfer(&world, 9, 5);
+        assert_eq!(earlier.rebuild([restored], [], None, world.now_us), Ok(()));
+        let withheld = earlier.deliverable(restored.id, &world.observation());
+        assert_eq!(withheld, Err(Reason::Spacing), "verified {verified}");
+        let taken_us = world.now_us;
+        let mut successor = Gate::new(spaced);
+        let taken = successor.rebuild(earlier.logged(), [], earlier.handover(), taken_us);
+        assert_eq!(taken, Ok(()));
+        for (behind_us, expected) in [
+            (0, Err(Reason::Spacing)),
+            (999, Err(Reason::Spacing)),
+            (1_000, Ok(())),
+        ] {
+            world.now_us = taken_us + behind_us;
+            assert_eq!(
+                successor.deliverable(restored.id, &world.observation()),
+                expected,
+                "verified {verified}: {behind_us} us behind the successor's rebuild"
+            );
+        }
     }
 }
 
