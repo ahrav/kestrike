@@ -1738,6 +1738,49 @@ fn a_successor_takes_no_receipt_of_a_verified_handoff() {
 }
 
 #[test]
+fn a_successor_takes_no_row_and_no_sent_mark_of_a_handoff_that_verified_through_its_retry() {
+    let mut world = World::new();
+    let mut earlier = gate();
+    let command = handoff(&world, 1, 7);
+    let parent = tick(&mut earlier, &mut world, vec![command.clone()]).admitted[0];
+    world.later(1);
+    world.entry(1).exit = exit(parent.id, resumed());
+    tick(&mut earlier, &mut world, Vec::new());
+    world.later(100);
+    let retry = tick(&mut earlier, &mut world, Vec::new()).admitted[0];
+    let moved = ActionKind::Transfer { target: host(3) };
+    assert_eq!((retry.retry, retry.kind), (1, moved));
+    world.entry(1).exit = None;
+    world.later(20);
+    world.complete(&retry);
+    tick(&mut earlier, &mut world, Vec::new());
+    assert_eq!(earlier.unreleased().count(), 0, "the retry verified");
+    assert_eq!(earlier.handover().replaced(), [parent]);
+    let mut gate = successor(&earlier, &world);
+    assert_eq!(
+        gate.handover().replaced(),
+        [],
+        "the replaced handoff leaves with its verified retry"
+    );
+    world.later(20);
+    let under_its_id = handoff(&world, 2, 7);
+    let decided = gate.tick(&world.observation(), vec![command, under_its_id]);
+    assert_eq!(
+        (decided.decisions[0], admitted_pairs_of(&decided.admitted)),
+        (Decision::Refused(Reason::Moved), vec![(2, 2)]),
+        "the successor decides each handoff under the replaced handoff's id as new"
+    );
+    take_over(&mut world, 2, 4);
+    world.later(1);
+    let taken = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        read(&taken),
+        TAKEOVER,
+        "the unsent handoff of shard 2 explains no owner: the replaced handoff's sent mark left with its row"
+    );
+}
+
+#[test]
 fn a_record_in_flight_is_taken_only_under_bounds_it_fits() {
     let mut world = World::new();
     let mut earlier = gate_with(2, 2);

@@ -4220,6 +4220,16 @@ fn a_survey_reads_an_owner_in_flight_by_its_unreleased_action_and_by_its_wave_sl
         matches!(handed.decisions[..], [Decision::Admitted(_)]),
         "{handed:?}"
     );
+    let admitted: Vec<_> = (started.admitted.iter())
+        .chain(&handed.admitted)
+        .copied()
+        .collect();
+    assert_eq!(admitted.len(), 2);
+    assert_eq!(
+        cell.zone.unreleased().unwrap(),
+        admitted,
+        "the readback holds both rows in admission order, each as its tick admitted it"
+    );
     let unreleased = |cell: &Actuated| -> Vec<u64> {
         let gate = cell.zone.deploy.as_ref().unwrap().gate();
         gate.unreleased().map(|action| action.host.get()).collect()

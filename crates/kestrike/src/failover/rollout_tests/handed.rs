@@ -70,6 +70,56 @@ fn a_successor_halts_on_a_fault_of_its_restored_canary_ahead_of_the_start() {
     }
 }
 
+#[test]
+fn a_successor_decides_the_held_start_as_a_new_command_and_the_held_rollback_as_a_copy() {
+    let held = || start(A, release(1, NEW));
+    let mut world = solo();
+    world.records.remove(&shard(5));
+    let extra = crowd(&mut world);
+    let (earlier, world, _) = canary_on_basic_in(world);
+    let live = tick(&mut earlier.clone(), &mut world.clone(), vec![held()]);
+    assert_eq!(
+        live.decisions,
+        [Decision::Accepted],
+        "the gate that installed the wave answers a copy of its `Start`"
+    );
+    let rows: [(&str, Reason, fn(&mut Gate, &mut World, &[Shard])); 3] = [
+        ("a latched halt", Reason::Halted, |gate, world, _| {
+            world.entry(1).retention = damaged();
+            let faulted = tick(gate, world, Vec::new());
+            assert_eq!(read(&faulted), LOAD_DAMAGE);
+            world.later(20);
+        }),
+        (
+            "a tick refused at the bound",
+            Reason::Inventory,
+            |_, world, extra| world.omitted = extra.to_vec(),
+        ),
+        ("the rebuild wait", Reason::Rebuilding, |gate, world, _| {
+            let moves = [1, 2].map(|id| (host(1), MoveId::new([id; 16])));
+            let refused = gate.rebuild([], moves, None, world.now_us);
+            assert_eq!(refused, Err(RebuildError::Move(host(1))));
+        }),
+    ];
+    for (name, reason, enter) in rows {
+        let mut world = world.clone();
+        let mut gate = successor(&earlier, &world);
+        world.later(20);
+        enter(&mut gate, &mut world, &extra);
+        let halt = gate.halt();
+        for _ in 0..2 {
+            let commands = vec![held(), rollback(A, release(1, NEW))];
+            let decided = tick(&mut gate, &mut world, commands);
+            assert_eq!(
+                (decided.decisions, gate.halt()),
+                (vec![Decision::Refused(reason), Decision::Accepted], halt),
+                "{name}: the `Start` installs nothing and the wave stays lapsed"
+            );
+            world.later(20);
+        }
+    }
+}
+
 /// A gate rebuilt from one logged restart alone verifies the restart on basic evidence before any `Start`. The
 /// restart is release 1's canary and has left the action log, so the gate's record of members carries it. On
 /// that gate and on a successor built from the record, the `Start` of color A waits on the canary.
