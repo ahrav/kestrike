@@ -54,7 +54,7 @@ use crate::failover::reconcile::{
     UNREAD, bound as bound_instance, end_binds, fence_waits, foreign as other_shard,
     mark_successor, reclaims, shows_marked, unrecorded as foreign,
 };
-use crate::failover::records::{EventKind, Host, ShardRecord, VolumeId, VolumeRecord};
+use crate::failover::records::{EventKind, Host, MAX_EVENTS, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{
@@ -1131,9 +1131,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         witness.map_err(|error| self.failed(error))
     }
 
-    /// `fencing` returns `Alarm(Reason::Fence)` when an owner survey reaches or exceeds the fence deadline; otherwise
-    /// it returns `Wait(reason)`. For a new `(volume, seq)` entry, `fencing` sets `returned_us` to the later of
-    /// `tick.surveyed_us` and `tick.started_us.saturating_add(tick_us)`.
+    /// `fencing` returns `Alarm(Reason::Fence)` only when `fenced` is true and `self.fence_due(tick, entry)` returns
+    /// true; otherwise `fencing` returns `Wait(reason)`. When `fenced` is true, each new `Waiting` key gets a
+    /// `returned_us` timestamp equal to the later of `tick.surveyed_us` and
+    /// `tick.started_us.saturating_add(self.bounds.config().tick_us)`; existing keys retain their timestamps.
     fn fencing(
         &mut self,
         tick: &Tick<'_>,
@@ -1266,7 +1267,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(()) => {
                 self.clean.remove(&(shard, volume, seq));
                 self.deposing.remove(&waiting(record, seq));
-                (Verdict::Advance, None)
+                let held = records(tick.view, shard);
+                let full = held.is_some_and(|held| held.active.events.len() >= MAX_EVENTS);
+                (Verdict::Advance, full.then_some(Reclaim::Removed))
             }
             Err(ReconcileError::Unlisted) => {
                 self.unread(volume);
