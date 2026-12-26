@@ -4524,18 +4524,18 @@ fn a_sigterm_750_ms_into_a_run_closes_it_interrupted_and_drained_behind_a_notice
 }
 
 #[test]
-fn a_sigint_ahead_of_the_attach_closes_the_run_interrupted_and_drained() {
+fn a_sigint_ahead_of_the_first_step_closes_the_run_interrupted_and_drained() {
     crate::exact_child::run(
-        "soak::bound_tests::a_sigint_ahead_of_the_attach_closes_the_run_interrupted_and_drained",
+        "soak::bound_tests::a_sigint_ahead_of_the_first_step_closes_the_run_interrupted_and_drained",
         Duration::from_secs(120),
         || closed_by(libc::SIGINT, "SIGINT", None),
     );
 }
 
 #[test]
-fn a_sighup_ahead_of_the_attach_closes_the_run_interrupted_and_drained() {
+fn a_sighup_ahead_of_the_first_step_closes_the_run_interrupted_and_drained() {
     crate::exact_child::run(
-        "soak::bound_tests::a_sighup_ahead_of_the_attach_closes_the_run_interrupted_and_drained",
+        "soak::bound_tests::a_sighup_ahead_of_the_first_step_closes_the_run_interrupted_and_drained",
         Duration::from_secs(120),
         || closed_by(libc::SIGHUP, "SIGHUP", None),
     );
