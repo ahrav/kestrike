@@ -48,6 +48,7 @@
 //!   namespace, and a `Table` opened afterwards reads the new one.
 
 use std::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -91,6 +92,7 @@ pub struct Table<W, C = SystemClock> {
     namespace: Namespace,
     nonce: [u8; 8],
     writes: u64,
+    faults: Faults,
 }
 
 impl<W, C> fmt::Debug for Table<W, C> {
@@ -132,6 +134,47 @@ impl fmt::Display for OpenError {
 
 impl std::error::Error for OpenError {}
 
+/// The `get` and `write` calls that ended before a complete reply since
+/// the last `Faults::take`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallFaults {
+    pub count: u64,
+    pub first: CallFault,
+}
+
+impl fmt::Display for CallFaults {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "store calls that ended before a complete reply: {}; the first: {:?}",
+            self.count, self.first
+        )
+    }
+}
+
+/// A handle on a `Table`'s count of call faults, for a holder that has
+/// given the `Table` to a store client.
+#[derive(Debug, Clone, Default)]
+pub struct Faults(Arc<Mutex<Option<CallFaults>>>);
+
+impl Faults {
+    pub fn take(&self) -> Option<CallFaults> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
+    fn counted(&self, failure: Failure) -> Failure {
+        if let Failure::Call(fault) = &failure {
+            let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let faults = held.get_or_insert(CallFaults {
+                count: 0,
+                first: *fault,
+            });
+            faults.count = faults.count.saturating_add(1);
+        }
+        failure
+    }
+}
+
 enum Failure {
     Call(CallFault),
     /// A 4xx reply's error code.
@@ -141,7 +184,8 @@ enum Failure {
     Unparsed,
 }
 
-/// A call that ended at `Stage::Credentials` or `Stage::Connect` wrote no request byte and is `Fault::Unsent`.
+/// A call that ends at `Stage::Credentials` or `Stage::Connect` maps to `Fault::Unsent` because both stages
+/// precede the first request-byte write.
 /// A call fault at `Stage::Exchange` may follow a delivered request, and a coded 5xx can follow a committed
 /// write, so both are `Fault::Transport`.
 impl From<Failure> for Fault {
@@ -187,6 +231,10 @@ impl<W: Wire, C: Clock> Table<W, C> {
         Self::open_with(client, name, boot_nonce)
     }
 
+    pub fn faults(&self) -> Faults {
+        self.faults.clone()
+    }
+
     /// `open` with the nonce drawn by `draw`, after the reply checks pass.
     fn open_with(
         mut client: Client<W, C>,
@@ -216,6 +264,7 @@ impl<W: Wire, C: Clock> Table<W, C> {
             namespace,
             nonce,
             writes: 0,
+            faults: Faults::default(),
         })
     }
 
@@ -235,7 +284,7 @@ impl<W: Wire, C: Clock> Table<W, C> {
 impl<W: Wire, C: Clock> Exchange for Table<W, C> {
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
         let body = self.key_body(key);
-        got(self.client.send(&get_call(&body)), key)
+        got(&self.faults, self.client.send(&get_call(&body)), key)
     }
 
     fn get_all(&mut self, keys: &[String]) -> Vec<Result<Option<Item>, Fault>> {
@@ -245,7 +294,7 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
             let calls: Vec<Call<'_>> = bodies.iter().map(|body| get_call(body)).collect();
             let mut sent = self.client.send_all(&calls).into_iter();
             read.extend(group.iter().map(|key| match sent.next() {
-                Some(reply) => got(reply, key),
+                Some(reply) => got(&self.faults, reply, key),
                 None => Err(Fault::Transport),
             }));
         }
@@ -257,7 +306,7 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
     /// `Fault::Error("ValidationException")` without sending.
     fn write(&mut self, key: &str, write: &Write) -> Result<Version, Fault> {
         let body = self.put(key, write)?;
-        committed(self.client.send(&put_call(&body)), key)
+        committed(&self.faults, self.client.send(&put_call(&body)), key)
     }
 
     fn write_all(&mut self, writes: &[(String, &Write)]) -> Vec<Result<Version, Fault>> {
@@ -299,8 +348,9 @@ impl<W: Wire, C: Clock> Table<W, C> {
             .zip(&bodies)
             .map(|((key, _), body)| {
                 body.as_ref().map_err(Clone::clone)?;
-                sent.next()
-                    .map_or(Err(Fault::Transport), |reply| committed(reply, key))
+                sent.next().map_or(Err(Fault::Transport), |reply| {
+                    committed(&self.faults, reply, key)
+                })
             })
             .collect()
     }
@@ -362,8 +412,9 @@ fn get_call(body: &[u8]) -> Call<'_> {
     }
 }
 
-fn got(reply: Result<Reply, CallFault>, key: &str) -> Result<Option<Item>, Fault> {
-    let reply = parsed(&reply.map_err(Failure::Call)?, "Item")?;
+fn got(faults: &Faults, reply: Result<Reply, CallFault>, key: &str) -> Result<Option<Item>, Fault> {
+    let reply = reply.map_err(|fault| faults.counted(Failure::Call(fault)))?;
+    let reply = parsed(&reply, "Item")?;
     member(&reply, "Item", key)
 }
 
@@ -375,8 +426,13 @@ fn put_call(body: &[u8]) -> Call<'_> {
     }
 }
 
-fn committed(reply: Result<Reply, CallFault>, key: &str) -> Result<Version, Fault> {
-    let reply = parsed(&reply.map_err(Failure::Call)?, "Attributes")?;
+fn committed(
+    faults: &Faults,
+    reply: Result<Reply, CallFault>,
+    key: &str,
+) -> Result<Version, Fault> {
+    let reply = reply.map_err(|fault| faults.counted(Failure::Call(fault)))?;
+    let reply = parsed(&reply, "Attributes")?;
     match member(&reply, "Attributes", key)? {
         Some(old) => old.version.next().ok_or(Fault::Transport),
         None => Ok(Version::FIRST),

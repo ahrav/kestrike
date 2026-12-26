@@ -166,8 +166,11 @@ impl Events {
         count_one(&mut self.reclaims[at(RECLAIMS, outcome)]);
     }
 
-    /// The status counts zone loop step alarms by reason.
-    pub fn alarmed(&mut self, reason: Alarmed) {
+    pub(super) fn alarmed(&mut self, reason: Alarmed) {
         count_one(&mut self.alarms[at(ALARMS, reason)]);
+    }
+
+    pub(super) fn began(&mut self, reason: Alarmed) {
+        count_one(&mut self.begun[at(ALARMS, reason)]);
     }
 }

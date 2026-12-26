@@ -51,19 +51,15 @@ pub struct Step<'a> {
     pub title: &'a str,
 }
 
-/// What the checker reads of a runbook. `steps` holds every step in the text's order, numbered
-/// from 1 with no gap. `slots` and `persons` are the backticked names of the marked step's Action
-/// item in the order of their first places, each once: a name in braces is a role slot, held
-/// without its braces, and every other name is a person. Each name is of visible ASCII
-/// characters alone. The two lists hold one name or more between them, and no two of their
-/// names are one handle, a letter's case set aside.
+/// `steps` holds every step in source order, numbered consecutively from 1. `slots` stores
+/// each distinct name inside the role-slot braces of the marked step's Action item, in order
+/// of first appearance.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Runbook<'a> {
     pub revision: u64,
     pub steps: Vec<Step<'a>>,
     pub marked: u64,
     pub slots: Vec<&'a str>,
-    pub persons: Vec<&'a str>,
 }
 
 impl<'a> Runbook<'a> {
@@ -192,17 +188,16 @@ pub(super) fn slot(name: &str) -> Option<&str> {
     name.strip_prefix('{')?.strip_suffix('}')
 }
 
-/// `names` splits the backticked names of `action` into the role slots, each a name in braces
-/// held without them, and the persons, every other name. Each name stands once, at its first
-/// place. A name padded with one blank at each end is read without the two, as the rendered
-/// page shows it. The item holds no link, no two backticks in a row and no brace beside a
-/// backtick outside a name, and each line behind its first is indented.
-fn names(action: &str) -> Result<(Vec<&str>, Vec<&str>), String> {
-    let (mut slots, mut persons) = (Vec::new(), Vec::new());
-    // A link's title is no text of the page: a name inside one would bind a person whom the
-    // page's reader never saw. Two backticks in a row open a span of another width, whose
-    // inner backticks cut no name, and a brace outside the backticks writes a role slot that
-    // the cut would read as a person.
+/// A backticked name in braces is a role slot. `slots` strips one blank from each end when
+/// both ends have padding. `slots` treats a brace-free backticked span as ordinary item text.
+/// `slots` refuses an item with a link, two backticks in a row, a brace beside a backtick
+/// outside a name, or a continuation line at the margin.
+fn slots(action: &str) -> Result<Vec<&str>, String> {
+    let mut slots = Vec::new();
+    // `slots` rejects links because a link title can contain a slot name hidden from readers.
+    // A span delimited by double backticks treats interior single backticks as literal text.
+    // With braces outside the backticks, a span looks like a role slot but parses as ordinary
+    // text.
     let odd = ["](", "][", "``", "{`", "`}"];
     if let Some(mark) = odd.iter().find(|mark| action.contains(**mark)) {
         return Err(format!(
@@ -231,40 +226,39 @@ fn names(action: &str) -> Result<(Vec<&str>, Vec<&str>), String> {
             .strip_prefix(' ')
             .and_then(|name| name.strip_suffix(' '));
         let name = padded.unwrap_or(name);
-        let (name, list) = match slot(name) {
-            Some(slot) => (slot, &mut slots),
-            None => (name, &mut persons),
-        };
+        if !name.contains(['{', '}']) {
+            continue;
+        }
         // White space, a format character or a letter of another script could write one
         // handle in two spellings that the page shows alike, so a name is of visible ASCII
         // characters alone.
-        let visible = name.bytes().all(|byte| byte.is_ascii_graphic());
-        if name.is_empty() || !visible || name.contains(['{', '}']) {
+        let formed = |slot: &&str| {
+            let visible = slot.bytes().all(|byte| byte.is_ascii_graphic());
+            !slot.is_empty() && visible && !slot.contains(['{', '}'])
+        };
+        let shown = slot(name).unwrap_or(name);
+        let Some(slot) = slot(name).filter(formed) else {
             return Err(format!(
-                "the name `{name}` is empty, holds a character that is no visible ASCII one or \
+                "the name `{shown}` is empty, holds a character that is no visible ASCII one or \
                  holds a brace that is no role slot's pair"
             ));
-        }
-        if !list.contains(&name) {
-            list.push(name);
+        };
+        if !slots.contains(&slot) {
+            slots.push(slot);
         }
     }
-    if slots.is_empty() && persons.is_empty() {
-        return Err("it names no role slot and no person".to_owned());
+    if slots.is_empty() {
+        return Err("it names no role slot".to_owned());
     }
-    // One handle in two spellings is one person, and a name is a role slot or a person. The
-    // names are ASCII, so a letter's case is the one difference two spellings of a handle have.
-    let all: Vec<&str> = slots.iter().chain(&persons).copied().collect();
-    for (index, name) in all.iter().enumerate() {
+    for (index, name) in slots.iter().enumerate() {
         let same = |other: &&&str| name.eq_ignore_ascii_case(other);
-        if let Some(other) = all[index + 1..].iter().find(same) {
+        if let Some(other) = slots[index + 1..].iter().find(same) {
             return Err(format!(
-                "the names `{name}` and `{other}` are one handle, in braces and outside them or \
-                 in two spellings"
+                "the role slots `{name}` and `{other}` are one handle in two spellings"
             ));
         }
     }
-    Ok((slots, persons))
+    Ok(slots)
 }
 
 /// `marks` is whether the Effect item `effect` holds [`MARK`] as a whole word between its commas
@@ -417,14 +411,13 @@ pub fn read(text: &str) -> Result<Runbook<'_>, String> {
              comma or a bracket, and step {marked}'s Effect item holds the word"
         ));
     }
-    let (slots, persons) = names(item(text, marked, "Action")?)
+    let slots = slots(item(text, marked, "Action")?)
         .map_err(|reason| format!("the Action item of step {marked}: {reason}"))?;
     Ok(Runbook {
         revision,
         steps,
         marked,
         slots,
-        persons,
     })
 }
 

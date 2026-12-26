@@ -253,9 +253,9 @@ struct Received {
 }
 
 impl Received {
-    /// A status is fresh for [`STALE_US`] after its arrival.
-    fn fresh_at(&self, now: u64) -> bool {
-        now.saturating_sub(self.at) <= STALE_US
+    /// A status is fresh for `stale_us` after its arrival.
+    fn fresh_at(&self, now: u64, stale_us: u64) -> bool {
+        now.saturating_sub(self.at) <= stale_us
     }
 }
 
@@ -309,6 +309,8 @@ pub struct Agent {
     statuses: Vec<Received>,
     /// The restart grace defaults to [`RESTART_GRACE_US`].
     grace_us: u64,
+    /// A received status stays fresh for this many microseconds.
+    stale_us: u64,
     /// The time of the last turn, and zero before the first.
     turned_at: u64,
     /// The shards, each with its record's active volume, that the last sync lists with this host owner and a
@@ -412,6 +414,7 @@ impl Agent {
             },
             statuses: Vec::new(),
             grace_us: RESTART_GRACE_US,
+            stale_us: STALE_US,
             turned_at: 0,
             standby_named: Vec::new(),
             unreported: Vec::new(),
@@ -673,7 +676,10 @@ impl Agent {
                 if own.waiting_takeover() {
                     let waited = status.sampled_us.and_then(|at| now.checked_sub(at));
                     let age = own.recovery.age_us.zip(waited);
-                    own.recovery.age_us = age.and_then(|(age, waited)| age.checked_add(waited));
+                    let kept = own.recovery.outcome != Some(RecoveryOutcome::Refused)
+                        || self.nominates(&own, now, inputs.clock, healthy);
+                    own.recovery.age_us =
+                        (age.filter(|_| kept)).and_then(|(age, waited)| age.checked_add(waited));
                 }
                 let entry = VolumeEntry {
                     phase: Some(status.phase),
@@ -731,6 +737,15 @@ impl Agent {
             Ok(report) => out.report = Some(report),
             Err(refusal) => out.seal_refused = Some(refusal),
         }
+    }
+
+    fn nominates(&self, entry: &VolumeEntry, now: u64, clock: Clock, healthy: bool) -> bool {
+        self.kept.iter().any(|kept| {
+            let nominated = &kept.nominated;
+            nominated.shard == entry.shard
+                && held_tenure(nominated.nomination.target) == entry.tenure
+                && self.watch.stands(nominated, now, clock, healthy)
+        })
     }
 
     fn own_entry(status: &Status) -> Option<VolumeEntry> {
@@ -1011,8 +1026,9 @@ impl Agent {
     }
 
     fn fresh(&self, now: u64) -> impl Iterator<Item = &Status> + '_ {
+        let stale_us = self.stale_us;
         (self.statuses.iter())
-            .filter(move |kept| kept.fresh_at(now))
+            .filter(move |kept| kept.fresh_at(now, stale_us))
             .map(|kept| &kept.status)
     }
 
@@ -1072,6 +1088,11 @@ impl Agent {
         self.grace_us = grace_us;
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_stale(&mut self, stale_us: u64) {
+        self.stale_us = stale_us;
+    }
+
     fn keep(&mut self) {
         let same = |kept: &Kept, nominated: &Nominated| {
             kept.nominated.shard == nominated.shard
@@ -1109,6 +1130,7 @@ impl Agent {
     ) {
         let h = self.h;
         let (watch, statuses, roles) = (&self.watch, &self.statuses, &self.roles);
+        let stale_us = self.stale_us;
         for kept in &mut self.kept {
             if kept.sent_at.is_some_and(|at| now < at.saturating_add(h)) {
                 continue;
@@ -1126,7 +1148,7 @@ impl Agent {
                 continue;
             };
             let standby = statuses.iter().find(|received| {
-                received.fresh_at(now)
+                received.fresh_at(now, stale_us)
                     && received.status.shard == witness.shard
                     && roles.contains(&(witness.shard, received.status.volume))
                     && received.status.phase == Phase::Standby
@@ -1182,7 +1204,8 @@ impl Agent {
         let listed = |received: &&Received| {
             planted || (self.roles).contains(&(received.status.shard, received.status.volume))
         };
-        let fresh = || (self.statuses.iter()).filter(|received| received.fresh_at(now));
+        let fresh =
+            || (self.statuses.iter()).filter(|received| received.fresh_at(now, self.stale_us));
         let entries: Vec<_> = (fresh().filter(listed))
             .chain(fresh().filter(|received| !listed(received)))
             .filter_map(|received| self.entry(received, now))
@@ -1237,7 +1260,7 @@ impl Agent {
         }
         let mut serving = std::mem::take(&mut self.serving);
         serving.clear();
-        let fresh = (self.statuses.iter()).filter(|kept| kept.fresh_at(now));
+        let fresh = (self.statuses.iter()).filter(|kept| kept.fresh_at(now, self.stale_us));
         serving.extend(
             fresh
                 .filter(|kept| kept.status.phase == Phase::Serving)

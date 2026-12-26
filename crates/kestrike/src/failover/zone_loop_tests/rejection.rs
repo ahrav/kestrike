@@ -321,7 +321,7 @@ fn a_kept_rejection_that_a_peer_s_retirement_settled_ends_with_no_volume_write()
     assert!(cell.zone.rejected.contains_key(&replacement));
     let target = Target::of(&cell.shard(3));
     let trigger = Trigger::VolumeState;
-    let request = Retirement::new(replacement, Role::Spare, target, trigger).unwrap();
+    let request = Retirement::new(shard(3), replacement, Role::Spare, target, trigger).unwrap();
     assert!(peer(&cell).retire_spare(shard(3), &request).is_ok());
     assert_eq!(record_of(&cell, replacement).state, VolumeState::Retired);
     cell.faults.borrow_mut().unwritten.clear();

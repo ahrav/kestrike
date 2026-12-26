@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -41,7 +42,7 @@ use super::cycles::{Verdict, hex};
 use super::fleet::hosts::Scenario;
 use super::fleet::{Config, Evidence, Plant, Report, ShardReport, run};
 use super::{content, first};
-use crate::bind::fixture::output_quiet;
+use crate::bind::fixture::{euid, output_quiet};
 use crate::failover::loss::Receipt;
 use crate::failover::loss::Request;
 use crate::failover::loss::tests::receipt;
@@ -293,7 +294,7 @@ fn export(report: &Report) -> Files {
         );
         seeds.push(seed);
     }
-    let taken = &losses.hosts;
+    let taken = &losses.host_shards()[..];
     let owners: BTreeSet<Host> = (taken.iter())
         .map(|&shard| fleet_shard(shards, shard).owner)
         .collect();
@@ -406,7 +407,7 @@ fn export(report: &Report) -> Files {
             })
         })
         .collect();
-    for (shard, _, host) in activations {
+    for (shard, _, host, _) in activations {
         assert!(
             hosts.contains(host),
             "shard {}'s activation names h{}, a host of the zone",
@@ -416,8 +417,8 @@ fn export(report: &Report) -> Files {
     }
     let activated = |host: Host| {
         let listed: Vec<Value> = (activations.iter())
-            .filter(|(_, _, of)| *of == host)
-            .map(|(shard, tenure, _)| {
+            .filter(|(_, _, of, _)| *of == host)
+            .map(|(shard, tenure, _, _)| {
                 let shard = shard.get();
                 assert_eq!(tenure.a % 2, 0, "shard {shard}'s activated epoch {tenure:?} is even");
                 let boot = boots.contains(&(shard, tenure.g, tenure.a, host));
@@ -482,13 +483,93 @@ impl Drop for Scratch {
     }
 }
 
+fn scratch() -> Scratch {
+    Scratch(fresh_directory("gameday-export"))
+}
+
+/// `passes_in_a_child` runs the case `id` alone in a child of this test executable whose environment holds
+/// `name` as `value`.
+///
+/// # Panics
+///
+/// `passes_in_a_child` panics if spawning the child fails or `credited` rejects the outcome for `id`.
+fn passes_in_a_child(id: &str, name: &str, value: &Path) {
+    use crate::exact_child::{ExactChild, credited};
+    let child = ExactChild::spawn(id, &[(name, value.as_os_str())]).expect("the child starts");
+    let (outcome, stderr) = child.finish_observed(Instant::now() + Duration::from_secs(900));
+    assert!(credited(id, &outcome), "{id}: {outcome:?}: {stderr:?}");
+}
+
+/// The child's `TMPDIR` is a directory every account can write, which the scratch check refuses. The child's
+/// fixture stands under the home fallback; on a host with no home fallback, `scratch` panics.
+#[test]
+fn the_export_s_scratch_stands_under_a_base_the_scratch_check_admits() {
+    use std::os::unix::fs::MetadataExt;
+    const ID: &str = "net::takeover_history_tests::gameday_export::the_export_s_scratch_stands_under_a_base_the_scratch_check_admits";
+    let stands = || {
+        let earlier = scratch();
+        let marked = earlier.0.join("marked");
+        std::fs::write(&marked, b"").expect("a file in the earlier fixture");
+        let scratch = scratch();
+        assert_ne!(scratch.0, earlier.0);
+        let base = scratch.0.parent().expect("a scratch under a base");
+        assert_eq!(crate::scratch::checked(base, euid()).as_deref(), Ok(base));
+        let meta = std::fs::symlink_metadata(&scratch.0).expect("the fixture's own entry");
+        assert!(meta.is_dir(), "{meta:?}");
+        assert_eq!((meta.uid(), meta.mode() & 0o777), (euid(), 0o700));
+        let entries = std::fs::read_dir(&scratch.0).expect("the fixture is listed");
+        assert_eq!(entries.count(), 0);
+        drop(scratch);
+        assert!(marked.is_file());
+    };
+    if !crate::exact_child::is_child(ID) {
+        stands();
+        let open = scratch();
+        let refused = open.0.join("open");
+        std::fs::create_dir(&refused).expect("a directory is made");
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o777);
+        std::fs::set_permissions(&refused, mode).expect("every account can write the directory");
+        passes_in_a_child(ID, "TMPDIR", &refused);
+        let left = std::fs::read_dir(&refused).expect("the refused directory is listed");
+        assert_eq!(left.count(), 0);
+        return;
+    }
+    crate::exact_child::report(&crate::exact_child::entered(ID));
+    let refused = std::env::temp_dir();
+    let checked = crate::scratch::checked(&refused, euid());
+    assert!(checked.is_err(), "{}", refused.display());
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if crate::scratch::select(&refused, home.as_deref(), euid()).is_err() {
+        assert!(catch_unwind(scratch).is_err(), "no base is admitted");
+        return;
+    }
+    // SAFETY: `umask` has no caller-side safety preconditions.
+    unsafe { libc::umask(0) };
+    stands();
+}
+
+/// The child's `BASH_ENV` names a file that exits the shell with status 9 if Bash reads it.
+#[test]
+fn the_judge_s_launcher_reads_no_startup_file_the_caller_s_environment_names() {
+    const ID: &str = "net::takeover_history_tests::gameday_export::the_judge_s_launcher_reads_no_startup_file_the_caller_s_environment_names";
+    if crate::exact_child::is_child(ID) {
+        crate::exact_child::report(&crate::exact_child::entered(ID));
+        assert!(std::env::var_os("BASH_ENV").is_some());
+        refused(Files::new());
+        return;
+    }
+    let scratch = scratch();
+    let startup = scratch.0.join("startup");
+    std::fs::write(&startup, "exit 9\n").expect("a startup file is written");
+    refused(Files::new());
+    one_build(|| passes_in_a_child(ID, "BASH_ENV", &startup));
+}
+
 /// `judgment` writes `files` to a fresh evidence directory and runs the judge over it. It returns the judge's exit
 /// code, its standard error and the scratch directory that holds `record.json`, which the caller reads for the code
 /// it expects.
 fn judgment(files: Files) -> (i32, String, Scratch) {
-    static CASES: AtomicUsize = AtomicUsize::new(0);
-    let case = CASES.fetch_add(1, Ordering::Relaxed);
-    let scratch = Scratch(fresh_directory(&format!("gameday-export-{case}")));
+    let scratch = scratch();
     let evidence = scratch.0.join("evidence");
     for (rel, bytes) in files {
         let path = evidence.join(rel);
@@ -506,7 +587,8 @@ fn judgment(files: Files) -> (i32, String, Scratch) {
                 .arg("--evidence")
                 .arg(&evidence)
                 .arg("--record")
-                .arg(&record_path),
+                .arg(&record_path)
+                .env_remove("BASH_ENV"),
         )
         .expect("bash starts the launcher")
     });
@@ -682,7 +764,7 @@ fn assert_restates(report: &Report, files: &Files) {
         }
     }
     let mut expected: Vec<Value> = (report.evidence.activations.iter())
-        .map(|(shard, tenure, host)| {
+        .map(|(shard, tenure, host, _)| {
             let boot = *host == seeded_owner(shard.get());
             json!({
                 "host": name(*host),
@@ -717,11 +799,11 @@ fn assert_restates(report: &Report, files: &Files) {
         assert!(named, "a record version names the tenure of {row}");
     }
     let mut successors: Vec<u32> = (report.evidence.activations.iter())
-        .filter(|(shard, _, host)| *host != seeded_owner(shard.get()))
-        .map(|(shard, _, _)| shard.get())
+        .filter(|(shard, _, host, _)| *host != seeded_owner(shard.get()))
+        .map(|(shard, _, _, _)| shard.get())
         .collect();
     successors.sort_unstable();
-    let mut taken = report.evidence.losses.hosts.clone();
+    let mut taken = report.evidence.losses.host_shards();
     taken.sort_unstable();
     assert_eq!(
         successors, taken,
@@ -924,11 +1006,11 @@ fn a_twin_start_planted_in_the_run_is_judged_disproven_on_one_owner_per_tenure()
     let detail = disproven(code, &record, &["one-owner-per-tenure"]);
     let roles = |shard: u32| fleet_shard(&report.shards, shard);
     let twins: Vec<_> = (report.evidence.activations.iter())
-        .filter(|(shard, _, host)| {
+        .filter(|(shard, _, host, _)| {
             ![roles(shard.get()).owner, roles(shard.get()).standby].contains(host)
         })
         .collect();
-    let [(shard, tenure, twin)] = twins[..] else {
+    let [(shard, tenure, twin, _)] = twins[..] else {
         panic!("one activation on a host with no role on its shard: {twins:?}");
     };
     let mut pair = [host_name(roles(shard.get()).standby), host_name(*twin)];
@@ -1070,20 +1152,25 @@ fn the_export_refuses_a_report_outside_its_premises() {
     refused(&moved(|record, other| record.active = other.active), prefix);
     refused(
         &|report| {
-            let target = fleet_shard(&report.shards, report.evidence.losses.hosts[0]).owner;
+            let target = fleet_shard(&report.shards, report.evidence.losses.hosts[0].0).owner;
             let other = (report.shards.iter())
                 .find(|of| of.owner != target)
                 .expect("a shard of another owner");
             let shard = other.placement.shard.get();
-            report.evidence.losses.hosts.push(shard);
+            report.evidence.losses.hosts.push((shard, other.owner));
         },
         "one host owned every shard the loss took",
     );
     refused(
         &|report| {
-            let (shard, tenure, _) = report.evidence.activations[0];
+            let (shard, tenure, _, _) = report.evidence.activations[0];
             let stranger = Host::new(99).expect("a host");
-            report.evidence.activations.push((shard, tenure, stranger));
+            report.evidence.activations.push((
+                shard,
+                tenure,
+                stranger,
+                super::fleet::BringUp::Served,
+            ));
         },
         "activation names h99, a host of the zone",
     );
@@ -1304,8 +1391,8 @@ fn the_readiness_admission_confirms_the_exports_record_on_its_pinned_seal_and_th
         json!({"refused": null, "doubt": null, "image": image})
     );
     let admitted = admission(files, |_| {}, &pinned, true);
-    assert_eq!(admitted["refused"], Value::Null, "{admitted:#}");
-    assert_eq!(admitted["image"], Value::Null, "{admitted:#}");
+    assert_eq!(admitted.get("refused"), Some(&Value::Null), "{admitted:#}");
+    assert_eq!(admitted.get("image"), Some(&Value::Null), "{admitted:#}");
     let doubt = admitted["doubt"]
         .as_str()
         .expect("a reason no rerun confirms the record");
@@ -1315,9 +1402,10 @@ fn the_readiness_admission_confirms_the_exports_record_on_its_pinned_seal_and_th
     );
 }
 
-/// A witness row removed after the export's seal, its count lowered in `coverage.json` and the directory sealed
-/// again: the game-day judge reads the new seal as it reads the first, and the readiness admission refuses the record
-/// it wrote against the seal pinned before the change.
+/// The case removes a witness row after the export's seal, lowers the row count in `coverage.json` and seals the
+/// directory again. The game-day judge writes a record under the new seal. The readiness admission grades that
+/// record `MISSING`, because the record's seal differs from the seal pinned before the change. The case removes
+/// the evidence directory before admission to verify that the seal mismatch alone yields `MISSING`.
 #[test]
 fn control_a_resealed_export_is_refused_against_the_seal_pinned_before_its_collection_changed() {
     let mut files = export(&root_one());
@@ -1332,8 +1420,10 @@ fn control_a_resealed_export_is_refused_against_the_seal_pinned_before_its_colle
     seal(&mut files, &sealed["time"]);
     let resealed = pinned_seal(&files);
     assert_ne!(resealed, pinned);
-    let admitted = admission(files, |_| {}, &pinned, false);
+    let admitted = admission(files, |_| {}, &pinned, true);
     assert_eq!(admitted["refused"]["grade"], "MISSING", "{admitted:#}");
+    assert_eq!(admitted.get("doubt"), Some(&Value::Null), "{admitted:#}");
+    assert_eq!(admitted.get("image"), Some(&Value::Null), "{admitted:#}");
     let reason = admitted["refused"]["reason"].as_str().expect("a reason");
     let words = format!("the record's seal {resealed} differs from the seal_sha256 {pinned}");
     assert!(reason.contains(&words), "{reason}");
@@ -1359,6 +1449,10 @@ fn control_a_record_stating_a_verdict_the_rerun_does_not_reproduce_is_refused_by
         false,
     );
     assert_eq!(admitted["refused"]["grade"], "FAILED", "{admitted:#}");
+    assert_eq!(admitted.get("doubt"), Some(&Value::Null), "{admitted:#}");
+    let image = admitted["image"].as_str().expect("the rerun's image");
+    let digit = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    assert!(image.len() == 64 && image.bytes().all(digit), "{image}");
     let reason = admitted["refused"]["reason"].as_str().expect("a reason");
     assert!(
         reason.contains("the record states COMPLETED HELD and the game-day judge's rerun over the evidence reads COMPLETED DISPROVEN"),
