@@ -2576,7 +2576,9 @@ and closes on one line, and it refuses:
   that opens line 1;
 - outside a code span and a fenced block, `<` directly ahead of any character but a blank or a tab:
   an HTML element, whose attributes and hidden content a page does not show, or an address in
-  angle brackets;
+  angle brackets. The closed anchor `<a id="..."></a>` that the runbook index
+  (`docs/runbooks/failover/README.md`) admits at a line's start is such an element, so a
+  runbook that a word table names holds none;
 - outside them, `![`, an image, and `$`, since a page can draw the text between two dollar signs as
   math, a code span between them included;
 - a link whose parentheses hold white space, a control character or the line's end ahead of the
@@ -2594,30 +2596,49 @@ and closes on one line, and it refuses:
   quote, or the mark of a block behind more than three spaces or a tab. So the reader refuses a
   `](` whose `[` stands ahead of such a line, or in another cell of its table's row, since a
   page can show the parentheses of that `](` as text. It takes a line as text of its paragraph
-  where the line stands outside a table, holds at most the quote marks of the line that opens
-  that text with the first mark at the same place, and opens its text with a character other than
-  `>` and `#`, with no list mark ahead of white space and with no line of `=`, `-`, `*` or `_`
-  among blanks and tabs; a line that opens with `#` behind such marks also ends the text of
-  its own `[`. Every other line opens a text of its own, and the reader holds the lines below
+  where the line stands outside a table, holds no quote mark or holds each of its quote marks
+  at the place of the same mark of the line that opens that text, counted from the first, and
+  opens its text with a character other than
+  `>`, with no heading mark (one to six `#` ahead of a blank, a tab or the line's end), with no
+  list mark ahead of white space or at the line's end, with no line of `=` or `-` among blanks
+  and tabs and with no three or more `*` or `_` among them; a line that opens with a heading
+  mark behind such marks also ends the text of
+  its own `[`. A `#` ahead of another character, as in `#tag`, and one or two `*` or `_` are
+  text. Every other line opens a text of its own, and the reader holds the lines below
   it to that line's quote marks. Behind a line with a quote mark whose text, behind its list
-  marks, is empty, opens with `#` or is such a line of `=`, `-`, `*` or `_`, the next line that
-  holds text opens one, since a page ends an empty list item, a heading, a thematic break and
-  a line under a heading with the line. Inside a link's parentheses it also
+  marks and the quote marks among them, is empty, opens with a heading mark or is such a line
+  of `=`, `-`, `*` or `_`, the next line that holds text opens one, since a page ends an empty list item,
+  an empty quote, a heading, a thematic break and a line under a heading with the line. The
+  line below a thematic break that opens its line behind at most three spaces opens a text as
+  the line below a heading does, so a quote behind a list mark there keeps its link. Inside a link's parentheses it also
   refuses a backtick, `<`, `$`, `![` and an unescaped `[`, which a page that shows the
   parentheses reads as the opener of a link behind them. It refuses a `](` whose `]` closes a
-  `[` ahead of a closed link where a later `[` of the paragraph stands behind that link, since a
-  page can read the pair as a link around the closed one. It refuses a link whose parentheses
+  `[` ahead of a closed link where a later `[` of the paragraph stands behind that link and no
+  link closes behind that `[`, since a page can read the pair as a link around the closed one. It refuses a link whose parentheses
   nest more than 32 pairs of parentheses, the deepest at which `cmark-gfm` reads a link, since a
   page then reads the `](` as text and can close a `[` ahead of it as a link. A `](` that closes
   no link is text, which the rules of this list read as any other;
 - a line that opens with `[`, behind indentation, quote marks and list marks, and holds no `]`
   behind it or holds `]:` there: a link reference definition, which a page does not show;
-- in a table, from the line above a delimiter row to the next blank line, a row with more cells than
-  the narrowest delimiter-shaped line since the last blank line or fenced block, and a code span
+- outside a code span and a fenced block, a character reference by its form: an unescaped `&`
+  ahead of 1 to 32 letters and digits, of `#` and 1 to 7 digits or of `#x` and 1 to 6
+  hexadecimal digits, closed by `;`. A page shows the character in the place of a reference it
+  knows; the rule goes by the form and refuses an unknown name as well;
+- outside a code span and a fenced block, an unescaped `[` behind `://`, `www.`, `mailto:` or
+  `xmpp:`, in either ASCII case, with no blank, tab, code span or closed link between, since a
+  page can take the `[` into a bare address behind `://` or `www.` and show the parentheses as
+  text. The reader holds `mailto:` and `xmpp:` to the same rule, where a page reads the link;
+- in a table, from the line above a delimiter row to the next blank line or line of quote marks
+  alone, a row with more cells than the narrowest delimiter-shaped line since the last such line
+  or fenced block, and a code span
   or a link's parentheses over a `|` with no backslash directly ahead of it, since a page splits
   a row into cells ahead of its code spans and its links. A page drops the cells behind those of
   the table's delimiter row; a delimiter-shaped row of an open table can make the reader's limit
-  stricter than the page's;
+  stricter than the page's. A delimiter-shaped line holds, behind its leading blanks, tabs and
+  quote marks, a hyphen among `|`, `:`, blanks, tabs, vertical tabs and form feeds alone, and
+  the whole line holds one of `|`, `:`, a vertical tab and a form feed: a
+  page reads hyphens beside a vertical tab or a form feed as a delimiter row of one column. A
+  vertical tab or a form feed ahead of a row's first `|` counts as a cell, as a page counts it;
 - a fenced block whose info string opens with `mermaid`, `geojson`, `topojson`, `stl` or `math`,
   which a page draws, and a fence whose info string holds `&` or a backslash, which a page decodes
   before it reads the block's language;
@@ -2630,6 +2651,24 @@ and closes on one line, and it refuses:
   block, a closing run at another indent than the block's fence, and a line left of the fence of an
   indented block.
 
+The reader reads no indented code block as code, and it refuses a link on each line that a page
+can read as a line of one. For that it keeps the content column of list items, each of which a
+page holds open as well. An item opens at a list mark with text behind it where a page opens one whatever
+stands above: at a bullet or the number 1, at another number below a line that leaves no
+paragraph open (a blank line, a heading, a thematic break, a fenced block's end) or on a line
+that closes an item, and inside an item that the same line opens. An item closes at a line
+whose text stands left of the item's content, at a line whose opening quote marks differ from
+those of the line above, and at a tab ahead of a line's text. A line can be code where its text
+stands behind a tab, or four or more columns behind the content of its innermost open item, its
+quote marks and its own list marks. Such a line is text where it continues a paragraph: the
+line above holds a paragraph's text and the same opening quote marks, and the line holds no
+list mark and no further quote mark. On every other such line the reader refuses a link, and
+below it a `](` whose `[` stands on it. The rule refuses more than a page shows as code: the
+reader holds no item open behind a line that stands left of it, a lazy line of the item's own
+paragraph included, and none for a list mark with no text, so a paragraph four or more columns
+deep under such an item is refused with its link. A writer sets a literal example in a fenced
+block that opens behind at most three spaces.
+
 A rule can refuse a line that a page shows in full; its writer sets the text in a code span or a
 fenced block. The rule for `$` is such a rule: it refuses every dollar sign outside code and reads
 no math. The comment opener is refused inside code as well, so its writer takes it out.
@@ -2640,7 +2679,14 @@ each character of each comment, line and block, doc comments included, of a lead
 mark and of a shebang line, and each line feed kept. A line that opens the file with `#!` ahead of
 `[` is an inner attribute and code. The reader refuses the document with the line of a carriage
 return that no line feed follows, since a line comment runs through it, and with the line that
-opens a block comment, a string or a character literal that never closes. A document of another
+opens a block comment, a string or a character literal that never closes. It also refuses the
+document with the line of the `---` that opens a frontmatter block, which the compiler reads as
+metadata ahead of the file's first token; an opener behind blanks on its line and a block that
+never closes are refused the same way. It refuses the document with the line of a lifetime
+whose name is no identifier, as one that opens with a digit, and of a lifetime directly ahead
+of `#`: the compiler of edition 2024 refuses both, and a character literal of an emoji that
+never closes reads as the first. It refuses the document with the line of a string directly behind
+one or more `#`, a guarded string, which the same edition reserves. A document of another
 kind is read as its file stands, with `\r\n` and `\r` read as `\n`.
 
 A mark of a word row or an entries row stands at a place that holds: a place with a character
@@ -2656,12 +2702,16 @@ opening quote or at a raw string's `r`, and a mark that ends in code behind a li
 inside a destination, an info string or a literal's content alone holds no place. A mark of white
 space alone holds at every place where it stands, inside those texts included. The keys `in`,
 `count`, `order`, `starts` and `ends` and the cuts `after`, `before`, `after_last`, `line`, `row`,
-`step`, `field` and `section` read the places that hold, and a step, a field and a section end at
-a line whose lead holds; a field's item can end sooner, at a separator line, as its cut states. `out` fails on a mark at any place, and `equals` compares the region's
-text. A row that reads a doc comment or the words of a literal opens its region with the cut
+`step`, `field` and `section` read the places that hold, the cut `cells` holds its row's first
+cell to them, and a step, a field and a section end at
+a line whose lead holds; a field's item can end sooner, at a separator line, as its cut states. `out` fails on a mark at any place. `equals` compares the region's
+text, and it fails on a text region whose characters other than white space all stand inside a
+destination, an info string or a literal's content. A row that reads a doc comment or the words of a literal opens its region with the cut
 `{"written": true}` and reads the file as it stands, where every place holds. A hand case reads
 the text `document` gives, and a Rust file as it stands through `written`; the rule of places is
-the row check's.
+the row check's. A hand case that counts a mark in a document's code counts through `flat`,
+which gives the document with its runs of white space joined and counts the places that hold, so
+a fragment inside a literal's content counts for none.
 
 The cuts, each a JSON object:
 
@@ -2690,17 +2740,27 @@ The cuts, each a JSON object:
   that opens with the text;
   `{"cells": "handoff-due", "cell": 4}`: a cell, from 0, of the five of the decision row whose first
   cell is the id in a code span, the row split at each `|` with no backslash directly ahead of it,
-  where one `|` at the row's start and one at its end close no cell.
+  where one `|` at the row's start and one at its end close no cell. Over a `.md` document the
+  cut gives the cell with one backslash removed from directly ahead of each `|`, as a page reads a
+  table's cell ahead of its inline text: the cell `a \| b` is `a | b` for the keys, inside a code
+  span as well. A backslash ahead of that one stays, so the cell `a \\| b` is `a \| b`. The cuts
+  `row` and `line` and every other region give a row as the file spells it. The cut reads a decision row
+  whose first cell holds a place, so a line inside a literal's content of a `.rs` document is no
+  decision row.
 - `{"member": [...]}`: a path into a JSON document, each step a key, an index (negative from the
   end), `{"id": "GD-5"}` for the one element with that `id`, or `"*"` for every element. The cut
   fails on a region that holds a character of a link's destination, of a fence's info string or of
   a literal's content, since the values it gives carry no places; behind the cut `written` it reads
-  a literal's words.
+  a literal's words. Over a `.md` document the cut also fails on a region that holds a backslash:
+  a parse decodes an escape, and a page shows the escape as the document spells it. The rule
+  goes by the backslash alone, so it also refuses an escape that decodes to the character a page
+  shows.
 - `{"after": m}`, `{"before": m}` and `{"after_last": m}`: the text behind the first place of `m`,
   ahead of it, or behind its last place; `{"flat": true}`: the region joined, a list of texts first
   joined by one blank.
 - `{"written": true}`: first in the region of a word row over a `.rs` document, the file as it
-  stands, its comments and the contents of its literals included, for the cuts behind it.
+  stands, its comments and the contents of its literals included, for the cuts behind it. The
+  cut fails on an empty file, as each cut that leaves an empty text does.
 
 A cut by a step, a field, a section, a row or a line reads one line at a time, so a name that holds a
 line feed opens no line. A heading, field, header row, line, decision row or `{"id": X}` that a cut
@@ -2881,18 +2941,20 @@ in the hold of the directory a nonempty `PEAK_RSS_HOLD` names, waits for it, and
 `ru_maxrss` of the runner's `wait4`: the largest resident set among BINARY and the descendants it waited
 for, so a compiler that a test case starts and waits for reads there. `run` also makes a directory of
 mode 0700 under a fresh name in the temporary directory, `TMPDIR` where it is set and not empty and
-`/tmp` otherwise, taken as an absolute path, and an empty file `own` of mode 0600 in it. It sets both
+`/tmp` otherwise, resolved to its canonical path, so that the path names one directory in the runner and in
+BINARY whatever BINARY's working directory, and an empty file `own` of mode 0600 in it. It sets both
 modes through the made entries, so the caller's umask narrows neither. It gives BINARY the file's path
 in `PEAK_RSS_OWN` and the runner's process ID in `PEAK_RSS_RUNNER`, in place of the values an outer
 runner gave. A BINARY that
 writes its own peak there, as 1 to 19 decimal digits of KiB and a line feed, gets a row of four fields,
-`<basename>\t<exit N | signal N>\t<peak KiB>\t<own peak KiB>`. The test executables of the `kestrike`
+`<basename>\t<exit N>\t<peak KiB>\t<own peak KiB>`. The test executables of the `kestrike`
 crate write it from an exit handler, as the `ru_maxrss` of `getrusage(RUSAGE_SELF)`, which counts no
 child, where the runner is their parent (`crates/kestrike/src/own_peak.rs`); a child that inherits the
 two variables has another parent and writes nothing. The figure is the process's own statement of its
 high-water mark when the handler runs: memory it takes behind the handler shows in the first figure
-alone, and the runner holds no second reading of the process without its children. A BINARY that ends
-without running its exit handlers or that carries no such handler leaves the file empty and gets a row
+alone, and the runner holds no second reading of the process without its children. A BINARY that
+writes nothing there, as one that ends ahead of its exit handlers or that carries no writer does, leaves
+the file empty and gets a row
 of three fields, and a BINARY that a signal ends gets a row of three fields whatever the file holds.
 `run` reads the file through the descriptor it made it with and removes the file and the directory;
 content of another form, or a figure above the wait's, gives a row of three fields behind one line on
@@ -2909,7 +2971,8 @@ expression of the subset `crates/kestrike-tools/src/peak_rss/pattern.rs` compile
 BOUND_MIB, 1 above it or on a record it refuses, 2 for a NAME outside that subset and 120 where it cannot
 write the verdict line. `check` reads rows of three fields alone and refuses a record that holds a row of
 four, so it judges the records of the build steps, whose Cargo leaves no own peak. `own` reads rows of
-either form, refuses a row whose own peak is above its third field, and judges the rows NAME matches:
+either form, refuses a row whose own peak is above its third field or stands beside a signal's end, and
+judges the rows NAME matches:
 it exits 1 where one of them holds no own peak, and names that row; otherwise it holds the greatest own
 peak to BOUND_MIB and the greatest third field, the tree's largest process, to TREE_BOUND_MIB, prints
 both figures with their bounds on one line, and exits 0 where both stand within and 1 where either is
@@ -3433,7 +3496,7 @@ export attribute off `SHELLOPTS` and `BASHOPTS` (`export -n`), so a Bash that th
 no option from the script's `SHELLOPTS` or `BASHOPTS`: under an exported `SHELLOPTS` that held `monitor`, each batch's
 shell started with job control on and put its worker in a process group apart from the pool's, which
 the script's signal to the pool's group did not reach. The script turns job control off at
-its entry (`set +m`), so the supervisor stays in the script's process group, also where Bash started
+its entry (`builtin set +m`), so the supervisor stays in the script's process group, also where Bash started
 the script with `monitor` set (`bash -m`, or an exported `SHELLOPTS` that holds it), and
 starts the launcher of `reach-measure` at the head of a session and process group of its own. That
 session has no controlling terminal, so a write of the start to a terminal with `stty tostop` set gets
@@ -3456,7 +3519,12 @@ the tool. The
 tool checks that both descriptors are pipe ends of the right side, refuses an `O_PATH` descriptor and
 the two ends of one pipe with exit 2, takes the two descriptors once in a process and only where its
 words are the words behind `TOP reach-measure hold` on its own process's command line, with exit 2
-else, so an in-process call closes no descriptor of its caller, marks them close-on-exec, starts its command as its child with
+else, so a call in a process with another command line closes no descriptor of its caller. The entry
+is a safe function that adopts the status end on that evidence, so its caller passes it sole
+ownership of that descriptor. `main` of the tools binary is the one caller that meets the condition:
+it passes the words of its own command line, and the process inherited the descriptors they name. A
+process with a hold's command line that owns those two numbers itself would have its status end
+closed by a call of the entry; no code of the repository is such a caller. The tool marks the two descriptors close-on-exec, starts its command as its child with
 the tool's standard streams on a thread of its own and holds the child by a process descriptor from
 the start's return to its reap. That thread lives until the reap, since the kernel sends a child the
 parent-death signal it asked for when the thread that forked it ends. The tool keeps SIGHUP, SIGINT and SIGTERM blocked outside its waits,
@@ -3631,8 +3699,8 @@ ahead of it and one that it reads itself as the last line of the status end, and
 code: the tool answers a named stop with 125 or with 128 plus a signal's number. The trap returns to no line of the script, so the
 script keeps no record of a signal. Outside POSIX mode Bash runs a trap inside
 `read`, so the script turns POSIX mode off at its entry
-(`set +o posix`) and ends with 2 where it stays on. The
-script removes a function named `exec` at its entry (`unset -f exec`), so each move and close of a
+(`builtin set +o posix`) and ends with 2 where it stays on. The
+script removes a function named `exec` at its entry (`builtin unset -f exec`), so each move and close of a
 descriptor is the builtin's. At its entry the script also unsets 42 names: the 41 it assigns
 behind that point and `holder_PID`, which Bash assigns at each `coproc holder`.
 Among them are `status` and `line`,
