@@ -315,16 +315,17 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   step 1. Apply its missing- or unmatched-entry rule where needed and judge step 1's Deviation again.
 - **Expected invariant:** the record names one `(g, owner, E)` and at most one standby.
 - **Timeout:** the read's own deadline; repeat once after a store error.
-- **Deviation:** the read fails with `read failed` and a message on standard error that names the store or the
-  read's deadline: the store is unavailable; follow [RB-store-degraded](RB-store-degraded.md) and return here
-  when reads succeed. For a `read failed` under any other message take the act of
-  [reading a store record](README.md#reading-a-store-record). They print `key refused`
+- **Deviation:** the commands print `read failed`, and the message on standard error names the store or the read's
+  deadline: the store is unavailable; follow [RB-store-degraded](RB-store-degraded.md) and
+  return here when reads succeed. They print `read failed` with any other message: the fault is of the
+  operator's side, a file the capture could not create or write, a profile that does not resolve or credentials
+  that have expired among them, and the record is unread; correct the fault, and read again. They print `key refused`
   or `no decoder`: the record is unread; correct the key or the decoder's build, and read again. On any
   shard-record read, distinguish an absent item from a malformed one: the commands print `no item` where no shard
-  record stands under the key, and they print `item unreadable`, or the decoder ends with another status than 0,
+  record stands under the key, and they print `item unreadable`, or end behind the `ver:` line with another status than 0, the decoder's or the conversion's,
   where the record is not decoded. For either, keep every reply, decide no tenure and stop at the header's
   Escalation, `{escalation_store}`, with the printed lines, the decoder's message among them and the `ver:` and
-  `val:` lines where the decoder refused the value, as
+  `val:` lines where the commands printed them, as
   [the store guide](RB-route-store.md#a-record-that-does-not-decode) does. The reply replaces no saved
   item, and no earlier item decides a tenure behind it. If a value fails to decode or names another shard, record
   which happened, keep the raw item with its read time and `ver`, and choose no entry from it. If a decode, target
@@ -333,7 +334,7 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   [RB-store-degraded](RB-store-degraded.md) if a restore is planned independently or its step 1 found a withdrawal
   that it routes there.
 - **Retry or reconcile:** a later read is allowed and preferred; a read issued before the unknown reply is no
-  evidence. A read made again after `key refused` or `no decoder` is made twice at most; where the
+  evidence. A read made again after `key refused`, `no decoder` or a `read failed` of the operator's side is made twice at most; where the
   third read leaves the record unread, whatever it prints, escalate to `{escalation_store}` with the printed lines.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the read time of each saved item or reply with no usable item, its `ver` where present and, for each item

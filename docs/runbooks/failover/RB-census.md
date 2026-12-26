@@ -191,13 +191,14 @@
   is a row whose volume record alone cannot be read or decoded, with the lines its read printed and the
   decoder's message; it
   shows no fresh need, so where its owner does not serve, open [RB-blocker](RB-blocker.md) for it as well. A row
-  whose shard record cannot be read names no owner: where the commands print `read failed` and the message on
-  standard error names the store or the read's deadline, follow [RB-store-degraded](RB-store-degraded.md) and
-  return here when reads succeed, and for a `read failed` under any other message take the act of
-  [reading a store record](README.md#reading-a-store-record); where they print `key refused`
-  or `no decoder`, the record is unread: correct the key or the decoder's build, and read again; where they print `no item` or
-  `item unreadable`, or the decoder ends with another status than 0, record the printed lines, the `ver:` and
-  `val:` lines among them where the decoder refused the value, and the decoder's message, take no owner from it, and
+  whose shard record cannot be read names no owner: where the commands print `read failed` and the AWS CLI's
+  message on standard error names the store or the read's deadline, follow
+  [RB-store-degraded](RB-store-degraded.md) and return here when reads succeed; where they print `read failed`
+  with any other message, the fault is of the operator's side, a profile that does not resolve or credentials
+  that have expired among them, and where they print `key refused`
+  or `no decoder`, the record is unread: correct the fault, the key or the decoder's build, and read again; where they print `no item` or
+  `item unreadable`, or end behind the `ver:` line with another status than 0, the decoder's or the conversion's, record the printed lines, the `ver:` and
+  `val:` lines among them where the commands printed them, and the decoder's message, take no owner from it, and
   follow [the store guide's record that does not decode](RB-route-store.md#a-record-that-does-not-decode). An
   owner entry that reads `serving` and has not passed the check on `entries.withheld` or `entries.refusal`, or
   whose report does not advance, is not this deviation: whether its owner serves stays pending, and this step

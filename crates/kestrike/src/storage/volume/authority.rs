@@ -1214,7 +1214,6 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             // anchors as a deferral does; the owner's poll then judges that pair against a fresh volume record. An
             // authority with no recorded set judges the no-holder hold after the boundary over the own pair alone. This
             // Report reads no listing; POST-WITHDRAWAL-POLL in `poll` keeps the listing check.
-            // `Volume::poll_report` returns `NotSole::Unreadable` once this Report reaches one serving window after its submission or a clock fault invalidates it.
             //
             // Within the bound every listed pair outside a recorded set holds a deferral, so the hold tests admit
             // each registrant; an authority with no recorded set admits none beside the own pair.

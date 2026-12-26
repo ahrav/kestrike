@@ -277,9 +277,9 @@ mod short_stack {
             .env_remove("RUST_TEST_NOCAPTURE");
         let start = crate::restart::Start::of(&mut child, FRAME);
         let output = crate::restart::bounded(child, std::time::Duration::from_secs(60));
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = crate::restart::decoded(&output.stderr);
         let report =
-            crate::restart::reported(&test, &String::from_utf8_lossy(&output.stdout), &stderr);
+            crate::restart::reported(&test, &crate::restart::decoded(&output.stdout), &stderr);
         assert_eq!(
             output.status.signal(),
             Some(libc::SIGABRT),
