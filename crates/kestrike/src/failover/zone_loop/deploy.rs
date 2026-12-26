@@ -113,7 +113,7 @@ use crate::failover::records::Host;
 use crate::failover::report::HostReport;
 use crate::failover::rollout::grade::target;
 use crate::failover::rollout::{
-    Action, ActionKind, Bounds, Command, Gate, HostFact, Inputs, Kept, Members, MoveId,
+    Action, ActionKind, Bounds, Command, Gate, HostFact, Inputs, Kept, Logged, Members, MoveId,
     Observation as View, Reason, RebuildError, ShardFact, State, TickOutcome,
 };
 use crate::failover::standbys::Need;
@@ -327,9 +327,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         Ok(())
     }
 
-    /// [`Gate::rebuild`] on the open phase's gate, over the controller's action log, its standing moves outside
-    /// the gate, the recorded owners of its last [`ZoneLoop::kept`] read and the whole record of its last
-    /// [`ZoneLoop::members`] read, passed unfiltered: every member, complete or owed, and any canary.
+    /// [`Gate::rebuild_read`] on the open phase's gate, over the controller's action log, its standing moves
+    /// outside the gate, the recorded owners of its last [`ZoneLoop::kept`] read and the whole record of its last
+    /// [`ZoneLoop::members`] read, passed unfiltered: every member, complete or owed, and any canary. Each log
+    /// row carries what the controller's last [`ZoneLoop::logged`] read held for its action, and a row that read
+    /// never held carries no reading (`Logged::from`).
     /// `members` is `None` where that read held no record: the gate then takes no member and no canary. `None`
     /// while the phase is closed. A rebuild that succeeds withdraws the identity of the loop's latest survey
     /// (TICK-ORDER in `zone_loop::actuate`), whose plan read the gate's rows and moves as they stood
@@ -340,14 +342,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// that had not, the reading stands and the failure supersedes nothing.
     pub fn rebuild_deploy(
         &mut self,
-        log: Vec<Action>,
+        log: Vec<Logged>,
         moves: Vec<(Host, MoveId)>,
         kept: Vec<Kept>,
         members: Option<Members>,
         now_us: u64,
     ) -> Option<Result<(), RebuildError>> {
         let deploy = self.deploy.as_mut()?;
-        let rebuilt = deploy.gate.rebuild(log, moves, kept, members, now_us);
+        let rebuilt = (deploy.gate).rebuild_read(log, moves, kept, members, now_us);
         if rebuilt.is_ok() {
             self.survey.revoke();
         }
@@ -362,6 +364,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub fn members(&self) -> Option<Option<Members>> {
         let rebuilt = (self.deploy.as_ref()).filter(|deploy| deploy.gate.rebuilt());
         rebuilt.map(|deploy| deploy.gate.members())
+    }
+
+    /// Each unreleased action of the phase's gate beside what the gate's ticks read against it, for the controller to
+    /// hand a successor with the action's log row ([`Gate::logged`]). `None` is no reading: the phase is closed
+    /// or its gate has not rebuilt, and the controller keeps the readings of its last read.
+    pub fn logged(&self) -> Option<impl Iterator<Item = Logged> + '_> {
+        let rebuilt = (self.deploy.as_ref()).filter(|deploy| deploy.gate.rebuilt());
+        rebuilt.map(|deploy| deploy.gate.logged())
     }
 
     /// The recorded owners of the phase's gate, for the controller to hand a successor ([`Gate::kept`]). `None`

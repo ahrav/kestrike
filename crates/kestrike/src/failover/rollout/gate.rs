@@ -1073,6 +1073,17 @@ impl Admitted {
         !matches!(self.latched, Latched::Taken | Latched::Refused) && self.resumed_us.is_none()
     }
 
+    fn take(&mut self, logged: &Logged, now_us: u64) {
+        if logged.taken {
+            self.latched = Latched::Taken;
+        } else if logged.refused && self.latched != Latched::Taken {
+            self.latched = Latched::Refused;
+        }
+        if logged.resumed {
+            self.resumed_us.get_or_insert(now_us);
+        }
+    }
+
     fn countered(&self, before: &Self) -> bool {
         before.clean() && !self.clean()
     }
@@ -1485,6 +1496,29 @@ pub struct Canary {
     pub abandoned: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Logged {
+    pub action: Action,
+    /// A fresh report from the transfer's outgoing owner indicated a write refusal. [`Gate::rebuild_read`] returns
+    /// [`RebuildError::Malformed`] for a restart row with `refused == true`.
+    pub refused: bool,
+    /// A tick graded the action as a takeover by its serving host.
+    pub taken: bool,
+    /// A tick read the action's exit as resumed in place.
+    pub resumed: bool,
+}
+
+impl From<Action> for Logged {
+    fn from(action: Action) -> Self {
+        Self {
+            action,
+            refused: false,
+            taken: false,
+            resumed: false,
+        }
+    }
+}
+
 /// [`Gate::members`] returns what a successor takes of one release beside the action log, for [`Gate::rebuild`]:
 /// the members of each unfinished color of the release, and the release's canary where [`Canary`] describes it.
 /// `target` is the target digest the release ran under on the gate that returned the record. A member is
@@ -1642,6 +1676,18 @@ impl Gate {
         members: Option<Members>,
         now_us: u64,
     ) -> Result<(), RebuildError> {
+        let log = log.into_iter().map(Logged::from);
+        self.rebuild_read(log, moves, kept, members, now_us)
+    }
+
+    pub fn rebuild_read(
+        &mut self,
+        log: impl IntoIterator<Item = Logged>,
+        moves: impl IntoIterator<Item = (Host, MoveId)>,
+        kept: impl IntoIterator<Item = Kept>,
+        members: Option<Members>,
+        now_us: u64,
+    ) -> Result<(), RebuildError> {
         match self.stage(log, moves, kept, members, now_us) {
             Ok(((actions, restored), moves, kept, members)) => {
                 if !restored.is_empty() || !moves.is_empty() {
@@ -1690,7 +1736,7 @@ impl Gate {
 
     fn stage(
         &self,
-        log: impl IntoIterator<Item = Action>,
+        log: impl IntoIterator<Item = Logged>,
         moves: impl IntoIterator<Item = (Host, MoveId)>,
         kept: impl IntoIterator<Item = Kept>,
         members: Option<Members>,
@@ -1785,23 +1831,23 @@ impl Gate {
     fn staged(
         &self,
         canary: Option<Canary>,
-        log: impl IntoIterator<Item = Action>,
+        log: impl IntoIterator<Item = Logged>,
         now_us: u64,
     ) -> Result<Restored, RebuildError> {
         let mut actions = self.actions.clone();
         // The first rebuild behind a reopen reads its log ahead of the checks below, up to one row past
         // `MAX_HOSTS`, the row at which the loop returns `Length`. Every other rebuild reads its log row by row.
         let mut log = log.into_iter().fuse();
-        let mut ahead = Vec::new();
+        let mut ahead: Vec<Logged> = Vec::new();
         if self.unsupplied {
             ahead.extend(log.by_ref().take(MAX_HOSTS + 1));
             // The log supplies a row by that row's identity, a retry also by the identity of the row it replaced,
             // and a row also by the identity of its retry, which the loop below then stands in its place. A row it
             // leaves out ends ahead of the checks below, which read the rows that stay in flight.
-            let by_id: BTreeMap<[u8; 16], &Action> = (ahead.iter())
-                .map(|action| (action.id.bytes(), action))
-                .collect();
-            let by_retry: BTreeMap<[u8; 16], &Action> = (ahead.iter())
+            let rows = || ahead.iter().map(|logged| &logged.action);
+            let by_id: BTreeMap<[u8; 16], &Action> =
+                rows().map(|action| (action.id.bytes(), action)).collect();
+            let by_retry: BTreeMap<[u8; 16], &Action> = rows()
                 .filter(|action| action.retry == 0)
                 .map(|action| (retry_identity(action.id, 1).bytes(), action))
                 .collect();
@@ -1853,17 +1899,25 @@ impl Gate {
                 latched: Latched::Neither,
             });
         }
-        for (row, mut action) in ahead.into_iter().chain(log).enumerate() {
+        for (row, logged) in ahead.into_iter().chain(log).enumerate() {
             if row >= MAX_HOSTS {
                 return Err(RebuildError::Length);
             }
+            let mut action = logged.action;
             let (_, _, attempts) = action.shard;
             if !action.well_formed() || action.seen.is_none() || attempts > ATTEMPTS_MAX {
                 return Err(RebuildError::Malformed(action.id));
             }
+            if target(&action).is_none() && logged.refused {
+                return Err(RebuildError::Malformed(action.id));
+            }
             let logged_us = action.admitted_us;
             action.admitted_us = logged_us.min(now_us);
-            let place = match index.get(&action.id.bytes()).copied() {
+            let held = index.get(&action.id.bytes()).copied();
+            if let Some(at) = held.filter(|&at| repeats(&actions[at], &action, logged_us)) {
+                actions[at].take(&logged, now_us);
+            }
+            let place = match held {
                 Some(at) if !repeats(&actions[at], &action, logged_us) => {
                     return Err(RebuildError::Conflict(action.id));
                 }
@@ -1879,13 +1933,15 @@ impl Gate {
             self.one_digest(&actions, &action)?;
             index.insert(action.id.bytes(), actions.len());
             added.push(actions.len());
-            actions.push(Admitted {
+            let mut row = Admitted {
                 action,
                 logged_us,
                 progress: Progress::Unverified,
                 resumed_us: None,
                 latched: Latched::Neither,
-            });
+            };
+            row.take(&logged, now_us);
+            actions.push(row);
         }
         if actions.iter().any(|admitted| admitted.action.retry > 0) {
             for at in 0..actions.len() {
@@ -1997,6 +2053,20 @@ impl Gate {
         (self.actions.iter())
             .filter(|admitted| admitted.progress == Progress::Unverified)
             .map(|admitted| &admitted.action)
+    }
+
+    pub fn logged(&self) -> impl Iterator<Item = Logged> + '_ {
+        (self.actions.iter())
+            .filter(|admitted| admitted.progress == Progress::Unverified)
+            .map(|admitted| Logged {
+                action: Action {
+                    admitted_us: admitted.logged_us,
+                    ..admitted.action
+                },
+                refused: admitted.latched == Latched::Refused,
+                taken: admitted.latched == Latched::Taken,
+                resumed: admitted.resumed_us.is_some(),
+            })
     }
 
     /// The shard of each action a tick of this gate can read as watched: an unreleased action, and a restart that

@@ -5,14 +5,15 @@
 use super::complete::{
     DONE, HELD, MOVED, TAKEOVER, apart, gone, membership, owed, read, removal, run, take_over,
 };
-use super::rules::{handoff, logged};
+use super::rules::{handoff, logged, logged_transfer};
 use super::*;
-use crate::failover::rollout::{Canary, MAX_KEPT};
+use crate::failover::report::Restart;
+use crate::failover::rollout::{Canary, Logged, MAX_KEPT};
 
 pub(super) fn successor(earlier: &Gate, world: &World) -> Gate {
     let mut gate = Gate::new(bounds());
-    let log = earlier.unreleased().copied();
-    gate.rebuild(log, [], earlier.kept(), earlier.members(), world.now_us)
+    let (kept, members) = (earlier.kept(), earlier.members());
+    gate.rebuild_read(earlier.logged(), [], kept, members, world.now_us)
         .unwrap();
     gate
 }
@@ -194,6 +195,126 @@ fn a_successor_compares_a_shard_its_predecessor_listed_and_it_first_omits() {
         let (listed, _) = run(&mut gate, &mut world, Vec::new(), 1);
         assert_eq!(listed == [TAKEOVER], taken, "{listed:?}");
     }
+}
+
+/// Host 3 takes shard 1 over from host 1, whose report is stale: the record names host 3 owner one attempt above
+/// the tenure a handoff of the shard was admitted at.
+fn taken_by_the_target(world: &mut World) {
+    world.entry(1).exit = None;
+    world.hosts.get_mut(&host(1)).unwrap().fresh = false;
+    let record = world.records.get_mut(&shard(1)).unwrap();
+    record.owner = host(3);
+    record.attempts += 1;
+    record.standby = None;
+    world.later(1);
+}
+
+/// The gate dispatched a handoff of shard 1 to host 3, and one tick read the owner's fresh report with the exit
+/// resumed in place, with the transfer's write refused, or with no exit. A successor over no halt takes the row
+/// from the log with that reading. The owner's report is then stale and the record names host 3 owner one attempt
+/// above the admission. The successor halts on the takeover where its predecessor read against the handoff, and
+/// the handoff explains the change where it read nothing. A successor that takes the row with no reading reads
+/// no takeover in either case.
+#[test]
+fn a_successor_keeps_its_predecessor_s_reading_against_a_logged_handoff() {
+    let refusal = ExitStatus::Restarting(Restart::TransferRefused);
+    for (status, handed) in [
+        (Some(resumed()), true),
+        (Some(refusal), true),
+        (Some(refusal), false),
+        (None, true),
+    ] {
+        let mut world = World::new();
+        let mut earlier = gate();
+        let command = handoff(&world, 1, 7);
+        let action = tick(&mut earlier, &mut world, vec![command]).admitted[0];
+        world.later(1);
+        world.entry(1).exit = status.and_then(|status| exit(action.id, status));
+        tick(&mut earlier, &mut world, Vec::new());
+        assert_eq!(earlier.halt(), None, "{status:?}");
+        let mut gate = match handed {
+            true => successor(&earlier, &world),
+            false => {
+                let mut gate = Gate::new(bounds());
+                gate.rebuild([action], [], earlier.kept(), None, world.now_us)
+                    .unwrap();
+                gate
+            }
+        };
+        assert_eq!(gate.unreleased().count(), 1, "{status:?}");
+        taken_by_the_target(&mut world);
+        let listed = tick(&mut gate, &mut world, Vec::new());
+        let halted = read(&listed) == TAKEOVER;
+        let against = status.is_some() && handed;
+        assert_eq!(halted, against, "{status:?} {handed}: {listed:?}");
+        assert_eq!(gate.unreleased().count(), 1, "{status:?}");
+    }
+}
+
+#[test]
+fn a_successor_releases_no_handoff_on_its_predecessor_s_reading_of_the_owner_s_exit() {
+    for replaced in [true, false] {
+        let mut world = World::new();
+        let mut earlier = gate();
+        let command = handoff(&world, 1, 7);
+        let action = tick(&mut earlier, &mut world, vec![command]).admitted[0];
+        world.later(20);
+        let left = departed(world.entries[&shard(1)], action.id);
+        world.departed.push((action.host, left));
+        tick(&mut earlier, &mut world, Vec::new());
+        assert_eq!(earlier.unreleased().count(), 1);
+        let mut gate = match replaced {
+            true => successor(&earlier, &world),
+            false => earlier,
+        };
+        world.later(20);
+        world.complete(&action);
+        world.departed.clear();
+        tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.unreleased().count(), usize::from(replaced));
+    }
+}
+
+#[test]
+fn a_repeated_row_s_reading_applies_to_the_row_the_gate_holds() {
+    for refused in [true, false] {
+        let mut world = World::new();
+        let row = logged_transfer(&world, 7, 1);
+        let mut gate = Gate::new(bounds());
+        gate.rebuild([row], [], [], None, world.now_us).unwrap();
+        let repeated = Logged {
+            refused,
+            ..row.into()
+        };
+        let rebuilt = gate.rebuild_read([repeated], [], [], None, world.now_us);
+        assert_eq!(rebuilt, Ok(()));
+        assert_eq!(gate.logged().collect::<Vec<_>>(), [repeated]);
+        world.later(1);
+        tick(&mut gate, &mut world, Vec::new());
+        taken_by_the_target(&mut world);
+        let listed = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(read(&listed) == TAKEOVER, refused, "{listed:?}");
+    }
+}
+
+/// `refused` records a transfer-write outcome, so a restart row carrying `refused` is malformed.
+#[test]
+fn a_rebuild_refuses_a_restart_row_that_reads_a_refused_transfer_write() {
+    let world = World::new();
+    let row = logged(&world, 7, 1);
+    let rebuilt =
+        |read: Logged| Gate::new(bounds()).rebuild_read([read], [], [], None, world.now_us);
+    let refused = Logged {
+        refused: true,
+        ..row.into()
+    };
+    assert_eq!(rebuilt(refused), Err(RebuildError::Malformed(row.id)));
+    let read = Logged {
+        taken: true,
+        resumed: true,
+        ..row.into()
+    };
+    assert_eq!(rebuilt(read), Ok(()));
 }
 
 /// The solo zone with release 1's canary, host 1's restart of shard 1, verified short of full evidence: the gate,

@@ -278,6 +278,7 @@ impl Zone {
     }
 
     fn rebuild(&mut self, log: Vec<crate::failover::rollout::Action>) {
+        let log = log.into_iter().map(Into::into).collect();
         let rebuilt =
             self.fixture
                 .zone
@@ -1173,8 +1174,8 @@ fn a_restored_transfer_beside_a_restored_move_is_sent_only_after_the_move_ends()
     assert!(log[0].host != moved && log[0].host == host(OWNER));
     let id = MoveId::new([7; 16]);
     let moves = vec![(moved, id)];
-    let rebuilt =
-        (zone.fixture.zone).rebuild_deploy(log.clone(), moves, Vec::new(), None, zone.now_us);
+    let rows = log.iter().map(|&row| row.into()).collect();
+    let rebuilt = (zone.fixture.zone).rebuild_deploy(rows, moves, Vec::new(), None, zone.now_us);
     assert_eq!(rebuilt, Some(Ok(())));
     for _ in 0..2 {
         zone.step();
@@ -2083,7 +2084,7 @@ fn a_survey_plans_no_designation_that_pairs_a_host_in_flight_with_an_owner_in_fl
     };
     assert_eq!(
         cell.zone
-            .rebuild_deploy(vec![row], Vec::new(), Vec::new(), None, cell.now_us),
+            .rebuild_deploy(vec![row.into()], Vec::new(), Vec::new(), None, cell.now_us),
         Some(Ok(()))
     );
     let designated = |survey: &Survey| {
@@ -2131,7 +2132,7 @@ fn a_survey_plans_no_designation_that_pairs_a_host_in_flight_with_an_owner_in_fl
     let moved = vec![(record.owner, MoveId::new([7; 16]))];
     let restored = cell
         .zone
-        .rebuild_deploy(vec![row], moved, Vec::new(), None, cell.now_us);
+        .rebuild_deploy(vec![row.into()], moved, Vec::new(), None, cell.now_us);
     assert_eq!(restored, Some(Ok(())));
     let beside_the_move = surveyed_with(&mut cell, None);
     assert!(
@@ -2642,9 +2643,9 @@ fn actuate_refuses_a_survey_taken_before_a_successful_rebuild_of_the_gate() {
         planned = surveyed_over(&mut cell, None);
     }
     assert!(reserves(&planned), "{:?}", planned.plan().steps);
-    let restored = cell
-        .zone
-        .rebuild_deploy(vec![row], Vec::new(), Vec::new(), None, cell.now_us);
+    let restored =
+        cell.zone
+            .rebuild_deploy(vec![row.into()], Vec::new(), Vec::new(), None, cell.now_us);
     assert_eq!(restored, Some(Ok(())));
     let stored = |cell: &Actuated| {
         let now = cell.snapshot();
