@@ -588,3 +588,248 @@ fn loans_asked_from_many_threads_at_one_tick_stay_within_the_tolerance() {
     });
     assert_eq!(lent, 100_000);
 }
+
+/// How the owners of one run stand to a pool: on their own parts, in a pool, or in a pool and queued for its turn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    Apart,
+    Pooled,
+    Queued,
+}
+
+/// The tick at which each owner of [`eighth`] charges the last block of its load, `loads[owner]` blocks, with every
+/// owner that has blocks left offering blocks at every tick until one is refused, in the order `order` gives the
+/// owners at that tick. An owner queues at the seat one above its index.
+fn load_ends(loads: &[u64], standing: Standing, order: impl Fn(u64) -> Vec<usize>) -> Vec<u64> {
+    let pool: &'static HostPool = Box::leak(Box::new(HostPool::new()));
+    let mut owners: Vec<_> = (loads.iter().zip(1u8..))
+        .map(|(&blocks, seat)| {
+            let mut share = IoShare::of(eighth(), RESERVE).unwrap();
+            if standing != Standing::Apart {
+                share.join(pool);
+            }
+            if standing == Standing::Queued {
+                share.queue(seat.try_into().unwrap(), blocks * RESERVE);
+            }
+            (share, blocks)
+        })
+        .collect();
+    let mut ends = vec![None; loads.len()];
+    for now in 0..8 * 1_024 {
+        for at in order(now) {
+            let (share, left) = &mut owners[at];
+            while *left > 0 && share.admit(now, RESERVE, IoClass::Bulk) {
+                *left -= 1;
+                if *left == 0 {
+                    ends[at] = Some(now);
+                }
+            }
+        }
+    }
+    (ends.into_iter())
+        .map(|end| end.expect("every load ends inside the run"))
+        .collect()
+}
+
+/// Eight owners that each load 64 blocks from tick 0 under one host share of a block a tick. On its own part an
+/// owner charges the block its empty bucket holds and then one each eight ticks from tick 7, so every load ends at
+/// tick `7 + 8 * 62`. A pool without a turn changes nothing: the eight buckets take the host's whole rate, and its
+/// word stands ahead of the clock at every tick. Queued, the owners load one after another at the host's rate: the
+/// first charges a block at each of ticks 0 to 63, and each later one takes the turn at the tick its predecessor
+/// ends, charges its bucket's block there and its next 63 blocks from two ticks on, behind the word that block
+/// moved, so the loads end at ticks 63, 127 and on to 511. The mean end falls from tick 503 to tick 287, the first
+/// from 503 to 63, and the last rises by eight ticks, the blocks the eight empty buckets hold at tick 0. The ends
+/// are the same whichever owner is asked first at a tick. A turn that left a waiting owner its bucket would end
+/// every load at tick 503.
+#[test]
+fn owners_that_load_at_one_time_end_their_loads_one_after_another_at_the_host_s_rate() {
+    let loads = [64u64; 8];
+    let forward = |_: u64| (0..8).collect::<Vec<_>>();
+    let even = vec![7 + 8 * 62; 8];
+    assert_eq!(load_ends(&loads, Standing::Apart, forward), even);
+    assert_eq!(load_ends(&loads, Standing::Pooled, forward), even);
+    let queued = load_ends(&loads, Standing::Queued, forward);
+    let in_turn: Vec<u64> = (1..=8).map(|turn| 64 * turn - 1).collect();
+    assert_eq!(queued, in_turn);
+    assert_eq!(
+        (queued.iter().sum::<u64>() / 8, even.iter().sum::<u64>() / 8),
+        (287, 503)
+    );
+    let mut backward = load_ends(&loads, Standing::Queued, |_| (0..8).rev().collect());
+    backward.reverse();
+    assert_eq!(backward, in_turn, "the owner asked first holds the turn");
+    let mut rotating = load_ends(&loads, Standing::Queued, |now| {
+        (0..8).map(|at| (at + now as usize) % 8).collect()
+    });
+    rotating.sort_unstable();
+    assert_eq!(rotating, in_turn, "whichever owner a tick asks first");
+}
+
+/// Loads of 8, 16 and on to 64 blocks queued at tick 0 end in the order of their lengths, each at the tick before
+/// the blocks of the loads up to its own have drained at the host's rate: ticks 7, 23, 47, 79, 119, 167, 223 and
+/// 287. On its own part a load of `w` blocks ends at tick `7 + 8 * (w - 2)`, so each owner ends sooner in the queue,
+/// the one with the longest load by 216 ticks. Asked longest first, each owner takes the turn at tick 0 from the one
+/// with more blocks left and charges its bucket's block there, the shortest load holds the turn from tick 0 on, and
+/// the loads still end in the order of their lengths with every owner no later than on its own part. A turn that
+/// went to the owner that asks first would end the longest load first there, and the load of 8 blocks after tick 55.
+#[test]
+fn loads_of_several_lengths_end_shortest_first_and_none_later_than_on_its_own_part() {
+    let loads: Vec<u64> = (1..=8).map(|at| 8 * at).collect();
+    let forward = |_: u64| (0..8).collect::<Vec<_>>();
+    let apart = load_ends(&loads, Standing::Apart, forward);
+    let own: Vec<u64> = loads.iter().map(|blocks| 7 + 8 * (blocks - 2)).collect();
+    assert_eq!(apart, own);
+    let sums: Vec<u64> = (1..=8u64).map(|at| 8 * at * (at + 1) / 2 - 1).collect();
+    assert_eq!(sums, [7, 23, 47, 79, 119, 167, 223, 287]);
+    assert_eq!(load_ends(&loads, Standing::Queued, forward), sums);
+    let longest_first = load_ends(&loads, Standing::Queued, |_| (0..8).rev().collect());
+    assert!(
+        longest_first.is_sorted() && longest_first.iter().zip(&own).all(|(end, own)| end <= own),
+        "{longest_first:?} against {own:?}"
+    );
+}
+
+/// A holder that its device keeps to one block each four ticks leaves the rest of the host's rate to a waiting
+/// owner, which charges no bucket: the waiting owner is lent a block at each tick where the pool's word stands a
+/// block behind the clock, ticks 2, 6 and on, so in 400 ticks the holder charges its 100 blocks, each at the tick it
+/// offers it, and the waiting owner is lent 100, where its own part would hold 51: the block of tick 0 and one each
+/// eight ticks from tick 7. A waiting owner's suffix block takes its bucket, as an owner's outside the queue does.
+/// A waiting owner lent wherever the word stands at the clock would take the holder's block of tick 4.
+#[test]
+fn a_holder_below_the_host_s_rate_leaves_the_rest_to_a_waiting_owner() {
+    let pool: &'static HostPool = Box::leak(Box::new(HostPool::new()));
+    let mut owners = [1u8, 2].map(|seat| {
+        let mut share = IoShare::of(eighth(), RESERVE).unwrap();
+        share.join(pool);
+        share.queue(seat.try_into().unwrap(), 1_000 * u64::from(seat) * RESERVE);
+        share
+    });
+    let mut lent = Vec::new();
+    for now in 0..400 {
+        if now % 4 == 0 {
+            assert!(
+                owners[0].admit(now, RESERVE, IoClass::Bulk),
+                "tick {now}: the holder's block"
+            );
+        }
+        if owners[1].admit(now, RESERVE, IoClass::Bulk) {
+            lent.push(now);
+        }
+    }
+    let every_fourth: Vec<u64> = (0..100).map(|at| 2 + 4 * at).collect();
+    assert_eq!(lent, every_fourth);
+    assert_eq!(
+        (owners[1].loans(), owners[1].peak()),
+        (100 * RESERVE, 0),
+        "a waiting owner's bucket holds no bulk charge"
+    );
+    assert!(owners[1].admit(400, RESERVE, IoClass::Suffix));
+    assert_eq!(owners[1].peak(), RESERVE);
+    let apart = load_ends(&[51], Standing::Apart, |_| vec![0]);
+    assert_eq!(apart, [7 + 8 * 49], "51 blocks on an owner's own part");
+}
+
+/// A holder that charges nothing for two whole intervals loses the turn to a waiting owner with more blocks left,
+/// and takes it back at its next offer. The holder charges one of its 10 blocks at tick 0 and falls silent. The
+/// waiting owner is lent a block at each even tick from 2 to 126, 63 blocks, takes the turn at tick 128, the first
+/// tick of the second interval behind the holder's, and charges a block at each tick from there, 127 by tick 191.
+/// The first holder offers again from tick 192: it has fewer blocks left, so it holds the turn at that offer and
+/// charges its nine blocks at ticks 192 to 200, and the other owner charges nothing from tick 192 to tick 199. A
+/// turn that never went stale would leave the waiting owner at 95 blocks by tick 191.
+#[test]
+fn a_holder_silent_for_two_intervals_loses_the_turn_and_takes_it_back_with_fewer_blocks_left() {
+    let pool: &'static HostPool = Box::leak(Box::new(HostPool::new()));
+    let mut owners = [(1u8, 10u64), (2, 500)].map(|(seat, blocks)| {
+        let mut share = IoShare::of(eighth(), RESERVE).unwrap();
+        share.join(pool);
+        share.queue(seat.try_into().unwrap(), blocks * RESERVE);
+        share
+    });
+    let [short, long] = &mut owners;
+    assert!(short.admit(0, RESERVE, IoClass::Bulk));
+    let (mut blocks, mut returned) = (Vec::new(), Vec::new());
+    for now in 0..=200 {
+        if now >= 192 && short.admit(now, RESERVE, IoClass::Bulk) {
+            returned.push(now);
+        }
+        while long.admit(now, RESERVE, IoClass::Bulk) {
+            blocks.push(now);
+        }
+    }
+    let through = |tick: u64| blocks.iter().filter(|&&at| at <= tick).count();
+    assert_eq!((through(127), through(191), through(199)), (63, 127, 127));
+    assert_eq!(returned, (192..=200).collect::<Vec<u64>>());
+}
+
+/// Four owners queued in one pool, under random charges and tick steps whose demand is far above the host share and
+/// with a new load queued at random steps, stay within the bound HOST-POOL states: at every step the charges all
+/// owners made in the last interval, held or lent, sum to at most the host share plus the owners' capacities plus
+/// one largest bulk charge. The bound holds as well where two owners share a seat. Over the run the pool lends and
+/// each owner holds the turn at some charge. With each owner in a pool of its own, where it holds a turn no other
+/// owner sees, the host bound fails.
+#[test]
+fn queued_owners_stay_within_the_host_share_their_capacities_and_one_loan_per_interval() {
+    const INTERVAL: u64 = 16;
+    const LARGEST: u64 = 6_000;
+    let run = |shared: bool, seats: [u8; 4]| -> Result<(u64, usize), String> {
+        let pools: [&'static HostPool; 4] =
+            std::array::from_fn(|_| &*Box::leak(Box::new(HostPool::new())));
+        let share = host(4 * 40_000, INTERVAL, 4);
+        let part = share.part(LARGEST).unwrap();
+        let capacity = LARGEST + RESERVE + part.div_ceil(INTERVAL);
+        let bound = share.bytes + 4 * capacity + LARGEST;
+        assert!(capacity + LARGEST <= part && bound <= 2 * share.bytes);
+        let mut rng = SplitMix64::new(0x581);
+        let mut owners: Vec<_> = (pools.iter())
+            .map(|&apart| {
+                let mut pooled = IoShare::of(share, LARGEST).unwrap();
+                pooled.join(if shared { pools[0] } else { apart });
+                pooled
+            })
+            .collect();
+        let (mut now, mut admitted, mut lent) = (0u64, Vec::new(), 0u64);
+        let mut held = std::collections::BTreeSet::new();
+        for step in 0..50_000 {
+            now += rng.next_u64() % 3;
+            for (at, pooled) in owners.iter_mut().enumerate() {
+                if rng.next_u64().is_multiple_of(512) {
+                    let load = 1 + rng.next_u64() % (64 * LARGEST);
+                    pooled.queue(seats[at].try_into().unwrap(), load);
+                }
+                for _ in 0..4 {
+                    let bytes = 1 + rng.next_u64() % LARGEST;
+                    let class = if rng.next_u64().is_multiple_of(4) {
+                        IoClass::Suffix
+                    } else {
+                        IoClass::Bulk
+                    };
+                    let loans = pooled.loans();
+                    if pooled.admit(now, bytes, class) {
+                        admitted.push((now, bytes));
+                        lent += pooled.loans() - loans;
+                        if pooled.holds_turn() {
+                            held.insert(at);
+                        }
+                    }
+                }
+            }
+            let span = last_span(&admitted, INTERVAL);
+            if span > bound {
+                return Err(format!(
+                    "step {step}: the host holds {span} bytes in one interval"
+                ));
+            }
+        }
+        Ok((lent, held.len()))
+    };
+    for seats in [[1, 2, 3, 4], [1, 1, 2, 2]] {
+        assert!(
+            run(true, seats).is_ok_and(|(lent, held)| lent > 0 && held == 4),
+            "seats {seats:?}: the queue charges within the host bound"
+        );
+    }
+    assert!(
+        run(false, [1, 2, 3, 4]).is_err_and(|error| error.contains("the host holds")),
+        "control: owners queued in pools of their own pass the host bound"
+    );
+}

@@ -3344,6 +3344,137 @@ fn a_warm_load_in_an_idle_pool_reads_its_slot_at_the_host_s_rate() {
     assert_eq!(alone.1 - pooled.1, 33, "{alone:?} {pooled:?}");
 }
 
+/// Eight owners of one host that load the wide checkpoint warm at one time, through the production attach over the
+/// simulated device, under a host share of 32 units per 160 ticks: an owner's part drains one unit in 40 ticks, the
+/// host's rate one unit in 5, and each of the slot's 11 units is one read. On its own part an owner's second slot
+/// read reaches the device 38 ticks after its first and each later one 40 ticks after the one before, at tick 399
+/// the last, and a pool without a turn changes none of them, since the eight buckets take the host's whole rate.
+/// Queued for the pool's turn, the first owner reads a unit each 5 ticks from tick 1 to tick 51; its ninth read comes
+/// at tick 39, the tick its own bucket holds a second unit, and the pool's word, which counts that unit, holds the
+/// tenth back to tick 46. Each later owner reads its first unit at the tick its predecessor reads its last, from its
+/// empty bucket, and its last 55 ticks later, the ticks 11 units take at the host's rate. So the eight owners read
+/// their last units at ticks 51, 106 and on to 436 where each reads it at tick 399 on its own part: the mean falls
+/// from tick 399 to tick 243, the first by 348 ticks, and the last rises by 37, the ticks the units take that eight
+/// empty buckets hold at the first tick. A load ends as many ticks behind its last read under the turn as on its own
+/// part. Every load installs every captured entry with the writer's units under each of the three. A turn that left
+/// a waiting owner its bucket would read every unit at the tick it is read at on the owner's own part.
+#[test]
+fn owners_that_load_warm_at_one_time_read_their_slots_one_after_another_at_the_host_s_rate() {
+    use super::super::super::recovery::{HostPool, HostShare, Labeled};
+    const OWNERS: usize = 8;
+    const INTERVAL: u64 = 160;
+    let objects = (1..=WIDE as u16).map(|n| (wide_key(n), vec![n as u8; 40]));
+    let (store, entries, named, layout, _, writer) =
+        checkpointed_on(&wide(|_| {}), WIDE_LAYOUT, objects);
+    let slot_units = named.units as usize;
+    assert_eq!(slot_units, 11, "the slot's one-unit reads");
+    let share = HostShare {
+        bytes: 4 * OWNERS as u64 * IO_UNIT as u64,
+        interval: INTERVAL,
+        owners: OWNERS as u32,
+    };
+    // Each owner's ticks of its slot reads and the tick its load ended at.
+    let run = |pooled: bool, queued: bool| -> Vec<(Vec<u64>, u64)> {
+        let pool: &'static HostPool = Box::leak(Box::new(HostPool::new()));
+        let storages: Vec<_> = (0..OWNERS)
+            .map(|_| wide(|limits| limits.io = share))
+            .collect();
+        let arenas: Vec<_> = (0..OWNERS).map(|_| arena_maintaining(2, 4096)).collect();
+        let stores: Vec<Media> = (0..OWNERS)
+            .map(|_| Rc::new(std::cell::RefCell::new(store.borrow().clone())))
+            .collect();
+        let mut owners = Vec::with_capacity(OWNERS);
+        for ((storage, arena), store) in storages.iter().zip(&arenas).zip(&stores) {
+            let mut authority =
+                crate::storage::ServingAuthority::fixture().labeled(Labeled::Shared);
+            let record = manifest(named, 0, &[], authority.session.generation().get());
+            authority.warm =
+                WarmSource::new(&record, layout, &authority.session, &fenced(&[])).map(Box::new);
+            owners.push(
+                super::super::super::volume_fixture::attach_under(storage, arena, store, authority)
+                    .expect("attach"),
+            );
+        }
+        PARK.with(|park| park.set(true));
+        for (seat, (volume, control)) in (1u8..).zip(owners.iter_mut()) {
+            to_the_root_gate(volume, control);
+            if pooled {
+                volume.pool_recovery_io(pool);
+            }
+            if queued {
+                let load = (slot_units * IO_UNIT) as u64;
+                volume.queue_recovery_io(seat.try_into().unwrap(), load);
+            }
+        }
+        let mut seen = vec![(Vec::new(), 0u64); OWNERS];
+        for now in 1..=4_000u64 {
+            for ((volume, control), (reads, end)) in owners.iter_mut().zip(&mut seen) {
+                if *end != 0 {
+                    continue;
+                }
+                if !volume.readiness().initializing() {
+                    volume.leave_recovery_io();
+                    *end = now;
+                    continue;
+                }
+                control.tick(64);
+                let _ = volume.poll_storage(now, &mut Vec::with_capacity(16));
+                if let Some((ran, released)) = volume
+                    .metadata
+                    .helpers
+                    .as_mut()
+                    .and_then(|helpers| helpers.parked())
+                {
+                    released.extend(ran.drain(..));
+                }
+                reads.resize(prefix_reads(control).len(), now);
+            }
+            if seen.iter().all(|(_, end)| *end != 0) {
+                break;
+            }
+        }
+        PARK.with(|park| park.set(false));
+        for ((volume, _), storage) in owners.iter().zip(&storages) {
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            assert_eq!(units(storage), writer);
+            assert_eq!(resident(storage), entries.len(), "every entry installs");
+        }
+        seen
+    };
+    let gaps =
+        |reads: &[u64]| -> Vec<u64> { reads.windows(2).map(|pair| pair[1] - pair[0]).collect() };
+    let (apart, pooled, queued) = (run(false, false), run(true, false), run(true, true));
+    let own: Vec<u64> = std::iter::once(38)
+        .chain(std::iter::repeat_n(40, slot_units - 2))
+        .collect();
+    for (reads, end) in apart.iter().chain(&pooled) {
+        assert_eq!((reads[0], gaps(reads)), (1, own.clone()));
+        assert_eq!(*end, apart[0].1, "each load ends at one tick");
+    }
+    let last = |reads: &[u64]| reads[slot_units - 1];
+    assert_eq!(last(&apart[0].0), 399);
+    let tail = apart[0].1 - 399;
+    assert_eq!(queued[0].0, [1, 6, 11, 16, 21, 26, 31, 36, 39, 46, 51]);
+    for (turn, pair) in (1u64..).zip(queued.windows(2)) {
+        let reads = &pair[1].0;
+        assert_eq!(reads.len(), slot_units, "each slot unit is read once");
+        assert_eq!(
+            (reads[0], last(reads)),
+            (last(&pair[0].0), 51 + 55 * turn),
+            "owner {turn} reads behind its predecessor: {pair:?}"
+        );
+    }
+    for (reads, end) in &queued {
+        assert_eq!(*end, last(reads) + tail);
+    }
+    let mean = |seen: &[(Vec<u64>, u64)]| seen.iter().map(|(_, end)| end).sum::<u64>() / 8;
+    assert_eq!(
+        (mean(&queued) - tail, mean(&apart) - tail),
+        (243, 399),
+        "the mean tick of a load's last read, 51 + 55 * 3.5 rounded down"
+    );
+}
+
 /// Slot reads take the recovery I/O share as they reach the device: while the device turns every submit away as full
 /// for five intervals from the attach's first tick, both slot reads wait staged in the two metadata cells and each
 /// refusal returns its charge. A tick ends its submits at the first one the device queue refuses as full, so the first cell's submit reaches the device at every tick of the span and the second waits behind it. The tick after the

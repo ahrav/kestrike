@@ -482,6 +482,21 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.recovery_io.join(pool);
     }
 
+    /// Queues the owner's recovery I/O share for its pool's turn at `seat`, which no other owner of the host holds,
+    /// with a load of `remaining` bytes, as the share's HOST-TURN states: the host's owners that load at one time then
+    /// take the host's rate one after another, the shortest load first. A caller queues behind
+    /// [`Self::pool_recovery_io`] and before the load's first tick; the share leaves the queue once it has charged
+    /// the load's bytes.
+    pub fn queue_recovery_io(&mut self, seat: std::num::NonZeroU8, remaining: u64) {
+        self.recovery_io.queue(seat, remaining);
+    }
+
+    /// Takes the owner's recovery I/O share out of its pool's turn, for a load that ended with bytes of its queued
+    /// length uncharged.
+    pub fn leave_recovery_io(&mut self) {
+        self.recovery_io.leave();
+    }
+
     /// Whether the recovery I/O share's report window open at `now`, a tick of the poll clock, refused a charge. The
     /// reading lasts until that window is one interval old, whether or not the share's bucket drained since.
     pub(crate) fn recovery_io_full(&self, now: u64) -> bool {

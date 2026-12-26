@@ -71,7 +71,33 @@
 //! of the word. A clock reading past `u64::MAX >> 16` ticks counts and lends nothing. A charge whose ticks pass
 //! `u64::MAX` is lent nothing, an owner whose largest bulk charge takes that many borrows nothing, and a word that
 //! reached `u64::MAX` stays there and lends nothing more. Loans go to whichever owner asks first; the pool divides
-//! nothing between two borrowers.
+//! nothing between two borrowers outside its turn.
+//!
+//! HOST-TURN: a pool's second word is a turn, which the owners that load at one time take one after another, the
+//! one with the fewest bytes left first. That is the shortest-remaining-time rule of single-machine scheduling, which
+//! gives the jobs on hand the least mean time to completion (Schrage, *A Proof of the Optimality of the Shortest
+//! Remaining Processing Time Discipline*, Operations Research 16(3), 1968). An owner queues with a seat, a number
+//! from 1 to 255 that no other owner of the pool holds, and the bytes of its load. A queued owner takes the turn at
+//! a bulk charge it offers while the word is zero, names a holder with more blocks left than the owner has, or names
+//! a holder that refreshed the word in neither the current interval nor the one before it; a holder refreshes the
+//! word at each bulk charge it makes. The holder's bulk charges are those of an owner outside the queue: its
+//! bucket's, and behind them a loan. A queued owner that waits charges no bucket. Its bulk charge is lent only
+//! where the pool's word stands at least the owner's largest bulk charge behind the clock, which a holder under
+//! demand at the host's rate never leaves and a holder that its device or its polls keep below that rate does. So
+//! the waiting owners' parts stand idle in the pool for the holder, which loads at the host's rate where an owner
+//! on its own part loads at `1 / owners` of it. What the holder leaves goes to whichever waiting owner asks first
+//! once the word stands that far behind, which is at most half the host's rate, since each such loan puts the word
+//! ahead of the clock again. Each bulk charge a queued owner makes comes off its bytes left, and a refund puts them
+//! back; at zero the owner leaves the queue and frees the turn it holds. Every charge the queue admits is one
+//! HOST-POOL admits for an owner outside the queue, so the host's bound stands whatever the turn's word reads, and
+//! a seat that two owners share costs the order and no byte of the bound. Suffix blocks and the charges of owners
+//! outside the queue are as HOST-POOL states them, a loan to an owner outside the queue included. With `n` owners
+//! that queue at one tick, each for `w` bytes under demand above the host's rate, the owners end their loads about
+//! when the host's rate has drained `w`, `2w`, up to `n * w` bytes, where on its own part, and in a pool without a
+//! turn, every owner ends about when that rate has drained `n * w`. The queue's last owner ends later than on its
+//! own part by the bulk charges the waiting owners' empty buckets would hold at the first tick, at the host's rate.
+//! Among loads of several lengths queued at one tick, the loads no longer than an owner's own sum to at most `n`
+//! times its own, so but for those charges an owner ends no later than on its own part.
 //!
 //! One `IoShare` exists per owner: its volume's attach builds it and moves it into the volume, and `IoShare` is a
 //! move-only type, so that volume holds the owner's single budget.
@@ -82,21 +108,57 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const POOL_FRACTION: u32 = 16;
 
 /// What the owners of one host leave idle of its recovery I/O share, lent through one word they all count their
-/// charges in; HOST-POOL states the word and what a loan keeps. The pool is that word and nothing beside it, so it
-/// stands wherever every owner of the host reaches it.
+/// charges in, and the turn its loading owners take; HOST-POOL states the first word and what a loan keeps, and
+/// HOST-TURN the second. The pool is those two words and nothing beside them, so it stands wherever every owner of
+/// the host reaches it.
 #[derive(Debug, Default)]
-#[repr(transparent)]
 pub struct HostPool {
     /// The tick, in 2^-16 ticks, at which the charges counted so far have drained at the host's rate.
     drained: AtomicU64,
+    /// Zero while no queued owner holds the turn; else the holder's seat in the low [`TURN_SEAT`] bits, the count of
+    /// whole intervals at its last refresh in the next [`TURN_STAMP`], and its blocks left, saturating, above them.
+    turn: AtomicU64,
 }
 
+/// The bits of a turn's word that hold its holder's seat, and those above them that hold its stamp.
+const TURN_SEAT: u32 = 8;
+const TURN_STAMP: u32 = 24;
+
 impl HostPool {
-    /// An idle pool.
+    /// An idle pool whose turn no owner holds.
     pub const fn new() -> Self {
         Self {
             drained: AtomicU64::new(0),
+            turn: AtomicU64::new(0),
         }
+    }
+
+    /// The turn's word of a holder at `seat` with `remaining` bytes left, refreshed in whole interval `stamp`.
+    fn turn_word(seat: u8, remaining: u64, stamp: u64) -> u64 {
+        let blocks = remaining.div_ceil(RESERVE).min(u64::from(u32::MAX));
+        let stamp = stamp & ((1 << TURN_STAMP) - 1);
+        blocks << (TURN_SEAT + TURN_STAMP) | stamp << TURN_SEAT | u64::from(seat)
+    }
+
+    /// Whether the holder that wrote `word` refreshed it in neither whole interval `stamp` nor the one before it.
+    fn turn_stale(word: u64, stamp: u64) -> bool {
+        (stamp.wrapping_sub(word >> TURN_SEAT) & ((1 << TURN_STAMP) - 1)) >= 2
+    }
+
+    /// Lends a charge of `span` word ticks at `now` to an owner that waits for the turn, and returns whether it did:
+    /// only a charge of at most `margin` ticks, and only where the word stands `margin` ticks or more behind `now`;
+    /// the word then stands `span` past `now`, within what [`Self::lend`] leaves at a tolerance of `margin`.
+    fn lend_behind(&self, now: u64, span: u64, margin: u64) -> bool {
+        let Some(now) = Self::ticks(now) else {
+            return false;
+        };
+        let moved = |at: u64| {
+            let idle = span <= margin && at.checked_add(margin)? <= now;
+            idle.then(|| now.checked_add(span)).flatten()
+        };
+        (self.drained)
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, moved)
+            .is_ok()
     }
 
     /// `now` in the word's ticks, or `None` for a reading the word cannot hold.
@@ -218,6 +280,25 @@ pub(crate) struct IoShare {
     counted: u64,
     lent: bool,
     loans: u64,
+    /// The owner's place in its pool's turn while it loads, `None` outside the queue.
+    queued: Option<Queued>,
+}
+
+/// A queued owner's seat, the bytes of its load it has not charged, and the turn's word it wrote last while it held
+/// the turn, zero while it waits.
+#[derive(Debug, Clone, Copy)]
+struct Queued {
+    seat: u8,
+    remaining: u64,
+    word: u64,
+}
+
+/// Where a bulk charge stands in its pool's turn; HOST-TURN states what each place charges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    Outside,
+    Holds,
+    Waits,
 }
 
 impl IoShare {
@@ -248,6 +329,7 @@ impl IoShare {
             counted: 0,
             lent: false,
             loans: 0,
+            queued: None,
         })
     }
 
@@ -264,6 +346,70 @@ impl IoShare {
             0
         };
         self.pool = Some(pool);
+    }
+
+    /// Queues the owner for its pool's turn at `seat`, which no other owner of the pool holds, with a load of
+    /// `remaining` bytes, as HOST-TURN states, in the place of any load it queued before. An owner that joined no
+    /// pool or borrows nothing, and a load of no byte, stay outside the queue.
+    pub(in crate::storage) fn queue(&mut self, seat: std::num::NonZeroU8, remaining: u64) {
+        self.leave();
+        if self.pool.is_some() && self.tolerance != 0 && remaining != 0 {
+            self.queued = Some(Queued {
+                seat: seat.get(),
+                remaining,
+                word: 0,
+            });
+        }
+    }
+
+    /// Leaves the queue, and frees the turn where the owner holds it.
+    pub(in crate::storage) fn leave(&mut self) {
+        if let (Some(queued), Some(pool)) = (self.queued.take(), self.pool)
+            && queued.word != 0
+        {
+            let (held, free) = (queued.word, 0);
+            let _ = (pool.turn).compare_exchange(held, free, Ordering::Relaxed, Ordering::Relaxed);
+        }
+    }
+
+    /// Where a bulk charge offered at `now` stands in the turn: a queued owner keeps the turn its word still names,
+    /// and takes it where the word is zero, stale or names a holder with more blocks left.
+    fn place(&mut self, now: u64) -> Turn {
+        let (Some(queued), Some(pool)) = (self.queued.as_mut(), self.pool) else {
+            return Turn::Outside;
+        };
+        let seen = pool.turn.load(Ordering::Relaxed);
+        if seen != 0 && seen == queued.word {
+            return Turn::Holds;
+        }
+        let stamp = now / self.interval;
+        let mine = HostPool::turn_word(queued.seat, queued.remaining, stamp);
+        let blocks = |word: u64| word >> (TURN_SEAT + TURN_STAMP);
+        let open = seen == 0 || HostPool::turn_stale(seen, stamp) || blocks(mine) < blocks(seen);
+        let took = open
+            && (pool.turn)
+                .compare_exchange(seen, mine, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok();
+        queued.word = if took { mine } else { 0 };
+        if took { Turn::Holds } else { Turn::Waits }
+    }
+
+    /// Takes an admitted bulk charge of `bytes` off a queued owner's load: at zero the owner leaves the queue, and
+    /// a holder with bytes left refreshes the turn's word, which it holds no longer where another owner wrote it.
+    fn loaded(&mut self, now: u64, bytes: u64) {
+        let (Some(queued), Some(pool)) = (self.queued.as_mut(), self.pool) else {
+            return;
+        };
+        queued.remaining = queued.remaining.saturating_sub(bytes);
+        if queued.remaining == 0 {
+            self.leave();
+        } else if queued.word != 0 {
+            let next = HostPool::turn_word(queued.seat, queued.remaining, now / self.interval);
+            let kept = (pool.turn)
+                .compare_exchange(queued.word, next, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok();
+            queued.word = if kept { next } else { 0 };
+        }
     }
 
     /// The pool's word ticks `bytes` take at the host's rate, rounded up, and `u64::MAX` for more than the word holds.
@@ -305,20 +451,32 @@ impl IoShare {
             room
         };
         let fits = held <= room;
-        if fits {
+        let bulk = class == IoClass::Bulk;
+        let place = if bulk { self.place(now) } else { Turn::Outside };
+        if fits && place != Turn::Waits {
             self.held = held;
             self.used = self.used.saturating_add(bytes);
             self.counted = (self.pool).map_or(0, |pool| pool.count(now, self.span(bytes)));
             self.lent = false;
+            if bulk {
+                self.loaded(now, bytes);
+            }
             return true;
         }
         let lent = (self.pool).and_then(|pool| {
             let span = self.span(bytes);
-            pool.lend(now, span, self.tolerance).then_some(span)
+            let lent = match place {
+                Turn::Waits => pool.lend_behind(now, span, self.tolerance),
+                Turn::Outside | Turn::Holds => pool.lend(now, span, self.tolerance),
+            };
+            lent.then_some(span)
         });
         if let Some(span) = lent {
             (self.counted, self.lent) = (span, true);
             self.loans = self.loans.saturating_add(bytes);
+            if bulk {
+                self.loaded(now, bytes);
+            }
             return true;
         }
         if !self.refused {
@@ -332,6 +490,9 @@ impl IoShare {
     /// admitted, so the bucket, the window and the pool hold a metadata command's bytes only once the device
     /// accepted it.
     pub(crate) fn refund(&mut self, bytes: u64) {
+        if let Some(queued) = self.queued.as_mut() {
+            queued.remaining = queued.remaining.saturating_add(bytes);
+        }
         if let Some(pool) = self.pool {
             pool.take_back(std::mem::take(&mut self.counted));
         }
@@ -359,6 +520,12 @@ impl IoShare {
     #[cfg(test)]
     pub(crate) fn loans(&self) -> u64 {
         self.loans
+    }
+
+    /// Whether the owner wrote the turn's word at its last bulk offer or charge and has bytes of its load left.
+    #[cfg(test)]
+    pub(crate) fn holds_turn(&self) -> bool {
+        self.queued.is_some_and(|queued| queued.word != 0)
     }
 
     /// The part plus the bucket capacity, the most bytes one window can charge, saturating at `u64::MAX`. [`Self::of`]
