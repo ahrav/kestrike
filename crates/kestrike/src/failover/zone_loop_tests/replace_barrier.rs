@@ -23,6 +23,7 @@ use crate::storage::store::{
 use super::super::actuate::{Cell, plant_record, reconciler_client, shard, stored};
 use super::super::directory::instance;
 use super::super::observe::{S, in_use};
+use super::super::owed::abandoned;
 use super::super::turns::replace_of;
 use super::super::world::{Event, World};
 use super::{FLIP_TICKS, Lost, flipped, lost_zone, named, record_of};
@@ -680,7 +681,7 @@ fn each_mark_s_writer_is_held_by_its_own_ceiling_alone() {
 fn a_held_judged_writer_refuses_each_write_that_introduces_a_tenure_ahead_of_any_request() {
     use crate::failover::loss::tests::judged;
     use crate::failover::loss::{JudgedTenure, Receipt, Request, WriterHeld};
-    use crate::failover::records::{CodecError, SuccessorRule};
+    use crate::failover::records::{CodecError, Record, SuccessorRule};
     use crate::net::ownership::ShardGeneration;
     let (mut cell, lost) = lost_zone();
     named(&mut cell);
@@ -738,6 +739,7 @@ fn a_held_judged_writer_refuses_each_write_that_introduces_a_tenure_ahead_of_any
         },
     ];
     for next in changes {
+        assert_eq!(next.succeeds(kept.value()), Ok(()), "control: {next:?}");
         let changed = client.replace(&kept, next.clone()).map(drop);
         assert_eq!(changed, refused, "{next:?}");
     }
@@ -782,16 +784,6 @@ fn receipt_formats(cell: &Cell) -> Vec<(u16, usize)> {
         .collect()
 }
 
-fn abandoned(cell: &Cell, spare: VolumeId) -> crate::failover::loss::Receipt {
-    let mut peer = super::peer(cell);
-    let observed = stored(cell.store(), Key::Replacement(shard(1)));
-    let request = super::super::owed::rejection(cell, spare);
-    let retired = peer.retire_spare(shard(1), &request).unwrap();
-    let gate = StandbyGate::qualified();
-    let raised = peer.abandon(&gate, shard(1), &observed, &retired, 0);
-    raised.unwrap().value().clone()
-}
-
 #[test]
 fn a_loop_whose_judged_writer_is_held_keeps_a_stored_tenure_in_format_three_through_each_phase_and_a_raise()
  {
@@ -821,7 +813,7 @@ fn a_loop_whose_judged_writer_is_held_keeps_a_stored_tenure_in_format_three_thro
         attempt: 2,
         ..judged
     };
-    assert_eq!(abandoned(&cell, spare), raised);
+    assert_eq!(abandoned(&cell, spare, &made), raised);
     drop(writer_held);
     assert_eq!(stored::<Receipt>(cell.store(), key), raised);
     let formats = receipt_formats(&cell);
@@ -863,9 +855,9 @@ fn a_raise_of_the_attempt_writes_a_fence_marked_receipt_in_format_one() {
         attempt: 2,
         phase: Phase::Open,
         fence: None,
-        ..fenced
+        ..fenced.clone()
     };
-    assert_eq!(abandoned(&cell, spare), raised);
+    assert_eq!(abandoned(&cell, spare, &fenced), raised);
     assert_eq!(receipt_formats(&cell).last(), Some(&(1, 79)));
 }
 

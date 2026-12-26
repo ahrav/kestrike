@@ -131,9 +131,10 @@ Compound values can share a line. Collections print a count and item lines:
   run of complete views and the settle origin, or none), `judged` (the
   tenure whose device was judged lost, at the shard and the generation
   before the receipt's: its owner, its attempt counter and its label,
-  committed or uncommitted, or none) and `token`, the create request's
-  token. Format 1 carries neither mark, format 2 carries the fence's mark
-  and format 3 carries the judged tenure.
+  committed, or uncommitted for a pending label and for no label; none
+  stands for no judged tenure) and `token`, the create request's token.
+  Format 1 carries neither mark, format 2 carries the fence's mark and
+  format 3 carries the judged tenure.
 
 Hosts print by their fleet number, volumes and instances by their IDs. A
 session prints as the number g * 2^32 + a of its generation g and epoch a,
@@ -158,8 +159,9 @@ Exit status:
 
 The decoder's refusal is one of five words. Length: the value is shorter or
 longer than its layout, or holds more events, pairs or suffixes than its
-cap; the length of a shard record and of a volume record selects its
-format, so a value of a length this build does not know reads Length.
+cap; the length of a shard record, a volume record or a replacement receipt
+selects its layout, so a value of a length this build does not know reads
+Length.
 Magic: the first four bytes are not the kind's. Version: the format behind
 the magic is not the one the decoder reads for that value, or a volume
 record stands in format 3 where format 2 expresses it. Flag: a flag or
