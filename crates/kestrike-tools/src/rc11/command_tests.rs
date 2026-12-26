@@ -277,6 +277,8 @@ fn identity_refuses_a_closure_file_whose_include_stands_outside_the_form_it_read
         ("C RC11\n\ninclude \"\"\n", 3),
         ("include \"cross.cat\" include \"stdlib.cat\"\n", 1),
         ("include \"cross.cat\"\n(* include \"stdlib.cat\" *)\n", 2),
+        ("let a = 0include \"cross.cat\"\n", 1),
+        ("C RC11\nlet b = po^-1include \"cross.cat\"\n", 2),
     ] {
         fs::write(libdir.join("rc11.cat"), model).expect("writes");
         let (code, out, err) = ran(&top.path, &args, &environ);
@@ -291,6 +293,21 @@ fn identity_refuses_a_closure_file_whose_include_stands_outside_the_form_it_read
         );
         assert!(!written.exists(), "{model:?}");
     }
+    fs::write(libdir.join("rc11.cat"), "include \"cross.cat\"\n").expect("writes");
+    fs::write(
+        libdir.join("cross.cat"),
+        "let x = 0\nlet y = 0 include \"stdlib.cat\"\n",
+    )
+    .expect("writes");
+    let (code, out, err) = ran(&top.path, &args, &environ);
+    assert_eq!((code, out.as_str()), (2, ""), "{err}");
+    assert_eq!(
+        err,
+        "judge-rc11: the closure file cross.cat holds the word include at line 2 outside an \
+         `include \"NAME\"` at a line's start\n"
+    );
+    assert!(!written.exists());
+    fs::write(libdir.join("cross.cat"), "let x = 0\n").expect("writes");
     let read = "C RC11\n  include \"cross.cat\"\nlet included = 0\ninclude\n  \"include.cat\"\n";
     fs::write(libdir.join("rc11.cat"), read).expect("writes");
     fs::write(libdir.join("include.cat"), "let z = 0\n").expect("writes");

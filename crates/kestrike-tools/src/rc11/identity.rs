@@ -38,7 +38,7 @@ static INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static INCLUDE_WORD: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\binclude\b").expect("a valid pattern"));
+    LazyLock::new(|| Regex::new(r"(?:\b|[01])include\b").expect("a valid pattern"));
 
 /// `identity` reads the declaration under `top`, starts `<herd7> -version` with `environ`, digests the
 /// executable at `herd7` as given, the closure under `libdir` and the litmus files under `top`, makes
