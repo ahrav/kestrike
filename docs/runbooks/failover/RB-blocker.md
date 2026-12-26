@@ -9,7 +9,7 @@
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
 | Entry conditions | One of the entry points below, or a shard that a step or a section of this runbook or of another guide sent to step 1. |
 | Global abort | A step would release a hold, retire a volume, create one or format one: the first three are steps of [RB-correlated-hold](RB-correlated-hold.md) and [RB-retirement](RB-retirement.md), under their approvals, and no procedure formats a volume. |
-| Required access | `{report_viewer}`; read access to `{state_dir}` on `{reconciler_host}`; `{store_read_role}` for the records of `{store_table}`; `{ec2_read_role}` for the volume reads of step 1's deviation and the instance read of step I1; `{config}` (the zone's `replacements_inflight_max`, for the bound of step M3). |
+| Required access | `{report_viewer}`; read access to `{state_dir}` on `{reconciler_host}`; `{store_read_role}` for the records of `{store_table}`; `{ec2_read_role}` for the volume reads of step 1's deviation and the instance and volume reads of step I1; `{config}` (the zone's `replacements_inflight_max`, for the bound of step M3). |
 | Decision authority | `{oncall}` for the read-only steps; `{oncall}` and `{approver}` for the stop of an owner process, and for the retirement of a refused volume (step M3), which [RB-retirement](RB-retirement.md#step-6-exit-b-declare-the-loss) carries under its own approvals. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED among the classified steps (the stop of an owner process, steps T2 and V2, can move the process's shard and each other shard its host owns that names a standby on another host and that the host's unhealthy heartbeat leaves out, and no step returns a committed takeover; the retirement of a refused volume, step M3, discards its cached objects for good); the effects of steps U2, X2 and N2 read `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes; `{approver}` observes the stop steps (T2 and V2) and accepts the loss of step M3. |
@@ -2775,13 +2775,21 @@ loss the loop has not confirmed; the Deviation of step I1 tells the two apart.
 
 - **Expected invariant:** one line fits, and the shard record keeps naming the owner while the row stands.
 - **Timeout:** none.
-- **Deviation:** the read fails: take nothing from it and read again. The document's `verdicts` counts no host lost,
-  unknown or in conflict: every host the directory lists reads live, and the row stands for the active volume's
-  unconfirmed loss. Open [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone). The row reads `Protected`, or `Initial` at
-  `E = 0`: the host answers again. Record the row and end the shard's pass.
+- **Deviation:** the read fails: take nothing from it and read again. The row can stand for the active volume's
+  unconfirmed loss in place of a silent host. Tell the two by the owner's own report
+  ([reading a host report](README.md#reading-a-host-report)): where the owner's host still seals reports and the last
+  one is no older than the fresh window, the host answers and the row stands for the volume. Open
+  [a volume lost alone](RB-correlated-hold.md#a-volume-lost-alone). Where the report is older, or none is there, the
+  table above holds. Where the report cannot be read, read the active volume's state and status as
+  [RB-correlated-hold](RB-correlated-hold.md) step 1 does: a volume in state `error` can hold the row at this state
+  whether or not the host answers, so record it and open that section beside the table, and a volume in another state
+  leaves the silent host as the cause. The counts under `verdicts` tell neither: they sum the zone's hosts, and one
+  other host that reads unknown raises them. The row reads `Protected`, or `Initial` at `E = 0`: the host answers
+  again. Record the row and end the shard's pass.
 - **Retry or reconcile:** read the next document and the instance again.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the row with its document's `tick`, the shard record, and the provider's answer.
+- **Evidence:** the row with its document's `tick`, the shard record, the provider's answer, and the owner's last report
+  or the volume's state and status.
 
 ## A record read failed or a host-local refusal
 

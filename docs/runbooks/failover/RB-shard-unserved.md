@@ -9,7 +9,7 @@
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still. Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
 | Entry conditions | Alarm `shard-unserved`, or a shard row of `status.json` whose `unserved_past` reads true. |
 | Global abort | A step would act: every act is a step of the runbook that step 2 names. |
-| Required access | `{state_dir}` and the state of the unit `kestrike-reconciler` on `{reconciler_host}`; for the journal lines of step 4, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it); `{store_read_role}`; `{report_viewer}`. |
+| Required access | `{state_dir}` on `{reconciler_host}`; for the journal lines of step 4, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it); `{store_read_role}`; `{report_viewer}`. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` executes. |
@@ -80,11 +80,8 @@ shard, and hears nothing of it while its clock stands still.
   above.
 - **Action:** read `status.json` ([reading the reconciler status](README.md#reading-the-reconciler-status)) and list
   every row whose `unserved_past` reads true, with its `shard`, `state`, `blocker`, `class` and `unserved_us`:
-  `jq '.shards[] | select(.unserved_past)'`. Record `tick`, `observed_us`, `observed_at_us`,
-  `directory_version`,
-  `part.events.alarms.unserved` and `part.events.begun.unserved` of the same document, and beside them the unit's
-  `InvocationID`, read ahead of the document and behind it as
-  [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service) states.
+  `jq '.shards[] | select(.unserved_past)'`. Record `tick`, `run.invocation`, `directory_version`,
+  `part.events.alarms.unserved` and `part.events.begun.unserved` of the same document.
 - **Expected invariant:** at least one row. Take every row through step 2, since one page can stand for more than one
   shard. A listed row that reads `state` `Unobserved` with `source` `Store` is unread now and keeps its count: find the
   key as [a record that does not decode](RB-route-store.md#a-record-that-does-not-decode) states first, and take the row
@@ -103,8 +100,7 @@ shard, and hears nothing of it while its clock stands still.
   owner that withholds keeps the class `Served`. Below format 4 no row prints a class: read every shard row.
 - **Retry or reconcile:** read the next document.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the rows, the document's fields that the Action records and the unit's `InvocationID`: step 4 compares
-  them with later documents.
+- **Evidence:** the rows and the document's fields that the Action records: step 4 compares them with later documents.
 
 ### Step 2: Open the runbook of the cause
 
@@ -200,10 +196,12 @@ shard, and hears nothing of it while its clock stands still.
 - **Target proof:** the shard's row.
 - **Action:** read the row in two documents of `status.json` whose `tick` differs.
 - **Expected invariant:** both are of the run of the document that showed the count and carry its `directory_version`.
-  They are of one run where the unit's `InvocationID`, read beside each document as in step 1, is the one recorded with
-  that document and `tick` is higher. Where only the document is at hand, with no `InvocationID` recorded, go by
-  `observed_at_us - observed_us` within 1 s of that document's and a higher `tick`. That difference is the wall clock
-  at the run's start, and the wall clock can step: one run can then read as two, and two runs as one.
+  A document names its run: compare its `run.invocation`, the ID of the unit's invocation, with the one recorded from
+  that document. They are of one run where both print the same ID and `tick` is higher. Where the IDs differ, the
+  unserved clock began again with the later run, so its null proves no service: take the Deviation. Take it as well
+  where either document prints `null` there, as a document below format 8 does: it names no run.
+  The difference `observed_at_us - observed_us` shows no run: the first is the wall clock and the second counts from the
+  run's start, so a wall clock that was set can make a new run read as the old one.
   An equal `started_us` shows no run, since each run counts it from its own start.
   `unserved_us` reads null in both, and `part.events.alarms.unserved` stands still between them where no other shard is
   past the bound. While
