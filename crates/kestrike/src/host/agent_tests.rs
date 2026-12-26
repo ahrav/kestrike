@@ -6696,11 +6696,11 @@ fn a_status_whose_account_holds_an_unknown_count_seals_the_count_as_unknown() {
     let past = u64::from(u32::MAX);
     let rows = [
         (Some(5), None, (Some(5), None)),
-        (None, Some(0), (None, Some(0))),
+        (None, Some(3), (None, Some(3))),
         (Some(past), Some(past + 7), (None, None)),
-        (Some(5), Some(0), (Some(5), Some(0))),
+        (Some(5), Some(4), (Some(5), Some(4))),
     ];
-    for (installed, omitted, sealed) in rows {
+    let sealed_with = |installed, omitted| {
         let entry = VolumeEntry {
             retention: Some(account(installed, omitted)),
             ..reporting_status(2).entry.unwrap()
@@ -6715,11 +6715,20 @@ fn a_status_whose_account_holds_an_unknown_count_seals_the_count_as_unknown() {
         let report = Reader::default()
             .accept(out.report.as_ref().unwrap(), reader_key)
             .unwrap();
-        let shards: Vec<_> = report.entries.iter().map(|e| e.shard.get()).collect();
+        report.entries.clone()
+    };
+    for (installed, omitted, sealed) in rows {
+        let entries = sealed_with(installed, omitted);
+        let shards: Vec<_> = entries.iter().map(|e| e.shard.get()).collect();
         assert_eq!(shards, [1, 2], "{installed:?} {omitted:?}");
-        let kept = report.entries[1].retention.unwrap();
+        let kept = entries[1].retention.unwrap();
         assert_eq!((kept.installed, kept.omitted), sealed);
         assert_eq!(kept.expired, Some(3));
+    }
+    for omitted in [0, 2] {
+        let entries = sealed_with(Some(5), Some(omitted));
+        let shards: Vec<_> = entries.iter().map(|e| e.shard.get()).collect();
+        assert_eq!(shards, [1], "3 expired among {omitted} omitted");
     }
 }
 

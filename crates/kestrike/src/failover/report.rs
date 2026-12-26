@@ -2419,6 +2419,11 @@ fn take_retention<const N: usize>(
             (installed, omitted, expired)
         }
     };
+    field(
+        omitted
+            .zip(expired)
+            .is_none_or(|(omitted, expired)| expired <= omitted),
+    )?;
     let held_units = f.u64();
     let (failed_units, unread_units) = (f.u32(), f.u32());
     field(match first_damage {

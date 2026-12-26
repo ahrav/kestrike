@@ -2405,6 +2405,9 @@ mod field_by_field {
                 if rest.u32()? != 0 {
                     return Err(ReportError::Flag);
                 }
+                if omitted != u32::MAX && expired != u32::MAX && expired > omitted {
+                    return Err(ReportError::Field);
+                }
                 let retention = Retention {
                     first_damage,
                     installed: counted(installed),

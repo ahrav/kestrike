@@ -269,7 +269,7 @@ fn a_schema_7_account_counts_in_four_bytes_and_reads_the_largest_value_as_unknow
         let decoded = VolumeEntry::decode_as(&bytes).unwrap();
         assert_eq!(counts(&decoded), [None; 3], "{larger}");
     }
-    let bytes = kept(Some(1), Some(2), Some(3))
+    let bytes = kept(Some(1), Some(3), Some(2))
         .encode_as::<ENTRY_7>()
         .unwrap();
     for free in 0..4 {
@@ -281,6 +281,42 @@ fn a_schema_7_account_counts_in_four_bytes_and_reads_the_largest_value_as_unknow
             "{free}"
         );
     }
+}
+
+#[test]
+fn a_known_expired_count_above_a_known_omitted_count_refuses_at_the_encoder_and_the_decoder() {
+    let most = u64::from(u32::MAX - 1);
+    let consistent = kept(Some(5), Some(3), Some(3))
+        .encode_as::<ENTRY_7>()
+        .unwrap();
+    for (omitted, expired) in [(0_u32, 3_u32), (2, 3), (u32::MAX - 2, u32::MAX - 1)] {
+        let entry = kept(Some(5), Some(omitted.into()), Some(expired.into()));
+        let encoded = entry.encode_as::<ENTRY_7>();
+        assert_eq!(encoded, Err(ReportError::Field), "{omitted} {expired}");
+        let mut changed = consistent;
+        changed[ACCOUNT + 6..ACCOUNT + 10].copy_from_slice(&omitted.to_be_bytes());
+        changed[ACCOUNT + 10..ACCOUNT + 14].copy_from_slice(&expired.to_be_bytes());
+        let decoded = VolumeEntry::decode_as(&changed);
+        assert_eq!(decoded, Err(ReportError::Field), "{omitted} {expired}");
+    }
+    let rows = [
+        (Some(3), Some(3), [Some(3), Some(3)]),
+        (Some(3), Some(2), [Some(3), Some(2)]),
+        (Some(most), Some(most), [Some(most), Some(most)]),
+        (None, Some(3), [None, Some(3)]),
+        (Some(0), None, [Some(0), None]),
+        (Some(most + 8), Some(3), [None, Some(3)]),
+        (Some(0), Some(most + 1), [Some(0), None]),
+    ];
+    for (omitted, expired, read) in rows {
+        let bytes = kept(Some(5), omitted, expired).encode_as::<ENTRY_7>();
+        let bytes = bytes.unwrap_or_else(|e| panic!("{omitted:?} {expired:?}: {e:?}"));
+        let decoded = VolumeEntry::decode_as(&bytes).unwrap();
+        assert_eq!(counts(&decoded)[1..], read, "{omitted:?} {expired:?}");
+    }
+    let six = kept(Some(5), Some(0), None).encode_as::<ENTRY_6>().unwrap();
+    let decoded = VolumeEntry::decode_as(&six).unwrap();
+    assert_eq!(counts(&decoded), [Some(5), Some(0), None]);
 }
 
 #[test]
