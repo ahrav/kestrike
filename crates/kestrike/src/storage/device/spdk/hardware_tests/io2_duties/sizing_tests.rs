@@ -151,6 +151,10 @@ fn a_shape_with_a_cpu_pair_has_its_storage_where_the_thread_s_affinity_does_not_
 ///   refuses the member itself.
 /// - 16 response buffers back 8 reads at two buffers a read, and the 8 PUTs leave a GET none of those slots. The class
 ///   of one whole extent comes this far.
+/// - Two classes of 59 units and of 2 an object hold 30.5 in the mean, and the watermark stands at 945 as above. The
+///   prefix takes 896 units of the volume's 16,384 at 476 keys and at 477: the slots' 161, a block for each fill and
+///   margins of 256, rounded up to four. The 15,488 units left hold the 14,518 of 476 keys beside the watermark and not
+///   the 14,549 of 477. Counted at the smaller class, 477 keys would take 954.
 ///
 /// The last shape's largest metadata, 48 bytes, and its largest body, 253,952, come from two classes. An object of both
 /// spans two extents: 63 units for the full one, 62 of payload and one of header, and one for the 48 bytes. Eight PUTs
@@ -173,6 +177,14 @@ fn a_plan_refuses_what_it_cannot_hold_and_its_watermarks_count_an_object_of_both
         let why = refused.expect_err(named);
         assert!(why.contains(named), "{why}");
     }
+    let mixed = |keys| {
+        let shape = small(keys, &[(48, 241_011), (0, 8076)], RECORD)?;
+        Plan::new(&shape, keys, 8).map(drop)
+    };
+    let filled =
+        "keys: the population's 14549 units and the watermark's 945 pass the payload's 15488";
+    assert_eq!(mixed(476), Ok(()));
+    assert_eq!(mixed(477), Err(filled.to_owned()));
 
     let shape = small(24, &[(48, 100), (0, 253_952)], RECORD).unwrap();
     let storage = Plan::new(&shape, 24, 8).unwrap().storage().unwrap();
