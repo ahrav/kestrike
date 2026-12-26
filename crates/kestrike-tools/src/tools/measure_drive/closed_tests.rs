@@ -157,8 +157,6 @@ fn the_closed_loop_keeps_a_fill_answered_busy_though_the_selector_gives_none_for
     let ended = driver::drive(&mut client, &tape, false, None, &mut out);
     assert!(ended.is_ok(), "{ended:?}");
     // The fill is offered a second time, as it stood, and the client admits it.
-    // Each offer is the PUT of the first request: its key, and the key's content cut into a
-    // metadata and a body of the sizes of the request's class.
     let offer = first.put();
     assert_eq!(client.offered, [offer.clone(), offer], "both offers");
     // The selector is asked for the fill's place once and for the place behind it once. The

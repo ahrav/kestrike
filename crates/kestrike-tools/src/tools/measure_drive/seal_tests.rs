@@ -86,7 +86,7 @@ fn scan(text: &str) -> Result<(), String> {
     // word where it does not: the table holds no entry for a closing bracket, so the entry ahead
     // of a group's first is the group and the one ahead of a group's follower is the group's last.
     let ahead = |at: usize| {
-        let joined = |ahead: &usize| entries[*ahead].group() == entries[at].group();
+        let joined = |before: &usize| entries[*before].group() == entries[at].group();
         at.checked_sub(1).filter(joined).map_or("", word)
     };
     let stems: Vec<&str> = DRIVER.map(|name| name.trim_end_matches(".rs")).to_vec();
@@ -329,6 +329,11 @@ fn the_scan_refuses_each_way_out_of_the_four_roots_and_takes_the_forms_the_drive
         ),
         (
             "use std::println as regex;\nfn f() -> String { regex::escape(\"a\") }",
+            "line 2: a path under regex",
+        ),
+        // And a function in braces, which stands under no root.
+        (
+            "use std::mem::{swap as regex};\nfn f() -> String { regex::escape(\"a\") }",
             "line 2: a path under regex",
         ),
     ] {

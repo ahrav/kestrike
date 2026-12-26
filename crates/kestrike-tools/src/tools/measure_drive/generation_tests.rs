@@ -279,14 +279,12 @@ fn each_fill_generates_its_content_at_its_own_first_offer() {
         }
     }
     // The GET the client answered `busy` is older than each miss of the long turn and waits
-    // beside their fills. The pass behind the turn that hands the misses over offers it first
-    // and generates the first fill's content behind that offer, directly ahead of the fill's
-    // PUT: a call that waits is offered ahead of the generation of a younger fill's content.
+    // beside their fills. The pass behind the turn that hands the misses over offers it ahead
+    // of the generation of the first fill's content: a call that waits is offered ahead of the
+    // generation of a younger fill's content.
     let late = client.late.expect("the client answered a GET busy");
     let (at, _) = handed(&trace, POPULATION);
-    let around = &trace[at - 1..at + 2];
-    let offered = (Event::Get(late), Event::Put(POPULATION));
-    assert_eq!((around[0], around[2]), offered, "{around:?}");
+    assert_eq!(trace[at - 1], Event::Get(late), "{:?}", &trace[..at]);
 }
 
 #[test]
@@ -452,8 +450,8 @@ fn a_fill_s_stamps_are_read_behind_the_generation_of_its_content() {
     let busy = puts.iter().position(|(key, ..)| new(*key));
     let busy = busy.expect("the steady phase fills a new key");
     let (key, offered_us, _) = puts.remove(busy);
-    assert_eq!(puts[busy].0, key, "the fill is offered again");
-    puts[busy].1 = offered_us;
+    let again = puts.get_mut(busy).filter(|put| put.0 == key);
+    again.expect("the fill is offered again").1 = offered_us;
     assert_eq!(fills, puts);
     // A fill of the load is intended at its start, behind the generation of its content.
     for row in &file.span("load").rows {

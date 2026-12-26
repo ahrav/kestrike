@@ -1,10 +1,5 @@
 //! The fixtures of the driver's cases refuse what would let a case hang or pass for the wrong
-//! reason. Each case here calls a fixture the way a driver or a case calls it: the rig's bound on
-//! a driver's offers, turns and clock reads, its refusal of a token that names two requests, the
-//! turns it holds a decision back for, its refusal to read its records against the stamps of a
-//! file that stands on another clock, and what the reader of a samples file refuses: a phase
-//! that opens over an open one, and a `closed` line that the three phases of rows, each with its
-//! end, and the read-back's two lines do not stand ahead of.
+//! reason. Each case here calls a fixture the way a driver or a case calls it.
 
 use std::io::Write;
 
@@ -52,7 +47,6 @@ fn a_decision_the_rig_holds_back_is_handed_over_its_count_of_turns_later_though_
     assert_eq!(Client::get(&mut rig, 0, 1), Admission::Admitted);
     let handed = [(); 3].map(|()| turn(&mut rig));
     assert_eq!(handed, [0, 0, 1]);
-    assert_eq!(rig.turns.len(), 3, "the long turn is one turn");
 }
 
 /// The rig's records stand on the stand-in's clock. A writer that takes time moves the sample

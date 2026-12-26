@@ -187,8 +187,8 @@ fn a_read_back_the_client_answers_busy_is_offered_again_and_every_fill_is_read_b
             edge.poll_turns,
         )
     };
-    let ((clean_us, _, clean_turns), (busy_us, retries, turns)) = (closes(&clean), closes(&file));
-    assert_eq!((busy_us, retries), (clean_us + 2 * TURN_US, 2));
+    let ((clean_us, _, clean_turns), (late_us, retries, turns)) = (closes(&clean), closes(&file));
+    assert_eq!((late_us, retries), (clean_us + 2 * TURN_US, 2));
     assert_eq!(turns, clean_turns.map(|turns| turns + 2));
     // No line stands between the read-back's two lines, and the saturation opens directly
     // behind them.

@@ -319,16 +319,14 @@ struct Named {
 }
 
 /// The offers, turns and clock reads a rig takes from one driver. The longest run of the cases
-/// spends 20,746 of them, 8,198 offers and turns among them, so the bound is some five times
+/// spends 20,746 of them, so the bound is some five times
 /// that. A driver that never ends its run, also one that waits on the clock and takes no
 /// turn, fails its case at this count in place of hanging it.
 pub(super) const CALLS: usize = 100_000;
 
 /// The stand-in with planted faults. The rig's records, its busy span and its long turn are on the
 /// stand-in's clock, which is the sample clock of a driver that takes its zero from the client and
-/// writes to a writer that moves no clock. [`Rig::flying_in`] and [`Rig::gets_in`] read those
-/// records against a span of a file's stamps, and refuse a rig whose clock a writer, a read of
-/// its counters or an offer moved.
+/// writes to a writer that moves no clock.
 #[derive(Default)]
 pub(super) struct Rig {
     inner: StandIn,
@@ -354,9 +352,6 @@ pub(super) struct Rig {
     /// Each admitted call in the order of admission: its operation, its key and the count of
     /// requests the rig held admitted directly behind its admission, itself among them.
     pub(super) admissions: Vec<(Call, u64, usize)>,
-    /// The sample clock at each admitted call, in the order of admission: the rig's clock less
-    /// its origin as the call began, which is the reading a driver takes ahead of the call.
-    pub(super) called_us: Vec<u64>,
     /// The microseconds one offer takes on the rig's clock, whatever the rig answers it.
     pub(super) offer_us: u64,
     /// The microseconds the driver's offers have added to the rig's clock.
@@ -504,9 +499,8 @@ impl Rig {
         let shared = self.named.insert(token, (named, called_us));
         let shared = shared.is_some() || held;
         assert!(!shared, "two requests in flight share token {token}");
-        let held = self.named.len() + self.held.len();
-        self.admissions.push((call, key, held));
-        self.called_us.push(called_us - ORIGIN_US);
+        let flying = self.named.len() + self.held.len();
+        self.admissions.push((call, key, flying));
         Admission::Admitted
     }
 }
@@ -577,9 +571,7 @@ impl Client for Rig {
         if self.reversed {
             fresh.reverse();
         }
-        let now_us = self.inner.now_us();
-        self.turn_ends
-            .push(now_us + self.written_us.get() + self.read_us);
+        self.turn_ends.push(self.clock_us() - ORIGIN_US);
         for mut one in fresh {
             let request = self.named.remove(&one.token);
             let (request, admitted_us) = request.expect("the stand-in decides a request in flight");
@@ -589,12 +581,12 @@ impl Client for Rig {
             let changes = self.changes.iter().filter(|(named, _)| *named == request);
             let changes: Vec<&Change> = changes.map(|(_, change)| change).collect();
             self.changed += usize::from(!changes.is_empty());
-            let mut held = None;
+            let mut hold = None;
             for change in &changes {
                 match (change, &mut one.decision) {
                     (Change::To(to), decision) => *decision = to.clone(),
                     (Change::Engine(at_us), _) => one.engine_us = Some(*at_us),
-                    (Change::Hold(turns), _) => held = Some(*turns),
+                    (Change::Hold(turns), _) => hold = Some(*turns),
                     (Change::Flip(at), Decision::Hit { metadata, body }) => {
                         if *at < metadata.len() {
                             metadata[*at] ^= 1;
@@ -619,7 +611,7 @@ impl Client for Rig {
                     (change, decision) => panic!("{change:?} meets {decision:?}"),
                 }
             }
-            if let Some(turns) = held {
+            if let Some(turns) = hold {
                 self.held.push((turns, one));
                 continue;
             }
@@ -642,8 +634,7 @@ impl Client for Rig {
         second.chain([(MEMBER.0.to_owned(), MEMBER.1)]).collect()
     }
 
-    /// A read of the clock is the driver's and counts against [`CALLS`]: a driver that waits on
-    /// the clock and takes no turn ends its case at that bound.
+    /// Counts the read against [`CALLS`].
     fn now_us(&self) -> u64 {
         self.reads.set(self.reads.get() + 1);
         self.bounded();
@@ -745,7 +736,8 @@ pub(super) struct Edge {
 
 /// A samples file: its lines, its phases and its opening and closing lines. The first line is
 /// the header, and every other line but a last line is a row or opens or closes a phase or the
-/// read-back; a phase opens only where none stands open. A `closed` or a `failed` line, where
+/// read-back; a phase opens only where none stands open, and the read-back's two lines stand next
+/// to each other behind the steady phase. A `closed` or a `failed` line, where
 /// the file holds one, is its last line: a run that stopped on its client's interface, at its
 /// budget or at a write leaves neither. A `closed` line stands behind the three phases of rows,
 /// each with its end, and the read-back's two lines. An opening or closing line holds its word,
@@ -802,8 +794,8 @@ impl File {
                 let handle = handle.iter();
                 // A phase opens only where none stands open, the read-back among the phases.
                 let read_back = edges.last().filter(|edge| edge.phase == "read_back");
-                let open = read_back.is_some_and(|edge| !edge.closes)
-                    || spans.last().is_some_and(|span| span.end_us.is_none());
+                let opened = read_back.is_some_and(|edge| !edge.closes);
+                let open = opened || spans.last().is_some_and(|span| span.end_us.is_none());
                 assert!(closes || !open, "a phase opens over an open one: {line}");
                 edges.push(Edge {
                     phase: string(name),
@@ -815,8 +807,11 @@ impl File {
                         .collect(),
                     poll_turns: members.get(4).map(|(_, turns)| whole(turns)),
                 });
-                // The read-back's two lines open no phase of rows.
+                // The read-back's two lines open no phase of rows. They stand behind the steady
+                // phase, and the closing line closes the read-back its opening line opened.
                 if string(name) == "read_back" {
+                    let steady = spans.last().is_some_and(|span| span.name == "steady");
+                    assert!(steady && closes == opened, "{line} is out of its place");
                     continue;
                 }
                 match (member(&value, "begin_us"), member(&value, "end_us")) {
@@ -843,8 +838,8 @@ impl File {
                     let phases: Vec<(&str, bool)> = phases
                         .map(|span| (span.name.as_str(), span.end_us.is_some()))
                         .collect();
-                    let whole = [("load", true), ("steady", true), ("saturation", true)];
-                    assert_eq!(phases, whole, "the three phases a closed run ended");
+                    let ended = [("load", true), ("steady", true), ("saturation", true)];
+                    assert_eq!(phases, ended, "the three phases a closed run ended");
                     let read_back = edges.iter().filter(|edge| edge.phase == "read_back");
                     let read_back: Vec<bool> = read_back.map(|edge| edge.closes).collect();
                     assert_eq!(read_back, [false, true], "a closed run's read-back");

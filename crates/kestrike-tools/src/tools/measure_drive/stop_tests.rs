@@ -33,7 +33,7 @@ struct Keeping {
 }
 
 /// The offers, turns and clock reads of the driver that a client of these cases takes. The run
-/// that closes spends 16,075 of them, 6,056 offers and turns among them, and the two runs on the
+/// that closes spends 16,075 of them and the two runs on the
 /// client that keeps a decision spend 208, so the bound is some twelve times the most a client
 /// of the case spends. A driver that does not end its run, also one that waits on the clock and
 /// takes no turn, fails the case at this count in place of hanging it.
@@ -100,8 +100,7 @@ impl Client for Keeping {
         self.inner.members()
     }
 
-    /// A read of the clock counts against [`CALLS`], so a driver that waits on the clock and
-    /// takes no turn ends its case at that bound.
+    /// Counts the read against [`CALLS`].
     fn now_us(&self) -> u64 {
         self.reads.set(self.reads.get() + 1);
         self.bounded();

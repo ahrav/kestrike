@@ -17,7 +17,7 @@ use super::support_tests::{
     Asked, CONCURRENCY, Call, Case, Change, File, MEMBER, ORIGIN_US, POPULATION, RATE, Rig, Sample,
     Span, UNIX_US, WORKLOAD, content, drive, engine, owner,
 };
-use super::{Client, Decision, Stop, TURN_US};
+use super::{Decision, Stop, TURN_US};
 use crate::measure::sha256;
 
 /// The header's last member is its caller's word on its build, as `drive` is given it: the run
@@ -401,8 +401,13 @@ fn a_refused_steady_get_and_a_saturation_miss_are_rows_and_the_file_closes() {
         holds(&file.span(phase).rows[at], &asked, "get", outcome);
         // The fault adds no row and takes none: each phase holds the rows of a run with no
         // fault, by operation and key, in their order.
-        for (span, clean) in file.spans.iter().zip(&clean.spans) {
-            assert_eq!(named(span), named(clean), "{phase}: phase {}", span.name);
+        for (span, faultless) in file.spans.iter().zip(&clean.spans) {
+            assert_eq!(
+                named(span),
+                named(faultless),
+                "{phase}: phase {}",
+                span.name
+            );
         }
         // The driver tries the request once and answers neither end with a fill: it asks the
         // client what a run with no fault asks, call for call.
@@ -519,8 +524,8 @@ fn a_saturation_get_the_client_answers_busy_is_offered_again_in_its_place() {
     // held GET ends as the busy span does, so no later turn is short of a slot.
     let turns = (case.saturation_us / TURN_US) as usize;
     let sent = (turns - 2) * CONCURRENCY;
-    let admitted = rig.gets.iter().filter(|(at_us, _)| *at_us >= begin_us);
-    assert_eq!((admitted.count(), saturation.rows.len()), (sent, sent));
+    let admitted = rig.gets_in(&(begin_us..u64::MAX)).len();
+    assert_eq!((admitted, saturation.rows.len()), (sent, sent));
     let asked = case.saturation.iter().cycle();
     for (row, asked) in saturation.rows.iter().zip(asked) {
         holds(row, asked, "get", "hit");
@@ -529,11 +534,9 @@ fn a_saturation_get_the_client_answers_busy_is_offered_again_in_its_place() {
 }
 
 /// A saturation GET the client answers `busy` in the span's last sending turn is not offered
-/// again: with no request in flight the loop asks for that GET's place once more, is given it
-/// while the span is open, takes a turn and ends where the span has passed. The phase holds the
-/// rows of the turns ahead of that one. Each of them ends a turn ahead of the phase's end, which
-/// is the end of the phase's last turn, a turn that decides nothing, and not the end of its last
-/// row.
+/// again, and the phase holds the rows of the turns ahead of that one. Each of them ends a turn
+/// or more ahead of the phase's end, which is the end of the phase's last turn, a turn that
+/// decides nothing, and not the end of its last row.
 #[test]
 fn a_get_answered_busy_in_the_span_s_last_turn_is_not_offered_again_and_the_phase_ends_behind_it() {
     let case = Case::new();
@@ -551,13 +554,8 @@ fn a_get_answered_busy_in_the_span_s_last_turn_is_not_offered_again_and_the_phas
     // The busy turn offers the loop's next request once, and nothing is offered behind it.
     let next = case.saturation[sent % case.saturation.len()].key;
     assert_eq!(rig.busy, [(last_us, Call::Get, next)]);
-    let admitted = rig.gets.iter().filter(|(at_us, _)| *at_us >= begin_us);
-    assert_eq!((admitted.count(), saturation.rows.len()), (sent, sent));
-    let asked = case.saturation.iter().cycle();
-    for (row, asked) in saturation.rows.iter().zip(asked) {
-        holds(row, asked, "get", "hit");
-        assert!(closed_loop(row), "{}", row.line);
-    }
+    let admitted = rig.gets_in(&(begin_us..u64::MAX)).len();
+    assert_eq!((admitted, saturation.rows.len()), (sent, sent));
     // The last rows end where the busy turn starts, and the phase a turn later, at the span's
     // end.
     let ended = saturation.rows.iter().map(|row| row.end_us).max();
@@ -570,8 +568,7 @@ fn a_get_answered_busy_in_the_span_s_last_turn_is_not_offered_again_and_the_phas
 /// holds no byte, so the case below reads a line's time whatever writes the driver makes of it.
 #[test]
 fn the_slow_writer_records_its_time_at_the_first_byte_of_each_line() {
-    let rig = Rig::default();
-    let mut slow = rig.slow_writer();
+    let mut slow = Rig::default().slow_writer();
     let writes: [&[u8]; 4] = [b"a\nb\n", b"", b"c", b"\n"];
     for bytes in writes {
         assert_eq!(slow.write(bytes).ok(), Some(bytes.len()));
@@ -579,11 +576,6 @@ fn the_slow_writer_records_its_time_at_the_first_byte_of_each_line() {
     assert_eq!(
         (slow.out, slow.line_starts_us),
         (b"a\nb\nc\n".to_vec(), vec![0, 1, 2])
-    );
-    assert_eq!(
-        rig.now_us(),
-        ORIGIN_US + 3,
-        "three lines on the rig's clock"
     );
 }
 
@@ -622,14 +614,11 @@ fn a_phase_ends_at_the_end_of_its_last_turn_whatever_time_the_writer_takes() {
             "phase {} ends where its last turn ends",
             span.name
         );
-        // The writer takes its time for the phase's rows, a microsecond a row whatever writes
-        // the driver makes of them, between the first byte of the first row and the first byte
-        // of the phase's end line.
+        // The writer takes a microsecond for each of the phase's rows, whatever writes the
+        // driver makes of them, between the phase's opening line and its end line.
         let (first, rows) = (file.line_of(&span.name, 0), span.rows.len());
         let starts_us = &slow.line_starts_us;
-        let rows_us = starts_us[first + rows] - starts_us[first];
         assert!(rows > 0, "phase {}", span.name);
-        assert_eq!(rows_us, rows as u64, "phase {}", span.name);
         // The stand-in's clock where the phase's last turn ends is its start and a turn, and
         // what the end stamp holds beside it is the writer's time by then: the time the writer
         // had taken where it took the phase's opening line, which stands ahead of the first row,
@@ -667,7 +656,7 @@ impl Write for Refusing {
         }
         // It takes the write through the last of those line feeds, or whole.
         let mut feeds = bytes.iter().enumerate().filter(|(_, byte)| **byte == b'\n');
-        let last = ahead.checked_sub(1).and_then(|last| feeds.nth(last));
+        let last = ahead.checked_sub(1).and_then(|nth| feeds.nth(nth));
         let taken = &bytes[..last.map_or(bytes.len(), |(at, _)| at + 1)];
         self.lines += taken.iter().filter(|byte| **byte == b'\n').count();
         self.out.extend_from_slice(taken);

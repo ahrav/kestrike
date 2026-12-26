@@ -102,8 +102,6 @@ fn a_fill_answered_busy_is_offered_again_with_the_request_and_the_content_of_its
     let mut out = Vec::new();
     let ended = driver::drive(&mut client, &tape, false, None, &mut out);
     assert!(ended.is_ok(), "{ended:?}");
-    // Each offer is the PUT of the first request: its key, and the key's content cut into a
-    // metadata and a body of the sizes of the request's class.
     let offer = first.put();
     assert_eq!(client.offered, [offer.clone(), offer], "both offers");
     // The row of the fill names the request that was offered, not the selector's later answer.

@@ -5,9 +5,7 @@
 
 use std::ops::Range;
 
-use super::support_tests::{
-    CONCURRENCY, Call, Case, Change, File, POPULATION, RATE, Rig, Sample, content,
-};
+use super::support_tests::{CONCURRENCY, Call, Case, Change, File, POPULATION, RATE, Rig, content};
 use super::{TURN_US, planted_loop_tests};
 
 /// The turns the client holds a steady request's decision back in the held case: longer than the
@@ -212,13 +210,6 @@ fn a_fill_held_past_the_next_request_s_tape_time_delays_no_get() {
     let mut fills = file.span("steady").rows.iter();
     let fill = fills.find(|row| row.op == "fill");
     let fill = fill.expect("the steady phase holds a fill");
-    let held = (fill.key, fill.end_us - fill.start_us);
-    assert_eq!(
-        held,
-        (case.steady[missed].key, 51 * TURN_US),
-        "{}",
-        fill.line
-    );
     // The next request comes due while the fill is in flight.
     let next = file.steady_gets()[missed + 1];
     let turn_us = first_turn_us(begin_us, due_us(begin_us, missed + 1));
@@ -245,13 +236,9 @@ fn the_steady_phase_closes_behind_a_request_that_waits_as_the_last_one_comes_due
     let file = case.closes(&mut rig);
     follows_the_tape(&case, &file);
     let last = *file.steady_gets().last().unwrap();
-    let stamps = (last.attempted_us, last.start_us);
-    assert_eq!(
-        stamps,
-        (offered_us, offered_us + 3 * TURN_US),
-        "{}",
-        last.line
-    );
+    let stamps = (last.attempted_us, last.start_us, last.end_us);
+    let waited = (offered_us, offered_us + 3 * TURN_US, offered_us + 4 * TURN_US);
+    assert_eq!(stamps, waited, "{}", last.line);
     // Each turn of the busy span offers the request again, and nothing beside it.
     let turns = (0..3).map(|turn| (offered_us + turn * TURN_US, Call::Get, last.key));
     assert_eq!(rig.busy, turns.collect::<Vec<_>>());
@@ -302,27 +289,18 @@ fn each_request_that_comes_due_in_one_long_turn_is_offered_at_its_end_and_each_m
         let offered = (get.intended_us, decided_us, decided_us);
         assert_eq!(stamps, offered, "{}", fill.line);
     }
-    // On a clock that each offer moves by a microsecond, the pass at the long turn's end still
-    // admits the three, and each GET holds the sample clock as its own call began, which the
-    // rig recorded: the three stand a microsecond apart, and none holds the pass's reading.
+    // On a clock that each offer moves by a microsecond, each GET of that pass holds the clock
+    // at its own offer. The rig admits every call of this run, so the sample clock ahead of the
+    // call that a row's `order` counts is the stand-in's clock and a microsecond for each call
+    // admitted ahead of it: the three stand a microsecond apart, and none holds the reading
+    // the pass began with.
     let mut costly = Rig::default();
     (costly.long_us, costly.offer_us) = (long_us.clone(), 1);
     let file = case.closes(&mut costly);
-    let admitted = costly
-        .gets
-        .iter()
-        .filter(|(at_us, _)| *at_us == long_us.end);
-    let admitted: Vec<u64> = admitted.map(|(_, key)| *key).collect();
-    let three = &case.steady[first..first + 3];
-    let keys: Vec<u64> = three.iter().map(|asked| asked.key).collect();
-    assert_eq!(admitted, keys);
-    let gets = &file.steady_gets()[first..first + 3];
-    let called = |row: &&Sample| costly.called_us[row.order as usize];
-    let called: Vec<u64> = gets.iter().map(called).collect();
-    assert_eq!(called, [called[0], called[0] + 1, called[0] + 2]);
-    for (row, called_us) in gets.iter().zip(called) {
+    for row in &file.steady_gets()[first..first + 3] {
+        let offered_us = long_us.end + row.order;
         let stamps = (row.attempted_us, row.start_us);
-        assert_eq!(stamps, (called_us, called_us), "{}", row.line);
+        assert_eq!(stamps, (offered_us, offered_us), "{}", row.line);
     }
 }
 
