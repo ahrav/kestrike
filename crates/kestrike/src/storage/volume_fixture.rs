@@ -529,12 +529,12 @@ pub(crate) const MEDIA: u64 = 1 << 22;
 #[cfg(test)]
 pub(crate) fn seeded_media(seed: u64) -> Media {
     use super::recovery::unwritten_tests::{led_root, led_unit, seed as fill};
-    use super::warm_sim::{PREFIX, block_unit, region};
+    use super::warm_sim::{block_unit, prefix, region};
     let store = media(MEDIA);
     let mut words = super::seeded::SplitMix64::new(seed);
     let roots = super::recovery::Layout {
         unit: IO_UNIT as u32,
-        metadata_units: PREFIX,
+        metadata_units: prefix(),
     };
     let mut bytes = store.borrow_mut();
     fill(&mut words, &mut bytes[..]);

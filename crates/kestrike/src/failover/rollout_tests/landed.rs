@@ -61,8 +61,8 @@ const TABLE: &[Row] = &[
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (7, 7), (7, 7)),
-    ("Report", (6, 6), (6, 6)),
+    ("Link", (8, 8), (8, 8)),
+    ("Report", (7, 7), (7, 7)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -115,7 +115,7 @@ no reconciler executable that a zone's deployment can start seals it and \
 the evaluator has read each status sealed in it or that status is discarded on record \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
-const BREAKS: [Break; 16] = [
+const BREAKS: [Break; 18] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -251,6 +251,24 @@ const BREAKS: [Break; 16] = [
         migration: Migration::Owed {
             before: Versions::one(3),
             after: Versions::one(4),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Link",
+        change: "absent-pair-count-in-the-host-report",
+        migration: Migration::Owed {
+            before: Versions::one(7),
+            after: Versions::one(8),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Report",
+        change: "absent-pair-count-in-the-host-report",
+        migration: Migration::Owed {
+            before: Versions::one(6),
+            after: Versions::one(7),
             work: "format-step-migrations",
         },
     },

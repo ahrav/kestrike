@@ -2238,6 +2238,21 @@ fn a_step_refused_for_its_layout_stops_the_steps_and_the_passes() {
     assert_eq!((left.steps, left.starts), (0, 0));
 }
 
+#[test]
+fn a_step_refused_for_its_bounds_stops_the_steps_and_the_passes() {
+    use crate::storage::checkpoint::BoundsRefusal;
+    let refused = WriteRefused::Bounds(BoundsRefusal::Region {
+        step: 23,
+        margin: 5,
+        region: 22,
+    });
+    let left = planted_step_refusal(refused, Some(policy_every(1_000)));
+    assert_eq!(left.open, Open::Stopped);
+    assert_eq!(left.refusal, Some(refused));
+    assert_eq!(left.read, Some(left.before), "the read is kept");
+    assert_eq!((left.steps, left.starts), (0, 0));
+}
+
 /// A step refused before any request for its chain keeps the duties' read, so the next step goes out over it with no
 /// view between, and a later step clears the refusal.
 #[test]
@@ -2941,7 +2956,7 @@ fn a_step_over_a_read_the_set_does_not_hold_returns_no_signal_and_sets_no_latch(
     });
     let wide = SuffixBounds {
         step: 22,
-        margin: 22,
+        margin: 21,
         ..bounds()
     };
     let arms = [BlockWrite::Atomic, BlockWrite::Sealed]
@@ -2950,6 +2965,8 @@ fn a_step_over_a_read_the_set_does_not_hold_returns_no_signal_and_sets_no_latch(
     for (write, end) in arms {
         let arm = format!("{write:?}, the reserved end {end}");
         let (storage, store, session) = floor_zero_log(write, end);
+        let landed = storage.probe_widest(0);
+        assert!(matches!(landed, Some(Ok(_))), "{arm}: {landed:?}");
         let client = Client::open(store.clone(), MemLog::default()).unwrap();
         let gates = (
             &HostGate::qualified(),
@@ -2977,7 +2994,7 @@ fn a_step_over_a_read_the_set_does_not_hold_returns_no_signal_and_sets_no_latch(
         let log = || {
             storage
                 .with_suffix(|log| {
-                    let due = (log.handoff_due(22), log.publication_due(22));
+                    let due = (log.handoff_due(21), log.publication_due(21));
                     (due, log.capacity(), log.recorded())
                 })
                 .unwrap()

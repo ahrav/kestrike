@@ -220,7 +220,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted, check};
 use crate::failover::loss::{
     CreateError, Decision, FenceMark, Health, ListedLayout, Phase, Provider, Receipt, Request,
-    SettleError, decide,
+    SettleError, decide, settles_by_read,
 };
 use crate::failover::reconcile::{
     DisplacedListing, Displacement, Fence, Flip, Listing, ReconcileError, Retired, StandbyGate,
@@ -503,7 +503,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Phase::Created(volume) => volume,
             Phase::Open | Phase::Issued => {
                 let issued = receipt.phase == Phase::Issued;
-                if !admitted && !(issued && effects.admits(&receipt.layout).is_err()) {
+                if !admitted && !(issued && settles_by_read(&*effects, &receipt.layout)) {
                     return (Verdict::Wait(Reason::Unconfirmed), None);
                 }
                 // CORRELATED-HOLD: the create step latches on the peers it is passed, so a step whose survey reads
