@@ -160,6 +160,8 @@ pub(crate) mod zones;
 #[cfg(test)]
 mod alarm_tests;
 #[cfg(test)]
+mod cut_standby_tests;
+#[cfg(test)]
 mod degraded_tests;
 #[cfg(test)]
 mod driven;
@@ -3479,6 +3481,14 @@ impl Cell {
             .is_some_and(|(_, entry)| entry.kind == crate::failover::records::EventKind::Ended)
     }
 
+    pub(super) fn marked_tenure(&self, tenure: Tenure, record: &ShardRecord) -> bool {
+        let own = (record.generation.get(), u64::from(record.attempts) * 2) == (tenure.g, tenure.a);
+        let store = self.world.records.0.borrow();
+        let item = store.current(&Key::Volume(record.active));
+        let volume = item.and_then(|item| VolumeRecord::decode(&item.value).ok());
+        own && volume.is_some_and(|volume| volume.marked(record.owner).is_some())
+    }
+
     /// The shard's current record, read with no store request.
     pub(super) fn record_read(&self) -> ShardRecord {
         let store = self.world.records.0.borrow();
@@ -3518,6 +3528,7 @@ impl Cell {
         self.settle_held(serving.tenure);
         self.reports += serving.registry.borrow().reports() - serving.reports_from;
         let authority = serving.owner.authority_report();
+        ended::closed(serving, &authority);
         self.flip_requests += usize::from(authority.flip.is_some());
         let unnamed = serving.duty_exit.is_none();
         self.withdrawals += usize::from(counted && unnamed && authority.state != State::Serving);

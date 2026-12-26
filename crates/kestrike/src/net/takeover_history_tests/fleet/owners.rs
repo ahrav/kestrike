@@ -1082,13 +1082,26 @@ impl Fleet<'_> {
                 then,
                 ..
             } = self.rises[index];
+            let wait = u64::from(self.wait);
+            let late = self.round - since >= wait;
             let cell = &self.cells[at];
-            let fenced = cell.fenced_tenure(tenure, &cell.record_read());
-            let held = live[at]
-                .as_ref()
-                .filter(|serving| serving.tenure == tenure && !fenced);
-            let Some(serving) = held else {
+            let record = cell.record_read();
+            let (ended, marked) = (
+                cell.fenced_tenure(tenure, &record),
+                cell.marked_tenure(tenure, &record),
+            );
+            let here = live[at].as_ref().filter(|serving| serving.tenure == tenure);
+            let rising = here.is_some_and(|serving| {
+                serving.rising.is_some() || serving.owner.readiness().initializing()
+            });
+            let risen = here
+                .is_some_and(|serving| matches!(serving.risen, Some(host::serve::Rising::Live)));
+            let fenced = ended && (marked || late || !rising);
+            let Some(serving) = here.filter(|_| !fenced) else {
                 if fenced {
+                    if risen && !rising && !marked && !opened {
+                        self.opened(live, at);
+                    }
                     self.cells[at].fenced_rising.push(tenure);
                 }
                 self.rises.remove(index);
@@ -1096,8 +1109,6 @@ impl Fleet<'_> {
                 self.risen(live, at, None, then, self.round)?;
                 continue;
             };
-            let wait = u64::from(self.wait);
-            let late = self.round - since >= wait;
             if !opened {
                 if serving.rising.is_some() || serving.owner.readiness().initializing() {
                     if late {

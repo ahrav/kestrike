@@ -46,7 +46,7 @@ fn unfenced_refusals(row: &super::ended_tests::Row, cell: usize) -> usize {
     refusals
 }
 
-fn owner_changes(case: &Case) -> Vec<usize> {
+pub(super) fn owner_changes(case: &Case) -> Vec<usize> {
     let changes = |cell: usize| {
         let seen = case.owners.iter().filter(|seen| seen.0 == cell);
         let hosts: Vec<u64> = seen.map(|seen| seen.1).collect();
