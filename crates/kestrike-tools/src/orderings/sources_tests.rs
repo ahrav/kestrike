@@ -10044,7 +10044,9 @@ fn leaf_under(
 /// the leaf as production under the stop. The ordering in the grandchild is no finding of the
 /// classification: it adds no refusal. `include_str!` and `include_bytes!` in a reached file load
 /// no Rust source and keep the exclusion: a reader that takes every name that starts with
-/// `include` for the macro `include!` stops there.
+/// `include` for the macro `include!` stops there. A `main` that states `()` as its return type
+/// forwards as one that states another type: a reader that takes the parentheses of the type
+/// for a second item keeps the stop.
 #[test]
 fn a_binary_root_of_the_program_s_shape_excludes_what_the_tree_without_it_excludes() {
     let excluded = (vec![], vec![LEAF.to_owned()], vec![], None);
@@ -10055,6 +10057,9 @@ fn a_binary_root_of_the_program_s_shape_excludes_what_the_tree_without_it_exclud
     let plain = "#[path = \"../../program/mod.rs\"]\nmod program;\n\nfn main() -> std::process::ExitCode {\n    program::main()\n}\n";
     let (_scratch, root) = program_checkout(&PROGRAM_TREE, &[("bin/tool.rs", plain)], &[]);
     assert_eq!(stopped(&root, LEAF), excluded, "a root with no doc comment");
+    let unit = "#[path = \"../../program/mod.rs\"]\nmod program;\n\nfn main() -> () {\n    program::main()\n}\n";
+    let (_scratch, root) = program_checkout(&PROGRAM_TREE, &[("bin/tool.rs", unit)], &[]);
+    assert_eq!(stopped(&root, LEAF), excluded, "a `main` that returns `()`");
     let texts = "const TEXT: &str = include_str!(\"notes.txt\");\nconst BYTES: &[u8] = include_bytes!(\"notes.txt\");\n";
     let (_scratch, root) = program_checkout(&PROGRAM_TREE, &[(GRANDCHILD, texts)], &[]);
     assert_eq!(stopped(&root, LEAF), excluded, "a reached file's texts");
@@ -10455,6 +10460,8 @@ type Rooted = (
 /// declaration inside an inline module or a body, and a root that holds more than its
 /// declaration and a `main` that forwards. A reader that lifts the stop wherever a path
 /// attribute's target stands outside the crate's source directory excludes the leaf in each.
+/// A `main` whose body names the module's `main` ahead of an empty brace group holds a struct
+/// literal and no call: a reader that takes any group for the call's arguments lifts the stop.
 #[test]
 fn a_binary_root_of_another_shape_keeps_its_stop() {
     let declared = "#[path = \"../../program/mod.rs\"]\nmod program;\n";
@@ -10570,6 +10577,14 @@ fn a_binary_root_of_another_shape_keeps_its_stop() {
             "a `main` that does more than forward",
             root(format!(
                 "{declared}\nfn main() -> std::process::ExitCode {{\n    let code = program::main();\n    code\n}}\n"
+            )),
+            "bin/tool.rs:1",
+            super::BINARY,
+        ),
+        (
+            "an empty struct literal where the call stands",
+            root(format!(
+                "{declared}\nfn main() -> program::main {{\n    program::main {{}}\n}}\n"
             )),
             "bin/tool.rs:1",
             super::BINARY,
