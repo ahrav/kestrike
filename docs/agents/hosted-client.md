@@ -649,7 +649,7 @@ Two recipes for a value that changes:
 - **A key for each value.** "Use a key per value first. Stop reading the old key; the new one may miss." This recipe is not shown on the wire.
 - **One key reused.** "To reuse a key, order every writer, retry and invalidator. Invalidate from its lowest version ever through the latest earlier version. Wait for `Acknowledged` on that ticket; after any other ending, send a fresh invalidate. Only then put at an admissible nonzero version above the interval." The runtime's case over the simulated link shows this order on one key with no restart of the owner (`crates/kestrike/src/native/hosted/runtime_tests.rs`): behind an acknowledged invalidate of 5 to 5, a put at 0 and a put at 5 each end `Failed` with status 3, a put at 6 ends `Published`, and a get reads the object put at 6.
 
-"Only the named receipt confirms coverage across restart; a lost reply can hide a commit. A new hold removes the current object at once, leaving a miss gap. Coverage never shrinks. Intervals can widen to include the gaps between them. A saturated page excludes every version of every key on it." A put whose BEGIN names a key whose coverage page the owner knows saturated ends `Failed` with status 27. A put that the owner admitted before the page saturated, and that the page then refuses, ends `Failed` with status 3, and a fresh put of its key ends `Failed` with status 27 once the owner knows the page saturated. "This order excludes old values, not future misses."
+"Only the named receipt confirms coverage across restart; a lost reply can hide a commit. A new hold removes the current object at once, leaving a miss gap. Coverage never shrinks. Intervals can widen to include the gaps between them. A saturated page excludes every version of every key on it." A put whose BEGIN names a key whose coverage page the owner knows saturated ends `Failed` with status 27, where no check ahead of the page's ended it: at a limit on live requests the same BEGIN ends `Failed` with status 7. A put that the owner admitted before the page saturated, and that the page then refuses, ends `Failed` with status 3, and a fresh put of its key ends as such a BEGIN does once the owner knows the page saturated. "This order excludes old values, not future misses."
 
 ### Versions
 
@@ -657,7 +657,7 @@ Writers and invalidators of a key share its versions, counted from 1. Version 0 
 
 - A put at version 0 is refused with status 3 once any interval of the key is held, acknowledged or not.
 - A put at a nonzero version is refused with status 3 while an interval holds that version.
-- A saturated coverage page refuses every version of the key: with status 27 at the BEGIN of a key whose coverage page the owner knows saturated, and with status 3 otherwise.
+- A saturated coverage page refuses every version of the key: with status 27 at the BEGIN of a key whose coverage page the owner knows saturated, and with status 3 otherwise. The owner checks its limits on live requests ahead of the page, and a BEGIN at such a limit ends with status 7.
 - Status 3 alone is no instruction to retry.
 
 One example, in order, on one key:
