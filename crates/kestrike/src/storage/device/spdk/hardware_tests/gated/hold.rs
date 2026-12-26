@@ -1533,12 +1533,14 @@ impl Hold {
         }
         let block = shaped(Instant::SuffixWrite, range)
             && placed(Instant::SuffixWrite, (self.delta, self.payload), range);
+        let end = start.saturating_add(u64::from(range.1));
+        let delta = start < self.payload && end > self.delta;
         if let Some(behind) = self.behind.as_mut() {
             behind.fed |= start >= self.payload;
             if block && behind.fed {
                 behind.blocks.push(number);
             }
-            behind.fed &= !block;
+            behind.fed &= !delta;
         }
     }
 
@@ -1568,7 +1570,7 @@ pub(crate) const PUBLICATION: &str = "publication";
 
 #[derive(Debug, Default)]
 struct Behind {
-    /// A payload write sets `fed`; the next one-unit write within the delta region clears `fed`.
+    /// A payload write sets `fed`; the next write that shares a byte with the delta region clears `fed`.
     fed: bool,
     /// `landed` matches the `number` that `passed` stored in `blocks`.
     blocks: Vec<u64>,

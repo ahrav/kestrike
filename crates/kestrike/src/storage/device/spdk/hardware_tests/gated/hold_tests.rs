@@ -4543,23 +4543,38 @@ fn a_point_s_hold_replays_by_each_write_a_driver_took_and_each_completion_in_the
 fn a_block_s_completion_publishes_that_block_alone() {
     enum Act {
         Write(u64),
+        Wide(u64),
         Pend(u64),
         Land(u64),
     }
-    use Act::{Land, Pend, Write};
-    let rows = [(
-        "a block behind no payload write completes over a pending candidate of its unit",
-        vec![
-            Pend(21),
-            Write(40),
-            Pend(21),
-            Land(0),
-            Write(44),
-            Land(2),
-            Write(48),
-        ],
-        48_u64,
-    )];
+    use Act::{Land, Pend, Wide, Write};
+    let rows = [
+        (
+            "a block behind no payload write completes over a pending candidate of its unit",
+            vec![
+                Pend(21),
+                Write(40),
+                Pend(21),
+                Land(0),
+                Write(44),
+                Land(2),
+                Write(48),
+            ],
+            48_u64,
+        ),
+        (
+            "a two-unit write into the delta region stands between a payload write and a block",
+            vec![
+                Write(40),
+                Wide(22),
+                Write(21),
+                Write(44),
+                Write(23),
+                Write(48),
+            ],
+            48,
+        ),
+    ];
     let arena = arena_with(4, 8);
     let buffers: Vec<_> = (0..8_u8)
         .map(|number| {
@@ -4574,13 +4589,14 @@ fn a_block_s_completion_publishes_that_block_alone() {
             let mut submitted = 0_u64;
             for act in &acts {
                 match *act {
-                    Write(unit) | Pend(unit) => {
+                    Write(unit) | Wide(unit) | Pend(unit) => {
+                        let count = if matches!(act, Wide(_)) { 2 } else { 1 };
                         let buffer = &buffers[submitted as usize];
-                        let memory = buffer.range(UNIT as u32).unwrap();
+                        let memory = buffer.range((count * UNIT) as u32).unwrap();
                         submitted += 1;
                         let own = token(submitted);
                         // SAFETY: The simulated device accesses a buffer only on this thread inside driver and control calls. Each write has its own buffer, and the buffers outlive the driver's proven stop.
-                        let _ = unsafe { case.held.submit_write(own, units(unit, 1), memory) };
+                        let _ = unsafe { case.held.submit_write(own, units(unit, count), memory) };
                         if matches!(act, Pend(_)) {
                             case.control.hold(own);
                         }
