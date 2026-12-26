@@ -55,17 +55,19 @@ version word is answered ahead of the parse.
   mount than the state directory, fails to load, or
   fails its write-back or its sync. Both commands ignore `SIGXFSZ` before the
   open, so a write-back past the process's file size limit returns `EFBIG`
-  and the open refuses with that line. With the service stopped, the operator
-  moves that entry aside by hand and puts no staging entry in the place of
-  `watermark`; a missing or damaged `watermark` is restored as
-  [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states. No
-  runbook gives that move:
-  [RB-control-plane](../runbooks/failover/RB-control-plane.md) step 3 moves
-  nothing and escalates with the line, since the command of the item on a
-  kept staging entry in
+  and the open refuses with that line. The line's act names a move of that
+  entry aside by hand, with the service stopped and no staging entry put in
+  the place of `watermark`.
+  [RB-control-plane](../runbooks/failover/RB-control-plane.md) step 3 holds
+  over that act: it keeps the service stopped, moves nothing and escalates
+  with the line, and the entry moves on the escalation's word alone. The
+  command of the item on a kept staging entry in
   [RB-bind-volume](../runbooks/failover/RB-bind-volume.md) step 3,
   `kestrike-bind --move-kept`, takes a directory that holds a `bind.lock`,
-  and the state directory holds none. The move is for a line
+  and the state directory holds none. A missing or damaged `watermark` is
+  restored as
+  [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states. The
+  move is for a line
   whose act says to move each kept staging entry aside; a line whose act says
   to keep the `watermark` and each kept staging entry in place asks for no
   move, whether or not it names a format version. Behind the move, an `init`

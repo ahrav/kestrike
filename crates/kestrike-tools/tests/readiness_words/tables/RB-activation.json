@@ -162,7 +162,7 @@
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"after": "The files of a lab host, which a lab build's `init` reads and writes"}, {"before": "reads the host's instance and boot"}, {"flat": true}],
    "in": ["`init` ends with status 1 over a link or a directory under the staging name of a file it is about to write, and `reset` over one under a local record's name, each with that entry as it stood.",
-          "Either command's acquire of the owner lock sweeps the state directory as every acquire does, and can have removed a whole or empty staging file of the mappings or of the authority's records.",
+          "Either command's acquire of the owner lock sweeps the state directory, and can have removed a whole or empty staging file of the mappings or of the authority's records.",
           "A `reset` that ends so has removed nothing else.",
           "An `init` that ends so can also have removed a staging file of its own ahead of that end: it sweeps the host key's staging name ahead of the assignment's, and within one name's sweep it removes a whole or empty file under the exact name beside a kept entry under another spelling.",
           "Each command prints one line for each such removal, `kestrike-owner: init: removed the staging entry \"<name>\" in <directory>: a file of user <uid> with one name, empty`, or with `reset` in the place of `init` and with `<n> bytes that its record's proof accepts` in the place of `empty`, ahead of the line of its end."],

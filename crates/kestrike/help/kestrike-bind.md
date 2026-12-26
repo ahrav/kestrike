@@ -704,7 +704,9 @@ apart:
 | 2 | usage | A request the parser refuses, with the usage line. |
 | 75 | again | A bind that `Lock(Kind(WouldBlock))` refuses, where another holder has a lock the tool takes, and `instance metadata: <error>` where the connection for the token request timed out, was refused or found the host or the network unreachable. The refusal comes ahead of every record and driver write, and the same command may pass later. Status 75 is necessary for a new start and does not permit one by itself: a caller waits between starts, bounds them, and makes the reads that RB-bind-volume's item for the line states. |
 
-A `--move-kept` run ends at 0, 1 or 3, as stated below.
+A `--move-kept` run ends at 0, 1 or 3, as stated below. Its status 1
+behind `Lock(Kind(WouldBlock))` is the one status 1 that is run again,
+once the lock's holder has ended.
 
 Each line that names the state directory, an entry on the way to it, its
 mappings record or an `--other-state-dir` prints the name's bytes with
@@ -985,7 +987,9 @@ of the state directory, and behind `kestrike-soak: soak store:` and
 `kestrike-soak: soak store: Unknown` where the entry holds the staging
 name of a record the run creates. `kestrike-client` prints it behind
 `kestrike-client: the state directory:` for `ready.tmp` and `end.tmp` of
-its `--state` directory and ends at exit 1. A lab build's `init` names the
+its `--state` directory and ends at exit 1, and behind
+`kestrike-client: the mappings' directory:` for an entry of the directory
+of its `--mappings` file. A lab build's `init` names the
 host key's or the assignment's staging name in a line that holds
 `the staging name of`. For each of them `--state-dir` is the absolute
 path of the state directory of the command that printed the line, taken
@@ -993,7 +997,9 @@ from that command's own arguments and working directory and never from
 the printed line, which shows a control character and a byte outside
 UTF-8 as escapes: the `--state-dir` of a bind or a release,
 `/run/kestrike` where it gave none; the directory of the mappings file
-that a soak's `KESTRIKE_MAPPINGS` names; the `--state` of a client; and
+that a soak's `KESTRIKE_MAPPINGS` names; the `--state` of a client, or
+the directory of its `--mappings` file for a line behind
+`kestrike-client: the mappings' directory:`; and
 the `state` of a lab configuration.
 
 A regular file of the binary's user with one name is what a record write

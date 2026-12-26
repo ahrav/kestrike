@@ -1192,7 +1192,9 @@
     branch's. One that ends at a cause naming the watermark's mount goes to the two branches above. One whose
     act opens `with the service stopped, keep the` moves nothing: both files stay for the build that wrote
     the `watermark`, as the reconciler guide states, and the line goes to `{escalation_owner}`. Keep the unit
-    stopped: it reads `failed` behind exit 4, and the unit file restarts no run that ends so. Move nothing:
+    stopped: it reads `failed` behind exit 4, and the unit file restarts no run that ends so. Each start
+    of the unit ends at exit 4 with this line while the entry stands, and this branch's act holds over the
+    act the line gives. Move nothing:
     the item on a kept staging entry in [RB-bind-volume](RB-bind-volume.md) step 3's Deviation moves an entry
     with `kestrike-bind --move-kept`, which takes a directory that holds a `bind.lock`, and this directory
     holds none. Escalate to `{escalation_owner}` with the journal's line.
