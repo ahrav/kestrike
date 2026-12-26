@@ -176,9 +176,9 @@ fn control_a_reader_that_skips_the_version_fails_the_foreign_version_row() {
 /// The child's side takes a descriptor of its own on the write end its starter left open under a number,
 /// writes frames through it and marks that number close-on-exec; it refuses a standard stream's number, a
 /// number that names no open descriptor, a pipe's read end and the write end of a pipe that lacks packet
-/// mode, the flag that does not wait, or both. The case clears the close-on-exec flag of a descriptor, as a starter does in its forked child, so it
-/// runs in a fresh process of the test executable, where no other case starts a process that would take the
-/// descriptor with it.
+/// mode, the flag that does not wait, or both. The case clears the close-on-exec flag of a descriptor, as a
+/// starter does in its forked child, so it runs in a fresh process of the test executable, where no other
+/// case starts a process that would take the descriptor with it.
 #[test]
 fn the_child_s_side_takes_the_write_end_by_its_number_and_refuses_any_other_descriptor() {
     exact_child::run(

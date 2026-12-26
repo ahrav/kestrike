@@ -1,6 +1,8 @@
-//! The status pipe between an owner and its supervisor: each status the owner publishes travels as one status
-//! message of the link codec (`host::link`), one frame a write, from the child's end to the parent's. The
-//! supervisor's side is [`pipe`] and [`next`]; the child's is [`sink`], [`write`], [`relay`] and [`finish`].
+//! The status pipe between an owner and its supervisor: each status the owner's relay takes from its link's
+//! cell travels as one status message of the link codec (`host::link`), one frame a write, from the child's
+//! end to the parent's, and a status that a later one replaced in that cell ahead of the relay's take is not
+//! written. The supervisor's side is [`pipe`] and [`next`]; the child's is [`sink`], [`write`], [`relay`]
+//! and [`finish`].
 //!
 //! Invariants owned by this module:
 //!
