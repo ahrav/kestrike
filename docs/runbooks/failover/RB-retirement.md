@@ -955,11 +955,16 @@ one page together: step F1 reads every shard of the zone.
     nomination: its entry for the shard and its active volume reads `entries.phase` `standby`, `entries.role`
     `standby` and no `entries.serving`, and beside them `entries.recovery.kind` `takeover`, `entries.recovery.outcome`
     `refused` and `entries.recovery.check` `unfenced`. An entry that reads a serving state is no nomination, whatever
-    its recovery fields hold. Two more fields tell whether that nomination is this record's
-    and still counts (`nominates` in `failover/zone_loop/plan.rs`): `entries.tenure` names the shard record's
-    generation and twice its `E`, and `entries.recovery.age_us` plus the time since that report is at most the silent
-    window, `silent_periods` report periods (`ZoneBounds::silent_us`). Another
-    tenure or an older attempt is no nomination. The tool that shows a report is `TBD - BLOCKS EXECUTION`.
+    its recovery fields hold. Three more fields tell whether that nomination is this record's and still counts
+    (`nominates` in `failover/zone_loop/plan.rs`): `entries.named` reads true; `entries.tenure` names the shard
+    record's generation and twice its `E`; and `entries.recovery.age_us` plus the time since that report is at most
+    the silent window, `silent_periods` report periods (`ZoneBounds::silent_us`). Another tenure or an older attempt
+    is no nomination. An absent age beside that refusal is none either: at the report's seal the standby's failure
+    detector stood behind no nomination of that attempt, as once it hears the owner again. An agent of a build that
+    seals the age always shows no such end. The loop also asks for a measured spacing between this report and the
+    one before it and counts the part of it above one report period and one tick as age ([the reconciler
+    guide](../../agents/reconciler.md#a-tick-that-runs-over)); no field shows that spacing, so an attempt that reads
+    as a nomination here can still have started no fence. The tool that shows a report is `TBD - BLOCKS EXECUTION`.
     Without it you cannot read a nomination, and the sources that ask for one stay candidates.
 
   An entry binds the instance its own field names; a host whose newest attach, ended or gone entry binds none binds the
@@ -975,6 +980,9 @@ one page together: step F1 reads every shard of the zone.
   it. Then hold each shard with a fence to these sources, in this order. Behind a takeover the owner's entry is live and
   no flip is pending, while a host that takeover displaced can keep its standing mark: hold each shard whose active
   volume's record has such a host to the last source of `fence-overdue`, also where it has none of the three.
+  For `fence-overdue` alone, hold a shard also where the standby's report carries that refusal at the record's
+  tenure with an age inside the silent window, whatever the spacing of the reports: the loop counts the end's wait
+  on it.
 
   For `fence-foreign`:
   - A stopped fence of a takeover: no flip is pending, the record names a standby, the active volume lists an
@@ -993,27 +1001,31 @@ one page together: step F1 reads every shard of the zone.
 
   For `fence-overdue`:
   - An end that is held back: a displaced host's latest entry reads live, and the standby's report carries the
-    nomination, or the owner's latest entry is no live attach. With no nomination nothing sends the end: the standby has
-    to report again, or the loop has to name another. Such a host can also be the next standby on its way in: the loop
-    attached it, and the shard record does not name it yet. The shard's row then reads `Enrolling` with that host;
-    detach nothing of it, since its enrollment, once it completes, ends this reading. The causes that follow are read
-    under a nomination. One of these holds the end: the listing shows the host's instance and omits the standby's, which
-    is also the reading where the standby's entry binds no instance and its directory row names another host's instance,
-    listed or not; the volume record has no room for a mark of each displaced host that still owes one, a free entry
-    or one that a mark removes for each of them, by the rule that
-    [RB-attach-slots step 2](RB-attach-slots.md#step-2-choose-the-stall) states in its case `EntryCap`; the volume
-    record's next sequence number is spent (it reads 4294967295); the host's entry binds no instance and the directory
-    lists none for it that is free; another entry of the record holds the host's instance; the owner's live entry has no
-    recorded pair of its own number; another displaced host of the shard holds one of the last three, or an entry that
-    can take no mark; the listing stays unread, or its source reports it late on each survey; the listing shows a stray
-    attachment, which `fence-foreign` pages for as well; or the shard awaits a loss flip, where a receipt is pending at
-    `Created`, held or unheld, and the shard record names its volume spare (`flip_awaits` in
-    `failover/zone_loop/plan.rs`). Under an unheld receipt that flip's own bound pages. An awaited flip stops holding
-    the end once the loop's own loss fence of that attempt passed its bound with no detach sent, while the receipt holds
-    no fence mark (`ZoneLoop::lapse`); the loop then sends the end itself. A build that writes no fence mark has no
-    lapse, and no build outside the tests writes one: there an awaited flip holds the end until the flip, or until the
-    abandon of the attempt, which under a held receipt follows the release. Behind the owner's mark an awaited flip
-    holds no other host's end.
+    nomination, or the owner's latest entry is no live attach. With no nomination nothing sends the owner's end: the
+    standby has to report again, or the loop has to name another. Behind the owner's ended entry the end of another
+    displaced host needs the standby's refusal at the record's tenure alone, with an age or without one. The loop
+    counts the wait of an end on each such refusal whose age stays inside the silent window, also on a report whose
+    spacing it did not measure or that came later than the spacing it admits, and such a report sends no end: the
+    guide linked above names those spacings. The host whose entry reads live can also be the next standby on its way
+    in: the loop attached it, and the shard record does not name it yet. The shard's row then reads `Enrolling` with
+    that host; detach nothing of it, since its enrollment, once it completes, ends this reading. The causes that
+    follow are read under a nomination. One of these holds the end: the listing shows the host's instance and omits
+    the standby's, which is also the reading where the standby's entry binds no instance and its directory row names
+    another host's instance, listed or not; the volume record has no room for a mark of each displaced host that
+    still owes one, a free entry or one that a mark removes for each of them, by the rule that [RB-attach-slots step
+    2](RB-attach-slots.md#step-2-choose-the-stall) states in its case `EntryCap`; the volume record's next sequence
+    number is spent (it reads 4294967295); the host's entry binds no instance and the directory lists none for it
+    that is free; another entry of the record holds the host's instance; the owner's live entry has no recorded pair
+    of its own number; another displaced host of the shard holds one of the last three, or an entry that can take no
+    mark; the listing stays unread, or its source reports it late on each survey; the listing shows a stray
+    attachment, which `fence-foreign` pages for as well; or the shard awaits a loss flip, where a receipt is pending
+    at `Created`, held or unheld, and the shard record names its volume spare (`flip_awaits` in
+    `failover/zone_loop/plan.rs`). Under an unheld receipt that flip's own bound pages. An awaited flip stops
+    holding the end once the loop's own loss fence of that attempt passed its bound with no detach sent, while the
+    receipt holds no fence mark (`ZoneLoop::lapse`); the loop then sends the end itself. A build that writes no
+    fence mark has no lapse, and no build outside the tests writes one: there an awaited flip holds the end until
+    the flip, or until the abandon of the attempt, which under a held receipt follows the release. Behind the
+    owner's mark an awaited flip holds no other host's end.
   - An entry that can take no mark: a displaced host's ended entry binds no instance, or its latest event is a detach
     or a force-detach while the record holds an attach, a force-detach or an ended entry of the host with no fence
     mark. The takeover asks more of the owner, a mark behind an entry that holds its pair: his latest entry reads gone,

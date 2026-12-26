@@ -246,7 +246,11 @@ fn moved_to_its_named_standby(report: &Report) {
     assert!(handed <= wait.round, "{wait:?}");
     assert_eq!(report.hosts.role_changes, [(wait.round, S3, H5)]);
     assert!((report.volumes.arm.iter()).any(|&(of, host, _)| of == S3 && host == H5));
-    let hosts: Vec<u64> = shard.activated.iter().map(|(_, host)| host.get()).collect();
+    let hosts: Vec<u64> = report
+        .activated(shard.placement.shard)
+        .iter()
+        .map(|(_, host)| host.get())
+        .collect();
     assert_eq!(hosts, [H0, H5]);
     let target = shard.recoveries.last().expect("H5's load");
     assert_eq!(target.host.get(), H5);
@@ -529,28 +533,15 @@ fn off_membership(sweep: Option<(u32, u32)>, expected: u32) -> String {
     format!("shard {S3} swept {sweep:?} against {expected} acknowledged")
 }
 
-/// A copy of `report`, the draining handoff's, with the target's sweep set to `altered` of its count in the two
-/// places the report holds it, the retention evidence and the shard's recovery row, and with its verdicts judged
-/// again as the run judges them; beside it, the count, which the unaltered sweep reads in both members of its pair.
 /// The copy keeps the run's own per-shard history judgment, so a control on it shows the report-level rule and
 /// the credit, and not the cell's account check on an altered sweep.
-///
-/// # Panics
-///
-/// Unless the handed shard's last recovery is H5's, the two places hold one sweep, and H5 served its whole sweep.
 fn with_the_target_s_sweep(report: &Report, altered: fn(u32) -> (u32, u32)) -> (Report, u32) {
     let mut copy = report.clone();
     let target = (copy.shards[HANDED].recoveries.last_mut()).expect("H5's load");
     assert_eq!(target.host.get(), H5);
-    let sweeps = &mut copy.evidence.retention[HANDED].sweeps;
-    let Some(Some(sweep)) = sweeps.last_mut() else {
-        panic!("the target's sweep: {sweeps:?}");
-    };
-    assert_eq!(target.sweep, Some(*sweep), "one sweep");
-    let (count, served) = *sweep;
+    let (count, served) = target.sweep.expect("the target's sweep");
     assert_eq!(count, served, "the target served its whole sweep");
-    *sweep = altered(count);
-    target.sweep = Some(*sweep);
+    target.sweep = Some(altered(count));
     copy.verdicts = copy.judged();
     (copy, count)
 }
@@ -632,7 +623,7 @@ fn control_a_stale_hit_planted_in_the_draining_handoff_s_report_fails_the_stale_
 }
 
 /// Control of the retained side of "exactly", on the draining handoff's own report: a copy that holds the target's
-/// sweep one object short, in its retention evidence and in the shard's recovery row as a short sweep leaves both,
+/// sweep one object short, in the shard's recovery row,
 /// with its verdicts judged again as the run judges them, fails the fleet's judgment by the rule on a retained entry
 /// that was not served. The unaltered report passes the verdict on the retained set and, judged again, holds the
 /// run's own verdicts. The copy's credit names that rule ahead of the target-served witness, which its recovery row
@@ -1417,7 +1408,7 @@ fn control_a_planned_run_whose_record_drops_or_misnames_its_checkpoint_fails_the
     // The version that first names the outgoing tenure's checkpoint, renamed to the target's later tenure, which
     // activated after that version was written.
     let mut early = report.clone();
-    let later = report.shards[HANDED].activated.last().unwrap().0;
+    let later = report.activated_at(HANDED).last().unwrap().0;
     let versions = &mut early.evidence.histories[HANDED].1;
     let seed = versions[0].checkpoint;
     let published = (versions.iter_mut())
