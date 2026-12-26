@@ -1030,14 +1030,18 @@ counted every such input.
    differ from that digest, each repeat of the key keeps its files and
    leaves the key's count in `fuzz.json` as it is, as
    [the fuzz root](../../crates/campaign-supervisor/README.md#the-fuzz-root)
-   states. Before step 2's rerun, copy the input out of the root,
-   compare `sha256sum` of the copy with `input_sha256` and rerun the
-   copy: a rerun of an input with another digest gives no result about
-   the finding, and the digest says nothing of the bundle or the claim.
-   A record without the member leaves its input unverified.
-2. Rerun the input with the recorded rerun arguments, `rerun_arguments`
-   in `record.json`, into a new empty artifact directory, since the
-   worker keeps the first failure of a directory. The block runs the
+   states. A repeat of the key `other` keeps its files too and raises
+   that key's count, whatever the stored input holds. A rerun of an input
+   with another digest gives no result about the finding, and the digest
+   says nothing of the bundle or the claim. A record without the member
+   leaves its input unverified.
+2. Rerun a copy of the input in the form of `rerun_arguments` in
+   `record.json`, with `$OUT` and `$OUT.input` in place of its two paths.
+   `$OUT` names a new artifact directory outside the root, since the
+   worker keeps the first failure of a directory. The block copies the
+   input to `$OUT.input`, compares the copy with `input_sha256` and gives
+   the worker that copy. It stops ahead of the copy where an entry of
+   either name stands, so name a new `$OUT` for each try. The block runs the
    worker only when `$ARCHIVE` is the recorded build, the SHA-256 of its
    `build` file, and `campaign sim capabilities` verifies the archive's
    files into `$CHECK`, a private directory as the archive's is. Each
@@ -1046,18 +1050,29 @@ counted every such input.
    variable. For a finding of the `campaign` target:
 
    ```sh
-   BUILD=$(sed -n 's/.*"build":"\([0-9a-f]*\)".*/\1/p' \
-     "$ROOT/failures/$ID/record.json")
-   [ "$(sha256sum < "$ARCHIVE/build" | cut -d' ' -f1)" = "$BUILD" ] &&
+   RECORD="$ROOT/failures/$ID/record.json"
+   DIGEST='if type == "string" and test("\\A[0-9a-f]{64}\\z") then . else error("no digest") end'
+   BUILD=$(jq -er ".build | $DIGEST" "$RECORD") &&
+     INPUT=$(jq -r "if has(\"input_sha256\") then .input_sha256 | $DIGEST else \"\" end" "$RECORD") &&
+     [ "$(sha256sum < "$ARCHIVE/build" | cut -d' ' -f1)" = "$BUILD" ] &&
      campaign sim capabilities --archive "$ARCHIVE" \
        --artifacts "$CHECK" > /dev/null &&
+     [ ! -e "$OUT" ] && [ ! -L "$OUT" ] &&
+     [ ! -e "$OUT.input" ] && [ ! -L "$OUT.input" ] &&
+     cp "$ROOT/failures/$ID/input" "$OUT.input" &&
+     { [ -z "$INPUT" ] ||
+       [ "$(sha256sum < "$OUT.input" | cut -d' ' -f1)" = "$INPUT" ] ||
+       { echo "$OUT.input is not the finding's input" >&2; false; }; } &&
      mkdir "$OUT" &&
      env -i LD_LIBRARY_PATH="$ARCHIVE/lib" "$ARCHIVE/worker" \
-       --fuzz campaign --artifacts "$OUT" -- "$ROOT/failures/$ID/input"
+       --fuzz campaign --artifacts "$OUT" -- "$OUT.input"
    ```
 
    A block that stopped before the worker gives no result: `$OUT` is
-   absent or older than the block.
+   absent or older than the block. A stop at the comparison leaves the
+   copy at `$OUT.input`. It is not the finding's input: the README's
+   [fuzz root](../../crates/campaign-supervisor/README.md#the-fuzz-root)
+   says how to put the input back or keep the finding as it is.
 
    The rerun repeats the key when `$OUT/first-failure.claim` and
    `failures/$ID/claim` hold one text through the bytes of its JSON form
@@ -1077,7 +1092,10 @@ counted every such input.
 3. When `bundle` exists and its run reached its terminal, replay and
    narrate it with the archived worker's own forms. A fuzzed run's
    manifest pins a placeholder build in place of the archive's, so
-   `campaign sim replay` refuses its bundle:
+   `campaign sim replay` refuses its bundle. Where step 2's block stopped
+   at the copy of the input or at its comparison, make `$OUT` first. Where
+   it stopped ahead of them, the archive is not verified, so run neither
+   command:
 
    ```sh
    env -i LD_LIBRARY_PATH="$ARCHIVE/lib" "$ARCHIVE/worker" \
@@ -1225,11 +1243,11 @@ under `crates/kestrike/src/storage/`, run
 `cargo test -p kestrike --test storage_unit -- storage::` and then
 `cargo test -p kestrike --lib -- storage::` as two commands. A frame of a
 test of `storage_unit` reads `storage_unit::storage::`. The workspace lane
-builds the target in its step `build-storage`, with a deadline of 11
-minutes, the least whole minute that holds 1.8 times the 341 s the step
-took in the second run of 2026-12-19, the rule
+builds the target in its step `build-storage`, with a deadline of 12
+minutes, the least whole minute that holds 1.8 times the step's 377 s in
+the lane's record of 2026-12-26 with 10 s added, the rule
 [the CI guide](ci.md) states for each build step; the
-lane's deadlines sum to 298 minutes in the workflow's 303-minute step. In
+lane's deadlines sum to 317 minutes, 14 above the workflow's 303-minute step. In
 the cycle that made the move, on an aarch64 host in a cgroup of 12 GiB with
 no swap and four CPUs, on two Cargo jobs, the library's test compiler read
 9,673 MiB behind the move, against 12,014 MiB before it, and

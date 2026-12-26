@@ -781,9 +781,8 @@ pub const SINGLE_REACH_FOREIGN: &str =
 /// transport's ring read or of the nonce fill inside the owner's start leaves the start-up with its own payload
 /// behind the drop of the bundle, with the volume that took the authority, inside a boundary of that start
 /// ([`Owner::start`]). On every other path the serving clock drops inside its volume's authority, under the same
-/// rule. [`Exit::Held`]
-/// at the tenure's target, with the owner unpolled, for a volume label other than `Labeled::Shared` when `records` is
-/// `None` or the tenure's enrollment supplies no read that names the tenure.
+/// rule. For a volume label other than `Labeled::Shared`, `start_up` returns `Exit::Held` at the tenure's target
+/// before any device write if `records` is `None` or the tenure's enrollment supplies no read naming the tenure.
 pub(crate) fn start_up<'s, 'a, 'm, P, D, T>(
     gate: &HostGate,
     tenure: Tenure<'a, P, D>,
@@ -858,6 +857,27 @@ where
             verdict: None,
         })
     };
+    let enrollment =
+        enrolled.filter(|enrollment| enrollment.read().names_tenure(authority.session()));
+    let unproven =
+        authority.label() != Labeled::Shared && (records.is_none() || enrollment.is_none());
+    if unproven {
+        if let Some(records) = records {
+            records.enroll(None);
+        }
+        let held = Box::new(Unbrought {
+            exit: Exit::Held {
+                recovery: authority.session().target(),
+            },
+            custody: Custody::Driver { disk, transport },
+            unpublished: None,
+            cause: None,
+            withheld: None,
+            verdict: None,
+        });
+        return Err(unattached((authority, fencing, enrollment, named), held));
+    }
+    let enrolled = enrollment;
     if storage.is_issued() {
         let refused = fault(
             "storage: the facade is already issued".to_owned(),
@@ -953,22 +973,8 @@ where
             Custody::Owner(Box::new(owner)),
         ));
     }
-    let enrollment = enrolled.filter(|enrollment| enrollment.read().names_tenure(owner.tenure()));
-    let unproven =
-        owner.volume_label() != Labeled::Shared && (records.is_none() || enrollment.is_none());
     if let Some(records) = records {
-        records.enroll(enrollment);
-    }
-    if unproven {
-        let recovery = owner.tenure().target();
-        return Err(Box::new(Unbrought {
-            exit: Exit::Held { recovery },
-            custody: Custody::Owner(Box::new(owner)),
-            unpublished: None,
-            cause: None,
-            withheld: None,
-            verdict: None,
-        }));
+        records.enroll(enrolled);
     }
     *owner.warm_read(&Keeper(())) = named;
     Ok(owner)
@@ -1359,7 +1365,7 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 ) -> String {
     let report = owner.recovery_report();
     let (generation, epoch) = owner.authority_report().tenure;
-    // One allocation holds the line: its labels take about 360 bytes, and its 36 numbers the rest.
+    // One allocation holds the line: its labels take about 370 bytes, and its 37 numbers the rest.
     let mut line = String::with_capacity(1024);
     let _ = write!(line, "recovery g {} a {}", generation.get(), epoch.get());
     let at = |tick: Option<u64>| tick.map_or_else(|| "-".to_owned(), |tick| tick.to_string());
@@ -1377,10 +1383,11 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let warm = report.warm;
     let _ = write!(
         line,
-        " installed {} omitted {} failed-units {} unread-units {} suffix-damage {} suffix-tails {} \
+        " installed {} omitted {} expired {} failed-units {} unread-units {} suffix-damage {} suffix-tails {} \
          suffix-dropped {} suffix-unread {} slot-superseded {} slot-withheld {}",
         warm.installed,
         warm.omitted,
+        warm.expired,
         warm.failed_units,
         warm.unread_units,
         warm.suffix_damage,

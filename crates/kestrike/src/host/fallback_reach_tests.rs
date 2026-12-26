@@ -241,9 +241,17 @@ fn a_failed_slot_unit_read_beside_a_suffix_past_its_region_holds_on_the_unread_u
             let owner = owner(unbrought);
             let warm = owner.recovery_report().warm;
             assert_eq!((warm.suffix_overlong, warm.suffix_missed), (1, 0));
+            let reason = owner.open_reason().to_string();
+            let account = match failed {
+                true => {
+                    " unread_units=1 first_unread_unit=1 unread_blocks=0 first_unread_lsn=- \
+                     disputed_units=0 disputed_blocks=0"
+                }
+                false => "",
+            };
             assert_eq!(
-                owner.open_reason().to_string(),
-                "LoadRefusal::Unreadable cause=Saved"
+                reason.split(" second_reads=").next(),
+                Some(&format!("LoadRefusal::Unreadable cause=Saved{account}")[..])
             );
             let at = requests(&store);
             let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
@@ -631,7 +639,15 @@ fn a_failed_read_of_a_suffix_block_alone_records_no_cause_and_holds_on_the_cause
             panic!("the load reached Live");
         };
         let owner = owner(unbrought);
-        assert_eq!(owner.open_reason().to_string(), "LoadRefusal::Unreadable");
+        let lsn = block - crate::storage::warm_sim::block_unit(0);
+        assert_eq!(
+            owner.open_reason().to_string(),
+            format!(
+                "LoadRefusal::Unreadable unread_units=0 first_unread_unit=- unread_blocks=1 \
+                 first_unread_lsn={lsn} disputed_units=0 disputed_blocks=0 second_reads=0"
+            ),
+            "the one block of the suffix fails its read, which the load issues once"
+        );
         let warm = owner.recovery_report().warm;
         assert_eq!(warm.cause, None);
         let counts = (warm.unread_units, warm.suffix_missed, warm.suffix_overlong);
