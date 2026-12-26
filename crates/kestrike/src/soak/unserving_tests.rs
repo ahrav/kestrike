@@ -22,12 +22,12 @@ use crate::storage::{
 const SHAPE: AttachShape = AttachShape::EBS;
 
 /// The serving clock advances by `STEP` microseconds after each soak step.
-const STEP: u64 = 100;
+const STEP: u64 = 10;
 
 /// The first `PROMPT_STEPS` steps give the volume time to start serving before the double holds a Report.
 const PROMPT_STEPS: u64 = 1_000;
 
-const STEPS: u64 = 4_000;
+const STEPS: u64 = 8_000;
 
 const DEADLINE: u64 = 2_000;
 const PERIOD: u64 = 1_000;
@@ -43,8 +43,9 @@ impl ServingClock for Stepped {
 }
 
 /// The soak stops at the first failure or after `STEPS` steps. From step `PROMPT_STEPS` on, the double holds
-/// each Report pending until the stepped clock has advanced `report` microseconds.
-fn failure(bounds: Bounds, report: u64) -> Option<SoakFailure> {
+/// each Report pending until the stepped clock has advanced `report` microseconds. The returned count is the
+/// number of held Reports the double released.
+fn run(bounds: Bounds, report: u64) -> (Option<SoakFailure>, u32) {
     let limits = ReservationLimits::new(3, 2, bounds.report_deadline(), 1_000_000).unwrap();
     let validated =
         storage_config(&SMOKE, &SMOKE_BOUND, test_recovery(), &SHAPE).expect("smoke config");
@@ -92,7 +93,7 @@ fn failure(bounds: Bounds, report: u64) -> Option<SoakFailure> {
     let reader = storage.register().unwrap();
     let mut soak = Soak::new(&storage, volume, reader, SMOKE, Vec::new());
     soak.device = Some(control);
-    let (mut seen, mut pending_since) = (0, None);
+    let (mut seen, mut pending_since, mut held) = (0, None, 0);
     for step in 0..STEPS {
         let _ = soak.step_with(None);
         if soak.failure().is_some() {
@@ -108,13 +109,14 @@ fn failure(bounds: Bounds, report: u64) -> Option<SoakFailure> {
         if pending_since.is_some_and(|since| clock.0.get() - since >= report) {
             registry.borrow_mut().budget = None;
             pending_since = None;
+            held += 1;
         }
     }
     registry.borrow_mut().budget = None;
-    soak.close().failure
+    (soak.close().failure, held)
 }
 
-/// From step `PROMPT_STEPS` on the double holds Reports for 1.7 ms, inside the 2 ms deadline and past the 1 ms
+/// From step `PROMPT_STEPS` on the double holds Reports for 1.95 ms, inside the 2 ms deadline and past the 1 ms
 /// period.
 #[test]
 fn a_window_that_closes_between_two_reports_inside_their_deadline_is_refused_at_construction() {
@@ -132,5 +134,7 @@ fn a_window_that_closes_between_two_reports_inside_their_deadline_is_refused_at_
         .find_map(|window| bounds(window).ok())
         .expect("a window the bounds admit");
     assert_eq!(least.window(), 4_002);
-    assert_eq!(failure(least, 1_700), None);
+    let (failure, held) = run(least, 1_950);
+    assert_eq!(failure, None);
+    assert!(held >= 2, "the double held {held} Reports for 1.95 ms each");
 }

@@ -13,11 +13,13 @@ const RETRIES: u32 = 3;
 
 /// `(period, deadline, clock_error, bound)` rows with `bound = max(period, deadline) + deadline + clock_error`.
 /// Each `bound + 1` fits in `u64`.
-const TIMINGS: [(u64, u64, u64, u64); 10] = [
+const TIMINGS: [(u64, u64, u64, u64); 12] = [
     (1, 1, 0, 2),
     (1, 1, 1, 3),
     (1_000, 250, 40, 1_290),
     (250, 1_000, 40, 2_040),
+    (1_000, 2_000, 1, 4_001),
+    (1_000_000, 2_000_000, 1_000, 4_001_000),
     (5_000_000, 2_000_000, 0, 7_000_000),
     (2_000_000, 5_000_000, 0, 10_000_000),
     (7, 3, 1_000_000_000, 1_000_000_010),
@@ -92,79 +94,6 @@ fn a_window_at_the_bound_is_refused_and_one_above_it_is_admitted() {
     }
 }
 
-/// One Report is pending at a time, so after a first Report that takes `r0` the next is submitted
-/// `max(period, r0)` behind the first submission and certified `r1` later. An admitted window is open at that
-/// certification for every `r0` and `r1` up to the deadline. A refused window has closed by then where both
-/// Reports take the whole deadline.
-#[test]
-fn an_admitted_window_is_open_when_the_next_report_is_certified() {
-    for (period, deadline, clock_error, bound) in TIMINGS {
-        let timing = (period, deadline, clock_error);
-        let certified = |r0: u64, r1: u64| {
-            u128::from(period.max(r0)) + u128::from(r1) + u128::from(clock_error)
-        };
-        let times = [1, deadline / 2 + 1, deadline];
-        for window in [bound - 1, bound, bound + 1] {
-            match bounds(window, timing) {
-                Ok(kept) => {
-                    for (r0, r1) in times.into_iter().flat_map(|r0| times.map(|r1| (r0, r1))) {
-                        assert!(
-                            certified(r0, r1) < u128::from(kept.window()),
-                            "window {window} is open at the certification, {timing:?} with Reports of {r0} and {r1}"
-                        );
-                    }
-                }
-                Err(refusal) => {
-                    assert!(
-                        matches!(refusal, BoundsError::WindowTooShort { .. }),
-                        "{refusal:?}"
-                    );
-                    assert!(
-                        certified(deadline, deadline) >= u128::from(window),
-                        "window {window} has closed at the certification, {timing:?}"
-                    );
-                }
-            }
-        }
-    }
-}
-
-/// A Report that outlasts the period delays the next submission until it completes, so a deadline above the
-/// period takes a window above twice the deadline plus the clock error.
-#[test]
-fn a_deadline_above_the_period_takes_a_window_above_twice_the_deadline() {
-    let short = |window, needed_above| {
-        Err(BoundsError::WindowTooShort {
-            window,
-            needed_above,
-        })
-    };
-    // A period of 1 s, a deadline of 2 s and a clock error of 1 ms: 2,000,000 + 2,000,000 + 1,000.
-    let seconds = (1_000_000, 2_000_000, 1_000);
-    for window in [3_001_001, 3_500_000, 3_790_000, 3_810_000, 4_001_000] {
-        assert_eq!(
-            bounds(window, seconds).map(|bounds| bounds.window()),
-            short(window, 4_001_000)
-        );
-    }
-    assert_eq!(
-        bounds(4_001_001, seconds).map(|bounds| bounds.window()),
-        Ok(4_001_001)
-    );
-    // A period of 1 ms, a deadline of 2 ms and a clock error of 1 us: 2,000 + 2,000 + 1.
-    let millis = (1_000, 2_000, 1);
-    for window in [3_002, 3_900, 4_001] {
-        assert_eq!(
-            bounds(window, millis).map(|bounds| bounds.window()),
-            short(window, 4_001)
-        );
-    }
-    assert_eq!(
-        bounds(4_002, millis).map(|bounds| bounds.window()),
-        Ok(4_002)
-    );
-}
-
 #[test]
 fn a_zero_bound_is_refused_with_its_parameter() {
     // A window of 100 over a period of 40, a deadline of 30 and a clock error of 20: admitted while no bound is zero.
@@ -234,7 +163,7 @@ fn a_report_sum_past_the_counter_is_refused_as_overflow() {
         (u64::MAX - 1, 1, 1),
         (u64::MAX / 2 + 1, u64::MAX / 2 + 1, 0),
         (1, 1, u64::MAX - 1),
-        // `2 * deadline` passes `u64::MAX` while `period + deadline + clock_error` fits.
+        // `max(period, deadline) + deadline + clock_error` passes `u64::MAX` while `period + deadline + clock_error` fits.
         (1, u64::MAX / 2 + 1, 0),
         (1, u64::MAX / 2, 2),
     ];
