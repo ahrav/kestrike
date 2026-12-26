@@ -42,6 +42,12 @@
 //!   the chain. Quarantine records the chain's segments and its header's
 //!   armed token. A post that unwinds instead of returning loses the link,
 //!   so every chain it was offered stays held.
+//! - A send returns the length of the prefix it took from its caller: the
+//!   datagrams the device accepted and, behind them, the one datagram whose
+//!   chain it quarantined. The quarantined datagram counts as taken from the
+//!   caller and as no transmission, since the device may not have sent it;
+//!   the caller covers it as it covers a datagram lost on the link. Every
+//!   datagram behind the count stays with the caller and holds nothing.
 //! - A send separates pressure from refusal: a full ring or empty pools stop
 //!   the accepted prefix, and a leading datagram that meets them yields an
 //!   empty prefix the caller resends; a datagram no send can carry, or one
@@ -279,12 +285,13 @@ pub unsafe trait Port {
 /// Counters of the burst logic.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BurstReport {
+    /// Datagrams the device accepted. A send's returned count also holds the datagram it quarantined, which this counter leaves out, so the returned counts sum to `sent` plus `quarantined`.
     pub sent: u64,
     /// Prepared datagrams the ring did not take, which stayed with the caller.
     pub ring_full: u64,
     /// Datagrams the device's prepare refused.
     pub prepare_refused: u64,
-    /// Chains the device may hold after an uncertain post, each kept off every free stack until a proven stop settles it as `quarantine_returned` or `quarantine_released`.
+    /// Chains the device may hold after an uncertain post, each counted in its send's returned prefix as taken from the caller and kept off every free stack until a proven stop settles it as `quarantine_returned` or `quarantine_released`.
     pub quarantined: u64,
     /// Quarantined chains a proven stop found the device returned through the pools' ops.
     pub quarantine_returned: u64,
@@ -911,7 +918,8 @@ impl<'a, P: Port> Burst<'a, P> {
                 code: prepared.error.or(Some(libc::EINVAL)),
             });
         }
-        Ok(accepted)
+        // The prefix taken from the caller ends where the released chains begin: it holds the accepted chains and the quarantined one.
+        Ok(first)
     }
 
     /// Builds one datagram's chain, or the reason with nothing held.

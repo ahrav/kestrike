@@ -795,7 +795,7 @@ fn an_uncertain_post_quarantines_its_chain_and_poisons_the_transport() {
         uncertain: true,
         ..MockPort::open()
     };
-    assert_eq!(f.burst.send(&[datagram; 3]), Ok(1));
+    assert_eq!(f.burst.send(&[datagram; 3]), Ok(2));
     assert!(f.burst.poisoned());
     let report = f.burst.report();
     assert_eq!((report.quarantined, report.ring_full), (1, 1));
@@ -1534,7 +1534,7 @@ fn an_uncertain_post_with_nothing_accepted_holds_only_its_chain() {
                 uncertain: true,
                 ..MockPort::open()
             };
-            assert_eq!(f.burst.send(&[datagram; 3]), Ok(0));
+            assert_eq!(f.burst.send(&[datagram; 3]), Ok(1));
         }
         drop(retained);
         let report = f.burst.report();
@@ -2039,7 +2039,7 @@ fn send_uncertain(f: &mut Fixture, retain: bool, slices: usize) {
         port.accept = 0;
         port.uncertain = true;
         port.retain_uncertain = retain;
-        assert_eq!(f.burst.send(&[datagram]), Ok(0));
+        assert_eq!(f.burst.send(&[datagram]), Ok(1));
     }
     drop(retained);
     assert!(f.burst.poisoned());
@@ -2283,7 +2283,7 @@ fn reconciliation_settles_the_uncertain_chain_after_an_accepted_prefix() {
         port.accept = 1;
         port.uncertain = true;
         port.retain_uncertain = false;
-        assert_eq!(f.burst.send(&[datagram; 2]), Ok(1));
+        assert_eq!(f.burst.send(&[datagram; 2]), Ok(2));
     }
     drop(retained);
     assert_eq!(held(f.arena, PoolKind::PacketHeader), 2);
@@ -2432,7 +2432,7 @@ fn resets_in_each_link_state() {
     let port = f.burst.port_mut();
     port.accept = 0;
     port.uncertain = true;
-    assert_eq!(f.burst.send(&[datagram]), Ok(0));
+    assert_eq!(f.burst.send(&[datagram]), Ok(1));
     f.burst.port_mut().reset = true;
     f.burst.reclaim();
     assert_eq!(
@@ -4308,16 +4308,16 @@ impl Driver {
             "P3 the device accepted exactly the model's prefix, in order"
         );
         let uncertain = knobs.uncertain && accepted < ready;
+        let first = accepted + usize::from(uncertain);
         let expected_outcome = if ready == 0 && built > 0 {
             Err(DatagramError::Failed {
                 code: Some(prepare_error),
             })
         } else {
-            Ok(accepted)
+            Ok(first)
         };
         assert_eq!(outcome, expected_outcome, "P22 the result variant");
         expected.sent += accepted as u64;
-        let first = accepted + usize::from(uncertain);
         expected.ring_full += (ready - first) as u64;
         expected.prepare_refused += u64::from(ready < built);
         expected.quarantined += u64::from(uncertain);
@@ -5116,7 +5116,7 @@ fn an_uncertain_post_after_an_accepted_prefix_settles_its_quarantine_once() {
             free,
             ..Knobs::OPEN
         };
-        assert_eq!(d.send(&plans, knobs), Ok(2));
+        assert_eq!(d.send(&plans, knobs), Ok(3));
         assert!(d.f.burst.poisoned());
         assert_eq!(d.f.burst.report().quarantined, 1);
         assert_eq!(
@@ -5280,7 +5280,7 @@ fn every_transmit_branch_allocates_nothing() {
             port.retain_uncertain,
             port.free_uncertain,
         ) = (1, true, retain, free);
-        assert_eq!(f.burst.send(&[good, good, good]), Ok(1));
+        assert_eq!(f.burst.send(&[good, good, good]), Ok(2));
         assert!(f.burst.send(&[good]).is_err(), "poisoned");
         assert_eq!(
             crate::instrument::allocations(),

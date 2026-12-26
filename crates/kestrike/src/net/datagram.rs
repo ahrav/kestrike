@@ -13,9 +13,14 @@
 //!   `capacity` bytes. Only a buffer the transport finished writing becomes
 //!   a lease. A receive may keep buffers posted to its device ring between
 //!   calls.
-//! - A send takes datagrams in order and reports the accepted prefix:
-//!   datagrams before the returned count were taken whole, later ones were
-//!   not taken and stay with the caller.
+//! - A send takes datagrams in order and reports the prefix it took from its
+//!   caller: datagrams before the returned count were taken whole, later
+//!   ones were not taken and stay with the caller. Only a datagram the
+//!   transport knows it did not take stands behind the count, so the last
+//!   datagram of the prefix may be one the transport's device did not send.
+//!   A taken datagram is no confirmed transmission or delivery, and the
+//!   caller covers one that never arrives as it covers a datagram lost on
+//!   the link.
 //! - A send copies the header and every [`Payload::Inline`] piece before it
 //!   returns. For a [`Payload::Retained`] piece it takes a device reference
 //!   to the source buffer's incarnation before publishing the datagram, and
@@ -162,7 +167,7 @@ pub trait Datagrams<'a> {
         None
     }
 
-    /// Sends `batch` in order without blocking and returns the length of the prefix the transport took whole.
+    /// Sends `batch` in order without blocking and returns the length of the prefix the transport took whole from its caller. The count confirms no transmission: the last datagram of the prefix may be one the transport's device did not send.
     ///
     /// # Errors
     ///

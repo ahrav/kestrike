@@ -233,9 +233,12 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                 port.take_accepted();
                 port.uncertain = false;
                 match result {
-                    Ok(accepted) => {
-                        same("accepted", i, accepted as u64, n(ev, "n"))?;
-                        if burst.report().quarantined > quarantined {
+                    Ok(taken) => {
+                        let uncertain = burst.report().quarantined > quarantined;
+                        // The model's send event records the device's count, which the call's count exceeds by the datagram it quarantined.
+                        let accepted = taken as u64 - u64::from(uncertain);
+                        same("accepted", i, accepted, n(ev, "n"))?;
+                        if uncertain {
                             "Uncertain".into()
                         } else {
                             "Sent".into()

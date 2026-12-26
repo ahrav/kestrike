@@ -178,7 +178,11 @@ fn each_send_after_an_uncertain_post_is_refused_eio_and_hands_the_port_nothing()
         .map(|_| (send_inline(&mut f), seen(&mut f)))
         .collect();
     drop(f);
-    assert_eq!(posted, Ok(0), "the port took nothing");
+    assert_eq!(
+        posted,
+        Ok(1),
+        "the count holds the datagram the port may hold"
+    );
     assert_eq!(quarantined, QUARANTINED);
     assert_eq!(later, [(EIO, QUARANTINED); 3]);
 }
@@ -236,7 +240,7 @@ fn a_proven_stop_and_restart_settle_the_chain_and_a_send_is_accepted_again() {
     let next = send_inline(&mut f);
     let accepted = seen(&mut f);
     drop(f);
-    assert_eq!((posted, quarantined), (Ok(0), QUARANTINED));
+    assert_eq!((posted, quarantined), (Ok(1), QUARANTINED));
     let settled = Seen {
         poisoned: false,
         quarantine: (1, 0, 1),

@@ -433,7 +433,7 @@ fn uncertain(accepted: usize, retain: bool, proven: bool) {
     port.uncertain = true;
     port.retain_uncertain = retain;
     port.proven_stops = u32::from(proven);
-    assert_eq!(f.burst.send(&[datagram; 4]), Ok(accepted));
+    assert_eq!(f.burst.send(&[datagram; 4]), Ok(accepted + 1));
     drop(retained);
     let epoch = Epoch::capture(&f, accepted, retain, source_id);
     epoch.check(f.header.state, f.payload.state, false);
@@ -592,7 +592,7 @@ fn restart(acquisitions: usize, second_proven: bool, fails: bool) {
     port.prepare = 3;
     port.accept = 1;
     port.uncertain = true;
-    assert_eq!(f.burst.send(&[datagram; 4]), Ok(1));
+    assert_eq!(f.burst.send(&[datagram; 4]), Ok(2));
     drop(retained);
     assert!(f.burst.poisoned());
     assert_eq!(f.burst.report().quarantined, 1);
