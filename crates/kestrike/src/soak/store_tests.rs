@@ -7328,6 +7328,33 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
     remove(&state);
 }
 
+#[test]
+fn a_reset_goes_on_over_a_copy_of_the_watermark_at_its_displaced_name_which_the_next_open_clears() {
+    let (state, mut lock) = shardless("reset-plan-displaced-copy");
+    let store = state.join(STORE_DIR);
+    fs::write(state.join("authority"), b"a local record").unwrap();
+    let committed = include_bytes!("../storage/store/fixtures/watermark-v2.marks");
+    let mut other = Watermark::default();
+    let another = Key::Shard(Shard::new(SHARD + 1).unwrap());
+    assert!(other.adopt(&Watermark::decode(committed).unwrap(), &[another]));
+    let own = other.encode().unwrap();
+    assert_ne!(own, Watermark::default().encode().unwrap());
+    fs::remove_file(store.join("watermark")).unwrap();
+    staged(&store.join("watermark"), &own);
+    staged(&store.join("watermark.displaced"), &own);
+    let ended = emptied(&mut lock, &[]);
+    let left = names(&store);
+    let first = volume_session(&mut lock, "vol-0a").map(|session| session.epoch().get());
+    drop(lock);
+    remove(&state);
+    assert_eq!(
+        (ended, left, first),
+        (Ok(3), vec![], Ok(2)),
+        "(the reset, which removes the copy, the local record and the log; the store directory behind it; a \
+         first run's session epoch behind the reset)"
+    );
+}
+
 /// A retained staging entry prevents the create from linking its staging name. The reset refuses a plan that removes
 /// such an entry.
 #[test]

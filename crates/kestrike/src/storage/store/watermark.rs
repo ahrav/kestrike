@@ -1474,16 +1474,25 @@ impl FileLog {
         })
     }
 
-    fn cleared(&self, live: &Watermark, owner: u32) {
+    fn displaced(&self) -> std::ffi::OsString {
         let mut displaced = self.name.clone();
         displaced.push(crate::bind::DISPLACED_SUFFIX);
-        let met = (self.dir.regular_placed(&displaced, false)).and_then(|file| {
+        displaced
+    }
+
+    /// `clears` reports whether a reload unlinks the entry at the log's displaced name.
+    pub(crate) fn clears(&self, live: &Watermark, owner: u32) -> bool {
+        let met = (self.dir.regular_placed(&self.displaced(), false)).and_then(|file| {
             let bytes = own_bytes(&file, owner, || ())?;
             let (mark, ..) = Watermark::decode_slots(&bytes).map_err(|_| undecoded(&bytes))?;
             Ok(file.metadata()?.nlink() == 1 && live.covers(&mark))
         });
-        if met.is_ok_and(|met| met) {
-            let _ = step(RecordStep::Unlink, || self.dir.unlink(&displaced));
+        met.is_ok_and(|met| met)
+    }
+
+    fn cleared(&self, live: &Watermark, owner: u32) {
+        if self.clears(live, owner) {
+            let _ = step(RecordStep::Unlink, || self.dir.unlink(&self.displaced()));
         }
     }
 

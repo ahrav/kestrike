@@ -2234,8 +2234,6 @@ fn reset_order(
 /// fails otherwise than by finding nothing. The entry is told by its device and inode alone: the look claims
 /// nothing of a directory's rule of equal names.
 ///
-/// An entry at `watermark.displaced` blocks a reset plan that would remove the entry.
-///
 /// The look writes nothing: it seeds no watermark, runs no open of a client and creates or bumps
 /// no record. The page is judged through the open for reading and writing that the session's create makes
 /// of a page that stands, with nothing written through it, and then as the store's load and the client's
@@ -2491,12 +2489,22 @@ fn unguarded(
     }) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Ok(_) => {
-            let entry = format!(
-                "the entry that the displaced name {displaced:?} of the watermark resolves to"
-            );
-            return Err(held_back(&entry).unwrap_or_else(|| format!(
+            let copied = || -> io::Result<bool> {
+                let owner = FileLog::user()?;
+                match &entry {
+                    Some((pinned, _, log)) => Ok(log.clears(&log.loaded(pinned, owner)?, owner)),
+                    None => Ok(FileLog::in_dir(store.dir.0.as_fd(), "watermark")?
+                        .clears(&Watermark::default(), owner)),
+                }
+            };
+            if !copied().is_ok_and(|copied| copied) {
+                let named = format!(
+                    "the entry that the displaced name {displaced:?} of the watermark resolves to"
+                );
+                return Err(held_back(&named).unwrap_or_else(|| format!(
                     "soak store: with no shard record the next open refuses this store for the entry that the displaced name {displaced:?} of its watermark resolves to, over which the reload of the watermark refuses; {stopped}: with no owner started over the store, move that entry out of the store directory, to a place this reset does not empty, where the watermark is the file the store's owner last wrote and holds every mark that owner raised, and run the reset again; where that is not shown, keep both files"
-            )));
+                )));
+            }
         }
         Err(error) => {
             return Err(format!(
