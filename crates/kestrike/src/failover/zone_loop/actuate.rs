@@ -379,6 +379,8 @@ pub enum Reason {
     Attacher,
     /// The fence reached its deadline, `ZoneBounds::fence_us` (`FENCE_PERIODS × detach_settle_us`) after its start,
     /// or `ZoneLoop::stage_past` returned true (FENCE-STAGE in `zone_loop::replace`).
+    /// For `Step::Detach` when `relisted(view, shard, host)` is true, `ZoneLoop::actuate` preserves
+    /// `Verdict::Alarm(_)` and maps `Verdict::Advance` and `Verdict::Wait(_)` to `Verdict::Alarm(Reason::Fence)`.
     Fence,
     EntryCap,
 }
@@ -427,8 +429,7 @@ pub enum Reclaim {
     DetachUnknown,
     /// `Reconciler::release_attach` recorded the ended entry gone.
     Gone,
-    /// `Reconciler::record_standby` succeeded on a volume record the survey read with `MAX_EVENTS` entries and no
-    /// live entry of the host, so the write removed a gone entry to make room for the new one.
+    /// The step's write succeeded on a volume record the survey read with `MAX_EVENTS` entries.
     Removed,
 }
 
@@ -1018,6 +1019,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let now_us = clock.elapsed_us().ok_or(Discard::Unread)?;
         let (surveyed_us, started_us) = self.admits(survey, now_us)?;
         self.actuated = survey.status().tick;
+        let surveyed = (self.actuated, surveyed_us);
         self.settle_marks(gate);
         let Ok(view) = &survey.observation().zone else {
             return Ok(Vec::new());
@@ -1171,7 +1173,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 },
                 _ => verdict,
             };
-            self.count(step, verdict, reply, reclaim);
+            self.count(surveyed, step, verdict, reply, reclaim);
             if matches!(step, Step::Replace { .. }) {
                 if budget.calls < calls {
                     self.called.insert(shard, now_us);
@@ -1250,7 +1252,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Some(reason) => Verdict::Alarm(reason),
                 None => self.failed(ReconcileError::Conflict),
             };
-            self.count(step, verdict, None, None);
+            self.count(surveyed, step, verdict, None, None);
             lines.push(Outcome {
                 step,
                 verdict,
@@ -1268,7 +1270,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if rows.any(|of| alarmed(of) || closed(of)) {
                 continue;
             }
-            self.count(step, verdict, None, None);
+            self.count(surveyed, step, verdict, None, None);
             lines.push(Outcome {
                 step,
                 verdict,
@@ -1365,6 +1367,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Phase::Issued => admitted || provider.admits(&receipt.layout).is_err(),
             Phase::Open => admitted,
             Phase::Created(made) => {
+                let kept_loss = self.loss_kept(shard, held) && held.judgement.complete;
+                let admitted = admitted || kept_loss;
                 let attacher = created(held, made).and_then(debtor);
                 let live = attacher
                     .is_some_and(|host| replace::admits(view, &held.record, host).is_none());
@@ -1384,13 +1388,23 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Each counts the step's result, which includes a result another loop's write already satisfied. `replace`
     /// counts its own decisions, creates and attach records; each `Reconciler` step's error counts where the step
     /// returns it (`ZoneLoop::failed`), a store read's error and a `Conflict` the step turns into a wait included.
+    /// `at` identifies the tick and the time of the survey passed to `actuate`.
     fn count(
         &mut self,
+        at: (u64, u64),
         step: Step,
         verdict: Verdict,
         reply: Option<AttachReply>,
         reclaim: Option<Reclaim>,
     ) {
+        let reason = match verdict {
+            Verdict::Alarm(Reason::Foreign) => Some(Alarmed::Foreign),
+            Verdict::Alarm(Reason::Fence) => Some(Alarmed::Fence),
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            (self.telemetry).alarmed((reason, step.shard()), at, true);
+        }
         let events = &mut self.telemetry.events;
         match (step, verdict) {
             (Step::Reserve { .. }, Verdict::Advance) => events.reserved(Ok(())),
@@ -1421,11 +1435,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Reclaim::Gone => Reclaimed::Gone,
                 Reclaim::Removed => Reclaimed::Removed,
             });
-        }
-        match verdict {
-            Verdict::Alarm(Reason::Foreign) => events.alarmed(Alarmed::Foreign),
-            Verdict::Alarm(Reason::Fence) => events.alarmed(Alarmed::Fence),
-            _ => {}
         }
     }
 

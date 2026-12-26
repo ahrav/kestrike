@@ -26,10 +26,17 @@ fn run(state: &std::path::Path, command: &str, args: &[&str]) -> std::process::O
         .unwrap()
 }
 
-#[test]
-fn binary_findings_lists_every_kind_and_dispose_preserves_history() {
+fn state_with(
+    label: &str,
+    kinds: &[FindingKind],
+) -> (
+    std::path::PathBuf,
+    std::path::PathBuf,
+    Admission,
+    Vec<String>,
+) {
     let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("findings-cli")
+        .join(label)
         .join(std::process::id().to_string());
     fs::create_dir_all(&root).unwrap();
     let state = root.join("state");
@@ -68,20 +75,7 @@ fn binary_findings_lists_every_kind_and_dispose_preserves_history() {
         .unwrap()
         .unwrap();
     let mut ids = Vec::new();
-    for (index, kind) in [
-        FindingKind::Violation,
-        FindingKind::Panic,
-        FindingKind::Abort,
-        FindingKind::Truncated,
-        FindingKind::Watchdog,
-        FindingKind::Harness,
-        FindingKind::Violation,
-        FindingKind::Violation,
-        FindingKind::Violation,
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (index, kind) in kinds.iter().copied().enumerate() {
         let mut experiment = admission.job().experiment().clone();
         experiment.run = index as u64;
         let (job, manifest) = campaign_supervisor::record::Job::derive(experiment, &keys).unwrap();
@@ -223,6 +217,25 @@ fn binary_findings_lists_every_kind_and_dispose_preserves_history() {
             .unwrap();
     }
     drop(store);
+    (root, state, admission, ids)
+}
+
+#[test]
+fn binary_findings_lists_every_kind_and_dispose_preserves_history() {
+    let (root, state, admission, ids) = state_with(
+        "findings-cli",
+        &[
+            FindingKind::Violation,
+            FindingKind::Panic,
+            FindingKind::Abort,
+            FindingKind::Truncated,
+            FindingKind::Watchdog,
+            FindingKind::Harness,
+            FindingKind::Violation,
+            FindingKind::Violation,
+            FindingKind::Violation,
+        ],
+    );
     let first = run(&state, "findings", &[]);
     assert_eq!(first.status.code(), Some(0));
     let listed: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
@@ -441,5 +454,50 @@ fn binary_findings_lists_every_kind_and_dispose_preserves_history() {
     assert_eq!(entries(), before);
     assert_eq!(dispose("resolved", "the fix returns Vec<u8>").0, Some(0));
     assert_eq!(entries().len(), before.len() + 1);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn dispose_takes_the_call_of_sim_host_retire_and_lists_the_finding_resolved() {
+    let (root, state, _, ids) = state_with("retire-call", &[FindingKind::Violation]);
+    let listed = |wrong: &str| -> serde_json::Value {
+        let listing = run(&state, "findings", &[]);
+        assert_eq!(listing.status.code(), Some(0), "{wrong}");
+        serde_json::from_slice(&listing.stdout).unwrap()
+    };
+    let open = listed("the state lists its finding");
+    assert_eq!(open["findings"][0]["id"], ids[0].as_str());
+    assert_eq!(open["findings"][0]["resolved"], false);
+    assert_eq!(open["release_blockers"], serde_json::json!([ids[0]]));
+    let moved = "b".repeat(64);
+    let call: Vec<String> = include_str!("../testdata/retire-dispose.args")
+        .lines()
+        .map(|word| {
+            word.replace("{state}", state.to_str().unwrap())
+                .replace("{finding}", &ids[0])
+                .replace("{build}", &moved)
+        })
+        .collect();
+    let disposed = Command::new(env!("CARGO_BIN_EXE_campaign"))
+        .args(&call)
+        .output()
+        .unwrap();
+    assert_eq!(
+        disposed.status.code(),
+        Some(0),
+        "dispose refuses the call that sim-host retire builds: {}",
+        String::from_utf8_lossy(&disposed.stderr)
+    );
+    let resolved = listed("the state lists its finding behind the disposition");
+    let row = &resolved["findings"][0];
+    assert_eq!(row["resolved"], true, "{row}");
+    assert_eq!(resolved["release_blockers"], serde_json::json!([]));
+    let decisions = row["dispositions"].as_array().unwrap();
+    assert_eq!(decisions.len(), 1, "{row}");
+    let evidence = format!("the assignment moved to build {moved}");
+    assert!(
+        decisions[0].to_string().contains(&evidence),
+        "the disposition holds the evidence of the call: {row}"
+    );
     fs::remove_dir_all(root).unwrap();
 }
