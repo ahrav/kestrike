@@ -2724,6 +2724,7 @@ fn a_report_that_can_be_neither_cut_nor_removed_refuses_the_start_s_bind_step() 
             Cased(binder, Given::default()),
             Armed::Later(HELD, 1),
             Some(node),
+            super::clock::Provider::Scripted,
         );
         unbound_free(&worded, &manifest(&scratch))
     };
@@ -4504,6 +4505,7 @@ fn bound(setup: &Setup, scratch: &Scratch, host: &Host, prebind: Option<Prebind>
         Cased(binder, Given::default()),
         Armed::Later(HELD, 1),
         prebind,
+        super::clock::Provider::Scripted,
     );
     unbound_free(&cased, &manifest(scratch))
 }
@@ -5288,6 +5290,7 @@ fn a_reading_s_thread_that_still_holds_its_admission_keeps_the_bind_from_startin
         Cased(binder, Given::default()),
         Armed::Later(HELD, 1),
         Some(node),
+        super::clock::Provider::Scripted,
     );
     let bound = Steps::bind(&worded, SERIAL, &manifest(&scratch), false);
     let refused = bound.expect_err("a scratch host binds nothing");
@@ -5305,7 +5308,12 @@ fn a_reading_s_thread_that_still_holds_its_admission_keeps_the_bind_from_startin
     let lock = state.join(super::super::cell::exercise::OWNER_LOCK);
     let plain = || {
         let binder = Binder::new(host.clone(), state.clone());
-        let worded = Worded(Cased(binder, Given::default()), Armed::First(HELD), None);
+        let worded = Worded(
+            Cased(binder, Given::default()),
+            Armed::First(HELD),
+            None,
+            super::clock::Provider::Scripted,
+        );
         let bound = Steps::bind(&worded, SERIAL, &manifest_of(scratch.path()), false);
         bound.expect_err("a scratch host binds nothing").why
     };
@@ -5482,7 +5490,12 @@ fn admission_child(dir: &Path) {
         role => panic!("the role {role}"),
     };
     let binder = Binder::new(host.clone(), state.clone());
-    let worded = Worded(Cased(binder, Given::default()), armed, node);
+    let worded = Worded(
+        Cased(binder, Given::default()),
+        armed,
+        node,
+        super::clock::Provider::Scripted,
+    );
     let bound = Steps::bind(&worded, SERIAL, &manifest_of(dir), false);
     drop(cycle);
     let why = bound.expect_err("a scratch host binds nothing").why;

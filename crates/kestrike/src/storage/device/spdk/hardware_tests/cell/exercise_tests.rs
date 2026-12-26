@@ -2701,6 +2701,7 @@ fn a_record_name_of_no_regular_file_is_refused() {
         cycle: base.cycle,
         format_version: crate::storage::recovery::BLOCK_VERSION,
         composition: super::rules::Composition::Fixture,
+        clock: super::rules::Clock::Scripted,
     };
     assert_eq!(last_start(dir).unwrap(), 0);
     let made: [&dyn Fn(&Path); 3] = [
@@ -4277,6 +4278,7 @@ fn a_clean_end_record_with_no_accepted_open_or_with_no_start_is_refused_by_clean
         cycle: base.cycle,
         format_version: crate::storage::recovery::BLOCK_VERSION,
         composition: super::rules::Composition::Fixture,
+        clock: super::rules::Clock::Scripted,
     };
     let refused = super::owner::OpenRecord {
         open: Opened::Refused,

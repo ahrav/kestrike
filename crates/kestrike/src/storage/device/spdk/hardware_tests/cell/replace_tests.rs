@@ -1079,6 +1079,7 @@ fn opening(open: Opened, generation: u64, attempts: u32) -> Opening {
         cycle: 4,
         format_version: crate::storage::recovery::BLOCK_VERSION,
         composition: Composition::Fixture,
+        clock: super::rules::Clock::Scripted,
     }
 }
 
@@ -1765,7 +1766,7 @@ fn start_hands_its_probe_to_the_act_under_its_locks_and_check_reads_the_record_a
     let checked = body_of(source, "\npub(crate) fn checked<");
     let places = [
         "letchanged=matchsuper::replace::recorded(exercise,last,&opening){",
-        "ledgered(exercise,&pattern,&opening,peered)",
+        "ledgered(exercise,&pattern,&opening,(peered,boundary))",
         "ifletErr(reason)=super::replace::witnessed(exercise,&pattern,&ledger){returnusage(&reason);}",
         "connect(exercise,&pattern,&opening)",
         "letresult=super::replace::ruled(result,changed);letreport=check_report(",
@@ -1869,7 +1870,9 @@ fn the_step_between_the_passes_runs_under_the_lifecycle_lock_and_the_owner_lock(
 fn the_kind_s_start_and_the_step_between_its_passes_hold_their_calls_by_their_text() {
     let entry = body_of(include_str!("binding/kinds.rs"), "\nfn start_command(");
     let passes = concat!(
-        "letpass=|var:Var<'_>|start_of(var,&|binder,word|owned(var,binder,word));",
+        "letpass=|var:Var<'_>|{",
+        "letkind=|binder,word:Option<&str>|owned(var,binder,word);",
+        "start_of(var,&super::super::holds::owning(var,&kind))};",
         "#[cfg(test)]letpass=|var:Var<'_>|{",
         "letvolume=(Reader::name(VOLUME),successor(var));",
         "super::super::replace::started(var,&pass,(&volume.0,volume.1))};",
@@ -1897,7 +1900,7 @@ fn the_kind_s_start_and_the_step_between_its_passes_hold_their_calls_by_their_te
     let commands = include_str!("commands.rs");
     for (command, guard) in [
         (
-            "\npub(crate) fn filled<",
+            "\npub(crate) fn filled_by<",
             "super::replace::unfinished(&exercise.base)?;",
         ),
         (

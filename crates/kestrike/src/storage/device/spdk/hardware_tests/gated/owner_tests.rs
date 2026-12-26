@@ -246,6 +246,7 @@ pub(super) struct Run<'r> {
     pub(super) local: Option<FreshRecords<'r>>,
     pub(super) stops_at_open: bool,
     pub(super) launch: Option<String>,
+    pub(super) clock: super::clock::Source<'r>,
     pub(super) intake: &'r dyn Fn() -> bool,
     /// The creator of the endings record's file that the tenure's `Gated` carries; `None` arms no record.
     pub(super) endings: Option<&'r super::endings::Create<'r>>,
@@ -279,6 +280,7 @@ impl Run<'_> {
             local: None,
             stops_at_open: true,
             launch: None,
+            clock: super::clock::Provider::Scripted.source(),
             intake: &|| true,
             endings: None,
             successor: None,
@@ -353,6 +355,7 @@ where
                 launch: run.launch.clone(),
                 endings: run.endings,
                 successor: run.successor,
+                clock: run.clock,
             },
         )
     });

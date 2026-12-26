@@ -55,19 +55,19 @@ fn asked(op: Op, key: u64, version: u64, class: usize) -> Request {
     }
 }
 
-fn fill(key: u64, version: u64, class: usize) -> Request {
+pub(super) fn fill(key: u64, version: u64, class: usize) -> Request {
     asked(Op::Fill, key, version, class)
 }
 
-fn get(key: u64, class: usize) -> Request {
+pub(super) fn get(key: u64, class: usize) -> Request {
     asked(Op::Get, key, 0, class)
 }
 
-fn invalidate(key: u64, version: u64) -> Request {
+pub(super) fn invalidate(key: u64, version: u64) -> Request {
     asked(Op::Invalidate, key, version, 0)
 }
 
-fn bytes(key: u64, version: u64, class: usize) -> Vec<u8> {
+pub(super) fn bytes(key: u64, version: u64, class: usize) -> Vec<u8> {
     content(SEED, key, version, shape().classes[class].staged())
 }
 
@@ -80,7 +80,7 @@ fn logged(plant: Plant) -> (Plant, Log) {
     (Plant { seen, ..plant }, log)
 }
 
-fn served(
+pub(super) fn served(
     (rig, doubled, setup): (&mut Sim<'_>, &mut Doubled, &Setup),
     run: Run<'_>,
     plant: Plant,
@@ -120,7 +120,7 @@ fn served(
     (tenured, replies)
 }
 
-fn replied(replies: &[Result<Reply, String>]) -> Vec<Replied> {
+pub(super) fn replied(replies: &[Result<Reply, String>]) -> Vec<Replied> {
     (replies.iter())
         .map(|reply| match reply {
             Ok(reply) => reply.replied.clone(),
@@ -141,7 +141,7 @@ fn stamped(replied: &Replied, timed: bool) -> Option<&[u8]> {
     }
 }
 
-fn hit(replied: &Replied) -> Option<&[u8]> {
+pub(super) fn hit(replied: &Replied) -> Option<&[u8]> {
     stamped(replied, true)
 }
 
