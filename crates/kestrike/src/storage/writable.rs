@@ -118,7 +118,7 @@ use super::row::FillFailure;
 use super::volume::{Volume, WriteProgress, WriteSet};
 use crate::index::{Key, Prefetch, RouteError, ShardIndex};
 
-/// Refusals of [`FillAttempt::reserve_storage`]; every variant consumes the attempt, and an extent claimed before the refusal was returned or parked for service before the record departed.
+/// Refusals of [`FillAttempt::reserve_storage`]; every variant consumes the attempt, and an extent claimed before the refusal was returned or parked for service before the record departed. The two history causes are the answers of [`Storage::admits_fill_record`], which a PUT's reservation asks ahead of its claim and of its shard hold: that call holds no attempt and claims nothing, and no storage-level fill returns either.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FillReserveError {
     Withdrawn,
@@ -156,6 +156,10 @@ pub enum FillReserveError {
     IndexFull,
     /// Fewer than two lease credits are free, so the publisher's lease or the terminal read right has none; the attempt holds no place and no credit, and its extent was disposed of.
     LeaseLimit,
+    /// The tenure's suffix log is required and has not opened, or the fill's record would end at or past the log's reserved end or its certified end plus the uncertified allowance, where that end lies below the log's capacity. The tenure's open clears the first and a store step that raises the end the others.
+    HistoryUnready,
+    /// The fill's record would end at or past the bound of the tenure's suffix log, which a new tenure clears, or the capacity the log holds, which a store step clears once a settled checkpoint publication raised the floor.
+    HistoryFull,
 }
 
 impl From<ReserveError> for FillReserveError {

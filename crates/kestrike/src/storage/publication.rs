@@ -129,6 +129,8 @@ impl From<FillReserveError> for FillPublishError {
             FillReserveError::Contended | FillReserveError::Bootstrapping => Self::Contended,
             FillReserveError::Corrupt => Self::Corrupt,
             FillReserveError::IndexFull => Self::IndexFull,
+            // The suffix log's answers to a PUT's reservation: a publication's own refusal by the log is `History`.
+            FillReserveError::HistoryUnready | FillReserveError::HistoryFull => Self::History,
             FillReserveError::TornDown
             | FillReserveError::Layout(_)
             | FillReserveError::ObjectSlotsFull

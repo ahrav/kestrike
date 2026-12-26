@@ -22,6 +22,7 @@ use super::recovery::suffix::SuffixRefusal;
 use super::recovery::{Attachment, Capture, CaptureEntry, CaptureError, SideMark, Unvisited};
 use super::tables::{SlotIndex, Tables};
 use super::word;
+use super::writable::FillReserveError;
 use std::sync::atomic::Ordering;
 use std::sync::{MutexGuard, TryLockError};
 
@@ -782,6 +783,39 @@ impl<P: Platform> Storage<P> {
             self.pool.count_lost_capture_try();
         }
         tried
+    }
+
+    /// Whether the tenure's suffix log can take the record of a FILL of `extents` extents as the log stands. A
+    /// PUT's reservation asks ahead of its claim, and again ahead of the shard hold of an object of several
+    /// extents, so a FILL whose record the log would refuse writes no payload. The call is the owner thread's:
+    /// one counted try of the `capture` mutex reads the log's requirement, its opening, its head and open block,
+    /// its reserved and certified ends, the tenure's bound and the capacity under one hold
+    /// ([`SuffixLog::admits_fill`](super::recovery::suffix::SuffixLog::admits_fill)), so the answer is of one
+    /// state of one tenure's log. The answer reserves nothing: the log can move before the publication, whose
+    /// append stays the guard (REFUSE-BEFORE-ACK).
+    ///
+    /// A try that finds the mutex held or poisoned, and a storage in finalization, read no log and answer `Ok`.
+    /// A held mutex shows nothing of the log's ends, and a log that a poisoned capture closed refuses at the
+    /// publication alone.
+    ///
+    /// # Errors
+    ///
+    /// - `HistoryUnready` for a required log that never opened, and for a record that would end at or past the
+    ///   reserved end, or the certified end plus the uncertified allowance, below the capacity.
+    /// - `HistoryFull` for a record that would end at or past the tenure's bound or the capacity the log holds.
+    pub(crate) fn admits_fill_record(&self, extents: u32) -> Result<(), FillReserveError> {
+        match self.with_suffix_counted(|log| log.admits_fill(extents as usize)) {
+            Ok(Err(
+                SuffixRefusal::Closed | SuffixRefusal::Reserved | SuffixRefusal::Uncertified,
+            )) => Err(FillReserveError::HistoryUnready),
+            Ok(Err(SuffixRefusal::Exhausted | SuffixRefusal::Capacity)) => {
+                Err(FillReserveError::HistoryFull)
+            }
+            Ok(
+                Ok(()) | Err(SuffixRefusal::Body | SuffixRefusal::Queue | SuffixRefusal::Stalled),
+            )
+            | Err(_) => Ok(()),
+        }
     }
 
     /// `with_suffix_attached` holds the `capture` mutex while it reads the storage's attachment and runs `f` over

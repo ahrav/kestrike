@@ -141,7 +141,13 @@ const REMOVE_LEN: usize = 57;
 /// The bytes of an INSERT body before its extents.
 pub(super) const INSERT_FIXED: usize = 72;
 /// The bytes of the widest body, a REPLACE of `EXTENT_LIMIT` extents.
-const BODY_LIMIT: usize = REMOVE_LEN + INSERT_FIXED + 8 * EXTENT_LIMIT as usize;
+const BODY_LIMIT: usize = replace_len(EXTENT_LIMIT as usize);
+
+/// The body bytes of a REPLACE whose entry holds `extents` extent rows: the widest record a FILL of that many
+/// extents appends, since a FILL over an incumbent records the incumbent's identity beside its own entry.
+pub(super) const fn replace_len(extents: usize) -> usize {
+    REMOVE_LEN + INSERT_FIXED + 8 * extents
+}
 
 /// A record's content as its writer holds it: the identity it excludes with the cause, the entry it installs, or
 /// both for a replacement. The appender writes a record from these borrowed halves, so the writer keeps its entry.

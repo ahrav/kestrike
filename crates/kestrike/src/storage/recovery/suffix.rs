@@ -50,7 +50,7 @@ use super::super::device::BlockWrite;
 use super::super::record::Crc32c;
 #[cfg(test)]
 use super::delta::Record;
-use super::delta::{Block, Change, Frame, Packer, UNIT_LEN, blocks, seal_under};
+use super::delta::{Block, Change, Frame, Packer, UNIT_LEN, blocks, replace_len, seal_under};
 use super::durable::{LSN_LIMIT, advance, position};
 use crate::failover::records::{Layout, Suffix};
 
@@ -522,6 +522,37 @@ impl SuffixLog {
         let (limits, j) = self.open.ok_or(SuffixRefusal::Closed)?;
         debug_assert_eq!(change.frame(&mut self.spans), Some(frame));
         let (kind, len) = frame.parts();
+        let (last, offset) = self.planned((limits, j), len)?;
+        if self.sealed.len() + 1 + offset > limits.queue_blocks && !unbounded_queue() {
+            return Err(SuffixRefusal::Queue);
+        }
+        if self
+            .oldest_pending()
+            .is_some_and(|since| now.saturating_sub(since) > limits.oldest_ns)
+        {
+            return Err(SuffixRefusal::Stalled);
+        }
+        self.opened.get_or_insert(now);
+        self.packer
+            .push(self.seq, (kind, len), |out| change.write(out));
+        self.seq += 1;
+        self.collect(now);
+        Ok(position(last, 0))
+    }
+
+    /// Where a record of `len` body bytes would land if appended now, under the open log's `limits` and region
+    /// `j`: its last block and that block's offset from the head. Reads the head, the open block, the tenure's
+    /// bound and the log's three ends, and changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// `Body`, `Exhausted`, `Capacity`, `Reserved`, then `Uncertified`: the refusals of [`record`](Self::record)
+    /// ahead of its queue and stall checks, in its order.
+    fn planned(
+        &self,
+        (limits, j): (SuffixLimits, u64),
+        len: usize,
+    ) -> Result<(u64, usize), SuffixRefusal> {
         let write = self.packer.write();
         let (span, _) = Packer::plan(write, 0, len).ok_or(SuffixRefusal::Body)?;
         if span >= limits.queue_blocks || span as u64 >= j.min(limits.uncertified) {
@@ -544,21 +575,37 @@ impl SuffixLog {
         if last >= self.certified.saturating_add(limits.uncertified) {
             return Err(SuffixRefusal::Uncertified);
         }
-        if self.sealed.len() + 1 + offset > limits.queue_blocks && !unbounded_queue() {
-            return Err(SuffixRefusal::Queue);
+        Ok((last, offset))
+    }
+
+    /// What the log would answer the record of a FILL of `extents` extent rows, read with no change, for a
+    /// reservation that asks ahead of the FILL's payload writes. The record planned is the widest such a FILL
+    /// appends, a REPLACE, from the head and the open block as they stand.
+    ///
+    /// A log that is not required records no FILL and refuses none. A log that closed after it opened, a record
+    /// whose body the log refuses, a full queue and a stalled block answer `Ok` here: [`record`](Self::record)
+    /// alone refuses them, at the FILL's publication.
+    ///
+    /// # Errors
+    ///
+    /// `Closed` for a required log that never opened. For an open log, `Exhausted`, `Capacity`, `Reserved` or
+    /// `Uncertified`, as `record` compares the planned last block with the tenure's bound and the log's three ends,
+    /// in that order.
+    pub fn admits_fill(&self, extents: usize) -> Result<(), SuffixRefusal> {
+        if !self.required {
+            return Ok(());
         }
-        if self
-            .oldest_pending()
-            .is_some_and(|since| now.saturating_sub(since) > limits.oldest_ns)
-        {
-            return Err(SuffixRefusal::Stalled);
+        let Some(open) = self.open else {
+            // An open sets the session, and a close keeps it.
+            return match self.session {
+                0 => Err(SuffixRefusal::Closed),
+                _ => Ok(()),
+            };
+        };
+        match self.planned(open, replace_len(extents)) {
+            Err(SuffixRefusal::Body) => Ok(()),
+            planned => planned.map(drop),
         }
-        self.opened.get_or_insert(now);
-        self.packer
-            .push(self.seq, (kind, len), |out| change.write(out));
-        self.seq += 1;
-        self.collect(now);
-        Ok(position(last, 0))
     }
 
     /// Moves the packer's sealed payloads into the queue as blocks, each taking the head LSN.

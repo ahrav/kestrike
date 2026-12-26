@@ -6563,6 +6563,8 @@ fn the_reserve_tally_counts_each_refusal_once_and_a_pressure_cause_in_its_one_pa
         (Fill(Error::Corrupt), Status::OwnerUnavailable, None),
         (Fill(Error::IndexFull), Status::ObjectPressure, None),
         (Fill(Error::LeaseLimit), Status::LeasePressure, None),
+        (Fill(Error::HistoryUnready), Status::Contended, None),
+        (Fill(Error::HistoryFull), Status::ObjectPressure, None),
         (Before(Status::TooLarge), Status::TooLarge, None),
         (
             Before(Status::OwnerUnavailable),
@@ -6622,6 +6624,17 @@ fn the_reserve_tally_counts_each_refusal_once_and_a_pressure_cause_in_its_one_pa
             "{refusal:?}"
         );
         assert_eq!(
+            (
+                report.reserve_refused_history_unready,
+                report.reserve_refused_history_full
+            ),
+            (
+                u64::from(matches!(refusal, Fill(Error::HistoryUnready))),
+                u64::from(matches!(refusal, Fill(Error::HistoryFull)))
+            ),
+            "{refusal:?}: each history cause counts in its own counter and in no other cause's"
+        );
+        assert_eq!(
             PutReport {
                 reserve_refused: 0,
                 reserve_refused_slots: 0,
@@ -6629,6 +6642,8 @@ fn the_reserve_tally_counts_each_refusal_once_and_a_pressure_cause_in_its_one_pa
                 reserve_refused_clean_reserve: 0,
                 reserve_refused_retired: 0,
                 reserve_refused_bootstrapping: 0,
+                reserve_refused_history_unready: 0,
+                reserve_refused_history_full: 0,
                 ..report
             },
             PutReport::default(),

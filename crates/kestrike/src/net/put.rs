@@ -5,6 +5,7 @@
 //! - GET backlog: the request table counts active and draining GETs. The backlog check rejects a BEGIN with `RequestPressure` when the total reaches [`PutConfig::get_backlog`] and `2 * peers` times the issuing peer's count of them reaches `get_backlog` too. Rejection precedes allocation of a request slot, lane, or fill record. Existing PUTs continue, and a peer whose own count falls short passes this check whatever GETs the other peers hold.
 //! - Reserves: [`OwnerConfig`](super::owner::OwnerConfig) bounds `puts` by `request_slots - get_reserve` and `peer_puts` by `peer_requests - peer_get_reserve`. These caps include draining PUTs to preserve GET headroom; each retired request slot reduces that headroom by one.
 //! - Write commands: each peer's share is the volume's write share divided among the peers, rounded down. A turn lends: a PUT takes any write command the volume admits (WRITE-ROOM), so a peer's uploads use the commands other peers leave idle. A turn in which a PUT with a write to submit or an object to prime, of a peer holding fewer commands than its share, finds no command it may take, because the volume admits none, the turn's budget is spent, the device refuses its submit, the pool gate its locator is read under is busy or its receive is refused for want of a receive-write buffer or takes part of its bytes and stops for want of one with no command submitted, is followed by a turn that lends nothing, in which a PUT takes a command only while its peer holds fewer than its share. A PUT whose every unit is submitted waits for its terminals and asks for no command. So from the turn after such a peer first finds none, and while a PUT of a peer below its share ends each turn with a write to submit and no command for it, every command goes to a peer below its share. Such a peer waits for a command for at most the terminals of the commands held beyond the other peers' shares and for the budget that earlier admissions of peers below their shares take; a wait for a buffer, the device or the pool gate lasts until the buffer frees, the device accepts or the gate quiets, or until the waiting PUT ends, and that PUT keeps from lending only the turn after each turn in which it found none. One such turn follows even a wait that ends in the turn it began: under [`PutConfig::commands`] of two or more, a turn in which the device refuses a submit can retry it with a command the turn has left, and when the device accepts the retry or the retry ends the PUT, the next turn lends nothing and that wait keeps no later turn from lending. At a nonzero `write_join`, the owner flushes the runs a turn's fills open behind that turn's progress pass, and a PUT takes a command only within [`Volume::turn_write_room`], so every write command a turn submits, by a flush or a fill, counts against that turn's [`PutConfig::commands`].
+//! - Suffix log: a PREPARE asks the storage whether the tenure's suffix log can take the FILL's record ([`Storage::admits_fill_record`](crate::storage::Storage::admits_fill_record)) ahead of any claim of the storage, and a placement of several extents asks again ahead of its shard hold, which grants the upload. A refusal ends the PUT in that turn, before its READY and before any payload write: `Contended` for a required log that never opened and for a reserved or certified end that a store step raises, `ObjectPressure` for the tenure's bound and for the capacity the log holds. The answer reserves nothing: a log that becomes unable to record behind it refuses the publication, which ends `ObjectPressure`.
 //! - Order: each PUT slot retains its rank from admission until record release. Ranks increase in BEGIN admission order. Each progress pass reads only waiting PUTs' ranks and visits those PUTs in rank order. Among PUTs admitted by the write-command rule, earlier admissions receive write commands, the turn's copy and command-byte budgets, and free runs first, so a later admission copies a held fragment from what the earlier admissions' held fragments leave of those budgets. PREPARE reserves and primes a one-extent PUT or starts placement of a larger PUT. A DATA resend incurs its comparison cost at receipt, before the turn's progress pass.
 //! - Wire bindings: a PUT ERROR that tells the client its upload ended names the record's table handle, so the PUT's wire binding frees once that ERROR enters the sent prefix: the ERROR the end queues, and, while the ended record still holds the binding, the replay of its retained terminal or the `UnknownOutcome` that answers a frame after the row expired. An ended PUT whose writes are still outstanding then drains unbound, keeping its table slot, lane, peer share and write custody until `release`. A PUT whose client was sent no such ERROR keeps its binding until release. A PUT RESULT names no record: the call that queues it releases the record and its binding, before the reply can be sent.
 //! - Run waiters: `report.run_waiters` equals the placing PUTs whose builder waits for a free run and stays at most `config.run_waiters`. A placement that begins to wait raises it once, or ends its PUT in the same turn when the count is at the cap; a waiter's retry that clears the wait and `end` on an admitted waiting placement each lower it once.
@@ -537,6 +538,10 @@ pub struct PutReport {
     pub reserve_refused_retired: u64,
     /// PUT reservations return [`FillReserveError::Bootstrapping`] while the volume's readiness is below `Live`.
     pub reserve_refused_bootstrapping: u64,
+    /// Reservations refused with [`FillReserveError::HistoryUnready`], ahead of any payload write: the tenure's suffix log was required and unopened, or the fill's record would have ended at or past a reserved or certified end that a store step raises. They end `Contended` and count in no part of ordinary contention.
+    pub reserve_refused_history_unready: u64,
+    /// Reservations refused with [`FillReserveError::HistoryFull`], ahead of any payload write: the fill's record would have ended at or past the bound of the tenure's suffix log or the capacity it holds. They end `ObjectPressure` and count apart from a full index, which has no part.
+    pub reserve_refused_history_full: u64,
     pub published: u64,
     /// Receives the volume refused with a terminal error, on any stage's path; each such PUT also ends through `fail` and counts once more below.
     pub failed_receive: u64,
@@ -1568,7 +1573,16 @@ impl<'m> PutCore<'m> {
             let Some(Stage::Placing(placing)) = put.stage.take() else {
                 return;
             };
-            match placing.reserve_storage(tries, &mut budget) {
+            // The suffix log can move while a placement takes its turns, so the reservation asks it again ahead of
+            // the shard hold, which grants the upload; a refused placement returns what it placed.
+            let held = match volume.storage().admits_fill_record(placing.extents()) {
+                Ok(()) => placing.reserve_storage(tries, &mut budget),
+                Err(error) => {
+                    placing.abort();
+                    Err(error)
+                }
+            };
+            match held {
                 Ok(fill) => {
                     put.stage = Some(Stage::Priming(fill));
                     self.prime(requests, serve, volume, table, now_us);
@@ -2495,7 +2509,7 @@ impl<'m> PutCore<'m> {
         receive_status(error)
     }
 
-    /// Tallies the refusal in `reserve_refused` and in its pressure or bootstrap part, if any, and returns its status; the caller ends the PUT with that status in the same turn. This method is the only writer of the six counters.
+    /// Tallies the refusal in `reserve_refused` and in its pressure, bootstrap or history part, if any, and returns its status; the caller ends the PUT with that status in the same turn. This method is the only writer of the eight counters.
     pub(super) fn reserve_status(&mut self, refusal: ReserveRefusal) -> Status {
         self.report.reserve_refused += 1;
         match refusal {
@@ -2513,6 +2527,12 @@ impl<'m> PutCore<'m> {
             }
             ReserveRefusal::Fill(FillReserveError::Bootstrapping) => {
                 self.report.reserve_refused_bootstrapping += 1;
+            }
+            ReserveRefusal::Fill(FillReserveError::HistoryUnready) => {
+                self.report.reserve_refused_history_unready += 1;
+            }
+            ReserveRefusal::Fill(FillReserveError::HistoryFull) => {
+                self.report.reserve_refused_history_full += 1;
             }
             ReserveRefusal::Before(_)
             | ReserveRefusal::Fill(
@@ -2859,8 +2879,14 @@ fn reserve<'s, 'a, P: Platform, D: Disk>(
     let Some(Stage::Authority(attempt)) = put.stage.take() else {
         return Err(before(Status::InvalidRequest));
     };
+    let extents = admitted.extents();
+    // Asked ahead of any claim of the storage: a FILL whose record the tenure's suffix log cannot take ends here,
+    // before a payload write. The refused attempt departs its record as it drops.
+    storage
+        .admits_fill_record(extents)
+        .map_err(ReserveRefusal::Fill)?;
     let mut budget = WorkBudget::new(work);
-    let stage = if admitted.extents() == 1 {
+    let stage = if extents == 1 {
         let fill = attempt
             .reserve_storage(admitted, lengths.0, lengths.1, tries, &mut budget)
             .map_err(ReserveRefusal::Fill)?;
@@ -2968,14 +2994,15 @@ fn reserve_status(error: FillReserveError) -> Status {
         FillReserveError::BudgetExhausted
         | FillReserveError::Contended
         | FillReserveError::Superseded
-        | FillReserveError::Bootstrapping => Status::Contended,
+        | FillReserveError::Bootstrapping
+        | FillReserveError::HistoryUnready => Status::Contended,
         FillReserveError::ObjectSlotsFull
         | FillReserveError::PayloadFull
         | FillReserveError::CleanReserve
         | FillReserveError::RetiredPressure => Status::StoragePressure,
         FillReserveError::TornDown | FillReserveError::Corrupt => Status::OwnerUnavailable,
         FillReserveError::LeaseLimit => Status::LeasePressure,
-        FillReserveError::IndexFull => Status::ObjectPressure,
+        FillReserveError::IndexFull | FillReserveError::HistoryFull => Status::ObjectPressure,
     }
 }
 
