@@ -1298,6 +1298,39 @@ fn refused(step: &str, state: &Path, mappings: &Path, reason: &str) -> String {
     stderr.into_owned()
 }
 
+/// A start whose state directory holds a whole end record of a held
+/// release ends at 1 on that record, for `serve` and for `start-fail`
+/// alike, and leaves the `end` and `ready` records byte for byte, so a
+/// `check` behind it still answers `check:release`. A start that removes
+/// the records unread ends on its mappings here, as the case below has
+/// it, and leaves the lock's entry alone.
+#[test]
+fn a_start_over_a_held_end_record_ends_at_one_and_leaves_the_records() {
+    let dir = scratch("held-start");
+    let [bound, state] = ["bound", "state"].map(|name| dir.join(name));
+    for made in [&bound, &state] {
+        fs::create_dir(made).unwrap();
+        mode(made, 0o700);
+    }
+    let counts = ["2048kB:10", "2048kB:6", "2048kB:10"];
+    end_record(&state.join("end"), ("serve", A), counts, "PortStop", false);
+    let came_up = "format=1\nword=serve\nrun=0f8fad5b-d9cb-469f-a165-70867728950a\n";
+    written(&state.join("ready"), came_up);
+    let stood = files(&state);
+    let held = "kestrike-client: the state directory: its end record names run=0f8fad5b-d9cb-469f-a165-70867728950a, whose release held at PortStop: that stop is unresolved, and a start begins here only once that record is gone\n";
+    for step in ["serve", "start-fail"] {
+        let said = refused(step, &state, &bound.join("mappings"), held);
+        assert_eq!(said, held, "{step}");
+        let mut left = files(&state);
+        left.retain(|(name, _)| name != "bind.lock");
+        assert_eq!(left, stood, "{step}: both records stand");
+    }
+    let checked = client(&["check".as_ref(), "--state".as_ref(), state.as_os_str()]);
+    let line = String::from_utf8_lossy(&checked.stdout);
+    assert_eq!(line, result(false, "\"check:release\""));
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A start that cannot run ends at 1 ahead of any stage and prints nothing
 /// on standard output, for `serve` and for `start-fail` alike. One whose
 /// mappings' directory holds no `mappings` file removes, under the two
