@@ -6701,3 +6701,184 @@ fn a_restart_stopped_at_each_command_leaves_each_host_its_one_step() {
 fn taken_record(prior: &ShardRecord) -> ShardRecord {
     taken(prior, c_host())
 }
+
+/// A's restart card with one pause: `hook` runs ahead of the device command of index `ahead_of`.
+struct Pausing {
+    card: restart_tests::Card,
+    ahead_of: usize,
+    hook: Option<Box<dyn FnOnce()>>,
+}
+
+impl Pausing {
+    fn pause(&mut self) {
+        if self.card.log.len() == self.ahead_of
+            && let Some(hook) = self.hook.take()
+        {
+            hook();
+        }
+    }
+}
+
+impl crate::failover::restart::Device for Pausing {
+    fn start(&mut self) -> Result<(), Driver> {
+        self.pause();
+        crate::failover::restart::Device::start(&mut self.card)
+    }
+
+    fn ready(&mut self) -> Result<(), Failed> {
+        self.pause();
+        crate::failover::restart::Device::ready(&mut self.card)
+    }
+
+    fn set_host_id(&mut self, exhid: Exhid) -> Result<(), Failed> {
+        self.pause();
+        crate::failover::restart::Device::set_host_id(&mut self.card, exhid)
+    }
+
+    fn report(&mut self) -> Result<Vec<u8>, Failed> {
+        self.pause();
+        crate::failover::restart::Device::report(&mut self.card)
+    }
+
+    fn preempt(&mut self, preempt: crate::storage::SelfPreempt) -> Result<(), Failed> {
+        self.pause();
+        crate::failover::restart::Device::preempt(&mut self.card, preempt)
+    }
+
+    fn register(&mut self, own: Pair) -> Result<(), Failed> {
+        self.pause();
+        crate::failover::restart::Device::register(&mut self.card, own)
+    }
+
+    fn preempt_lineage(&mut self, preempt: LineagePreempt) -> Result<(), Failed> {
+        self.pause();
+        crate::failover::restart::Device::preempt_lineage(&mut self.card, preempt)
+    }
+}
+
+/// What C's takeover inside A's pause read and returned: the record ahead of it and its capability's target.
+type Inside = (ShardRecord, Option<Target>);
+
+/// A's restart pauses ahead of each of its six device commands, from a table that lists C and from one that
+/// lists A alone. Inside the pause the fence marks A, and C's takeover of the record as it stands runs whole or
+/// ends at each of its seven device commands. In every cell:
+///
+/// - C's write stands, over A's bump where the pause is ahead of the preempt or of Report #2, and C returns its
+///   capability from a whole sequence alone;
+/// - A returns no capability and writes nothing more: `Deposed` where its next Report shows C holding,
+///   `Local(Ended)` where A still holds and the volume reread shows the mark;
+/// - behind the cell C's restart reaches its capability one attempt above the record with C the one holder,
+///   through its lineage arm where A still held, and A's restart refuses `Deposed` with no device command.
+///
+/// The restart card's own preempt changes no row of the table, so the cells with a pause ahead of the preempt
+/// show what A's Report and record reads decide behind it.
+#[test]
+fn a_takeover_inside_each_pause_of_the_restart_leaves_one_capability() {
+    use crate::failover::restart::Check as Restart;
+    let whole = std::iter::once(None);
+    let stops: Vec<Option<usize>> = whole.chain((0..7).map(Some)).collect();
+    for registered in [true, false] {
+        for ahead_of in 0..6 {
+            for &stop in &stops {
+                let at =
+                    format!("registered {registered}, pause ahead of {ahead_of}, C stop {stop:?}");
+                let store = restart_tests::store(shard_record(), with_c());
+                let mut entries = a_holds_c_registered().borrow().entries.clone();
+                if !registered {
+                    entries.pop();
+                }
+                let rows = Rc::new(RefCell::new(entries));
+                let seen: Rc<RefCell<Option<Inside>>> = Rc::default();
+                let (st, shared, out) = (store.clone(), rows.clone(), seen.clone());
+                let run_c = Box::new(move || {
+                    let before = shard_now(&st);
+                    fence_owner(&st);
+                    let table = Rc::new(RefCell::new(Reservation {
+                        entries: shared.borrow().clone(),
+                        rtype: 2,
+                        ..Reservation::default()
+                    }));
+                    let mut card = Card::new(c_pair(), &table);
+                    card.stop_at = stop;
+                    let taking =
+                        takeover_of(&st, c_host()).run(&mut client(&st), &stored_c(), &mut card);
+                    *shared.borrow_mut() = table.borrow().entries.clone();
+                    let target = taking.ok().map(|taken| taken.session().target());
+                    *out.borrow_mut() = Some((before, target));
+                });
+                let mut card = restart_tests::Card::new();
+                card.entries = rows.borrow().clone();
+                card.entries_from = Some(rows.clone());
+                let mut pausing = Pausing {
+                    card,
+                    ahead_of,
+                    hook: Some(run_c),
+                };
+                let first = restart_tests::restart().run(
+                    &mut client(&store),
+                    &restart_tests::sample(),
+                    &mut pausing,
+                );
+                let (before, c_target) = seen.borrow_mut().take().expect("C ran inside the pause");
+                let bumped = u32::from(ahead_of >= 4);
+                let stood = ShardRecord {
+                    attempts: shard_record().attempts + bumped,
+                    ..shard_record()
+                };
+                assert_eq!(before, stood, "{at}");
+                let after_c = taken(&stood, c_host());
+                assert_eq!(shard_now(&store), after_c, "{at}");
+                let whole = stop.is_none() || (registered && stop == Some(6));
+                assert_eq!(c_target, whole.then(|| Target::of(&after_c)), "{at}");
+
+                let table = Rc::new(RefCell::new(Reservation {
+                    entries: rows.borrow().clone(),
+                    rtype: 2,
+                    ..Reservation::default()
+                }));
+                let c_holds = holders(&table) == [c_pair()];
+                assert!(c_holds || holders(&table) == [owner_pair()], "{at}");
+                assert!(!whole || c_holds, "{at}");
+                let refused = match first {
+                    Ok(_) => panic!("{at}: A returned a capability beside C's write"),
+                    Err(refused) => refused,
+                };
+                let check = match c_holds {
+                    true => Restart::Deposed,
+                    false => Restart::Local(Local::Ended),
+                };
+                assert_eq!((refused.check, refused.flip), (check, None), "{at}");
+
+                let (records, registry) = copied(&store, &table);
+                let mut card = Card::new(c_pair(), &registry);
+                let restarted = restart_tests::restart_of(shard(), holder_of(c_host())).run(
+                    &mut client(&records),
+                    &stored_c(),
+                    &mut card,
+                );
+                let restarted = match restarted {
+                    Ok(restarted) => restarted,
+                    Err(refused) => panic!("{at}: C's restart refused {:?}", refused.check),
+                };
+                assert_eq!(restarted.lineage(), !c_holds, "{at}");
+                let target = restarted.session().target();
+                assert_eq!(target.attempts, after_c.attempts + 1, "{at}");
+                assert_eq!(holders(&registry), [c_pair()], "{at}");
+
+                let (records, registry) = copied(&store, &table);
+                let (late, log) = owner_restart(&records, &registry, None);
+                let refused = match late {
+                    Ok(_) => panic!("{at}: A restarted behind C's write"),
+                    Err(refused) => refused,
+                };
+                let deposed = (Restart::Deposed, None, None);
+                assert_eq!(
+                    (refused.check, refused.flip, refused.recovery),
+                    deposed,
+                    "{at}"
+                );
+                assert!(log.is_empty(), "{at}");
+            }
+        }
+    }
+}
