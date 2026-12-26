@@ -34,7 +34,7 @@
    "quint/burst.qnt": "8aa5ee4035f3442dcb0d085d3690c468abc97a7f",
    "quint/capture.qnt": "22ca4211896cbda1c2e8ba26c4e3019618091218",
    "quint/claims.qnt": "7dee2246d7deae3eacd6aff43be6f4d318eaec66",
-   "quint/coverage.qnt": "dec3333bfc8183c0a97c5fa0396a674626a1f6e5",
+   "quint/coverage.qnt": "971a1695676d08360dfc6f5e7f3207e9df64511b",
    "quint/creation.qnt": "799c00e771eeff0c3bae583c5d2a33550fb296ad",
    "quint/custody.qnt": "0c5d968ab7ed7945249a71abeb4f3d011d5f1f0e",
    "quint/detect.qnt": "87096e5f6ec9f79d4bf68e8a94b140530f4d0e62",
@@ -103,6 +103,20 @@
      "the-standbys-family-runs-a-case"
     ],
     "command": "the row's start as the recorder makes it, in a worktree of the head's commit with quint/standbys.qnt taken from commit, over the row's stand-ins; models names that blob for quint/standbys.qnt, and the start differs from the record of the head's commit in the SHA-256 and the byte length of its copy of standbys.qnt and in that digest in its results.json, and in nothing else"
+   },
+   {
+    "commit": "c9cefaa0c6edf3e4d71ec707b512222d1e43e42d",
+    "paths": [
+     "quint/coverage.qnt"
+    ],
+    "blobs": {
+     "quint/coverage.qnt": "971a1695676d08360dfc6f5e7f3207e9df64511b"
+    },
+    "rows": [
+     "the-coverage-family-runs-a-case",
+     "the-join-family-runs-a-case"
+    ],
+    "command": "each row's SHA-256 and byte length of its copy of coverage.qnt, and that digest in its results.json, are those of quint/coverage.qnt at commit, where the model also answers a repeat of an acknowledged INVALIDATE with no request; the tool's `quint-check cases` lists that text as the copy of both cases at commit, and models names that blob for quint/coverage.qnt; the frozen runner was not started for these rows, and every other part of each row stands as recorded"
    }
   ],
   "note": "Each row is the record of one start of the Python runner quint/check.py in a clean worktree of this commit. The model changed once since: quint/loss.qnt stands at blob 5f3e877efa59bdb0665177218468ee5906710bfe, which models names for it. For that model the same runner, under Python 3.9.25 and over the row's stand-ins, made the start of the row the-loss-family-runs-a-case again in a worktree of this commit that held that file in the model's place, on main at 22c6ef1b206c210aa0c3dfc1425c47a4bf19c6cb. That row differs from the record of this commit in the SHA-256 and the byte length of its copy of loss.qnt and in that digest in its results.json, and in nothing else. The model of the watchdog family changed once since as well: quint/watchdog.qnt stands at blob 76873b88e32a582ee74a9b265feea7cbe1fb9e0c, which models names for it. For that model the same runner, under Python 3.9.25 and over the row's stand-ins, made the start of the row the-watchdog-family-runs-a-case again in a worktree of this commit that held that file in the model's place. That row differs from the record of this commit in its copy of watchdog.qnt, which it holds by SHA-256 and byte length where the record held the text, and in that digest in its results.json, and in nothing else. Over the unchanged worktree the same start, read the same way, gave the row of this commit. Every other row, and every other blob of models, is the record of this commit."
@@ -715,8 +729,8 @@
      "text": "module coverageCase {\n  import coverage(BOUND = 9, TENURES = 2, FENCED_FIRST = true).* from \"./coverage\"\n}\n"
     },
     "out/coverage-typecheck/coverage.qnt": {
-     "sha256": "9f9ffe410c9708a0d8512a088e9942718cfd6334be256fbbbc21bc0366bcda3e",
-     "bytes": 17856
+     "sha256": "04096f5fd79f16594d75f9817c5020bf7676f7d3221b45eeb6de20572cb42a41",
+     "bytes": 18898
     },
     "out/coverage-typecheck/quint.log": {
      "text": ""
@@ -725,7 +739,7 @@
      "text": "{\"workers\": 8}\n"
     },
     "out/results.json": {
-     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"coverage-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"coverage.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"9\",\n        \"TENURES\": \"2\",\n        \"FENCED_FIRST\": \"true\"\n      },\n      \"inputs\": {\n        \"coverage.qnt\": \"9f9ffe410c9708a0d8512a088e9942718cfd6334be256fbbbc21bc0366bcda3e\",\n        \"case.qnt\": \"87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"coverage-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"coverage.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"9\",\n        \"TENURES\": \"2\",\n        \"FENCED_FIRST\": \"true\"\n      },\n      \"inputs\": {\n        \"coverage.qnt\": \"04096f5fd79f16594d75f9817c5020bf7676f7d3221b45eeb6de20572cb42a41\",\n        \"case.qnt\": \"87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
     }
    }
   },
@@ -2424,8 +2438,8 @@
      "bytes": 5776
     },
     "out/join-typecheck/coverage.qnt": {
-     "sha256": "9f9ffe410c9708a0d8512a088e9942718cfd6334be256fbbbc21bc0366bcda3e",
-     "bytes": 17856
+     "sha256": "04096f5fd79f16594d75f9817c5020bf7676f7d3221b45eeb6de20572cb42a41",
+     "bytes": 18898
     },
     "out/join-typecheck/joins.qnt": {
      "sha256": "acc43d901c0f7398444a9f118e6f00e76ff8ebdd63e849a5445c5d1ba4fb53c9",
@@ -2454,7 +2468,7 @@
      "text": "{\"workers\": 8}\n"
     },
     "out/results.json": {
-     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"join-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"joins.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"12\"\n      },\n      \"inputs\": {\n        \"joins.qnt\": \"acc43d901c0f7398444a9f118e6f00e76ff8ebdd63e849a5445c5d1ba4fb53c9\",\n        \"capture.qnt\": \"91db52d70dcf22e94c1ca8e1ef9b46aa921760d7f4e73796591ecdcd3740837a\",\n        \"coverage.qnt\": \"9f9ffe410c9708a0d8512a088e9942718cfd6334be256fbbbc21bc0366bcda3e\",\n        \"prefix.qnt\": \"fa57663b91197e59cdafd8371c569191c2520e642671c8397f9d67ffefbe6b9b\",\n        \"preserve.qnt\": \"07c2d3d788d75ac899c35ef2689af0717e969c4c81c7d409c72f0e89f88cd233\",\n        \"saturation.qnt\": \"162cc95fa77ed425298911511457ce96e77cf9e2f7539fb545725e2df1d83d03\",\n        \"suffix.qnt\": \"4d4e2a5d07be73fa1f874e00543643ae5328bc6f3dfc01bd31a003fa196e51c4\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"join-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"joins.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"12\"\n      },\n      \"inputs\": {\n        \"joins.qnt\": \"acc43d901c0f7398444a9f118e6f00e76ff8ebdd63e849a5445c5d1ba4fb53c9\",\n        \"capture.qnt\": \"91db52d70dcf22e94c1ca8e1ef9b46aa921760d7f4e73796591ecdcd3740837a\",\n        \"coverage.qnt\": \"04096f5fd79f16594d75f9817c5020bf7676f7d3221b45eeb6de20572cb42a41\",\n        \"prefix.qnt\": \"fa57663b91197e59cdafd8371c569191c2520e642671c8397f9d67ffefbe6b9b\",\n        \"preserve.qnt\": \"07c2d3d788d75ac899c35ef2689af0717e969c4c81c7d409c72f0e89f88cd233\",\n        \"saturation.qnt\": \"162cc95fa77ed425298911511457ce96e77cf9e2f7539fb545725e2df1d83d03\",\n        \"suffix.qnt\": \"4d4e2a5d07be73fa1f874e00543643ae5328bc6f3dfc01bd31a003fa196e51c4\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
     }
    }
   },

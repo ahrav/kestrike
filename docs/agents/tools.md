@@ -796,6 +796,17 @@ successor and its 21 replay traces were laid this way under the 500 tenure rows 
 `traces_recorded.json`, `run_recorded.json` and `judge_quint/view_recorded.json` and every row of
 `tests/quint_tenure_replay_recorded.json`. The rows `the-workers-option` and
 `the-tenure-family-runs-a-case` of `tests/quint_check_command_recorded.json` took the model alone.
+The coverage model whose tenure answers a repeat of an acknowledged INVALIDATE with no request was
+laid this way under nine recordings: the 54 rows of `sweep_listing_recorded.json` and of
+`sweep_recorded.json` whose case holds a copy of the model (the 44 recorded cases of the coverage
+family, the 9 cases of the join of coverage with preservation and `join-typecheck`), three rows of
+`run_recorded.json`, the model's row of `judge_quint/view_recorded.json`, the 44 input rows of
+`coverage_recorded.json`, the 61 rows of `coverage_cli_recorded.json`, the model's pin and eleven
+rows of `join_recorded.json`, ten rows of `join_cli_recorded.json`, and the rows
+`the-coverage-family-runs-a-case` and `the-join-family-runs-a-case` of
+`tests/quint_check_command_recorded.json`. Each row took the SHA-256 of its copy of the model from
+the tool's `quint-check cases` at that commit, the two command rows the copy's byte length as well,
+and each keeps every other part of its first record.
 Each of these recordings states in `again.command` how the tool gave the rows. The tool
 `tenure-fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
 recording is `quint_check/tenure/writer_recorded.json`.

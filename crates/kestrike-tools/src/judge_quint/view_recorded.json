@@ -416,7 +416,7 @@
         "NoCoveredResidency",
         "safety"
       ],
-      "sha256": "9f9ffe410c9708a0d8512a088e9942718cfd6334be256fbbbc21bc0366bcda3e"
+      "sha256": "04096f5fd79f16594d75f9817c5020bf7676f7d3221b45eeb6de20572cb42a41"
     },
     "creation.qnt": {
       "properties": [
@@ -923,6 +923,20 @@
         "rows": [
           "the inputs of the case standbys-replay",
           "the properties of standbys.qnt"
+        ]
+      },
+      {
+        "blobs": {
+          "quint/coverage.qnt": "971a1695676d08360dfc6f5e7f3207e9df64511b"
+        },
+        "changed": [],
+        "command": "the SHA-256 of quint/coverage.qnt at commit, where the model also answers a repeat of an acknowledged INVALIDATE with no request, beside its properties as the head's commit recorded them, which the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for the model of commit as well",
+        "commit": "c9cefaa0c6edf3e4d71ec707b512222d1e43e42d",
+        "paths": [
+          "quint/coverage.qnt"
+        ],
+        "rows": [
+          "the properties of coverage.qnt"
         ]
       }
     ],

@@ -434,6 +434,11 @@ fn every_recorded_document_names_the_blob_of_the_script() {
                         "quint/standbys.qnt",
                         "16063ac3d8ff1daa81f2ab6072fab0c02e29d501"
                     ),
+                    (
+                        "c9cefaa0c6edf3e4d71ec707b512222d1e43e42d",
+                        "quint/coverage.qnt",
+                        "971a1695676d08360dfc6f5e7f3207e9df64511b"
+                    ),
                 ]
             );
             continue;
@@ -519,13 +524,13 @@ fn again_entries(recorded: &Object) -> Result<Vec<ViewAgain<'_>>, String> {
 }
 
 #[test]
-fn the_view_s_again_reads_as_a_list_of_two_entries_and_refuses_another_form() {
+fn the_view_s_again_reads_as_a_list_of_three_entries_and_refuses_another_form() {
     let Ok(Value::Object(document)) = json::parse_unique(include_str!("view_recorded.json")) else {
         panic!("the view recording is no JSON object");
     };
     let recorded = object(get(&document, "recorded"));
     let agains = again_entries(recorded).expect("the view's again reads");
-    assert_eq!(agains.len(), 2);
+    assert_eq!(agains.len(), 3);
     let refused = |change: &dyn Fn(&mut Object)| {
         let mut head = recorded.clone();
         change(&mut head);
