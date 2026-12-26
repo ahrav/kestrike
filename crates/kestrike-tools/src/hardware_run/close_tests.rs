@@ -240,7 +240,7 @@ fn child_role() {
         "clean" | "survivor" | "withheld" => clean as extern "C" fn(i32) as libc::sighandler_t,
         "failed" => failed as extern "C" fn(i32) as libc::sighandler_t,
         "slow" | "slow-mapped" | "slow-unnamed" | "slow-malformed" | "slow-null"
-        | "brief-member" => libc::SIG_IGN,
+        | "brief-member" | "deadline-clean" | "deadline-failed" => libc::SIG_IGN,
         _ => libc::SIG_DFL,
     };
     if matches!(name.as_str(), "survivor" | "natural-survivor") {
@@ -266,9 +266,14 @@ fn child_role() {
         println!("READY");
     }
     fs::write(root.join("armed"), "").unwrap();
-    if name == "brief-member" {
+    let leaves = match name.as_str() {
+        "brief-member" | "deadline-clean" => Some(0),
+        "deadline-failed" => Some(7),
+        _ => None,
+    };
+    if let Some(code) = leaves {
         until(|| root.join("leave").exists());
-        std::process::exit(0);
+        std::process::exit(code);
     }
     if name.starts_with("natural-") {
         std::process::exit(0);
@@ -343,6 +348,8 @@ struct Clock<'a> {
     now: u64,
     pauses: Vec<Duration>,
     after_pause: Option<Box<dyn FnMut(u64) + 'a>>,
+    /// Called with the reading ahead of each answer of `monotonic_ns`.
+    before_read: Option<Box<dyn Fn(u64) + 'a>>,
     token: &'a Token,
     interrupt: &'a Interrupt,
     stop: bool,
@@ -359,6 +366,9 @@ impl Clocks for Clock<'_> {
         }
         if self.after_request.get().is_none() && self.replying.taken() {
             self.after_request.set(Some(self.now));
+        }
+        if let Some(read) = &self.before_read {
+            read(self.now);
         }
         Ok(self.now)
     }
@@ -798,6 +808,8 @@ fn close_receipts_and_group_disposition() {
         ("slow-unnamed", "slow", true, "wrong"),
         ("slow-malformed", "slow", true, "wrong"),
         ("slow-null", "slow", true, "wrong"),
+        ("deadline-clean", "clean", true, "ack"),
+        ("deadline-failed", "failed", true, "ack"),
         ("wrong", "wrong", false, "wrong"),
         ("disabled", "disabled", false, "clear"),
         ("unready", "unready", true, "clear"),
@@ -844,7 +856,8 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
     let token = Token::new(KEY);
     mode(&token, name);
     let mut entry = entry();
-    let grace = if name.starts_with("slow") { 0.125 } else { 5.0 };
+    let expires = name.starts_with("slow") || name.starts_with("deadline-");
+    let grace = if expires { 0.125 } else { 5.0 };
     let mut manifest = entry.clone();
     manifest.insert("deadline", Value::Float(120.0));
     manifest.insert("closes_on_sigterm", Value::Bool(closes));
@@ -865,6 +878,7 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
         now: 1_000_000_000,
         pauses: Vec::new(),
         after_pause: None,
+        before_read: None,
         token: &token,
         interrupt: &interrupt,
         stop: name != "withheld" && !name.starts_with("natural-"),
@@ -998,6 +1012,21 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
             }));
         }
     }
+    if name.starts_with("deadline-") {
+        // The leader runs at every sample of its grace and ends at the reading that finds the
+        // grace spent, behind the last of those samples: only an observation behind that reading
+        // sees the exit. A close that reports from the sample ahead of it writes `alive after
+        // grace` and `device_stop` for either row, and asks the controller to contain the case
+        // that exited 0. A last observation that took any exit for a clean close would leave the
+        // case that exited 7 uncontained.
+        let leave = token.place().join("leave");
+        lane.clocks.before_read = Some(Box::new(move |now| {
+            if now >= CLOSE_NS + 125_000_000 && !leave.exists() {
+                fs::write(&leave, "").unwrap();
+                until(|| matches!(held(pid).unwrap(), Held::Ended(_)));
+            }
+        }));
+    }
     let cmd = match answer {
         "none" => None,
         "" | " " => Some(Text::from(answer)),
@@ -1088,7 +1117,7 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
     if name == "not-stopped" {
         assert_eq!(elapsed, 10_000_000_000);
     }
-    if name.starts_with("slow") {
+    if expires {
         let grace = [1, 2, 4, 8, 16, 32, 50, 12].map(Duration::from_millis);
         assert!(
             lane.clocks.pauses.starts_with(&grace),
@@ -1255,8 +1284,8 @@ fn check_end(
     } else {
         let code = match name {
             "clean" | "withheld" | "survivor" | "brief-member" | "natural-clean"
-            | "natural-survivor" => 0,
-            "failed" => 7,
+            | "natural-survivor" | "deadline-clean" => 0,
+            "failed" | "deadline-failed" => 7,
             _ => -libc::SIGKILL,
         };
         assert_eq!(held(pid).unwrap(), Held::Ended(code));

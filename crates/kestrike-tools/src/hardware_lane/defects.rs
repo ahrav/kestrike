@@ -34,6 +34,11 @@ static NO_CASES: Value = Value::Array(Vec::new());
 /// record its successful release consumed under the owner lock.
 const RELEASED_RECORDS: [&str; 2] = ["mappings-selected", "mappings-released"];
 
+/// The members by which the lane says that it closed or stopped a case: its close writes the time
+/// of its SIGTERM as `close_requested` and the outcome of the grace as `grace`, and its close, its
+/// containment of an exit with survivors and its hold write the stop proof's line as `stopped`.
+const LANE_CLOSED: [&str; 3] = ["close_requested", "grace", "stopped"];
+
 /// Whether `entry` holds the evidence of a release of the record whose digest is `digest`: for each
 /// name of [`RELEASED_RECORDS`], exactly one `observed` event of that name whose `case` equals `id`,
 /// with a `detail` equal to `digest`. An `observed` that is no array holds no event.
@@ -94,7 +99,9 @@ fn released_record(entry: &Object, id: &Value, digest: &Value) -> bool {
 ///   the duration; a truthy `closed`; in a role that holds `kill`, a `killed` other than an object of
 ///   kind `killed` with an ordinal, or an `exit` other than -9, and in another role an `exit` other
 ///   than 0, an `executed` other than the case's `expected`, or no [`passing_summary`], read in that
-///   order; a present `descendants`; a present `containment` or `custody`; `witness_counts` that is no
+///   order; a present `descendants`; a present `containment` or `custody`; those present of
+///   [`LANE_CLOSED`], the lane's words that it closed or stopped the case, in one sentence that
+///   names them and whatever their values; `witness_counts` that is no
 ///   object, or a declared witness without a positive integer count in it; `missing_witnesses` other
 ///   than an empty array.
 ///
@@ -563,6 +570,16 @@ impl Context<'_> {
         }
         if entry.get("containment").is_some() || entry.get("custody").is_some() {
             say(text!("asked for containment or holds custody"));
+        }
+        let closed: Vec<&str> = LANE_CLOSED
+            .into_iter()
+            .filter(|&member| entry.get(member).is_some())
+            .collect();
+        if !closed.is_empty() {
+            say(text!(
+                "records that the lane closed or stopped it: ",
+                closed.join(", ")
+            ));
         }
         if let Value::Object(counts) = read("witness_counts") {
             let at = "the declared case's `witnesses`";

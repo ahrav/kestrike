@@ -244,16 +244,21 @@ pub fn stop_proved(running: &[Integer], dumped: &[Integer], before: &str) -> Tex
     text!("every member stopped before ", before)
 }
 
-/// `stopped` calls [`group_running`] until a walk finds no running member or the elapsed monotonic
-/// time reaches `limit`, and returns the last walk's list. One reading ahead of the first walk sets
-/// the deadline and one reading follows each walk that found a member running; a sleep of [`POLL`]
-/// separates two walks. A walk runs whole once started, so the return can lie one sleep and one walk
-/// past `limit`.
+/// `stopped` calls [`group_running`] until a walk finds no running member or a reading finds the
+/// elapsed monotonic time at `limit` or past it. A walk that finds no running member returns its
+/// empty list. Behind the reading that finds the limit reached, `stopped` walks once more, with no
+/// sleep and no reading between the two, and returns that walk's list. A list that names a member
+/// therefore comes from a walk begun behind that reading, and a member that stopped between the
+/// walk ahead of the reading and the reading is not listed. One reading ahead of the first walk
+/// sets the deadline and one reading follows each earlier walk that found a member running; a
+/// sleep of [`POLL`] separates two of those walks. A walk runs whole once started, so the return
+/// can lie one sleep and two walks past `limit`.
 ///
 /// # Errors
 ///
-/// `stopped` maps errors from [`group_running`] to [`StopError::Processes`], a failed clock reading
-/// to [`StopError::Clock`], and a signal the sleep returns to [`StopError::Interrupted`].
+/// `stopped` maps errors from [`group_running`], the last walk's included, to
+/// [`StopError::Processes`], a failed clock reading to [`StopError::Clock`], and a signal the sleep
+/// returns to [`StopError::Interrupted`].
 pub fn stopped(
     pgid: u32,
     limit: Duration,
@@ -272,7 +277,7 @@ pub fn stopped(
         }
         let now = clocks.monotonic_ns().map_err(StopError::Clock)?;
         if u128::from(now) >= deadline {
-            return Ok(running);
+            return group_running(pgid, proc).map_err(StopError::Processes);
         }
         clocks
             .sleep(&mut record, POLL)
