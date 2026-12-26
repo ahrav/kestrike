@@ -3450,25 +3450,25 @@ fn a_key_named_twice_in_one_call_is_written_in_two_store_calls_and_its_first_pai
         };
         let (first, second) = (fenced(&reads[0], 1), fenced(&reads[0], 2));
         let written = owner.replace_all([
-            (&reads[0], first.clone()),
             (&reads[1], fenced(&reads[1], 1)),
-            (&reads[0], second),
+            (&reads[0], first.clone()),
             (&reads[2], fenced(&reads[2], 1)),
+            (&reads[0], second),
         ]);
+        let results: Vec<Result<(), StoreError>> =
+            written.into_iter().map(|result| result.map(drop)).collect();
+        let condition = Err(StoreError::Refused(Refusal::Condition));
+        assert_eq!(results, [Ok(()), Ok(()), Ok(()), condition], "{reversed}");
+        assert_eq!(page(&store, 0), first, "{reversed}");
+        assert_eq!(owner.alarm(), super::store::Alarm::Clear, "{reversed}");
         let issued: Vec<Vec<Key>> = (calls.borrow().iter())
             .map(|(keys, _)| keys.clone())
             .collect();
         assert_eq!(
             issued,
-            [vec![keys[0], keys[1]], vec![keys[0], keys[2]]],
+            [vec![keys[1], keys[0], keys[2]], vec![keys[0]]],
             "{reversed}"
         );
-        let results: Vec<Result<(), StoreError>> =
-            written.into_iter().map(|result| result.map(drop)).collect();
-        let condition = Err(StoreError::Refused(Refusal::Condition));
-        assert_eq!(results, [Ok(()), Ok(()), condition, Ok(())], "{reversed}");
-        assert_eq!(page(&store, 0), first, "{reversed}");
-        assert_eq!(owner.alarm(), super::store::Alarm::Clear, "{reversed}");
     }
 }
 
@@ -3482,15 +3482,7 @@ fn a_key_named_twice_in_one_call_is_read_in_two_store_calls() {
         let grouped = Grouped::over(&store, reversed);
         let calls = std::rc::Rc::clone(&grouped.calls);
         let mut owner = Client::open(grouped, MemLog::default()).unwrap();
-        let read = owner.read_all::<CoveragePage>(&[keys[0], keys[1], keys[0], keys[2]]);
-        let issued: Vec<Vec<Key>> = (calls.borrow().iter())
-            .map(|(keys, _)| keys.clone())
-            .collect();
-        assert_eq!(
-            issued,
-            [vec![keys[0], keys[1]], vec![keys[0], keys[2]]],
-            "{reversed}"
-        );
+        let read = owner.read_all::<CoveragePage>(&[keys[1], keys[0], keys[2], keys[0]]);
         let versions: Vec<_> = (read.iter())
             .map(|result| result.as_ref().map(Read::version).map_err(|&error| error))
             .collect();
@@ -3498,8 +3490,16 @@ fn a_key_named_twice_in_one_call_is_read_in_two_store_calls() {
             versions.iter().all(Result::is_ok),
             "{reversed}: {versions:?}"
         );
-        assert_eq!(versions[0], versions[2], "{reversed}");
+        assert_eq!(versions[1], versions[3], "{reversed}");
         assert_eq!(owner.alarm(), super::store::Alarm::Clear, "{reversed}");
+        let issued: Vec<Vec<Key>> = (calls.borrow().iter())
+            .map(|(keys, _)| keys.clone())
+            .collect();
+        assert_eq!(
+            issued,
+            [vec![keys[1], keys[0], keys[2]], vec![keys[0]]],
+            "{reversed}"
+        );
     }
 }
 
@@ -3534,6 +3534,62 @@ fn a_batch_takes_its_pairs_from_the_caller_one_group_at_a_time() {
         .map(|(keys, taken)| (keys.len(), *taken))
         .collect();
     assert_eq!(seen, [(AT_ONCE, 16), (AT_ONCE, 32), (8, 40)]);
+}
+
+#[test]
+fn a_regression_in_the_first_store_call_of_a_batch_withdraws_the_pairs_of_the_next_with_no_request()
+{
+    let store = Shared::new();
+    let keys = paged(&store, 17);
+    let grouped = Grouped::over(&store, false);
+    let calls = std::rc::Rc::clone(&grouped.calls);
+    let mut owner = Client::open(grouped, MemLog::default()).unwrap();
+    let reads: Vec<_> = owner
+        .read_all::<CoveragePage>(&keys)
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
+    calls.borrow_mut().clear();
+    advance(&store, keys[0]);
+    store.schedule(Arm::DoubleWin);
+    let asked = store.0.borrow().requests(&keys[16]);
+    let written = owner.replace_all(reads.iter().map(|read| {
+        let next = CoveragePage {
+            fence: 5,
+            ..read.value().clone()
+        };
+        (read, next)
+    }));
+    let results: Vec<Result<(), StoreError>> =
+        written.into_iter().map(|result| result.map(drop)).collect();
+    let mut expected = vec![Err(StoreError::Regression(Regression::Value(keys[0])))];
+    expected.extend([Err(StoreError::Unknown); 15]);
+    expected.push(Err(StoreError::Withdrawn));
+    assert_eq!(results, expected);
+    let sizes: Vec<usize> = calls.borrow().iter().map(|(keys, _)| keys.len()).collect();
+    assert_eq!(sizes, [AT_ONCE], "one store call of writes");
+    assert_eq!(store.0.borrow().requests(&keys[16]), asked);
+}
+
+#[test]
+fn a_read_group_that_is_not_sent_counts_no_unavailable_read() {
+    let store = Shared::new();
+    let keys = paged(&store, 2);
+    let mut owner = client(&store);
+    advance(&store, keys[0]);
+    owner.read::<CoveragePage>(keys[0]).unwrap();
+    store.schedule(Arm::StaleCurrentRead);
+    let asked = store.0.borrow().requests(&keys[1]);
+    let results = owner.read_until::<CoveragePage>(&[keys[0], keys[0], keys[1]], |read| {
+        matches!(read, Err(StoreError::Withdrawn))
+    });
+    let results: Vec<Result<(), StoreError>> =
+        results.into_iter().map(|result| result.map(drop)).collect();
+    let regression = Err(StoreError::Regression(Regression::Value(keys[0])));
+    assert_eq!(results, [regression, Err(StoreError::Withdrawn)]);
+    assert_eq!(store.0.borrow().requests(&keys[1]), asked);
+    let unavailable = owner.outcomes().total(super::store::Tallied::Unavailable);
+    assert_eq!(unavailable, 0, "the keys of the group that was not sent");
 }
 
 #[test]

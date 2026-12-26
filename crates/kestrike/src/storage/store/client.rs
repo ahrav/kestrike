@@ -956,7 +956,9 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                 for &key in group {
                     let item = items.next().unwrap_or(Err(Unavailable));
                     if ended {
-                        let _ = client.available(&key, item);
+                        if issued {
+                            let _ = client.available(&key, item);
+                        }
                         continue;
                     }
                     let read = match issued {
@@ -1197,7 +1199,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         writes: impl IntoIterator<Item = (&'r Read<R>, R)>,
     ) -> Vec<Result<(Read<R>, bool), StoreError>> {
         let mut writes = writes.into_iter().peekable();
-        let mut results = Vec::new();
+        let mut results = Vec::with_capacity(writes.size_hint().0);
         let (mut issued, mut passed) = (Vec::with_capacity(AT_ONCE), Vec::with_capacity(AT_ONCE));
         loop {
             while issued.len() < AT_ONCE
@@ -1222,6 +1224,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                 }
             }
             if issued.is_empty() {
+                debug_assert!(writes.peek().is_none(), "an empty group ends the input");
                 break;
             }
             let mut outcomes = match self.admit() {
