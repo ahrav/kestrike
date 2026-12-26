@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 57 |
+| Revision | 58 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -151,8 +151,10 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   `owner:` and `attempts:` lines. The tool refuses a record of another shard than its key's and compares the
   namespace with nothing. The namespace and the admission come from the loop's client: in a `status.json` written
   after the read, `client` is not `ClientWithdrawn`, `store_alarm` is `Clear`, and the document holds this shard's
-  row with a `state` other than `Unobserved` and `Initial` ([step M2](RB-blocker.md#step-m2-list-the-reach) of
-  RB-blocker states the client's rule). Every other `state` is one the tick formed from the shard record it read
+  row with a `state` of `Protected`, `Enrolling`, `NoCandidate`, `Closed`, `StandbyUnknown`, `StandbySilent`,
+  `OwnerUnknown`, `VolumeImpaired`, `LossUnconfirmed`, `Replacing`, `ReplacementHeld`, `ReplacementExhausted` or
+  `RetirementRequested` ([step M2](RB-blocker.md#step-m2-list-the-reach) of RB-blocker states the client's rule).
+  Each of these thirteen is a state the tick formed from the shard record it read
   (`plan` in `failover/zone_loop/plan.rs`). A document with no row of the shard shows no read of its record, and
   no more does a row `Unobserved` under any `source`, `Directory` and `Succession` as well as `Store`, or a row
   `Initial`, which also stands where the store holds no record of the shard. The status names no version of the
