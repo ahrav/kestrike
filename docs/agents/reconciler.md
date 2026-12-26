@@ -449,21 +449,20 @@ The gap between two advances of a host's reports dates a standby's
 nomination for the takeover fence (REPORT-GAP in
 `crates/kestrike/src/failover/zone_loop/evidence.rs`, `nominated` in
 `crates/kestrike/src/failover/zone_loop/plan.rs`). The gap runs from the
-host's previous advance, or from its baseline before the first one. A
-call marks every host's read unanswered, which leaves each host's next
-advance with no measured gap, where the call starts more than two tick
-periods behind the origin a listing counts from: the start of the call
-before it or, behind a tick that ran over, one tick period before the
-end the run reported for that tick's survey. Behind a tick that ran over
-and reported its end, a tick that starts at most one tick period behind
-that end therefore keeps each gap measured. The loop then admits a gap
-of at most one report period, one tick period and the time that tick ran
-past its period, and counts the part of the gap above one report period
-and one tick period as age of the nomination. That age, with the
-attempt's age at its seal, the time the loop has held the report and the
-time from the survey to the call that acts on it, stays within the
-silent window (`silent=` of the run's first line, 60 s at a report
-period of 10 s).
+host's previous advance, or from its baseline before the first one. A call
+marks every host's read unanswered, which leaves each host's next advance
+with no measured gap, where the call starts more than two tick periods
+behind the origin a listing counts from: the start of the call before it or,
+behind a tick that ran over, one tick period before the end the run reported
+for that tick's survey. Behind a tick that ran over and reported its end, a
+tick that starts at most one tick period behind that end therefore keeps
+each gap measured. The loop then admits a gap of at most one report period,
+one tick period and the time that tick ran past its period, and counts the
+part of the gap above one report period and one tick period as age of the
+nomination. That age, with the attempt's age at its seal, the time the loop
+has held the report and the time from the survey to the end's last reading
+of the clock ahead of its write, stays within the silent window (`silent=`
+of the run's first line, 60 s at a report period of 10 s).
 
 The standby's agent says at the seal whether the nomination still stands
 (`Agent::seal` in `crates/kestrike/src/host/agent.rs`). It keeps the age of
@@ -749,9 +748,9 @@ A field whose name ends in `_us` is a time in microseconds:
 `"tick_us": 10000000` is 10 s. The four times of `owner` (`window`,
 `report_deadline`, `report_period`, `clock_error`) share the owners'
 serving-clock unit, and the service checks them among themselves. The
-checks hold the times to each other and hold two of them to a fixed bound:
-`detach_settle_us` above 120 s, and `tick_us` at 1000, one millisecond, or
-more. A `tick_us` of 10, ten seconds written as a count of seconds, is
+checks hold the times to each other and hold two of them to a bound:
+`detach_settle_us` above 120 s plus `tick_us`, and `tick_us` at 1000, one
+millisecond, or more. A `tick_us` of 10, ten seconds written as a count of seconds, is
 refused with `zone configuration refused: TickFloor`. A time written in
 milliseconds can pass every check: a `tick_us` of 10000 is admitted as
 10 ms. `init` prints one line of the times in force on standard output,

@@ -142,6 +142,7 @@ pub(crate) mod ended;
 pub(crate) mod faults;
 pub(crate) mod handoff;
 pub(crate) mod handoff_faults;
+pub(crate) mod held_attach;
 pub(crate) mod hosts;
 pub(crate) mod oracles;
 pub(crate) mod owners;
@@ -168,6 +169,8 @@ mod ended_tests;
 mod fallback_tests;
 #[cfg(test)]
 mod handoff_tests;
+#[cfg(test)]
+mod held_attach_tests;
 #[cfg(test)]
 mod hold_tests;
 #[cfg(test)]
@@ -2525,6 +2528,7 @@ type SharedRuns = Vec<(Config, Arc<std::sync::OnceLock<Result<Report, Stopped>>>
 #[cfg(test)]
 pub(crate) fn run_shared(config: &Config) -> Result<Report, Stopped> {
     refuse_armed_controls();
+    held_attach::refuse_armed("a shared run");
     let seeded = volumes::SEEDED.get();
     assert!(
         seeded.is_none(),
@@ -2557,6 +2561,8 @@ pub(crate) fn run_shared(config: &Config) -> Result<Report, Stopped> {
 ///
 /// As `play_within` states.
 pub(crate) fn replay(config: &Config, recording: &Recording) -> Result<Report, Stopped> {
+    #[cfg(test)]
+    held_attach::refuse_armed("a replay");
     let replayed = config.identity();
     if replayed != recording.identity {
         let recorded = recording.identity.clone();
@@ -5118,11 +5124,13 @@ impl<'c> Fleet<'c> {
         if self.repairs() {
             self.reconcile_round();
         }
+        self.stall_land();
         self.publish_listings();
         self.advance_clocks(live);
         if self.config.scenario.serving() {
             self.serving_round(live);
         }
+        self.stall_watch(live);
         self.ended_round(live);
         self.device_errors(live);
         for (slot, serving) in live.iter_mut().enumerate() {
