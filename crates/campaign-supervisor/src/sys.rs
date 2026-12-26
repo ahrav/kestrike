@@ -2871,24 +2871,6 @@ pub(crate) mod tests {
     #[cfg(not(target_arch = "x86_64"))]
     pub(crate) const POLLS: &[libc::c_long] = &[libc::SYS_ppoll];
 
-    /// Whether the listener's last call failed because the reported call
-    /// ended first, as it does when its task is killed.
-    fn reporter_ended() -> bool {
-        io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT)
-    }
-
-    /// Whether every task under the filter of `listener` has exited.
-    fn hung_up(listener: &std::os::fd::OwnedFd) -> bool {
-        use std::os::fd::AsRawFd;
-        let mut listener = libc::pollfd {
-            fd: listener.as_raw_fd(),
-            events: 0,
-            revents: 0,
-        };
-        // SAFETY: `listener` is writable storage for one `pollfd`.
-        unsafe { libc::poll(&raw mut listener, 1, 0) != 0 }
-    }
-
     /// The kernel admits one listener among a thread's filters, so one
     /// filter reports every system call of `calls` to `answer`. The
     /// listener serves until the filter's last task exits. Returns the
@@ -2904,6 +2886,20 @@ pub(crate) mod tests {
                 return;
             };
             loop {
+                // On Linux 6.1 a receive waits on once no task holds the
+                // filter. The poll reports that end on every kernel.
+                let mut ready = libc::pollfd {
+                    fd: listener.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: `ready` is writable storage for one `pollfd`.
+                if unsafe { libc::poll(&raw mut ready, 1, -1) } < 0 {
+                    continue;
+                }
+                if ready.revents & libc::POLLIN == 0 {
+                    return;
+                }
                 // SAFETY: every field of `seccomp_notif` admits an
                 // all-zero bit pattern.
                 let mut notice: libc::seccomp_notif = unsafe { std::mem::zeroed() };
@@ -2911,10 +2907,7 @@ pub(crate) mod tests {
                 // SAFETY: `notice` is writable storage for one
                 // `seccomp_notif`.
                 if unsafe { libc::ioctl(listener.as_raw_fd(), receive, &raw mut notice) } != 0 {
-                    if reporter_ended() && !hung_up(&listener) {
-                        continue;
-                    }
-                    return;
+                    continue;
                 }
                 let value = answer(&notice.data);
                 let mut response = libc::seccomp_notif_resp {
@@ -2927,12 +2920,9 @@ pub(crate) mod tests {
                     },
                 };
                 let send = libc::SECCOMP_IOCTL_NOTIF_SEND;
+                // The send fails where a kill ended the reported call first.
                 // SAFETY: `response` lives through the call, which reads it.
-                if unsafe { libc::ioctl(listener.as_raw_fd(), send, &raw mut response) } != 0
-                    && !reporter_ended()
-                {
-                    return;
-                }
+                unsafe { libc::ioctl(listener.as_raw_fd(), send, &raw mut response) };
             }
         });
         let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
