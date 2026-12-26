@@ -20755,6 +20755,155 @@ fn an_unwinding_scope_s_write_waits_for_a_full_stream_no_longer_than_its_bound()
 }
 
 #[test]
+fn an_unwinding_scope_s_write_takes_no_wait_for_room_that_another_writer_took_behind_its_poll() {
+    use super::said::{POLLED, written_until};
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::time::{Duration, Instant};
+    const WAIT: Duration = Duration::from_millis(300);
+    let case = "a write behind a poll";
+    let lines = vec!["queued ahead of the span".to_owned(), "x".repeat(9_000)];
+    for free in [0_usize, 2] {
+        let (mut pipe, out) = std::io::pipe().unwrap();
+        let (fd, mut filling) = (out.as_raw_fd(), filler_of(&out));
+        let (sent, returned) = std::sync::mpsc::channel();
+        let queued = lines.clone();
+        let writer = std::thread::spawn(move || {
+            let polls = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+            let counted = polls.clone();
+            let refill = move || {
+                counted.set(counted.get() + 1);
+                if counted.get() > free {
+                    topped_up(case, &mut filling);
+                }
+            };
+            POLLED.set(Some(Box::new(refill)));
+            let began = Instant::now();
+            let taken = written_until(fd, &queued, WAIT);
+            let waited = began.elapsed();
+            drop(POLLED.take());
+            let _ = sent.send((taken, waited, polls.get()));
+        });
+        let ended = returned.recv_timeout(WAIT + Duration::from_secs(20));
+        let mut held = Vec::new();
+        let mut block = [0; 4096];
+        while ended.is_err() && !writer.is_finished() {
+            let read = pipe.read(&mut block).unwrap();
+            held.extend_from_slice(&block[..read]);
+        }
+        writer.join().unwrap();
+        drop(out);
+        pipe.read_to_end(&mut held).unwrap();
+        let (taken, waited, polls) = ended.expect("the write returns inside its bound");
+        assert!(
+            waited >= WAIT && polls > free,
+            "{free}: {waited:?}, {polls} polls"
+        );
+        let head = match free {
+            0 => String::new(),
+            _ => format!("{}\n{}", lines[0], "x".repeat(libc::PIPE_BUF)),
+        };
+        assert_eq!(taken, free, "{free}: the lines written whole or in part");
+        assert_eq!(held.get(..head.len()), Some(head.as_bytes()), "{free}");
+        let filler = &held[head.len()..];
+        assert!(
+            !filler.is_empty() && filler.iter().all(|byte| *byte == 0),
+            "{free}"
+        );
+    }
+}
+
+#[test]
+fn an_unwinding_scope_s_write_to_a_terminal_takes_no_wait_for_room_another_writer_took_and_keeps_its_flags()
+ {
+    use super::said::{POLLED, written_until};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::time::{Duration, Instant};
+    const WAIT: Duration = Duration::from_millis(300);
+    // SAFETY: the call takes flags alone and returns a descriptor this value then owns, or -1.
+    let opened = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY) };
+    if opened < 0 {
+        println!("not run: this host gives no pseudoterminal");
+        return;
+    }
+    // SAFETY: `opened` is an open descriptor that no other value owns.
+    let master = unsafe { OwnedFd::from_raw_fd(opened) };
+    let mut name = [0; 64];
+    // SAFETY: `master` is open across the three calls, and `name` is writable for the length given.
+    let named = unsafe {
+        libc::grantpt(master.as_raw_fd()) == 0
+            && libc::unlockpt(master.as_raw_fd()) == 0
+            && libc::ptsname_r(master.as_raw_fd(), name.as_mut_ptr(), name.len()) == 0
+    };
+    assert!(named, "{}", std::io::Error::last_os_error());
+    // SAFETY: `ptsname_r` wrote a NUL-terminated name into `name`.
+    let path = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) };
+    let slave = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOCTTY)
+        .open(path.to_str().unwrap())
+        .unwrap();
+    let fd = slave.as_raw_fd();
+    let byte = libc::iovec {
+        iov_base: b"x".as_ptr().cast_mut().cast(),
+        iov_len: 1,
+    };
+    // SAFETY: the vector names one readable byte for the duration of the call.
+    let probed = unsafe { libc::pwritev2(fd, &byte, 1, -1, libc::RWF_NOWAIT) };
+    let refused = std::io::Error::last_os_error().raw_os_error();
+    let reopened = (probed, refused) == (-1, Some(libc::EOPNOTSUPP));
+    println!("this host's terminal refuses RWF_NOWAIT: {reopened}");
+    // SAFETY: `F_GETFL` takes only the descriptor and command arguments.
+    let flags = || unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    let stood = flags();
+    assert_eq!(
+        stood & libc::O_NONBLOCK,
+        0,
+        "premise: the stream waits for room"
+    );
+    let lines = vec!["queued ahead of the span".to_owned(), "x".repeat(9_000)];
+    let mut filling = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(format!("/proc/self/fd/{fd}"))
+        .unwrap();
+    let (sent, returned) = std::sync::mpsc::channel();
+    let queued = lines.clone();
+    let writer = std::thread::spawn(move || {
+        let polls = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+        let counted = polls.clone();
+        let refill = move || {
+            counted.set(counted.get() + 1);
+            topped_up("a terminal behind a poll", &mut filling);
+        };
+        POLLED.set(Some(Box::new(refill)));
+        let began = Instant::now();
+        let taken = written_until(fd, &queued, WAIT);
+        let waited = began.elapsed();
+        drop(POLLED.take());
+        let _ = sent.send((taken, waited, polls.get()));
+    });
+    let ended = returned.recv_timeout(WAIT + Duration::from_secs(20));
+    if ended.is_err() {
+        drop(master);
+    }
+    writer.join().unwrap();
+    let (taken, waited, polls) =
+        ended.expect("the write to a terminal with no room returns inside its bound");
+    assert!(waited >= WAIT && polls > 0, "{waited:?}, {polls} polls");
+    assert_eq!(
+        taken, 0,
+        "no line went out behind the room another writer took"
+    );
+    assert_eq!(
+        flags(),
+        stood,
+        "the stream's own description keeps its flags"
+    );
+}
+
+#[test]
 fn a_nested_scope_dropped_in_a_caught_unwind_leaves_the_outer_queue_open() {
     use super::commands::told;
     use std::io::Write;

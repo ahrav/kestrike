@@ -9,8 +9,10 @@
 //! [`entered`], so its lines reach its descriptors under any words.
 
 use std::cell::RefCell;
-use std::io::Write;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
 use std::marker::PhantomData;
+use std::os::unix::fs::OpenOptionsExt;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
@@ -104,32 +106,93 @@ pub(crate) struct Deferred {
 /// During unwind, a scope shares one stderr poll budget across its entire queue.
 pub(crate) const UNWIND_WAIT: Duration = Duration::from_secs(1);
 
-/// `written_until` shares `wait` across all polls of `out`. Each write follows a poll that reported an event and carries at most `PIPE_BUF` bytes. A write can block past `wait` if `out` holds less room than the write or another writer takes the available room after the poll. The return value counts the complete lines written.
+#[cfg(test)]
+thread_local! {
+    /// The callback lets tests consume pipe capacity after `poll` reports an event but before `sent` writes.
+    pub(crate) static POLLED: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+}
+
+enum Sent {
+    Wrote(usize),
+    Full,
+    Failed,
+}
+
+/// `sent` maps `WouldBlock` and `Interrupted` to `Full`. If `RWF_NOWAIT` yields `EOPNOTSUPP`, reopening `out` gives `own` a separate open file description, so `out` retains its original status flags.
+fn sent(out: libc::c_int, own: &mut Option<File>, bytes: &[u8]) -> Sent {
+    let retried = |error: &io::Error| {
+        matches!(
+            error.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+        )
+    };
+    if own.is_none() {
+        let part = libc::iovec {
+            iov_base: bytes.as_ptr().cast_mut().cast(),
+            iov_len: bytes.len(),
+        };
+        // SAFETY: `part` names the readable range of `bytes` for the duration of the call, and the call reads that range alone.
+        let wrote = unsafe { libc::pwritev2(out, &part, 1, -1, libc::RWF_NOWAIT) };
+        match (usize::try_from(wrote), io::Error::last_os_error()) {
+            (Ok(0), _) => return Sent::Failed,
+            (Ok(wrote), _) => return Sent::Wrote(wrote),
+            (Err(_), error) if retried(&error) => return Sent::Full,
+            (Err(_), error) if error.raw_os_error() != Some(libc::EOPNOTSUPP) => {
+                return Sent::Failed;
+            }
+            _ => {}
+        }
+        let flags = libc::O_NONBLOCK | libc::O_NOCTTY;
+        let again = format!("/proc/self/fd/{out}");
+        match OpenOptions::new()
+            .append(true)
+            .custom_flags(flags)
+            .open(again)
+        {
+            Ok(file) => *own = Some(file),
+            Err(_) => return Sent::Failed,
+        }
+    }
+    match own.as_mut().map(|file| file.write(bytes)) {
+        Some(Ok(wrote)) if wrote > 0 => Sent::Wrote(wrote),
+        Some(Err(error)) if retried(&error) => Sent::Full,
+        _ => Sent::Failed,
+    }
+}
+
+/// `wait` sets one poll budget for all lines. Each poll event permits one write attempt of at most `PIPE_BUF` bytes. The return value counts each line with at least one byte written, including a partially written final line.
 pub(crate) fn written_until(out: libc::c_int, lines: &[String], wait: Duration) -> usize {
     let began = Instant::now();
+    let mut own = None;
     for (whole, line) in lines.iter().enumerate() {
         let text = format!("{line}\n");
         let mut left = text.as_bytes();
+        let taken = |left: &[u8]| whole + usize::from(left.len() < text.len());
         while !left.is_empty() {
             let room = wait.saturating_sub(began.elapsed());
+            if room.is_zero() {
+                return taken(left);
+            }
             match super::tools::polled(out, libc::POLLOUT, room) {
                 Ok(true) => {}
-                Ok(false) if !room.is_zero() => continue,
-                _ => return whole,
+                Ok(false) => continue,
+                Err(_) => return taken(left),
+            }
+            #[cfg(test)]
+            if let Some(mut between) = POLLED.take() {
+                between();
+                POLLED.set(Some(between));
             }
             let most = &left[..left.len().min(libc::PIPE_BUF)];
-            // SAFETY: `most` is readable for `most.len()` bytes through the call, and `write` reads that range alone.
-            let wrote = unsafe { libc::write(out, most.as_ptr().cast(), most.len()) };
-            match usize::try_from(wrote) {
-                Ok(wrote) if wrote > 0 => left = &left[wrote..],
-                _ => return whole,
+            match sent(out, &mut own, most) {
+                Sent::Wrote(wrote) => left = &left[wrote..],
+                Sent::Full => std::thread::sleep(room.min(Duration::from_millis(1))),
+                Sent::Failed => return taken(left),
             }
         }
     }
     lines.len()
 }
-
-/// In a harness, `unwound` passes every line to `kept` and returns an empty vector. Otherwise it returns the suffix starting with the first incomplete line, including any prefix already written to stderr.
 fn unwound(mut lines: Vec<String>) -> Vec<String> {
     if harness() {
         for line in &lines {
