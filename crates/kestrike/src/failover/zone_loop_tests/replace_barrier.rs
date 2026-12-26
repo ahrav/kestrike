@@ -2579,6 +2579,40 @@ fn restarted_behind_a_committed_flip() -> (Cell, Lost, InstanceId) {
 }
 
 #[test]
+fn a_leftover_detach_whose_clock_reads_a_tick_past_its_survey_waits_for_a_tick_that_reads_inside() {
+    let (mut cell, lost, owner) = restarted_behind_a_committed_flip();
+    cell.stall_us = Some(cell.bounds.config().tick_us);
+    for tick in 0..6 {
+        let late = turn(&mut cell);
+        assert_eq!(late.detaches, [], "tick {tick}");
+    }
+    assert_eq!(record_of(&cell, lost.active).state, VolumeState::Retired);
+    assert!(attached(&cell, lost.active).contains(&owner));
+    cell.stall_us = Some(0);
+    let sent = turn(&mut cell);
+    assert_eq!(sent.detaches, [(lost.active, owner)]);
+    assert!(!attached(&cell, lost.active).contains(&owner));
+}
+
+#[test]
+fn a_fence_s_detach_whose_clock_reads_a_tick_past_its_survey_waits_for_a_tick_that_reads_inside() {
+    let (mut cell, lost) = flip_tick();
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.attach(lost.active, owner);
+    cell.stall_us = Some(cell.bounds.config().tick_us);
+    for tick in 0..3 {
+        let late = turn(&mut cell);
+        assert_eq!(late.detaches, [], "tick {tick}");
+        let overrun = Some(Verdict::Wait(Reason::Overrun));
+        assert_eq!(verdict(&late), overrun, "tick {tick}");
+    }
+    assert!(attached(&cell, lost.active).contains(&owner));
+    cell.stall_us = Some(0);
+    let sent = turn(&mut cell);
+    assert_eq!(sent.detaches, [(lost.active, owner)]);
+}
+
+#[test]
 fn a_volume_whose_record_does_not_decode_leaves_the_leftover_detach_of_a_later_volume_running() {
     let (mut cell, lost, owner) = restarted_behind_a_committed_flip();
     let foreign = VolumeId::new("vol-00").unwrap();
