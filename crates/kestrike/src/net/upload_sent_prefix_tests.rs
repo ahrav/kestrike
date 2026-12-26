@@ -4,7 +4,7 @@
 //!
 //! Each case drives one upload core over a client namespace with no network. `ready_core` brings the upload to `Ready` under a grant above its fragment count, the case supplies fragments and stages them through `data`, and it reports a frame unsent where the transport is said to leave it. The count shows in the receipts the core takes: `receive` answers `false` for a PUT ACK whose index lies above it.
 //!
-//! The closure the cases give `data` takes every frame and stages none, and no report follows it unless the case makes one. That is what the client's send closure does for a DATA frame that fails to encode, so every receipt taken here is taken past such a frame: the count runs high there, never low. The last cases follow an upload with no reply of the owner behind its sends to the retry that finds its resends spent, where the count decides what the upload does: with every fragment counted as sent, such a frame's among them, it sends nothing and waits for its deadline or a late receipt; one fragment short of its count, it asks with PUT CANCEL and gives back the slots it held.
+//! The closure the cases give `data` takes every frame and stages none, and no report follows it unless the case makes one. That is what the client's send closure does for a DATA frame that fails to encode, so every receipt taken here is taken past such a frame: the count runs high there, never low. One case follows such a frame, with no report and no reply of the owner behind it, through its resends to the upload's deadline. The last cases follow an upload with no reply of the owner behind its sends to the retry that finds its resends spent under a deadline far behind it, where the count decides what the upload does: with every fragment counted as sent it sends nothing and waits for its deadline or a late receipt; one fragment short of its count, it asks with PUT CANCEL and gives back the slots it held.
 
 use crate::storage::EngineBudget;
 use crate::storage::owner_fixture::arena;
@@ -66,18 +66,22 @@ impl Run<'_, '_> {
         self.core.receive(self.requests, SESSION, &ack, now_us)
     }
 
-    /// The upload's retry time `retry` intervals behind its first: a tick, and a poll whose send takes every control frame. Returns the kinds of the frames sent, the upload's outcome, and how many source slots hold a fragment.
-    fn retry(&mut self, retry: u64) -> (Vec<Kind>, Option<UploadOutcome>, usize) {
-        let now = RETRY_AT_US + retry * RETRY_US;
-        self.core.tick(self.requests, now);
+    /// One turn of the upload at `now_us`: a tick, and a poll whose send takes every control frame. Returns the kinds of the frames sent, the upload's outcome, and how many source slots hold a fragment.
+    fn turn(&mut self, now_us: u64) -> (Vec<Kind>, Option<UploadOutcome>, usize) {
+        self.core.tick(self.requests, now_us);
         let mut kinds = Vec::new();
-        self.core.poll(self.requests, now, 8, |_, header| {
+        self.core.poll(self.requests, now_us, 8, |_, header| {
             kinds.push(header.kind);
             true
         });
         let slots = self.core.slots().iter();
         let held = slots.filter(|slot| slot.piece().is_some()).count();
         (kinds, self.core.outcome(self.requests, self.id), held)
+    }
+
+    /// The turn at the upload's retry time `retry` intervals behind its first.
+    fn retry(&mut self, retry: u64) -> (Vec<Kind>, Option<UploadOutcome>, usize) {
+        self.turn(RETRY_AT_US + retry * RETRY_US)
     }
 }
 
@@ -176,24 +180,21 @@ fn the_count_stands_across_the_release_and_the_reuse_of_a_slot() {
     });
 }
 
-/// The core's boundary for a DATA frame the client could not encode: the send closure takes the frame and stages none, and no report follows. With no reply of the owner behind it, the upload asks with its PREPARE at each of its resends. The frame counts as sent, so the retry behind the last resend sends nothing, decides nothing and keeps the fragment's slot, and the deadline finds the upload `Unknown`, the outcome of an upload a send may have reached. The frame the send took causes no definite failure.
+/// The core's boundary for a DATA frame the client could not encode: the send closure takes the frame and stages none, and no report follows. With no reply of the owner behind it, the upload asks with its PREPARE at each retry of its budget, undecided. The case places the retry behind the last resend at the upload's deadline, which finds the upload `Unknown`, the outcome of an upload a send may have reached, and frees the fragment's slot. The frame the send took causes no definite failure.
 #[test]
 fn a_frame_taken_with_no_report_and_no_reply_behind_it_ends_unknown() {
     run(8, 1, |run| {
         run.supply(0);
         assert_eq!(run.send().len(), 1, "the send takes the one frame");
-        let retries: Vec<_> = (0..=ATTEMPTS + 1).map(|retry| run.retry(retry)).collect();
+        let first_us = DEADLINE_US - (ATTEMPTS + 1) * RETRY_US;
+        let turns: Vec<_> = (0..=ATTEMPTS + 1)
+            .map(|retry| run.turn(first_us + retry * RETRY_US))
+            .collect();
         let mut expected = vec![(vec![Kind::PutPrepare], None, 1); ATTEMPTS as usize + 1];
-        expected.push((vec![], None, 1));
+        expected.push((vec![], Some(UploadOutcome::Unknown), 0));
         assert_eq!(
-            retries, expected,
-            "a PREPARE at each retry of its budget, then nothing, undecided and holding its slot"
-        );
-        run.core.tick(run.requests, DEADLINE_US);
-        assert_eq!(
-            run.core.outcome(run.requests, run.id),
-            Some(UploadOutcome::Unknown),
-            "`Unknown` at its deadline"
+            turns, expected,
+            "a PREPARE at each retry of its budget, undecided, then `Unknown` at its deadline"
         );
     });
 }
