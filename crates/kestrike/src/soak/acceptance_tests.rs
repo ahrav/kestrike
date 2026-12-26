@@ -3889,7 +3889,7 @@ impl Drop for Lingering {
     fn drop(&mut self) {
         let thread = std::thread::current();
         *self.closing.lock().unwrap() = Some(thread.name().unwrap_or("unnamed").to_owned());
-        let _ = self.gate.recv_timeout(Duration::from_secs(10));
+        let _ = self.gate.recv();
         self.closed.store(true, Ordering::SeqCst);
     }
 }

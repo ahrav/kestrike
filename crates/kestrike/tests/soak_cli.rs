@@ -798,9 +798,18 @@ fn a_standard_stream_whose_reader_has_stopped_leaves_each_run_its_exit_status_at
     let mut help = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
     help.env_clear().arg("--help");
     let usage = usage_rows().map(|(row, command)| (row, command, 2));
+    struct Held {
+        row: &'static str,
+        expected: i32,
+        reader: std::io::PipeReader,
+        child: std::process::Child,
+        started: Instant,
+        ended: Option<std::process::ExitStatus>,
+        running: Duration,
+    }
     let mut held: Vec<_> = (usage.into_iter())
         .chain([("help", help, 3)])
-        .map(|(row, mut command, status)| {
+        .map(|(row, mut command, expected)| {
             let (reader, writer) = stalled();
             let started = Instant::now();
             // The help text goes to standard output, and the line of every other row to standard error.
@@ -814,42 +823,54 @@ fn a_standard_stream_whose_reader_has_stopped_leaves_each_run_its_exit_status_at
                 .stderr(error)
                 .spawn()
                 .unwrap();
-            (row, status, reader, child, started)
+            Held {
+                row,
+                expected,
+                reader,
+                child,
+                started,
+                ended: None,
+                running: Duration::ZERO,
+            }
         })
         .collect();
-    let mut ended = vec![None; held.len()];
-    let mut running = vec![Duration::ZERO; held.len()];
-    while ended.iter().any(Option::is_none) {
+    while held.iter().any(|run| run.ended.is_none()) {
         std::thread::sleep(Duration::from_millis(50));
         let mut overdue = false;
-        for (index, (_, _, _, child, started)) in held.iter_mut().enumerate() {
-            if ended[index].is_none() {
-                ended[index] = child.try_wait().unwrap();
-                if ended[index].is_none() {
-                    running[index] = started.elapsed();
-                    overdue |= running[index] > bound + Duration::from_secs(15);
-                }
+        for run in held.iter_mut().filter(|run| run.ended.is_none()) {
+            // The clock is read ahead of the status, so a run counts as inside its write only up to an instant
+            // at which this read then showed it running.
+            let seen = run.started.elapsed();
+            run.ended = run.child.try_wait().unwrap();
+            if run.ended.is_none() {
+                run.running = seen;
+                overdue |= seen > bound + Duration::from_secs(15);
             }
         }
         if overdue {
             let mut inside = Vec::new();
-            for (index, (row, _, _, child, _)) in held.iter_mut().enumerate() {
-                if ended[index].is_none() {
-                    child.kill().unwrap();
-                    child.wait().unwrap();
-                    inside.push(format!("{row} {:?} behind its start", running[index]));
-                }
+            for run in held.iter_mut().filter(|run| run.ended.is_none()) {
+                run.child.kill().unwrap();
+                run.child.wait().unwrap();
+                inside.push(format!("{} {:?} behind its start", run.row, run.running));
             }
             panic!("still inside its final write: {inside:?}");
         }
     }
-    for (index, (row, expected, mut reader, _, _)) in held.into_iter().enumerate() {
-        let status = ended[index].expect("each run ended");
+    for run in held {
+        let Held {
+            row,
+            expected,
+            mut reader,
+            ended,
+            running,
+            ..
+        } = run;
+        let status = ended.expect("each run ended");
         assert_eq!(status.code(), Some(expected), "{row}: {status}");
         assert!(
-            running[index] + margin >= bound,
-            "{row}: the premise: the run was last seen inside its write {:?} behind its start",
-            running[index]
+            running + margin >= bound,
+            "{row}: the premise: the run was last seen inside its write {running:?} behind its start"
         );
         let mut left = Vec::new();
         reader.read_to_end(&mut left).unwrap();

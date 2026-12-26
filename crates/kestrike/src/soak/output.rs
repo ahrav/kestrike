@@ -69,7 +69,7 @@ pub(super) struct Descriptor {
     nowait: Option<bool>,
     empties: bool,
     #[cfg(test)]
-    ahead: Option<Ahead>,
+    ahead: std::cell::RefCell<Option<Ahead>>,
     // Rust drops fields in declaration order, so `file` closes before `_lock` does.
     _lock: Option<OwnerLockShare>,
 }
@@ -80,6 +80,7 @@ pub(super) enum Attempt {
     Kind,
     Emptying,
     Part,
+    Wait,
 }
 
 #[cfg(test)]
@@ -97,7 +98,7 @@ impl Descriptor {
             nowait: None,
             empties: false,
             #[cfg(test)]
-            ahead: AHEAD.take(),
+            ahead: std::cell::RefCell::new(AHEAD.take()),
             _lock: None,
         }
     }
@@ -111,8 +112,8 @@ impl Descriptor {
     }
 
     #[cfg(test)]
-    fn reached(&mut self, attempt: Attempt) -> std::io::Result<()> {
-        match &mut self.ahead {
+    fn reached(&self, attempt: Attempt) -> std::io::Result<()> {
+        match &mut *self.ahead.borrow_mut() {
             Some(ahead) => ahead(attempt),
             None => Ok(()),
         }
@@ -202,6 +203,8 @@ impl Output for Descriptor {
                 return Ok(false);
             }
             let wait = i32::try_from(left.as_millis().saturating_add(1)).unwrap_or(i32::MAX);
+            #[cfg(test)]
+            self.reached(Attempt::Wait)?;
             match self.polled(wait) {
                 Ok(true) => return Ok(true),
                 Ok(false) => {}
