@@ -182,8 +182,10 @@ the device acceptance record, so no hold stands on that record's refusal.
   nothing. Take it only where that file did not exist before the run, nothing but the run wrote it, and its bytes
   were kept with the run's record as soon as the run exited: neither form of the report names its run, so an
   output whose file another writer could have written routes nothing. The run's record shows the first of the
-  three where its redirection ran in a shell with `noclobber` set (`set -C`), under which `>` creates the file
-  or fails; an output whose record does not show it routes nothing. An output is
+  three where its redirection wrote to a directory that was made for that run alone and ran in a shell with
+  `noclobber` set (`set -C`), under which `>` refuses an existing regular file; an output whose record does not
+  show both routes nothing. A redirection that the shell refuses starts no run: its status 1 is the shell's and
+  not the mode's, and it routes nothing. An output is
   evidence of one run on one host in one boot. Record with it the command, its exit status, its standard error,
   the redirection that captured its standard output,
   and the instance ID and boot ID of the host it ran on, read on that host from
@@ -197,9 +199,10 @@ the device acceptance record, so no hold stands on that record's refusal.
   two boot ID reads of the run's session are what ties it to its boot. An output recorded without one of
   those two reads, or with two reads that differ, routes nothing. Each read of the two paths, in the run's
   session and in this step's, counts only where `findmnt -n -o TARGET,FSTYPE -T <path>`, run in that session,
-  prints the target `/sys` with the type `sysfs` for the tag's path and the target `/proc` with the type
-  `proc` for the boot ID's. A mount that covers either path prints its own target, and a read behind it is not
-  shown to be the kernel's: it counts as a read that was not made. Hold the
+  prints one line, which holds the target `/sys` with the type `sysfs` for the tag's path and the target `/proc`
+  with the type `proc` for the boot ID's. A mount that covers either path prints its own target, and a mount
+  that stands on `/sys` or `/proc` itself prints a second line. A read behind no line, another line or more than
+  one line is not shown to be the kernel's: it counts as a read that was not made. Hold the
   instance to the `instance` that the `hosts` row of `{directory_file}` on `{reconciler_host}` gives for the
   host the shard record's owner names, and both IDs to the record's first line where one was
   printed. Where the directory gives no such row or the file cannot be read, the output routes nothing.
