@@ -2036,7 +2036,12 @@ What the read does not see:
     this instance and of another boot than the running one, as a reboot leaves it in a state directory that it
     keeps, whichever volume, address or ENI it names. No bind of this boot wrote it, and a release is the one way
     on: over such a record the Rollback's command restores no device and writes no driver, override or network
-    state. Keep every other bind, release and client start off `{bind_state_dir}` from the read until that command
+    state. Have it vouched first, by whoever can restore or maintain the directory, that the directory, its
+    record and the device's assignment stand unreplaced from that read through the release's return, with no
+    restore and no maintenance of them in between: the release names the directory and acts on the record it
+    then finds, which a restore can have put there with no bind and no release. Where that vouch is not given,
+    leave the record as it stands, run no release and escalate to `{escalation_owner}` with the read's output.
+    Keep every other bind, release and client start off `{bind_state_dir}` from the read until that command
     has returned, and run it under the conditions the Rollback sets ahead of every release, as the next command of
     that shell:
     `kestrike-bind --release --state-dir {bind_state_dir}`, with `--other-state-dir {other_state_dir}` for each
@@ -2258,7 +2263,9 @@ What the read does not see:
     prints `RecordChanged`, run no release again from this item and escalate to `{escalation_owner}` with its
     output, since another bind's record may stand in the directory by then. Only behind a release that
     returned within step 4's wait, printed `released` and exited 0, start again at step 1, whatever its read
-    had printed; a release with no confirmed return within that wait starts nothing, also where it prints
+    had printed: that release and the new bind act on this host's controller alone and show nothing of another
+    host that serves the volume, as step 4 states. A release with no confirmed return within that wait starts
+    nothing, also where it prints
     `released` and exits 0 later, and stands with step 4's escalation. Where the attach behind the new bind prints
     this line again, run no second release and escalate to `{escalation_owner}` with both outputs.
   - `kestrike-bind: instance metadata: <error>`, with exit 1, for a bind that takes the ENI: the tool could not open
