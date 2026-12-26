@@ -269,8 +269,13 @@ impl Dispatch {
     }
 
     /// Pass the normalized witness text used for generation. TLC step and recipe checks compare
-    /// only the argument following the first `--step`. A replay of a family that binds traces is refused where it
-    /// carries a setting, a mutation, a recipe or extra text, or declares a violation, a depth or a lasso.
+    /// only the argument following the first `--step`.
+    ///
+    /// # Errors
+    ///
+    /// `command` propagates the refusals of `family_checks` and of the family's `argv`, and refuses a `tlc` argv that
+    /// drops the case's step or recipe. `command` refuses a replay that binds committed traces when the replay carries
+    /// a setting, a mutation, a recipe or extra text, or declares a violation, a depth or a lasso.
     pub fn command(
         &self,
         case: &Case,
@@ -281,7 +286,7 @@ impl Dispatch {
     ) -> Result<Vec<OsString>, Refusal> {
         let family = self.family_checks(case)?;
         if case.fields().command == Command::Replay
-            && matches!(family.binds_traces, Traces::Bound(_))
+            && matches!(self.binding(family, case), Traces::Bound(_))
         {
             unaltered(case)?;
         }

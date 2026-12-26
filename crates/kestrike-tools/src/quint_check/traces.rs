@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use super::dispatch::DETECT_WITNESS_REPLAY;
+use super::dispatch::{DETECT_WITNESS_REPLAY, Family};
 use super::{Case, Command, Dispatch, Expected, Refusal};
 use crate::fixtures::close;
 use crate::json::{self, Integer, Object, Value};
@@ -152,6 +152,17 @@ pub enum Traces {
 }
 
 impl Dispatch {
+    /// `family` must own `case`.
+    pub(super) fn binding(&self, family: &Family, case: &Case) -> Traces {
+        if case.fields().name != DETECT_WITNESS_REPLAY {
+            return family.binds_traces;
+        }
+        match self.registered("detect").map(|detect| detect.binds_traces) {
+            Some(bound @ Traces::Bound(_)) => bound,
+            _ => Traces::Pending,
+        }
+    }
+
     /// For non-replay cases, `replay_traces` returns `Ok(None)` before family lookup. A replay named
     /// [`DETECT_WITNESS_REPLAY`] takes its declaration from the `Bound` function of the family
     /// registered as `detect`, whatever family owns the case.
@@ -169,15 +180,7 @@ impl Dispatch {
             return Ok(None);
         }
         let family = self.family_checks(case)?;
-        let traces = if f.name == DETECT_WITNESS_REPLAY {
-            match self.registered("detect").map(|detect| detect.binds_traces) {
-                Some(bound @ Traces::Bound(_)) => bound,
-                _ => Traces::Pending,
-            }
-        } else {
-            family.binds_traces
-        };
-        match traces {
+        match self.binding(family, case) {
             Traces::None => Ok(None),
             Traces::Pending => Err(Refusal(format!(
                 "{}: the {} replay requires committed traces",
