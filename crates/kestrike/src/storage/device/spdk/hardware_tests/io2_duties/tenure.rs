@@ -340,6 +340,10 @@ fn seed<S: Store, L: WatermarkLog>(
 /// directory that `local`'s lock holds, and the lane thread can own its client. No client reaches the owner: the tenure
 /// drops the peer's end of its link.
 ///
+/// `stop` is read from the first serving turn on. One that is set while the tenure opens waits for that turn, at most
+/// `PATIENCE_US` from the recovery's start, and the tenure then stops clean. An open cut short there could leave its
+/// volume with the rig.
+///
 /// Each serving turn calls `watch` behind the duties' turn, on this thread. `watch` does bounded work and never waits,
 /// as [`serve`](crate::host::serve) asks of its hook: the owner takes no turn and reads no stop meanwhile.
 ///
