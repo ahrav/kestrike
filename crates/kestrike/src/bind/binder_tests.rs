@@ -461,9 +461,15 @@ fn a_bind_beside_a_held_owner_lock_refuses_by_the_lock_ahead_of_a_standing_recor
     fs::write(&record, "no record\n").unwrap();
     let held = OwnerLock::acquire(&fixture.state_dir()).unwrap();
     let refusal = bind_volume(&binder, UNLISTED, ALLOWLISTED).unwrap_err();
+    let bare = |error: &io::Error| {
+        error.kind() == io::ErrorKind::WouldBlock
+            && error.raw_os_error().is_none()
+            && error.get_ref().is_none()
+    };
     assert!(
-        matches!(&refusal, BindError::Lock(error) if error.kind() == io::ErrorKind::WouldBlock),
-        "{refusal:?}"
+        matches!(&refusal, BindError::Lock(error) if bare(error)),
+        "a held lock refuses with the kind `WouldBlock` alone, with no error number and no \
+         inner error: {refusal:?}"
     );
     drop(held);
     let refusal = bind_volume(&binder, UNLISTED, ALLOWLISTED).unwrap_err();

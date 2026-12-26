@@ -2697,7 +2697,7 @@
              "(true, true) => \"none\".to_owned(), (true, false) => \"unread\".to_owned(),": 1,
              "BindError::Lock(held) if contended(held) => {": 1,
              "IdentityError::InotifyInstance(errno) => {": 1,
-             "Slip::of(": 67,
+             "Slip::of(": 66,
              "parts.push((": 4}},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "docs/runbooks/failover/RB-bind-volume.md",

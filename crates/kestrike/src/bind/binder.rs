@@ -760,8 +760,6 @@ fn canonical_where(
 /// `PermissionDenied` error with the [`PathFault`] of that check; a failed
 /// directory creation returns an error of the creation error's kind that
 /// holds the creation error.
-/// For a failed path check, the message states the rule's owner, write-bit
-/// and file system type requirements for the failing component.
 pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     let trusted = Trusted::read(owner)?;

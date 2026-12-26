@@ -723,7 +723,8 @@ resolve, or that is no directory; a manifest
 that is absent, a symbolic link or behind more links than the kernel
 follows, a directory or another entry that is no regular file, below an entry that is no
 directory or named with a trailing separator, denied permission at its
-open, file system type read, `fstat` or read, not UTF-8, owned by another
+open, file system type read, `fstat` or read, not UTF-8, longer than
+1,048,576 bytes, owned by another
 user than root or writable by others, or whose line the parser refuses,
 while another error of its open, file system type read, `fstat` or read
 prints the failed call and its error as the cause and a manifest on a file

@@ -254,6 +254,8 @@ const FRESH: &str = "name a --state-dir that root alone owns and can write, and 
 
 const HELD: &str = "give --state-dir the directory that holds this binding's record, where that is another one; where it is this one, escalate with this output to the owner of the host's bindings, and change no entry on the way to it";
 
+const UNREAD: &str = "where this is the state directory of this volume, escalate with this output to the owner of the host's bindings, and name no other directory in its place: its record and its lock were not read; where another directory was meant, give that one";
+
 fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<Slip> {
     let named = match release {
         true => HELD,
@@ -285,6 +287,10 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
         false => "name the --state-dir by an absolute path whose links all resolve",
     };
     let unresolved = format!("the path of the state directory {dir} does not resolve at {path}");
+    let unread = |released: &'static str| match release {
+        true => released,
+        false => UNREAD,
+    };
     match refusal.fault() {
         StateDirFault::Untrusted(PathFault::Owner(uid)) => Slip::of(
             format!("{at} is owned by user {uid}, and the tool admits root alone"),
@@ -325,11 +331,14 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
                 "{unresolved}: the read of its canonical form, of the current directory or of a \
                  link's target answered {error}"
             ),
-            resolved,
+            match error.kind() {
+                io::ErrorKind::NotFound => resolved,
+                _ => unread(resolved),
+            },
         ),
         StateDirFault::Unexamined(_, error) => Slip::of(
             format!("{at} could not be opened, or its file system type or metadata read: {error}"),
-            named,
+            unread(named),
         ),
         StateDirFault::Untrusted(PathFault::Unresolved) => Slip::of(
             format!("{unresolved}: it passes more links than the kernel follows"),
@@ -682,8 +691,9 @@ fn identity_slip(error: &IdentityError, arguments: &Arguments) -> Option<Slip> {
                          limit, and does not tell the two apart"
                     ),
                     format!(
-                        "run the bind again once instances of the user are free, and where the \
-                         refusal stays {ESCALATE}; /proc/sys/fs/inotify/max_user_instances \
+                        "run the bind again once instances of the user are free, stop no \
+                         process for it, and where the refusal stays {ESCALATE}; \
+                         /proc/sys/fs/inotify/max_user_instances \
                          reads the bound, and the descriptors whose link under /proc/<pid>/fd \
                          reads anon_inode:inotify show which processes hold instances \
                          (RB-bind-volume step 3, for a bind of an ebs volume)"
@@ -2160,6 +2170,10 @@ mod tests {
         };
         let failed = io::Error::from_raw_os_error(libc::EIO).to_string();
         let absent = io::Error::from_raw_os_error(libc::ENOENT).to_string();
+        let unread = "where this is the state directory of this volume, escalate with this output \
+                      to the owner of the host's bindings, and name no other directory in its \
+                      place: its record and its lock were not read; where another directory was \
+                      meant, give that one";
         assert_eq!(
             unexamined("/run", PathFault::Unread, libc::EIO, false),
             [
@@ -2168,12 +2182,17 @@ mod tests {
                     "kestrike-bind: cause: /run, on the way to the state directory /run/kb, could \
                      not be opened, or its file system type or metadata read: {failed}"
                 ),
-                format!("kestrike-bind: remedy: {FRESH}"),
+                format!("kestrike-bind: remedy: {unread}"),
             ]
         );
         assert_eq!(
             unexamined("/run", PathFault::Unread, libc::EIO, true)[2],
             format!("kestrike-bind: remedy: {HELD}")
+        );
+        assert_eq!(
+            unexamined(STATE, PathFault::Unresolved, libc::EIO, false)[2],
+            format!("kestrike-bind: remedy: {unread}"),
+            "a bind whose path's resolution answered another error than a missing entry"
         );
         let resolved = "name the --state-dir by an absolute path whose links all resolve";
         assert_eq!(
@@ -2198,7 +2217,7 @@ mod tests {
             &[FRESH],
         );
         let below_a_file = io::Error::from_raw_os_error(libc::ENOTDIR).to_string();
-        for (release, remedy) in [(false, resolved), (true, "whose links all resolve")] {
+        for (release, remedy) in [(false, unread), (true, "whose links all resolve")] {
             assert_slip(
                 &unexamined(STATE, PathFault::Unresolved, libc::ENOTDIR, release),
                 "kestrike-bind: /run/kb: Not a directory (os error 20)",
@@ -2305,7 +2324,8 @@ mod tests {
             ),
             (
                 bind_request(&[]),
-                "name a --state-dir that root alone owns and can write",
+                "where this is the state directory of this volume, escalate with this output to \
+                 the owner of the host's bindings, and name no other directory in its place",
             ),
         ];
         for (arguments, remedy) in rows {
@@ -2313,6 +2333,10 @@ mod tests {
             let slip = slip.expect("premise: a slip for a directory that could not be opened");
             assert_eq!(slip.cause, cause);
             assert!(slip.remedy.starts_with(remedy), "{slip:?}");
+            assert!(
+                !slip.remedy.contains("creates"),
+                "a directory whose record was not read is no directory to make anew: {slip:?}"
+            );
         }
     }
 
@@ -3751,7 +3775,7 @@ mod tests {
                  this process's own descriptor limit, and does not tell the two apart",
             ],
             &[
-                "run the bind again once instances of the user are free",
+                "run the bind again once instances of the user are free, stop no process for it",
                 escalate,
                 "/proc/sys/fs/inotify/max_user_instances reads the bound",
                 "anon_inode:inotify",
