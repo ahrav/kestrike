@@ -2024,9 +2024,8 @@ fn a_hello_refused_as_stale_at_a_spent_epoch_retires_nothing() {
     );
 }
 
-/// A page write that ends across a HELLO refused at an exhausted epoch answers every asker but the retired peer. At reply rings of one, peers 0 and 1 each hold a wire INVALIDATE of one entry, and the page write that carries the entry is in flight when peer 1's HELLO finds its epochs spent. The write then completes: the entry is acknowledged once and no pair stays held, peer 1's ring stands empty, which it shows by taking an answer offered to it, and in the turns behind it peer 0 receives its INVALIDATED and peer 1 none.
-#[test]
-fn a_page_write_that_ends_across_a_hello_refused_at_an_exhausted_epoch_answers_no_retired_peer() {
+/// A page write that ends across a HELLO refused at an exhausted epoch answers every asker but the retired peer, once. At reply rings of one, peers 0 and 1 each hold a wire INVALIDATE of one entry, taken in `order`, and the page write that carries the entry is in flight when peer 1's HELLO finds its epochs spent. Both pairs stand held behind the HELLO. With `retry` peer 0 then sends its INVALIDATE again under its session's next sequence, and the receive step alone takes it: the pair count stands. The write then completes: the entry is acknowledged once and no pair stays held, peer 1's ring stands empty, which it shows by taking an answer offered to it, and in the turns behind it peer 0 receives one INVALIDATED and peer 1 none.
+fn a_page_write_ends_across_a_hello_refused_at_an_exhausted_epoch(order: [usize; 2], retry: bool) {
     use crate::net::owner_tests::key;
     use crate::net::put_tests::{fenced_coverage, versions};
     use crate::storage::page_coverage::Cover;
@@ -2034,15 +2033,20 @@ fn a_page_write_that_ends_across_a_hello_refused_at_an_exhausted_epoch_answers_n
         let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
         let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
         scene.owner.install_coverage(fencing).unwrap();
-        let asked = [0, 1].map(|peer| {
+        let invalidate = |scene: &mut Scene<'_, '_>, peer: usize| {
             let frame = scene.frame(peer, Kind::Invalidate, request(1, 1), 5, |header| {
                 header.allocation = 3;
                 header.offset = 5;
             });
             scene.inject(peer, &frame);
-            scene.turns(4);
             frame
-        });
+        };
+        let mut asked = [None; 2];
+        for peer in order {
+            asked[peer] = Some(invalidate(&mut scene, peer));
+            scene.turns(4);
+        }
+        let asked = asked.map(|frame| frame.expect("each peer asked"));
         let entry = (key(5), versions(3, 5));
         let write = scene.owner.cover_begin(None, 0).unwrap().expect("a write");
         assert_eq!(
@@ -2056,6 +2060,25 @@ fn a_page_write_that_ends_across_a_hello_refused_at_an_exhausted_epoch_answers_n
             (1, false),
             "premise: the HELLO retires peer 1"
         );
+        assert_eq!(
+            scene.owner.held_invalidations(),
+            2,
+            "both pairs stand held behind the HELLO"
+        );
+        if retry {
+            let again = invalidate(&mut scene, 0);
+            assert!(
+                again.sequence > asked[0].sequence,
+                "premise: the retry bears a later sequence of peer 0's session"
+            );
+            scene.nets[0].borrow_mut().advance(scene.turn);
+            scene.owner.receive_batch(scene.turn * 100);
+            assert_eq!(
+                scene.owner.held_invalidations(),
+                2,
+                "the retry joins peer 0's own pair"
+            );
+        }
         let mut acknowledged = Vec::new();
         let ended = (scene.owner).cover_end(write.run(&mut client), &mut acknowledged, 0);
         assert!(matches!(ended, Ok(Cover::Done)), "{ended:?}");
@@ -2083,9 +2106,20 @@ fn a_page_write_that_ends_across_a_hello_refused_at_an_exhausted_epoch_answers_n
         assert_eq!(
             answers,
             [vec![asked[0].request], Vec::new()],
-            "peer 0 receives its INVALIDATED and the retired peer none"
+            "peer 0 receives one INVALIDATED of its request and the retired peer none"
         );
     });
+}
+
+#[test]
+fn a_page_write_that_ends_across_a_hello_refused_at_an_exhausted_epoch_answers_no_retired_peer() {
+    a_page_write_ends_across_a_hello_refused_at_an_exhausted_epoch([0, 1], false);
+}
+
+/// The retiring peer asked first, so its pair, which the HELLO leaves under no asker, stands ahead of peer 0's in the held list when peer 0 asks again.
+#[test]
+fn an_asker_s_retry_behind_a_hello_refused_at_an_exhausted_epoch_is_answered_once() {
+    a_page_write_ends_across_a_hello_refused_at_an_exhausted_epoch([1, 0], true);
 }
 
 #[test]
