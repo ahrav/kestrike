@@ -1071,6 +1071,66 @@ fn a_directory_the_lane_cannot_remove_keeps_no_record_beside_it() {
 }
 
 #[test]
+fn a_join_ends_at_a_shards_entry_that_is_a_link_or_holds_no_directory_and_keeps_a_single_run_s_records()
+ {
+    for (planted, reason) in [
+        ("link", "is a symbolic link"),
+        ("empty", "holds no directory"),
+    ] {
+        let lane = Lane::new();
+        let root = rooted(&lane, false);
+        let held = root.join("held");
+        earlier(&held);
+        let shards = held.join("shards");
+        if planted == "link" {
+            directory(&lane.path("elsewhere"), 0o700);
+            symlink(lane.path("elsewhere"), &shards).expect("the link is made");
+        } else {
+            directory(&shards, 0o700);
+        }
+        let mut command = quint(&lane, &root, &["quint", "join"]);
+        command.env("EVIDENCE", &held);
+        let step = lane.run(command);
+        assert_eq!(step.code, Some(1), "{planted}: {}", shown(&step));
+        assert_eq!(calls(&lane), "", "{planted}");
+        let line = format!(
+            "::error::the Quint join reads each shard's evidence under {shards}, and {shards} \
+             {reason}\n",
+            shards = shards.display()
+        );
+        assert!(step.stderr.ends_with(&line), "{planted}: {}", shown(&step));
+        kept(&held, planted);
+        assert_eq!(read(&held.join("failure.txt")), "earlier\n", "{planted}");
+    }
+}
+
+#[test]
+fn a_run_ends_where_the_start_resolved_no_directory_behind_a_check_that_passed() {
+    let lane = Lane::new();
+    let root = rooted(&lane, false);
+    symlink("absent", root.join("dangling")).expect("the link is made");
+    let held = root.join("dangling/held");
+    let host = host().expect("the launcher builds the tools' binary");
+    let passing = format!(
+        "#!/bin/bash\n[ \"$2 $3\" != 'lane-read evidence' ] || exit 0\nexec {} \"$@\"\n",
+        shell_word(&peak_binary(&host))
+    );
+    executable(&lane.path("passing-tools"), &passing);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command
+        .env("EVIDENCE", &held)
+        .env("STUB_TOOLS", lane.path("passing-tools"));
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    let line = format!(
+        "::error::EVIDENCE cannot be entered at {}, whose earlier records a Quint run removes\n",
+        held.display()
+    );
+    assert!(step.stderr.ends_with(&line), "{}", shown(&step));
+    assert_eq!(calls(&lane), "");
+}
+
+#[test]
 fn a_join_removes_the_failure_of_an_earlier_single_run() {
     let lane = Lane::new();
     let root = rooted(&lane, false);
@@ -1327,7 +1387,7 @@ fn a_run_and_a_join_end_at_an_evidence_directory_inside_a_git_directory() {
                 git(&lane, &work, &[&init[..], &[utf8(&meta)]].concat());
                 let held = meta.join("refs/heads");
                 earlier(&held);
-                directory(&held.join("shards"), 0o700);
+                directory(&held.join("shards/one"), 0o700);
                 let meta = fs::canonicalize(&meta).expect("the Git directory resolves");
                 let reason = format!(
                     "{lead} {} stands in the Git directory {}\n",
@@ -1350,7 +1410,7 @@ fn a_run_and_a_join_end_at_an_evidence_directory_inside_a_git_directory() {
                     _ => (bare.join("worktrees/tree"), "Git directory"),
                 };
                 earlier(&held);
-                directory(&held.join("shards"), 0o700);
+                directory(&held.join("shards/one"), 0o700);
                 let inside = match arm {
                     "inside" => fs::canonicalize(&bare),
                     _ => fs::canonicalize(&held),
@@ -1422,7 +1482,7 @@ fn a_join_ends_at_an_evidence_directory_it_may_not_write() {
             _ => root.join("held"),
         };
         if arm != "unsharded" {
-            directory(&held.join("shards"), 0o700);
+            directory(&held.join("shards/one"), 0o700);
         }
         for kept in JOIN_REMOVES.iter().chain(&JUDGE_WRITES) {
             written(&held.join(kept), "earlier\n");
@@ -1531,7 +1591,7 @@ fn a_join_writes_under_a_linked_ancestor_and_beside_tracked_files_it_leaves() {
     let lane = Lane::new();
     let root = rooted(&lane, false);
     let real = lane.path("real/join");
-    directory(&real.join("shards"), 0o700);
+    directory(&real.join("shards/one"), 0o700);
     symlink("real", lane.path("alias")).expect("the link is made");
     let spelled = lane.path("alias/join");
     let mut command = quint(&lane, &root, &["quint", "join"]);
@@ -1572,7 +1632,7 @@ fn a_join_that_ends_ahead_of_its_report_leaves_no_record_of_an_earlier_join() {
         let lane = Lane::new();
         let root = rooted(&lane, false);
         let evidence = lane.path("evidence");
-        directory(&evidence.join("shards"), 0o700);
+        directory(&evidence.join("shards/one"), 0o700);
         for name in JUDGED {
             written(&evidence.join(name), "an earlier join's\n");
         }
@@ -1615,7 +1675,7 @@ fn a_join_whose_judge_writes_a_report_ends_with_its_reason_or_keeps_the_new_repo
     let lane = Lane::new();
     let root = rooted(&lane, false);
     let evidence = lane.path("evidence");
-    directory(&evidence.join("shards"), 0o700);
+    directory(&evidence.join("shards/one"), 0o700);
     written(&evidence.join("report.json"), "an earlier join's\n");
     let mut refused = quint(&lane, &root, &["quint", "join"]);
     refused
@@ -2009,6 +2069,53 @@ fn the_lane_reads_head_without_an_exported_object_directory_and_ends_at_a_read_t
     }
 }
 
+#[test]
+fn a_process_that_keeps_the_read_of_head_s_output_open_holds_no_lane() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    let held = lane.path("holder");
+    let script = "#!/bin/bash\n[ \"$*\" != 'show-ref --verify --hash HEAD' ] || \
+                  { setsid sleep 45 & echo $! > \"$STUB_HOLDER\"; }\nexec \"$STUB_GIT\" \"$@\"\n";
+    executable(&lane.bin().join("git"), script);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command
+        .env("STUB_GIT", which("git"))
+        .env("STUB_HOLDER", &held);
+    let began = std::time::Instant::now();
+    let step = lane.run(command);
+    let took = began.elapsed();
+    let holder: u32 = read(&held).trim().parse().expect("the holder's ID");
+    signal(holder, libc::SIGKILL);
+    assert_eq!(step.code, Some(0), "{}", shown(&step));
+    assert!(took < Duration::from_secs(30), "{took:?}: {}", shown(&step));
+    assert_eq!(calls(&lane), REACHED);
+}
+
+#[test]
+fn a_read_of_head_that_stalls_ends_the_lane_at_its_deadline_with_the_read_s_name() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    let script = "#!/bin/bash\n[ \"$*\" != 'show-ref --verify --hash HEAD' ] || exec sleep 600\n\
+                  exec \"$STUB_GIT\" \"$@\"\n";
+    executable(&lane.bin().join("git"), script);
+    let mut stalled = quint(&lane, &root, &["quint", "1"]);
+    stalled.env("STUB_GIT", which("git"));
+    let began = std::time::Instant::now();
+    let step = lane.run_within(stalled, Duration::from_secs(150));
+    let took = began.elapsed();
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert!(
+        took >= Duration::from_secs(60),
+        "{took:?}: {}",
+        shown(&step)
+    );
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        "git show-ref --verify --hash HEAD did not end within its 60s deadline\n"
+    );
+    assert_eq!(calls(&lane), "");
+}
+
 /// With an unborn HEAD and a tag named `HEAD`, the lane passes an empty `--revision` argument to
 /// `judge-quint sources`.
 #[test]
@@ -2042,7 +2149,7 @@ fn a_join_lists_tracked_entries_under_each_exported_pathspec_mode() {
         let lane = Lane::new();
         let root = rooted(&lane, false);
         let held = root.join("held");
-        directory(&held.join("shards"), 0o700);
+        directory(&held.join("shards/one"), 0o700);
         let mut join = quint(&lane, &root, &["quint", "join"]);
         join.env("EVIDENCE", &held).env(name, "1");
         let step = lane.run(join);
@@ -2079,7 +2186,7 @@ fn the_lane_s_listing_starts_no_program_that_core_fsmonitor_names() {
         &format!("#!/bin/sh\n: > {}\nexit 1\n", shell_word(&started)),
     );
     let held = root.join("held");
-    directory(&held.join("shards"), 0o700);
+    directory(&held.join("shards/one"), 0o700);
     written(&held.join("report.json"), "tracked\n");
     git(&lane, &root, &["add", "held/report.json"]);
     git(&lane, &root, &["config", "core.fsmonitor", utf8(&monitor)]);
@@ -2197,7 +2304,8 @@ fn each_git_read_of_the_lane_starts_with_lazy_fetch_off() {
     let lane = Lane::new();
     let root = rooted(&lane, true);
     let record = lane.path("lazy");
-    let script = "#!/bin/bash\nprintf '%s %s\\n' \"${GIT_NO_LAZY_FETCH-unset}\" \"$*\" >> \"$STUB_LAZY\"\n\
+    let script = "#!/bin/bash\nprintf '%s %s %s\\n' \"${GIT_NO_LAZY_FETCH-unset}\" \
+                  \"${GIT_ALLOW_PROTOCOL+set}:${GIT_ALLOW_PROTOCOL-}\" \"$*\" >> \"$STUB_LAZY\"\n\
                   exec \"$STUB_GIT\" \"$@\"\n";
     executable(&lane.bin().join("git"), script);
     let mut command = quint(&lane, &root, &["quint", "1"]);
@@ -2221,12 +2329,12 @@ fn each_git_read_of_the_lane_starts_with_lazy_fetch_off() {
         let read = format!("{made}{words}");
         assert!(seen(&read), "{read}: {lines}");
     }
-    let exact = "1 show-ref --verify --hash HEAD";
+    let exact = "1 set: show-ref --verify --hash HEAD";
     assert!(lines.lines().any(|line| line == exact), "{exact}: {lines}");
     assert!(seen(" cat-file -t "), "cat-file -t: {lines}");
     let unswitched: Vec<_> = lines
         .lines()
-        .filter(|line| !line.starts_with("1 "))
+        .filter(|line| !line.starts_with("1 set: "))
         .collect();
     assert!(unswitched.is_empty(), "{unswitched:?}: {lines}");
 }
@@ -2292,7 +2400,7 @@ fn a_run_and_a_join_end_at_a_repository_whose_index_is_missing_beside_a_commit()
         let lane = Lane::new();
         let root = rooted(&lane, false);
         let held = root.join("held");
-        directory(&held.join("shards"), 0o700);
+        directory(&held.join("shards/one"), 0o700);
         written(&held.join("report.json"), "tracked\n");
         git(&lane, &root, &["add", "held/report.json"]);
         let commit = ["commit", "--quiet", "-m", "held"];
@@ -2336,7 +2444,7 @@ fn a_run_and_a_join_end_at_a_missing_index_beside_a_branch_git_cannot_read() {
         let root = rooted(&lane, false);
         git(&lane, &root, &["checkout", "--quiet", "-b", "held"]);
         let held = root.join("held");
-        directory(&held.join("shards"), 0o700);
+        directory(&held.join("shards/one"), 0o700);
         written(&held.join("report.json"), "tracked\n");
         git(&lane, &root, &["add", "held/report.json"]);
         let commit = ["commit", "--quiet", "-m", "held"];
@@ -2474,7 +2582,7 @@ fn the_lane_reads_its_checkout_under_five_exported_variables_that_name_another_r
     assert_eq!(step.code, Some(0), "{}", shown(&step));
     assert_eq!(calls(&lane), REACHED);
     let held = root.join("held");
-    directory(&held.join("shards"), 0o700);
+    directory(&held.join("shards/one"), 0o700);
     let mut join = exported(quint(&lane, &root, &["quint", "join"]));
     join.env("EVIDENCE", &held);
     let step = lane.run(join);

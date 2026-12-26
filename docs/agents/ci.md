@@ -117,7 +117,7 @@ Pull requests and pushes to `main` run, in dependency order:
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it and the tools' binary and sources, the tool
    `select-tests` among them. A held process cannot mount, even in its
-   own user namespace, so the twelve cases of the kernel crate's suite
+   own user namespace, so the twenty-one cases of the kernel crate's suite
    that mount, `MOUNT_CASE` in `scripts/rust-lane.sh`, each take their
    `not run` path held and pass without their bodies.
    The same holds for seven cases of
@@ -6967,11 +6967,28 @@ pull request that cites a mutation report, follow
   other than the ones a relative value starts with, and a tool's own
   `--output` or `--evidence` none. The TLC lane checks its evidence directory
   and the types of its old records before cleaning up or writing evidence.
+  Every lane but `rust-lane.sh toolchains` and `rust-lane.sh herdtools`
+  starts the word `evidence` of the tool `lane-read`
+  ([the lane's reads](tools.md#the-lanes-reads)) ahead of its first write,
+  removal or open under `EVIDENCE`, and ends with exit 2 and one line,
+  `<lane>: <sentence>`, at an `EVIDENCE` whose physical path stands at or
+  under a repository's Git directory or common directory, at a step summary
+  of the evidence directory's own that is a symbolic link, and at a tree it
+  removes that holds a Git directory or a work tree's `.git`, and at an
+  `EVIDENCE` under which a repository above it tracks an entry. A lane whose
+  `EVIDENCE` stands below a work tree needs Git 2.31 for these reads, and
+  Git 2.43 where the repository holds no commit and no index; `rust-lane.sh quint`
+  ends there with exit 1 and its own line. A step ends at a symbolic link
+  left at its log's name, in the place of a write through the link. A lane whose start of the word
+  ends with no sentence, as where the launcher cannot build the tools, ends
+  with that status and leaves `EVIDENCE` as it stands. `toolchains` and
+  `herdtools` start no launcher: a job runs each ahead of the install of
+  the pinned toolchain.
   Each lane that `rust-lane.sh summary` prints, less `rust-lane.sh tlc` and
   `rust-lane.sh quint`, which refuse such a path by checks and lines of
   their own,
-  `rust-lane.sh toolchains`, which a job runs ahead
-  of its lane in the same `EVIDENCE`, and `rust-lane.sh summary` with any
+  `rust-lane.sh toolchains` and `rust-lane.sh herdtools`, which a job runs
+  ahead of its lane in the same `EVIDENCE`, and `rust-lane.sh summary` with any
   word or none behind it end with exit 2 and one line on
   standard error, ahead of their cleanup, of the default summary path inside
   `EVIDENCE`, of `mkdir -p` and of every write, at an
