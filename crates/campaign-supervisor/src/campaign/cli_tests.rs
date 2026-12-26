@@ -447,7 +447,7 @@ fn sweep_status_prints_the_summary_lines_under_its_flag_alone() {
     );
     assert!(matches!(
         execute("sweep-status", &words(&case.root, &["--summary", "--summary"])),
-        Err(Error::Rejected(reason)) if reason == "repeated --summary"
+        Err(Error::Rejected(reason)) if reason == "repeated option --summary"
     ));
     assert!(matches!(
         execute("sweep-status", &words(&case.state, &["--summary"])),
@@ -461,10 +461,11 @@ fn sweep_status_prints_the_summary_lines_under_its_flag_alone() {
 
 /// A refused command line names the word to correct: the option that is
 /// unknown, given twice or left without its value, and the option and the
-/// value of a count that writes none. Each line is refused before the
-/// command reads its root or its state. One text for every such word, as
-/// `each option requires a value` or `count must be unsigned decimal`,
-/// fails a row, and so does a text that names another word of the line.
+/// value of a count or of a length of time that writes none. Each line is
+/// refused before the command reads its root or its state. One text for
+/// every such word, as `each option requires a value` or `count must be
+/// unsigned decimal`, fails a row, and so does a text that names another
+/// word of the line or, for a length of time, no option.
 #[test]
 fn a_refused_option_or_count_names_its_word() {
     let case = Case::new();
@@ -504,6 +505,14 @@ fn a_refused_option_or_count_names_its_word() {
         ("--set", "restarts", "KEY=COUNT"),
     ] {
         let reason = format!("{key} {value} is refused: it takes {takes}");
+        let swept = swept(&case, &[("--profiles", "upload"), (key, value)]);
+        assert!(
+            matches!(&swept, Err(Error::Rejected(found)) if *found == reason),
+            "{reason}: {swept:?}"
+        );
+    }
+    for (key, value) in [("--batch", "5s"), ("--wall", "6O"), ("--for", "-1")] {
+        let reason = format!("{key} {value:?} is no positive number of seconds up to 4294967295");
         let swept = swept(&case, &[("--profiles", "upload"), (key, value)]);
         assert!(
             matches!(&swept, Err(Error::Rejected(found)) if *found == reason),

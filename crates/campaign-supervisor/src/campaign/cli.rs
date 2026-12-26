@@ -160,7 +160,7 @@ impl Args {
                     .insert(flag.to_owned(), "true".into())
                     .is_some()
                 {
-                    return Err(Error::Rejected(format!("repeated {flag}")));
+                    return Err(Error::Rejected(format!("repeated option {flag}")));
                 }
                 rest = next;
                 continue;
@@ -218,6 +218,23 @@ impl Args {
     fn number(&self, key: &str, default: u64) -> Result<u64, Error> {
         Ok(self.count(key)?.unwrap_or(default))
     }
+    /// The length of time `key` is given in seconds, or `None` where the
+    /// line holds no `key`. A length is positive, and may be zero where
+    /// `zero` says so.
+    fn seconds(&self, key: &str, zero: bool) -> Result<Option<Duration>, Error> {
+        self.values
+            .get(key)
+            .map(|given| {
+                let value = given.to_str().unwrap_or("");
+                let length = if zero {
+                    window(value)
+                } else {
+                    crate::sim::seconds(value)
+                };
+                length.map_err(|reason| Error::Rejected(format!("{key} {reason}")))
+            })
+            .transpose()
+    }
     fn settings(&self, canonical: bool) -> Result<BTreeMap<crate::record::Text, u64>, Error> {
         self.settings
             .iter()
@@ -258,11 +275,11 @@ fn decimal(value: &str, canonical: bool) -> Result<u64, &'static str> {
     Ok(count)
 }
 
-fn window(value: &str) -> Result<Duration, Error> {
+fn window(value: &str) -> Result<Duration, String> {
     if value.parse::<f64>() == Ok(0.0) && !value.starts_with('-') {
         return Ok(Duration::ZERO);
     }
-    crate::sim::seconds(value).map_err(Error::Rejected)
+    crate::sim::seconds(value)
 }
 
 fn outside(key: &str, value: impl std::fmt::Display, takes: impl std::fmt::Display) -> Error {
@@ -476,12 +493,7 @@ fn verdict_token(args: &Args) -> Result<Option<&OsString>, Error> {
 /// again through [`in_scope`].
 fn sweep_campaign(command: &str, args: &Args) -> Result<serde_json::Value, Error> {
     let root = rooted(args.required("--root")?)?;
-    let seconds = |key: &str| {
-        args.values
-            .get(key)
-            .map(|v| window(v.to_str().unwrap_or("")))
-            .transpose()
-    };
+    let seconds = |key: &str| args.seconds(key, true);
     match command {
         "sweep-status" => super::seeds::status(&root)?
             .ok_or_else(|| Error::Rejected("the root holds no sweep".into())),
@@ -789,11 +801,7 @@ fn value(command: &str, args: &[OsString]) -> Result<serde_json::Value, Error> {
             crate::custody::Custody::check_root(&root)
                 .map_err(|error| Error::Rejected(error.to_string()))?;
             let watchdog = args
-                .values
-                .get("--watchdog")
-                .map(|v| crate::sim::seconds(v.to_str().unwrap_or("")))
-                .transpose()
-                .map_err(Error::Rejected)?
+                .seconds("--watchdog", false)?
                 .unwrap_or(Duration::from_secs(300));
             if watchdog > Duration::from_secs(86_400) {
                 return Err(Error::Rejected("watchdog exceeds 86400 seconds".into()));
@@ -832,22 +840,12 @@ fn value(command: &str, args: &[OsString]) -> Result<serde_json::Value, Error> {
                     Error::Rejected("dispatch requires a delegated cgroup root, from --cgroup-root or CAMPAIGN_CGROUP_ROOT"
                             .into())
                 })?;
-            let duration = |key: &str| {
-                args.values
-                    .get(key)
-                    .map(|v| crate::sim::seconds(v.to_str().unwrap_or("")))
-                    .transpose()
-                    .map_err(Error::Rejected)
-            };
+            let duration = |key: &str| args.seconds(key, false);
             crate::custody::Custody::check_root(std::path::Path::new(&root))?;
             Action::Dispatch {
                 archive: PathBuf::from(args.required("--archive")?),
                 root: PathBuf::from(root),
-                seconds: args
-                    .values
-                    .get("--for")
-                    .map(|v| window(v.to_str().unwrap_or("")))
-                    .transpose()?,
+                seconds: args.seconds("--for", true)?,
                 max_attempts: args.count("--max-attempts")?,
                 poll: duration("--poll")?.unwrap_or(Duration::from_millis(50)),
                 kill_wait: duration("--kill-wait")?.unwrap_or(Duration::from_secs(5)),

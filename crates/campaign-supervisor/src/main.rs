@@ -332,30 +332,28 @@ mod launcher {
         }
         // `inspect`, `branch`, `explore` and `replay-session` read their
         // first word as the input whatever it holds, so a line that opens
-        // with an option has given the option's name as the input. Each
-        // later refusal of such a line is this one.
+        // with an option has given the option's name as the input. A word
+        // out of place or a missing option of such a line is refused with
+        // this reason.
         let misplaced = positional.filter(|word| dashed(word)).map(|opening| {
             refuse(format!(
                 "{named} stands ahead of the options, and the line opens with {}",
                 opening.to_string_lossy()
             ))
         });
-        let missing = |what: &str| {
-            misplaced
-                .clone()
-                .unwrap_or_else(|| refuse(format!("missing {what}")))
-        };
         // The refusal of a word that stands where an option's name belongs.
         // `swallowed` is the refusal of an earlier option whose value is
         // itself an option's name, which shifts each later word by one.
-        let unplaced = |word: &OsString, swallowed: Option<String>| {
+        // `from_run` says that the line holds `--from-run`, whose forms
+        // take no input ahead of the options.
+        let unplaced = |word: &OsString, swallowed: Option<String>, from_run: bool| {
             if let Some(refusal) = misplaced.clone().or(swallowed) {
                 return refusal;
             }
             let shown = word.to_string_lossy();
             if dashed(word) {
                 refuse(format!("unknown option {shown}"))
-            } else if positional.is_none() && matches!(command, "replay" | "reduce") {
+            } else if positional.is_none() && !from_run && matches!(command, "replay" | "reduce") {
                 refuse(format!(
                     "{shown} stands behind an option, and {named} stands ahead of the options"
                 ))
@@ -367,7 +365,8 @@ mod launcher {
         let mut swallowed = None;
         while let [flag, value, more @ ..] = rest {
             let Some(flag) = flags.iter().find(|known| flag == **known) else {
-                return Err(unplaced(flag, swallowed));
+                let from_run = values.contains_key("--from-run");
+                return Err(unplaced(flag, swallowed, from_run));
             };
             if value.is_empty() {
                 return Err(refuse(format!("{flag} requires a nonempty value")));
@@ -388,9 +387,19 @@ mod launcher {
                 Some(flag) if misplaced.is_none() && swallowed.is_none() => {
                     refuse(format!("{flag} requires a value"))
                 }
-                _ => unplaced(last, swallowed),
+                _ => unplaced(last, swallowed, values.contains_key("--from-run")),
             });
         }
+        // A required option that the line lacks. Where the line opens with
+        // an option, or an option took another's name as its value, that
+        // is the reason: the line may hold the option's name and still
+        // lack it.
+        let missing = |what: &str| {
+            misplaced
+                .clone()
+                .or_else(|| swallowed.clone())
+                .unwrap_or_else(|| refuse(format!("missing {what}")))
+        };
         let mut path = |flag: &str| values.remove(flag).map(PathBuf::from);
         let text = |flag: &str, value: PathBuf| {
             value
@@ -773,6 +782,25 @@ mod launcher {
                           --from-run DIR [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]";
             assert_eq!(super::forms("replay"), replay);
             assert_eq!(super::forms("nosuch"), super::USAGE);
+            // The first form of the usage carries its label, a subcommand
+            // can hold two forms apart from each other, and `replay` opens
+            // the name of `replay-session`.
+            assert_eq!(
+                super::forms("archive"),
+                "usage: campaign sim archive --output DIR [--cargo PATH]"
+            );
+            assert_eq!(
+                super::forms("reduce"),
+                "usage: campaign sim reduce --from-run DIR --output DIR [--artifacts DIR] \
+                 [--run-id ID] [--watchdog SECONDS]\n       campaign sim reduce BUNDLE \
+                 --archive DIR --output DIR [--artifacts DIR] [--run-id ID] [--watchdog \
+                 SECONDS]"
+            );
+            assert_eq!(
+                super::forms("replay-session"),
+                "usage: campaign sim replay-session SESSION --archive DIR [--output DIR] \
+                 [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]"
+            );
             assert_eq!(
                 launcher_args(&words(&["replay", "--from-run", "r", "--archive", "a"])),
                 Err(format!(
@@ -822,6 +850,14 @@ mod launcher {
                 (
                     &["replay", "--from-run", "--artifacts", "x"],
                     "replay: --from-run requires a value, and --artifacts follows it",
+                ),
+                (
+                    &["run", "--archive", "--manifest"],
+                    "run: --archive requires a value, and --manifest follows it",
+                ),
+                (
+                    &["reduce", "--from-run", "r", "out"],
+                    "reduce: out stands where an option belongs",
                 ),
                 (&["archive", "--out", "a"], "archive: unknown option --out"),
                 (

@@ -29,12 +29,15 @@ command that lies outside its range, as `admit --attempts 0` or a
 `--watchdog` above 86400, is refused with a text of its own. A value that
 writes no count is refused with a line that names the option and the
 value, as in `--memory 1G is refused: it takes an unsigned decimal count`
-or `--set restarts=2O is refused: it takes an unsigned decimal count`; a
-value that writes no number of seconds is refused with a line that names
-the value and no option. An option the command does not take, a word
-where an option belongs included, is refused as `unknown option` with the
-word, an option given twice as `repeated option` with it, and an option
-with no word behind it as in `--state requires a value`.
+or `--set restarts=2O is refused: it takes an unsigned decimal count`,
+and so is a value that writes no number of seconds, as in
+`--batch "5s" is no positive number of seconds up to 4294967295`;
+`fuzz` takes its `--for` as a count of seconds. An option the command
+does not take, a word where an option belongs included, is refused as
+`unknown option` with the word, an option given twice as
+`repeated option` with it, and an option with no word behind it as in
+`--state requires a value`. `--set` alone may stand more than once on a
+line; where two of them give one key, the later count stands.
 
 `campaign sim` with no word, or with `--help` alone, prints the forms of
 its subcommands on standard error and exits 2. A `sim` line it refuses
