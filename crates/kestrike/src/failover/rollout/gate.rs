@@ -163,7 +163,7 @@ use crate::failover::records::{
 };
 use crate::failover::report::status::positions;
 use crate::failover::report::{
-    Exit, ExitOperation, ExitStatus, Gauge, HostReport, Restart, VolumeEntry,
+    Exit, ExitOperation, ExitStatus, Gauge, Health, HostReport, Restart, VolumeEntry,
 };
 use crate::failover::rollout::formats::{Family, FormatRefusal, FormatSet, compatible};
 use crate::failover::rollout::grade::{
@@ -582,10 +582,13 @@ pub enum Reason {
     Inventory,
     /// The operator's zone hold stands ([`Inputs::operator`]).
     OperatorHold,
+    /// The fresh report of a restart's host states the health bit `Unhealthy`. The refusal ends on the first tick
+    /// whose fresh report of the host states another health; a transfer off the host passes this check.
+    HostUnhealthy,
 }
 
 impl Reason {
-    pub const COUNT: usize = 40;
+    pub const COUNT: usize = 41;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Rebuilding,
         Self::NoWave,
@@ -627,6 +630,7 @@ impl Reason {
         Self::Owns,
         Self::Inventory,
         Self::OperatorHold,
+        Self::HostUnhealthy,
     ];
 
     /// The reason's place in [`Reason::ALL`]. The exhaustive match binds one of [`Reason::COUNT`] positions per
@@ -673,6 +677,7 @@ impl Reason {
             owns,
             inventory,
             operator_hold,
+            host_unhealthy,
         ] = positions::<{ Self::COUNT }>();
         match self {
             Self::Rebuilding => rebuilding,
@@ -715,6 +720,7 @@ impl Reason {
             Self::Owns => owns,
             Self::Inventory => inventory,
             Self::OperatorHold => operator_hold,
+            Self::HostUnhealthy => host_unhealthy,
         }
     }
 
@@ -4441,6 +4447,9 @@ impl Gate {
         let entry = record.and_then(|record| owner_entry(report, record));
         if !entry.is_some_and(usable) {
             return Err(Reason::OwnerNotServing);
+        }
+        if target(action).is_none() && report.host.health == Some(Health::Unhealthy) {
+            return Err(Reason::HostUnhealthy);
         }
         if self.unwritten(action, observation).is_some() {
             return Err(Reason::Incompatible);
