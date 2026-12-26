@@ -405,13 +405,15 @@ fn each_connect_parks_behind_a_rollback_whose_stop_stays_unproven_and_names_it()
     );
 }
 
-const RUNBOOK: &str = include_str!("../../../../../../docs/runbooks/failover/RB-bind-volume.md");
+const RUNBOOK: &str = "../../docs/runbooks/failover/RB-bind-volume.md";
 
 #[test]
 fn the_bind_runbook_quotes_each_notice_of_a_kept_controller_as_the_park_writes_it() {
     isolated(
         "storage::device::spdk::rollback_tests::the_bind_runbook_quotes_each_notice_of_a_kept_controller_as_the_park_writes_it",
         || {
+            let runbook = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(RUNBOOK);
+            let runbook = std::fs::read_to_string(runbook).unwrap();
             for kept in [Some(Kept::Unproven), Some(Kept::Undetached), None] {
                 let (parking, parked) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
@@ -434,7 +436,7 @@ fn the_bind_runbook_quotes_each_notice_of_a_kept_controller_as_the_park_writes_i
                 let why = parked.recv_timeout(Duration::from_secs(30)).unwrap();
                 let notice = why.lines().next_back().unwrap();
                 let line = format!("`{notice}; custody stays held until the host is contained`");
-                assert_eq!(RUNBOOK.matches(&line).count(), 1, "{kept:?}: {line}");
+                assert_eq!(runbook.matches(&line).count(), 1, "{kept:?}: {line}");
             }
         },
     );
