@@ -1,18 +1,25 @@
 //! A bus fault reaches the native layer's handling only where a registered
-//! error handler claims it, and the SIGBUS action is the native layer's only
-//! behind the first registration.
+//! error handler claims it, and an unclaimed one goes back to the action
+//! that the first registration displaced.
 //!
 //! The environment library's SIGBUS object, `sigbus_handler.o` of
-//! `libspdk_env_dpdk.a`, holds the handler and the two registration calls,
-//! and the one caller that registers in this tree is the construction of an
-//! NVMe PCIe controller, which needs a device. Each case here registers a
-//! handler of its own instead: it builds the fixture `native/bus_fault.c`
-//! with the host's `cc` against the build's checked copies of that archive
-//! and of the log archive it calls, runs the fixture in one mode and reads
-//! what the fixture wrote and how it ended. The link takes the two archives
-//! plainly, so it pulls the SIGBUS object and the log's and no other member
-//! of the native layer: the cases hold the object's handling, and the
-//! load test of the C library holds what a load of the whole layer does.
+//! `libspdk_env_dpdk.a`, holds the handler and the two registration calls.
+//! The one caller that registers in the build this crate links is the
+//! construction of an NVMe PCIe controller, which needs a device, so each
+//! case here registers a handler of its own instead: it builds the fixture
+//! `native/bus_fault.c` with the host's `cc` against the build's checked
+//! copies of that archive and of the log archive it calls, runs the fixture
+//! in one mode and reads what the fixture wrote and how it ended. The link
+//! takes the two archives plainly, so it pulls the SIGBUS object and the
+//! log's and no other member of the native layer: the cases hold the
+//! object's handling, and the load test of the C library holds what a load
+//! of the whole layer does.
+//!
+//! The object sets its SIGBUS action under DPDK's memory lock for read.
+//! The fixture links no DPDK and stands in for the two lock calls, and its
+//! unlock writes `locked` where the action changed between the two. That
+//! line opens what each mode writes, once: the first registration set the
+//! action under the lock, and a second registration set none.
 //!
 //! A fixture that takes a fault which repeats without end ends by its own
 //! alarm after five seconds, which a case reads as another ending than the
@@ -28,56 +35,33 @@ use std::format;
 use std::fs;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
-use std::process::{self, Command};
+use std::process::Command;
 use std::string::String;
 
+use crate::generators_tests::scratch;
 use crate::metadata::checked_name;
 
 /// The number of SIGBUS on Linux for AArch64 and x86-64, the two
 /// architectures the build links for.
 const SIGBUS: i32 = 7;
 
-/// How a run of the fixture ended and what it wrote on standard output.
-#[derive(Debug, PartialEq, Eq)]
-struct Run {
-    /// The exit code, where the fixture exited.
-    code: Option<i32>,
-    /// The signal's number, where a signal ended the fixture.
-    signal: Option<i32>,
-    written: String,
-}
+/// How a run of the fixture ended: its exit code, or the number of the
+/// signal that ended it, and what it wrote on standard output and on
+/// standard error.
+type Ended = (Option<i32>, Option<i32>, String, String);
 
-impl Run {
-    /// A run that wrote `written` and exited 0.
-    fn exited(written: &str) -> Self {
-        Self {
-            code: Some(0),
-            signal: None,
-            written: written.into(),
-        }
-    }
-
-    /// A run that wrote `written` and ended by SIGBUS.
-    fn ended_by_sigbus(written: &str) -> Self {
-        Self {
-            code: None,
-            signal: Some(SIGBUS),
-            written: written.into(),
-        }
-    }
-}
-
-/// Builds the fixture as a binary of this call's own, runs it with `mode`
-/// as its one argument and returns how it ended.
+/// Builds the fixture in a directory of this call's own, runs it with
+/// `mode` as its one argument and returns how it ended.
 ///
 /// # Panics
 ///
 /// Panics where `cc` does not start or does not build the fixture, with
 /// the compiler's words: an install made before the patch that adds
 /// `spdk_pci_claim_error` fails the link here.
-fn ran(mode: &str) -> Run {
+fn ran(mode: &str) -> Ended {
     let out = Path::new(env!("OUT_DIR"));
-    let binary = out.join(format!("bus-fault-{}-{mode}", process::id()));
+    let own = scratch("bus-fault");
+    let binary = own.join("bus-fault");
     let archive = |name: &str| {
         out.join("archives")
             .join(format!("lib{}.a", checked_name(name)))
@@ -100,58 +84,52 @@ fn ran(mode: &str) -> Run {
         .arg(mode)
         .output()
         .expect("the fixture starts");
-    fs::remove_file(&binary).expect("the fixture's binary is removed");
-    Run {
-        code: run.status.code(),
-        signal: run.status.signal(),
-        written: String::from_utf8_lossy(&run.stdout).into_owned(),
-    }
-}
-
-/// A program that links the SIGBUS object and registers no error handler
-/// ends by SIGBUS on its own bus fault, as it does without the object: the
-/// object sets no action at load. An object whose constructor sets the
-/// handler returns from each such fault to the faulting read, and the
-/// fixture then ends by its alarm.
-#[test]
-fn a_bus_fault_with_no_handler_registered_ends_the_program_by_sigbus() {
-    assert_eq!(ran("bare"), Run::ended_by_sigbus(""));
-}
-
-/// Each fault that the registered handler repairs and claims returns into
-/// the read, which reads the repaired page, and the second such fault finds
-/// the native handler still set. A handler that gave SIGBUS back behind a
-/// claimed fault would end the program at its second fault.
-#[test]
-fn a_fault_that_a_registered_handler_claims_returns_into_the_repaired_read() {
-    let written = "claimed\nread 0\nclaimed\nread 0\n";
-    assert_eq!(ran("claiming"), Run::exited(written));
+    fs::remove_dir_all(&own).expect("the fixture's directory is removed");
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (
+        run.status.code(),
+        run.status.signal(),
+        text(&run.stdout),
+        text(&run.stderr),
+    )
 }
 
 /// A fault that the registered handler does not claim goes back to the
 /// action the registration displaced, here the default one: the handler
-/// runs once and the program ends by SIGBUS. A handler that returned from
-/// the fault would call the registered handler again without end.
+/// runs once and the program ends by SIGBUS. A signal handler that returned
+/// from the fault would bring it back to the registered handler, and the
+/// fixture would exit 3.
 #[test]
 fn a_fault_that_no_registered_handler_claims_ends_the_program_by_sigbus() {
-    assert_eq!(ran("declining"), Run::ended_by_sigbus("declined\n"));
+    let written = "locked\ndeclined\n".into();
+    assert_eq!(
+        ran("declining"),
+        (None, Some(SIGBUS), written, String::new())
+    );
 }
 
 /// The action that an unclaimed fault goes back to is the one the program
-/// had set ahead of the registration: the program's own handler runs behind
-/// the registered one. A registration that saved no action would leave the
-/// default one, and the program would end by SIGBUS.
+/// had set ahead of the first registration: the program's own handler runs
+/// behind the registered one. A registration that saved no action would
+/// leave the default one, and the program would end by SIGBUS. The fixture
+/// registers two handlers here, and the second registration saves nothing:
+/// one that saved the action it found, the native handler, would bring the
+/// fault back to the registered handler.
 #[test]
-fn an_unclaimed_fault_runs_the_handler_the_program_set_ahead_of_the_registration() {
-    assert_eq!(ran("displaced"), Run::exited("declined\nown\n"));
+fn an_unclaimed_fault_runs_the_handler_the_program_set_ahead_of_the_first_registration() {
+    let written = "locked\ndeclined\nown\n".into();
+    assert_eq!(ran("displaced"), (Some(0), None, written, String::new()));
 }
 
-/// A claim holds for the one fault it was made in: behind a claimed fault,
-/// a fault that the same handler declines ends the program by SIGBUS. A
-/// claim that outlived its fault would return from the second one without
-/// end.
+/// A fault that the registered handler repairs and claims returns into the
+/// read, which reads the repaired page, and the native handler still
+/// stands at the next fault. The claim holds for that one fault: the next,
+/// which the same handler declines, ends the program by SIGBUS. A signal
+/// handler that gave SIGBUS back behind every fault would end the program
+/// at the second with no call of the registered handler, and a claim that
+/// outlived its fault would bring the second back to it.
 #[test]
-fn a_claim_does_not_outlive_the_fault_it_was_made_for() {
-    let written = "claimed\nread 0\ndeclined\n";
-    assert_eq!(ran("once"), Run::ended_by_sigbus(written));
+fn a_claimed_fault_returns_into_the_repaired_read_and_the_claim_ends_with_it() {
+    let written = "locked\nclaimed\nread 0\ndeclined\n".into();
+    assert_eq!(ran("once"), (None, Some(SIGBUS), written, String::new()));
 }

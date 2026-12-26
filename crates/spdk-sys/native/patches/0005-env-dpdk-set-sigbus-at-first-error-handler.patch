@@ -6,16 +6,21 @@ each registered PCI error handler and returns. Every program that links the
 object therefore loses its own SIGBUS action at load, and a bus fault that
 no registered handler repairs returns to the faulting instruction, which
 faults again: the thread runs one core with no line and no exit status.
-The one caller that registers a handler is the construction of an NVMe
-PCIe controller, so a process that constructs none holds a handler that
-acts on nothing.
+In the build this patch enters, the one caller that registers a handler is
+the construction of an NVMe PCIe controller, so a process that constructs
+none holds a handler that acts on nothing.
 
 The constructor is gone. spdk_pci_register_error_handler sets the action
 at the first registration of the process, by the one sigaction call that
 also saves the action it displaces, under the mutex the signal handler
-takes first: a fault on another thread reads the saved action only once
-that call has returned. The action is set once: a later registration and
-an unregistration leave it as it stands.
+holds. The action is set once: a later registration and an unregistration
+leave it as it stands.
+
+DPDK holds SIGBUS itself for the time it maps a huge page, inside its
+memory lock for write, and sets back the action it found. The first
+registration makes its sigaction call under that lock for read, so it
+lands inside no such span, where it would save DPDK's handler as the
+displaced action and lose its own to DPDK's restore.
 
 A registered handler claims the fault it is called for by a call of
 spdk_pci_claim_error from inside its call. The signal handler clears the
@@ -25,7 +30,9 @@ did, it sets SIGBUS back to the saved action and returns, so an
 instruction that still faults is retried under that action: the process
 ends by SIGBUS under the default action, or the program's own handler
 runs. The restore is for the whole process, and a signal that does not
-recur, one that a process sent, is not delivered again.
+recur, one that a process sent, is not delivered again. A restore that
+lands inside a span in which DPDK holds the signal is set back by DPDK at
+the span's end, and the next unclaimed fault makes it again.
 
 nvme_sigbus_fault_sighandler claims a fault where it leaves the
 controller's registers remapped: the faulting thread stands inside a
@@ -37,9 +44,11 @@ without end.
 spdk_pci_claim_error is declared in include/spdk_internal/pci_error.h,
 which the install does not hold: include/spdk/env.h and the type of a
 registered handler stay as the release has them. The build this patch
-enters is static and compiles no unit test, so the shared build's export
-map and the stub list of SPDK's unit test of nvme_pcie.c are left as they
-are; a shared build or a build of that test needs the new name in each.
+enters is static, without virtio, and compiles no unit test. Three places
+of the tree that it does not build are left as they are, and a build that
+takes one needs the new name there: the shared build's export map, the
+stub list of SPDK's unit test of nvme_pcie.c, and the error handler of
+lib/virtio/virtio_pci.c, which claims nothing.
 
 diff --git a/include/spdk_internal/pci_error.h b/include/spdk_internal/pci_error.h
 new file mode 100644
@@ -78,21 +87,24 @@ new file mode 100644
 diff --git a/lib/env_dpdk/sigbus_handler.c b/lib/env_dpdk/sigbus_handler.c
 --- a/lib/env_dpdk/sigbus_handler.c
 +++ b/lib/env_dpdk/sigbus_handler.c
-@@ -6,6 +6,7 @@
+@@ -6,6 +6,10 @@
  #include "spdk/stdinc.h"
  #include "spdk/env.h"
  #include "spdk/log.h"
 +#include "spdk_internal/pci_error.h"
++
++#include <rte_config.h>
++#include <rte_eal_memconfig.h>
  
  struct sigbus_handler {
  	spdk_pci_error_handler func;
-@@ -17,28 +18,44 @@ struct sigbus_handler {
+@@ -17,6 +21,22 @@ struct sigbus_handler {
  static pthread_mutex_t g_sighandler_mutex = PTHREAD_MUTEX_INITIALIZER;
  static TAILQ_HEAD(, sigbus_handler) g_sigbus_handler =
  	TAILQ_HEAD_INITIALIZER(g_sigbus_handler);
 +/* The action that SIGBUS had when the first error handler was registered, and whether it
 + * is saved. The call that installs sigbus_fault_sighandler() writes both once, under
-+ * g_sighandler_mutex, which the signal handler takes before it reads the saved action.
++ * g_sighandler_mutex, which the signal handler holds where it reads the saved action.
 + */
 +static struct sigaction g_sigbus_displaced;
 +static bool g_sigbus_set;
@@ -109,65 +121,63 @@ diff --git a/lib/env_dpdk/sigbus_handler.c b/lib/env_dpdk/sigbus_handler.c
  
  static void
  sigbus_fault_sighandler(int signum, siginfo_t *info, void *ctx)
- {
+@@ -24,23 +44,20 @@ sigbus_fault_sighandler(int signum, siginfo_t *info, void *ctx)
  	struct sigbus_handler *sigbus_handler;
-+	bool claimed;
  
  	pthread_mutex_lock(&g_sighandler_mutex);
 +	g_sigbus_claimed = false;
  	TAILQ_FOREACH(sigbus_handler, &g_sigbus_handler, tailq) {
  		sigbus_handler->func(info->si_addr, sigbus_handler->ctx);
  	}
-+	claimed = g_sigbus_claimed;
- 	pthread_mutex_unlock(&g_sighandler_mutex);
--}
--
--__attribute__((constructor)) static void
--device_set_signal(void)
--{
--	struct sigaction sa;
- 
--	sa.sa_sigaction = sigbus_fault_sighandler;
--	sigemptyset(&sa.sa_mask);
--	sa.sa_flags = SA_SIGINFO;
--	sigaction(SIGBUS, &sa, NULL);
-+	if (!claimed) {
++	if (!g_sigbus_claimed) {
 +		/* The fault is no registered handler's. SIGBUS goes back to the action this
 +		 * handler displaced, for every thread, and an instruction that still faults is
 +		 * retried under that action.
 +		 */
 +		sigaction(SIGBUS, &g_sigbus_displaced, NULL);
 +	}
+ 	pthread_mutex_unlock(&g_sighandler_mutex);
  }
  
+-__attribute__((constructor)) static void
+-device_set_signal(void)
+-{
+-	struct sigaction sa;
+-
+-	sa.sa_sigaction = sigbus_fault_sighandler;
+-	sigemptyset(&sa.sa_mask);
+-	sa.sa_flags = SA_SIGINFO;
+-	sigaction(SIGBUS, &sa, NULL);
+-}
+-
  __attribute__((destructor)) static void
-@@ -55,6 +72,8 @@ int
+ device_destroy_signal(void)
+ {
+@@ -55,6 +72,7 @@ int
  spdk_pci_register_error_handler(spdk_pci_error_handler sighandler, void *ctx)
  {
  	struct sigbus_handler *sigbus_handler;
 +	struct sigaction sa;
-+	int rc;
  
  	if (!sighandler) {
  		SPDK_ERRLOG("Error handler is NULL\n");
-@@ -81,6 +100,22 @@ spdk_pci_register_error_handler(spdk_pci_error_handler sighandler, void *ctx)
+@@ -81,6 +99,21 @@ spdk_pci_register_error_handler(spdk_pci_error_handler sighandler, void *ctx)
  	sigbus_handler->ctx = ctx;
  
  	pthread_mutex_lock(&g_sighandler_mutex);
 +	if (!g_sigbus_set) {
 +		/* One call saves the displaced action and installs the signal handler, so no
-+		 * action that another thread sets in between is lost.
++		 * action that another thread sets in between is lost. DPDK holds SIGBUS for
++		 * the time it maps a huge page, under its memory lock for write, and sets back
++		 * the action it found: under that lock for read, this call lands in no such
++		 * span.
 +		 */
 +		sa.sa_sigaction = sigbus_fault_sighandler;
 +		sigemptyset(&sa.sa_mask);
 +		sa.sa_flags = SA_SIGINFO;
-+		if (sigaction(SIGBUS, &sa, &g_sigbus_displaced) != 0) {
-+			rc = -errno;
-+			pthread_mutex_unlock(&g_sighandler_mutex);
-+			free(sigbus_handler);
-+			SPDK_ERRLOG("Failed to set the SIGBUS action\n");
-+			return rc;
-+		}
++		rte_mcfg_mem_read_lock();
++		sigaction(SIGBUS, &sa, &g_sigbus_displaced);
++		rte_mcfg_mem_read_unlock();
 +		g_sigbus_set = true;
 +	}
  	TAILQ_INSERT_TAIL(&g_sigbus_handler, sigbus_handler, tailq);

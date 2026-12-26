@@ -1,25 +1,30 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * The bus-fault cases' fixture: a program that links the environment
- * library's SIGBUS object, takes a bus fault of its own and writes what ran.
- * Its one argument names what it does ahead of its first fault:
+ * library's SIGBUS object, registers an error handler, takes a bus fault of
+ * its own and writes what ran. Its one argument names what it registers:
  *
- *   bare       registers no error handler
- *   claiming   registers a handler that repairs each fault and claims it
- *   declining  registers a handler that claims no fault
- *   displaced  sets a SIGBUS handler of its own, then registers the
- *              declining handler
- *   once       registers a handler that repairs and claims its first fault
- *              and declines every later one
+ *   declining  a handler that claims no fault
+ *   displaced  the declining handler and a second one that does nothing,
+ *              behind a SIGBUS handler of the program's own
+ *   once       a handler that repairs and claims its first fault and
+ *              declines every later one
  *
  * A fault is a read of a page mapped behind the end of an empty file. A
  * repair maps an anonymous page over the faulting one, so the read that is
  * tried again returns 0. The registered handler writes `claimed` or
  * `declined`, the program's own SIGBUS handler writes `own` and exits 0,
- * and each read that returns writes `read <byte>`. `bare`, `declining` and
- * `displaced` take one fault; `claiming` and `once` take two. A mode that
- * returns from its last read exits 0, a setup step that fails exits 2, and
- * an argument of another form exits 2.
+ * and each read that returns writes `read <byte>`. `declining` and
+ * `displaced` take one fault and `once` takes two. A mode that returns
+ * from its last read exits 0, a setup step that fails exits 2, and an
+ * argument of another form exits 2. The declining handler exits 3 where it
+ * is called a second time: the fault it declined came back to it.
+ *
+ * The environment library sets its SIGBUS action under DPDK's memory lock
+ * for read. The fixture starts no environment and links no DPDK, so it
+ * stands in for the two lock calls: the unlock writes `locked` where the
+ * SIGBUS action changed between the lock and it, and `unlocked` where it
+ * did not.
  *
  * The program arms an alarm of five seconds ahead of its first fault, so a
  * fault that repeats without end ends the program by SIGALRM. It sets its
@@ -44,8 +49,14 @@ int spdk_pci_register_error_handler(void (*handler)(const void *failure_addr, vo
 				    void *ctx);
 void spdk_pci_claim_error(void);
 
+/* DPDK's two lock calls, which the fixture defines. */
+void rte_mcfg_mem_read_lock(void);
+void rte_mcfg_mem_read_unlock(void);
+
 static size_t page;
 static volatile sig_atomic_t faults;
+static volatile sig_atomic_t declined;
+static struct sigaction locked;
 
 /* Writes `line` whole or exits 2. Each call it makes is async-signal-safe. */
 static void said(const char *line)
@@ -55,6 +66,23 @@ static void said(const char *line)
 	if (write(STDOUT_FILENO, line, length) != (ssize_t)length) {
 		_exit(2);
 	}
+}
+
+void rte_mcfg_mem_read_lock(void)
+{
+	if (sigaction(SIGBUS, NULL, &locked) != 0) {
+		_exit(2);
+	}
+}
+
+void rte_mcfg_mem_read_unlock(void)
+{
+	struct sigaction unlocked;
+
+	if (sigaction(SIGBUS, NULL, &unlocked) != 0) {
+		_exit(2);
+	}
+	said(unlocked.sa_handler != locked.sa_handler ? "locked\n" : "unlocked\n");
 }
 
 static void claiming(const void *failure_addr, void *ctx)
@@ -74,6 +102,9 @@ static void declining(const void *failure_addr, void *ctx)
 {
 	(void)failure_addr;
 	(void)ctx;
+	if (declined++ != 0) {
+		_exit(3);
+	}
 	said("declined\n");
 }
 
@@ -84,6 +115,12 @@ static void once(const void *failure_addr, void *ctx)
 	} else {
 		declining(failure_addr, ctx);
 	}
+}
+
+static void silent(const void *failure_addr, void *ctx)
+{
+	(void)failure_addr;
+	(void)ctx;
 }
 
 static void own(int number)
@@ -117,30 +154,25 @@ static void fault(void)
 int main(int argc, char **argv)
 {
 	const char *mode = argc == 2 ? argv[1] : "";
-	void (*handler)(const void *, void *) = NULL;
+	int displaced = strcmp(mode, "displaced") == 0;
+	int twice = strcmp(mode, "once") == 0;
 	struct sigaction action = {.sa_handler = own};
 	struct rlimit core = {0, 0};
-	int twice = 0;
 
-	if (strcmp(mode, "claiming") == 0) {
-		handler = claiming;
-		twice = 1;
-	} else if (strcmp(mode, "once") == 0) {
-		handler = once;
-		twice = 1;
-	} else if (strcmp(mode, "declining") == 0 || strcmp(mode, "displaced") == 0) {
-		handler = declining;
-	} else if (strcmp(mode, "bare") != 0) {
+	if (!displaced && !twice && strcmp(mode, "declining") != 0) {
 		return 2;
 	}
 	page = (size_t)sysconf(_SC_PAGESIZE);
 	if (setrlimit(RLIMIT_CORE, &core) != 0) {
 		return 2;
 	}
-	if (strcmp(mode, "displaced") == 0 && sigaction(SIGBUS, &action, NULL) != 0) {
+	if (displaced && sigaction(SIGBUS, &action, NULL) != 0) {
 		return 2;
 	}
-	if (handler != NULL && spdk_pci_register_error_handler(handler, NULL) != 0) {
+	if (spdk_pci_register_error_handler(twice ? once : declining, NULL) != 0) {
+		return 2;
+	}
+	if (displaced && spdk_pci_register_error_handler(silent, NULL) != 0) {
 		return 2;
 	}
 	alarm(5);
