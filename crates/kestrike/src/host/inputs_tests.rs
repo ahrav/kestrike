@@ -254,7 +254,7 @@ fn a_detached_peer_stays_bound_for_the_listing() {
         let verdict = |peers: &[Peer]| {
             poll::poll(
                 &holder_of(owner_host()),
-                Target::of(&record),
+                (record.shard, Target::of(&record)),
                 own(),
                 crate::failover::records::attachment_seq(own().key),
                 Ok(&report),
@@ -310,7 +310,7 @@ fn the_newest_attachment_entry_of_a_host_decides_its_peer() {
         assert_eq!(bound, [peer(c_host())], "{kind:?}");
         let verdict = poll::poll(
             &holder_of(owner_host()),
-            Target::of(&record),
+            (record.shard, Target::of(&record)),
             own(),
             crate::failover::records::attachment_seq(own().key),
             Ok(&report),
@@ -380,7 +380,7 @@ fn the_poll_admits_a_bound_peer_and_retires_on_an_unbound_recorded_attach() {
     let verdict = |listed: Option<&[String]>, peers: &[Peer]| {
         poll::poll(
             &holder_of(owner_host()),
-            Target::of(&record),
+            (record.shard, Target::of(&record)),
             own(),
             crate::failover::records::attachment_seq(own().key),
             Ok(&report),

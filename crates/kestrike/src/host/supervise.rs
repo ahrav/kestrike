@@ -75,10 +75,7 @@
 //!   published. A status of the ended incarnation that the agent receives after the end and keeps as the volume's
 //!   row starts its count again at that receipt, which shortens the silence the agent reads from then on and
 //!   leaves the bound's interval as it was; the final status of a hold on a `collided` or `metadata-failed` load
-//!   takes no row and starts no count. The run-behind bound is stated for the ends whose silence the agent
-//!   counts, those whose last
-//!   kept status reads `Starting`, `Recovering`, `Standby`, `Serving` or `Withdrawn`: an end whose last kept
-//!   status reads `Parked` or `Closing`, and a held end, are outside it. The sum holds for one restart: a
+//!   takes no row and starts no count. The sum holds for one restart: a
 //!   successor that the caller starts and that reaches its first status, behind an end the caller read as the
 //!   child ended, a hand-over it closed inside the backoff and a tick at the wake. The core starts at the first
 //!   tick at or past the backoff's end and behind the hand-over's close, while [`Incarnation::next`] assigns

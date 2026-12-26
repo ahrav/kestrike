@@ -165,6 +165,7 @@ pub struct VolumeReport {
     pub short: u64,
     /// Counts reads with `ReadStatus::Complete`.
     pub complete: u64,
+    pub complete_earlier: u64,
     /// Reads whose `Done` carried `Cancelled`.
     pub cancelled: u64,
     /// Reads whose `Done` carried `TimedOut`.
@@ -353,6 +354,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) unwound_writes: u32,
     /// Payload commands the owner's turn may still submit, set by `begin_write_turn`; a flush submits a run only while one is left. `None` on a volume that no owner turn drives, whose flushes submit every run.
     pub(super) turn_writes: Option<u32>,
+    pub(super) opening_claim: Option<super::write::WriteSet>,
     /// Set when the device queue refused a Report, another reservation command or a metadata command as full; the tick's work step clears it ahead of its Report and reads it to end the call's submits.
     pub(super) queue_full: bool,
     /// Every accepted command's token and the owner it was bound to, in acceptance order, within the room reserved at attach; `bound_overflow` marks an acceptance past it.
@@ -388,9 +390,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// The ticks authorized by the serving machine run the bootstrap ([`metadata_outcome`](Self::metadata_outcome)). It opens with the attach gate, which passes at once on the restart's fencing-boundary value an authority from [`ServingAuthority::restarted`](super::authority::ServingAuthority::restarted) carries, and otherwise, under a serving machine that holds a token, runs Register, type-2 Acquire and Report, the only commands before it, while the readiness stays `Detached`; the gate pass admits the driver's medium commands ([`Disk::admit_medium`]); a gate refusal ends the bootstrap `Unfenced` and closes admission, and a driver without reservation commands refuses `Unsupported`. After the gate passes the readiness moves to `Loading` and the ticks read root slot A, then B, and RESET both slots under the authority's [`Session`](super::super::Session), the slot without the highest root first, refusing typed when a slot is unreadable, unsupported or foreign, the slots disagree, or a valid root holds a generation at or above the session; with both slots invalid the volume waits for [`format`](Self::format).
     /// An authority carrying a [`WarmSource`](super::warm::WarmSource) runs the warm bootstrap in place of the RESET:
     /// after the gate the ticks probe root slot A, then B, and refuse `ForeignFormat` over a root pair of another
-    /// encoding version and `SlotUnreadable` over a whole root of another version beside an unreadable slot; over
-    /// every other pair they read the named slot and its suffix blocks through the metadata cells, install the load
-    /// and commit readiness with no root write, and attach charges the source's warm envelope to `budget` beside
+    /// encoding version and `SlotUnreadable` over a whole root of another version beside an unreadable slot, and attach charges the source's warm envelope to `budget` beside
     /// the arrays.
     /// Receives refuse `Bootstrapping` until the volume opens: both RESET roots are persisted, or the warm bootstrap committed allocation readiness with no root write. Fill reservations and builder promises refuse `Bootstrapping` until the readiness reaches `Live`, which a matching [`begin_replay`](Self::begin_replay) reaches over no restored binding and [`complete_replay`](Self::complete_replay) reaches after one. Every record a fill then writes carries the session in its header, which every read checks before exposing payload bytes (IDENTITY-BEFORE-BYTES).
     ///
@@ -622,6 +622,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             quiesced: false,
             unwound_writes: 0,
             turn_writes: None,
+            opening_claim: None,
             queue_full: false,
             #[cfg(test)]
             bound: Vec::with_capacity(BOUND_ROOM),

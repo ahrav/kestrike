@@ -1,7 +1,7 @@
 //! The zone loop reads sealed host reports, the zone's instance listing and its volume listing through these
-//! traits, requests attachments through [`Attacher`] and hands planned requests to owner hosts through
-//! [`RequestSink`]. The instance and volume sources return `Unlisted` when any page of a listing fails, so a listing
-//! is whole or absent.
+//! traits, requests attachments through [`Attacher`], hands planned requests to owner hosts through
+//! [`RequestSink`] and reads its clock through [`Elapsed`]. The instance and volume sources return `Unlisted` when
+//! any page of a listing fails, so a listing is whole or absent.
 
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::planned::REQUEST_LEN;
@@ -203,4 +203,25 @@ pub enum Delivery {
 /// `deliver` returns `Delivery::Unknown` on a transport error or timeout.
 pub trait RequestSink {
     fn deliver(&mut self, host: Host, request: &[u8; REQUEST_LEN]) -> Delivery;
+}
+
+/// `ZoneLoop::actuate` reads the clock on entry and before each provider call.
+pub trait Elapsed {
+    /// Microseconds on the clock that supplies each survey's `now_us`. The clock belongs to one run of the
+    /// process, never steps back and counts suspended time, as `CLOCK_BOOTTIME` does. A failed read returns `None`.
+    fn elapsed_us(&mut self) -> Option<u64>;
+}
+
+impl<C: Elapsed + ?Sized> Elapsed for &mut C {
+    fn elapsed_us(&mut self) -> Option<u64> {
+        (**self).elapsed_us()
+    }
+}
+
+/// A test world's clock stands at one reading through an actuation.
+#[cfg(test)]
+impl Elapsed for u64 {
+    fn elapsed_us(&mut self) -> Option<u64> {
+        Some(*self)
+    }
 }

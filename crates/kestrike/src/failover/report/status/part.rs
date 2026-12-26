@@ -152,8 +152,9 @@ labels! {
 }
 
 labels! {
-    /// The status counts zone loop step alarms by reason.
-    Alarmed, pub ALARMS, [Foreign, Fence]
+    /// A shard alarm begins when a zone loop step returns `Foreign` or `Fence`, or when the shard exceeds the unserved
+    /// bound.
+    Alarmed, pub ALARMS, [Foreign, Fence, Unserved]
 }
 
 /// The highest generation a replacement can activate, the limit of the generation budget.
@@ -319,6 +320,7 @@ pub struct Events {
     pub attaches: [u32; ATTACHES.len()],
     pub reclaims: [u32; RECLAIMS.len()],
     pub alarms: [u32; ALARMS.len()],
+    pub begun: [u32; ALARMS.len()],
 }
 
 /// One shard outside the served class, or one served shard with no standby past its target: its class, its standby
@@ -392,6 +394,11 @@ pub struct ZonePart {
     /// loop's clock. Each of them counts in the `Enrolling` slot of `standby` too, so the count is at most that
     /// slot.
     pub enrolling_past: u32,
+    /// The tick counts shards whose recorded owner it classifies as lost and whose generation it classifies as
+    /// unfenced.
+    pub owners_lost_unfenced: u32,
+    /// Among shards counted by `owners_lost_unfenced`, the tick counts those it classifies as replaced.
+    pub owners_lost_unfenced_replaced: u32,
     pub rows: Vec<ExceptionRow>,
 }
 
@@ -441,6 +448,8 @@ impl ZonePart {
             gate_reason: None,
             owners_ended: 0,
             enrolling_past: 0,
+            owners_lost_unfenced: 0,
+            owners_lost_unfenced_replaced: 0,
             rows: Vec::new(),
         }
     }

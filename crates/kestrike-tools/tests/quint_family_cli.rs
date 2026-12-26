@@ -300,6 +300,7 @@ fn run(top: &Path, record: &Object, row: &Object, selected: &[&str]) -> Outcome 
         .env_clear()
         .env("PATH", path)
         .env("LC_ALL", "C.UTF-8")
+        .env("QUINT_HOME", root)
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -776,6 +777,7 @@ fn a_family_replay_reads_its_supplied_checkout() {
     let scratch = scratch("#!/bin/sh\nexit 99\n");
     let selected = scratch.0.join("checkout");
     fs::create_dir_all(selected.join("quint")).unwrap();
+    crate::quint_check::pinned(&selected);
     for entry in fs::read_dir(checkout.join("quint")).unwrap() {
         let entry = entry.unwrap();
         if entry.path().extension().is_some_and(|ext| ext == "qnt") {

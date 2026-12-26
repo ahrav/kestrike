@@ -533,6 +533,8 @@ struct Command {
     progress: Progress,
     /// Kept out of every tick and ready set until released.
     held: bool,
+    /// An unrung command waits for the device's doorbell before it becomes ready for `Execute` or `Post`.
+    unrung: bool,
     /// Applied when the command executes.
     fault: Option<Fault>,
     /// The device's count of commands it accepted before this one.
@@ -571,7 +573,7 @@ impl Command {
 
     /// Whether the command belongs to the `Execute` or `Post` ready set on a running device at device time `now`: the one readiness rule the seeded tick and the selection seam share. Admission readiness belongs to posted records.
     fn ready_for(&self, stage: Stage, now: u64) -> bool {
-        let open = !self.held && self.due(now);
+        let open = !self.held && !self.unrung && self.due(now);
         match stage {
             Stage::Execute => open && self.progress == Progress::Waiting,
             Stage::Post => open && !matches!(self.progress, Progress::Omitted(_)),
@@ -856,6 +858,7 @@ pub(crate) fn media(capacity: u64) -> Media {
 /// When `media` and `with` share an allocation, `substitute` returns before checking `devices`. Otherwise,
 /// `substitute` panics if the lengths differ, if any named device uses a different medium, or if
 /// `Rc::strong_count(media) != 1 + devices.len()`.
+/// When `media` and `with` refer to distinct allocations, `substitute` panics if `devices` repeats a device or a named device has a command in `pending` or `posted`.
 pub(crate) fn substitute(media: &Media, with: &Media, devices: &[&SimControl]) {
     if Rc::ptr_eq(media, with) {
         return;
@@ -1360,6 +1363,7 @@ impl Core {
             memory,
             progress: Progress::Waiting,
             held: false,
+            unrung: false,
             fault: None,
             ordinal: self.ordinals,
             delay: None,
@@ -2109,6 +2113,22 @@ unsafe impl Disk for SimDisk {
     }
 }
 
+impl SimDisk {
+    pub(crate) fn leave_unrung(&mut self, token: CommandToken) {
+        let mut core = self.0.borrow_mut();
+        let at = core
+            .position(token)
+            .expect("the driver marks a command its device holds pending");
+        core.pending[at].unrung = true;
+    }
+
+    pub(crate) fn ring(&mut self) {
+        for command in &mut self.0.borrow_mut().pending {
+            command.unrung = false;
+        }
+    }
+}
+
 impl SimControl {
     /// The seed and the event ring, for assertion messages.
     pub(crate) fn describe(&self) -> String {
@@ -2390,6 +2410,14 @@ impl SimControl {
         if let Some(at) = core.position(token) {
             core.pending[at].held = false;
         }
+    }
+
+    pub(crate) fn unrung(&self) -> Vec<CommandToken> {
+        let core = self.0.borrow();
+        (core.pending.iter())
+            .filter(|command| command.unrung)
+            .map(|command| command.token)
+            .collect()
     }
 
     fn panic(&self, refusal: ScriptRefusal) -> ! {

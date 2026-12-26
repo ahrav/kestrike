@@ -1256,6 +1256,16 @@ fn move_identities_order_by_their_bytes_and_the_greatest_one_ends_its_host_s_mov
         [Decision::Accepted, Decision::Accepted, receipts, receipts]
     );
     assert_eq!(moves(&gate), []);
+    let mut successor = Gate::new(bounds());
+    let taken = successor.rebuild(gate.logged(), [], gate.handover(), world.now_us);
+    assert_eq!(taken, Ok(()));
+    world.later(1);
+    let again = tick(&mut successor, &mut world, vec![host_move_as(4, low)]);
+    assert_eq!(
+        (again.decisions, moves(&successor)),
+        (vec![Decision::Accepted], vec![(4, Some(world.now_us))]),
+        "a successor takes no ended identity, so it is the way on past the last one"
+    );
 }
 
 #[test]

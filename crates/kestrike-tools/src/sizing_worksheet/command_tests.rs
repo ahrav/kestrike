@@ -12,7 +12,7 @@ use super::{
 use crate::environ::set;
 use crate::fixtures::tests::script;
 use crate::heap::limited;
-use crate::hit_gate::test_support::{UNFIT_LIMIT, padded};
+use crate::hit_gate::test_support::{UNFIT_LIMIT, padded, repeated};
 use crate::hit_gate::{Form, ObligationIds, read_document};
 use crate::json::{self, Object, Value};
 use crate::judges;
@@ -1253,6 +1253,57 @@ fn unfit() -> Ran {
 }
 
 #[test]
+fn an_inputs_file_or_a_worksheet_that_repeats_a_key_is_refused_by_the_key_s_name_with_no_output() {
+    let tree = one_tree();
+    let mut sources = tree.sources();
+    let inputs = Inputs::of(row("evaluate to a file"), Receipt::Admitted);
+    for (file, what) in [
+        ("f14", "inputs file"),
+        ("worksheet.json", "sizing worksheet"),
+    ] {
+        let path = inputs.scratch.0.join(file);
+        let sound = std::fs::read_to_string(&path).expect("the sound file reads");
+        let parsed = json::parse_unique(&sound).expect("the sound file holds each key once");
+        for (text, key) in repeated(&parsed) {
+            replaced(&path, text.as_bytes());
+            let refusal =
+                format!("sizing-worksheet: refused: {what} repeats the object key {key}\n");
+            assert_eq!(
+                evaluated(&inputs, &mut sources, usize::MAX),
+                Ran {
+                    exit: 2,
+                    out: String::new(),
+                    err: refusal.clone(),
+                    written: None,
+                },
+                "{file}: {text}"
+            );
+            if file == "worksheet.json" {
+                let args = recorded_args(row("check"), &inputs);
+                let checked = ran(&args, &mut sources, &inputs);
+                assert_eq!(
+                    (checked.exit, checked.out.as_str(), checked.err),
+                    (2, "", refusal),
+                    "check: {text}"
+                );
+            }
+        }
+        replaced(&path, sound.as_bytes());
+    }
+    let found = evaluated(&inputs, &mut sources, usize::MAX);
+    assert_eq!(
+        (found.exit, found.out.as_str(), found.err.as_str()),
+        (0, "", "")
+    );
+    let written =
+        json::parse_unique(&found.written.expect("the output stands")).expect("the output is JSON");
+    assert_eq!(
+        members(&written).get("inputs_sha256").map(word),
+        Some(hexdigest(inputs.inputs.as_bytes()).as_str())
+    );
+}
+
+#[test]
 fn an_inputs_file_whose_value_finds_no_room_is_refused_and_the_earlier_output_stays() {
     let tree = one_tree();
     let mut sources = tree.sources();
@@ -1273,16 +1324,14 @@ fn an_inputs_file_whose_value_finds_no_room_is_refused_and_the_earlier_output_st
     let before = names(&inputs.scratch.0);
     assert_eq!(evaluated(&inputs, &mut sources, UNFIT_LIMIT), unfit());
     assert_eq!(names(&inputs.scratch.0), before);
-    let passed = evaluated(&inputs, &mut sources, usize::MAX);
     assert_eq!(
-        (passed.exit, passed.out.as_str(), passed.err.as_str()),
-        (0, "", "")
-    );
-    let written = json::parse_unique(&passed.written.expect("the output stands"))
-        .expect("the output is JSON");
-    assert_eq!(
-        members(&written).get("inputs_sha256").map(word),
-        Some(hexdigest(padded.as_bytes()).as_str())
+        evaluated(&inputs, &mut sources, usize::MAX),
+        Ran {
+            err: "sizing-worksheet: refused: inputs file repeats the object key 'values'\n"
+                .to_owned(),
+            ..unfit()
+        },
+        "with room the reader reaches the end of the padded text, whose padding repeats a key"
     );
     assert_eq!(names(&inputs.scratch.0), before);
 }

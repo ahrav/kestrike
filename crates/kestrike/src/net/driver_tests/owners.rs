@@ -438,7 +438,7 @@ pub(super) fn launched<'s, 'm>(
         receive,
         vec![address.rejoin()],
         (OWNER, &PRINCIPALS[..1]),
-        fixed(nonce),
+        crate::entropy::fixed_draws([nonce; 16]),
     )
     .map_err(|(refused, _)| refused)
     .expect("the owner starts");
@@ -774,6 +774,45 @@ fn a_slot_whose_first_endpoint_is_dark_serves_through_its_second() {
             "a request frame was in flight toward the dark endpoint"
         );
         assert_eq!(scene.cells[1].keys, BTreeSet::from([key(100)]));
+    });
+}
+
+/// Spent request numbers pass an invalidate on, as any refusal with nothing sent does. Slot 0 lists endpoints 0 and 1, and an owner stands at each under one tenure of the slot's shard, so both clients hold a session the slot's route admits: a deployment gives a tenure to one host, and the scene holds the walk alone. The count of invalidate request fields of endpoint 0's client stands at its last value, `u64::MAX`. An invalidate is admitted in the turn that offers it, its one INVALIDATE leaves toward endpoint 1 and none toward endpoint 0, and endpoint 1's owner acknowledges it. Endpoint 0's policy record stands as it stood: its client's refusal shows the session policy nothing. A walk that ended the invalidate at the first endpoint's refusal, as a driver of one endpoint does, would end it `OwnerUnavailable`.
+#[test]
+fn an_invalidate_whose_first_endpoint_spent_its_request_numbers_is_sent_by_the_next() {
+    owners(0x5BE2, &one_slot(&[0, 1]), 2, 2, |mut scene| {
+        scene.launch(0, (SHARDS[0], 1, 0));
+        scene.launch(1, (SHARDS[0], 1, 0));
+        scene.until(400, "both endpoints serve", |scene| {
+            scene.serves(0) && scene.serves(1)
+        });
+        scene.driver.client_mut().seed_invalidate_request(u64::MAX);
+        let (before, now) = (scene.driver.record_of(0), scene.now());
+        assert!(before.up(), "premise: the first endpoint's record reads up");
+        let asked = Request::Invalidate { low: 1, high: 1 };
+        let id = scene.submit(key(100), asked, &[], 400_000);
+        scene.round();
+        assert_eq!(
+            scene.driver.admitted_us(id),
+            Some(now),
+            "the next endpoint admits it in the turn that offers it"
+        );
+        let sent = |endpoint: usize| scene.cells[endpoint].invalidates.len();
+        assert_eq!(
+            (sent(0), sent(1)),
+            (0, 1),
+            "the one INVALIDATE leaves toward the next endpoint alone"
+        );
+        let ended = scene.end(id, 400);
+        assert_eq!(
+            (ended.outcome, ended.endpoint),
+            (Outcome::Acknowledged, Some(1))
+        );
+        assert_eq!(
+            scene.driver.record_of(0),
+            before,
+            "the spent request numbers show the first endpoint's policy nothing"
+        );
     });
 }
 

@@ -27,8 +27,15 @@ const RECEIPT_MEMBERS: [&str; 5] = [
     "status",
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Opened {
+    Block { rdev: u64 },
+    Regular { dev: u64, ino: u64 },
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Held<'h> {
+    pub(super) opened: Opened,
     pub(super) workload: &'h Workload,
     pub(super) job_sha256: &'h str,
     pub(super) device: &'h str,
@@ -185,8 +192,22 @@ pub(super) fn bound(
             return Err(format!("the receipt's device.{key} is no whole number"));
         }
     }
-    if !matches!(kind, Value::Text(kind) if kind == "block" || kind == "regular") {
-        return Err("the receipt's device.type is neither block nor regular".to_owned());
+    let admitted = match (kind, held.opened) {
+        (Value::Text(kind), Opened::Block { rdev: opened }) if kind == "block" => {
+            *rdev == Value::Integer(opened)
+        }
+        (Value::Text(kind), Opened::Regular { dev: on, ino: at }) if kind == "regular" => {
+            *dev == Value::Integer(on) && *ino == Value::Integer(at)
+        }
+        (Value::Text(kind), _) if kind == "block" || kind == "regular" => false,
+        _ => return Err("the receipt's device.type is neither block nor regular".to_owned()),
+    };
+    if !admitted {
+        return Err(
+            "the receipt is of another file than the one the admission opened at \
+             KESTRIKE_CELL_DEVICE"
+                .to_owned(),
+        );
     }
     Ok([job, arguments, device, output, status].map(written))
 }
