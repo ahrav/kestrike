@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-incarnation-ends-through-one-exit-park-over-another-shards-name-ends-with-the-name-second",
+  "kind": "contract-change",
+  "changed": "One place of the invariant of a-incarnation-ends-through-one-exit; every other word of it and every other record stand as they were. The retired role \"over a volume that stays retired it parks until its stop request\" reads \"over a volume that stays retired and names no other shard it parks until its stop request\". It follows contract-change-a-incarnation-ends-through-one-exit-park-over-another-shards-name-ends-with-the-name, whose fourth place it completes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-incarnation-ends-through-one-exit",
+    "reason": "The role read returns the retired role for every volume record that names another shard. A park over such a record ends at its first role read whose volume record names no other shard, also where the volume still reads retired behind the correction, so the words \"until its stop request\" did not hold for that park. The sentence claims less than before, and no condition on a park moves. The cases that hold the end are those of the row that this one follows: a_park_of_a_fresh_or_a_retired_role_takes_its_status_at_its_first_read_of_another_shard_s_name_and_ends_once_the_name_is_gone and a_park_that_began_with_its_status_for_another_shard_s_name_ends_once_the_name_is_gone, with a volume that stays retired behind the correction."
+  }
+}

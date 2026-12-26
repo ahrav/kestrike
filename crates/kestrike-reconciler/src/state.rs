@@ -3,8 +3,10 @@
 //! so one process at a time uses a state directory (ONE-WRITER, which `FileLog` requires of its log).
 //!
 //! LOCKED-DIRECTORY: every file operation in the directory names it through the descriptor `State` holds, the path
-//! `/proc/self/fd/<descriptor>`, so it reaches the directory `State::open` checked and locked even after the
-//! configured path is renamed or rebound. `State` keeps the configured path for messages. [`State::log`] consumes
+//! `/proc/thread-self/fd/<descriptor>` of the calling thread's descriptor table. While the handle lives and the
+//! calling thread shares the descriptor table the handle was opened in, that path reaches the directory
+//! `State::open` checked and locked, even after the configured path is renamed or rebound. `State` keeps the
+//! configured path for messages. [`State::log`] consumes
 //! the `State` into the [`Watermarks`] that hold the log, so the lock and the descriptor last as long as the log.
 //!
 //! WATERMARK: [`State::open`] answers [`StateError::Staging`] where [`FileLog::swept`] keeps an entry at
@@ -12,6 +14,10 @@
 //! directory that lists another entry: it records `Watermark::default` only in an empty directory.
 //! [`State::log`] requires a recorded watermark, since a client that opened over a lost log would accept a
 //! regressed store as current.
+//!
+//! A [`StateError`] displays its cause without the directory's path; the binary names the path ahead of it, for
+//! `init` and for `run` alike. A watermark file that its load or reload refused reads as the file `watermark`
+//! with the condition the read met (`Unloaded`); one of another owner or mode reads in the log's own words.
 
 use std::fmt;
 use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
@@ -20,7 +26,9 @@ use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use kestrike::storage::store::{FileLog, Key, Watermark, WatermarkLog};
+use kestrike::storage::store::{
+    FileLog, Key, LogReading, Unloaded, UnreadFormat, Watermark, WatermarkLog,
+};
 
 /// The watermark file's name in the state directory.
 pub const WATERMARK: &str = "watermark";
@@ -32,27 +40,59 @@ pub enum StateError {
     Shared,
     /// Another open of the directory holds its lock.
     Busy,
-    /// The directory holds no watermark entry.
+    /// `log` found an empty directory.
     Uninitialized,
     /// `init` found a watermark already recorded.
     Initialized,
     /// The watermark entry is a regular file with more than one hard link.
     Linked,
-    /// `init` found no `watermark` and a nonempty directory. A file of an earlier run and an entry that preceded the service, such as a file system root's
+    /// `init` or `log` found no `watermark` and a nonempty directory. A file of an earlier run and an entry that preceded the service, such as a file system root's
     /// `lost+found`, look alike, and an empty watermark could reset the one an earlier run raised.
     Used,
-    /// Opening the directory fails if the staging sweep retains `watermark.tmp` or a sweep step fails.
-    Staging(PathBuf, Vec<kestrike::bind::KeptStaging>),
+    /// Opening the directory fails if the staging sweep retains `watermark.tmp` or a sweep step fails. The third
+    /// field holds `Some(error)` if loading `watermark` after the sweep fails and `None` if it succeeds.
+    Staging(PathBuf, Vec<kestrike::bind::KeptStaging>, Option<io::Error>),
+    /// The reader preserves the watermark when it encounters an unreadable format.
+    Unread(UnreadFormat),
+    Entry(String, io::Error),
+}
+
+impl StateError {
+    pub(crate) fn log(error: io::Error) -> Self {
+        match LogReading::of(&error) {
+            LogReading::Unread(cause) => Self::Unread(cause),
+            _ => Self::Io(error),
+        }
+    }
 }
 
 const MOVE_ASIDE: &str = "with the service stopped, move each kept staging entry aside by hand, put no staging \
                           entry in the place of `watermark`, restore a missing or damaged `watermark` as the \
                           store-degraded runbook states, and open the directory again";
 
+const WRITER_FIRST: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
+                            and run the binary that wrote the `watermark`, which reads it or names its damage; \
+                            move aside by hand only a staging entry that binary keeps as well";
+
+const KEPT_FAILED: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
+                           and restore nothing: the read of the `watermark` failed and told no format version";
+
 impl fmt::Display for StateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Io(error) => write!(f, "{error}"),
+            Self::Io(error) => match Unloaded::of(error) {
+                None => write!(f, "{error}"),
+                Some(condition) => {
+                    let met = match condition {
+                        Unloaded::Kind => "is no regular file",
+                        Unloaded::Length => {
+                            "is longer than a watermark file can be, or its read ended short of its length"
+                        }
+                        Unloaded::Decode => "does not decode as a watermark",
+                    };
+                    write!(f, "the file `{WATERMARK}` {met}")
+                }
+            },
             Self::Shared => f.write_str(
                 "the directory must belong to this process's user and grant no group or other permission",
             ),
@@ -68,8 +108,17 @@ impl fmt::Display for StateError {
                  only in an empty directory; restore the watermark of a directory that has run before, and give a \
                  first initialization an empty directory",
             ),
-            Self::Staging(directory, kept) => {
-                let joined = kestrike::bind::KeptStaging::joined(kept, directory, MOVE_ASIDE);
+            Self::Staging(directory, kept, loaded) => {
+                let reading = loaded.as_ref().map(|error| (LogReading::of(error), error));
+                let act = match reading {
+                    None | Some((LogReading::Known, _)) => MOVE_ASIDE.to_owned(),
+                    Some((LogReading::Unread(cause), _)) => {
+                        format!("the file `{WATERMARK}` states {cause}; {WRITER_FIRST}")
+                    }
+                    Some((LogReading::Misplaced, error)) => error.to_string(),
+                    Some((LogReading::Failed, error)) => format!("{KEPT_FAILED}: {error}"),
+                };
+                let joined = kestrike::bind::KeptStaging::joined(kept, directory, &act);
                 match kept.iter().any(|kept| kept.entry().is_some()) {
                     true => write!(f, "{joined}"),
                     false => write!(
@@ -78,6 +127,14 @@ impl fmt::Display for StateError {
                     ),
                 }
             }
+            Self::Unread(cause) => write!(
+                f,
+                "the file `{WATERMARK}`: {cause}; run the binary that wrote it; the file stands as it was written"
+            ),
+            Self::Entry(name, error) => write!(
+                f,
+                "the entry `{name}` could not be compared with the input files: {error}"
+            ),
         }
     }
 }
@@ -104,13 +161,36 @@ fn sync_parent(path: &Path) -> io::Result<()> {
         .sync_all()
 }
 
-/// The path of `name` inside the directory `handle` holds open, through the process's descriptor table. The path
-/// names that directory while `handle` stays open.
+/// The calling thread resolves the descriptor through its own descriptor table. The
+/// `/proc/thread-self/fd/<descriptor>` prefix names `handle`'s directory while `handle` stays open.
 pub(crate) fn within(handle: &File, name: &str) -> PathBuf {
-    PathBuf::from(format!("/proc/self/fd/{}", handle.as_raw_fd())).join(name)
+    PathBuf::from(format!("/proc/thread-self/fd/{}", handle.as_raw_fd())).join(name)
 }
 
-impl State {
+fn opened(path: &Path) -> io::Result<File> {
+    // `O_NOFOLLOW` covers the final component only, and Linux follows a symlink named with a trailing `/` or
+    // `/.`. The path's components drop both endings, so the flag applies to the directory's own name.
+    let named: PathBuf = path.components().collect();
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(named)
+}
+
+pub(crate) fn place(path: &Path) -> io::Result<crate::file::Place> {
+    let meta = opened(path)?.metadata()?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+/// `LockedState` holds the directory lock before the staging sweep produces a [`State`].
+#[derive(Debug)]
+pub struct LockedState {
+    state: State,
+    /// The device and inode numbers of the locked directory.
+    identity: (u64, u64),
+}
+
+impl LockedState {
     /// Opens the directory at `path` and takes its exclusive lock.
     ///
     /// # Errors
@@ -118,14 +198,7 @@ impl State {
     /// [`StateError::Io`] for a failed open or metadata read, a symlink or a non-directory at `path` included, then
     /// [`StateError::Shared`], then [`StateError::Busy`] or the lock call's [`StateError::Io`].
     pub fn open(path: &Path) -> Result<Self, StateError> {
-        // `O_NOFOLLOW` covers the final component only, and Linux follows a symlink named with a trailing `/` or
-        // `/.`. The path's components drop both endings, so the flag applies to the directory's own name.
-        let named: PathBuf = path.components().collect();
-        let handle = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(named)
-            .map_err(StateError::Io)?;
+        let handle = opened(path).map_err(StateError::Io)?;
         let meta = handle.metadata().map_err(StateError::Io)?;
         if !crate::file::private(&meta).map_err(StateError::Io)? {
             return Err(StateError::Shared);
@@ -137,25 +210,22 @@ impl State {
             Err(TryLockError::WouldBlock) => return Err(StateError::Busy),
             Err(TryLockError::Error(error)) => return Err(StateError::Io(error)),
         }
-        let kept = FileLog::in_dir(handle.as_fd(), WATERMARK)
-            .map_err(StateError::Io)?
-            .swept(handle.as_fd());
-        if !kept.is_empty() {
-            return Err(StateError::Staging(path.to_owned(), kept));
-        }
         Ok(Self {
-            path: path.to_owned(),
-            handle,
+            identity: (meta.dev(), meta.ino()),
+            state: State {
+                path: path.to_owned(),
+                handle,
+            },
         })
     }
 
     /// Makes the directory at `path` with mode 0700 when it is missing (its parent must exist), syncs its parent so
     /// the directory's entry is durable, whether this call or an earlier one made it, then opens it as
-    /// [`State::open`] does.
+    /// [`LockedState::open`] does.
     ///
     /// # Errors
     ///
-    /// [`StateError::Io`] for a failed create or parent sync, then [`State::open`]'s errors.
+    /// [`StateError::Io`] for a failed create or parent sync, then [`LockedState::open`]'s errors.
     pub fn create(path: &Path) -> Result<Self, StateError> {
         match DirBuilder::new().mode(0o700).create(path) {
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
@@ -165,6 +235,52 @@ impl State {
         }
         sync_parent(path).map_err(StateError::Io)?;
         Self::open(path)
+    }
+
+    pub fn holds(&self, directory: (u64, u64)) -> bool {
+        self.identity == directory
+    }
+
+    pub(crate) fn writes(&self, file: (u64, u64)) -> Result<bool, StateError> {
+        let names = [WATERMARK, crate::status::JSON, crate::status::SEALED];
+        let staged = [crate::status::JSON, crate::status::SEALED].map(crate::status::staged);
+        let staging = format!("{WATERMARK}.tmp");
+        let written = names
+            .into_iter()
+            .chain([staging.as_str()])
+            .chain(staged.iter().map(String::as_str));
+        for name in written {
+            let entry = within(&self.state.handle, name);
+            for looked in [entry.symlink_metadata(), entry.metadata()] {
+                match looked {
+                    Ok(found) if (found.dev(), found.ino()) == file => return Ok(true),
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(StateError::Entry(name.to_owned(), error)),
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn swept(self) -> Result<State, StateError> {
+        let State { path, handle } = &self.state;
+        let log = FileLog::in_dir(handle.as_fd(), WATERMARK).map_err(StateError::Io)?;
+        let kept = log.swept(handle.as_fd());
+        if !kept.is_empty() {
+            return Err(StateError::Staging(path.clone(), kept, log.load().err()));
+        }
+        Ok(self.state)
+    }
+}
+
+impl State {
+    pub fn open(path: &Path) -> Result<Self, StateError> {
+        LockedState::open(path)?.swept()
+    }
+
+    pub fn create(path: &Path) -> Result<Self, StateError> {
+        LockedState::create(path)?.swept()
     }
 
     /// The configured path.
@@ -222,11 +338,14 @@ impl State {
     ///
     /// # Errors
     ///
-    /// [`StateError::Uninitialized`] when the directory holds no watermark entry, or a metadata read's
-    /// [`StateError::Io`].
+    /// `log` returns [`StateError::Uninitialized`] when the directory is empty, [`StateError::Used`] when the
+    /// directory contains an entry and no watermark entry, or a metadata or listing read's [`StateError::Io`].
     pub fn log(self) -> Result<Watermarks, StateError> {
         if !self.watermark()? {
-            return Err(StateError::Uninitialized);
+            return Err(match self.used()? {
+                true => StateError::Used,
+                false => StateError::Uninitialized,
+            });
         }
         let log = self.file_log()?;
         Ok(Watermarks { log, _state: self })
@@ -276,4 +395,4 @@ impl WatermarkLog for Watermarks {
 
 #[cfg(test)]
 #[path = "state_tests.rs"]
-mod tests;
+pub(crate) mod tests;

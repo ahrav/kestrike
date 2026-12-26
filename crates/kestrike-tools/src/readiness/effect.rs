@@ -187,21 +187,19 @@ fn header_rows<'l, 'c>(lines: &'l [&'c str]) -> Option<&'l [&'c str]> {
 }
 
 fn row_cells(line: &str) -> Vec<&str> {
-    let blank = [' ', '\t'];
-    let line = line
-        .trim_start_matches(blank)
-        .trim_end_matches([' ', '\t', '\x0b', '\x0c']);
+    let pad = [' ', '\t', '\x0b', '\x0c'];
+    let line = line.trim_start_matches([' ', '\t']).trim_end_matches(pad);
     let line = line.strip_prefix('|').unwrap_or(line);
     let mut cells = Vec::new();
     let mut from = 0;
     for (at, _) in line.match_indices('|') {
         if !line[..at].ends_with('\\') {
-            cells.push(line[from..at].trim_matches(blank));
+            cells.push(line[from..at].trim_matches(pad));
             from = at + 1;
         }
     }
     if from < line.len() || cells.is_empty() {
-        cells.push(line[from..].trim_matches(blank));
+        cells.push(line[from..].trim_matches(pad));
     }
     cells
 }
@@ -230,7 +228,7 @@ pub fn stated_status(content: &str) -> Vec<&str> {
     }
     lines[4..]
         .iter()
-        .take_while(|(_, line, block)| block.is_none() && !empty(line))
+        .take_while(|(_, line, block)| block.is_none() && line.contains('|'))
         .filter_map(|(_, line, _)| match row_cells(line)[..] {
             ["Status", cell, ..] => Some(cell),
             _ => None,

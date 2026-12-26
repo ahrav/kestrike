@@ -163,6 +163,7 @@ labels! {
         Chunk => "block-chunk",
         Content => "block-content",
         Unread => "block-unread",
+        Closed => "suffix-closed",
     }
 }
 
@@ -883,6 +884,10 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("load_guard_tests.rs"),
     ),
     ("recovery::root_tests", include_str!("root_tests.rs")),
+    (
+        "recovery::slot_counts_tests",
+        include_str!("slot_counts_tests.rs"),
+    ),
     (
         "recovery::stored_generation_tests",
         include_str!("stored_generation_tests.rs"),

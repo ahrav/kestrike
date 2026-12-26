@@ -119,8 +119,8 @@ fn a_wave_with_caps_of_one_admits_hosts_and_their_shards_one_at_a_time_and_color
 fn exclusion_failures() -> (Vec<&'static str>, Vec<(u64, u32)>) {
     let mut world = World::new();
     world.entry(3).exit = exit(operation(9), ExitStatus::Draining);
-    let mut gate = Gate::new(Bounds::new(2, 1, 10, 10_000, 5_000, 100, 0).unwrap());
-    gate.rebuild([], [], [], None, 0).unwrap();
+    let mut gate = Gate::new(Bounds::new(2, 1, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
+    gate.rebuild([], [], None, 0).unwrap();
     let mut failures = Vec::new();
     let mut order = Vec::new();
     for round in 0..4 {
@@ -331,6 +331,21 @@ fn the_build_check_answers_for_the_first_failing_host_under_every_assignment_of_
         let outcome = tick(&mut gate(), &mut world, vec![start(A, listed())]);
         let decision = declared.map_or(Decision::Accepted, Decision::Refused);
         assert_eq!(outcome.decisions, [decision], "{assigned:x?}");
+        let first = (1..)
+            .zip(assigned)
+            .find(|&(_, build)| refusal(build).is_some());
+        let detail = first.map(|(number, digest)| match digest {
+            AHEAD => Detail::Incompatible {
+                host: host(number),
+                digest,
+                refusal: FormatRefusal::TargetReads(Family::VolumeRecord),
+            },
+            _ => Detail::Digest {
+                host: Some(host(number)),
+                digest,
+            },
+        });
+        assert_eq!(outcome.details, [detail], "{assigned:x?}");
         let mut world = World::new();
         let mut gate = gate();
         let outcome = tick(&mut gate, &mut world, vec![start(A, listed())]);
@@ -374,7 +389,16 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     let volume = current.versions(Family::VolumeRecord);
     assert_eq!((volume.reads, volume.writes), ((2, 4), (2, 4)));
     let shard = current.versions(Family::ShardRecord);
-    assert_eq!((shard.reads, shard.writes), ((2, 4), (2, 4)));
+    assert_eq!((shard.reads, shard.writes), ((2, 7), (2, 7)));
+    assert_eq!(
+        (
+            records::WIDE_SHARD_VERSION,
+            records::WIDE_STANDBY_VERSION,
+            records::WIDE_SINGLE_REACH_VERSION,
+        ),
+        (5, 6, 7),
+        "one wide version for each record length, each inside the declared reads and the declared writes"
+    );
     assert_eq!(
         (
             records::SHARD_VERSION,
@@ -388,10 +412,10 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
             3,
             4,
             records::STANDBY_VERSION,
-            records::SINGLE_REACH_VERSION
+            records::WIDE_SINGLE_REACH_VERSION
         ),
         "the shard record's versions: a create writes up to the standby version and a successor write up to \
-         the single-reach version"
+         the wide single-reach version"
     );
     let ceilings = [records::SHARD_CREATE_MAX, records::SHARD_SUCCESSOR_MAX];
     assert!(
@@ -509,6 +533,81 @@ fn a_reader_of_volume_format_4_is_admitted_beside_the_build_before_it_and_beside
     }
 }
 
+#[test]
+fn this_build_writes_shard_formats_2_to_7_and_is_refused_beside_a_build_whose_reads_end_below_7() {
+    let current = FormatSet::current();
+    let with_shard = |reads, writes| {
+        let mut rows = Family::ALL.map(|family| current.versions(family));
+        rows[Family::ShardRecord.position()] = Versions { reads, writes };
+        FormatSet::new(rows).unwrap()
+    };
+    assert_eq!(
+        current.versions(Family::ShardRecord),
+        Versions {
+            reads: (2, 7),
+            writes: (2, 7)
+        },
+        "this build declares each wide version it writes"
+    );
+    let reader = with_shard((2, 7), (2, 4));
+    let unread = Family::ShardRecord;
+    let mut cases = vec![
+        ("this build beside itself", current, current, Ok(())),
+        (
+            "this build over a build that reads 2 to 7 and writes 2 to 4",
+            reader,
+            current,
+            Ok(()),
+        ),
+        (
+            "this build rolled back to a build that reads 2 to 7 and writes 2 to 4",
+            current,
+            reader,
+            Ok(()),
+        ),
+    ];
+    for top in [4, 5, 6] {
+        let short = with_shard((2, top), (2, 4));
+        cases.push((
+            "this build over a build whose reads end below 7",
+            short,
+            current,
+            Err(FormatRefusal::PresentReads(unread)),
+        ));
+        cases.push((
+            "this build rolled back to a build whose reads end below 7",
+            current,
+            short,
+            Err(FormatRefusal::TargetReads(unread)),
+        ));
+    }
+    for (id, (what, present, target, expected)) in cases.into_iter().enumerate() {
+        assert_eq!(compatible(&present, &target), expected, "{what}");
+        let mut world = solo();
+        let mut gate = gate();
+        let mut release = release(id as u64 + 2, NEW);
+        release.formats = vec![(OLD, present), (NEW, target)];
+        let command = Command::Rollback {
+            authorization: Authorization {
+                wave: Wave {
+                    zone: ZONE,
+                    color: A,
+                },
+                target: NEW,
+                until_us: u64::MAX,
+            },
+            release,
+        };
+        let outcome = tick(&mut gate, &mut world, vec![command]);
+        let decision = match expected {
+            Ok(()) => Decision::Accepted,
+            Err(_) => Decision::Refused(Reason::Incompatible),
+        };
+        assert_eq!(outcome.decisions, [decision], "{what}");
+        assert_eq!(outcome.admitted.is_empty(), expected.is_err(), "{what}");
+    }
+}
+
 /// This build's volume writers name a shard, which format 4 holds, so its table declares writes of volume formats
 /// 2 to 4: the gate refuses it beside a build that reads formats 2 to 3, as the target and as the present build,
 /// and admits it beside a build that reads format 4 and writes none, in both directions.
@@ -601,12 +700,19 @@ fn with_row(set: FormatSet, family: Family, versions: Versions) -> FormatSet {
     FormatSet::new(rows).unwrap()
 }
 
+fn product_block(atomic: u32, sealed: u32) -> Versions {
+    Versions {
+        reads: (atomic, sealed),
+        writes: (atomic, atomic),
+    }
+}
+
 #[test]
 fn a_rollout_onto_a_sealed_writer_and_its_rollback_are_admitted_beside_readers_of_both() {
-    let current = FormatSet::current();
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
     let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
     let block = Family::RecoveryBlock;
+    let current = with_row(FormatSet::current(), block, product_block(atomic, sealed));
     let writer = with_row(current, block, Versions::both(atomic, sealed));
     let peer = with_row(current, block, Versions::one(atomic));
     let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
@@ -642,10 +748,10 @@ fn a_rollout_onto_a_sealed_writer_and_its_rollback_are_admitted_beside_readers_o
 
 #[test]
 fn a_sealed_writer_is_admitted_beside_this_build_and_refused_beside_an_atomic_peer() {
-    let current = FormatSet::current();
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
     let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
     let unread = Family::RecoveryBlock;
+    let current = with_row(FormatSet::current(), unread, product_block(atomic, sealed));
     let with_recovery = |versions: Versions| with_row(current, unread, versions);
     let writer = with_recovery(Versions::both(atomic, sealed));
     let peer = with_recovery(Versions::one(atomic));
@@ -669,7 +775,34 @@ fn a_sealed_writer_is_admitted_beside_this_build_and_refused_beside_an_atomic_pe
     ] {
         assert_eq!(compatible(&present, &target), expected, "{what}");
     }
-    assert_eq!(current.versions(unread).reads, (atomic, sealed));
+    let declared = FormatSet::current().versions(unread);
+    assert_eq!(declared.reads, (atomic, sealed));
+}
+
+#[test]
+fn every_build_declares_writes_of_the_sealed_root_and_is_refused_beside_an_atomic_only_peer_in_both_orders()
+ {
+    let current = FormatSet::current();
+    let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
+    let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
+    let block = Family::RecoveryBlock;
+    assert_eq!(
+        current.versions(block),
+        Versions::both(atomic, sealed),
+        "a row that follows the feature `measure` declares the atomic root alone in a product build"
+    );
+    let peer = with_row(current, block, Versions::one(atomic));
+    assert_eq!(
+        compatible(&current, &peer),
+        Err(FormatRefusal::TargetReads(block))
+    );
+    assert_eq!(
+        compatible(&peer, &current),
+        Err(FormatRefusal::PresentReads(block))
+    );
+    let landed = with_row(current, block, product_block(atomic, sealed));
+    assert_eq!(compatible(&current, &landed), Ok(()));
+    assert_eq!(compatible(&landed, &current), Ok(()));
 }
 
 fn checkpoint_builds(current: FormatSet) -> (FormatSet, FormatSet) {
@@ -856,7 +989,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             Family::ShardRecord,
             (
                 u32::from(records::SHARD_VERSION),
-                u32::from(records::SINGLE_REACH_VERSION),
+                u32::from(records::WIDE_SINGLE_REACH_VERSION),
             ),
         ),
         (
@@ -918,11 +1051,19 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         let versions = current.versions(family);
         let reads = match family {
             Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
+            Family::Receipt => (
+                range.0,
+                crate::failover::loss::RECEIPT_JUDGED_VERSION.into(),
+            ),
             Family::CheckpointUnit => (0, crate::storage::CHECKPOINT_READ_FORM),
             Family::Watermark => {
                 let (low, high) = crate::storage::store::WATERMARK_READS;
                 (low.into(), high.into())
             }
+            _ => range,
+        };
+        let range = match family {
+            Family::RecoveryBlock => reads,
             _ => range,
         };
         assert_eq!(
@@ -959,22 +1100,27 @@ fn a_build_one_version_ahead_in_any_one_family_is_incompatible_in_both_direction
             "{family:?}"
         );
     }
-    let mut rows = Family::ALL.map(|at| current.versions(at));
-    rows[Family::ShardRecord.position()] = Versions {
-        reads: (2, 4),
-        writes: (4, 4),
+    let with_shard = |reads, writes| {
+        let mut rows = Family::ALL.map(|at| current.versions(at));
+        rows[Family::ShardRecord.position()] = Versions { reads, writes };
+        FormatSet::new(rows).unwrap()
     };
-    let writer = FormatSet::new(rows).unwrap();
+    let writer = with_shard((2, 7), (7, 7));
     assert_eq!(compatible(&current, &writer), Ok(()));
     assert_eq!(compatible(&writer, &current), Ok(()));
+    let behind = with_shard((2, 4), (4, 4));
+    assert_eq!(
+        compatible(&current, &behind),
+        Err(FormatRefusal::TargetReads(Family::ShardRecord)),
+        "a target whose shard reads end at 4 beside this build's writes of 5 to 7"
+    );
+    assert_eq!(
+        compatible(&behind, &current),
+        Err(FormatRefusal::PresentReads(Family::ShardRecord)),
+        "this build as the target beside a build whose shard reads end at 4"
+    );
 }
 
-/// `FormatSet::current` declares `ShardRecord` writes of formats 2 to 4 because an owner bump preserves format 4
-/// on stored single-reach records. `compatible` returns `PresentReads` when the build limited to shard formats
-/// 2 to 3 is present and `TargetReads` when it is the target. The gate refuses `Rollback` as `Incompatible` in
-/// both directions.
-/// A build that reads formats 2 to 4 and writes formats 2 to 3 remains compatible in either direction because
-/// it can read format 4 after an owner bump.
 #[test]
 fn a_build_that_reads_shard_formats_2_to_3_is_refused_beside_this_build() {
     let current = FormatSet::current();
@@ -985,7 +1131,7 @@ fn a_build_that_reads_shard_formats_2_to_3_is_refused_beside_this_build() {
     };
     let before = with_shard(Versions::both(2, 3));
     let reader = with_shard(Versions {
-        reads: (2, 4),
+        reads: (2, 7),
         writes: (2, 3),
     });
     let unread = Family::ShardRecord;
@@ -1039,14 +1185,14 @@ fn a_build_that_reads_shard_formats_2_to_3_is_refused_beside_this_build() {
 
 /// `Gate::deliverable` checks the reported build against the release target using the observation supplied at
 /// delivery time. Host 2's reported digest changes after the gate's last tick, so `gate.halt()` stays `None`.
-/// Delivery requires a release-listed digest whose shard read range covers the target's write range, 2 to 4.
 #[test]
 fn a_delivery_on_a_view_no_tick_read_is_refused_for_a_build_the_target_s_shard_writes_exclude() {
     const BEFORE: [u8; 32] = [0x3C; 32];
     const READER: [u8; 32] = [0x4A; 32];
+    const SHORT: [u8; 32] = [0x6D; 32];
     const UNLISTED: [u8; 32] = [0x5B; 32];
     let current = FormatSet::current();
-    assert_eq!(current.versions(Family::ShardRecord).writes, (2, 4));
+    assert_eq!(current.versions(Family::ShardRecord).writes, (2, 7));
     let with_shard = |versions: Versions| {
         let mut rows = Family::ALL.map(|family| current.versions(family));
         rows[Family::ShardRecord.position()] = versions;
@@ -1054,12 +1200,17 @@ fn a_delivery_on_a_view_no_tick_read_is_refused_for_a_build_the_target_s_shard_w
     };
     let before = with_shard(Versions::both(2, 3));
     let reader = with_shard(Versions {
-        reads: (2, 4),
+        reads: (2, 7),
+        writes: (2, 3),
+    });
+    let short = with_shard(Versions {
+        reads: (2, 6),
         writes: (2, 3),
     });
     let cases = [
         ("reads formats 2 to 3", BEFORE, Err(Reason::Incompatible)),
-        ("reads formats 2 to 4", READER, Ok(())),
+        ("reads formats 2 to 6", SHORT, Err(Reason::Incompatible)),
+        ("reads formats 2 to 7", READER, Ok(())),
         ("has no listed set", UNLISTED, Err(Reason::Digest)),
     ];
     for (what, digest, expected) in cases {
@@ -1067,6 +1218,7 @@ fn a_delivery_on_a_view_no_tick_read_is_refused_for_a_build_the_target_s_shard_w
         let mut gate = gate();
         let mut release = release(1, NEW);
         release.formats.push((BEFORE, before));
+        release.formats.push((SHORT, short));
         release.formats.push((READER, reader));
         let first = tick(&mut gate, &mut world, vec![start(A, release)]);
         assert_eq!(admitted_pairs(&first), [(1, 1)], "{what}");
@@ -1237,7 +1389,7 @@ fn a_committed_transfer_keeps_its_slot_until_a_standby_is_enrolled_again() {
 #[test]
 fn each_admission_clause_refuses_alone_and_its_hold_clears_with_no_operator_action() {
     type Spoil = fn(&mut World);
-    let cases: [(&str, Spoil, State, Reason); 18] = [
+    let cases: [(&str, Spoil, State, Reason); 21] = [
         (
             "standby enrolling",
             |world| {
@@ -1293,6 +1445,18 @@ fn each_admission_clause_refuses_alone_and_its_hold_clears_with_no_operator_acti
             Reason::OwnerNotServing,
         ),
         (
+            "stood-by owner serving under the phase parked",
+            |world| world.entry(3).phase = Some(Phase::Parked),
+            State::Held,
+            Reason::OwnerNotServing,
+        ),
+        (
+            "stood-by owner serving under the phase held",
+            |world| world.entry(3).phase = Some(Phase::Held),
+            State::Held,
+            Reason::OwnerNotServing,
+        ),
+        (
             "stood-by owner rolling",
             |world| world.entry(3).roll_due = Some(true),
             State::Held,
@@ -1313,6 +1477,12 @@ fn each_admission_clause_refuses_alone_and_its_hold_clears_with_no_operator_acti
         (
             "own shard not serving",
             |world| world.entry(1).serving = Some(Serving::Recovering),
+            State::Held,
+            Reason::OwnerNotServing,
+        ),
+        (
+            "own shard serving under the phase parked",
+            |world| world.entry(1).phase = Some(Phase::Parked),
             State::Held,
             Reason::OwnerNotServing,
         ),
@@ -1408,8 +1578,8 @@ fn an_expired_authorization_holds_and_a_hold_past_its_bound_raises_the_alarm() {
 #[test]
 fn the_spacing_bound_delays_a_host_s_next_shard() {
     let mut world = solo();
-    let mut gate = Gate::new(Bounds::new(1, 1, 10, 10_000, 5_000, 100, 1_000).unwrap());
-    gate.rebuild([], [], [], None, 0).unwrap();
+    let mut gate = Gate::new(Bounds::new(1, 1, 10, 10_000, 5_000, 100, 1_000, u64::MAX).unwrap());
+    gate.rebuild([], [], None, 0).unwrap();
     let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     world.later(20);
     world.complete(&first.admitted[0]);
@@ -1655,11 +1825,16 @@ fn a_restarted_gate_admits_nothing_before_its_rebuild_and_counts_the_same_flight
     );
     assert_eq!(waiting.admitted, []);
     restarted
-        .rebuild(log.clone(), [], [], None, world.now_us)
+        .rebuild(log.clone(), [], None, world.now_us)
         .unwrap();
     let observation = world.observation();
     assert_eq!(restarted.flight(&observation), first.flight(&observation));
-    assert_eq!(restarted.unreleased().copied().collect::<Vec<_>>(), log);
+    let restored = log.iter().map(|row| Action {
+        admitted_us: world.now_us,
+        ..*row
+    });
+    let unreleased: Vec<Action> = restarted.unreleased().copied().collect();
+    assert_eq!(unreleased, restored.collect::<Vec<_>>());
 }
 
 #[test]
@@ -1753,6 +1928,44 @@ fn a_restart_of_the_owner_of_an_omitted_shard_is_refused_inventory() {
         (restart.state, restart.reason, restart.admitted),
         (State::Held, Some(Reason::Inventory), Vec::new())
     );
+}
+
+/// The final entry of a hold on a collided or metadata-failed load names its pair under a shard the view omits,
+/// as every entry that may hold a role does. Host 1's report holds the one entry of shard 6, which the view omits
+/// and whose record names no standby: the agent seals one entry a volume, so the hold's final entry stands in the
+/// place of the entry its process reported before. A serving entry, an unloadable hold's final entry and the
+/// hold's entry with no refusal each hold the host's restart `Inventory`, where a report with no entry of the
+/// shard lets the gate admit it.
+#[test]
+fn a_held_load_s_entry_with_no_refusal_names_its_pair_under_an_omitted_shard() {
+    use crate::failover::report::Metadata;
+    use crate::failover::report::tests::{held_unloadable, held_unrefused};
+    let restarted = |change: &dyn Fn(&mut World)| {
+        let mut world = solo();
+        world.put(shard_record(6, 1, None));
+        world.inputs.inventory = false;
+        world.omitted.push(shard(6));
+        change(&mut world);
+        let mut gate = gate_with(2, 2);
+        let restart = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        (restart.state, restart.reason, admitted_pairs(&restart))
+    };
+    let held = (State::Held, Some(Reason::Inventory), Vec::new());
+    assert_eq!(restarted(&|_| {}), held, "a serving entry");
+    let unloadable = |world: &mut World| {
+        let serving = *world.entry(6);
+        *world.entry(6) = held_unloadable(&serving);
+    };
+    assert_eq!(restarted(&unloadable), held, "an unloadable hold's entry");
+    let absent = restarted(&|world| world.unreported.push(shard(6)));
+    assert_eq!(absent.2, [(1, 1)], "no entry of the shard");
+    for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+        let unrefused = |world: &mut World| {
+            let serving = *world.entry(6);
+            *world.entry(6) = held_unrefused(&serving, ending);
+        };
+        assert_eq!(restarted(&unrefused), held, "{ending:?}");
+    }
 }
 
 #[test]
@@ -1910,6 +2123,60 @@ fn assert_admitted((restart, transfer): &(TickOutcome, TickOutcome), case: &str)
     assert_eq!(admitted_pairs(transfer), [(3, 3)], "{case}");
 }
 
+/// Each of the gate's two inventory reads counts the final entry of a hold on a collided or metadata-failed load,
+/// in a scene the other read does not decide.
+///
+/// - The names (`omitted`): host 2's report holds the final entry in the place of its entry of shard 6, host 1's
+///   own report holds no entry of the shard, and the listing shows host 1 attached to the volume. The entry names
+///   the volume, so host 1's restart and the transfer onto it are refused `Inventory`; with the listing showing
+///   host 1 detached both are admitted. A `Removed` command of shard 6 is refused `Inventory` by the same name,
+///   and accepted where no report holds an entry of the shard.
+/// - The admission's read of the acting host's own report: host 1's report holds the final entry of the shard's
+///   volume and the listing shows host 1 detached, so no name refuses. The report's own entry does.
+#[test]
+fn each_inventory_read_counts_a_held_load_s_entry_with_no_refusal() {
+    use crate::failover::report::Metadata::{Collided, MetadataFailed};
+    use crate::failover::report::tests::held_unrefused;
+    let named: [Spoil; 2] = [
+        |world| *world.entry(6) = held_unrefused(world.entry(6), Collided),
+        |world| *world.entry(6) = held_unrefused(world.entry(6), MetadataFailed),
+    ];
+    for spoil in named {
+        let removal = |spoil: Spoil| {
+            let (mut gate, mut world) = owner_in_flight(false);
+            world.unlisted.push(shard(6));
+            spoil(&mut world);
+            tick(&mut gate, &mut world, Vec::new());
+            world.later(20);
+            let command = Command::Removed {
+                shard: shard(6),
+                directory: world.directory,
+            };
+            tick(&mut gate, &mut world, vec![command]).decisions
+        };
+        assert_eq!(removal(spoil), [Decision::Refused(Reason::Inventory)]);
+        let unreported: Spoil = |world| world.unreported.push(shard(6));
+        assert_eq!(removal(unreported), [Decision::Accepted], "no entry");
+        let attached = standby_outcomes(None, Some, spoil);
+        assert_refused_inventory(&attached, "named by another host's report");
+        assert_admitted(&standby_outcomes(None, owner_alone, spoil), "detached");
+    }
+    let own: [Spoil; 2] = [
+        |world| {
+            let held = held_unrefused(world.entry(6), Collided);
+            world.departed.push((host(1), held));
+        },
+        |world| {
+            let held = held_unrefused(world.entry(6), MetadataFailed);
+            world.departed.push((host(1), held));
+        },
+    ];
+    for spoil in own {
+        let detached = standby_outcomes(None, owner_alone, spoil);
+        assert_refused_inventory(&detached, "listed by the host's own report");
+    }
+}
+
 /// Host 1's report holds no entry of shard 6's volume, and the listing shows that volume attached to host 1.
 #[test]
 fn the_standby_of_an_omitted_shard_that_the_listing_shows_attached_is_refused_inventory() {
@@ -1927,8 +2194,7 @@ fn the_standby_of_an_omitted_shard_that_the_listing_shows_detached_is_admitted()
 /// volume.
 #[test]
 fn an_unreadable_listing_of_an_omitted_shard_s_volume_counts_as_the_standby_s_attachment() {
-    let cases: [(&str, Relist); 4] = [
-        ("the listing failed", |_| None),
+    let cases: [(&str, Relist); 3] = [
         ("the listing holds no row of the volume", rowless),
         ("two rows of the volume differ", |rows| {
             let mut rows = owner_alone(rows)?;
@@ -1949,6 +2215,16 @@ fn an_unreadable_listing_of_an_omitted_shard_s_volume_counts_as_the_standby_s_at
     for (case, relist) in cases {
         assert_refused_inventory(&standby_outcomes(None, relist, |_| {}), case);
     }
+    let (restart, transfer) = standby_outcomes(None, |_| None, |_| {});
+    assert_eq!(
+        (restart.state, restart.reason, &restart.admitted),
+        (State::Held, Some(Reason::ControlPlane), &Vec::new()),
+        "a listing that failed shows no standby of the host's own shards"
+    );
+    assert_eq!(
+        transfer.decisions,
+        [Decision::Refused(Reason::ControlPlane)]
+    );
 }
 
 /// Host 2's report is stale and still lists shard 6's volume. The wave holds `Stale` on host 2's unknown build,
@@ -1974,7 +2250,7 @@ fn a_retired_volume_of_an_omitted_shard_is_read_in_no_listing() {
         |world| world.entry(6).volume_state = Some(Deleted),
     ];
     for (at, spoil) in cases.into_iter().enumerate() {
-        let outcomes = standby_outcomes(None, |_| None, spoil);
+        let outcomes = standby_outcomes(None, rowless, spoil);
         assert_admitted(&outcomes, &format!("case {at}"));
     }
 }
@@ -2599,15 +2875,15 @@ fn a_rebuild_refuses_a_retry_row_on_another_volume_than_its_action_of_an_omitted
         ..retry
     };
     for log in [[canary, restart, rebound], [canary, rebound, restart]] {
-        let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
-        let refused = gate.rebuild(log, [], [], None, world.now_us);
+        let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
+        let refused = gate.rebuild(log, [], None, world.now_us);
         assert_eq!(refused, Err(RebuildError::Volume(rebound.id)));
         let command = handoff(&world, 5, 2);
         let closed = tick(&mut gate, &mut world, vec![command]);
         assert_eq!(closed.decisions, [Decision::Refused(Reason::Rebuilding)]);
         assert_eq!(closed.admitted, []);
     }
-    let mut gate = rebuilt(vec![canary, restart, retry], world.now_us);
+    let mut gate = rebuilt(vec![canary, restart, retry], world.now_us - 20);
     let unreleased: Vec<_> = gate.unreleased().map(|action| action.id).collect();
     assert_eq!(unreleased, [canary.id, retry.id]);
     let mut spare = standby_entry(&world.records[&shard(6)]);
@@ -2623,8 +2899,8 @@ fn a_rebuild_refuses_a_retry_row_on_another_volume_than_its_action_of_an_omitted
 }
 
 fn rebuilt(log: Vec<Action>, now_us: u64) -> Gate {
-    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
-    gate.rebuild(log, [], [], None, now_us).unwrap();
+    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
+    gate.rebuild(log, [], None, now_us).unwrap();
     gate
 }
 
@@ -2636,7 +2912,7 @@ fn rebuilt(log: Vec<Action>, now_us: u64) -> Gate {
 fn a_rebuilt_gate_refuses_a_restart_beside_a_restored_action_on_an_omitted_shard_until_a_report_names_its_volume()
  {
     let (mut world, log) = sixth_restart_logged();
-    let mut gate = rebuilt(log, world.now_us);
+    let mut gate = rebuilt(log, world.now_us - 20);
     let command = handoff(&world, 3, 2);
     let transfer = tick(&mut gate, &mut world, vec![command]);
     assert_eq!(transfer.decisions, [Decision::Refused(Reason::Inventory)]);
@@ -2682,7 +2958,7 @@ fn a_name_of_another_volume_of_the_shard_lifts_no_refusal_beside_a_restored_acti
     let refused = [Decision::Refused(Reason::Inventory)];
     let (mut world, log) = sixth_restart_logged();
     assert_eq!(log[1].volume, volume(SIXTH));
-    let mut gate = rebuilt(log.clone(), world.now_us);
+    let mut gate = rebuilt(log.clone(), world.now_us - 20);
     let command = handoff(&world, 5, 2);
     let unnamed = tick(&mut gate, &mut world, vec![command]);
     assert_eq!(unnamed.decisions, refused);
@@ -2699,7 +2975,7 @@ fn a_name_of_another_volume_of_the_shard_lifts_no_refusal_beside_a_restored_acti
     let mut failures = Vec::new();
     judged(&gate, &mut world, 2, &mut failures);
     assert_eq!(failures, [""; 0]);
-    let mut unbound = rebuilt(log[..1].to_vec(), world.now_us);
+    let mut unbound = rebuilt(log[..1].to_vec(), world.now_us - 20);
     let command = handoff(&world, 5, 3);
     let alone = tick(&mut unbound, &mut world, vec![command]);
     assert_eq!(admitted_pairs(&alone), [(1, 5)], "no action on shard 6");
@@ -2734,7 +3010,7 @@ fn sixth_available(rows: Vec<ListedVolume>) -> Option<Vec<ListedVolume>> {
 fn an_in_use_row_with_no_attachment_record_counts_as_the_bound_volume_s_attachment() {
     let named = |relist: Relist| {
         let (mut world, log) = sixth_restart_logged();
-        let gate = rebuilt(log, world.now_us);
+        let gate = rebuilt(log, world.now_us - 20);
         world.unreported.clear();
         world.relist = relist;
         world.later(1);
@@ -2800,17 +3076,17 @@ fn an_action_carries_the_active_volume_of_its_shard_s_record_at_admission() {
 fn a_rebuilt_gate_refuses_nothing_for_an_omitted_shard_it_holds_no_unreleased_action_on() {
     let first = || vec![start(A, release(1, NEW))];
     let (mut world, log) = sixth_restart_logged();
-    let mut gate = rebuilt(log[..1].to_vec(), world.now_us);
+    let mut gate = rebuilt(log[..1].to_vec(), world.now_us - 20);
     let unknown = tick(&mut gate, &mut world, first());
     assert_eq!(admitted_pairs(&unknown), [(1, 5)], "no action on shard 6");
     let (mut world, log) = sixth_restart_logged();
     world.omitted.clear();
-    let mut gate = rebuilt(log, world.now_us);
+    let mut gate = rebuilt(log, world.now_us - 20);
     let listed = tick(&mut gate, &mut world, first());
     assert_eq!(admitted_pairs(&listed), [(1, 5)], "shard 6 listed");
     let (mut world, log) = sixth_restart_logged();
     let abandon = Command::Abandon { id: log[1].id };
-    let mut gate = rebuilt(log, world.now_us);
+    let mut gate = rebuilt(log, world.now_us - 20);
     let ended = tick(&mut gate, &mut world, vec![abandon, first().remove(0)]);
     assert_eq!(admitted_pairs(&ended), [(1, 5)], "the action abandoned");
 }
@@ -2820,7 +3096,7 @@ fn a_rebuilt_gate_refuses_nothing_for_an_omitted_shard_it_holds_no_unreleased_ac
 #[test]
 fn a_restored_action_on_an_omitted_shard_halts_past_the_progress_bound() {
     let (mut world, log) = sixth_restart_logged();
-    let mut gate = rebuilt(log, world.now_us);
+    let mut gate = rebuilt(log, world.now_us - 20);
     let held = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     assert_eq!(
         (held.state, held.reason),
@@ -3047,16 +3323,33 @@ fn an_abandoned_action_frees_its_slot() {
 
 #[test]
 fn the_bounds_refuse_a_zero_cap_or_time_and_a_progress_bound_within_the_window() {
-    assert_eq!(Bounds::new(0, 1, 1, 2, 1, 1, 0), Err(BoundsError::Hosts));
-    assert_eq!(Bounds::new(1, 0, 1, 2, 1, 1, 0), Err(BoundsError::Handoffs));
-    assert_eq!(Bounds::new(1, 1, 0, 2, 1, 1, 0), Err(BoundsError::Window));
-    assert_eq!(Bounds::new(1, 1, 2, 2, 1, 1, 0), Err(BoundsError::Progress));
     assert_eq!(
-        Bounds::new(1, 1, 1, 2, 0, 1, 0),
+        Bounds::new(0, 1, 1, 2, 1, 1, 0, u64::MAX),
+        Err(BoundsError::Hosts)
+    );
+    assert_eq!(
+        Bounds::new(1, 0, 1, 2, 1, 1, 0, u64::MAX),
+        Err(BoundsError::Handoffs)
+    );
+    assert_eq!(
+        Bounds::new(1, 1, 0, 2, 1, 1, 0, u64::MAX),
+        Err(BoundsError::Window)
+    );
+    assert_eq!(
+        Bounds::new(1, 1, 2, 2, 1, 1, 0, u64::MAX),
+        Err(BoundsError::Progress)
+    );
+    assert_eq!(
+        Bounds::new(1, 1, 1, 2, 0, 1, 0, u64::MAX),
         Err(BoundsError::HoldAlarm)
     );
-    assert_eq!(Bounds::new(1, 1, 1, 2, 1, 0, 0), Err(BoundsError::Retry));
-    assert!(Bounds::new(1, 1, 1, 2, 1, 1, 0).is_ok());
+    assert_eq!(Bounds::new(1, 1, 1, 2, 1, 0, 0, 0), Err(BoundsError::Retry));
+    assert_eq!(
+        Bounds::new(1, 1, 1, 2, 1, 1, 0, 0),
+        Err(BoundsError::Authorization)
+    );
+    assert!(Bounds::new(1, 1, 1, 2, 1, 1, 0, 1).is_ok());
+    assert!(Bounds::new(1, 1, 1, 2, 1, 1, 0, u64::MAX).is_ok());
 }
 
 #[test]
@@ -3094,4 +3387,29 @@ fn the_state_and_reason_tables_list_each_variant_once() {
     for (at, reason) in Reason::ALL.iter().enumerate() {
         assert_eq!(*reason as usize, at);
     }
+}
+
+#[test]
+fn a_fleet_of_the_base_beside_the_receipt_reader_first_build_reads_every_receipt_either_stores() {
+    let current = FormatSet::current();
+    let receipts = |reads, writes| with_row(current, Family::Receipt, Versions { reads, writes });
+    let writer = receipts((1, 3), (1, 3));
+    assert_eq!(compatible(&current, &writer), Ok(()));
+    assert_eq!(compatible(&writer, &current), Ok(()));
+    for highest in [1, 2] {
+        let base = receipts((1, highest), (1, 1));
+        assert_eq!(compatible(&base, &current), Ok(()), "reads to {highest}");
+        assert_eq!(compatible(&current, &base), Ok(()), "reads to {highest}");
+        let refused = (
+            Err(FormatRefusal::PresentReads(Family::Receipt)),
+            Err(FormatRefusal::TargetReads(Family::Receipt)),
+        );
+        let paired = (compatible(&base, &writer), compatible(&writer, &base));
+        assert_eq!(paired, refused, "reads to {highest}");
+    }
+    let own = Versions {
+        reads: (1, 3),
+        writes: (1, 1),
+    };
+    assert_eq!(current.versions(Family::Receipt), own);
 }

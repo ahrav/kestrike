@@ -1,5 +1,9 @@
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::Path;
+use std::sync::mpsc::channel;
+use std::thread;
+use std::time::Duration;
 
 use super::{ACCEPTANCE, READINESS, moved};
 use crate::heap::limited;
@@ -10,6 +14,7 @@ use crate::measurement_frame::test_support::members;
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::recovery_packages;
+use crate::red_green::evidence::tests::mkfifo;
 use crate::sizing_worksheet::WORKSHEET;
 use crate::sizing_worksheet::spans;
 use crate::text::Text;
@@ -147,47 +152,58 @@ fn a_tree_without_a_record_names_no_pin_of_it() {
 }
 
 #[test]
-fn a_record_that_holds_its_pin_other_than_once_is_refused_by_name() {
+fn a_malformed_record_is_refused_by_its_fault_and_a_well_formed_one_by_the_pin_it_holds_other_than_once()
+ {
     let held = acceptance(&sha(WORKSHEET_TEXT));
     let twice = held.replacen("\"sizing\":", "\"sizing\": \"\", \"sizing\":", 1);
     let unheld = held.replacen("\"sizing\":", "\"other\":", 1);
-    let rows: [(&str, Vec<u8>); 10] = [
-        ("a pin held twice", twice.into_bytes()),
-        ("no pin", unheld.into_bytes()),
+    let unclosed = held.trim_end().trim_end_matches('}');
+    let unpinned = format!("acceptance record {ACCEPTANCE} holds records.sizing other than once");
+    let repeated = "acceptance record repeats an object key".to_owned();
+    let malformed =
+        |reason: &str, at: usize| format!("acceptance record is not JSON: {reason} at byte {at}");
+    let rows: [(&str, Vec<u8>, String); 10] = [
+        ("a pin held twice", twice.into_bytes(), repeated.clone()),
+        ("no pin", unheld.into_bytes(), unpinned.clone()),
         (
             "a second closing brace behind the object",
             format!("{}}}\n", held.trim_end()).into_bytes(),
+            malformed("text after the value", held.trim_end().len()),
         ),
         (
             "a second value behind the object",
             format!("{held}[]").into_bytes(),
+            malformed("text after the value", held.len()),
         ),
         (
             "an object that does not close",
-            held.trim_end().trim_end_matches('}').as_bytes().to_vec(),
+            unclosed.as_bytes().to_vec(),
+            malformed("expected ',' or '}'", unclosed.len()),
         ),
         (
             "two owners",
             format!("{{\"records\": {{}}, {}", &held[1..]).into_bytes(),
+            repeated,
         ),
-        ("an owner that is no object", b"{\"records\": 3}".to_vec()),
-        ("no object", b"[]".to_vec()),
-        ("no text", Vec::new()),
+        (
+            "an owner that is no object",
+            b"{\"records\": 3}".to_vec(),
+            unpinned.clone(),
+        ),
+        ("no object", b"[]".to_vec(), unpinned),
+        ("no text", Vec::new(), malformed("expected a value", 0)),
         (
             "no UTF-8",
             b"{\"records\": {\"sizing\": \"\xff\"}}".to_vec(),
+            "acceptance record is not JSON: the bytes are not UTF-8 from byte 24".to_owned(),
         ),
     ];
-    for (name, bytes) in rows {
+    for (name, bytes, sentence) in rows {
         let tree = pinned();
         written(&tree.0, ACCEPTANCE, &bytes);
         let refusal = moved(&tree.0, &sha(WORKSHEET_TEXT)).expect_err(name);
         assert_eq!(refusal.kind(), Kind::Refused, "{name}");
-        assert_eq!(
-            refusal.sentence().to_string(),
-            format!("acceptance record {ACCEPTANCE} holds records.sizing other than once"),
-            "{name}"
-        );
+        assert_eq!(refusal.sentence().to_string(), sentence, "{name}");
     }
     let tree = pinned();
     written(&tree.0, READINESS, b"{\"pins\": {}}");
@@ -233,7 +249,8 @@ fn a_record_that_repeats_a_key_outside_its_pin_is_refused_as_its_consuming_reade
         assert_eq!(refusal.kind(), Kind::Refused, "{what}");
         assert_eq!(
             refusal.sentence().to_string(),
-            format!("{what} {path} holds {pin} other than once")
+            format!("{what} repeats an object key"),
+            "{path} names {pin} once"
         );
     }
 }
@@ -340,6 +357,60 @@ fn a_record_that_is_no_regular_file_is_refused() {
     assert_eq!(refusal.kind(), Kind::Refused);
     let sentence = refusal.sentence().to_string();
     assert!(sentence.starts_with("acceptance record "), "{sentence}");
+    assert!(sentence.ends_with(" is not a regular file"), "{sentence}");
+}
+
+/// A dangling symlink occupies the record path, so the reader reports that path as unreadable.
+#[test]
+fn a_dangling_link_at_a_record_s_name_is_refused_by_name_and_a_link_that_resolves_is_read() {
+    let rows = [
+        (ACCEPTANCE, "acceptance record", false),
+        (READINESS, "readiness record", false),
+        (READINESS, "readiness record", true),
+    ];
+    for (record, what, alone) in rows {
+        let tree = pinned();
+        if alone {
+            fs::remove_file(tree.0.join(ACCEPTANCE)).expect("the acceptance record is removed");
+        }
+        fs::remove_file(tree.0.join(record)).expect("the record is removed");
+        symlink("gone.json", tree.0.join(record)).expect("the link is made");
+        let refusal = moved(&tree.0, &sha(WORKSHEET_TEXT)).expect_err("the entry stands");
+        assert_eq!(refusal.kind(), Kind::Refused, "{record}");
+        assert_eq!(
+            refusal.sentence().to_string(),
+            format!("{what} {record} is unreadable: No such file or directory (os error 2)"),
+            "alone: {alone}"
+        );
+    }
+    let tree = pinned();
+    for record in [ACCEPTANCE, READINESS] {
+        let kept = tree.0.join(record).with_extension("kept");
+        fs::rename(tree.0.join(record), &kept).expect("the record moves");
+        symlink(&kept, tree.0.join(record)).expect("the link is made");
+    }
+    let one = WORKSHEET_TEXT.replacen("\"value\": null", "\"value\": 4", 1);
+    assert_eq!(named(&tree.0, &one), expected(&one));
+}
+
+#[test]
+fn a_fifo_at_a_record_s_name_is_refused_with_no_wait_for_a_writer() {
+    let tree = pinned();
+    let fifo = tree.0.join(READINESS);
+    fs::remove_file(&fifo).expect("the readiness record is removed");
+    mkfifo(&fifo);
+    let (sent, taken) = channel();
+    let top = tree.0.clone();
+    thread::spawn(move || {
+        sent.send(
+            moved(&top, &sha(WORKSHEET_TEXT)).map_err(|refusal| refusal.sentence().to_string()),
+        )
+    });
+    let read = taken.recv_timeout(Duration::from_secs(20));
+    let _ = fs::OpenOptions::new().read(true).write(true).open(&fifo);
+    let refused = read.expect("the read ends with no writer at the FIFO");
+    let sentence = refused.expect_err("a FIFO is no record");
+    assert!(sentence.starts_with("readiness record "), "{sentence}");
     assert!(sentence.ends_with(" is not a regular file"), "{sentence}");
 }
 

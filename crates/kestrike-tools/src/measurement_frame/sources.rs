@@ -103,7 +103,11 @@ impl Anchor {
 /// `target`, `resolve` takes it as that text: the anchor's resolved path as the caller spells it.
 /// Supplied `content` holds the bytes the caller read from that file. With `content` set to `None`,
 /// `resolve` reads the file the text's bytes name and requires a regular file within the blob limit
-/// of `sources`; a text that encodes to no path is a problem of that read.
+/// of `sources`; a text that encodes to no path is a problem of that read. `resolve` judges the
+/// resolved name and then opens the file by that name, with an open that follows links, so its
+/// answer holds for a path that stays stable from the resolution to the read: the caller reads a
+/// tree that no writer changes during the call. A component or a link replaced in between is read
+/// as it then stands, under the verdict of the name judged before.
 ///
 /// Judging an anchor can start the build of the lister and the lister through
 /// `output_within`, and Git's listing of the tracked files through `command_within`, each under the

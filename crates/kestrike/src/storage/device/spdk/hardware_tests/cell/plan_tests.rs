@@ -1,6 +1,7 @@
 //! The warm recovery limits cover `min(READ_DEPTH, table_depth)` read windows, and the cell's arena holds a maintenance
 //! buffer for each of those reads. Each committed workload's warm attach charge stays within `ENGINE_BUDGET` for
-//! its measurement shape.
+//! its measurement shape, over the cell's arena and the stand's. A composed workload file is held to its member's
+//! budget over the cell's arena by the case of the composed module that reads it.
 
 use std::path::Path;
 
@@ -11,6 +12,8 @@ use super::shape::{Arena, Record, charged, dry_checked};
 use crate::storage::PoolKind;
 use crate::storage::checkpoint::{READ_DEPTH, READ_LEN, WINDOWS};
 use crate::storage::test_platform::TestPlatform;
+
+mod composed;
 
 fn recorded(table_depth: u16, metadata_commands: u32) -> Shape {
     let text = format!(
@@ -97,7 +100,16 @@ fn each_committed_workload_s_dry_warm_charge_stays_within_the_engine_budget() {
         "campaign-perf/bench/workload.json".to_owned(),
         Some("campaign-perf/bench/shape.json"),
     );
-    let targeted = files.iter().map(|name| (format!("{targets}/{name}"), None));
+    let targeted = files.iter().map(|name| format!("{targets}/{name}"));
+    let read = |path: &String| std::fs::read(root.join(path)).expect("a workload file");
+    let (composed, targeted): (Vec<String>, Vec<String>) =
+        targeted.partition(|path| composed::takes(&read(path)));
+    assert_eq!(
+        composed,
+        [format!("{targets}/workload-ebs-full.json")],
+        "a case of the composed module holds each composed workload file to its member's budget"
+    );
+    let targeted = targeted.into_iter().map(|path| (path, None));
     for (workload, record) in std::iter::once(contract).chain(targeted) {
         let shape = committed(&root, &workload, record);
         assert!(shape.guard().unwrap().is_some(), "{workload}: a warm guard");

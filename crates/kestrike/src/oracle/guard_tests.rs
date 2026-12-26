@@ -264,6 +264,17 @@ fn block_comment_end(source: &str, mut at: usize) -> usize {
     bytes.len()
 }
 
+const RAW_HASHES: usize = 255;
+
+/// `token` must be a subslice of `source`. `raw_identifier` returns whether `r#` stands
+/// immediately before `token` in `source`.
+pub(crate) fn raw_identifier(source: &str, token: &str) -> bool {
+    let start = token.as_ptr().addr().checked_sub(source.as_ptr().addr());
+    start
+        .and_then(|start| source.get(..start))
+        .is_some_and(|ahead| ahead.ends_with("r#"))
+}
+
 /// `token` must be a subslice of `source`. After `token`, `string_value` expects `=` followed by a
 /// string literal, past white space and comments, and decodes a plain literal with its escapes or a
 /// raw literal. `string_value` returns `None` if either expected lexeme is missing or decoding fails.
@@ -294,6 +305,9 @@ pub(crate) fn string_value(source: &str, token: &str) -> Option<String> {
 fn decoded(literal: &str) -> Option<String> {
     if let Some(raw) = literal.strip_prefix('r') {
         let hashes = raw.len() - raw.trim_start_matches('#').len();
+        if hashes > RAW_HASHES {
+            return None;
+        }
         let body = raw.get(hashes..)?.strip_prefix('"')?;
         let body = body.strip_suffix("#".repeat(hashes).as_str())?;
         return body.strip_suffix('"').map(str::to_owned);
@@ -313,8 +327,8 @@ fn decoded(literal: &str) -> Option<String> {
             '0' => out.push('\0'),
             quoted @ ('\\' | '\'' | '"') => out.push(quoted),
             'x' => {
-                let digits: String = chars.by_ref().take(2).collect();
-                let value = u8::from_str_radix(&digits, 16).ok().filter(u8::is_ascii)?;
+                let (high, low) = (chars.next()?.to_digit(16)?, chars.next()?.to_digit(16)?);
+                let value = u8::try_from(high * 16 + low).ok().filter(u8::is_ascii)?;
                 out.push(char::from(value));
             }
             'u' => {
@@ -323,8 +337,9 @@ fn decoded(literal: &str) -> Option<String> {
                 loop {
                     match chars.next()? {
                         '}' => break,
-                        '_' => {}
-                        digit => digits.push(digit),
+                        '_' if !digits.is_empty() => {}
+                        digit if digit.is_ascii_hexdigit() => digits.push(digit),
+                        _ => return None,
                     }
                 }
                 (1..=6).contains(&digits.len()).then_some(())?;
@@ -548,7 +563,10 @@ pub(crate) fn use_tree_violations(
     }
 }
 
-const SOURCE_MAX: u64 = 4 << 20;
+/// The bound of one source's length in bytes. The walk below holds each
+/// file under a source root to it, and the rule scan's reader holds each
+/// file it reads outside that root to the same bound.
+pub(crate) const SOURCE_MAX: u64 = 4 << 20;
 
 /// Appends every `.rs` file under `dir`, recursively, to `found` as its
 /// path relative to `root` and its text.
@@ -658,6 +676,8 @@ pub(crate) fn workspace() -> &'static [(String, String)] {
 /// # Panics
 ///
 /// - If an entry of `crates`, or an entry named `src` in a directory of `crates`, is a symbolic link.
+/// - The scan requires a `src` directory in every `crates/*` directory containing a `Cargo.toml` entry and panics
+///   if that requirement fails.
 /// - If a listing or the read of an entry's type fails.
 /// - If [`sources`] panics under a `src` directory.
 pub(crate) fn workspace_within(root: &Path) -> Vec<(String, String)> {
@@ -674,12 +694,21 @@ pub(crate) fn workspace_within(root: &Path) -> Vec<(String, String)> {
         if !unlinked(&member) {
             continue;
         }
+        let (mut manifest, mut scanned) = (false, false);
         for entry in fs::read_dir(member.path()).unwrap() {
             let entry = entry.unwrap();
+            manifest |= entry.file_name() == "Cargo.toml";
             if entry.file_name() == "src" && unlinked(&entry) {
                 sources(root, &entry.path(), &mut found);
+                scanned = true;
             }
         }
+        let path = member.path();
+        let name = path.strip_prefix(root).unwrap().to_string_lossy();
+        assert!(
+            scanned || !manifest,
+            "{name}: a manifest and no src directory"
+        );
     }
     found.sort();
     found
@@ -862,6 +891,34 @@ fn literal_spans(text: &str) -> Vec<(usize, usize)> {
         at = end;
     }
     found
+}
+
+#[test]
+fn a_string_value_joins_a_continued_line_and_has_no_value_behind_a_backslash_and_a_lone_carriage_return()
+ {
+    let value = |literal: &str| {
+        let source = format!("feature = {literal}");
+        string_value(&source, &source[.."feature".len()])
+    };
+    for continued in [
+        "\"meas\\\nure\"",
+        "\"meas\\\n    ure\"",
+        "\"meas\\\r\n\t ure\"",
+        "\"meas\\\n\n \r\n\rure\"",
+        "\"measure\\\n  \"",
+        "\"\\\n measure\"",
+    ] {
+        assert_eq!(
+            value(continued).as_deref(),
+            Some("measure"),
+            "{continued:?}"
+        );
+    }
+    assert_eq!(value("\"a \\\n b\\\n  \\n c\"").as_deref(), Some("a b\n c"));
+    for lone in ["\"meas\\\rure\"", "\"measure\\\r\"", "\"meas\\\r ure\""] {
+        assert_eq!(value(lone), None, "{lone:?}");
+    }
+    assert_eq!(value("\"meas\\ ure\""), None);
 }
 
 #[test]
@@ -1286,5 +1343,14 @@ fn the_guard_flags_production_and_external_imports() {
     ];
     for (file, source) in &admitted {
         assert!(violations(file, source).is_empty(), "{file}: {source}");
+    }
+}
+
+#[test]
+fn a_byte_escape_takes_exactly_two_hexadecimal_digits() {
+    assert_eq!(decoded(r#""\x6deasure""#).as_deref(), Some("measure"));
+    assert_eq!(decoded(r#""\x6Deasure""#).as_deref(), Some("measure"));
+    for refused in [r#""\x+6""#, r#""\x6""#, r#""\x6g""#, r#""\x80""#, r#""\x""#] {
+        assert_eq!(decoded(refused), None, "{refused}");
     }
 }

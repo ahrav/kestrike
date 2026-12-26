@@ -10,13 +10,13 @@ use serde_json::Value;
 use crate::failover::loss::Health;
 use crate::failover::records::Host;
 use crate::failover::report::status::{
-    self, ATTACHES, AttachOutcome, CLASSES, Class, ExceptionRow, RECEIPTS, REFUSED, ReceiptCount,
-    Refused, STANDBYS, Standby, StatusReader, StoreAlarm, ZonePart,
+    self, ALARMS, ATTACHES, Alarmed, AttachOutcome, CLASSES, Class, ExceptionRow, RECEIPTS,
+    REFUSED, ReceiptCount, Refused, STANDBYS, Standby, StatusReader, StoreAlarm, ZonePart,
 };
 use crate::failover::report::tests::{bare, view};
 use crate::failover::report::{
-    Captures, Damage, Ended, Enumeration, Envelope, Exit, ExitOperation, ExitStatus, Gauge,
-    HostState, LoadRefusal, Members, Metadata, Phase, Reader, RecordedRole, Recovery,
+    Captures, ClockClass, Damage, Ended, Enumeration, Envelope, Exit, ExitOperation, ExitStatus,
+    Gauge, HostState, LoadRefusal, Members, Metadata, Phase, Reader, RecordedRole, Recovery,
     RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, Registrants, ReportKey, Restart,
     Retention, StoreClass, VolumeEntry, Watermark, Withdrawal, Writer, WriterId,
 };
@@ -197,12 +197,19 @@ pub(crate) fn load_refused() -> Twin<Option<LoadRefusal>> {
     }
 }
 
-/// The `load-refused-clock` alarm matches `LoadCause::Clock`; the clean case exercises a refusal with
-/// `LoadCause::Saved`.
-pub(crate) fn load_refused_clock() -> Twin<(Option<LoadRefusal>, Option<LoadCause>)> {
+/// A warm load's refusal, its cause and the clock's class, as an entry reads them.
+pub(crate) type LoadLabels = (Option<LoadRefusal>, Option<LoadCause>, Option<ClockClass>);
+
+/// The `load-refused-clock` alarm matches `LoadCause::Clock`, here with the class `missing-input`; the clean case
+/// exercises a refusal with `LoadCause::Saved`, which names no class.
+pub(crate) fn load_refused_clock() -> Twin<LoadLabels> {
     Twin {
-        fault: (Some(LoadRefusal::Unrestorable), Some(LoadCause::Clock)),
-        clean: (Some(LoadRefusal::StaleWrite), Some(LoadCause::Saved)),
+        fault: (
+            Some(LoadRefusal::Unrestorable),
+            Some(LoadCause::Clock),
+            Some(ClockClass::MissingInput),
+        ),
+        clean: (Some(LoadRefusal::StaleWrite), Some(LoadCause::Saved), None),
     }
 }
 
@@ -308,7 +315,19 @@ pub(crate) fn coverage_saturated() -> Twin<Gauge> {
     }
 }
 
-/// Held INVALIDATEs at the owner's hold bound of 64, and none.
+pub(crate) const NEAR_CAP_ENTRIES: usize = 36;
+pub(crate) const NEAR_CAP_BYTES: u32 = 1_941;
+
+pub(crate) fn coverage_page_near_cap() -> Twin<Gauge> {
+    let used = crate::storage::page_coverage::page_len(NEAR_CAP_ENTRIES) as u64;
+    let capacity = u64::from(NEAR_CAP_BYTES);
+    Twin {
+        fault: Gauge::known(used, capacity),
+        clean: Gauge::known(used - 1, capacity),
+    }
+}
+
+/// The gauge of invalidations at its bound of 64, and at none.
 pub(crate) fn mutation_backlog_full() -> Twin<Gauge> {
     let bound = 64;
     Twin {
@@ -403,6 +422,10 @@ pub(crate) fn replacement_held() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
 }
 
+pub(crate) fn replacement_issued() -> Twin<u32> {
+    Twin { fault: 1, clean: 0 }
+}
+
 /// One shard lost at its last generation, and none.
 pub(crate) fn replacement_exhausted() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
@@ -410,6 +433,16 @@ pub(crate) fn replacement_exhausted() -> Twin<u32> {
 
 /// One shard whose lost owner's standby cannot gather a detector quorum, and none.
 pub(crate) fn quorum_unreachable() -> Twin<u32> {
+    Twin { fault: 1, clean: 0 }
+}
+
+/// One shard whose named standby no accepted report shows waiting, and none.
+pub(crate) fn standby_silent() -> Twin<u32> {
+    Twin { fault: 1, clean: 0 }
+}
+
+/// The fault twin counts one shard whose owner reads as lost at an unfenced generation; the clean twin counts zero.
+pub(crate) fn owner_lost_unfenced() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
 }
 
@@ -494,6 +527,29 @@ pub(crate) fn census_near_cap() -> Twin<Members> {
 
 /// The failed attach steps of two successive statuses: one failure between them, and none.
 pub(crate) fn attach_failed() -> Twin<[u32; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
+/// Between successive statuses, `fault` records one new `Foreign` step alarm and `clean` records zero.
+pub(crate) fn fence_foreign() -> Twin<[u32; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
+/// Between successive statuses, `fault` records one new `Fence` step alarm and `clean` records zero.
+pub(crate) fn fence_overdue() -> Twin<[u32; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
+pub(crate) fn shard_unserved() -> Twin<[u32; 2]> {
     Twin {
         fault: [0, 1],
         clean: [0, 0],
@@ -592,6 +648,14 @@ pub(crate) fn instances_unread() -> Twin<bool> {
     }
 }
 
+/// Both ticks read reports and instances. Only the clean tick reads the volume listing.
+pub(crate) fn volumes_unread() -> Twin<bool> {
+    Twin {
+        fault: false,
+        clean: true,
+    }
+}
+
 /// The warm-up flag after a zone part's first status: a loop that stays in warm-up, and one whose warm-up ends at its
 /// second status.
 pub(crate) fn warm_up_unended() -> Twin<bool> {
@@ -661,6 +725,14 @@ pub(crate) fn metadata_unsupported() -> Twin<Option<Metadata>> {
     Twin {
         fault: Some(Metadata::Unsupported),
         clean: Some(Metadata::Open),
+    }
+}
+
+/// The first report uses the absent-pair count at index 0; each later report uses the count at index 1.
+pub(crate) fn absent_pair() -> Twin<[u64; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
     }
 }
 
@@ -768,7 +840,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 73] = [
+    let rows: [(&'static str, Build); 83] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -813,7 +885,7 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         }),
         ("load_refused_clock", |row, f| {
             entries(span(row), |_, e| {
-                (e.load_refusal, e.load_cause) = load_refused_clock().pick(f)
+                (e.load_refusal, e.load_cause, e.clock_class) = load_refused_clock().pick(f)
             })
         }),
         ("enumeration_foreign", |row, f| {
@@ -859,6 +931,11 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                     _ => exit_stuck().pick(f),
                 };
                 e.exit = Some(Exit { operation, status })
+            })
+        }),
+        ("coverage_page_near_cap", |row, f| {
+            entries(span(row), |_, e| {
+                e.coverage.largest = coverage_page_near_cap().pick(f)
             })
         }),
         ("coverage_saturated", |row, f| {
@@ -947,6 +1024,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             let held = replacement_held().pick(f);
             zones(span(row), |_, z| {
                 z.receipts[slot(RECEIPTS, ReceiptCount::Held)] = held
+            })
+        }),
+        ("replacement_issued", |row, f| {
+            let issued = replacement_issued().pick(f);
+            zones(span(row), |_, z| {
+                z.receipts[slot(RECEIPTS, ReceiptCount::Issued)] = issued
             })
         }),
         ("replacement_exhausted", |row, f| {
@@ -1052,6 +1135,24 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                 z.flags.cap_below = true;
             })
         }),
+        ("fence_foreign", |row, f| {
+            let counts = fence_foreign().pick(f);
+            zones(span(row), |at, z| {
+                z.events.begun[slot(ALARMS, Alarmed::Foreign)] = counts[(at as usize).min(1)]
+            })
+        }),
+        ("fence_overdue", |row, f| {
+            let counts = fence_overdue().pick(f);
+            zones(span(row), |at, z| {
+                z.events.begun[slot(ALARMS, Alarmed::Fence)] = counts[(at as usize).min(1)]
+            })
+        }),
+        ("shard_unserved", |row, f| {
+            let counts = shard_unserved().pick(f);
+            zones(span(row), |at, z| {
+                z.events.begun[slot(ALARMS, Alarmed::Unserved)] = counts[(at as usize).min(1)]
+            })
+        }),
         ("attach_failed", |row, f| {
             let counts = attach_failed().pick(f);
             zones(span(row), |at, z| {
@@ -1077,6 +1178,14 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                     false => zones(1, |_, z| z.tick = at + 3).remove(0),
                 });
             }
+            steps
+        }),
+        ("status_late", |row, f| {
+            let window = row["window"]["us"].as_u64().unwrap();
+            let mut steps = zones(2, |_, _| {});
+            let silent = window / STEP - 1 + u64::from(f);
+            steps.extend((0..silent).map(|_| Step::Tick));
+            steps.extend(zones(1, |_, z| z.tick = 3));
             steps
         }),
         ("budget_attempts", |row, f| {
@@ -1145,6 +1254,13 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                 z.flags.instances = read;
             })
         }),
+        ("volumes_unread", |row, f| {
+            let read = volumes_unread().pick(f);
+            zones(span(row), |_, z| {
+                (z.flags.reports, z.flags.instances) = (true, true);
+                z.flags.volumes = read;
+            })
+        }),
         ("warm_up_unended", |row, f| {
             let warm = warm_up_unended().pick(f);
             zones(span(row), |at, z| z.flags.warm_up = at == 0 || warm)
@@ -1165,6 +1281,14 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             zones(span(row), |_, z| {
                 z.standby[slot(STANDBYS, Standby::Enrolling)] = 1;
                 z.enrolling_past = past;
+            })
+        }),
+        ("standby_silent", |row, f| {
+            let silent = standby_silent().pick(f);
+            let at = Blocker::StandbySilent.position();
+            zones(span(row), |_, z| {
+                (z.flags.reports, z.flags.instances) = (true, true);
+                z.blockers[at] = silent
             })
         }),
         ("retirement_parked_fresh", |row, f| {
@@ -1207,6 +1331,19 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             entries(span(row), |_, e| {
                 e.metadata = metadata_unsupported().pick(f);
                 (e.serving, e.phase) = (Some(State::Recovering), Some(Phase::Recovering));
+            })
+        }),
+        ("owner_lost_unfenced", |row, f| {
+            let unfenced = owner_lost_unfenced().pick(f);
+            zones(span(row), |_, z| {
+                z.flags.instances = true;
+                z.owners_lost_unfenced = unfenced
+            })
+        }),
+        ("absent_pair", |row, f| {
+            let counts = absent_pair().pick(f);
+            entries(span(row), |at, e| {
+                e.absent_pairs = Some(counts[(at as usize).min(1)])
             })
         }),
     ];

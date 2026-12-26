@@ -33,7 +33,7 @@ use crate::storage::volume_fixture::MEDIA;
 use crate::storage::{CacheVersion, FormatId, MetadataOutcome};
 
 #[derive(Default, Clone)]
-struct Locals(Rc<RefCell<Option<LocalRecord>>>, Rc<Cell<bool>>);
+pub(crate) struct Locals(Rc<RefCell<Option<LocalRecord>>>, Rc<Cell<bool>>);
 
 impl LocalRecords for Locals {
     fn persist(
@@ -63,10 +63,6 @@ impl LocalRecords for Locals {
     }
 
     fn retain_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
-        Ok(())
-    }
-
-    fn release_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
         Ok(())
     }
 }
@@ -102,11 +98,11 @@ impl HoldRecords for Locals {
 
 type Owned<'a> = Tenure<'a, TestPlatform, SimDisk>;
 
-fn successor_volume() -> VolumeId {
+pub(crate) fn successor_volume() -> VolumeId {
     VolumeId::new("vol-0c0ffee").unwrap()
 }
 
-fn successor_inputs() -> Inputs {
+pub(crate) fn successor_inputs() -> Inputs {
     let holder = Holder {
         volume: successor_volume(),
         ..*crate::host::recover_tests::inputs().holder()
@@ -114,7 +110,7 @@ fn successor_inputs() -> Inputs {
     Inputs::new(shard(), holder, bounds_of(limits()), limits(), 4).unwrap()
 }
 
-fn successor(held: &ShardRecord) -> Successor {
+pub(crate) fn successor(held: &ShardRecord) -> Successor {
     let attached = fresh_tests::volume_record();
     Successor {
         generation: ShardGeneration::new(held.generation.get() + 1).unwrap(),
@@ -140,7 +136,7 @@ fn entry(low: u64, high: u64) -> ([u8; 32], Interval) {
     (key_bytes(), interval)
 }
 
-fn reconciler(store: &Shared) -> Reconciler<AsReconciler<Shared>, MemLog> {
+pub(crate) fn reconciler(store: &Shared) -> Reconciler<AsReconciler<Shared>, MemLog> {
     Reconciler::new(Client::open(AsReconciler(store.clone()), MemLog::default()).unwrap())
 }
 

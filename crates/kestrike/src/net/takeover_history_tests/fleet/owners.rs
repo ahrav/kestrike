@@ -35,6 +35,8 @@ use crate::host::incarnation::Begun;
 use crate::host::link::Run;
 use crate::host::{self, Exit, HostGate, Role};
 use crate::oracle::Tenure;
+use crate::storage::SpdkAttachError;
+use crate::storage::device::connect::ConnectError;
 use crate::storage::device::sim::{SimControl, sim_attached};
 use crate::storage::gate_fixture::{OwnerClock, Reserving, limits, reserving_as};
 use crate::storage::owner_fixture::TestPlatform;
@@ -108,10 +110,6 @@ impl LocalRecords for OwnerLocal {
     }
 
     fn retain_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
-        Ok(())
-    }
-
-    fn release_refusal(&mut self, _: &LocalRecord) -> Result<(), AdmissionError> {
         Ok(())
     }
 }
@@ -323,10 +321,15 @@ where
         tries: HAND_OVER_TRIES,
         taken_us: 1,
     };
+    let gone = super::ended::absent(cell.placement.volume, of.host);
     let device = host::incarnation::Device {
-        connect: move || Ok((disk, pair)),
+        connect: move || match gone {
+            true => Err(ConnectError::Attach(SpdkAttachError::Connect)),
+            false => Ok((disk, pair)),
+        },
         arena: &grounds.buffers,
         clock: &grounds.fencer,
+        single: None,
     };
     let sources = host::Sources {
         client: &mut *client,
@@ -396,6 +399,7 @@ where
         )
     });
     cell.mark(of.host, recovery);
+    cell.keep_unheld(of.host, None);
     // The fencer reads its clock only inside `begin`.
     drop(released);
     let (requests, commands) = counted();
@@ -427,8 +431,10 @@ where
                 refusal,
                 role,
                 unpublished,
+                unheld,
                 ..
             } = *ended;
+            cell.keep_unheld(of.host, unheld);
             assert!(
                 unpublished.is_none(),
                 "the volume's cell refused the held status of an incarnation on every try"
@@ -671,6 +677,9 @@ where
         if !follows(met, host, own) {
             early_call.set(Some(met));
         }
+        if super::ended::absent(cell.placement.volume, host) {
+            return Err(ConnectError::Attach(SpdkAttachError::Connect));
+        }
         let (disk, control) = device(cell, pair);
         grounds.fencer.drive(&control);
         *connected.borrow_mut() = Some(control);
@@ -701,6 +710,7 @@ where
             connect,
             arena: &grounds.buffers,
             clock: &grounds.fencer,
+            single: None,
         };
         let waiting = host::incarnation::Waiting {
             stop: &stop,
@@ -919,6 +929,10 @@ impl Fleet<'_> {
         let mut budget = EngineBudget::new(1 << 26);
         let cell = &mut self.cells[at];
         let restores = tenure.warm().map(crate::storage::WarmSource::named);
+        let journal = tenure.named().map(|read| {
+            let record = read.value();
+            (record.cut, record.ancestry)
+        });
         // The owner's boot nonce is the one of the count this tenure takes once it has started.
         let nonce = super::super::boot_nonce(cell.world.served + 1, 1);
         let started = host::serve::start_up_with_nonce(
@@ -947,7 +961,8 @@ impl Fleet<'_> {
             None => cell.world.fence_tenure(tenure),
         }
         let host = self.topology.members[cell.holder].host;
-        self.activations.push((at, tenure, host));
+        self.activations
+            .push((at, tenure, host, super::BringUp::Rising));
         cell.world.served += 1;
         let registry = Rc::clone(&cell.world.reservation);
         let mut serving = Serving::started(
@@ -959,6 +974,7 @@ impl Fleet<'_> {
         );
         serving.rising = Some(target);
         serving.restores = restores;
+        serving.journal = journal.unwrap_or_default();
         live[at] = Some(serving);
         Some(tenure)
     }
@@ -1069,15 +1085,33 @@ impl Fleet<'_> {
                 then,
                 ..
             } = self.rises[index];
-            let held = live[at].as_ref().filter(|serving| serving.tenure == tenure);
-            let Some(serving) = held else {
+            let wait = u64::from(self.wait);
+            let late = self.round - since >= wait;
+            let cell = &self.cells[at];
+            let record = cell.record_read();
+            let (ended, marked) = (
+                cell.fenced_tenure(tenure, &record),
+                cell.marked_tenure(tenure, &record),
+            );
+            let here = live[at].as_ref().filter(|serving| serving.tenure == tenure);
+            let rising = here.is_some_and(|serving| {
+                serving.rising.is_some() || serving.owner.readiness().initializing()
+            });
+            let risen = here
+                .is_some_and(|serving| matches!(serving.risen, Some(host::serve::Rising::Live)));
+            let fenced = ended && (marked || late || !rising);
+            let Some(serving) = here.filter(|_| !fenced) else {
+                if fenced {
+                    let opens = risen && !rising && !marked && !opened;
+                    if !opens || self.opened(live, at) {
+                        self.brought_up(at, tenure, super::BringUp::Fenced);
+                    }
+                }
                 self.rises.remove(index);
                 self.restart_risen(at, tenure, false);
                 self.risen(live, at, None, then, self.round)?;
                 continue;
             };
-            let wait = u64::from(self.wait);
-            let late = self.round - since >= wait;
             if !opened {
                 if serving.rising.is_some() || serving.owner.readiness().initializing() {
                     if late {
@@ -1160,7 +1194,9 @@ impl Fleet<'_> {
                     let other = (0..self.topology.members.len())
                         .find(|&other| other != member && other != owner)
                         .expect("a third host");
-                    (self.activations).push((at, tenure, self.topology.members[other].host));
+                    let other = self.topology.members[other].host;
+                    self.activations
+                        .push((at, tenure, other, super::BringUp::Rising));
                     self.log.twin_started += 1;
                     self.planted = true;
                 }
@@ -1406,6 +1442,61 @@ impl<S: Store> Store for Returning<S> {
     }
 }
 
+/// A standby period's store. The first read of `fence`'s shard record that returns an item consumes `fence`; where the
+/// item decodes to a record of `fence`'s target, `fence_ahead` runs over the shared store before the read returns, and
+/// `commits` counts the volume-record commits `fence_ahead` makes.
+pub(crate) struct Fencing<S> {
+    pub(crate) inner: S,
+    pub(crate) fence: Option<(
+        crate::storage::store::sim::Shared,
+        crate::net::ownership::Shard,
+        Host,
+        Target,
+    )>,
+    pub(crate) commits: Rc<Slot<usize>>,
+}
+
+impl<S: Store> Store for Fencing<S> {
+    fn read(
+        &mut self,
+        key: &crate::storage::store::Key,
+    ) -> Result<Option<crate::storage::store::Item>, crate::storage::store::Unavailable> {
+        use crate::storage::store::Key;
+        let read = self.inner.read(key);
+        let due = self
+            .fence
+            .as_ref()
+            .filter(|fence| *key == Key::Shard(fence.1));
+        if let (Ok(Some(item)), Some((store, shard, standby, target))) = (&read, due) {
+            let record = ShardRecord::decode(&item.value);
+            if record.is_ok_and(|record| Target::of(&record) == *target) {
+                let volumes = || {
+                    let store = store.0.borrow();
+                    let keys = store.keys().filter(|key| matches!(key, Key::Volume(_)));
+                    keys.map(|key| store.commit_count(key)).sum::<usize>()
+                };
+                let before = volumes();
+                super::super::fence_ahead(store, *shard, *standby);
+                self.commits.set(self.commits.get() + volumes() - before);
+            }
+            self.fence = None;
+        }
+        read
+    }
+
+    fn write(
+        &mut self,
+        key: &crate::storage::store::Key,
+        write: &crate::storage::store::Write,
+    ) -> crate::storage::store::Outcome {
+        self.inner.write(key, write)
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.inner.namespace()
+    }
+}
+
 /// A store that lists the key of each read whose returned value fails the rule `Client::fetch` applies to a volume
 /// record, a shard record or a coverage page: `Tracked::decoded`, the record's own decode, and then `Tracked::names`,
 /// whether the decoded record names the key it was read under. A read of a census or receipt key that returns a value
@@ -1558,6 +1649,29 @@ thread_local! {
 }
 
 impl Fleet<'_> {
+    pub(super) fn retry_at_mark(
+        &self,
+        at: usize,
+        member: usize,
+    ) -> Option<crate::failover::detect::host::Revalidated> {
+        let record = self.record_now(at);
+        let host = self.topology.members[member].host;
+        if record.standby != Some(host) || crate::host::recover::NO_RETRY.with(std::cell::Cell::get)
+        {
+            return None;
+        }
+        let store = self.store.0.borrow();
+        let volume = store.current(&crate::storage::store::Key::Volume(record.active));
+        let volume = volume.and_then(|item| VolumeRecord::decode(&item.value).ok())?;
+        volume.enrolled(host)?;
+        volume.deposed(record.owner)?;
+        Some(crate::failover::detect::host::Revalidated {
+            shard: record.shard,
+            target: Target::of(&record),
+            until_us: 0,
+        })
+    }
+
     /// One view period of every standby wait: each running host the shard record names standby of a shard it does
     /// not hold, and whose nomination queue holds no witness for the shard's active volume, runs `host::stand_by`
     /// for one period with no witness, over its own store client, whose requests the
@@ -1638,6 +1752,12 @@ impl Fleet<'_> {
                 continue;
             };
             let of = self.topology.members[member];
+            if let Some(witness) = self.retry_at_mark(at, member) {
+                self.retries.insert((member, at));
+                let received = self.detector_now();
+                (self.nominated).push_back((member, record.active, witness, received));
+                continue;
+            }
             let counts = WaitCounts::default();
             let mut client = self.standby_client(member, &counts);
             // A read cell outside the layout names no record, and the control plants nothing.

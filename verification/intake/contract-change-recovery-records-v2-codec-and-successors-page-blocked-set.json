@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-recovery-records-v2-codec-and-successors-page-blocked-set",
+  "kind": "contract-change",
+  "changed": "The invariant, the test list and the controls of the obligation record recovery-records-v2-codec-and-successors gain a last clause on the coverage page. The record listed a case of the page's fence and saturation flag and stated no rule of a page. CoveragePage::succeeds of crates/kestrike/src/failover/records.rs refused a lower fence and a cleared saturation flag and admitted a page with fewer intervals; it now also refuses, as SuccessorRule::Blocked, a page that admits a version its prior page blocked. The comparison is blocks_all of crates/kestrike/src/storage/cache/coverage.rs, the module that owns the entry bytes. It takes the union of a key's intervals, so an interval that others of its key hold together may leave, and it reads no fence: a fence blocks no version, so a raised one licenses no drop. The rule runs in every build, before any request of the store client. No stored format moves, and no writer of the tree wrote a page that the rule refuses: the fence step copies the entries it read, and a coverage write commits a merge.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "recovery-records-v2-codec-and-successors",
+    "reason": "storage::cache::coverage::tests::a_page_succeeds_another_exactly_when_it_blocks_every_version_the_other_blocked compares the verdict on every pair of its small pages, at the lowest and at the highest versions, with sets of versions the case builds itself. storage::cache::coverage::tests::a_page_write_that_unblocks_a_version_reaches_no_request_and_one_that_blocks_them_all_commits runs named writes through the store client and holds the request count and the stored page. net::takeover_history_tests::closed_end::an_invalidate_recorded_above_a_closed_end_misses_across_a_restart_and_a_takeover holds an acknowledged INVALIDATE by its page alone, beside a control that clears the page in the store double itself."
+  }
+}

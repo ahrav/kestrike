@@ -425,6 +425,12 @@ impl PoolDescriptor {
         )?;
         super::device::DeviceRange::new(start, len).ok()
     }
+
+    /// `start` must be at or past the end of the metadata prefix. Byte offsets within the same payload unit map to the same index.
+    #[inline]
+    pub(crate) fn payload_unit(&self, start: u64) -> u64 {
+        start / super::IO_UNIT as u64 - self.geometry.metadata_units()
+    }
 }
 
 #[derive(Debug)]

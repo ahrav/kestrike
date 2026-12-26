@@ -610,9 +610,9 @@ impl Pinned {
     /// # Errors
     ///
     /// `carrying` propagates the errors of [`opened`]. It returns `InvalidData` if the process has
-    /// exited or the environment lacks `name=value` at the bound. On such a refusal, `carrying` drops
-    /// only the `OwnedFd`. Only a successful `carrying` call returns a `Pinned` whose destructor
-    /// sends `SIGKILL`.
+    /// exited or the environment lacks `name=value` at the bound. On such a refusal, `carrying` closes
+    /// the pidfd and the `/proc` descriptor. Only a successful `carrying` call returns a `Pinned`
+    /// whose destructor sends `SIGKILL`.
     pub(crate) fn carrying(pid: libc::pid_t, name: &str, value: &OsStr) -> io::Result<Self> {
         let (root, held) = opened_beneath(pid)?;
         let refused = |what: &str| {

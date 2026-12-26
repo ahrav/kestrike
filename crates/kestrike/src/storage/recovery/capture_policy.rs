@@ -2,7 +2,7 @@
 //!
 //! # Triggers
 //!
-//! A pass is due when none is in flight and either `byte_trigger` bytes have changed since the last start, `time_ceiling_ns` has elapsed since it, or a planned restart has stopped fills.
+//! While the policy is idle, a pass is due when the byte count reaches `byte_trigger`, `time_ceiling_ns` elapses, or a planned restart stops fills. Both thresholds measure from the most recent `started` call or idle `unchanged` call, whichever came later. A caller calls `unchanged` in place of starting a pass when its membership matches the last published pass.
 //!
 //! # Pacing and the boost
 //!
@@ -27,7 +27,7 @@ pub struct CaptureConfig {
     pub slot_bound: usize,
     /// Changed bytes that make a pass due.
     pub byte_trigger: u64,
-    /// Nanoseconds since the last start that make a pass due.
+    /// Nanoseconds since the most recent `started` call or idle `unchanged` call that make a pass due.
     pub time_ceiling_ns: u64,
     /// Interval between units before the boost.
     pub paced_unit_ns: u64,
@@ -37,7 +37,7 @@ pub struct CaptureConfig {
     pub decision_ns: u64,
     /// Removal rate the side-list reserve is sized for.
     pub max_removals_per_second: u64,
-    /// Side-list capacity in entries.
+    /// `q_cap` counts side-list entries. A capacity of `min(n_max, slot_bound)` entries covers one pass's snapshot.
     pub q_cap: usize,
     /// Side-list capacity in extent words; at least `min(q_cap, n_max)`, one word per entry.
     pub extent_words: usize,
@@ -48,13 +48,20 @@ pub struct CapturePolicy {
     config: CaptureConfig,
     // Covers pressure-detection delay and the remaining fast submissions.
     reserve: usize,
-    // changed bytes since the last start
+    // bytes fed since `last_start`
     bytes: u64,
+    // the time of the most recent `started` call or idle `unchanged` call
     last_start: u64,
     // earliest time the next unit may be submitted
     next_unit: u64,
     in_flight: bool,
     boosted: bool,
+}
+impl CaptureConfig {
+    /// Whether the side list holds every member of one pass's snapshot: `q_cap >= min(n_max, slot_bound)`.
+    pub fn covers_snapshot(&self) -> bool {
+        self.q_cap >= self.n_max.min(self.slot_bound)
+    }
 }
 impl CapturePolicy {
     /// `CapturePolicy::new` validates `config`, derives `reserve`, charges the worst-case capture memory to `budget`, and starts the time ceiling at `now`.
@@ -140,6 +147,13 @@ impl CapturePolicy {
                 || now.saturating_sub(self.last_start) >= self.config.time_ceiling_ns
                 || (planned_restart && fill_stopped))
     }
+    /// With no pass in flight, `unchanged` clears the byte count and restarts the time ceiling at `now`, as `started` does, and leaves the policy idle. During a pass, `unchanged` preserves the policy's state.
+    pub fn unchanged(&mut self, now: u64) {
+        if !self.in_flight {
+            self.bytes = 0;
+            self.last_start = now;
+        }
+    }
     /// Records a pass started at `now`: clears the byte count and the boost, restarts the time ceiling, and makes the first unit due immediately.
     ///
     /// # Errors
@@ -201,6 +215,9 @@ impl CapturePolicy {
     }
     pub fn slot_bound(&self) -> usize {
         self.config.slot_bound
+    }
+    pub fn covers_snapshot(&self) -> bool {
+        self.config.covers_snapshot()
     }
     /// The side-list capacity handed to `Capture::start`: `q_cap` entries and `extent_words` words.
     pub fn side_cap(&self) -> super::SideCap {
