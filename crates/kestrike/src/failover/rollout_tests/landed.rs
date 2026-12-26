@@ -27,7 +27,7 @@ const LANDED: &[Row] = &[
     ("Activation", (1, 1), (1, 1)),
     ("RecordHeader", (3, 3), (3, 3)),
     ("RecoveryBlock", (32772, 32773), (32772, 32772)),
-    ("CheckpointUnit", (0, 1), (0, 0)),
+    ("CheckpointUnit", (0, 2), (0, 2)),
     ("Watermark", (2, 3), (2, 2)),
     ("Assignment", (3, 3), (3, 3)),
     ("Frame", (3, 3), (3, 3)),
@@ -55,7 +55,7 @@ const TABLE: &[Row] = &[
     ("Activation", (1, 1), (1, 1)),
     ("RecordHeader", (3, 3), (3, 3)),
     ("RecoveryBlock", (32772, 32773), (32772, 32772)),
-    ("CheckpointUnit", (0, 2), (0, 2)),
+    ("CheckpointUnit", (0, 2), (2, 2)),
     ("Watermark", (2, 3), (2, 2)),
     ("Assignment", (3, 3), (3, 3)),
     ("Frame", (3, 3), (3, 3)),
@@ -421,30 +421,29 @@ fn an_owed_break_excuses_a_refusal_between_its_two_rows_alone() {
 }
 
 #[test]
-fn the_checkpoint_unit_s_break_holds_the_landed_row_and_this_build_s_row() {
+fn the_checkpoint_unit_s_break_ends_at_the_landed_row_and_this_build_stands_beside_that_row() {
     let name = "CheckpointUnit";
     let landed = (LANDED.iter()).find(|row| row.0 == name).map(versions);
     let current = FormatSet::current().versions(Family::CheckpointUnit);
-    let rows: Vec<(Versions, Versions)> = (BREAKS.iter())
+    let ends: Vec<Versions> = (BREAKS.iter())
         .filter(|each| each.family == name)
         .filter_map(|each| match each.migration {
-            Migration::Owed { before, after, .. } => Some((before, after)),
+            Migration::Owed { after, .. } => Some(after),
             Migration::Telemetry { .. } => None,
         })
         .collect();
-    assert_eq!(landed.map(|landed| vec![(landed, current)]), Some(rows));
-    assert_eq!((current.reads, current.writes), ((0, 2), (0, 2)));
+    assert_eq!(landed.map(|landed| vec![landed]), Some(ends));
+    assert_eq!((current.reads, current.writes), ((0, 2), (2, 2)));
     let without: Vec<Break> = (BREAKS.into_iter())
         .filter(|each| each.family != name)
         .collect();
-    assert_eq!(
-        unrecorded(LANDED, &without),
-        ["CheckpointUnit 0 to 2 is refused with no break that holds its two rows"]
-    );
-    assert_eq!(
-        unrecorded(&with_rows(name, (0, 0), (0, 0)), &BREAKS),
-        ["CheckpointUnit 0 to 2 is refused with no break that holds its two rows"]
-    );
+    assert_eq!(unrecorded(LANDED, &without), [""; 0]);
+    for reads in [(0, 1), (0, 0)] {
+        assert_eq!(
+            unrecorded(&with_rows(name, reads, (0, 0)), &BREAKS),
+            ["CheckpointUnit 0 to 2 is refused with no break that holds its two rows"]
+        );
+    }
 }
 
 #[test]

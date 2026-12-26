@@ -177,6 +177,11 @@ pub(super) enum Rekey {
     Occupied,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static READER_CAPTURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The index: its validated geometry, its keyed hash state, and the mapping
 /// that holds every shard's tables and the reader scratch.
 #[derive(Debug)]
@@ -623,7 +628,10 @@ impl<P: Platform> Storage<P> {
     pub(crate) fn capture_key_pair(&self) -> Option<KeyPair> {
         let index = self.index()?;
         let keyed = super::CHECKPOINT_KEYED_VERSION;
-        match super::CHECKPOINT_WRITTEN_VERSION == keyed {
+        let drawn = super::CHECKPOINT_WRITTEN_VERSION == keyed;
+        #[cfg(test)]
+        let drawn = drawn && !READER_CAPTURE.get();
+        match drawn {
             true => Some(index.hasher.key_pair()),
             false if super::CHECKPOINT_KEPT_VERSION == keyed => index.stated.get().copied(),
             false => None,

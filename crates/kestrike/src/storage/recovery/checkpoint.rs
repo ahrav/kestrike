@@ -248,7 +248,8 @@ const PAIR_END: usize = PAIR_AT + 16;
 
 pub(crate) const KEYED_VERSION: u32 = READ_FORM + 1;
 
-pub(crate) const WRITTEN_VERSION: u32 = WRITTEN_FORM;
+/// Captures write `WRITTEN_VERSION` as their checkpoint family version.
+pub(crate) const WRITTEN_VERSION: u32 = KEYED_VERSION;
 
 pub(crate) const KEPT_VERSION: u32 = KEYED_VERSION;
 
