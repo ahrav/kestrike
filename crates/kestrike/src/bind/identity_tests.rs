@@ -10272,13 +10272,16 @@ const EVIDENCE: [(&str, &str); 3] = [
     ("sys/net/ipv6/conf/default/disable_ipv6", "0"),
 ];
 
+/// The instance ID's file below `sys`.
+const ASSET_TAG: &str = "devices/virtual/dmi/id/board_asset_tag";
+
 /// Each of the three evidence reads, the boot ID, the kernel's release and the IPv6 switch, gives the text of the
 /// file it kept ahead of the table's read. A fixture places no mount, so the case drives the read in its two
 /// halves: it keeps the entry, puts another file under the entry's name, and then judges the entry and reads. What
 /// the name leads to behind the open changes nothing of the text, under the whole `proc` alone and under the
 /// admitted bind. A read that opens the entry by its name behind the verdict gives the other file's text, as it
 /// does once a mount is placed between the two. A read begun behind the change keeps the file the name leads to
-/// then.
+/// then. The instance ID below `sys` is kept the same way.
 #[test]
 fn an_evidence_read_gives_the_text_of_the_file_it_kept_where_another_takes_its_name_behind_the_open()
  {
@@ -10286,6 +10289,16 @@ fn an_evidence_read_gives_the_text_of_the_file_it_kept_where_another_takes_its_n
     let host = &fixture.host;
     let whole = format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}");
     let admitted = format!("{whole}{OWN_SYS_BIND}");
+    let replaced = |entry: &Path| {
+        let kept = host.keep(entry).ok()?;
+        let other = entry.with_extension("other");
+        fs::write(&other, "another file\n").unwrap();
+        fs::rename(&other, entry).unwrap();
+        let table = host.mount_table().unwrap();
+        let mounts = super::identity::Mounts::of(&table, host);
+        let mounts = mounts.expect("premise: the table's check passes");
+        (host.kept_shown(&mounts, "mounts", kept).ok()).and_then(Host::text)
+    };
     for (rows, layout) in [
         (&whole, "the whole proc alone"),
         (&admitted, "the admitted bind"),
@@ -10294,16 +10307,8 @@ fn an_evidence_read_gives_the_text_of_the_file_it_kept_where_another_takes_its_n
         for (entry, text) in EVIDENCE {
             fixture.file(&format!("proc/{entry}"), &format!("{text}\n"));
             let entry = host.proc.join(entry);
-            let kept = host.keep(&entry).expect("premise: the entry opens");
-            let other = entry.with_extension("other");
-            fs::write(&other, "another file\n").unwrap();
-            fs::rename(&other, &entry).unwrap();
-            let table = host.mount_table().unwrap();
-            let mounts = super::identity::Mounts::of(&table, host);
-            let mounts = mounts.expect("premise: the table's check passes");
-            let read = host.kept_shown(&mounts, "mounts", kept);
             assert_eq!(
-                read.ok().and_then(Host::text).as_deref(),
+                replaced(&entry).as_deref(),
                 Some(text),
                 "{entry:?}, kept ahead of another file under its name, under {layout}"
             );
@@ -10314,6 +10319,11 @@ fn an_evidence_read_gives_the_text_of_the_file_it_kept_where_another_takes_its_n
             );
         }
     }
+    assert_eq!(
+        replaced(&host.sys.join(ASSET_TAG)).as_deref(),
+        Some(INSTANCE),
+        "the instance ID below sys, kept ahead of another file under its name"
+    );
 }
 
 /// An evidence read holds the file it kept to the mount the rule accepted for the entry. A fixture's files stand
@@ -10325,7 +10335,10 @@ fn an_evidence_read_gives_the_text_of_the_file_it_kept_where_another_takes_its_n
 /// stands on the whole `proc` the bind is attached to. The binder's read of the instance and boot IDs gives no pair
 /// where the boot ID's file stands on another mount. The bind is the accepted mount only for an entry whose lookup
 /// passes it: under the same table an entry below `proc` and outside `proc/sys` reads on the whole `proc` and is
-/// refused on the bind. A read that holds the file to no mount reads each of them.
+/// refused on the bind. The instance ID below `sys` is held to the whole `sysfs`: it reads where its file stands
+/// on that mount and is refused, with the pair, where it stands on another. An entry of a debug file system
+/// mounted below `sys` reads by its name and is refused through a kept file, which the rule for `sysfs` judges: a
+/// mount below that base covers what lies below it. A read that holds the file to no mount reads each of them.
 #[test]
 fn an_evidence_read_is_refused_where_the_file_it_kept_stands_on_another_mount_than_the_accepted_one()
  {
@@ -10383,6 +10396,92 @@ fn an_evidence_read_is_refused_where_the_file_it_kept_stands_on_another_mount_th
             "an entry below proc and outside proc/sys, its kept file on mount {on}, under the admitted bind"
         );
     }
+    fs::remove_file(&planted).unwrap();
+    let tag = host.sys.join(ASSET_TAG);
+    let planted = tag.with_file_name(super::identity::PLANTED_KEPT);
+    for (on, read) in [(21, Some(INSTANCE)), (22, None)] {
+        fs::write(&planted, format!("{on}\n")).unwrap();
+        assert_eq!(
+            host.evidence_text(&tag).as_deref(),
+            read,
+            "the instance ID below sys, its kept file on mount {on}; the whole sysfs is mount 21"
+        );
+        assert_eq!(
+            host.shown_instance_and_boot(),
+            read.and(pair.clone()),
+            "the pair, the instance ID's kept file on mount {on}"
+        );
+    }
+    fs::remove_file(&planted).unwrap();
+    fixture.file("sys/kernel/debug/sys/state", "1\n");
+    let traced = host.sys.join("kernel/debug/sys/state");
+    fixture.table(&format!(
+        "{admitted}24 21 0:7 / /sys/kernel/debug rw - debugfs debugfs rw\n"
+    ));
+    assert_eq!(
+        (
+            host.kernel_text(&traced).as_deref(),
+            host.evidence_text(&traced)
+        ),
+        (Some("1"), None),
+        "an entry of the whole debugfs below sys, by its name and through a kept file"
+    );
+}
+
+/// An evidence read opens its entry ahead of the read of the mount table it is judged by, and not again behind
+/// it. The kernel's own record of opens, an inotify watch on the entry and on the table, gives the order: for each
+/// of the four evidence entries, the boot ID, the kernel's release, the IPv6 switch and the instance ID, the entry
+/// and then the table. The in-use check drives the two halves of the read itself: its first open of the two is
+/// the release's, and it opens the release once. A read that judged the entry under the table and opened it
+/// behind the verdict, or opened it a second time by its name, leaves the window the kept file closes, and the
+/// order shows it.
+#[test]
+fn an_evidence_read_opens_its_entry_ahead_of_the_table_it_is_judged_by_and_not_again() {
+    let fixture = Fixture::new(4096);
+    let host = &fixture.host;
+    fixture.table(&format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}{OWN_SYS_BIND}"));
+    let table = host.proc.join("thread-self/mountinfo");
+    let opens = |entry: &Path, read: &dyn Fn()| {
+        // SAFETY: the call takes no pointer.
+        let watch = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        assert!(
+            watch >= 0,
+            "{}",
+            inotify_premise(io::Error::last_os_error())
+        );
+        // SAFETY: `watch` is an open descriptor that this call made and nothing else owns.
+        let watch = unsafe { std::os::fd::OwnedFd::from_raw_fd(watch) };
+        let add = |path: &Path| {
+            let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+            // SAFETY: `path` is a NUL-terminated string that outlives the call.
+            let wd =
+                unsafe { libc::inotify_add_watch(watch.as_raw_fd(), path.as_ptr(), libc::IN_OPEN) };
+            assert!(wd >= 0, "premise: a watch on {path:?}");
+            wd
+        };
+        let (entry, table) = (add(entry), add(&table));
+        read();
+        let opened = queued_watch_events(watch.as_raw_fd()).into_iter();
+        let named = opened.map(|(wd, _)| match wd {
+            wd if wd == entry => "entry",
+            wd if wd == table => "table",
+            _ => "another",
+        });
+        named.collect::<Vec<_>>()
+    };
+    let below_proc = EVIDENCE.map(|(entry, _)| host.proc.join(entry));
+    for entry in below_proc.into_iter().chain([host.sys.join(ASSET_TAG)]) {
+        let order = opens(&entry, &|| drop(host.evidence(&entry)));
+        assert_eq!(order, ["entry", "table"], "{entry:?}");
+    }
+    let release = host.proc.join("sys/kernel/osrelease");
+    let order = opens(&release, &|| drop(host.check_unused("nvme1n1")));
+    let releases = order.iter().filter(|&&opened| opened == "entry").count();
+    assert_eq!(
+        (order.first(), releases),
+        (Some(&"entry"), 1),
+        "the in-use check's opens of the release and of the table: {order:?}"
+    );
 }
 
 /// An evidence read keeps the file at the entry's own names below `proc`. It follows no link below the base: the
