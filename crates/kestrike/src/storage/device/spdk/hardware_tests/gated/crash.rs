@@ -365,7 +365,7 @@ fn unanswered(error: &str) -> bool {
 
 /// `Ended` ends the watcher of a fill at its drop, also where the fill's scope unwinds: it closes the fill's word
 /// where that is open and then raises its flag, so the watcher's last read relays nothing.
-pub(super) struct Ended<'f>(pub(super) &'f AtomicBool, pub(super) &'f OnceLock<Word>);
+struct Ended<'f>(&'f AtomicBool, &'f OnceLock<Word>);
 
 impl Drop for Ended<'_> {
     fn drop(&mut self) {
