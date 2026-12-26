@@ -316,7 +316,7 @@ impl<'a> Datagrams<'a> for Mux<'a> {
             .sum()
     }
 
-    /// The sum of its links' counts, which holds a lease the swallow dropped.
+    /// The sum of its links' counts, each link a side of its own, which holds a lease the swallow dropped.
     fn rx_drawn(&self) -> u64 {
         let links = self.ends.iter().chain(&self.strangers);
         links.map(Datagrams::rx_drawn).sum()

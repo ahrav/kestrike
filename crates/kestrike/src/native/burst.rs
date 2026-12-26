@@ -1338,7 +1338,7 @@ impl<'a, P: Port> Datagrams<'a> for Burst<'a, P> {
         self.port.rx_ring()
     }
 
-    /// The report's count of the frames the port returned, which a receive raises ahead of its checks.
+    /// The report's count of the frames the port returned, which a receive raises ahead of its checks of the frames. A receive that the link, the view or the registration refuses asks the port for none and leaves the count.
     fn rx_drawn(&self) -> u64 {
         self.report.received
     }

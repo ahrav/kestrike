@@ -1352,7 +1352,7 @@ impl<'a> LinkEnd<'a> {
     }
 }
 
-/// Holds a transport whose receive calls drew `drawn` frames to [`Datagrams::rx_drawn`]: the count reads `drawn`, and a receive into no slot, a reclaim and a send of no datagram each leave it there. Where that receive reaches the transport's draw, as the native transport's does, a count of the last call's draw reads zero behind it.
+/// Holds a transport whose count of drawn frames stands at `drawn` to [`Datagrams::rx_drawn`]: the count reads `drawn`, and a receive into no slot, a reclaim and a send of no datagram each leave it there. Where that receive reaches the transport's draw, as the native transport's does, a count of the last call's draw reads zero behind it.
 #[track_caller]
 pub(crate) fn rx_drawn_stands<'a, D: Datagrams<'a>>(
     transport: &mut D,

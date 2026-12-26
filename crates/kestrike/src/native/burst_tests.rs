@@ -1194,7 +1194,7 @@ fn arrive(f: &Fixture, frame: &[u8], meta: RxMeta, next: *mut sys::rte_mbuf) -> 
     arrive_at(f, frame, meta, next, sys::RTE_PKTMBUF_HEADROOM as u16)
 }
 
-/// A valid frame becomes a lease over exactly its UDP payload; a BAD checksum field, a frame spanning two buffers, a single segment with a chained next, a frame off the headroom and a buffer the pool never posted are dropped with their own reasons, and every other buffer this pool posted is back on its free stack by the end of the call, while the foreign buffer stays posted. A receive through another view fails with nothing taken. The count of drawn frames holds the five heads the descriptor check refused with the one leased, and the refused view's call adds none.
+/// A valid frame becomes a lease over exactly its UDP payload; a BAD checksum field, a frame spanning two buffers, a single segment with a chained next, a frame off the headroom and a buffer the pool never posted are dropped with their own reasons, and every other buffer this pool posted is back on its free stack by the end of the call, while the foreign buffer stays posted. A receive through another view fails with nothing taken. The count of drawn frames holds the five heads the descriptor check refused with the one leased.
 #[test]
 fn receive_leases_validated_payloads_and_returns_every_other_buffer() {
     let mut f = fixture();

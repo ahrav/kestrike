@@ -24,7 +24,8 @@
 //!   may drop its own handle at once: the buffer stays off the free stack
 //!   until the last reference returns.
 //! - The count of drawn frames never falls, and only a receive call that
-//!   drew a frame raises it ([`Datagrams::rx_drawn`]).
+//!   drew a frame raises it, while its total stays within a `u64`
+//!   ([`Datagrams::rx_drawn`]).
 //!
 //! Every transport implements this one contract; the in-memory test link is one implementation.
 
@@ -153,14 +154,21 @@ pub trait Datagrams<'a> {
     /// adjustment, every one of which the device may refill at once.
     fn rx_ring(&self) -> u32;
 
-    /// The frames this transport's receive calls drew so far: every frame a
-    /// call removed from the device or the link, counted at the draw and
-    /// ahead of any check, the ones the call refused or handed to no slot
-    /// among them. The count never falls. A receive call that drew none
+    /// The frames drawn so far from this transport's receive source: every
+    /// frame a receive call removed from the device or the link, counted at
+    /// the draw and ahead of any check of the frame, the ones the call refused
+    /// or handed to no slot among them. Transports that share one source, as
+    /// the ends of one side of a link and the ports of one hub do, give that
+    /// source's one count, so a handle can read above zero ahead of its own
+    /// first receive. The count never falls. A receive call that drew none
     /// leaves it as it was, and so do a send and a reclaim, so its rise across
     /// a turn's receive call is what that call drew, whatever the call handed
-    /// in. A transport that wraps another gives the count of the one under
-    /// it, also for a lease it does not hand on.
+    /// in, where no other receive draws from the source between the two reads.
+    /// A transport that wraps another gives the count of the one under it,
+    /// also for a lease it does not hand on. All of this holds while the total
+    /// a reader sees, a sum over several sources among them, stays at most
+    /// `u64::MAX`, and a transport is retired ahead of a receive that would
+    /// pass it: at one frame a nanosecond that takes over five hundred years.
     fn rx_drawn(&self) -> u64;
 
     /// Returns the device references of transmits the device finished
