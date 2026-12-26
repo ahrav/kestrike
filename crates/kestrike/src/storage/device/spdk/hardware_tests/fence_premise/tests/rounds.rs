@@ -14,6 +14,7 @@ use super::super::writer::{Class, Writer};
 use super::{MS, PLAN, Rig, drained, kept, round, status};
 use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
 use crate::storage::device::sim::{Fault, Stage};
+use crate::storage::{RefusalReason, SubmitRefusal};
 
 /// A success that stands ahead of the preempt's abort status in one poll is replaced behind the meeting: the
 /// meeting counts the aborted write alone, the replacement is no write in flight, and the double serving it
@@ -379,6 +380,72 @@ fn a_failed_writes_unit_is_set_up_again_and_a_writer_with_none_in_flight_faults_
         rig.pace.now() < 1_000 * MS,
         "the fault waits for no deadline"
     );
+}
+
+/// A writer whose submit the table refused, with no write in flight, tries again a turn later. At depth one the
+/// device refuses the trial's first submit once, for a full queue: the writer sets the unit up again a turn
+/// behind it, that write is taken, and the trial says `READY`, meets its fence past the twentieth millisecond
+/// and reads `counted`. The control's device refuses every submit: the writer tries eight times more, each a
+/// turn behind the one before, and the trial fails with the ninth refusal as its newest write.
+#[test]
+fn a_writer_whose_submit_the_table_refused_tries_again_a_turn_later_eight_times_at_most() {
+    let full = SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: None,
+    };
+    for every in [false, true] {
+        let (rig, [holder, _]) = Rig::new();
+        let mut side = rig.side(1, 9, PLAN);
+        let mut table = rig.table(holder, 1);
+        let (device, mut fenced) = (rig.pace.devices[0].clone(), false);
+        device.refuse_next(full);
+        *rig.pace.script.borrow_mut() = Box::new(move |now| {
+            if every {
+                // The queue of scripted refusals is topped up: a refusal that finds it full is not needed.
+                let _ = device.try_refuse_next(full);
+            }
+            let ready = device.ready(Stage::Execute);
+            if let (false, true, Some(&write)) = (fenced, now > 20 * MS, ready.first()) {
+                device.fault(write, Fault::Status(status(PREEMPT_ABORTED)));
+                fenced = true;
+            }
+        });
+        let trial = hold(&mut side, &mut table, &rig.arenas[0], (0, 1), pair(2));
+        let writer = trial.writes.as_ref().unwrap();
+        let classes: Vec<Class> = writer.writes.iter().map(|write| write.class()).collect();
+        let turns = writer.writes.windows(2);
+        let turns: Vec<u64> = turns
+            .map(|pair| pair[1].dispatched - pair[0].dispatched)
+            .collect();
+        if every {
+            assert_eq!(classes, [Class::Unsubmitted; 9]);
+            assert_eq!(
+                turns, [MS; 8],
+                "each try stands a turn behind the one before"
+            );
+            let fault = trial.fault.as_deref().expect("the last refusal");
+            let cause =
+                "no write is in flight and the table took none; the newest write: Some((Some(";
+            assert!(
+                fault.starts_with(cause) && fault.contains("QueueFull"),
+                "{fault}"
+            );
+            assert_eq!((trial.word(), rig.said().as_str()), (Word::Failure, ""));
+            continue;
+        }
+        assert_eq!(trial.fault, None);
+        assert_eq!(classes[..2], [Class::Unsubmitted, Class::Success]);
+        assert_eq!(
+            turns[0], MS,
+            "the second try stands a turn behind the refusal"
+        );
+        assert_eq!(
+            writer.met.map(|met| (met.in_flight, met.ready)),
+            Some((1, true))
+        );
+        assert_eq!(trial.word(), Word::Counted);
+        assert_eq!(rig.said(), "READY other-keys 0\n");
+    }
 }
 
 /// A clock whose every reading is one later than the reading before.

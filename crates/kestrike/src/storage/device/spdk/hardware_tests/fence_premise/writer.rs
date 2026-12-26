@@ -25,6 +25,12 @@ use crate::storage::{
 /// the window and a minute a holder waits by default, and a faster one spends it sooner.
 pub(super) const BUDGET: usize = 1 << 23;
 
+/// The times a writer with no write in flight tries again behind a submit the table refused: eight, a working
+/// value. Each try stands in the round behind the refused one, which the writer's loop runs a turn later, so
+/// the eight take eight turns of the side's clock, 10 microseconds each as a side on hardware asks them, far
+/// inside the window and a minute a holder waits for its fence.
+pub(super) const RETRIES: usize = 8;
+
 /// What became of a write by the time the fence met its writer, or by the trial's end for a write set up behind
 /// it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,6 +217,9 @@ pub(super) struct Writer {
     /// its [`Endings`] under `success`, and a trial that holds one is not counted either.
     pub(super) veto: Vec<usize>,
     closed: bool,
+    /// The rounds on end that left no write in flight behind a submit the table refused. The round behind such
+    /// a one sets the units up again, up to [`RETRIES`] times.
+    refused: usize,
     /// The writes the trial sets up at most: [`BUDGET`], which a case lowers.
     pub(super) budget: usize,
 }
@@ -236,6 +245,7 @@ impl Writer {
             beside: Vec::new(),
             veto: Vec::new(),
             closed: false,
+            refused: 0,
             budget: BUDGET,
         }
     }
@@ -377,7 +387,9 @@ impl Writer {
     /// shares its poll with the first refused completion, in either order, leaves the meeting not ready. The
     /// second phase sets writes up, each at its own reading. Ahead of the fence, a round that took a
     /// terminal fills every empty unit: a unit whose write ended, with success or with a status that does not
-    /// depose, and a unit whose write the table refused, which so waits for the table to move. The round that
+    /// depose, and a unit whose write the table refused, which so waits for the table to move. A round that
+    /// took none sets up none, but for one case: where the round before left no write in flight behind a submit
+    /// the table refused, this round fills the units again, [`RETRIES`] times on end at most. The round that
     /// meets the fence replaces the successes it took and nothing else, each of them a write set up behind the
     /// first refused completion, and no later round sets a write up. A writer of the restart's form replaces
     /// none: its meeting is the stop of its own controller, so a refused completion ahead of that stop is no
@@ -391,8 +403,9 @@ impl Writer {
     /// # Errors
     ///
     /// In words, behind every terminal of the poll: the first error of [`take`](Self::take); and, ahead of the
-    /// fence, the trial's budget of writes spent, or no write in flight with none the table took. Each closes the
-    /// writer, whose writes in flight still end.
+    /// fence, the trial's budget of writes spent, or no write in flight with none the table took, which a writer
+    /// whose submits the table refused reaches behind the last of its retries. Each closes the writer, whose
+    /// writes in flight still end.
     pub(super) fn round<'a, D: Disk>(
         &mut self,
         table: &mut CommandTable<'a, D>,
@@ -413,7 +426,7 @@ impl Writer {
         if fault.is_none() && !self.closed {
             let places = match (self.met, self.form) {
                 (Some(_), Form::OtherKeys) => served,
-                (None, _) if took > 0 => (0..self.units.len()).collect(),
+                (None, _) if took > 0 || self.refused > 0 => (0..self.units.len()).collect(),
                 (Some(_), Form::Restart) | (None, _) => Vec::new(),
                 // A writer of the own key's form reaches this arm only where a refused completion met it
                 // ahead of its own fence, which closes it first. The side sent no fence and read no Report
@@ -430,8 +443,11 @@ impl Writer {
     }
 
     /// Why a writer the fence has yet to meet sets up no further write, in words: the trial's budget is spent, or
-    /// no write is in flight and the table took none, which no later round can change.
-    fn stalled(&self) -> Option<String> {
+    /// no write is in flight and the table took none. A writer that set up no write, or whose newest write
+    /// ended, has nothing that a later round changes and faults at once. One whose newest write the table
+    /// refused is counted as a round the refusals left idle, and faults only behind [`RETRIES`] retries, with
+    /// the last refusal as its newest write.
+    fn stalled(&mut self) -> Option<String> {
         if self.met.is_some() {
             return None;
         }
@@ -441,7 +457,10 @@ impl Writer {
         }
         let idle = self.units.iter().all(Option::is_none);
         let newest = self.writes.last().map(|write| (write.refusal, write.end));
-        idle.then(|| {
+        let refused = idle && matches!(newest, Some((Some(_), _)));
+        self.refused = if refused { self.refused + 1 } else { 0 };
+        // The first such round follows the refused submit itself, and each later one a retry.
+        (idle && (!refused || self.refused > RETRIES)).then(|| {
             format!("no write is in flight and the table took none; the newest write: {newest:?}")
         })
     }
