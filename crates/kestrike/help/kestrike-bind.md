@@ -218,7 +218,8 @@ name a policy rule selects by and a link's alias as they stand, so the
 words behind a newline in one print on a line of their own. A bind and
 a release ask each `ip` program for its route listings first and read a
 line as a route only ahead of the first line an index opens: a line
-behind that one that no index opens refuses a bind with `text`, and
+behind that one that no index opens refuses a bind with `text`, as an
+indexed line behind the ENI's own link line does, and
 fails a release at its `network` step before any route command, with
 the mappings file kept. A bind and a release ask
 `ip` for the routes of `table all`, and `ip` looks the word up among the
@@ -296,8 +297,9 @@ hold:
   a label, a device name or an alias with a newline. `ip` prints each
   as it stands, so the words behind the newline print on a line of
   their own, an alias's with the alternative names of its device.
-  Where no index opens that line, a bind refuses with `text`, and a
-  release counts the line in the listing ahead of its first command as
+  Where no index opens that line, or where one opens it behind the
+  ENI's own link line, a bind refuses with `text`. Where no index
+  opens it, a release counts the line in the listing ahead of its first command as
   holding the word: it fails at its `network` step before any command,
   with the mappings file kept, while the alias stands, whether or not
   that device holds the word. A line behind the newline that is blank
@@ -996,9 +998,13 @@ reaches this far for each kind a bind takes:
   Identify data decodes, nor S4, which holds no reading at attach. The attach itself refuses a controller without
   extended host identifiers or without room for its reservation share,
   and prints no S3 line beside that refusal.
-- `nvme` and `hdd`: it judges S1, S2 and, of S3, `shared_namespace=`.
-  S4 refuses for want of a mechanism in every shipped build, so no
-  attach of these kinds reads `accepted`.
+- `nvme`: it judges S1, S2 and, of S3, `shared_namespace=`, and S4
+  reads the label at open in every build. A verdict of `accepted`
+  states that the four supplies judged the device. It does not state
+  that a build serves it: no shipped build serves the kind.
+- `hdd`: it judges S1, S2 and, of S3, `shared_namespace=`. S4 refuses
+  for want of a mechanism in every shipped build, so no attach of this
+  kind reads `accepted`.
 
 On no kind does the verdict judge the shape of a workload's run, its
 queue depth and its largest transfer.

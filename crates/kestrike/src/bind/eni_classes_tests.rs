@@ -756,7 +756,7 @@ fn an_ipv6_line_the_reader_cannot_place_leaves_its_own_classes_short() {
             "an indexed line that names the device behind the link line",
             LINK6,
             format!("{link}\n7: from all lookup ens6\n"),
-            "rules",
+            "text",
             true,
             false,
         ),

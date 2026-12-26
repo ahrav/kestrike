@@ -4204,10 +4204,10 @@ fn the_capture_reads_no_route_and_no_table_witness_behind_a_label_s_or_an_alias_
             captured(None, Some(aliased("")), &witnessed),
             captured(None, Some(aliased("7: from all lookup table")), &witnessed),
         ],
-        [tables(), tables(), Ok(vec![]), Ok(vec![])],
+        [tables(), text(), Ok(vec![]), text()],
         "(the routes recorded, or the refusal) with an alias whose second line is blank and one whose \
-         second line an index leads, beside the named table's route alone and beside a route that lists \
-         its table"
+         second line an index leads, which could hold the other names of the link, beside the named \
+         table's route alone and beside a route that lists its table"
     );
 }
 
