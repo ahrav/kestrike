@@ -194,7 +194,11 @@ fn the_input_check_refuses_an_entry_at_the_samples_or_the_record_s_staging_name_
         Ok(()),
         "the control: both staging names are vacant again"
     );
-    for owned in ["cell-owner-scope.tmp", "cell-owner.tmp"] {
+    for owned in [
+        "cell-owner-scope.tmp",
+        "cell-owner.tmp",
+        "soak-store.retiring.tmp",
+    ] {
         let staging = state.join(owned);
         std::fs::write(&staging, "another writer's staging\n").unwrap();
         let staged = identity_of(&staging);
@@ -506,12 +510,36 @@ fn the_digest_line_is_written_for_a_run_whose_record_states_no_cut_and_for_no_ot
     drained.drained.push(("steady", reported));
     let unprobed = serde_json::Value::Null;
     let hit = "steady: 1 of its hits reported from the draining state";
-    let runs = [
+    let member = |name: &str, value: Option<serde_json::Value>| {
+        let mut other = probed.clone();
+        let members = other.as_object_mut().unwrap();
+        match value {
+            Some(value) => drop(members.insert(name.to_owned(), value)),
+            None => drop(members.remove(name).unwrap()),
+        }
+        other
+    };
+    let mut renamed = member("share_ppm", None);
+    renamed["cost_ppm"] = serde_json::json!(0);
+    let others = [
+        serde_json::json!({}),
+        member("share_ppm", None),
+        member("share_ppm", Some(serde_json::json!(-1))),
+        member("pattern_us", Some(serde_json::json!("100000"))),
+        member("cost_ppm", Some(serde_json::json!(0))),
+        renamed,
+    ];
+    let mut runs = vec![
         (&whole, &probed, None),
         (&whole, &unprobed, Some("generator")),
         (&cut, &probed, Some("limit")),
         (&drained, &probed, Some(hit)),
     ];
+    runs.extend(
+        others
+            .iter()
+            .map(|other| (&whole, other, Some("generator"))),
+    );
     let samples = "0".repeat(64);
     let unsealed = "the run's lines\n";
     for (ran, generator, stated) in runs {
