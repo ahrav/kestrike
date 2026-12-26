@@ -429,6 +429,7 @@ fn a_refused_bind_that_kept_its_own_record_keeps_it() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     rebooted(&fixture, &binder, (true, true));
+    recorded_at(&binder, EMPTY_BDF);
     let (metadata, manifest) = (FakeMetadata::new(), Fixture::manifest_of(&binder.host));
     binder.kernel.fail.replace(Some("ena/unbind=0000:00:06.0"));
     binder.kernel.ignore.replace(Some("nvme/bind"));
@@ -437,7 +438,24 @@ fn a_refused_bind_that_kept_its_own_record_keeps_it() {
         matches!(refused, Err(BindError::Unrestored(_))),
         "{refused:?}"
     );
-    assert_eq!(recorded_boot(&binder).as_deref(), Some(LATER_BOOT));
+    let kept = Mappings::read(&mappings_path(&binder.state_dir)).expect("the bind's own record");
+    let addresses = (kept.nvme.as_ref()).map(|nvme| nvme.bdf.as_str());
+    let addresses = (addresses, kept.eni.as_ref().map(|eni| eni.eni.bdf.as_str()));
+    assert_eq!(
+        (kept.boot.as_str(), addresses, drivers(&fixture)),
+        (
+            LATER_BOOT,
+            (Some(BDF), Some(ENI_BDF)),
+            [None, Some("ena".to_owned())]
+        ),
+        "the record names this boot and the addresses this run resolved, over a controller on no driver"
+    );
+    binder.kernel.ignore.replace(None);
+    binder.release(&[]).expect("a release over the kept record");
+    assert_eq!(
+        (record(&binder), drivers(&fixture)),
+        (None, kernel_drivers())
+    );
 }
 
 #[test]
@@ -756,7 +774,8 @@ fn a_record_of_another_address_binds_the_controller_where_its_serial_stands() {
 }
 
 #[test]
-fn a_command_with_no_serial_binds_nothing_over_a_record_of_a_stated_serial() {
+fn a_command_with_no_serial_or_with_another_volume_id_binds_nothing_over_a_record_of_a_stated_serial()
+ {
     let mut stated = 0;
     for (case, fixture, device, _, serial) in admitted() {
         if device.serial.is_none() {
@@ -782,6 +801,19 @@ fn a_command_with_no_serial_binds_nothing_over_a_record_of_a_stated_serial() {
                 Err(BindError::EarlierRecord(EarlierRecord::Devices))
             ),
             "{case}, recorded serial {serial}: {refused:?}"
+        );
+        let renamed = DeviceRequest {
+            volume: OTHER_VOLUME,
+            ..device
+        };
+        let refused = earlier(&binder, &volume(renamed, &manifest));
+        let devices = matches!(
+            refused,
+            Err(BindError::EarlierRecord(EarlierRecord::Devices))
+        );
+        assert!(
+            devices,
+            "{case}, {serial} under another volume ID: {refused:?}"
         );
         assert_eq!(
             (

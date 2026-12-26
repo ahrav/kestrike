@@ -1898,14 +1898,16 @@ mod tests {
     fn unit_settings(unit: &str) -> Result<Vec<(&str, &str, &str)>, String> {
         let mut section = None;
         let mut settings = Vec::new();
-        for line in unit.lines() {
+        for line in unit.lines().map(str::trim_start) {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
             let header = line.strip_prefix('[').and_then(|l| l.strip_suffix(']'));
             match (header, section, line.split_once('=')) {
                 (Some(name), ..) => section = Some(name),
-                (None, Some(section), Some((key, value))) => settings.push((section, key, value)),
+                (None, Some(section), Some((key, value))) => {
+                    settings.push((section, key.trim_end(), value));
+                }
                 _ => return Err(format!("the line {line:?} is no section and no setting")),
             }
         }
@@ -2213,6 +2215,19 @@ mod tests {
         assert_eq!(
             unit_setting(UNIT, "Service", "RestartPreventExitStatus"),
             Ok("2 126")
+        );
+        let twice = UNIT.replace(
+            "RestartSec=60\n",
+            "RestartSec=60\n RestartPreventExitStatus = 1\n",
+        );
+        assert_ne!(twice, UNIT);
+        assert_eq!(
+            unit_setting(&twice, "Service", "RestartPreventExitStatus"),
+            Err("the unit holds RestartPreventExitStatus twice".to_owned())
+        );
+        assert_eq!(
+            unit_setting(UNIT, "Service", "SuccessExitStatus"),
+            Err("the unit holds no SuccessExitStatus".to_owned())
         );
         let ending = UNIT.replace(
             "StartLimitIntervalSec=infinity",

@@ -1320,9 +1320,15 @@ fn the_bind_unit_takes_no_restart_behind_the_exit_status_of_a_refused_command_li
         "/kestrike-bind.service"
     ))
     .unwrap();
-    let kept: Vec<&str> = (unit.lines())
-        .filter_map(|line| line.strip_prefix("RestartPreventExitStatus="))
+    let settings = || unit.lines().filter_map(|line| line.split_once('='));
+    let kept: Vec<&str> = settings()
+        .filter(|(key, _)| key.trim() == "RestartPreventExitStatus")
+        .map(|(_, value)| value)
         .collect();
+    assert!(
+        !settings().any(|(key, _)| key.trim() == "SuccessExitStatus"),
+        "the unit names an exit status of a refusal a success"
+    );
     let [kept] = kept[..] else {
         panic!(
             "the unit holds {} RestartPreventExitStatus= lines",
