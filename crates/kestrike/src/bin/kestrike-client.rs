@@ -522,8 +522,10 @@
 //! `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`.
 //! A client asked to contain makes the same one attempt at its own line:
 //! `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`.
-//! The parking thread skips its attempt where it cannot block SIGXFSZ and
-//! SIGPIPE, and
+//! The parking thread first blocks SIGXFSZ, SIGPIPE and SIGTTOU on
+//! itself, so the line of a park that runs as a background job goes to
+//! its terminal under the terminal's `TOSTOP` and stops no thread. It
+//! skips its attempt where it cannot block the three, and
 //! a line the error stream refuses is dropped, so a park can stand with
 //! no line, and a `start-fail` run in the foreground has no unit journal.
 //! The runbook of the bind reads either line as a reason to keep custody

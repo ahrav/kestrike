@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 
 use super::super::identify_tests::SERIAL;
 use super::attach_tests::{CONFIG, bind_driver, script_controller};
-use super::connect::{ConnectError, Unready, connect_fresh, connect_restart, stop, stop_table};
+use super::connect::{
+    ConnectError, HELD, Unready, connect_fresh, connect_restart, hold, stop, stop_table,
+};
 use super::disk::{BETWEEN_RESTART_READS, SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::disk_tests::{Call, SCRIPT, Scripted, ready_masks};
 use crate::bind::authority_tests::{Placement, Setup, owner_records, owner_setup_observing};
@@ -928,6 +930,65 @@ fn an_attach_refusal_that_keeps_its_controller_parks_the_connect() {
                 );
                 assert!(super::disk::attached().contains(bdf), "{bdf}");
             }
+        },
+    );
+}
+
+/// The three signals a parking thread blocks on itself ahead of its notice.
+const WRITE_SIGNALS: [libc::c_int; 3] = [libc::SIGXFSZ, libc::SIGPIPE, libc::SIGTTOU];
+
+/// Which of [`WRITE_SIGNALS`] the thread `task` of this process blocks, as the kernel records it: the `SigBlk`
+/// line of the thread's `status` under `/proc`, in which bit `n - 1` stands for the signal of number `n`.
+fn blocked(task: &std::ffi::OsStr) -> [bool; 3] {
+    let status = std::path::Path::new("/proc/self/task").join(task);
+    let status = std::fs::read_to_string(status.join("status")).unwrap();
+    let set = status.lines().find_map(|line| line.strip_prefix("SigBlk:"));
+    let set = u64::from_str_radix(set.unwrap().trim(), 16).unwrap();
+    WRITE_SIGNALS.map(|signal| set & (1 << (signal - 1)) != 0)
+}
+
+/// A parking thread blocks `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` on itself ahead of its notice. A thread that opens
+/// the three on itself parks through [`hold`], whose hook answers on that thread behind the notice's attempt, and
+/// the supervising thread then reads the parked thread's mask from the kernel's record of it: the three are
+/// blocked. A park that blocks `SIGXFSZ` and `SIGPIPE` alone reads `SIGTTOU` open there: its notice, written from
+/// the background of a terminal that has `TOSTOP` set, would stop the process with the custody held.
+#[test]
+fn a_parking_thread_blocks_the_three_write_signals_ahead_of_its_notice() {
+    in_child(
+        "a_parking_thread_blocks_the_three_write_signals_ahead_of_its_notice",
+        || {
+            const WHY: &str = "a case parked its thread";
+            let (parking, parked) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut open = crate::net::serving::only(libc::SIGXFSZ);
+                // SAFETY: `open` is an initialized set, and `SIGPIPE` and `SIGTTOU` are signals' numbers; a null
+                // old mask is valid, and `pthread_sigmask` changes the mask of this thread alone.
+                let opened = unsafe {
+                    libc::sigaddset(&mut open, libc::SIGPIPE) == 0
+                        && libc::sigaddset(&mut open, libc::SIGTTOU) == 0
+                        && libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut())
+                            == 0
+                };
+                assert!(opened, "the thread opens the three signals on itself");
+                let me = std::fs::read_link("/proc/thread-self").unwrap();
+                let me = me.file_name().unwrap().to_owned();
+                let before = blocked(&me);
+                HELD.set(Some(Box::new(move |why: &str| {
+                    parking.send((me, before, why.to_owned())).unwrap();
+                })));
+                hold(WHY);
+            });
+            let (task, before, why) = parked.recv_timeout(Duration::from_secs(30)).unwrap();
+            assert_eq!(why, WHY, "the park's hook answered for the case's park");
+            assert_eq!(
+                before, [false; 3],
+                "premise: the thread entered its park with the three signals open"
+            );
+            assert_eq!(
+                blocked(&task),
+                [true; 3],
+                "SIGXFSZ, SIGPIPE and SIGTTOU in the parked thread's mask"
+            );
         },
     );
 }

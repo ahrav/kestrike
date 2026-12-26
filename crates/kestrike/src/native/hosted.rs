@@ -228,10 +228,11 @@
 //!   nothing the native libraries write to the process's streams. A start
 //!   ignores SIGXFSZ from ahead of its streams and locks, so a write of a
 //!   line or a record that meets the process's file size limit fails as
-//!   a write and ends no start by a signal. The helper threads that write
-//!   the lines of a start behind its guard, its ready line and its last
-//!   lines, block SIGXFSZ, SIGPIPE and SIGTTOU on themselves ahead of
-//!   their first write and for their lives, whatever dispositions the
+//!   a write and ends no start by a signal. The helper threads write
+//!   three kinds of line: the two of a start behind its guard, its ready
+//!   line and its last lines, and the usage of refused words. Each helper
+//!   blocks SIGXFSZ, SIGPIPE and SIGTTOU on itself ahead of
+//!   its first write and for its life, whatever dispositions the
 //!   process has: such a line to a pipe whose reader closed fails as a
 //!   write, and such a line of a background job goes to its terminal
 //!   under the terminal's `TOSTOP`, so the write of such a line stops or
@@ -245,10 +246,12 @@
 //!   they write and leave it blocked, so the line of a `check` and the
 //!   usage of refused words fail as a write at that limit too, and the
 //!   step ends at 1 or at 2. The usage of refused words is a best effort
-//!   as a start's last lines are: a helper thread, which starts with the
-//!   calling thread's mask, writes it through a duplicate of the error
+//!   as a start's last lines are: a helper thread, which blocks the three
+//!   signals on itself ahead of its write as those lines' helper does,
+//!   writes it through a duplicate of the error
 //!   stream, and the step waits on it for at most `SAID`, so a line no
-//!   reader takes is lost and the step still ends at 2. A `stop` that runs keeps the disposition and
+//!   reader takes is lost and the step still ends at 2, as it does where
+//!   the helper could not block the three and wrote nothing. A `stop` that runs keeps the disposition and
 //!   the mask it was started with, which its words inherit.
 //!
 //! A start is a hosted client's start: `serve` and `start-fail` call the
@@ -2787,8 +2790,8 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
     let step = match parse(args) {
         Ok(step) => step,
         Err(error) => {
-            // SIGNAL: the usage goes out with SIGXFSZ blocked on this thread, whose mask the line's helper thread starts with, so a line that meets the file size limit fails as a write and the refused words end at 2. A thread whose mask the kernel did not change writes no line.
-            // STATUS: the line is a best effort, as a start's last lines are. A helper thread writes it through a duplicate of the error stream, and this thread waits on it for at most `SAID`, so a stream whose reader takes no byte keeps the line and never the status.
+            // SIGNAL: the usage goes out on a helper thread that blocks SIGXFSZ, SIGPIPE and SIGTTOU on itself ahead of its write (`within`), behind the block of SIGXFSZ on this thread: a line that meets the file size limit, or a pipe whose reader closed, fails as a write, a line of a background job goes to its terminal, and the refused words end at 2. A thread whose mask the kernel did not change writes no line, and neither does a helper that could not block the three.
+            // STATUS: the line is a best effort, as a start's last lines are. The helper writes it through a duplicate of the error stream, its handle goes to `HELPERS`, and this thread waits on it for at most `SAID`, so a stream whose reader takes no byte keeps the line and never the status.
             if file_size_signal_blocked()
                 && let Ok(err) = std::io::stderr().as_fd().try_clone_to_owned()
             {

@@ -46,9 +46,11 @@
  * a host gives the library an error stream that cannot reach that limit, or
  * sets the action of SIGXFSZ to ignore ahead of kestrike_start. The two
  * signals bind every write of the library to the error stream but the
- * notices written through the hold, whose thread first blocks both: the
- * notice of a start that holds, and the notice of a containment, which the
- * hosted client writes where the port's stop stays unproven, where the
+ * notices written through the hold, whose thread first blocks both, and
+ * SIGTTOU with them, so that a notice of a process in the background of a
+ * terminal that has TOSTOP set goes to that terminal and stops no thread:
+ * the notice of a start that holds, and the notice of a containment, which
+ * the hosted client writes where the port's stop stays unproven, where the
  * teardown passes its deadline, and where a recovery of the port in place
  * passes its own. The containment's one line speaks of a stop in each of
  * the three, and it can come while the runtime serves: it shows no start
@@ -724,10 +726,12 @@ uint32_t kestrike_version(void);
  * function may still reach memory: no stop of its port is proven, and the
  * clear of its bus mastering did not read back; custody stays held until
  * the host is contained`, in the same words where no clear was made. The
- * attempt is skipped where that thread cannot first block the two signals
- * such a write can raise whose default action would end the process there,
- * SIGXFSZ and SIGPIPE, and a stream that does not take the line gets no
- * second attempt. The device may still
+ * attempt is skipped where that thread cannot first block the three
+ * signals such a write can raise: SIGXFSZ and SIGPIPE, whose default
+ * action would end the process there, and SIGTTOU, whose default action
+ * would stop it where the line goes to a terminal that has TOSTOP set and
+ * the process runs in that terminal's background. A stream that does not
+ * take the line gets no second attempt. The device may still
  * reach memory
  * the process hands back at its exit, so the process is to stay alive until
  * the host or the

@@ -583,18 +583,21 @@ thread_local! {
 }
 
 /// Parks the calling thread for good, after at most one attempt at a notice on standard error. The thread first
-/// blocks `SIGXFSZ` and `SIGPIPE` on itself, by one mask call: a notice written past the file size limit, or into
-/// a pipe or a socket that nobody reads under a host that keeps the default action of `SIGPIPE`, would end the
-/// process and the custody with it. The block stays on the thread, which parks for good, so a signal that a
+/// blocks `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` on itself, by one mask call: a notice written past the file size
+/// limit, or into a pipe or a socket that nobody reads under a host that keeps the default action of `SIGPIPE`,
+/// would end the process and the custody with it, and a notice written from the background of a terminal that
+/// has `TOSTOP` set would stop the process with the custody held and the notice unwritten. Behind the block
+/// that last notice goes to the terminal. The block stays on the thread, which parks for good, so a signal that a
 /// refused write leaves pending is never delivered. A thread whose mask call fails skips the notice. A notice
 /// standard error
 /// refuses is dropped: an unwind out of here would end the process with the custody the park exists to keep.
 pub(crate) fn hold(why: &str) -> ! {
     let mut signals = crate::net::serving::only(libc::SIGXFSZ);
-    // SAFETY: `signals` is an initialized set and `SIGPIPE` is a signal's number; a null old mask is valid, and
-    // `pthread_sigmask` changes the mask of the calling thread alone.
+    // SAFETY: `signals` is an initialized set, and `SIGPIPE` and `SIGTTOU` are signals' numbers; a null old mask is
+    // valid, and `pthread_sigmask` changes the mask of the calling thread alone.
     let blocked = unsafe {
         libc::sigaddset(&mut signals, libc::SIGPIPE) == 0
+            && libc::sigaddset(&mut signals, libc::SIGTTOU) == 0
             && libc::pthread_sigmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut()) == 0
     };
     if blocked {

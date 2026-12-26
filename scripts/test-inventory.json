@@ -7939,7 +7939,8 @@
             "program::each_value_the_programs_state_again_stands_once_in_its_rust_source_and_once_in_c",
             "program::stop_runs_its_words_and_judges_the_end_record_they_leave_by_the_host_s_count",
             "program::the_arena_s_backing_pages_in_c_are_the_validator_s_for_the_same_words",
-            "program::the_service_manager_is_told_ready_only_behind_a_line_that_went_out_inside_its_bound"
+            "program::the_service_manager_is_told_ready_only_behind_a_line_that_went_out_inside_its_bound",
+            "program::a_serve_that_is_up_ignores_the_three_signals_a_write_can_raise"
           ]
         },
         "header": {
