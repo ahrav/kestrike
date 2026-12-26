@@ -653,7 +653,7 @@ fn bumped_over(first: ShardRecord) -> ShardRecord {
 
 /// The lineage arm holds the shard record of its last read, the one its completion fences and reads the warm
 /// source from, to the record its own bump committed. A record put in place at the bumped tenure behind that bump
-/// refuses in the seven rows of [`REPLACED`]. The last read's judgment of the layout and the page cap passes each
+/// refuses in the eight rows of [`REPLACED`]. The last read's judgment of the layout and the page cap passes each
 /// of the first five: row 0
 /// lowers the page count from two to one and row 1 is the record in single-reach form, which refuse as the arm's
 /// failed reread under the successor rule's `Pages` and `Tenure`; row 2 names one suffix of the arm's own session
@@ -666,7 +666,9 @@ fn bumped_over(first: ShardRecord) -> ShardRecord {
 /// the arm's confirmation of `PastLimit`, and the same record inside the bound as its confirmation of
 /// `SuffixOnly`, where a judgment that made the page cap's check or the successor rule's first would return
 /// `Coverage` or the rule's `PageCap`, and one that made the suffix-only check ahead of the bound's would return
-/// `SuffixOnly` for row 5. Each refusal holds with no flip and the bumped
+/// `SuffixOnly` for row 5. Row 7 is row 4's record with that page cap: it refuses `Coverage`, where a judgment
+/// that refused a suffix of the own session ahead of the layout and the page cap would return the arm's failed
+/// reread under the rule's `Ancestry`. Each refusal holds with no flip and the bumped
 /// tenure as the recovery hint, follows Report #2 with no further command and leaves both coverage pages at the
 /// fence they were seeded with; page 1 is read by its index, since the lowered count names one page. The
 /// expectations are an array of the table's length, so a row without its expectation does not compile.
@@ -689,6 +691,9 @@ fn a_lineage_restart_holds_its_last_read_to_the_record_its_bump_committed() {
         reread(SuccessorRule::Ancestry),
         confirmed(Check::PastLimit(past_limit(6))),
         confirmed(Check::SuffixOnly),
+        Check::Coverage(FenceRefused::Fencing(
+            crate::storage::page_coverage::FencingRefusal::PageCap,
+        )),
     ];
     let unfenced = both_fences(&seeded(named(), handed()));
     for (at, (row, check)) in REPLACED.iter().zip(checks).enumerate() {
@@ -745,24 +750,23 @@ fn a_lineage_restart_holds_its_last_read_to_the_record_its_bump_committed() {
 /// The rerun that follows a lineage restart refused at its last read refuses the replaced record in its step 1,
 /// with no flip and no hint, no device command and no write to the store, so no bump takes an `E`: the
 /// single-reach form refuses `Reach`, the suffix-only record `SuffixOnly` and the record past the journal's bound
-/// `PastLimit`, and the two records of several defects refuse by step 1's check of the bound and of a suffix-only
+/// `PastLimit`, and the two suffix-only records of several defects by step 1's check of the bound and of such a
 /// record, ahead of step 2's check of the page cap: the five rows of [`REPLACED`] that name a check of that step,
 /// each with the check the row names.
 /// Each row runs the rerun twice over a restart of its own: through the client that restart ran through, and
 /// through a new client with an empty watermark log, so a refusal that rests on what one run or one client's
 /// memory holds fails the second. The rerun runs over a local source that counts its reads, and the count stays
 /// at zero: step 1 refuses ahead of step 2's read of the host-local record, where a restart that made one of
-/// these checks behind that read would count one.
+/// these checks behind that read would count one. The other rows name no check of that step: over each the
+/// rerun passes its step 1 and reads the host-local record, where a rerun that refused the record ahead of that
+/// read would count none.
 #[test]
 fn the_rerun_behind_a_lineage_restart_refused_at_its_last_read_refuses_in_its_step_1() {
     let mut refused_in_step_1 = 0;
     for (at, row) in REPLACED.iter().enumerate() {
-        let Some(rerun) = row.rerun else {
-            continue;
-        };
-        refused_in_step_1 += 1;
         let (first, replace) = (first_of(row), row.replace);
-        let check = rerun(bumped_over(first).attempts);
+        let check = row.rerun.map(|rerun| rerun(bumped_over(first).attempts));
+        refused_in_step_1 += usize::from(check.is_some());
         for fresh in [false, true] {
             let store = seeded(first, handed());
             let mut running = client(&store);
@@ -773,11 +777,18 @@ fn the_rerun_behind_a_lineage_restart_refused_at_its_last_read_refuses_in_its_st
             let mut device = Card::new();
             device.entries = card.entries.clone();
             let (local, reads) = counting(sample());
-            let held = restart()
-                .run(&mut rerun, &local, &mut device)
-                .expect_err("the rerun refuses the replaced record");
+            let result = restart().run(&mut rerun, &local, &mut device);
+            let Some(check) = check.clone() else {
+                assert_ne!(
+                    reads.get(),
+                    0,
+                    "row {at}, a new client: {fresh}: step 1 passes the record"
+                );
+                continue;
+            };
+            let held = result.expect_err("the rerun refuses the replaced record");
             let expected = Refused {
-                check: check.clone(),
+                check,
                 flip: None,
                 recovery: None,
             };
