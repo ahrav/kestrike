@@ -1816,7 +1816,13 @@ exit status. A receipt that ends `passed` is a pass only beside exit status 0.
   of `64 + 64 * (N_REG + 1)` bytes fits one 2 MiB page, and 8 or more for a Report that is conclusive for a
   volume record's pairs; `KESTRIKE_N_RESV`, exactly 2; `KESTRIKE_T_REPORT`, `KESTRIKE_T_PA`,
   `KESTRIKE_N_RETRY` and `KESTRIKE_REPORT_PERIOD_US`, 1 or more each; `KESTRIKE_CLOCK_ERROR_US`, 0 or more;
-  `KESTRIKE_SERVING_WINDOW_US`, above the period plus `T_REPORT` plus the clock error. The five times are
+  `KESTRIKE_SERVING_WINDOW_US`, above the larger of the period and `T_REPORT`, plus `T_REPORT` plus the clock
+  error. One Report is pending at a time, so a Report that takes longer than the period delays the next
+  submission until it completes. The bound assumes each Report reaches certification within `T_REPORT`, the
+  next submission occurs as soon as both the period has elapsed and the pending Report has completed, and the
+  clock error stays within `KESTRIKE_CLOCK_ERROR_US`. A scheduling stall of arbitrary length delays a
+  submission past that point, and the window can then close between two Reports that each meet their deadline.
+  No run on a device has measured a Report's time on an `ebs` volume. The five times are
   microseconds of the boot clock (`CLOCK_BOOTTIME`), which counts suspended time and never steps back;
   `T_PA` counts from the serving clock's reading ahead of a Register's or an Acquire's submit, and a missing
   or falling reading defers the step. A value outside its bound exits 2 ahead of the owner lock on a line that

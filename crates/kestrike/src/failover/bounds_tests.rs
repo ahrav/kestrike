@@ -20,9 +20,9 @@ fn a_zero_bound_refuses_by_name() {
     }
 }
 
-/// `delta` must exceed `P_report + T_report + tau`: equality refuses with the needed bound, one above admits, a zero clock error is admitted, and a sum past `u64::MAX` refuses `Overflow`.
+/// `Bounds::new` requires `delta > max(P_report, T_report) + T_report + tau`. At equality, `WindowTooShort.needed_above` gives the exact threshold.
 #[test]
-fn the_window_must_exceed_the_report_period_deadline_and_clock_error() {
+fn the_window_must_exceed_the_larger_of_period_and_deadline_plus_deadline_and_clock_error() {
     assert_eq!(
         Bounds::new(8, 2, 35, 10, 20, 5),
         Err(BoundsError::WindowTooShort {
@@ -33,6 +33,16 @@ fn the_window_must_exceed_the_report_period_deadline_and_clock_error() {
     let bounds = Bounds::new(8, 2, 36, 10, 20, 5).unwrap();
     assert_eq!((bounds.window(), bounds.report_deadline()), (36, 10));
     assert_eq!((bounds.registrant_max(), bounds.retry_max()), (8, 2));
+    // Because the deadline exceeds the period, it counts twice toward `needed_above`: 20 + 20 + 5 = 45.
+    assert_eq!(
+        Bounds::new(8, 2, 45, 20, 10, 5),
+        Err(BoundsError::WindowTooShort {
+            window: 45,
+            needed_above: 45
+        })
+    );
+    let bounds = Bounds::new(8, 2, 46, 20, 10, 5).unwrap();
+    assert_eq!((bounds.window(), bounds.report_period()), (46, 10));
     assert_eq!(
         Bounds::new(8, 2, u64::MAX, u64::MAX, 1, 0),
         Err(BoundsError::Overflow)
