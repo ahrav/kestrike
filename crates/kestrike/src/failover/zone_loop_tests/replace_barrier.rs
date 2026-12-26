@@ -2163,12 +2163,12 @@ impl Ahead {
             }
             Self::Attacher => {
                 let gate = StandbyGate::qualified();
-                let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+                let bounds =
+                    Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
                 let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
                 assert_eq!(cell.zone.open_served(&gate, bounds, deadline, 100), Ok(()));
                 let moved = vec![(spare.1, MoveId::new([7; 16]))];
-                let restored =
-                    (cell.zone).rebuild_deploy(Vec::new(), moved, Vec::new(), None, cell.now_us);
+                let restored = (cell.zone).rebuild_deploy(Vec::new(), moved, None, cell.now_us);
                 assert_eq!(restored, Some(Ok(())));
             }
             Self::Budget => {
