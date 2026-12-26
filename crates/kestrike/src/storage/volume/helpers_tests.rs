@@ -750,6 +750,24 @@ fn a_window_read_ahead_of_unit_0_is_dispatched_once_unit_0_settles_and_every_cha
         panic!("unit 0's window gives its job");
     };
     helpers.dispatch(window, Job::Slot(first));
+    let started = std::time::Instant::now();
+    while reader.decode().pending_reread().is_none() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(60));
+        adopt(&mut helpers, &mut reader);
+        std::thread::yield_now();
+    }
+    assert!(helpers.reserve(window), "a charge for unit 0's second read");
+    assert_eq!(reader.next_read(), Some(head), "unit 0's read again");
+    let Taken::Job(second) = reader.completed(head, read(head)) else {
+        panic!("unit 0's second read gives its job");
+    };
+    helpers.dispatch(window, Job::Slot(second));
+    assert!(reader.waits(), "unit 0 settled the routing");
+    super::warm::resume_windows(&mut reader, &mut helpers, window);
+    assert!(
+        !reader.waits(),
+        "the warm read's helper dispatched the window"
+    );
     let load = slot_load(&mut helpers, reader, &bytes, |_| 0).expect("no helper failed");
     assert_eq!(helpers.held(), (0, Charge::default()));
     assert_eq!(load.shards, ordered.shards);

@@ -52,6 +52,7 @@ pub enum FillPublishError {
     /// The platform gave no sample inside the bracket.
     ClockUnavailable,
     /// The attempt was revoked, its record, pool or shard no longer describes it, or the candidate's count was not idle.
+    /// An installation-state mismatch (`index.hasher.installed() != record.installed`) supersedes the attempt.
     Superseded,
     /// The shard is terminal or about to exhaust its sequence; the reservation's place is refunded.
     IndexFull,

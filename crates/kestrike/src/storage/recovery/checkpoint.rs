@@ -2440,7 +2440,8 @@ impl Window {
 /// [`done`](Self::done). Windows stitch in unit order, regrouping only a window's rows before its first opening row;
 /// each destination's guard moves into one job with every stitched window it has not applied, and a window is
 /// released once every destination applied it. The replay job runs once every suffix LSN landed, and each guard seals
-/// with its patch in the job after every unit stitched.
+/// with its patch in the job after every unit stitched. `window` returns `None` for a window it stores in `waiting`;
+/// while [`waits`](Self::waits) is `true`, [`resume`](Self::resume) selects a waiting window with the lowest `first`.
 #[derive(Debug)]
 pub struct SlotDecode {
     context: Arc<Context>,
@@ -2707,6 +2708,8 @@ impl SlotDecode {
     /// under the patch once the replay landed.
     /// Only the job that consumes the issued reread of the same first unit and count carries the stored results for
     /// `first`.
+    /// Returns `None` and stores the window in `waiting` when `first > 0` and both `settled` and `helper_failed` are
+    /// `false`.
     pub(in crate::storage) fn window(
         &mut self,
         first: u32,

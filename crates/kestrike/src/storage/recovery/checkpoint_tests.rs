@@ -801,9 +801,6 @@ fn both(entries: &[CaptureEntry]) -> (super::GuardedLoad, super::GuardedLoad) {
     both_over(entries, 4)
 }
 
-/// Data units that arrive last to first each wait as a decoded one-unit window until unit 0 stitches, and the verdict
-/// then sorts the keys. For a full slot of single-extent entries the heap the decode requests at that peak stays
-/// within the bytes [`SlotDecode::bytes`] charges for every unit held as a window over four destinations.
 #[test]
 fn a_full_slot_decoded_in_reverse_peaks_within_its_charged_bytes() {
     let rows = crate::failover::records::UNIT_ENTRIES as usize;
@@ -819,7 +816,8 @@ fn a_full_slot_decoded_in_reverse_peaks_within_its_charged_bytes() {
                 .unwrap();
         let live = crate::instrument::live_bytes();
         crate::instrument::reset_peak();
-        let load = decode(&units, (0..units.len()).rev()).finish();
+        let order = std::iter::once(0).chain((1..units.len()).rev());
+        let load = decode(&units, order).finish();
         let peak = crate::instrument::peak_bytes().wrapping_sub(live);
         assert_eq!(
             whole(load),

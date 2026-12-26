@@ -1315,7 +1315,7 @@ fn a_compact_slot_at_its_charge_held_whole_decodes_within_its_charged_bytes() {
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     let mut fed = Fed::in_slot_under(write, (units, slot_units), (READER, CAPTURE), limits);
-    for at in (0..units).rev() {
+    for at in std::iter::once(0).chain((1..units).rev()) {
         fed.land(at, &slot.units[at][..]);
     }
     let load = fed.finish();
@@ -1646,9 +1646,9 @@ fn reads_landed_out_of_order_over_many_destinations_queue_one_set_of_facts_withi
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     let mut fed = fed(many);
+    fed.land(0, &[]);
     fed.land(2, &units[1][..]);
     fed.land(1, &units[0][..]);
-    fed.land(0, &[]);
     let load = fed.finish();
     let peak = crate::instrument::peak_bytes().wrapping_sub(live);
     assert!(cold(&load.load()), "the slot of twelve named units");

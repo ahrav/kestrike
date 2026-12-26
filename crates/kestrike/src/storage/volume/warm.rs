@@ -1286,7 +1286,11 @@ fn within(run: &[Placed], (start, end): (usize, usize)) -> &[Placed] {
     &run[below(start)..below(end)]
 }
 
-fn resume_windows(reader: &mut SlotReader, helpers: &mut super::helpers::Helpers, window: Charge) {
+pub(super) fn resume_windows(
+    reader: &mut SlotReader,
+    helpers: &mut super::helpers::Helpers,
+    window: Charge,
+) {
     while reader.waits() && helpers.reserve(window) {
         match reader.resume() {
             Some(work) => _ = helpers.dispatch(window, Job::Slot(work)),

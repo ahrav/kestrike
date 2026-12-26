@@ -6784,6 +6784,7 @@
             "storage::rekey_index_tests::a_storage_outside_loading_keeps_the_pair_it_drew",
             "storage::rekey_index_tests::a_loading_storage_whose_index_holds_a_key_keeps_the_pair_it_drew",
             "storage::rekey_index_tests::a_fill_granted_ahead_of_the_install_is_superseded_and_a_fresh_fill_of_its_key_is_found",
+            "storage::rekey_index_tests::a_fill_reserved_ahead_of_an_install_is_superseded_at_its_publication",
             "storage::recovery::compact_unit_tests::a_compact_unit_holds_48_to_81_rows_and_46_to_79_behind_the_sector_tags",
             "storage::recovery::compact_unit_tests::a_compact_unit_of_another_capture_or_with_a_changed_byte_fails_before_its_rows",
             "storage::recovery::compact_unit_tests::a_compact_unit_whose_last_row_is_malformed_adds_none_of_its_rows",

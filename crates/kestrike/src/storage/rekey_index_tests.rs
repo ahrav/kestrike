@@ -147,3 +147,36 @@ fn a_fill_granted_ahead_of_the_install_is_superseded_and_a_fresh_fill_of_its_key
     assert_eq!(dev.read(&hit), payload);
     drop((hit, lease, reader));
 }
+
+#[test]
+fn a_fill_reserved_ahead_of_an_install_is_superseded_at_its_publication() {
+    use super::FillPublishError;
+    use super::attempt_tests::{begin, ready};
+    use super::volume_fixture::{Device, ample_io, arena, settle};
+    use super::writable_tests::admit;
+
+    let mut storage = ready(3);
+    storage.install_hasher(KeyHasher::with_key_pair(1, 2));
+    let storage = storage;
+    let k = key(1);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let held = begin(&storage, &k).expect("a grant ahead of the install");
+    let admitted = admit(&storage, 4, 20);
+    let mut fill = held
+        .reserve_storage(admitted, Some(4), Some(20), TRIES, &mut budget())
+        .expect("a reservation ahead of the install");
+    let payload = [7u8; 24];
+    assert_eq!(
+        fill.receive(&mut dev.volume, &payload, &mut ample_io()),
+        Ok(payload.len())
+    );
+    settle(&mut dev.volume, &dev.control);
+    let index = storage.index().expect("an indexed storage");
+    assert!(
+        index.hasher.rekey(pair()),
+        "the install behind the claim, as where the claim overlaps the emptiness sample"
+    );
+    let refused = fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget());
+    assert_eq!(refused.err(), Some(FillPublishError::Superseded));
+}
