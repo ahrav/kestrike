@@ -160,10 +160,15 @@
 //!                                 charge grows with the count of read-response
 //!                                 buffers; a stage whose charge passes it
 //!                                 refuses the start
-//! --recovery-ms <n>               the deadline of an in-place recovery of the port; zero is refused
-//! --teardown-ms <n>               the deadline of the release's watched steps; zero is refused
+//! --recovery-ms <n>               the deadline of an in-place recovery of the port,
+//!                                 1000 to 86400000
+//! --teardown-ms <n>               the deadline of the release's watched steps,
+//!                                 1000 to 86400000
 //! --no-iommu allowed|refused      whether this host may run without an IOMMU
 //! ```
+//!
+//! A number is decimal digits with no sign and no leading zero, and `0` for zero. A value outside a
+//! word's range or spelling is refused with the usage, at 2, ahead of every lock and record.
 //!
 //! The receive ring's bound is the count of the `packet-receive` pool.
 //!
@@ -182,7 +187,8 @@
 //! them again, publishes the `ready` record with each stage's time, prints
 //! its `READY` line and, where the variable `NOTIFY_SOCKET` names the
 //! service manager's socket, sends `READY=1` there. It then answers its
-//! request words until SIGTERM or the word `loaded-stop`, or until its listener fails, stops its runtime, whose polling thread releases the dataplane in order, reads the free hugepages a
+//! request words until SIGTERM, a SIGINT or a SIGHUP that it was not started
+//! with ignored, or the word `loaded-stop`, or until its listener fails, stops its runtime, whose polling thread releases the dataplane in order, reads the free hugepages a
 //! third time, publishes the `end` record and prints its `END` line. It
 //! exits 0 only where it reported ready, its service did not fail, the release ran to its end, the
 //! count behind the arena's stage is the first count less the arena's
@@ -515,9 +521,10 @@
 //! refused start, a `start-fail` among them, which parks until it is
 //! killed. The start
 //! prints no `END` line and none of the lines behind the record. As it
-//! parks it makes at most one attempt at one line on the error stream,
+//! parks it makes at most one attempt at two lines on the error stream, its
+//! reason below and the line on what ends the custody,
 //! which a unit's journal can hold where the attempt was made and the
-//! stream took it; the line is best effort, and even a write the stream
+//! stream took it; each line is best effort, and even a write the stream
 //! took need not appear in that journal:
 //! `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`.
 //! A client asked to contain makes the same one attempt at its own line:
@@ -563,6 +570,7 @@
 //! process of a container is, since the kernel sends such a process no
 //! signal whose action is the default. Either start goes on to its guard,
 //! and a stop sent behind `READY` reaches it.
+//! For each of SIGINT and SIGHUP, the guard preserves an inherited ignore disposition and otherwise stops the start as on SIGTERM.
 //! A start ignores SIGXFSZ from ahead of its output streams and its locks:
 //! a write of a line or of a record that meets the process's file size
 //! limit fails as a write, and the start ends by its exit status. The

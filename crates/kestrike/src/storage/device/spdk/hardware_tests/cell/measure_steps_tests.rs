@@ -335,15 +335,22 @@ fn a_reused_binding_needs_its_identity_record_and_a_fresh_bind_writes_one() {
         })
     })
     .unwrap();
-    for (serial, namespace) in [("vol0abc", "nvme2n1"), ("vol0abd", "nvme1n1")] {
+    for (serial, namespace, admitted) in [
+        ("vol0abc", "nvme2n1", true),
+        ("vol0abd", "nvme1n1", false),
+        ("vol0abd", "nvme2n1", false),
+    ] {
         let other = Device {
             serial: serial.to_owned(),
             namespace: namespace.to_owned(),
             ..device(&inputs, Binding::Reuse)
         };
-        let refused = freed(|| admit(&inputs.base(), user, |_| Ok(other.clone())));
-        let refused = refused.err().unwrap();
-        assert!(refused.contains("of another run"), "{refused}");
+        let judged = freed(|| admit(&inputs.base(), user, |_| Ok(other.clone())));
+        match (admitted, judged) {
+            (true, Ok(_)) => {}
+            (false, Err(refused)) => assert!(refused.contains("of another run"), "{refused}"),
+            (_, judged) => panic!("{serial} under {namespace}: {:?}", judged.map(drop)),
+        }
     }
     let short = Device {
         size: inputs.bytes + 4095,
@@ -6965,4 +6972,45 @@ fn a_refused_sealed_copy_publishes_no_samples_and_names_its_error_s_kind() {
     let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
     let unjudged = guarded(Err(why.clone()), unstarted, &mut || Some(0), 10);
     assert_eq!(unjudged, Err(Unjudged { why, late: false }));
+}
+
+#[test]
+fn the_admission_takes_the_same_volume_under_another_node_and_refuses_another_volume_run_cycle_or_size()
+ {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), inputs(scratch.path()).base());
+    let stood = identity(&base, "vol0abc", "nvme1n1");
+    assert_eq!(admitted(dir, &stood, Binding::Bind), Ok(()));
+    let moved = identity(&base, "vol0abc", "nvme0n1");
+    assert_eq!(
+        admitted(dir, &moved, Binding::Bind),
+        Ok(()),
+        "the volume's node moved over a reboot"
+    );
+    let recorded = state::read(dir, "cell-identity").unwrap();
+    assert_eq!(
+        recorded.as_deref(),
+        Some(stood.as_str()),
+        "the recorded name stays"
+    );
+    let another = Err(Unclaimed::Refused(
+        "the state directory is of another run, cycle, size or device".to_owned(),
+    ));
+    let other = identity(&base, "vol0abd", "nvme1n1");
+    assert_eq!(
+        admitted(dir, &other, Binding::Bind),
+        another,
+        "another volume under the recorded node's name"
+    );
+    let (mut run, mut cycle, mut size) = (base.clone(), base.clone(), base.clone());
+    run.run.push('x');
+    cycle.cycle += 1;
+    size.bytes += 4096;
+    for (changed, what) in [(run, "run"), (cycle, "cycle"), (size, "size")] {
+        let line = identity(&changed, "vol0abc", "nvme0n1");
+        assert_eq!(admitted(dir, &line, Binding::Bind), another, "{what}");
+    }
+    assert_eq!(recorded, state::read(dir, "cell-identity").unwrap());
+    assert_eq!(entries(dir), ["cell-identity"]);
 }

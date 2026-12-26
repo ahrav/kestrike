@@ -112,6 +112,7 @@ pub(crate) fn bare(name: &str, role: RecordedRole) -> VolumeEntry {
         invalidations: Gauge::Unavailable,
         read_defects: None,
         served: None,
+        absent_pairs: None,
     }
 }
 
@@ -252,6 +253,7 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
         invalidations: known(5, 64),
         read_defects: Some(1),
         served: Some(12_345),
+        absent_pairs: Some(6),
         ..bare("vol-0a", RecordedRole::Owner)
     };
     (host, vec![entry])
@@ -626,6 +628,7 @@ fn entry_view(e: &VolumeEntry) -> Value {
         "invalidations": gauge(e.invalidations),
         "read_defects": e.read_defects,
         "served": e.served,
+        "absent_pairs": e.absent_pairs,
     });
     let mut view = authority;
     for part in [recovery, counts] {
@@ -886,7 +889,7 @@ fn assert_labels_match(contract: &Value) {
 
 /// The count fields of the contract and the reset identity their field documentation gives each: the writer boot for
 /// the sequence, the detector's nominations and the recovery attempts, and the tenure for the other entry counts.
-const COUNTS: [(&str, &str); 13] = [
+const COUNTS: [(&str, &str); 14] = [
     ("sequence", "writer.boot"),
     ("detector.nominations", "writer.boot"),
     ("entries.recovery.attempts", "writer.boot"),
@@ -900,6 +903,7 @@ const COUNTS: [(&str, &str); 13] = [
     ("entries.store.log", "tenure"),
     ("entries.read_defects", "tenure"),
     ("entries.served", "tenure"),
+    ("entries.absent_pairs", "tenure"),
 ];
 
 /// `base` with each value of each recovery-part table in turn.
@@ -1316,6 +1320,7 @@ fn distinct() -> VolumeEntry {
             log: Some(9),
         },
         read_defects: Some(13),
+        absent_pairs: Some(17),
         ..base
     }
 }
@@ -1808,6 +1813,7 @@ fn fields_and_fixtures() {
             invalidations: known(0, 64),
             read_defects: Some(0),
             served: Some(0),
+            absent_pairs: Some(0),
             ..bare("vol-0a", RecordedRole::Owner)
         };
         assert_eq!(
@@ -2405,6 +2411,7 @@ mod field_by_field {
         };
         let invalidations = take_gauge(r)?;
         let (read_defects, served) = (take_u64(r)?, take_u64(r)?);
+        let absent_pairs = take_u64(r)?;
         Ok(VolumeEntry {
             volume,
             shard,
@@ -2451,6 +2458,7 @@ mod field_by_field {
             invalidations,
             read_defects,
             served,
+            absent_pairs,
         })
     }
     fn take_exit(r: &mut Bytes<'_>) -> Result<Option<Exit>, ReportError> {
@@ -2478,10 +2486,10 @@ const HOST: [usize; 15] = [
 /// own-record count, checkpoint, checkpoint age and capture counts, the exit code and the four gauge flags; then the
 /// twelve label bytes and the second flags byte of the recovery part, the flags of the attempt count, the age and
 /// the five times, the retention flag and its first-damage label, and the flags of the remaining gauges and counts.
-const LABELS: [usize; 55] = [
+const LABELS: [usize; 56] = [
     26, 35, 36, 37, 38, 39, 40, 41, 42, 51, 56, 77, 86, 95, 104, 121, 138, 155, 172, 189, 190, 191,
     192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 207, 216, 225, 234, 243, 252, 261, 262,
-    335, 352, 361, 378, 387, 404, 413, 422, 431, 440, 457, 474, 491, 500,
+    335, 352, 361, 378, 387, 404, 413, 422, 431, 440, 457, 474, 491, 500, 509,
 ];
 
 /// REPORT-AUTHENTICATED and REPORT-BOUNDED: a flipped bit refuses with `Magic`, `Schema` or `Length` in the header
@@ -3510,6 +3518,35 @@ fn a_sealed_schema_5_report_refuses_by_schema() {
     assert_eq!(reader.seen.len(), 1);
 }
 
+#[test]
+fn a_sealed_schema_6_report_refuses_by_schema() {
+    let contract = contract();
+    let refusal = &contract["refusals"]["schema-6"];
+    assert_eq!(refusal["error"], "schema 6");
+    let bytes = unhex(refusal["bytes"].as_str().unwrap());
+    assert_eq!(
+        (&bytes[..6], bytes.len()),
+        (&b"HRPT\0\x06"[..], 48 + 226 + 509 + TAG_LEN)
+    );
+    let (body, tag) = bytes.split_at(bytes.len() - TAG_LEN);
+    assert_eq!(hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, body]), tag);
+    let (state, entries) = owner_serving();
+    let mut reader = Reader::default();
+    reader.accept(&sealed(1, &state, &entries), key_of).unwrap();
+    let kept = boots(&reader, host(WRITER_HOST)).to_vec();
+    let calls = Cell::new(0);
+    let refused = reader.accept(&bytes, |host| {
+        calls.set(calls.get() + 1);
+        key_of(host)
+    });
+    assert_eq!(
+        (refused, calls.get()),
+        (Err(ReportError::Schema { found: 6 }), 0)
+    );
+    assert_eq!(boots(&reader, host(WRITER_HOST)), kept);
+    assert_eq!(reader.seen.len(), 1);
+}
+
 /// The four classes with the label the contract view gives each and the bits each sets among bits 3, 4 and 7 of the
 /// flags byte, written out by hand. The three bits hold one number, bit 7 its high bit: 3 for `missing-input`, the
 /// first class of the cause `clock`, then 4, 5 and 6 in the order `writer-order`, `contract`, `other`.
@@ -3811,6 +3848,7 @@ fn largest(at: usize) -> VolumeEntry {
         invalidations: top,
         read_defects: most,
         served: most,
+        absent_pairs: most,
     }
 }
 
@@ -5327,6 +5365,13 @@ fn a_held_unknown_bump_entry_decodes_only_in_the_held_restart_s_shape() {
             },
         ),
         (
+            "absent pairs",
+            VolumeEntry {
+                absent_pairs: Some(0),
+                ..held
+            },
+        ),
+        (
             "report age",
             VolumeEntry {
                 report_age_us: Some(0),
@@ -5688,9 +5733,273 @@ fn a_held_load_entry_is_one_closed_shape_the_codec_carries() {
                 ..held
             },
         ),
+        (
+            "an absent-pair count",
+            VolumeEntry {
+                absent_pairs: Some(0),
+                ..held
+            },
+        ),
     ];
     for (name, departed) in departures {
         assert!(!departed.held_load(), "{name}");
+    }
+}
+
+/// A retention account that names no damage and `omitted` omitted entries.
+pub(crate) fn undamaged(omitted: u64) -> Retention {
+    Retention {
+        first_damage: None,
+        installed: 0,
+        omitted,
+        held_units: 0,
+        failed_units: 0,
+        unread_units: 0,
+        suffix_damage: 0,
+        suffix_tails: 0,
+        suffix_dropped: 0,
+        suffix_unread: 0,
+        slot_superseded: 0,
+        slot_withheld: 0,
+    }
+}
+
+/// The final entry of a bring-up held on a warm load that ended `ending`, `collided` or `metadata-failed`, for the
+/// volume, shard, tenure and recovery part of `at`: the held load's shape with no refusal, no cause and an account
+/// that names no damage and no omission.
+pub(crate) fn held_unrefused(at: &VolumeEntry, ending: Metadata) -> VolumeEntry {
+    let held = VolumeEntry {
+        role: Some(RecordedRole::Owner),
+        tenure: at.tenure,
+        phase: Some(Phase::Held),
+        ended: Some(Ended::Held),
+        metadata: Some(ending),
+        retention: Some(undamaged(0)),
+        recovery: at.recovery,
+        served: Some(0),
+        ..VolumeEntry::unobserved(at.volume, at.shard)
+    };
+    assert!(held.held_unrefused_load(), "{held:?}");
+    held
+}
+
+/// The final entry of a bring-up held on a warm load refused `unreadable`, for the volume, shard, tenure and
+/// recovery part of `at`: [`held_unrefused`]'s entry with the label `unloadable` and the refusal.
+pub(crate) fn held_unloadable(at: &VolumeEntry) -> VolumeEntry {
+    let held = VolumeEntry {
+        metadata: Some(Metadata::Unloadable),
+        load_refusal: Some(LoadRefusal::Unreadable),
+        ..held_unrefused(at, Metadata::Collided)
+    };
+    assert!(held.held_load() && !held.held_unrefused_load(), "{held:?}");
+    held
+}
+
+/// [`held_unrefused`]'s entry beside a recovery part of `outcome`, `refused` or `running`, which the hand-over
+/// never writes and the report's codec carries: kind `restart`, and beside a refusal the check `ready` and the
+/// next step `restart`. The codec keeps an entry of phase held beside a tenure and a refusal whose next step is
+/// `hold` for the held shapes (HELD-SHAPE), so the helper's refusal names the next step `restart`.
+pub(crate) fn held_beside(
+    at: &VolumeEntry,
+    ending: Metadata,
+    outcome: RecoveryOutcome,
+) -> VolumeEntry {
+    let held = held_unrefused(at, ending);
+    let refused = outcome == RecoveryOutcome::Refused;
+    let beside = VolumeEntry {
+        recovery: Recovery {
+            kind: Some(RecoveryKind::Restart),
+            outcome: Some(outcome),
+            check: refused.then_some(RecoveryCheck::Ready),
+            next: refused.then_some(RecoveryNext::Restart),
+            ..held.recovery
+        },
+        ..held
+    };
+    assert!(beside.encode().is_ok(), "{beside:?}");
+    beside
+}
+
+/// HELD-LOAD for a load that ended with no refusal: metadata `collided` or `metadata-failed` beside no refusal, no
+/// cause and the retention account is a held load's final entry, the codec carries it, and
+/// [`VolumeEntry::held_unrefused_load`] holds for it alone. Neither ending is the shape beside a refusal or with no
+/// account, or beside a recovery part that reads `refused` or `running` or names a check, a next step or a store
+/// class, no
+/// other label and no absent one is the shape with no refusal, and the unloadable shape, with an account
+/// or without one, is a held load's entry that the second predicate refuses. The shape holds beside a recovery
+/// part that names no attempt, whose outcome is absent, as beside a completed one: a form that asked a completed
+/// outcome would refuse it.
+#[test]
+fn a_held_load_entry_of_a_collided_or_metadata_failed_load_carries_its_account_and_no_refusal() {
+    let wrote = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
+    let run = crate::host::link::tests::run(7);
+    let unloadable = crate::host::agent::tests::held_load_final(&wrote, run)
+        .entry
+        .expect("the held load's entry");
+    let account = undamaged(2);
+    for accounted in [None, Some(account)] {
+        let refused = VolumeEntry {
+            retention: accounted,
+            ..unloadable
+        };
+        assert!(
+            refused.held_load() && !refused.held_unrefused_load(),
+            "the unloadable shape, account {accounted:?}"
+        );
+    }
+    for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+        let held = VolumeEntry {
+            metadata: Some(ending),
+            load_refusal: None,
+            load_cause: None,
+            retention: Some(account),
+            ..unloadable
+        };
+        assert!(held.held_load() && held.held_unrefused_load(), "{ending:?}");
+        assert_eq!(
+            held.encode().and_then(|bytes| VolumeEntry::decode(&bytes)),
+            Ok(held),
+            "{ending:?}"
+        );
+        let unattempted = VolumeEntry {
+            recovery: Recovery {
+                attempts: held.recovery.attempts,
+                ..Recovery::UNAVAILABLE
+            },
+            ..held
+        };
+        assert!(
+            unattempted.held_load() && unattempted.held_unrefused_load(),
+            "{ending:?}: a recovery part that names no attempt"
+        );
+        let departures = [
+            (
+                "a refusal",
+                VolumeEntry {
+                    load_refusal: Some(LoadRefusal::Unreadable),
+                    ..held
+                },
+            ),
+            (
+                "a refusal and its cause",
+                VolumeEntry {
+                    load_refusal: Some(LoadRefusal::Unreadable),
+                    load_cause: Some(LoadCause::Saved),
+                    ..held
+                },
+            ),
+            (
+                "a cause",
+                VolumeEntry {
+                    load_cause: Some(LoadCause::Saved),
+                    ..held
+                },
+            ),
+            (
+                "a clock class beside no cause",
+                VolumeEntry {
+                    clock_class: Some(ClockClass::WriterOrder),
+                    ..held
+                },
+            ),
+            (
+                "no account",
+                VolumeEntry {
+                    retention: None,
+                    ..held
+                },
+            ),
+            (
+                "a served count above zero",
+                VolumeEntry {
+                    served: Some(1),
+                    ..held
+                },
+            ),
+            (
+                "another phase",
+                VolumeEntry {
+                    phase: Some(Phase::Parked),
+                    ..held
+                },
+            ),
+            (
+                "another label",
+                VolumeEntry {
+                    metadata: Some(Metadata::Open),
+                    ..held
+                },
+            ),
+            (
+                "no label",
+                VolumeEntry {
+                    metadata: None,
+                    ..held
+                },
+            ),
+            (
+                "a refused recovery",
+                VolumeEntry {
+                    recovery: Recovery {
+                        outcome: Some(RecoveryOutcome::Refused),
+                        ..held.recovery
+                    },
+                    ..held
+                },
+            ),
+            (
+                "a running recovery",
+                VolumeEntry {
+                    recovery: Recovery {
+                        outcome: Some(RecoveryOutcome::Running),
+                        ..held.recovery
+                    },
+                    ..held
+                },
+            ),
+            (
+                "a check",
+                VolumeEntry {
+                    recovery: Recovery {
+                        outcome: None,
+                        check: Some(RecoveryCheck::Ready),
+                        ..held.recovery
+                    },
+                    ..held
+                },
+            ),
+            (
+                "a next step",
+                VolumeEntry {
+                    recovery: Recovery {
+                        outcome: None,
+                        next: Some(RecoveryNext::Hold),
+                        ..held.recovery
+                    },
+                    ..held
+                },
+            ),
+            (
+                "a store class",
+                VolumeEntry {
+                    recovery: Recovery {
+                        store: Some(StoreClass::Unavailable),
+                        ..held.recovery
+                    },
+                    ..held
+                },
+            ),
+        ];
+        for (name, departed) in departures {
+            assert!(
+                !departed.held_load() && !departed.held_unrefused_load(),
+                "{ending:?}: {name}"
+            );
+            // The codec carries each departure on the recovery part, so a report can hold it, but a store class
+            // with no check, which a typed status alone can hold.
+            let carried = departed.recovery == held.recovery || departed.recovery.store.is_some();
+            assert!(carried || departed.encode().is_ok(), "{ending:?}: {name}");
+        }
     }
 }
 

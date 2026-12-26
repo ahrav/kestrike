@@ -3,7 +3,7 @@ both to `vfio-pci` for Kestrike, or releases them back to their
 kernel drivers.
 
 ```text
-kestrike-bind --wc-manifest <file> <devices> [--allow-no-iommu] [--state-dir /run/kestrike]
+kestrike-bind --wc-manifest <file> <devices> [--allow-no-iommu] [--earlier-boot] [--state-dir /run/kestrike]
     [--other-state-dir <dir>]...
 kestrike-bind --release [--state-dir /run/kestrike] [--other-state-dir <dir>]...
 kestrike-bind --help
@@ -113,6 +113,11 @@ is `Y`, with the option or without it. The option states the deployment's
 approval of no-IOMMU operation for this host; the bind reads the parameter
 and leaves its value as the host set it.
 
+`--earlier-boot` is an option of a bind: the bind takes the place of the
+state directory's record of an earlier boot, and runs only over such a
+record that names its devices, as stated below for a bind behind a
+reboot.
+
 An owner binds its volume and its ENI; a client binds its ENI alone. Each
 `--peer` names a peer's IPv4 address, whose next-hop MAC the bind records.
 Each `--other-state-dir` names another owner's state directory on this
@@ -203,13 +208,35 @@ moves alone in its IOMMU group, or without a group on a host with no guest
 IOMMU, and refuses with `Group` otherwise.
 
 For an ENI a bind and a release read the host's links and routes as
-`ip` prints them, and refuse the listings they cannot take whole. A
-listing `ip` flags as interrupted, with a warning on its standard error
-and an exit of success, is a failed read, and so are a listing whose
-dump `ip` reports as ended early beside such an exit and a listing whose
+`ip` prints them, and refuse the listings they cannot take whole. Both
+need the `ip` of iproute2 6.1.0 or newer: a bind reads `ip -V` ahead of
+its first other `ip` process and refuses an older `ip`, or a version
+line it cannot read, with `version`, and a release reads it ahead of
+its first driver write and fails at its `network` step with the
+mappings file kept. The version is compared as three numbers, so 6.10.0
+stands above 6.1.0, and the floor stands above the release that first
+printed a device's alternative names in a link listing. A bind and a
+release that name no ENI start no `ip`.
+A listing beside which `ip` writes to its standard error ahead of an
+exit of success is a failed read, as `ip` writes there for a listing
+the kernel flagged as interrupted, for a dump it reports as ended early
+and for a reply that reached it cut short, and so is a listing whose
 bytes are no valid UTF-8: a bind refuses, and the replay of a release
 that read it fails at its `network` step, ahead of the commands that
-would rest on the listing. A release whose replay failed looks the
+would rest on the listing. A release reads the link listing ahead of
+its first command as the JSON `ip -json -details link show` prints, in
+a closed form: one array of objects, each device's `ifindex` an
+unsigned whole number, its `ifname` a string and its `altnames`, where
+it has any, an array of strings, and of the device at the ENI's index
+the `link_type` and the `address` as strings; strings with the seven
+escapes `ip` prints and no raw control byte, numbers in JSON's form, no
+member name twice in one object, no space between values, at most six
+arrays and objects inside one another and nothing behind the array but
+one newline. A listing outside that form fails the release at its
+`network` step before any command, with the mappings file kept; `ip`
+prints a control byte of a device's name or alias raw, other than the
+five it escapes, and a listing that holds one is outside it. A release
+whose replay failed looks the
 returned ENI up again and replays from its first command, with listings
 of its own, where the ENI's name changed meanwhile; under an unchanged
 name, and behind the last such rerun, it fails at its `network` step
@@ -250,7 +277,8 @@ hold:
   namespace than the one its `/sys` shows, the release holds the
   link-type field of that index's line to the recorded MAC, as the item
   on the ENI's interface index below
-  states, in the listing ahead of its first command and in its route
+  states, in the listing ahead of its first command, where the field is
+  the device's `link_type` and the MAC its `address`, and in its route
   read behind the address commands: where no line or two lines lead
   with the index there, or the line's link-type field is not
   `link/ether` with the recorded MAC as its next word, the replay
@@ -261,20 +289,13 @@ hold:
   check passes, the release sets the MTU, the link state, the
   addresses and the routes on it, and removes the mappings file where
   its commands succeed.
-- The host's `ip` is iproute2 5.5 or newer: from that release its link
-  listing prints each device's alternative names. Under an older one
-  the listing ahead of a release's first command does not show a
-  device that holds the word `if<N>` as an alternative name. `ip`
-  resolves the word to that device: the release sets the MTU, the link
-  state and the addresses on it, and removes the mappings file where
-  its route read and its route commands succeed as well.
 - From the bind to the release the deployment keeps the ENI's name and
   the word `if<N>` off every other device's name and alternative
   names: a release names the ENI by that word and tells its routes by
   its link line's name, and it finds another device under either only
-  in the link listings it reads. A listing that was cut and carries no
-  flag is read as whole, and a device it left out takes the release's
-  commands as under an older `ip`.
+  in the link listings it reads. A listing that the kernel cut with no
+  word of `ip` on its standard error is read as whole, and a device it
+  left out takes the release's commands.
 - From the release's read of the ENI's interface index to its last
   command the ENI stays registered in its network namespace, so the
   index stays the ENI's. A rename keeps the index and fails no
@@ -288,28 +309,35 @@ hold:
   the mappings file where they succeed.
 - No address of the ENI, no policy rule and no link of the host holds
   a label, a device name or an alias with a newline. `ip` prints each
-  as it stands, so the words behind the newline print on a line of
-  their own, an alias's with the alternative names of its device.
-  Where no index opens that line, or where one opens it behind the
-  ENI's own link line, a bind refuses with `text`. Where no index
-  opens it, a release counts the line in the listing ahead of its first command as
-  holding the word: it fails at its `network` step before any command,
-  with the mappings file kept, while the alias stands, whether or not
-  that device holds the word. A line behind the newline that is blank
+  as it stands in its lines, so the words behind the newline print on a
+  line of their own, an alias's with the alternative names of its
+  device. Where no index opens that line, or where one opens it behind
+  the ENI's own link line, a bind refuses with `text`.
+  A release reads the listing ahead of its first command as JSON, in
+  which an alias is one string: its commands ahead of the route read go
+  to the ENI. Its route read lists the links as lines, and a line
+  there that no index opens fails the read before any route command,
+  with the mappings file kept, while the alias stands. A line behind
+  the newline that is blank
   reads as nothing, and one that another device's index opens, with a
   device name closed by a colon behind the index, reads as a link line
   of that index; neither stops a release by itself. A line that an index
-  opens with no such name passes the listing ahead of the first command
-  and fails the route read, before any route command, with the mappings
+  opens with no such name fails the route read, before any route
+  command, with the mappings
   file kept. One
   that the ENI's own index opens is a second link line of that index,
-  on which the replay fails before its first command, or at its route
+  on which the replay fails at its route
   read before any route command, with the mappings file kept.
 - No other device's alias holds a backslash ahead of the words
-  `altname if<N>`. It reads as that alternative name, since `ip` prints
+  `altname if<N>`. In the lines of the route read it reads as that
+  alternative name, since `ip` prints
   the alias's backslash as it prints its own separator: the release
-  fails at its `network` step before any command, with the mappings
+  fails at its `network` step behind its addresses and before any route
+  command, with the mappings
   file kept, while the alias stands, though no device holds the word.
+  The listing ahead of the first command holds the alias as one string
+  and each alternative name as an element of `altnames`, and reads no
+  name out of an alias.
   The ENI's own alias with such words fails no release.
 - The mappings file holds each route as a bind wrote it. A route
   another hand wrote into it, with a `table` word or a type of service
@@ -347,8 +375,7 @@ hold:
   file kept.
 
 So a deployment that binds an ENI holds these for the bind tool: the
-network namespace whose devices its `/sys` shows; an
-`ip` of iproute2 5.5 or newer; the ENI's name and the word `if<N>`
+network namespace whose devices its `/sys` shows; the ENI's name and the word `if<N>`
 reserved against other devices' names and alternative names, and the
 ENI's interface index kept through a release; labels, rule device
 names and link
@@ -738,10 +765,12 @@ another user than root or writable by others; `Wc(Kernel)`,
 than 65535 peers; `AlreadyBound`; an absent record or `--other-state-dir`
 (`Mappings(Io(..))` of kind `NotFound`) and an `--other-state-dir` that is
 no directory (`Mappings(Format("state directory"))`); a record of another
-format than this build writes (`Mappings(Version)`), at a release and,
-for the record of an `--other-state-dir`, at a bind as well; a record of
-another instance or of another boot at a release (`Mappings(Instance)`,
-`Mappings(Boot)`); the identity codes
+format than this build writes (`Mappings(Version)`), at a release, at a
+bind with `--earlier-boot` and, for the record of an `--other-state-dir`,
+at every bind; a record of
+another instance or of another boot at a release and at a bind with
+`--earlier-boot` (`Mappings(Instance)`, `Mappings(Boot)`);
+`EarlierRecord(..)`; the identity codes
 `not-found`, `duplicate`, `serial-stated` and `serial-missing`, and
 `kind-model` and `kind-pci` with the model or pair they read; and
 `Eni(NotFound)`, `Eni(Primary)`, `Eni(NextHop(..))`, `Eni(Management)`
@@ -770,10 +799,13 @@ lines:
   which ends `; --help prints the usage and requirements`.
   `<slip>` is `unknown argument <text>`, `<option> needs a value`,
   `<option> needs UTF-8`, `<option> needs` with the grammar of its value,
+  `<option> needs a path` for an empty value of `--wc-manifest` or of
+  `--state-dir`,
   `<option> given twice`, `choose one action`,
   `--kind and --serial need --volume`,
-  `--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits`
-  or `--wc-manifest is required`.
+  `--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits`,
+  `--wc-manifest is required`
+  or `--earlier-boot takes no --help and no --version`.
 - `the help text: <error>`: standard output refused the help text.
 - `the version text: <error>`: standard output refused the answer to
   `--version` or `-V`; exit 1.
@@ -890,11 +922,16 @@ these codes:
   directory or record, could not be read. `Format("<field>")`: a field of
   a record is missing, repeated, unknown or malformed, or a record names
   no device. `Version` and `Instance`: a record of another format or
-  instance. `Boot`, at a release: a record of an earlier boot of this
-  instance that the release kept, as stated below.
+  instance. `Boot`, at a release and at a bind with `--earlier-boot`: a
+  record of an earlier boot of this instance that the command kept, as
+  stated below.
 - `NotRecorded(<device>)`: at a release, the device at a recorded address
   has other PCI IDs than the record's, or sits on a driver other than
   `vfio-pci` and the recorded one.
+- `EarlierRecord(<unmet>)`: at a bind with `--earlier-boot`, the record
+  is none the option binds over, and it stays in place. `ThisBoot`: the
+  record holds this boot's ID. `Devices`: the record names other devices
+  than the command.
 - `Network(<device>)`: the ENI's device did not return under its MAC
   behind a release, so its network state was not restored.
 - `Unrestored((<first>, <second>))`: a bind failed with the first code,
@@ -913,13 +950,14 @@ these codes:
   `<device>` is the device's address, driver and override as the tool
   read them behind the step.
 
-A bind refuses with `AlreadyBound` wherever an entry other than a symbolic
+A bind without `--earlier-boot` refuses with `AlreadyBound` wherever an
+entry other than a symbolic
 link stands at `<state-dir>/mappings`, and reads neither its contents nor
 the boot that wrote it. A state directory on a file system that a reboot
 clears, as a tmpfs is, loses its record with the reboot. A state
 directory on persistent storage keeps the record through a reboot: the
-record then names a bind of an earlier boot, and a bind in that directory
-refuses with `AlreadyBound`.
+record then names a bind of an earlier boot, and a bind without
+`--earlier-boot` in that directory refuses with `AlreadyBound`.
 
 A release of such a directory clears the record. Where the record names
 this instance and a boot ID of the kernel's form other than this boot's,
@@ -955,6 +993,69 @@ holds other PCI IDs, sits on another driver or on none, as one bound to
 device, the cause line names it with the PCI IDs and the driver the
 release read and the original driver the record names.
 
+A bind with `--earlier-boot` binds again, behind a reboot, the devices
+that the record of an earlier boot names. The record is the bind's one
+licence: the bind runs only where the record names this instance, a boot
+ID other than this boot's, and the devices of the command, which are the
+volume under its `--kind`, with the serial the bind looks up, which is
+the `--serial` or, where the command gives none, the volume ID's `vol`
+form, and the ENI, each by its ID, with no volume and no ENI on one side
+alone. Ahead of every lock of a device and with the record kept, it
+refuses with `Mappings(Io(..))` of kind `NotFound` where the directory
+holds no record, as ahead of a first bind and behind a release, with
+`EarlierRecord(ThisBoot)` where the record holds this boot's ID, and
+with `EarlierRecord(Devices)` where the record names other devices. It
+refuses with `Mappings(Boot)`, as a release does, where the record's
+boot ID or the host's is not of the kernel's form. It reads the record as
+a file that root or the state directory's owner owns and that neither
+group nor others can write, judged on the descriptor whose bytes it
+decodes, and refuses any other file with `Mappings(Io(..))` of kind
+`InvalidData` and the record kept. It reads no device at
+the addresses the record names. Under one hold of the state directory's
+lock it binds as a bind without the option does, with every check, and
+that bind finds each device by its identity: a controller that came back
+at another address binds, and a device that is absent or on another
+driver refuses as at every bind. The consult of another owner's record
+compares addresses, whatever boot that record is of, so a controller that
+came back at an address which the record of an `--other-state-dir` names
+is refused with `OtherOwner`. A state directory that a reboot empties, as
+each one under `/run` and `/var/run` is, the default among them, holds no
+record behind the reboot, and a bind with the option refuses there for an
+absent record at each boot. A bind with the option reads the record
+as a release does, so each refusal of that read carries the two lines a
+release prints for it, and `EarlierRecord` carries two of its own. The
+record of the earlier boot stands until the bind's own
+record takes its name at the bind's `mappings` step, ahead of the first
+driver write, so a bind that refuses ahead of that step leaves it byte
+for byte. Each record write of a bind with the option replaces the entry
+at the record's name by one rename, under the state directory's lock, so
+the directory holds a record at every moment of the run. A bind that
+refuses behind that step with its devices on their kernel drivers, and a
+bind whose `mappings` step fails, writes in the place of its own record
+a record of the earlier boot's ID that names the devices this run
+resolved, at the addresses whose locks the run holds, so the next run
+with the option binds over it. A refused bind whose restore failed keeps
+its own record, as `Unrestored` does at every bind. Where the write of
+the earlier boot's record fails, the tool prints
+`mappings failed: <error>; device now <device>`, with that write's error
+and the bind's refusal in `<error>` and the device at the address this
+run resolved. Where that write failed ahead of its rename, the bind's
+own record stands, of this boot and over devices on their kernel
+drivers, and each later run of this boot with the option refuses with
+`EarlierRecord(ThisBoot)`. A run that a kill ends leaves the record of
+the earlier boot or the record of its own bind, which the next boot
+reads as one of an earlier boot. The same holds behind a power cut on
+XFS and on ext4 with its journal and its write barriers, where a rename
+replaces an entry whole; on another file system the tool states nothing
+for a power cut. The cases behind these sentences end a run by an unwind
+in the test's process on a running host, and no run cut a host's power.
+A bind that completes prints
+`cleared the record of the earlier boot <boot>` and then its `bound`
+line on standard output. A command line whose first word is
+`--earlier-boot` takes no `--help`, `-h`, `--version` and `-V`, at any
+place: it exits 2 with the usage line ahead of every answer, so behind
+that first word exit 0 is a bind that completed.
+
 Beside the bind's record the state directory holds three files that
 `kestrike-bind` neither reads nor writes. An owner's fresh attach of the
 bound volume and a workload run of `kestrike-soak` need all three, and
@@ -989,13 +1090,15 @@ reaches this far for each kind a bind takes:
   Identify data decodes, nor S4, which holds no reading at attach. The attach itself refuses a controller without
   extended host identifiers or without room for its reservation share,
   and prints no S3 line beside that refusal.
-- `nvme`: it judges S1, S2 and, of S3, `shared_namespace=`, and S4
-  reads the label at open in every build. A verdict of `accepted`
-  states that the four supplies judged the device. It does not state
-  that a build serves it: no shipped build serves the kind.
-- `hdd`: it judges S1, S2 and, of S3, `shared_namespace=`. S4 refuses
-  for want of a mechanism in every shipped build, so no attach of this
-  kind reads `accepted`.
+- `nvme`, and `hdd` on an `st1` volume (PCI pair `1d0f:8061`): it
+  judges S1, S2 and, of S3, `shared_namespace=`, and S4 reads the
+  label at open in every build. A verdict of `accepted` states that
+  the four supplies judged the device. It does not state that a build
+  serves it: no shipped build serves either.
+- `hdd` on a directly attached disk (PCI pair `1d0f:cd02`): it judges
+  S1, S2 and, of S3, `shared_namespace=`. S4 refuses for want of a
+  mechanism in every shipped build, so no attach of such a disk reads
+  `accepted`.
 
 On no kind does the verdict judge the shape of a workload's run, its
 queue depth and its largest transfer.

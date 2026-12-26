@@ -11,11 +11,17 @@
 //!   own values under their variant names, and a shard's class is the one the status builder counted for it on the
 //!   same tick ([`Tick::classes`]), under its variant name; this module adds no classification. Beside them it names the zone, the tick's start and end on the loop's clock
 //!   and whether the tick ran longer than `tick_us`, the tick's wall-clock time, the directory version the tick
-//!   admitted, and the store client: `"Admitted"`, or `"ClientWithdrawn"` with the alarm that withdrew it.
+//!   admitted, and the store client: `"Admitted"`, or `"ClientWithdrawn"` with the alarm that withdrew it. The
+//!   member `run` holds the facts the run read at its start ([`Run`]), and `directory_read` the outcome of the
+//!   tick's read of the directory file ([`DirectoryRead`]).
 //! - `status.sealed` holds the tick's reconciler status: the zone part the loop's builder returned for the tick,
 //!   sealed by the status writer, in the encoding `failover::report::status` defines.
+//!
+//! The document reports status to the operator. The zone loop, each gate and each takeover decide from the store
+//! and the loop's sources alone.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -23,18 +29,26 @@ use std::path::PathBuf;
 
 use kestrike::failover::loss::Phase;
 use kestrike::failover::report::status::{Class, SCHEMA, StoreAlarm, ZonePart};
+#[cfg(doc)]
 use kestrike::failover::zone_loop::Tick;
-use kestrike::failover::zone_loop::observe::Source;
+use kestrike::failover::zone_loop::config::ZoneConfig;
+use kestrike::failover::zone_loop::directory::SuccessionRefusal;
+use kestrike::failover::zone_loop::observe::{Observation, Source};
 use kestrike::failover::zone_loop::status::{ShardState, ShardStatus, ZoneStatus};
 use kestrike::storage::store::StoreError;
 use serde_json::{Map, Value, json};
 
+use crate::check;
+use crate::directory::DirectoryError;
+use crate::file::FileError;
 use crate::part;
 use crate::state::within;
 
-pub const FORMAT: u32 = 7;
+pub const FORMAT: u32 = 8;
 pub const JSON: &str = "status.json";
 pub const SEALED: &str = "status.sealed";
+/// The service manager sets this variable to one invocation ID for every process of a unit's invocation.
+pub const INVOCATION: &str = "INVOCATION_ID";
 
 pub fn schema_line() -> String {
     format!("status_schema={SCHEMA}")
@@ -149,14 +163,122 @@ fn shard(status: &ShardStatus, fault: Option<&str>) -> Value {
     Value::Object(row)
 }
 
+/// `Run` supplies the fields of the JSON `run` member.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Run {
+    invocation: Option<String>,
+    directory: PathBuf,
+    debt_max_us: u64,
+    detach_settle_us: u64,
+}
+
+impl Run {
+    /// `Run::of` stores `invocation` as `Some` when it contains exactly 32 lowercase hexadecimal digits and as
+    /// `None` otherwise.
+    pub fn of(config: &ZoneConfig, invocation: Option<&OsStr>) -> Self {
+        let id = |text: &&str| {
+            text.len() == 32
+                && text
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        };
+        Self {
+            invocation: invocation
+                .and_then(OsStr::to_str)
+                .filter(id)
+                .map(str::to_owned),
+            directory: config.directory.clone(),
+            debt_max_us: config.debt_max_us,
+            detach_settle_us: config.detach_settle_us,
+        }
+    }
+
+    /// The `run` member represents a non-UTF-8 `directory` path as JSON `null`.
+    fn member(&self) -> Value {
+        json!({
+            "invocation": self.invocation,
+            "directory": self.directory.to_str(),
+            "debt_max_us": self.debt_max_us,
+            "detach_settle_us": self.detach_settle_us,
+        })
+    }
+}
+
+/// `DirectoryRead` represents the directory outcome reported for one tick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DirectoryRead {
+    /// The version the loop admitted.
+    Admitted(u64),
+    /// `Check` stores the label reported in the `check` field: `Syntax`, `Format`, `Value`, or a `Debug`
+    /// representation.
+    Check(String),
+    Succession(SuccessionRefusal),
+    /// `Unread` preserves the `io::ErrorKind` from `FileError::Io`.
+    Unread(io::ErrorKind),
+    Unstated,
+}
+
+impl DirectoryRead {
+    pub fn failed(unread: &check::Unread) -> Self {
+        let error = match unread {
+            check::Unread::Zone { .. } => return Self::Check("Zone".to_owned()),
+            check::Unread::File(error) => error,
+        };
+        match error {
+            DirectoryError::File(FileError::Io(error)) => Self::Unread(error.kind()),
+            DirectoryError::File(
+                check @ (FileError::Relative
+                | FileError::NotRegular
+                | FileError::Owner
+                | FileError::Writable
+                | FileError::Shared
+                | FileError::Procfs
+                | FileError::TooLarge(_)),
+            ) => Self::Check(format!("{check:?}")),
+            DirectoryError::Syntax(_) => Self::Check("Syntax".to_owned()),
+            DirectoryError::Format(_) => Self::Check("Format".to_owned()),
+            DirectoryError::Value(_) => Self::Check("Value".to_owned()),
+            DirectoryError::Refused(refusal) => Self::Check(format!("{refusal:?}")),
+        }
+    }
+
+    pub fn observed(observation: &Observation) -> Self {
+        match &observation.zone {
+            Ok(view) => Self::Admitted(view.directory.version()),
+            Err(Source::Succession(refusal)) => Self::Succession(*refusal),
+            Err(source @ Source::Directory) => Self::Check(format!("{source:?}")),
+            Err(Source::Store(_)) => Self::Unstated,
+        }
+    }
+
+    fn version(&self) -> Option<u64> {
+        match self {
+            Self::Admitted(version) => Some(*version),
+            Self::Check(_) | Self::Succession(_) | Self::Unread(_) | Self::Unstated => None,
+        }
+    }
+
+    fn member(&self) -> Value {
+        match self {
+            Self::Admitted(version) => json!({ "outcome": "admitted", "version": version }),
+            Self::Check(check) => json!({ "outcome": "refused", "check": check }),
+            Self::Succession(refusal) => {
+                json!({ "outcome": "refused", "succession": format!("{refusal:?}") })
+            }
+            Self::Unread(kind) => json!({ "outcome": "unread", "kind": format!("{kind:?}") }),
+            Self::Unstated => Value::Null,
+        }
+    }
+}
+
 /// What one tick's status reports beside its `ZoneStatus`.
 #[derive(Debug, Clone, Copy)]
 pub struct Context<'a> {
     pub zone: u16,
     /// The store client's alarm after the tick.
     pub alarm: StoreAlarm,
-    /// The version of the directory the tick admitted, `None` when it admitted none.
-    pub directory: Option<u64>,
+    pub run: &'a Run,
+    pub read: &'a DirectoryRead,
     /// The tick's start on the loop's clock.
     pub now_us: u64,
     /// The tick's end on the loop's clock: the reading after the tick's survey and seal.
@@ -204,34 +326,7 @@ impl Unread {
     }
 }
 
-impl<'a> Context<'a> {
-    /// The context of `tick` in `zone`, which started at `now_us` and ended at `ended_us` on the loop's clock, under
-    /// the tick period `tick_us`, and started at `wall_us` on the wall clock. `unread` holds the counts
-    /// [`Unread::count`] returned for the tick's status. Its `fault` is `None`; the run sets it from the tick's
-    /// failed reads.
-    pub fn of(
-        tick: &'a Tick,
-        zone: u16,
-        (now_us, ended_us): (u64, u64),
-        tick_us: u64,
-        wall_us: u64,
-        unread: &'a BTreeMap<u32, u64>,
-    ) -> Self {
-        let view = tick.survey.observation().zone.as_ref().ok();
-        Self {
-            zone,
-            alarm: tick.part.store.alarm,
-            directory: view.map(|view| view.directory.version()),
-            now_us,
-            ended_us,
-            tick_us,
-            wall_us,
-            classes: &tick.classes,
-            unread,
-            fault: None,
-        }
-    }
-
+impl Context<'_> {
     /// The tick's duration on the loop's clock.
     pub fn duration_us(&self) -> u64 {
         self.ended_us.saturating_sub(self.now_us)
@@ -250,8 +345,7 @@ impl<'a> Context<'a> {
 ///
 /// # Panics
 ///
-/// If `context.classes` and `status.shards` differ in length. Rows pair with classes by place, and [`Context::of`]
-/// holds one class for each row of its tick's own survey status.
+/// The function panics if `context.classes` and `status.shards` differ in length.
 ///
 /// `document` also panics if `part` names another zone than `context` or another tick than `status`, or if
 /// `context.unread` holds no count for an `Unobserved` row.
@@ -297,7 +391,9 @@ pub fn document(status: &ZoneStatus, part: &ZonePart, context: &Context) -> Valu
         "overran": context.overran(),
         "observed_us": context.now_us,
         "observed_at_us": context.wall_us,
-        "directory_version": context.directory,
+        "run": context.run.member(),
+        "directory_version": context.read.version(),
+        "directory_read": context.read.member(),
         "client": client(alarm),
         "store_alarm": format!("{alarm:?}"),
         "census": status.census,

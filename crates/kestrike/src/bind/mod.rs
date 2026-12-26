@@ -117,6 +117,11 @@
 //!   digest and declared `srcversion`, and each loaded module's
 //!   `srcversion`. The tool only reads module state, and runs its network
 //!   tools with a cleared environment and a fixed search path.
+//!   A bind and a release that name an ENI run under an `ip` of iproute2
+//!   6.1.0 or newer alone: a bind refuses an older one ahead of its first
+//!   other `ip` process and a release ahead of its first driver write, and
+//!   a release reads its first link listing in the closed form of the
+//!   tool's JSON that `listing` states, which refuses every other text.
 //!   [`Host::check_wc_mapping`] checks the ENA's write-combining BAR mapping
 //!   once `vfio-pci` holds the ENA and the poll-mode driver has probed it:
 //!   through the kernel's PAT table on x86_64, and through the loaded
@@ -262,6 +267,8 @@
 //!   alone, by no process ID, and the one signal it sends is `SIGTERM`
 //!   (`supervise`, `descriptor`).
 
+#[cfg(test)]
+mod attachment_change_tests;
 mod authority;
 #[cfg(test)]
 mod authority_mounts_tests;
@@ -296,7 +303,9 @@ mod cut_tests;
 mod derived_flags_tests;
 mod descriptor;
 #[cfg(test)]
-mod descriptor_tests;
+pub(crate) mod descriptor_tests;
+#[cfg(test)]
+mod earlier_boot_tests;
 mod eni;
 #[cfg(test)]
 mod eni_classes_tests;
@@ -316,6 +325,8 @@ mod entering_task_tests;
 mod expected_identity_tests;
 #[cfg(test)]
 mod fake_disk;
+#[cfg(test)]
+mod fake_links;
 #[cfg(test)]
 mod fault_tests;
 #[cfg(any(test, feature = "measure"))]
@@ -352,6 +363,9 @@ mod kind;
 mod kind_guard_tests;
 #[cfg(test)]
 mod kind_tests;
+mod listing;
+#[cfg(test)]
+mod listing_tests;
 pub(crate) mod local_fs;
 mod lock;
 #[cfg(test)]
@@ -399,6 +413,8 @@ mod record_removal_tests;
 pub(crate) mod record_step;
 #[cfg(test)]
 mod refusal_marker_tests;
+#[cfg(test)]
+mod release_listing_tests;
 #[cfg(test)]
 mod release_record_states_tests;
 #[cfg(test)]
@@ -487,9 +503,9 @@ pub(crate) use behind_open::STAND_IN_READ;
 #[cfg(test)]
 pub(crate) use binder::STAND_IN_TYPE;
 pub use binder::{
-    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, PathFault, RELEASE_SCOPE,
-    Released, StateDirFault, StateDirRefusal, VfioPosture, mappings_path, prepare_state_dir,
-    private_state_dir, shell_word,
+    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest, PathFault,
+    RELEASE_SCOPE, Rebound, Released, StateDirFault, StateDirRefusal, VfioPosture, mappings_path,
+    prepare_state_dir, private_state_dir, shell_word,
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
 pub use block_device::Part;

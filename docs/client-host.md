@@ -26,7 +26,11 @@ each host states its own.
 the present boot. A start refuses mappings of another instance and of
 another boot. Its line for another boot clears no release and no bind: the
 Entry conditions of `docs/runbooks/failover/RB-bind-volume.md` say when this
-host may take either.
+host may take either. The unit `crates/kestrike/kestrike-bind.service` binds
+an owner's volume, and its ENI with it, again at each boot, as that
+runbook's section The bind at boot states, on a host whose configuration
+gives the ENI at each boot the network state a bind takes; it binds no ENI
+alone, so on a client host the bind behind a reboot is an operator's act.
 
 A start reads this instance's ID and the boot's ID as `kestrike-bind` stamps
 them: from `/sys/devices/virtual/dmi/id/board_asset_tag` and
@@ -34,6 +38,13 @@ them: from `/sys/devices/virtual/dmi/id/board_asset_tag` and
 by the mount table of the unit's mount namespace. A unit whose mount
 namespace puts a mount over either file, or whose start cannot read that
 table, is refused ahead of its first stage.
+
+On AArch64 the executable's CPU check runs ahead of `serve`
+(`crates/spdk-sys/src/lib.rs`, under "CPU check"). On a host whose CPU
+lacks a feature the check compares, the start writes the check's line on the
+error stream and exits 126 with no `READY=1`. The unit then runs on a host
+whose CPU has the features the line names, or from a build made for this
+host's CPU.
 
 `--no-iommu` reads `refused` unless this host is on the deployment's
 no-IOMMU allowlist. `allowed` states that approval: on a host with no guest
@@ -75,8 +86,23 @@ signal, before it kills the process. It bounds no stop of the program: the
 port's stop and the pools' release run under no deadline, `--teardown-ms`
 covers the watched steps behind them alone, and a stop that reaches a start
 behind its signal guard and ahead of ready first waits out the rest of the
-bring-up. Stops of a served client on one
+bring-up. `--teardown-ms` and `--recovery-ms` each take 1000 to 86400000,
+and a value outside that range is refused with the usage, at 2, ahead of
+every lock and record. Each number of the client's words is decimal digits
+with no sign and no leading zero, so `07000` and `+7000` are refused the
+same way. A unit whose words hold a deadline below 1000, or a number in
+another spelling, ends at 2 at its next start until its words are
+corrected. Stops of a served client on one
 device host took 0.26 to 0.27 s; that reading sizes nothing.
+
+Behind its signal guard a SIGINT or a SIGHUP stops a client as the service
+manager's SIGTERM does, each where the client was not started with that
+signal ignored. Ahead of the guard each keeps the action the client was
+started with. A client prints nothing at the signal: its next line is its
+`END` line, behind the release, and a stop ahead of ready first waits out
+the bring-up. SIGQUIT, the terminal's quit key, keeps its default action
+while no park stands: it ends the client where it stands, with the device
+in use and no `end` record.
 
 A client parks, in place of exiting, where its custody of the device may not
 end. The parked process is that custody and does not exit by itself. The
@@ -93,7 +119,11 @@ the unit ends a park while serving, and one inside the client's own stop, the
 same way. None of these
 contains the device. As it parks, the client makes at most one attempt at a
 line that ends `custody stays held until the host is contained`, so a
-journal without that line shows nothing.
+journal without that line shows nothing. The same attempt writes a second
+line:
+`kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained`.
+A parked client ignores SIGINT, SIGHUP and SIGQUIT, so the terminal's interrupt, hangup and
+quit end no park, and neither does SIGTERM, which its guard holds.
 
 A client's stop is unresolved where it parked, where its process is gone
 with neither an `END` line of its run nor a refusal ahead of its first stage
@@ -181,4 +211,4 @@ ran.
 | `the start failed: the mappings: <file>: the file was written on another instance ...` | The file records another instance than this host. Check that `--mappings` names the file this host's bind wrote. |
 | `the start failed: the mappings: <file>: the boot identity the record names differs from the one this host reads now ...` | The boot identity in the file is another text than the one this host reads now, as a reboot behind the bind leaves it. The start compares the two texts and does not tell which boot came first. The line clears no release and no bind. Read the Entry conditions of `docs/runbooks/failover/RB-bind-volume.md`: they say when this host may take either, and they count a start refused for its mappings among the boot's hosted client starts. |
 | Lines of `stop` | `stop` attempts the words behind `--` ahead of every line it writes, so its refusal does not show that no stop was sent. Two calls attempt no stop. Words the program refuses end at 2 with the usage. `--version` or `-V` ahead of `--` prints the build's revision and formats and ends at that answer's status: 0 where the text went out and the build recorded its revision, 1 otherwise. Read the unit's state, and send no second stop while the first one's outcome is unresolved. |
-| `kestrike: ... custody stays held until the host is contained` | The client parked and keeps custody. Neither of its two lines shows that the device failed to prove its stop. See "The stop timeout". |
+| `kestrike: ... custody stays held until the host is contained` | The client parked and keeps custody. Neither reason that line can give, a network function that may still reach memory or a stop that stayed unproven or passed its deadline, shows that the device failed to prove its stop. See "The stop timeout". |

@@ -69,8 +69,9 @@ Pull requests and pushes to `main` run, in dependency order:
    is a gap of a completed workspace receipt. Credit also holds the
    rows of the five patterns to the run by file name: a row whose
    executable no `Running` line of the bound `run.txt` names, an
-   executable of those lines that one of the patterns matches and no
-   row names, a name whose rows and `Running` lines differ in number,
+   executable of those lines that one of the patterns matches and
+   no row names, a name whose rows and `Running` lines differ in number,
+   a row whose process did not end at exit 0,
    and a receipt that binds no `run.txt` are each such a gap. A record
    of another run that holds the same names in the same numbers passes
    this rule. An empty `UNIT_TEST_PROCESSES` fails the lane and is a
@@ -79,7 +80,9 @@ Pull requests and pushes to `main` run, in dependency order:
    second assignment of one, in the forms that `assigned` of the
    verifier counts, is a fault of that job's credit. The script makes
    the four settings and `MOUNT_CASE` read-only behind their
-   declarations, so a later write of one in any form ends the lane.
+   declarations, so no later write changes the value of one. A refused
+   write in a subshell, or through `declare` or `unset`, leaves the lane
+   running where the script handles its failure.
    The two bounds sum to
    11264 MiB, 5120 MiB under the 16384 MiB at which the service of this
    lane's runner ends a step, so a full test process and the largest process
@@ -117,7 +120,7 @@ Pull requests and pushes to `main` run, in dependency order:
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it and the tools' binary and sources, the tool
    `select-tests` among them. A held process cannot mount, even in its
-   own user namespace, so the twelve cases of the kernel crate's suite
+   own user namespace, so the twenty-one cases of the kernel crate's suite
    that mount, `MOUNT_CASE` in `scripts/rust-lane.sh`, each take their
    `not run` path held and pass without their bodies.
    The same holds for seven cases of
@@ -203,7 +206,7 @@ Pull requests and pushes to `main` run, in dependency order:
    SPDK hardware tests, `batch`, `cell` and `gated`,
    each of whose `mod.rs` defines the tree's `unit_test!`. Nine modules of
    those trees define their own and hand their tests to
-   `command_unit_test!`: they hold the 23 ignored commands a cell starts
+   `command_unit_test!`: they hold the 35 ignored commands a cell starts
    by name, `cell::commands::*`, `cell::measure::*`, `cell::merge::merge`,
    `cell::binding::kinds::*`, `cell::plan_tests::composed::measure::measure`,
    `gated::commands::*`, `gated::crash::*`,
@@ -1540,7 +1543,10 @@ when the step's test selection or the nightly pin changes.
   reads the other four files. The
   lane writes `kani-run.json` as the batches run, and
   the tool `judge-kani` credits the profile only when every batch credits
-  on its own against that record. A change that adds a Kani harness
+  on its own against that record. A harness that runs a write into an inner
+  array, or a copy whose length is no constant, follows
+  [The writes that the pinned CBMC loses](#the-writes-that-the-pinned-cbmc-loses).
+  A change that adds a Kani harness
   measures its profile against that figure; for a `pr` harness that is
   three runs of `pr` under the runner's limits, each peak stated. It also runs `bash scripts/rust-lane.sh
   kani-compare HARNESS`, which runs the new harness once with the CBMC
@@ -2336,6 +2342,38 @@ differs from its value written in the form. A string that holds more than a
 path, or a path spelt other than the form spells it, is no harness file or no
 tracked file. The faults hold the list's structure and form, not each row's
 reading.
+
+### The writes that the pinned CBMC loses
+
+CBMC 6.11.0, which Kani 0.68.0 brings, drops three forms of write before its
+solver starts. The array then holds its old value behind the write, so a
+false assertion passes, and an `assume` of the new value removes each execution
+that lost the write. In the table a free index or length is one that CBMC
+does not hold as a constant, such as a `kani::any()` value, and `a` is a local
+array. A harness writes the form of the third column.
+
+| Form | What is lost | Sound form | Upstream state on 2026-12-26 |
+| --- | --- | --- | --- |
+| A slice of a fixed row above row 0, written at a free index, where the elements are one byte wide: `let r = &mut a[1][..]; r[i] = 1;`, or `&mut a[1]` passed to a function that takes `&mut [u8]` | The write | The row written by index and sliced nowhere: `let r = &mut a[1]; r[i] = 1;`. The rows in a `Box`, a `Vec` or a struct's field | Open: the report "Unsound optimization of pointer dereferencing" names the function at fault on another case. No repair is known |
+| An inner array at a free outer index plus a fixed offset above 0, borrowed, then written at index 0, or at a free index through a slice: `let r = &mut a[o].b; r[0] = 1;` where `b` does not start its struct, `&mut a[o][1][..]` or `&mut a[1][o][..]` | The write, where the free outer index is above 0 | The outer element borrowed and the inner array written by index: `let r = &mut a[o]; r.b[0] = 1;`. The outer array in a `Box` or a `Vec` | Open: the report "Write through a pointer into a member array of a symbolically indexed struct element is lost (unsound)", with a draft repair |
+| `copy_from_slice`, `copy_within` or a `fill` of bytes over a free length, `a[..n]` and `a[i..i + 2]` among them, where the elements of `a` are wider than a byte, as a row or a struct is | The write to the last element of `a` that it reaches: all of it where it reaches one | A fixed length: `a[i..][..2].copy_from_slice(&v)`. A loop over the elements. The array in a `Box`, a `Vec` or a field of a struct that is no array element | Repaired on the development branch by commit `d3af488efe80` of 2026-12-14, in no release |
+
+A harness over a new write of one of these forms asserts that the last element
+written reads its new value, and keeps that assertion, which fails where the
+write is lost. Three things would let it pass over a lost write: an `assume` of
+the new value ahead of it, an element that held that value before, and in the
+second form an outer index held at 0. So the harness assumes no new value
+ahead of the assertion, writes a value that can differ from the old one, and
+leaves the outer index free in the second form.
+
+At commit
+`ee71f3e827a326ee03dd28fe56799a175106bfc0` none of the 252 harnesses loses a
+write this way: a CBMC 6.11.0 built to report each arrival at the three faulty
+places read the goto binary of every harness from the lane's build, and 0
+harnesses arrived at the first place, 2 at the second and 29 at the third,
+all of them with writes outside the table's forms. The entry of 2026-12-26 on
+the pin of Kani 0.68.0, under "Judges and receipts" in `docs/DECISIONS.md`,
+states why the pin stays and what moves it.
 
 ### The ThreadSanitizer step
 
@@ -3867,7 +3905,9 @@ refusal by the service for a missing permission among them, reads as a
 request that may have left: the controller keeps a failed call's exit code
 and the end of its standard error, reads no error code of the service from
 them, and so takes no failed stop call as proof that the request had no
-effect. The run goes on to its polls, which can still show a stop. An
+effect. The run goes on to its polls, which can still show a stop, unless a
+signal that stands when the call returns or a deadline passed by then ends
+it there. An
 operator who reads in an abort mark's `detail` that the service
 refused the request still stops and starts the instance by hand before
 `restore` records a return, as after a lost reply. A read that shows the instance running,
@@ -3922,14 +3962,16 @@ the page cache. The seal
 names a restoration
 that stands, so an operator who started the target before the seal runs
 `restore` first. A `restore` after the seal reads DIR as the judge does
-before any call, refuses a package other than the approval's and any evidence
+before any call, refuses any evidence
 the judge's loader refuses of the directory as it stands (a seal that leaves
 out a collected file, `coverage.json` or a standing mark, a sealed file that
-is missing or holds other bytes, a file outside the layout), takes
-`stopped.json` and `abort.json`, and whether each stands, from the bytes that
-read held to the seal, refuses where that read holds other bytes for
-`stop.json` than the file it read before its lock, or holds no `stop.json`,
-and writes
+is missing or holds other bytes, a file outside the layout) and then a
+package other than the approval's, refuses where
+that read holds other bytes for `stop.json` than the file it read before its
+lock, or holds no `stop.json`, refuses where that read holds a
+`restoration.json`, takes `stopped.json` and `abort.json`, and whether each
+stands, from the bytes that read held to the seal, and, behind its poll,
+writes
 the restoration with its true time; one dated less than `clock_error_seconds`
 after the run window's end exits 1, since the seal must name it (the judge's
 `must_be_sealed`), and
@@ -3982,7 +4024,13 @@ source under the measurement cell's test directory
 process start there that their read of the source's syntax credits neither to
 a live spawn guard of its function, nor to the guard parameter of a cell start
 function, nor to the cache crate's spawner written by its whole path. The
-credit is a read of syntax.
+credit is a read of syntax. The cell's case also holds the starts it credits
+to the list `CREDITED` of the cases' `mod.rs`: each entry states a start's
+source, function, token and credit, the list holds the starts of the cell's
+sources alone, and the case compares it with those starts in the order of its
+scan. Where the case reports `credited starts differ from CREDITED`, read the
+start's guard or its call of the spawner first, and then bring the list to
+the starts.
 
 The cell's two binding forms, the directory's `binding.rs` and
 `binding_start.rs`, define the guard type `Quiet`. Its one private field takes
@@ -4157,7 +4205,15 @@ later in the loop's body, or one in a compound assignment's target, reads by
 its place in the text. The
 cases read
 `crates/kestrike/src/exact_child.rs`, the cache crate's guarded spawner,
-beside the cell's sources. A
+beside the cell's sources. The spawner's case holds that file's starts, its
+imports of the supervisor and of the guard, and its paths through them to the
+list `expected` of its body, in order, and holds the copy `SPAWNER` of the
+cases' `rows.rs` to the same list, so a change of the spawner that moves one
+of those lines changes the list and the copy with it. The spawner's case
+holds `child_only` to its call of `marked` and reads no assertion on that
+call's value, and it reads no call of `child_only` in `run`; two cases of the
+crate's `exact_child_tests.rs` hold both by what a process with the marker and
+two cases does. A
 child that a case forks outside the guard while a cell case holds a
 ledger open inherits a reference to the ledger's open file description. The
 lock belongs to that description, so the reference keeps the ledger locked
@@ -4171,7 +4227,10 @@ meanwhile reads `the ledger has another writer`.
 The scanner has three readings of syntax and reads a source under one of
 them: the cell's, for each source of the cell's directory outside its two
 binding forms; the cell's with its form, for those two forms, which adds the
-guard parameter's credit to the cell's rules; and the library's, for every
+guard parameter's credit to the cell's rules and passes three written names
+that the cell's reading reports: the field `_spawn_guard` of the struct
+`Quiet`, the same field in the wrapper's literal, and the wrapper's own name
+`spawn_quiet`; and the library's, for every
 other Rust source under `crates/kestrike/src/`. The library case,
 `every_process_start_in_the_library_s_sources_outside_the_cell_has_its_credit_or_its_row`
 of the cases' `library.rs`, holds those other sources to the same rule. The
@@ -4180,11 +4239,13 @@ the name `_spawn_guard` and on a wildcard `let` of the guard helper, and
 differs from the cell's in five rules:
 
 - It reads a `spawn`, `output` or `status` method call with no argument, and a
-  path call that ends in one of those names, as a start only in a source whose
-  tokens write `process::Command`, `process::{`, `process::*` or `process as`.
-  A source that writes none of them and takes a command from a function of
-  another file, or under a name another item gives it, has that command's
-  start unread.
+  path call that ends in `output` or `status`, as a start only in a source
+  whose tokens write `process::Command`, `process::{`, `process::*` or
+  `process as`. A path call that ends in `spawn` or `spawn_under` reads as a
+  start in every source, as in the cell's reading, a `spawn` behind
+  `thread::` excepted. A source that writes none of the four sequences and
+  takes a command from a function of another file, or under a name another
+  item gives it, has that command's method call unread.
 - It passes a name of the cell reading's list of calls, as `fork`, `unshare`
   or `syscall`, where the name stands behind one `.`, behind `fn` or `mod`
   outside an `extern` block, or ahead of `::`, and it passes `kept_threads`
@@ -4204,9 +4265,13 @@ differs from the cell's in five rules:
   of the same function around it. The second is in a closure that is the last
   argument of a call the reading reads as the spawner's `run`. `child_only`
   panics unless the process has the marker that the spawner sets in a case's
-  child, and such a child runs one case, so a process it forks, a thread that
+  child and the process's own arguments are `--exact`, `--test-threads=1` and
+  one test name, with `--nocapture` and `--include-ignored` the only other
+  words, and the spawner's `run` calls it ahead of the closure's body. A
+  process that passes it runs one case, so a process it forks, a thread that
   takes a descriptor table of its own and a command it spawns hold references
-  to that case's descriptors alone. A start among a macro's tokens, one in a
+  to that case's descriptors alone. The check reads the environment and the
+  arguments, which a caller can also set by hand. A start among a macro's tokens, one in a
   named function inside the function that holds the statement, and one ahead
   of the statement take no such credit.
 - It names the literal of an `include!` it reads as an item and of a reported
@@ -4236,16 +4301,15 @@ The library reading has these limits:
 - a source whose one item is a `head_form!` call reads as that call's items,
   where no case holds the macro's definition outside the cell;
 - a listed name ahead of `::<` is passed as a path prefix;
-- a `spawn`, `output` or `status` call in a source that takes `Command`
-  through a glob import and writes none of the four `process` sequences;
+- a `spawn`, `output` or `status` method call, and a path call that ends in
+  `output` or `status`, is unread in a source that takes `Command` through a
+  glob import and writes none of the four `process` sequences;
 - a row holds no argument of its start, so an `unshare` with other flags in
   a source whose row states `CLONE_FS` keeps the row's count;
 - a row holds no function, so a start that takes the place of a listed one in
   the same source keeps the row's count;
 - a `path` attribute inside an inline module is resolved from the directory
-  of the source that writes it;
-- the spawner's case holds `child_only` to its call of `marked` and reads no
-  assertion on that call's value.
+  of the source that writes it.
 
 The scan's cases are cases of
 the `tools` test executable:
@@ -4255,9 +4319,10 @@ workflow is enabled. The pre-push hook runs them for a push that changes a
 path at or under the cell's directory, a file under
 `crates/kestrike-tools/tests/cell_start_scan/` or
 `crates/kestrike/src/exact_child.rs`, as
-[the pre-push checks](#pre-push-checks) list. A change to another source
-under `crates/kestrike/src/` selects no row of the hook, so its writer runs
-the command by hand before the push.
+[the pre-push checks](#pre-push-checks) list. On a ref line with a comparison
+base, a change to another source under `crates/kestrike/src/` does not select
+the scan's row, so its writer runs the command by hand before the push; the
+hook can still run other rows for that push.
 
 ## Lane admission
 
@@ -5902,7 +5967,8 @@ require:
   to a live spawn guard of its function, nor to the guard parameter of a cell
   start function, nor to the cache crate's spawner, nor
   to a one-case child, and that stands in no row of the cases' list of the
-  starts they leave, a check the crate's own tests leave to these cases;
+  starts they leave, a check the crate's own tests leave to these cases; the
+  cell's case also holds the starts it credits to its list `CREDITED`;
   [the cell start scan](#the-cell-start-scan) states the three readings. A
   change at or under the cases'
   directory `crates/kestrike-tools/tests/cell_start_scan/` runs them at any
@@ -5911,8 +5977,9 @@ require:
   directory, or to `crates/kestrike/src/exact_child.rs`, the cache crate's
   guarded spawner, runs them
   at a tip that holds `crates/kestrike-tools/tests/cell_start_scan/mod.rs`.
-  A change to another source under `crates/kestrike/src/` selects no row, so
-  its writer runs the command by hand before the push.
+  On a ref line with a comparison base, a change to another source under
+  `crates/kestrike/src/` does not select this row, so its writer runs the
+  command by hand before the push.
   The package and its `tools` test executable compile again at each tip, whose
   worktree has a new path and new file times, so the first row of a tip that runs
   that executable builds it into `target/tools` from that worktree, and a later
@@ -6892,15 +6959,16 @@ equals `4294967295`.
 
 The scan compares nothing and passes where the head holds no file at that
 path, where the file declares no `TABLE`, as at a tip older than the table,
-and where no commit ahead of the last change declares one, as at the commit
-that first wrote it. Where the history of one parent of the last change
+and where no commit ahead of the last change declares one in a whole history,
+as at the commit that first wrote it. Where, in a whole history, the history of
+one parent of the last change
 declares a `TABLE` and that of another declares none, as where a branch that
 holds the table merges one that never did, the table ahead of the change cannot
 be read on that side. The scan
 then compares nothing, passes, and writes one line to standard error that
 names the head, the last change and each parent that declares none. Where
 each parent of the last change declares a `TABLE`, it refuses, exit 2, with a
-line that names the file and the head:
+line that names the file and the head or the commit it read:
 
 - a `LANDED` that equals the `TABLE` of no parent of the last change, with the
   rows `LANDED` lacks and the rows it holds beside them, parent by parent;
@@ -6913,9 +6981,12 @@ line that names the file and the head:
 - an entry at the path that is no regular file, at the head or at a commit of
   the walk, by the rule the scan holds each path it reads to;
 - a walk that a shallow clone ends ahead of the last change, which the whole
-  history cures.
+  history cures;
+- a commit of the walk behind the head with no `TABLE` at or behind it in a
+  shallow clone, since a commit outside the clone can declare one, which the
+  whole history cures.
 
-The second and the three later refusals hold whatever the parents declare.
+The second and the four later refusals hold whatever the parents declare.
 Each of these exits before the acknowledgements are read, so no `Weakens-Test`
 line clears it. A range whose head holds no commit of its own judges no table.
 
@@ -6959,11 +7030,28 @@ pull request that cites a mutation report, follow
   other than the ones a relative value starts with, and a tool's own
   `--output` or `--evidence` none. The TLC lane checks its evidence directory
   and the types of its old records before cleaning up or writing evidence.
+  Every lane but `rust-lane.sh toolchains` and `rust-lane.sh herdtools`
+  starts the word `evidence` of the tool `lane-read`
+  ([the lane's reads](tools.md#the-lanes-reads)) ahead of its first write,
+  removal or open under `EVIDENCE`, and ends with exit 2 and one line,
+  `<lane>: <sentence>`, at an `EVIDENCE` whose physical path stands at or
+  under a repository's Git directory or common directory, at a step summary
+  of the evidence directory's own that is a symbolic link, and at a tree it
+  removes that holds a Git directory or a work tree's `.git`, and at an
+  `EVIDENCE` under which a repository above it tracks an entry. A lane whose
+  `EVIDENCE` stands below a work tree needs Git 2.31 for these reads, and
+  Git 2.43 where the repository holds no commit and no index; `rust-lane.sh quint`
+  ends there with exit 1 and its own line. A step ends at a symbolic link
+  left at its log's name, in the place of a write through the link. A lane whose start of the word
+  ends with no sentence, as where the launcher cannot build the tools, ends
+  with that status and leaves `EVIDENCE` as it stands. `toolchains` and
+  `herdtools` start no launcher: a job runs each ahead of the install of
+  the pinned toolchain.
   Each lane that `rust-lane.sh summary` prints, less `rust-lane.sh tlc` and
   `rust-lane.sh quint`, which refuse such a path by checks and lines of
   their own,
-  `rust-lane.sh toolchains`, which a job runs ahead
-  of its lane in the same `EVIDENCE`, and `rust-lane.sh summary` with any
+  `rust-lane.sh toolchains` and `rust-lane.sh herdtools`, which a job runs
+  ahead of its lane in the same `EVIDENCE`, and `rust-lane.sh summary` with any
   word or none behind it end with exit 2 and one line on
   standard error, ahead of their cleanup, of the default summary path inside
   `EVIDENCE`, of `mkdir -p` and of every write, at an

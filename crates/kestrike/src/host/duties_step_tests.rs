@@ -6,8 +6,8 @@ use std::sync::atomic::Ordering;
 
 use super::capture::{Pass, Unit, nanos};
 use super::capture_tests::{
-    CaptureDuties, Unanswered, capture_duties_under, policy_bounded, policy_every, published,
-    replaced, shard_record,
+    CaptureDuties, Unanswered, capture_duties_under, change_behind, cut_covers_the_log,
+    owe_each_slot, policy_bounded, policy_every, published, replaced, shard_record,
 };
 use super::tests::{Filling, records};
 use super::view_tests::{Events, Listing};
@@ -451,6 +451,7 @@ fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_
         let mut turn = 0;
         let mut bound = None;
         let mut at_bound = None;
+        let mut counted = None;
         let (served, _) = stage.serve_until(
             |rounds, _, stop| {
                 gets.step(rounds, ended.get());
@@ -501,6 +502,15 @@ fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_
                     let mut budget = WorkBudget::new(1 << 20);
                     let removal = owner.invalidate(&object_key(1), 4, &mut budget);
                     at_bound = Some((storage.probe_append(nanos(now)), removal.err()));
+                    let before = owner.report().invalidations_unrecorded;
+                    let interval = Interval::new(CacheVersion(3), CacheVersion(5)).unwrap();
+                    let held = owner.invalidate_interval(&object_key(1), interval, 4, &mut budget);
+                    let report = owner.report();
+                    counted = Some((
+                        held.err(),
+                        report.invalidations_unrecorded - before,
+                        report.invalidations_full,
+                    ));
                 }
                 ended.set(at_bound.is_some());
                 exit
@@ -526,6 +536,11 @@ fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_
             Some(InvalidateError::History),
             "an INVALIDATE refuses at the bound"
         );
+        assert_eq!(
+            counted,
+            Some((Some(InvalidateError::History), 1, 0)),
+            "the owner counts the held INVALIDATE that the suffix refused, apart from a full held list"
+        );
         let (head, start) = bound.unwrap();
         assert!(
             published(&duties) >= 1,
@@ -548,6 +563,7 @@ fn a_tenure_that_used_every_checkpoint_slot_sets_roll_due_and_reuses_no_slot() {
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = capture_duties_under(&stage, policy_every(1_000_000));
         let mut slots = Vec::new();
+        let mut changed = 0;
         let mut stagers = std::collections::BTreeMap::new();
         let mut gets = Gets::default();
         let rolled = Cell::new(false);
@@ -560,6 +576,7 @@ fn a_tenure_that_used_every_checkpoint_slot_sets_roll_due_and_reuses_no_slot() {
             },
             |owner, now| {
                 let exit = duties.turn(owner, now);
+                change_behind(&duties, owner, &mut changed);
                 assert_eq!(exit, None);
                 if let Some((counter, slot)) = pass_stage(&duties) {
                     match stagers.entry(slot) {
@@ -589,6 +606,199 @@ fn a_tenure_that_used_every_checkpoint_slot_sets_roll_due_and_reuses_no_slot() {
             published(&duties),
             slots.len() as u64,
             "each staged slot took a committed Publish"
+        );
+    });
+}
+
+const CEILING_US: u64 = 8 * VIEW_US;
+
+struct Ceilings {
+    /// `starts` holds, for each pass, the microseconds from the first `Opened` turn to the turn the pass started.
+    starts: Vec<u64>,
+    /// `changed` measures microseconds from the first `Opened` turn to the turn that invalidated object 4.
+    changed: Option<u64>,
+    /// `looked` records `duties.views` at the end of the first post-removal turn that starts with the pass idle
+    /// and `duties.capture_due(now) == Some(true)`.
+    looked: Option<u64>,
+    /// `viewed` records the count of completed views at the end of the turn that started the last pass.
+    viewed: Option<u64>,
+    published: u64,
+    refused: Option<u64>,
+    roll_due: bool,
+}
+
+/// Serves a warm tenure under a time ceiling of [`CEILING_US`] until `ceilings * CEILING_US` microseconds have
+/// elapsed since the first `Opened` turn. When `change_after` is `Some(after)`, the tenure invalidates object 4 on
+/// the first turn when `idle(&duties)` holds and at least `after * CEILING_US` microseconds have elapsed since the
+/// first `Opened` turn. The removal appends one REMOVE record to the tenure's suffix.
+fn ceilings_of_a_warm_tenure(ceilings: u64, change_after: Option<u64>) -> Ceilings {
+    let mut left = None;
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties(&stage, Some(policy_every(CEILING_US * 1_000)));
+        let storage = stage.storage;
+        let (mut opened, mut changed) = (None, None);
+        let (mut looked, mut viewed) = (None, None);
+        let (mut starts, mut running) = (Vec::new(), false);
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let looking = changed.is_some()
+                    && looked.is_none()
+                    && idle(&duties)
+                    && duties.capture_due(now) == Some(true);
+                let exit = duties.turn(owner, now);
+                if duties.open != Open::Opened {
+                    return exit;
+                }
+                if looking {
+                    looked = Some(duties.views);
+                }
+                let since = now - *opened.get_or_insert(now);
+                tick_fills(storage, now);
+                if !idle(&duties) && !running {
+                    starts.push(since);
+                    viewed = Some(duties.views - u64::from(duties.viewing.is_some()));
+                }
+                running = !idle(&duties);
+                let due = change_after.is_some_and(|after| since >= after * CEILING_US);
+                if due && changed.is_none() && !running {
+                    let mut budget = WorkBudget::new(1 << 20);
+                    let invalidated = owner.invalidate(&object_key(4), 4, &mut budget);
+                    let removed = invalidated.map(|invalidation| invalidation.removed.is_some());
+                    assert_eq!(removed, Ok(true), "object 4 is resident");
+                    changed = Some(since);
+                }
+                ended.set(since >= ceilings * CEILING_US);
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        left = Some(Ceilings {
+            starts,
+            changed,
+            looked,
+            viewed,
+            published: published(&duties),
+            refused: duties.captures().refused,
+            roll_due: duties.roll_due(),
+        });
+    });
+    left.expect("the tenure served")
+}
+
+#[test]
+fn an_idle_tenure_starts_one_pass_in_sixty_ceilings_and_keeps_roll_due_clear() {
+    let left = ceilings_of_a_warm_tenure(60, None);
+    assert_eq!(
+        left.starts.len(),
+        1,
+        "the pass whose checkpoint names the tenure: {:?}",
+        left.starts
+    );
+    assert!(left.starts[0] <= CEILING_US + VIEW_US, "{:?}", left.starts);
+    assert_eq!(left.published, 1);
+    assert_eq!(left.refused, Some(0));
+    assert!(!left.roll_due);
+}
+
+#[test]
+fn one_change_after_idle_ceilings_starts_the_next_pass_within_one_ceiling() {
+    let left = ceilings_of_a_warm_tenure(12, Some(5));
+    let changed = left.changed.expect("the INVALIDATE ran");
+    assert_eq!(
+        left.starts.len(),
+        2,
+        "the first pass and the pass of the change: {:?}",
+        left.starts
+    );
+    assert!(
+        left.starts[1] > changed && left.starts[1] <= changed + CEILING_US + VIEW_US,
+        "{:?} behind {changed}",
+        left.starts
+    );
+    assert!(
+        left.starts[1] >= left.starts[0] + 5 * CEILING_US,
+        "the change waits for the fifth ceiling behind the first pass's start: {:?}",
+        left.starts
+    );
+    let (looked, viewed) = (
+        left.looked.expect("a due turn"),
+        left.viewed.expect("a start"),
+    );
+    assert!(
+        viewed > looked,
+        "a view submitted behind the due turn completed ahead of the start: {viewed} views completed at the \
+         start, {looked} submitted at the due turn"
+    );
+    assert_eq!(left.published, 2);
+    assert_eq!(left.refused, Some(0));
+    assert!(!left.roll_due);
+}
+
+/// With all checkpoint slots spent, `duties.views` has the same value when the start comes due and when
+/// `roll_due` signals refusal.
+#[test]
+fn a_start_with_no_free_slot_behind_an_idle_ceiling_is_refused_ahead_of_any_later_view() {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties(&stage, Some(policy_every(CEILING_US * 1_000)));
+        let storage = stage.storage;
+        let (mut spent_at, mut changed) = (None, false);
+        let (mut due_views, mut refused_views) = (None, None);
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let looking = changed
+                    && due_views.is_none()
+                    && idle(&duties)
+                    && duties.capture_due(now) == Some(true);
+                owe_each_slot(&mut duties);
+                let exit = duties.turn(owner, now);
+                if duties.open != Open::Opened {
+                    return exit;
+                }
+                tick_fills(storage, now);
+                if looking {
+                    due_views = Some(duties.views);
+                }
+                if published(&duties) == u64::from(layout().slots) && idle(&duties) {
+                    let since = now - *spent_at.get_or_insert(now);
+                    if !changed && since >= 2 * CEILING_US {
+                        let mut budget = WorkBudget::new(1 << 20);
+                        let invalidated = owner.invalidate(&object_key(4), 4, &mut budget);
+                        let removed =
+                            invalidated.map(|invalidation| invalidation.removed.is_some());
+                        assert_eq!(removed, Ok(true), "object 4 is resident");
+                        changed = true;
+                    }
+                    ended.set(since >= 5 * CEILING_US);
+                }
+                if duties.roll_due() && refused_views.is_none() {
+                    assert!(changed, "premise: the idle ceilings refuse no start");
+                    refused_views = Some(duties.views);
+                    ended.set(true);
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(duties.captures().refused, Some(1));
+        assert!(
+            due_views.is_some(),
+            "premise: a ceiling came due behind the removal"
+        );
+        assert_eq!(
+            refused_views, due_views,
+            "the refused start waits for no view submitted behind the due turn"
         );
     });
 }
@@ -873,6 +1083,8 @@ pub(super) struct Reached {
     pub(super) checks: u64,
     /// The cycles whose stop left the record a certified suffix block above its cut that the next cycle loaded.
     pub(super) suffix_loads: u64,
+    /// Counts cycles that stop with a durable suffix end that the shard record has yet to certify.
+    pub(super) tails: u64,
     pub(super) identity: u64,
 }
 
@@ -884,6 +1096,7 @@ impl Default for Reached {
             removals: 0,
             checks: 0,
             suffix_loads: 0,
+            tails: 0,
             identity: 0xcbf2_9ce4_8422_2325,
         }
     }
@@ -964,13 +1177,14 @@ pub(super) fn run_cycle_as(
         let policy = roll.map_or(1_000_000, Trigger::period);
         let mut duties = step_duties_for(&stage, Some(policy_every(policy)), identity.host);
         if roll.is_some_and(|roll| roll != Trigger::Abrupt && roll != Trigger::RequestedClosed) {
-            duties = duties.rolling(super::roll_tests::deadline());
+            duties = duties.rolling(super::roll_tests::deadline(), super::roll_tests::least_us());
         }
         if requested {
             duties = duties.requesting(super::transfer_tests::key(), super::roll_tests::deadline());
         }
         let mut planted = false;
         let storage = stage.storage;
+        let store = stage.store.clone();
         let keys: Vec<u8> = KEYS.collect();
         let mut checked = 0;
         let mut pending: Option<(u8, RequestId, Vec<u8>)> = None;
@@ -1014,6 +1228,9 @@ pub(super) fn run_cycle_as(
                 }
             },
             |owner, now| {
+                if roll == Some(Trigger::Slot) {
+                    owe_each_slot(&mut duties);
+                }
                 let exit = duties.turn(owner, now);
                 let planned = exit == Some(Exit::Rerun(crate::host::Rerun::Planned));
                 let transferred = roll == Some(Trigger::Transfer) && exit == Some(Exit::Stopped);
@@ -1053,9 +1270,21 @@ pub(super) fn run_cycle_as(
                     planted = trigger.plant(&mut duties);
                 }
                 if published_at.is_none() && mutations >= 4 && published(&duties) > 0 {
-                    published_at = Some(mutations);
+                    published_at = Some((mutations, published(&duties)));
                 }
-                let mutating = roll.is_some() || published_at.is_none_or(|at| mutations < at + 3);
+                let behind = published_at.map(|(at, first)| (mutations - at, published(&duties) - first));
+                let finished = behind.is_some_and(|(mutated, _)| mutated >= 5);
+                let certified = |store: &Shared| {
+                    let record = shard_record(store);
+                    let end = (record.ancestry.as_slice().last()).map(|suffix| suffix.certified);
+                    settled_end(storage).is_some_and(|durable| end >= Some(durable))
+                };
+                let owed = behind.is_none_or(|(mutated, passes)| match mutated {
+                    0..=2 => mutated as u64 <= passes || duties.roll_due(),
+                    3 => true,
+                    _ => certified(&store),
+                });
+                let mutating = roll.is_some() || !finished && owed;
                 let before = held.len();
                 // A rolling tenure's drain refuses FILLs and then INVALIDATEs `Closed`.
                 let draining = |owner: &TestOwner<'_>| {
@@ -1122,8 +1351,11 @@ pub(super) fn run_cycle_as(
                     owner.authority_event(Event::Withdraw(Cause::Planned), now);
                     return Some(Exit::Rerun(crate::host::Rerun::Planned));
                 }
-                let idle = storage.with_suffix(|log| log.idle()).unwrap_or(false);
-                ended.set(!mutating && idle);
+                let stopped = roll.is_none() && finished && settled_end(storage).is_some();
+                if stopped && !ended.get() && !certified(&store) {
+                    reached.tails += 1;
+                }
+                ended.set(stopped);
                 exit
             },
         );
@@ -1223,7 +1455,9 @@ pub(crate) fn publishing_cycles(
         let mut reached = Reached::default();
         let mut volume = warm_volume_certified(0);
         let mut loaded = shard_record(&volume.0).checkpoint;
+        let mut tail_loads = 0;
         for at in 0..cycles {
+            let tails = reached.tails;
             let (next, named, suffixed) = contained((seed, at), || {
                 cycle(volume, &mut held, &mut choices, &mut reached)
             })?;
@@ -1240,7 +1474,15 @@ pub(crate) fn publishing_cycles(
             if suffixed && at + 1 < cycles {
                 reached.suffix_loads += 1;
             }
+            if reached.tails > tails && at + 1 < cycles {
+                tail_loads += 1;
+            }
             (volume, loaded) = (next, named);
+        }
+        if cycles > 1 && tail_loads == 0 {
+            return Err(format!(
+                "seed {seed}: no cycle loaded a durable suffix record above the certified end"
+            ));
         }
         lines.push(format!(
             "publishing: seed {seed} cycles {cycles}: every warm load held the published cut plus the suffix; \
@@ -1387,11 +1629,11 @@ fn a_panic_in_a_cycle_fails_with_its_seed_and_cycle() {
 }
 
 const PINNED: [&str; 3] = [
-    "publishing: seed 1 cycles 2: every warm load held the published cut plus the suffix; publications 4; fills 7; \
-     removals 7; checks 24; suffix loads 1; identity ba766a5eec6969ce",
-    "publishing: seed 2 cycles 2: every warm load held the published cut plus the suffix; publications 4; fills 7; \
-     removals 7; checks 24; suffix loads 1; identity 932e82358997f56a",
-    "publishing: 2 seeds of 2 restarts; publications 8; fills 14; removals 14; checks 48",
+    "publishing: seed 1 cycles 2: every warm load held the published cut plus the suffix; publications 6; fills 10; \
+     removals 8; checks 24; suffix loads 1; identity 53a35b9bb1531e3d",
+    "publishing: seed 2 cycles 2: every warm load held the published cut plus the suffix; publications 6; fills 9; \
+     removals 9; checks 24; suffix loads 1; identity 88a29abdba5f94f0",
+    "publishing: 2 seeds of 2 restarts; publications 12; fills 19; removals 17; checks 48",
 ];
 
 /// The shard record's version in `store`.
@@ -1603,7 +1845,7 @@ fn step_that_withdraws_the_client(how: Withdrawing) -> Withdrew {
                 let named =
                     (duties.read.as_ref()).is_some_and(|read| read.value().checkpoint.is_some());
                 let idle = !duties.writing && !duties.paging && duties.viewing.is_none();
-                let covers = duties.page_next.is_some()
+                let covers = !duties.page_next.is_empty()
                     || duties.page_after.is_some()
                     || owner.cover_waits();
                 let due = duties.open == Open::Opened
@@ -1868,6 +2110,7 @@ fn a_proved_pass_publishes_on_the_turn_that_adopts_an_outstanding_step() {
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = step_duties_every(&stage, Some(policy_every(1_000_000)), ROUND_US);
         let (mut beside, mut run, mut longest, mut turns) = (0u32, 0u32, 0u32, 0u32);
+        let mut changed = 0;
         let ended = Cell::new(false);
         let (served, _) = stage.serve_until(
             |_, _, stop| {
@@ -1877,6 +2120,7 @@ fn a_proved_pass_publishes_on_the_turn_that_adopts_an_outstanding_step() {
             },
             |owner, now| {
                 let exit = duties.turn(owner, now);
+                change_behind(&duties, owner, &mut changed);
                 turns += 1;
                 let pass = &duties.capture.as_ref().unwrap().pass;
                 if matches!(pass, Pass::Proving { .. }) {
@@ -1990,6 +2234,21 @@ fn a_step_refused_for_its_layout_stops_the_steps_and_the_passes() {
     let left = planted_step_refusal(WriteRefused::Layout, Some(policy_every(1_000)));
     assert_eq!(left.open, Open::Stopped);
     assert_eq!(left.refusal, Some(WriteRefused::Layout));
+    assert_eq!(left.read, Some(left.before), "the read is kept");
+    assert_eq!((left.steps, left.starts), (0, 0));
+}
+
+#[test]
+fn a_step_refused_for_its_bounds_stops_the_steps_and_the_passes() {
+    use crate::storage::checkpoint::BoundsRefusal;
+    let refused = WriteRefused::Bounds(BoundsRefusal::Region {
+        step: 23,
+        margin: 5,
+        region: 22,
+    });
+    let left = planted_step_refusal(refused, Some(policy_every(1_000)));
+    assert_eq!(left.open, Open::Stopped);
+    assert_eq!(left.refusal, Some(refused));
     assert_eq!(left.read, Some(left.before), "the read is kept");
     assert_eq!((left.steps, left.starts), (0, 0));
 }
@@ -2150,6 +2409,71 @@ fn a_warm_publish_lost_before_its_commit_starts_another_pass_once_the_set_settle
     assert_ne!(lost.named, Some(lost.slot), "the Publish did not commit");
     assert!(!lost.settled.contains(&lost.slot));
     assert!(lost.restarted, "the publication still due started a pass");
+}
+
+/// A removal behind the tenure's first Publish starts a second pass at the next time ceiling. When the second
+/// Publish times out before commit, the first checkpoint's cut still precedes the removal's log record, so the
+/// following ceiling starts a third pass with the membership unchanged, and that pass publishes.
+#[test]
+fn a_pass_whose_publish_is_lost_leaves_its_change_to_the_next_ceiling_s_pass() {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let store = Unanswered::over(&stage.store, Arm::Timeout { commit: false });
+        let armed = Rc::clone(&store.armed);
+        let policy = Some(policy_every(CEILING_US * 1_000));
+        let mut duties = step_duties_on(&stage, store, policy, STEP_US);
+        let (storage, shared) = (stage.storage, stage.store.clone());
+        let (mut starts, mut running, mut changed) = (Vec::new(), false, false);
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                if duties.open != Open::Opened {
+                    return exit;
+                }
+                tick_fills(storage, now);
+                let capture = duties.capture.as_ref().unwrap();
+                let idle = matches!(capture.pass, Pass::Idle);
+                if !idle && !running {
+                    starts.push(now);
+                }
+                running = !idle;
+                if capture.published == 1 && idle && !changed {
+                    let mut budget = WorkBudget::new(1 << 20);
+                    let invalidated = owner.invalidate(&object_key(4), 4, &mut budget);
+                    let removed = invalidated.map(|invalidation| invalidation.removed.is_some());
+                    assert_eq!(removed, Ok(true), "object 4 is resident");
+                    changed = true;
+                }
+                if starts.len() == 2 && matches!(capture.pass, Pass::Proving { .. }) {
+                    armed.set(true);
+                }
+                let last = starts.last().copied().unwrap_or(now);
+                ended.set(capture.published == 2 && idle || now >= last + 4 * CEILING_US);
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let capture = duties.capture.as_ref().unwrap();
+        assert_eq!(
+            (starts.len(), capture.published, capture.abandoned),
+            (3, 2, 1),
+            "the second pass ends abandoned and a third publishes: {starts:?}"
+        );
+        let ceiling = starts[1] + CEILING_US;
+        assert!(
+            (ceiling..=ceiling + VIEW_US).contains(&starts[2]),
+            "the third pass starts one ceiling behind the second's start: {starts:?}"
+        );
+        assert!(
+            cut_covers_the_log(&shared, storage),
+            "the third pass's cut covers the removal's record"
+        );
+    });
 }
 
 /// Adopts an acknowledged Confirm of a tenure whose open runs again after a refused suffix reservation, while a
@@ -2632,7 +2956,7 @@ fn a_step_over_a_read_the_set_does_not_hold_returns_no_signal_and_sets_no_latch(
     });
     let wide = SuffixBounds {
         step: 22,
-        margin: 22,
+        margin: 21,
         ..bounds()
     };
     let arms = [BlockWrite::Atomic, BlockWrite::Sealed]
@@ -2641,6 +2965,8 @@ fn a_step_over_a_read_the_set_does_not_hold_returns_no_signal_and_sets_no_latch(
     for (write, end) in arms {
         let arm = format!("{write:?}, the reserved end {end}");
         let (storage, store, session) = floor_zero_log(write, end);
+        let landed = storage.probe_widest(0);
+        assert!(matches!(landed, Some(Ok(_))), "{arm}: {landed:?}");
         let client = Client::open(store.clone(), MemLog::default()).unwrap();
         let gates = (
             &HostGate::qualified(),
@@ -2668,7 +2994,7 @@ fn a_step_over_a_read_the_set_does_not_hold_returns_no_signal_and_sets_no_latch(
         let log = || {
             storage
                 .with_suffix(|log| {
-                    let due = (log.handoff_due(22), log.publication_due(22));
+                    let due = (log.handoff_due(21), log.publication_due(21));
                     (due, log.capacity(), log.recorded())
                 })
                 .unwrap()

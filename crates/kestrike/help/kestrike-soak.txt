@@ -64,8 +64,26 @@ The soak run requires eight counts and times:
   KESTRIKE_CLOCK_ERROR_US    the serving clock's error bound, 0 or more
                              microseconds.
   KESTRIKE_SERVING_WINDOW_US the serving window after a Report's submission,
-                             in microseconds above the period plus
-                             `T_REPORT` plus the clock error.
+                             in microseconds above the larger of the period
+                             and `T_REPORT`, plus `T_REPORT` plus the clock
+                             error. One Report is pending at a time, so a
+                             Report that takes longer than the period
+                             delays the next submission until it completes.
+                             The bound assumes each Report reaches
+                             certification within `T_REPORT`, the next
+                             submission occurs as soon as both the period
+                             has elapsed and the pending Report has
+                             completed, and the clock error stays within
+                             `KESTRIKE_CLOCK_ERROR_US`. A scheduling stall
+                             of arbitrary length delays a submission past
+                             that point, and the window can then close
+                             between two Reports that each meet their
+                             deadline. The bound leaves no room for the
+                             run's own turn between a Report's completion
+                             and the next submission, for a full device
+                             queue, or for a refused submit, which waits
+                             one more period: choose a window above the
+                             bound by more than those.
 
 The five timing inputs are 64-bit counts of microseconds of `BootClock`
 (`CLOCK_BOOTTIME`), whose readings are nondecreasing and include suspended
@@ -139,18 +157,30 @@ copy, whole, into an absent `soak-store`. Make and restore a copy with no
 run, bind or owner at work on the state directory.
 
 SIGTERM asks a run to stop in order once the run has printed `owner serving
-until`; ahead of that line it can end the process where it stands. That
+until`; ahead of that line it can end the process where it stands. SIGINT
+and SIGHUP ask the same from that line on, each where the run was not
+started with it ignored, as under `nohup`. The line names each of the two
+that the run took, as `owner serving until 60s or SIGTERM, SIGINT, SIGHUP`,
+and the notice `soak: close requested by <signal> after <time>` names the
+first signal that asked. That
 order holds until the write of the receipt's `concluded` line has returned,
 with the rename of a partial receipt behind it,
-and the run's last lines on standard error follow it under the signal's
+and the run's last lines on standard error follow it under each signal's
 inherited action. A drained
 stop exits 1 behind a teardown that succeeds, and the soak line of its
 receipt reads `lifecycle: drained` and its last line
 `"concluded": "failed"`. Its failure is `Interrupted`, whose act is a
 rerun, or the failure that its close met where that failure's act names a
 step or keeps the volume: the run then prints that failure's three lines
-and names `Interrupted` on its `replaced:` line. SIGINT and SIGHUP end a
-run where it stands.
+and names `Interrupted` on its `replaced:` line. A request that stands when
+the run comes to an attach ends the run there, with that attach not made: the
+run exits 2 behind the line `kestrike-soak: <signal>: the soak run stopped
+ahead of an attach`. SIGQUIT ends a run where it stands, and a SIGINT
+or a SIGHUP that the run was started with ignored does nothing. The
+terminal's interrupt goes to every process of the foreground group: a
+reader of a pipe that holds the receipt, as `tee`, ends at it ahead of the
+run's close, and the receipt then lacks the run's lifecycle and `concluded`
+lines. Give the receipt a file of its own.
 
 `KESTRIKE_SOAK_RECEIPT` names the line-oriented receipt file. A receipt
 takes a terminal, a file or a pipe with a reader; the run refuses a FIFO
@@ -395,9 +425,9 @@ the soak's attach shape, and on `ebs` it can stand beside
 `reservations=false` or an atomic unit below 4,096 bytes, where an owner's
 attach can still refuse. A verdict of `accepted` states that the record's
 four mechanisms judged the device and accepted each supply. It does not
-state that a build serves the device: on `nvme` the record can read
-`accepted`, while the soak run refuses the mapping for its single reach
-and no shipped build serves the kind.
+state that a build serves the device: on `nvme`, and on an `st1` volume
+of kind `hdd`, the record can read `accepted`, while the soak run refuses
+the mapping for its single reach and no shipped build serves the kind.
 
 Exit status, each with what stands behind it:
 
@@ -478,7 +508,12 @@ cause, or that it recorded none, and then the park's own act. The driver's
 parks print the same ahead of their notice: a controller whose stop stays
 unproven or gives no proof, a refused attach that keeps its controller, and
 a teardown that outlasts its watchdog. A run that ended on an error names
-that error in the failure's place. While the process is
+that error in the failure's place. The notice is two lines, `kestrike:
+<reason>; custody stays held until the host is contained` and `kestrike:
+SIGKILL, another fatal signal or a unit's stop timeout ends this custody,
+and none of them proves the device contained`. A parked process ignores
+SIGINT, SIGHUP and SIGQUIT, so the terminal's interrupt, hangup and quit do
+not end it, and it takes SIGTERM without closing. While the process is
 parked, send it no signal and start no release, bind, zeroing or run on
 the host: the park holds the
 custody of commands the device still owns.
@@ -492,7 +527,7 @@ piece behind that start. A bound
 ends the program's wait for a write, and the run goes on. The write itself
 can still complete: the stream can hold the first part of a text whose bound
 passed, and a write in flight at the bound can still arrive. A close that a
-SIGTERM asked for reads from the receipt's lifecycle and `concluded` lines,
+signal asked for reads from the receipt's lifecycle and `concluded` lines,
 which name `Interrupted`, whatever standard error took of its notice. Where
 the close met a failure that replaced it, the lifecycle line names
 `Interrupted` under `replaced`.

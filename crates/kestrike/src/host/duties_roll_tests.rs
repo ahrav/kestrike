@@ -9,16 +9,19 @@ use super::step_tests::{
     Choices, Held, NEVER, Reached, cycle, run_cycle, step_duties, warm_objects,
 };
 use crate::failover::planned::{Deadline, ExitKind};
-use crate::failover::records::{NamedCheckpoint, ShardRecord};
+use crate::failover::records::{NamedCheckpoint, Reach, ShardRecord};
 use crate::failover::report::Resume;
 use crate::failover::serving::{Cause, State};
 use crate::host::Exit;
 use crate::host::serve::loop_tests::staged_over;
 use crate::host::serve::tests::warm_volume_certified;
 use crate::net::PeerId;
+use crate::storage::NextStart;
 use crate::storage::checkpoint::{PlacementRefusal, ReserveRefusal, StageRefusal};
+use crate::storage::next_start_fixture::Composition;
 use crate::storage::owner_fixture::set_clock;
 use crate::storage::store::sim::{Arm, Shared};
+use crate::storage::volume_fixture::{BUFFER, specs_with};
 
 thread_local! {
     static STARTED: Cell<Option<ExitKind>> = const { Cell::new(None) };
@@ -36,6 +39,26 @@ pub(super) fn stopped_open() -> bool {
 
 thread_local! {
     static RESUMED: Cell<Option<Resume>> = const { Cell::new(None) };
+    static LEAST_US: Cell<u64> = const { Cell::new(0) };
+}
+
+pub(super) fn least_us() -> u64 {
+    LEAST_US.with(Cell::get)
+}
+
+struct Hosted(Composition);
+
+impl super::Composes for Hosted {
+    fn next_start(&mut self) -> NextStart<'_> {
+        self.0.start()
+    }
+}
+
+pub(super) fn hosted() -> Box<dyn super::Composes> {
+    let pools = specs_with((16, BUFFER), (9, BUFFER), 4096, 2);
+    let limits = Some(crate::storage::gate_fixture::limits());
+    let next = Composition::over(pools, 1 << 26).changed(|next| next.limits = limits);
+    Box::new(Hosted(next))
 }
 
 pub(super) fn resumed(reason: Resume) {
@@ -48,7 +71,7 @@ pub(super) fn started(kind: ExitKind) {
 }
 
 /// Clears the started kind, the count of starts and the resume reason a test reads.
-pub(super) fn reset() {
+pub(crate) fn reset() {
     STARTED.with(|cell| cell.set(None));
     STARTS.with(|cell| cell.set(0));
     RESUMED.with(|cell| cell.set(None));
@@ -60,12 +83,12 @@ pub(super) fn starts() -> u32 {
 }
 
 /// The kind of the last exit a machine started.
-pub(super) fn started_kind() -> Option<ExitKind> {
+pub(crate) fn started_kind() -> Option<ExitKind> {
     STARTED.with(Cell::get)
 }
 
 /// The reason of the last resume.
-pub(super) fn resumed_reason() -> Option<Resume> {
+pub(crate) fn resumed_reason() -> Option<Resume> {
     RESUMED.with(Cell::get)
 }
 
@@ -334,7 +357,7 @@ fn rolled_tenure(
 ) -> Exit {
     staged_over(warm_volume_certified(0), |mut stage| {
         let store = stage.store.clone();
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline());
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
         let storage = stage.storage;
         let (turns, mut raised) = (Cell::new(0), false);
         let (served, _) = stage.serve_until(
@@ -380,6 +403,8 @@ fn unnamed_until_the_bound() -> Vec<String> {
     let volume = warm_volume_certified(0);
     let standby = shard_record(&volume.0).standby;
     assert!(standby.is_some(), "the fixture names a standby");
+    let reach = shard_record(&volume.0).reach;
+    assert_eq!(reach, Reach::Shared, "premise");
     designate(&volume.0, None);
     STARTED.with(|cell| cell.set(None));
     let failures = RefCell::new(Vec::new());
@@ -392,7 +417,9 @@ fn unnamed_until_the_bound() -> Vec<String> {
     staged_over(volume, |mut stage| {
         let store = stage.store.clone();
         let attempts = shard_record(&store).attempts;
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline());
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER)))
+            .rolling(deadline(), 0)
+            .composing(hosted());
         let storage = stage.storage;
         let mut churn = Churn::new();
         // The keys the GETs at the bound read: a warm object, then the key of the last refused FILL.
@@ -559,7 +586,7 @@ fn rolled_after_a_cut_at_the_bound(dropped: Dropped) -> Vec<String> {
             Dropped::Ceiling => 20_000_000,
             Dropped::Outage => NEVER,
         };
-        let mut duties = step_duties(&stage, Some(policy_every(ceiling))).rolling(deadline());
+        let mut duties = step_duties(&stage, Some(policy_every(ceiling))).rolling(deadline(), 0);
         let storage = stage.storage;
         let mut churn = Churn::new();
         let (mut turn, mut waiting_from) = (0_u64, 0_u64);
@@ -649,7 +676,7 @@ fn a_roll_s_certify_waits_for_the_page_completion_in_flight() {
     const SEALED_TURNS_HELD: u32 = 4;
     let (mut in_flight, mut sealed) = (false, 0_u32);
     let exit = staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline());
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
         let storage = stage.storage;
         let (mut turn, mut held, mut planted) = (0_u32, false, false);
         let (served, _) = stage.serve_until(
@@ -707,7 +734,7 @@ fn a_roll_s_certify_waits_for_the_adoption_of_a_view() {
     const SEALED_TURNS_HELD: u32 = 4;
     let (mut beside, mut sealed) = (false, 0_u32);
     let exit = staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline());
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
         let storage = stage.storage;
         let (mut turn, mut planted, mut held) = (0_u32, false, false);
         let (served, _) = stage.serve_until(
@@ -797,7 +824,7 @@ fn roll_beside_a_queued_result_left(
     };
     let exit = staged_over(warm_volume_certified(0), |mut stage| {
         let deadline = Deadline::new(cap_us).unwrap();
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline);
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline, 0);
         let storage = stage.storage;
         let (mut raised, mut held, mut left, mut resumed) = (false, 0_u32, false, false);
         let (mut before, mut started_at) = (None, None::<u64>);
@@ -1047,7 +1074,7 @@ fn a_certify_lost_to_a_store_outage_resumes_in_place_and_the_roll_runs_again() {
 fn a_step_that_finds_the_capture_mutex_held_starts_no_roll_and_cancels_none() {
     STARTED.with(|cell| cell.set(None));
     let (unsampled, during_roll) = staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline());
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
         let storage = stage.storage;
         let (mut unsampled, mut during_roll, mut submitted) = (0_u32, 0_u32, false);
         let (served, _) = stage.serve_until(
@@ -1120,7 +1147,7 @@ fn roll_under_a_busy_seal() -> Vec<String> {
     let mut busy = BusySeal::default();
     let mut lost = None;
     let exit = staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline());
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
         let storage = stage.storage;
         let (mut turn, mut planted) = (0_u32, false);
         let (served, _) = stage.serve_until(
@@ -1213,7 +1240,7 @@ fn a_certify_that_withdraws_the_client_ends_the_incarnation_at_its_adoption() {
         );
         let mut duties = (duties.capturing(policy_every(NEVER), EngineBudget::unlimited()))
             .unwrap()
-            .rolling(deadline());
+            .rolling(deadline(), 0);
         let storage = stage.storage;
         let (mut raised, mut armed, mut submitted) = (false, false, false);
         let (mut turn, mut adopted, mut exited) = (0_u64, None, None);
@@ -1265,7 +1292,7 @@ fn a_roll_whose_owner_withdrew_submits_no_certify() {
     use crate::storage::store::Key;
     use crate::storage::store_tests::shard;
     let (withdrawn, after) = staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline());
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
         let storage = stage.storage;
         let shared = stage.store.clone();
         let commits = || shared.0.borrow().commit_count(&Key::Shard(shard()));
@@ -1321,7 +1348,7 @@ fn hits_through_the_roll() -> Vec<String> {
     let pending = RefCell::new(None::<(DrainStage, RequestId, Vec<u8>)>);
     let witnessed = RefCell::new(Vec::<DrainStage>::new());
     let exit = staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline());
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
         let storage = stage.storage;
         let mut raised = false;
         let (served, _) = stage.serve_until(
@@ -1421,7 +1448,8 @@ fn held_invalidates_through_the_roll(lost: bool) -> Vec<String> {
         let store = stage.store.clone();
         let paged = Paged::over(&store);
         let policy = Some(policy_every(NEVER));
-        let mut duties = step_duties_on(&stage, paged.clone(), policy, STEP_US).rolling(deadline());
+        let mut duties =
+            step_duties_on(&stage, paged.clone(), policy, STEP_US).rolling(deadline(), 0);
         let storage = stage.storage;
         let mut held: Vec<(u16, Entry, usize)> = Vec::new();
         let (mut turn, mut raised, mut armed) = (0_u64, false, false);
@@ -1545,7 +1573,7 @@ fn a_due_roll_starts_only_while_every_start_condition_holds() {
 
     let checked = Cell::new(false);
     let exit = staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline());
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
         let (served, _) = stage.serve_until(
             |_, _, _| {},
             |owner, now| {
@@ -1699,6 +1727,92 @@ fn a_due_roll_starts_only_while_every_start_condition_holds() {
     assert_eq!(exit, Exit::Rerun(crate::host::Rerun::Withdrawn));
 }
 
+#[test]
+fn a_due_roll_over_a_single_reach_record_waits_for_a_composition_and_for_the_least_period() {
+    use crate::failover::records::Ancestry;
+
+    let (first, checked) = (Cell::new(None::<u64>), Cell::new(false));
+    let exit = staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                first.set(first.get().or(Some(now)));
+                if checked.get() {
+                    return duties.turn(owner, now);
+                }
+                let mut roll = duties.rolling.take().expect("rolling duties");
+                duties.roll_due = true;
+                let viewed = roll.viewed;
+                let Some(viewed) = viewed.filter(|_| duties.roll_starts(&roll, owner, now)) else {
+                    duties.roll_due = false;
+                    duties.rolling = Some(roll);
+                    return duties.turn(owner, now);
+                };
+                checked.set(true);
+                assert!(viewed.standby.is_some() && viewed.reach == Reach::Shared);
+                assert_eq!(duties.open_from, first.get(), "the open began");
+                let age = now - first.get().expect("a first turn");
+
+                roll.least_us = u64::MAX;
+                assert!(
+                    duties.roll_starts(&roll, owner, now),
+                    "a named standby, inside the least period and with no composition"
+                );
+                for reach in [Reach::Instance, Reach::Attached] {
+                    let single = ShardRecord {
+                        reach,
+                        standby: None,
+                        ..viewed
+                    };
+                    let closed = ShardRecord {
+                        ancestry: Ancestry::default(),
+                        ..single
+                    };
+                    let composing = duties.composing.take();
+                    (roll.viewed, roll.least_us) = (Some(single), 0);
+                    assert!(
+                        !duties.roll_starts(&roll, owner, now),
+                        "{reach:?}: no composition of the next start"
+                    );
+                    duties.composing = composing.or_else(|| Some(hosted()));
+                    assert!(duties.roll_starts(&roll, owner, now), "{reach:?}");
+                    roll.least_us = age + 1;
+                    assert!(
+                        !duties.roll_starts(&roll, owner, now),
+                        "{reach:?}: inside the least period"
+                    );
+                    roll.least_us = age;
+                    assert!(
+                        duties.roll_starts(&roll, owner, now),
+                        "{reach:?}: at the least period's end"
+                    );
+
+                    let ends = std::mem::take(&mut duties.ends);
+                    duties.open_again = true;
+                    roll.viewed = Some(closed);
+                    assert!(
+                        duties.roll_starts(&roll, owner, now),
+                        "{reach:?}: a closed log at the least period's end"
+                    );
+                    roll.least_us = age + 1;
+                    assert!(
+                        !duties.roll_starts(&roll, owner, now),
+                        "{reach:?}: a closed log inside the least period"
+                    );
+                    (duties.open_again, duties.ends) = (false, ends);
+                }
+                (roll.viewed, roll.least_us) = (Some(viewed), 0);
+                duties.rolling = Some(roll);
+                duties.turn(owner, now)
+            },
+        );
+        served.exit
+    });
+    assert!(checked.get(), "the tenure reached a due roll's start");
+    assert_eq!(exit, Exit::Rerun(crate::host::Rerun::Planned));
+}
+
 /// A way the duties' read fails to reconcile with the view a due roll would start from.
 #[derive(Debug, Clone, Copy)]
 enum Unreconciled {
@@ -1722,7 +1836,7 @@ fn due_roll_unreconciled(cases: &[Unreconciled]) {
     reset();
     let checked = Cell::new(false);
     let exit = staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline());
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
         let (served, _) = stage.serve_until(
             |_, _, _| {},
             |owner, now| {
@@ -1830,7 +1944,7 @@ fn a_due_roll_with_no_reconciled_read_starts_no_roll() {
 fn rolling_duties_without_a_capture_policy_start_no_roll() {
     STARTED.with(|cell| cell.set(None));
     let exit = staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, None).rolling(deadline());
+        let mut duties = step_duties(&stage, None).rolling(deadline(), 0);
         let attempts = shard_record(&stage.store).attempts;
         let (turns, opened) = (Cell::new(0_u32), Cell::new(false));
         let (served, _) = stage.serve_until(
@@ -1942,17 +2056,17 @@ pub(crate) fn rolling_cycles(
 
 #[test]
 fn two_seeded_roll_cycles_restart_at_e_plus_one_with_every_acknowledged_mutation() {
-    let lines = crate::host::serve::tests::inline(|| rolling_cycles(1..=2, 2))
+    let lines = crate::host::serve::tests::inline(|| rolling_cycles(7..=8, 2))
         .unwrap_or_else(|failure| panic!("{failure}"));
     assert_eq!(lines, PINNED, "{lines:#?}");
 }
 
 const PINNED: [&str; 3] = [
-    "rolling: seed 1 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 0; slot 1; \
-     placement 1; early 0; fills 31; removals 31; checks 36; identity 8ecf8ec25a4ac5d1",
-    "rolling: seed 2 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 1; slot 0; \
-     placement 1; early 0; fills 30; removals 30; checks 36; identity 89a4d72bbbd34b5d",
-    "rolling: 2 seeds of 2 rolls; handoff 1; slot 1; placement 2; early 0; fills 61; removals 61; checks 72",
+    "rolling: seed 7 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 0; slot 1; \
+     placement 1; early 0; fills 16; removals 17; checks 36; identity 4593002f91fa6782",
+    "rolling: seed 8 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 1; slot 1; \
+     placement 0; early 0; fills 28; removals 29; checks 36; identity f049f58204dd9e76",
+    "rolling: 2 seeds of 2 rolls; handoff 1; slot 2; placement 1; early 0; fills 44; removals 46; checks 72",
 ];
 
 /// Two tenures that roll on a placement refusal before any Publish leave the third tenure a delta region its required
@@ -2099,4 +2213,85 @@ fn control_a_machine_requiring_an_own_suffix_stalls_the_closed_log_tenure() {
     });
     let failure = stalled.expect_err("FP-HAND-09: the planted machine passed");
     assert!(failure.contains("stalled"), "{failure}");
+}
+
+#[test]
+fn a_shared_tenure_whose_record_names_a_standby_rolls_at_its_bound_inside_the_least_period() {
+    let before = shard_record(&warm_volume_certified(0).0);
+    assert!(before.standby.is_some(), "premise");
+    assert_eq!(before.reach, Reach::Shared, "premise");
+    LEAST_US.with(|least| least.set(u64::MAX));
+    let rolled = roll_then_restart(Trigger::Handoff, 7);
+    LEAST_US.with(|least| least.set(0));
+    let rolled = rolled.unwrap_or_else(|failure| panic!("{failure}"));
+    assert_eq!(rolled.kind, Some(ExitKind::Roll { publish: true }));
+    assert_eq!(rolled.rolled.standby, before.standby);
+    assert_eq!(rolled.rolled.attempts, before.attempts + 1);
+}
+
+#[test]
+fn a_restart_request_at_the_bound_over_a_shared_record_that_names_no_standby_resumes_standby() {
+    use super::step_tests::Churn;
+    use crate::failover::planned::Kind;
+    use crate::failover::takeover::tests::designate;
+    use crate::storage::warm_sim::region;
+
+    let volume = warm_volume_certified(0);
+    designate(&volume.0, None);
+    let before = shard_record(&volume.0);
+    assert_eq!(
+        (before.reach, before.standby),
+        (Reach::Shared, None),
+        "premise"
+    );
+    reset();
+    let (exit, after, refused) = staged_over(volume, |mut stage| {
+        let store = stage.store.clone();
+        let storage = stage.storage;
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER)))
+            .requesting(super::transfer_tests::key(), deadline());
+        let mut churn = Churn::new();
+        let (mut asked, mut held) = (false, 0_u32);
+        let stop = Cell::new(false);
+        let (ended, _) = stage.serve_until(
+            |_, _, halt| {
+                if stop.get() {
+                    halt.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                if duties.open() != super::Open::Opened {
+                    return exit;
+                }
+                let recorded = storage.with_suffix(|log| log.recorded()).unwrap();
+                let head = storage.with_suffix(|log| log.head()).unwrap();
+                if churn.refusing < 4 || head != recorded.start + region() {
+                    churn.step(owner, storage, now);
+                    return exit;
+                }
+                if !asked {
+                    let record = shard_record(&store);
+                    let bytes = super::transfer_tests::sealed(&record, Kind::Restart, 1);
+                    duties.deliver(&bytes);
+                    asked = true;
+                }
+                held += 1;
+                stop.set(held > 2_000);
+                exit
+            },
+        );
+        (ended.exit, shard_record(&store), churn.refusing)
+    });
+    assert!(refused >= 4, "the tenure stood at its bound");
+    assert_eq!(
+        (exit, resumed_reason()),
+        (Exit::Stopped, Some(Resume::Standby))
+    );
+    assert_eq!(started_kind(), Some(ExitKind::Restart));
+    assert_eq!(
+        (after.attempts, after.standby),
+        (before.attempts + 1, None),
+        "the restart's own bump alone"
+    );
 }

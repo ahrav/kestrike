@@ -485,7 +485,11 @@ pub(crate) fn read_bounded(dir: &Path, name: &str, limit: usize) -> io::Result<O
 
 /// `opened` returns the regular file at `dir/name` with at most `limit + 1` of its bytes, read through the returned
 /// descriptor by [`head`], or `None` where the name is absent.
-fn opened(dir: &Path, name: &str, limit: usize) -> io::Result<Option<(fs::File, Vec<u8>)>> {
+pub(crate) fn opened(
+    dir: &Path,
+    name: &str,
+    limit: usize,
+) -> io::Result<Option<(fs::File, Vec<u8>)>> {
     let Some(file) = unfollowed(dir, name)? else {
         return Ok(None);
     };

@@ -908,3 +908,40 @@ fn stale_checkpoint_attempt_after_ack_loses_its_units_and_resurrects_nothing() {
         );
     }
 }
+
+#[test]
+fn successor_bytes_is_at_least_the_heap_of_a_coverage_built_afresh_from_the_same_pages() {
+    let mut rng = SplitMix64::new(0x1695);
+    let one = NonZeroU16::MIN;
+    let limits = Limits {
+        intervals: 4,
+        page_bytes: 1 << 16,
+    };
+    let mut live = Coverage::of_pages(one, &[CoveragePage::default()]);
+    let mut value = CoveragePage::default();
+    for _ in 0..14 {
+        let entry = (key_among(&mut rng, one, 0), interval(0, 0));
+        live.insert(entry);
+        value = merged(&value, entry, limits).unwrap();
+    }
+    let fresh = Coverage::of_pages(one, &[value]);
+    assert!(
+        live.heap_bytes() < fresh.heap_bytes(),
+        "fourteen single adds"
+    );
+    assert_eq!(live.successor_bytes(14, false), fresh.heap_bytes());
+
+    let mut grown = fresh.clone();
+    grown.saturate(0);
+    let page = CoveragePage {
+        saturated: true,
+        ..CoveragePage::default()
+    };
+    let refenced = Coverage::of_pages(one, &[page]);
+    assert!(
+        refenced.heap_bytes() < grown.heap_bytes(),
+        "a saturated page"
+    );
+    assert_eq!(grown.successor_bytes(0, true), grown.heap_bytes());
+    assert_eq!(grown.successor_bytes(0, false), refenced.heap_bytes());
+}

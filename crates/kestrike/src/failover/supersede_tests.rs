@@ -1144,14 +1144,22 @@ fn the_step_refuses_a_layout_and_an_era_its_creation_refuses_before_any_write_re
         },
         ..next
     };
+    let narrow = Successor {
+        layout: super::records::Layout {
+            units: floor.unwrap() + 5,
+            ..next.layout
+        },
+        ..next
+    };
     assert_eq!(
         (
             flat.layout.check_floor(),
             super::records::delta_blocks(&flat.layout),
-            super::records::delta_blocks(&next.layout) > 0
+            super::records::delta_blocks(&narrow.layout),
+            super::records::delta_blocks(&next.layout) >= 6
         ),
-        (Ok(()), 0, true),
-        "premise: the layout at its floor holds no delta block and the successor's holds one or more"
+        (Ok(()), 0, 5, true),
+        "premise: the layout at its floor holds no delta block, the narrow one five and the successor's six or more"
     );
     let before = commits(&store);
     let recorder = Recorder::new(&store);
@@ -1175,8 +1183,16 @@ fn the_step_refuses_a_layout_and_an_era_its_creation_refuses_before_any_write_re
         ),
         (
             flat,
-            LayoutRefusal::NoDeltaBlock {
+            LayoutRefusal::TooFewDeltaBlocks {
                 units: flat.layout.units,
+                least: flat.layout.units + 6,
+            },
+        ),
+        (
+            narrow,
+            LayoutRefusal::TooFewDeltaBlocks {
+                units: narrow.layout.units,
+                least: flat.layout.units + 6,
             },
         ),
     ];
@@ -1194,7 +1210,7 @@ fn the_step_refuses_a_layout_and_an_era_its_creation_refuses_before_any_write_re
         .count();
     assert_eq!(
         (reads, sent.len()),
-        (4, 4),
+        (5, 5),
         "each refused call reads the shard record once and sends no other request: {sent:?}"
     );
     assert_eq!(commits(&store), before);
@@ -1205,7 +1221,7 @@ fn the_step_refuses_a_layout_and_an_era_its_creation_refuses_before_any_write_re
         0,
         "the step sends no request on the superseded volume's record"
     );
-    for refused in [short, early, wide, flat] {
+    for refused in [short, early, wide, flat, narrow] {
         assert_eq!(
             reconciler(&store).supersede(shard(), ended(b"incarn-9"), refused),
             Ok(Supersession::Retained),
@@ -1243,7 +1259,7 @@ fn the_step_refuses_a_layout_and_an_era_its_creation_refuses_before_any_write_re
         .count();
     assert_eq!(
         (reads, sent.len()),
-        (4, 4),
+        (5, 5),
         "each refused rerun reads the shard record once and sends no other request: {sent:?}"
     );
     assert!(
@@ -2143,7 +2159,7 @@ fn a_failed_watermark_log_at_the_reread_behind_a_lost_write_back_returns_the_log
 }
 
 #[test]
-fn the_step_starts_a_successor_whose_layout_holds_one_delta_block() {
+fn the_step_starts_a_successor_whose_layout_holds_six_delta_blocks() {
     let read = populated(Reach::Instance);
     let store = store_of(read);
     let next = successor("vol-0c");
@@ -2151,7 +2167,7 @@ fn the_step_starts_a_successor_whose_layout_holds_one_delta_block() {
         super::records::prefix_floor(u64::from(next.layout.slots), u64::from(next.layout.entries));
     let least = Successor {
         layout: super::records::Layout {
-            units: floor.unwrap() + 1,
+            units: floor.unwrap() + 6,
             ..next.layout
         },
         ..next
@@ -2161,8 +2177,8 @@ fn the_step_starts_a_successor_whose_layout_holds_one_delta_block() {
             least.layout.check_floor(),
             super::records::delta_blocks(&least.layout)
         ),
-        (Ok(()), 1),
-        "premise: one unit above the floor holds one delta block"
+        (Ok(()), 6),
+        "premise: six units above the floor hold six delta blocks"
     );
     let started = reconciler(&store).supersede(shard(), ended(b"incarn-7"), least);
     assert_started(&started, least);
@@ -2301,6 +2317,7 @@ fn overwrite(store: &Shared, bytes: Vec<u8>) {
 
 #[test]
 fn an_unknown_successor_write_over_a_format_7_predecessor_settles_by_its_reread() {
+    let narrow = crate::storage::store_tests::narrow_writer();
     let next = successor("vol-0c");
     let requests = |store: &Shared| store.0.borrow().requests(&Key::Shard(shard()));
 
@@ -2376,5 +2393,26 @@ fn an_unknown_successor_write_over_a_format_7_predecessor_settles_by_its_reread(
     assert!(
         matches!(rerun, Err(ReconcileError::Store(StoreError::Codec(_)))),
         "the rerun's own read names the record it cannot decode: {rerun:?}"
+    );
+
+    drop(narrow);
+    let (store, wide, held) = unknown_over_wide(Arm::Hold);
+    assert_eq!(
+        held,
+        Err(ReconcileError::Retry),
+        "this build writes the read record back in its format 7"
+    );
+    assert_eq!(commits(&store), before + 1, "the write-back");
+    assert_eq!(stored(&store).1, wide);
+    let bytes = store.0.borrow().current(&Key::Shard(shard())).cloned();
+    assert_eq!(
+        bytes.unwrap().value[4..6],
+        [0, 7],
+        "the write-back's format"
+    );
+    assert_eq!(
+        store.release(),
+        [Outcome::NotCommitted(Refusal::Condition)],
+        "the held successor write loses its condition behind the write-back"
     );
 }

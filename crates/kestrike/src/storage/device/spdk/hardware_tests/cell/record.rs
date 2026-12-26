@@ -83,6 +83,20 @@ pub(crate) fn identity(inputs: &Base, serial: &str, namespace: &str) -> String {
     format!("{value}\n")
 }
 
+pub(crate) fn same_volume(held: &[u8], line: &str) -> bool {
+    let parsed = |text: &str| serde_json::from_str::<Value>(text).ok();
+    let stood = std::str::from_utf8(held).ok().and_then(parsed);
+    let (Some(mut stood), Some(ours)) = (stood, parsed(line)) else {
+        return false;
+    };
+    let canonical = format!("{stood}\n").as_bytes() == held;
+    let Some(named) = stood.get_mut("namespace").filter(|name| name.is_string()) else {
+        return false;
+    };
+    *named = ours["namespace"].clone();
+    canonical && stood == ours
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Provenance {
     pub(crate) executable_sha256: Option<String>,

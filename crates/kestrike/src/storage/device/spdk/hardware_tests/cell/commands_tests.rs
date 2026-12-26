@@ -190,6 +190,7 @@ fn successor(scratch: &Scratch, peer_run: &str, ledger_run: &str) -> Exercise {
         event: Event::Successor,
         arm: super::rules::Arm::Event,
         peer: Some((open_dir.join("open"), ledger_dir.join(LEDGER))),
+        boundary: None,
     }
 }
 
@@ -4349,7 +4350,13 @@ fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_not
             let base = base(scratch.path());
             let written = match fault {
                 "truncated" => Some("{".to_owned()),
-                "foreign" => Some(super::record::identity(&base, "vol-held", "nvme2n1")),
+                "foreign" => {
+                    let later = super::inputs::Base {
+                        cycle: base.cycle + 1,
+                        ..base.clone()
+                    };
+                    Some(super::record::identity(&later, "vol-held", "nvme1n1"))
+                }
                 _ => None,
             };
             if let Some(written) = written {
@@ -9448,6 +9455,7 @@ impl Cell {
             event: Event::Plain,
             arm: super::rules::Arm::Event,
             peer: None,
+            boundary: None,
         };
         Self {
             _scratch: scratch,
@@ -12436,6 +12444,68 @@ const STALLED_NATIVE: &str = "KESTRIKE_CELL_CASE_STALLED_NATIVE";
 const NATIVE_PARSES: usize = 400;
 const NATIVE_PORTS: usize = 2000;
 const REFUSED_PORT: &str = "ETHDEV: Cannot get port ID to NULL for none\n";
+const FORWARDED_PORT: &str = "ETHDEV: Cannot get port ID to NULL for forwarded\n";
+const QUEUED_LINES: usize = 4096;
+
+fn forwards(row: &str) -> Option<(usize, usize)> {
+    match row {
+        "forward" => Some((1, 0)),
+        "overflow" => Some((1 + QUEUED_LINES, 7)),
+        _ => None,
+    }
+}
+
+fn refused_port(name: &std::ffi::CStr) -> bool {
+    // SAFETY: the name is NUL-terminated, and the lookup returns at its check of the null port pointer.
+    unsafe { spdk_sys::rte_eth_dev_get_port_by_name(name.as_ptr(), std::ptr::null_mut()) < 0 }
+}
+
+/// Returns whether `/proc` shows any thread of this process in `write` on descriptor 2.
+fn an_error_write_blocks() -> bool {
+    let call = format!("{} 0x2 ", libc::SYS_write);
+    let tasks = std::fs::read_dir("/proc/self/task").unwrap();
+    tasks.flatten().any(|task| {
+        let read = std::fs::read_to_string(task.path().join("syscall"));
+        read.is_ok_and(|text| text.starts_with(&call))
+    })
+}
+
+fn forwarded_outside_a_hold(lines: usize) -> bool {
+    use super::binding::HeldLog;
+    use std::time::{Duration, Instant};
+    // SAFETY: this thread is the child's one caller of SPDK and DPDK.
+    let installed = unsafe { HeldLog::begin() }.is_some();
+    let limit = Instant::now() + Duration::from_secs(10);
+    let paused = || {
+        std::thread::sleep(Duration::from_millis(1));
+        Instant::now() < limit
+    };
+    let forward =
+        |lines: usize| std::thread::spawn(move || (0..lines).all(|_| refused_port(c"forwarded")));
+    let first = forward(1);
+    while !an_error_write_blocks() && paused() {}
+    let blocked = an_error_write_blocks();
+    let rest = forward(lines - 1);
+    while !(first.is_finished() && rest.is_finished()) && paused() {}
+    let finished = first.is_finished() && rest.is_finished();
+    let logged = finished && first.join().is_ok_and(|all| all) && rest.join().is_ok_and(|all| all);
+    // SAFETY: the first hold installed the callback and the stream.
+    let again = unsafe { HeldLog::begin() }.is_some();
+    installed && blocked && logged && again
+}
+
+/// Returns `text` without the forwarded lines and the queue's count line, then the number of forwarded lines and the count.
+fn without_the_forwards(text: &str) -> (String, usize, usize) {
+    const COUNTED: &str = "spdk-sys: the queue of DPDK's log lines dropped ";
+    let forwarded = text.matches(FORWARDED_PORT).count();
+    let text = text.replace(FORWARDED_PORT, "");
+    let Some((ahead, behind)) = text.split_once(COUNTED) else {
+        return (text, forwarded, 0);
+    };
+    let (count, behind) = behind.split_once(" lines\n").expect("the count's end");
+    let dropped = count.parse().expect("the count of dropped lines");
+    (format!("{ahead}{behind}"), forwarded, dropped)
+}
 
 /// For the `openssl` row, OpenSSL queues two errors in order: a system error for the include of a name
 /// that is absent from `/proc/self`, then a parse error for the section header's missing closing `]`.
@@ -12479,9 +12549,11 @@ fn stalled_native_child(root: &Path) {
     let text = c"traddr".as_ptr();
     // SAFETY: `id` is a writable transport ID, and the text is NUL-terminated and outlives the call.
     let mut parse = || unsafe { spdk_sys::spdk_nvme_transport_id_parse(&raw mut id, text) } != 0;
-    let none = c"none".as_ptr();
-    // SAFETY: the name is NUL-terminated, and the lookup returns at its check of the null port pointer.
-    let port = || unsafe { spdk_sys::rte_eth_dev_get_port_by_name(none, std::ptr::null_mut()) } < 0;
+    let port = || refused_port(c"none");
+    if let Some((kept, dropped)) = forwards(&row) {
+        let forwarded = forwarded_outside_a_hold(kept + dropped);
+        put("forwarded", &forwarded.to_string());
+    }
     if row == "unwind" {
         std::panic::set_hook(Box::new(|_| {}));
     }
@@ -12494,7 +12566,7 @@ fn stalled_native_child(root: &Path) {
         super::commands::owner_held(&base, 1, |lock| {
             taken(state, 1, boot, false).unwrap();
             let logged = match row.as_str() {
-                "dpdk" => std::iter::repeat_with(port)
+                "dpdk" | "forward" | "overflow" => std::iter::repeat_with(port)
                     .take(NATIVE_PORTS)
                     .all(|refused| refused),
                 "openssl" => {
@@ -12799,6 +12871,22 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
             "",
             "1",
         ),
+        (
+            "forward",
+            ["true", "true true"],
+            Ok(Some((0, true))),
+            false,
+            "",
+            "0",
+        ),
+        (
+            "overflow",
+            ["true", "true true"],
+            Ok(Some((0, true))),
+            false,
+            "",
+            "0",
+        ),
     ];
     for (row, marks, end, mark, told, exit) in rows {
         let scratch = Scratch::new();
@@ -12829,6 +12917,7 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
         let term = match row {
             "openssl" => Term::Unsent,
             "ignored" => Term::SentOverIgnored,
+            _ if forwards(row).is_some() => Term::Unsent,
             _ => Term::Sent,
         };
         // The signalled path frees one 4096-byte page and waits for the child to block on another
@@ -12857,6 +12946,12 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
         }
         let behind = state::read(root, "ended").unwrap();
         assert_eq!(behind, Some(format!("{exit} true")), "{row}: {ended}");
+        let (text, forwarded, dropped) = without_the_forwards(&text);
+        let premise = state::read(root, "forwarded").unwrap();
+        let expected = forwards(row).map(|_| "true");
+        assert_eq!(premise.as_deref(), expected, "{row}: the premise");
+        let expected = forwards(row).unwrap_or((0, 0));
+        assert_eq!((forwarded, dropped), expected, "{row}: the forwards");
         let banner = "owner serving until 18446744073709551615.999999999s or SIGTERM\n";
         let queued = format!("{banner}{told}");
         let native = text.strip_prefix(&*queued);
@@ -12895,7 +12990,7 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
         let refused =
             refused.and_then(|count| count.strip_suffix(" lines\n")?.parse::<usize>().ok());
         let logged = match row {
-            "dpdk" => {
+            "dpdk" | "forward" | "overflow" => {
                 assert!(
                     held.iter().all(|line| *line == REFUSED_PORT),
                     "{row}: {held:?}"
@@ -15648,10 +15743,11 @@ fn start_unsets_in_the_unit_each_name_it_owns_and_leaves_unset() {
 
     use super::commands::submit_bound;
     const UNSET: &str = "--property=UnsetEnvironment=";
-    const WITHHELD: [&str; 5] = [
+    const WITHHELD: [&str; 6] = [
         "KESTRIKE_CELL_EVENT",
         "KESTRIKE_CELL_PEER_OPEN",
         "KESTRIKE_CELL_PEER_LEDGER",
+        "KESTRIKE_CELL_BOUNDARY",
         "KESTRIKE_CELL_LAUNCH",
         "KESTRIKE_CELL_STATE_ID",
     ];
@@ -17411,6 +17507,7 @@ struct Seams<'h> {
     bind: Option<&'h dyn Fn() -> Result<Option<Recorded>, super::binding::Unbound>>,
     resolved: Option<&'h dyn Fn() -> Option<String>>,
     release: Option<&'h dyn Fn()>,
+    stated: Option<&'h str>,
 }
 
 impl super::measure::Reads for Told<'_> {
@@ -17518,6 +17615,10 @@ impl super::commands::Owner for Told<'_> {
         reads
     }
 
+    fn stated_volume(&self) -> Option<String> {
+        self.3.stated.map(str::to_owned)
+    }
+
     fn recorded_serial(&self) -> Result<Option<String>, String> {
         self.1.clone()
     }
@@ -17556,7 +17657,6 @@ impl super::commands::Owner for Told<'_> {
     }
 }
 
-/// `owner_by` passes `serve` the identity record's serial. It returns exit 2 when the kind's `recorded_serial` fails or names another serial, and when the identity record names another device leaf than the command's.
 #[test]
 fn the_owner_reads_the_held_serial_through_its_kind_ahead_of_its_serve() {
     if let Err(premise) = on_two_low_cpus(the_owner_s_read_through_its_kind_on_low_cpus) {
@@ -17652,7 +17752,7 @@ fn the_owner_s_read_through_its_kind_on_low_cpus() {
         assert_eq!(run(&vars, &ebs), refused, "{row}");
         for admitted in [Some(SERIAL), None] {
             assert_eq!(run(&vars, &told(Ok(admitted))), reached, "{row}");
-            assert_eq!(run(&leaf, &told(Ok(admitted))), refused, "{row}");
+            assert_eq!(run(&leaf, &told(Ok(admitted))), reached, "{row}");
         }
         let named = told(Ok(Some("AWS1F2E3D4C5B6A7980")));
         assert_eq!(run(&vars, &named), refused, "{row}");
@@ -17663,7 +17763,11 @@ fn the_owner_s_read_through_its_kind_on_low_cpus() {
     };
     Record::sample().write(&scratch.held_at(&state));
     assert_eq!(run(&vars, &refusing), refused);
-    assert_eq!(run(&leaf, &ebs), refused, "another device leaf");
+    assert_eq!(
+        run(&leaf, &ebs),
+        reached,
+        "the same volume under another node"
+    );
 }
 
 #[test]
@@ -18401,7 +18505,7 @@ fn a_check_whose_ledger_creation_fails_behind_its_link_exits_1_and_names_the_led
         let (pattern, _) = cell.exercise.shaped(&workload, None).unwrap();
         let (_, opening) = last_open(&cell.exercise, &workload).unwrap();
         hooked(dir);
-        let refused = ledgered(&cell.exercise, &pattern, &opening, None).map(drop);
+        let refused = ledgered(&cell.exercise, &pattern, &opening, (None, None)).map(drop);
         let script = SCRIPT.take();
         assert_eq!(refused, Err((exit, reason.to_owned())), "{row}");
         let began = WRITTEN.take().is_none();
@@ -18438,7 +18542,7 @@ fn a_check_whose_ledger_creation_fails_behind_its_link_exits_1_and_names_the_led
     let (pattern, _) = cell.exercise.shaped(&workload, None).unwrap();
     let (_, opening) = last_open(&cell.exercise, &workload).unwrap();
     unsettled();
-    let refused = ledgered(&cell.exercise, &pattern, &opening, None).map(drop);
+    let refused = ledgered(&cell.exercise, &pattern, &opening, (None, None)).map(drop);
     assert!(reached(), "{row}: the creation reached its header's sync");
     let unsynced = Err((2, "the ledger: InputOutputError".to_owned()));
     assert_eq!(refused, unsynced, "{row}");
@@ -20023,7 +20127,7 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
         let text = &source[source.find(from).unwrap()..];
         &text[..text.find("\n}\n").unwrap()]
     };
-    let owned = body("\npub(crate) fn owned(");
+    let owned = body("\npub(crate) fn owned<");
     let scope = [
         ") -> i32 {\n    let _said = super::said::Deferred::begin();\n",
         "OwnerLock::acquire(&base.state)",
@@ -20038,12 +20142,14 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
     let places = scope.map(|step| owned.find(step).expect(step));
     assert!(places.is_sorted(), "{places:?}");
     assert_eq!(owned.matches("_said").count(), 1, "{owned}");
-    let held = body("\npub(crate) fn owner_held(");
+    let held = body("\npub(crate) fn owner_held<");
     assert_eq!(held.matches(" owned(base, ordinal, tenure)").count(), 1);
-    assert_eq!(source.matches(" owned(").count(), 2, "commands.rs");
+    assert_eq!(source.matches(" fn owned<").count(), 1, "commands.rs");
+    assert_eq!(source.matches(" owned(").count(), 1, "commands.rs");
     let served = body("\nfn served(");
     assert_eq!(served.matches(" owner_held(&exercise.base, ").count(), 1);
-    assert_eq!(source.matches(" owner_held(").count(), 2, "commands.rs");
+    assert_eq!(source.matches(" fn owner_held<").count(), 1, "commands.rs");
+    assert_eq!(source.matches(" owner_held(").count(), 1, "commands.rs");
     let tenure = body("\nfn tenure(");
     let order = [
         "open(&mut rig, dir, shape, &storages",
@@ -21007,10 +21113,16 @@ fn check_publishes_its_report_in_the_directory_it_judged_where_another_directory
         "the substitute's report stays"
     );
     let source = include_str!("commands.rs");
-    let body = &source[source.find("\npub(crate) fn check_as<").unwrap()..];
-    let body = &body[..body.find("\n}\n").unwrap()];
+    let body = |open: &str| {
+        let from = &source[source.find(open).unwrap_or_else(|| panic!("{open}"))..];
+        &from[..from.find("\n}\n").unwrap()]
+    };
+    let plain = body("\npub(crate) fn check_as<");
+    assert_eq!(plain.matches("check_with(").count(), 1, "{plain}");
+    assert_eq!(plain.matches("checked").count(), 0, "{plain}");
+    let body = body("\npub(crate) fn check_with<");
     assert_eq!(
-        body.matches("checked_held(exercise, owner, ").count(),
+        body.matches("checked_held_with(exercise, owner, ").count(),
         1,
         "{body}"
     );
@@ -21399,7 +21511,7 @@ fn a_gated_open_whose_start_s_record_is_unread_is_refused_ahead_of_any_request()
         let mut call = mem;
         let mut clock = || Some(3_000_000);
         let held = (ledger, &mut book);
-        judged_under(&scene, held, Some(&mut call), &mut clock, Arm::Event)
+        judged_under(&scene, None, held, Some(&mut call), &mut clock, Arm::Event)
     };
     assert_eq!(
         judged(&parsed, &mut mem),
@@ -21410,7 +21522,7 @@ fn a_gated_open_whose_start_s_record_is_unread_is_refused_ahead_of_any_request()
     let stated = (cell.exercise.seed, cell.exercise.keys);
     let read = composed(cell.dir(), 1, parsed, &cell.exercise.base, stated).unwrap();
     assert_eq!(read.composition, Composition::Cache { named: Some(false) });
-    let (result, missed) = judged(&read, &mut mem).unwrap();
+    let (result, missed, _) = judged(&read, &mut mem).unwrap();
     assert_eq!((&result["ok"], missed), (&Value::Bool(true), filled as u64));
     assert_eq!(
         (mem.held.len(), ledger_lines(&cell)),
@@ -22178,18 +22290,20 @@ fn fill_and_check_refuse_a_gated_successor_as_an_unsupported_input_ahead_of_any_
         );
     }
     let refusal = "KESTRIKE_CELL_EVENT: unsupported: successor under the gated owner";
+    let unmarked = "KESTRIKE_CELL_BOUNDARY: unset: a successor under the gated owner is judged by its \
+                    takeover boundary";
     let workload = cell.exercise.snapshot().unwrap();
     assert_eq!(
         last_open(&cell.exercise, &workload),
-        Err(refusal.to_owned())
+        Err(unmarked.to_owned())
     );
     let usage: Vec<&str> = super::exercise::USAGE.split_whitespace().collect();
     let stated = format!(
-        "under the fixture owner a successor's event arm reads check:6 wherever its check reaches rule 6, \
-         until a runner supplies the takeover boundary; under the gated owner a successor is an unsupported \
-         input until the gated successor is built: the gated cases, and fill and check behind a gated open \
-         record, exit 2 with `{refusal}`, the gated start ahead of its launch, the gated owner ahead of its \
-         tenure record and every custody step, and fill and check ahead of any connect"
+        "a successor's event arm reads check:6 wherever its check reaches rule 6 with no takeover \
+         boundary; the gated start and the gated owner take no successor and exit 2 with `{refusal}`, the \
+         gated start ahead of its launch and the gated owner ahead of its tenure record and every custody \
+         step; fill and check behind a gated open record take a successor with the peer and the takeover \
+         boundary, and exit 2 ahead of any connect where the boundary is unset, with `{unmarked}`"
     );
     assert!(usage.join(" ").contains(&stated), "the usage's peer lines");
 
@@ -22238,7 +22352,7 @@ fn fill_and_check_refuse_a_gated_successor_as_an_unsupported_input_ahead_of_any_
 #[test]
 fn fill_and_check_refuse_a_gated_successor_behind_each_gated_open_with_and_without_its_start_s_record()
  {
-    use super::exercise::GATED_SUCCESSOR;
+    use super::boundary::UNMARKED;
     use super::rules::Arm;
     for open in [Opened::Warm, Opened::Cold, Opened::Refused] {
         for noted in [false, true] {
@@ -22255,7 +22369,7 @@ fn fill_and_check_refuse_a_gated_successor_behind_each_gated_open_with_and_witho
                 cell.exercise.arm = arm;
                 assert_eq!(
                     last_open(&cell.exercise, &workload),
-                    Err(GATED_SUCCESSOR.to_owned()),
+                    Err(UNMARKED.to_owned()),
                     "{row}"
                 );
                 let before = tree(cell.dir());
@@ -22356,6 +22470,7 @@ fn judged_under_refuses_a_gated_scene_with_the_event_successor_or_a_peer_ahead_o
         let mut clock = || Some(3_000_000);
         judged_under(
             &scene,
+            None,
             (ledger, &mut book),
             Some(&mut call),
             &mut clock,
@@ -22370,9 +22485,13 @@ fn judged_under_refuses_a_gated_scene_with_the_event_successor_or_a_peer_ahead_o
         ] {
             for judged in [&open, &unread] {
                 let row = format!("{arm:?}, {event:?}, {peer:?}, {:?}", judged.composition);
+                let refusal = match (event, peer) {
+                    (Event::Successor, Some(_)) => super::boundary::UNMARKED,
+                    _ => GATED_SUCCESSOR,
+                };
                 assert_eq!(
                     judge(&above, judged, (event, peer, arm), &mut mem),
-                    Err(GATED_SUCCESSOR.to_owned()),
+                    Err(refusal.to_owned()),
                     "{row}"
                 );
                 assert_eq!((mem.asked, tree(cell.dir())), (0, before.clone()), "{row}");
@@ -22380,7 +22499,7 @@ fn judged_under_refuses_a_gated_scene_with_the_event_successor_or_a_peer_ahead_o
         }
     }
     let plain = (Event::Plain, None, Arm::Control);
-    let (result, missed) = judge(&own, &open, plain, &mut mem).unwrap();
+    let (result, missed, _) = judge(&own, &open, plain, &mut mem).unwrap();
     assert_eq!(
         (&result["ok"], &result["reason_code"], missed),
         (&Value::Bool(true), &Value::from(OPENED_WARM), 0),
@@ -22388,10 +22507,70 @@ fn judged_under_refuses_a_gated_scene_with_the_event_successor_or_a_peer_ahead_o
     );
     assert_eq!(mem.asked, KEYS as usize, "the judge reads each key");
     mem.held.insert(0, 99);
-    let (result, _) = judge(&own, &open, plain, &mut mem).unwrap();
+    let (result, ..) = judge(&own, &open, plain, &mut mem).unwrap();
     assert_eq!(
         (&result["ok"], &result["reason_code"]),
         (&Value::Bool(false), &Value::from("check:1")),
         "bytes of no issued version stay a hit of version 0: {result}"
+    );
+}
+
+mod refused;
+mod replaced;
+mod takeover;
+
+/// The three lines are written out here by hand, for the run `made-run-1` and cycle 4 of the base.
+#[test]
+fn an_owner_s_failed_end_record_states_the_cause_its_tenure_hands_and_every_other_end_reads_as_before()
+ {
+    use super::commands::Parted;
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let end = |ordinal: u64| state::read(dir, &record_name("end", ordinal)).unwrap();
+    let failed = |ordinal: u64| {
+        format!(
+            "{{\"cycle\":4,\"form\":1,\"ordinal\":{ordinal},\"run\":\"made-run-1\",\"status\":1}}\n"
+        )
+    };
+    let lost = "Exit::Rerun(ControllerEvent): DeviceRequest";
+    let parted = |clean: bool, cause: &str| Parted {
+        clean,
+        cause: Some(cause.to_owned()),
+    };
+    started(&scratch.held_at(dir), 1);
+    assert_eq!(owned(&base, 1, |_| parted(false, lost)), 1);
+    let caused = concat!(
+        "{\"cause\":\"Exit::Rerun(ControllerEvent): DeviceRequest\",\"cycle\":4,\"form\":1,\"ordinal\":1,",
+        "\"run\":\"made-run-1\",\"status\":1}\n"
+    );
+    assert_eq!(end(1).as_deref(), Some(caused));
+    assert_eq!(end_status(dir, 1, &base), Ok(Some(1)));
+
+    started(&scratch.held_at(dir), 2);
+    assert_eq!(owned(&base, 2, |_| false), 1);
+    assert_eq!(end(2), Some(failed(2)), "a tenure that hands no cause");
+
+    started(&scratch.held_at(dir), 3);
+    assert_eq!(owned(&base, 3, |_| parted(false, &"c".repeat(257))), 1);
+    assert_eq!(end(3), Some(failed(3)), "a cause above the record's bound");
+
+    started(&scratch.held_at(dir), 4);
+    assert_eq!(owned(&base, 4, |_| parted(false, "")), 1);
+    assert_eq!(end(4), Some(failed(4)), "an empty cause");
+
+    started(&scratch.held_at(dir), 5);
+    let open = open_record(&base, 5, &opened(Opened::Warm));
+    let exit = owned(&base, 5, |lock| {
+        let held = scratch.held_at(dir);
+        state::publish(&held, &record_name("open", 5), open.as_bytes()).unwrap();
+        drop(lock);
+        parted(true, lost)
+    });
+    let clean = "{\"cycle\":4,\"form\":1,\"ordinal\":5,\"run\":\"made-run-1\",\"status\":0}\n";
+    assert_eq!(
+        (exit, end(5).as_deref()),
+        (0, Some(clean)),
+        "a clean tenure states no cause"
     );
 }

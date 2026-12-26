@@ -10,7 +10,7 @@ use super::workspace::bound_bytes;
 use crate::json::{Integer, Text, Value};
 use crate::peak_rss::{own_verdict, unrun};
 use crate::selector::{executable_of, read_bytes, target_of};
-use crate::text::text;
+use crate::text::{strip_str, text};
 
 const RECORD: &str = "peak-rss.txt";
 const LOG: &str = "run.txt";
@@ -73,11 +73,10 @@ pub fn run_gap(
     let Ok(log) = read_bytes(LOG, log) else {
         return Ok(Some(text!(gap, ": ", UNREAD_LOG)));
     };
+    let words = log.to_str().unwrap_or_default();
     let ran: Vec<&str> = log
-        .to_str()
-        .unwrap_or_default()
-        .split('\n')
-        .map(str::trim)
+        .line_ranges()
+        .map(|line| strip_str(&words[line]))
         .filter(|header| header.starts_with("Running ") && target_of(header).is_some())
         .filter_map(executable_of)
         .map(|path| path.rsplit('/').next().unwrap_or(path))

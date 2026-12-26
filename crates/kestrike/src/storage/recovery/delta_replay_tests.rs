@@ -2908,6 +2908,115 @@ fn pins_that_the_replay_today_applies_a_removal_that_names_a_later_tenures_ident
 }
 
 #[test]
+fn the_replay_applies_an_earlier_tenures_block_behind_the_later_tenures_last_block_under_a_session_given_out_twice()
+ {
+    use crate::storage::portable::recovery::{absent, malformed};
+    const LIVE: &str = "the live entries are not B's insert and A's insert behind B's tail";
+    let [p, q, w, x] =
+        [(0, 2), (1, 4), (2, 6), (3, 8)].map(|(slot, unit)| owner(slot, &[(unit, 1)]));
+    let loaded = |a_bumps_from: u32| {
+        let (a, b) = (
+            super::session_at(3, a_bumps_from).get(),
+            super::session_at(3, 1).get(),
+        );
+        assert_eq!(b, SESSION, "premise: B's session is the reader's");
+        let under = |session: u64, entry: &CaptureEntry| CaptureEntry {
+            session,
+            ..entry.clone()
+        };
+        let (p, q, w, mut x) = (under(b - 2, &p), under(b, &q), under(a, &w), under(a, &x));
+        (x.deadline_ns, x.lifetime_ms) = (5_000_000_000, 1_000);
+        let pair = (x.deadline_ns, x.lifetime_ms);
+        assert!(
+            !absent(pair) && !malformed(pair),
+            "premise: X's pair is present and well-formed, as a warm load installs an entry"
+        );
+        let at = |session: u64, lsn: u64| Block {
+            session,
+            ..block(lsn)
+        };
+        let removal = remove(&p, Cause::Evict);
+        let (first, fill) = (Record::Insert(w), Record::Insert(x.clone()));
+        let mut medium = Medium::default();
+        medium.write(10, packed_at(at(a, 10), [(0, &first)]));
+        let head = medium.write(11, packed_at(at(a, 11), [(1, &removal), (2, &fill)]));
+        assert_eq!(
+            head, 12,
+            "premise: A's suffix is the blocks at LSN 10 and 11"
+        );
+        let own = Record::Insert(q.clone());
+        let head = medium.write(10, packed_at(at(b, 10), [(0, &own)]));
+        assert_eq!(
+            head, 12,
+            "premise: B's one block takes the unit of A's first"
+        );
+        let load = medium.replay(std::slice::from_ref(&p), 10, &[suffix(10, 11, 13)]);
+        (a, [p, q, x], load)
+    };
+    let first_failed_reading = |[p, q, x]: &[CaptureEntry; 3], load: &SuffixLoad| {
+        let report = &load.report;
+        let rest = SuffixReport {
+            excluded: Vec::new(),
+            tails: Vec::new(),
+            ..report.clone()
+        };
+        if load.entries != [q.clone(), x.clone()] {
+            Err(LIVE)
+        } else if report.excluded != ids(std::slice::from_ref(p)) {
+            Err("the checkpoint entry A removed is not the report's one exclusion")
+        } else if report.tails.iter().map(|hole| hole.lsn).ne([12]) {
+            Err("the tail is not the unwritten block behind A's")
+        } else if !load.installable() {
+            Err("the report is not installable")
+        } else if rest != SuffixReport::default() {
+            Err("the report differs from a default report beside its exclusion and its tail")
+        } else {
+            Ok(())
+        }
+    };
+    let (a, entries, load) = loaded(1);
+    assert_eq!(
+        a, SESSION,
+        "the record taken back by one bump gives A's session out again"
+    );
+    assert_eq!(first_failed_reading(&entries, &load), Ok(()));
+
+    let (a, entries, control) = loaded(0);
+    assert_eq!(
+        a,
+        SESSION - 2,
+        "the record that keeps A's bump gives B the session above A's"
+    );
+    assert_eq!(
+        first_failed_reading(&entries, &control),
+        Err(LIVE),
+        "the control"
+    );
+    let [p, q, _] = entries;
+    assert_eq!(control.entries, [p, q], "the control's live entries");
+    let [tail] = control.report.tails[..] else {
+        panic!("the control's one tail: {:?}", control.report.tails);
+    };
+    assert!(
+        tail.lsn == 11
+            && matches!(
+                tail.cause,
+                BlockHole::Header(HeaderMismatch::Session { .. })
+            ),
+        "A's block fails the session check of its header: {tail:?}"
+    );
+    let rest = SuffixReport {
+        tails: Vec::new(),
+        ..control.report.clone()
+    };
+    assert_eq!(
+        rest,
+        SuffixReport::default(),
+        "the control's report holds its tail alone"
+    );
+}
+
+#[test]
 fn a_replace_with_a_malformed_pair_that_a_later_remove_names_leaves_a_saved_hole() {
     const LIVE: &str = "the replay returns a live entry";
     const UNHOLED: &str = "the REPLACE leaves no content hole at its block";

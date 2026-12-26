@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{bind_eni, new_binder};
+use super::fake_links;
 use super::fixture::{
     ENI_BDF, ENI_MAC, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, ROUTE_READ,
 };
@@ -23,29 +24,31 @@ use super::replay_control::lists;
 /// The wait between two lookup probes, and between a failed replay and its second lookup.
 const INTERVAL: Duration = Duration::from_millis(100);
 /// The first command of every restore of the fixture's ENI.
-const MTU: &str = "ip link set dev if6 mtu 9001";
-/// The link listing that precedes every restore's commands; it names no device and writes none.
-const LISTING: &str = "ip -o link show";
+pub(super) const MTU: &str = "ip link set dev if6 mtu 9001";
+/// The link listing that precedes every replay's commands; it names no device and writes none.
+const LISTING: &str = fake_links::LINKS;
+/// The read of the tool's version, the first run of every release of a record that holds an ENI.
+const VERSION: &str = fake_links::VERSION;
 
 /// What one release did, in plain values.
 #[derive(Debug, PartialEq)]
-struct Seen {
+pub(super) struct Seen {
     /// `ok`, `network` for `BindError::Network`, `step:<name>` for `BindError::Step`, else `other`.
-    ended: String,
+    pub(super) ended: String,
     /// Settling intervals release waited through, on the fake kernel's virtual clock; `u32::MAX` when
     /// the wait is not a whole number of intervals.
     waits: u32,
     /// Queued settle actions release left unrun.
     settles_left: usize,
     /// Every command release ran, in order.
-    runs: Vec<String>,
+    pub(super) runs: Vec<String>,
     /// Whether the binding record is still in the state directory, byte for byte as it stood ahead of
     /// the release.
-    record_kept: bool,
+    pub(super) record_kept: bool,
 }
 
 /// A fixture host whose ENI is bound alone, with an empty command log.
-fn bound() -> (Fixture, Binder<FakeKernel>) {
+pub(super) fn bound() -> (Fixture, Binder<FakeKernel>) {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     bind_eni(&binder, None, &FakeMetadata::new()).expect("premise: the ENI-only bind succeeds");
@@ -65,7 +68,7 @@ fn whole_intervals(waited: Duration) -> u32 {
 }
 
 /// Runs release and records what it did. It asserts nothing.
-fn release(fixture: &Fixture, binder: &Binder<FakeKernel>) -> Seen {
+pub(super) fn release(fixture: &Fixture, binder: &Binder<FakeKernel>) -> Seen {
     let before = fs::read(mappings_path(&fixture.state_dir())).ok();
     let started = binder.kernel.now();
     let ended = match binder.release(&[]) {
@@ -114,13 +117,16 @@ fn returning_after(fixture: &Fixture, binder: &Binder<FakeKernel>, waits: usize)
 /// Whether every command but the listings of the host's links and routes names the ENI by its
 /// interface index, the whole word behind `dev`, and one of them writes: a log of listings alone,
 /// the route read's listing by device among them, restores nothing. The listings that name no device
-/// are the link listing ahead of a replay's commands and the last two of the route read.
-fn targets_only_if6(runs: &[String]) -> bool {
+/// are the read of the tool's version, the link listing ahead of a replay's commands and the last
+/// two of the route read.
+pub(super) fn targets_only_if6(runs: &[String]) -> bool {
     let on_if6 = |run: &String| {
         let mut words = run.split_whitespace().skip_while(|word| *word != "dev");
         words.nth(1) == Some("if6")
     };
-    let of_the_host = |run: &String| *run == LISTING || ROUTE_READ[1..].contains(&run.as_str());
+    let of_the_host = |run: &String| {
+        *run == VERSION || *run == LISTING || ROUTE_READ[1..].contains(&run.as_str())
+    };
     // The replay control's rule tells a listing a restore reads from every other run, which writes or
     // is a listing no restore is known to read.
     let writes = |run: &String| !lists(run);
@@ -144,7 +150,7 @@ fn two_devices_with_the_recorded_mac_on_the_recorded_function_are_never_targeted
             ended: "network".into(),
             waits: 49,
             settles_left: 0,
-            runs: vec![],
+            runs: vec![VERSION.into()],
             record_kept: true,
         },
         "an ambiguous match is no target"
@@ -221,7 +227,7 @@ fn a_same_mac_device_on_another_function_is_never_targeted() {
             ended: "network".into(),
             waits: 49,
             settles_left: 0,
-            runs: vec![],
+            runs: vec![VERSION.into()],
             record_kept: true,
         },
         "another function's device is no target"
@@ -269,7 +275,7 @@ fn a_lookup_makes_at_most_fifty_probes_and_forty_nine_waits() {
             ended: "network".into(),
             waits: 49,
             settles_left: 1,
-            runs: vec![],
+            runs: vec![VERSION.into()],
             record_kept: true,
         },
         "the 50th probe is the last"
@@ -298,7 +304,10 @@ fn a_restore_runs_at_most_fifty_one_batches_across_renames() {
     drop(fixture);
 
     let batches = seen.runs.iter().filter(|run| *run == MTU).count();
-    let shaped = seen.runs.chunks(2).all(|batch| batch == [LISTING, MTU]);
+    let shaped = seen.runs.first().is_some_and(|run| run == VERSION)
+        && seen.runs[1..]
+            .chunks(2)
+            .all(|batch| batch == [LISTING, MTU]);
     assert_eq!(
         (
             seen.ended.as_str(),
@@ -312,7 +321,8 @@ fn a_restore_runs_at_most_fifty_one_batches_across_renames() {
     );
     assert!(
         shaped,
-        "each batch lists the links and stops at its first command: {:?}",
+        "the release reads the tool's version once, and each batch lists the links and stops at its \
+         first command: {:?}",
         seen.runs
     );
 }
@@ -362,13 +372,14 @@ fn a_restore_runs_at_most_two_write_batches_a_replay_and_one_hundred_and_two_acr
             seen.settles_left,
             seen.record_kept
         ),
-        ("step:network", 51, 102, 204, 51, 60 - 51, true),
+        ("step:network", 51, 102, 205, 51, 60 - 51, true),
         "{seen:?}"
     );
     assert!(
-        (first.chunks(4)).all(|replay| replay == [LISTING, MTU, ROUTE_READ[0], ROUTE]),
-        "each replay lists the links, writes its first batch, reads the routes and is refused its \
-         route: {first:?}"
+        first[0] == VERSION
+            && (first[1..].chunks(4)).all(|replay| replay == [LISTING, MTU, ROUTE_READ[0], ROUTE]),
+        "the release reads the tool's version once, and each replay lists the links, writes its \
+         first batch, reads the routes and is refused its route: {first:?}"
     );
 }
 
@@ -427,7 +438,12 @@ fn a_failed_batch_reruns_under_a_new_name_found_at_once_or_after_one_interval() 
             "{:?}",
             seen.runs
         );
-        assert_eq!(seen.runs[..3], [LISTING, MTU, LISTING], "{:?}", seen.runs);
+        assert_eq!(
+            seen.runs[..4],
+            [VERSION, LISTING, MTU, LISTING],
+            "{:?}",
+            seen.runs
+        );
         assert!(
             seen.runs.iter().any(|run| run == "ip link set dev if6 up"),
             "{:?}",
@@ -456,7 +472,7 @@ fn a_failed_batch_under_an_unchanged_name_returns_its_error() {
             ended: "step:network".into(),
             waits: 1,
             settles_left: 0,
-            runs: vec![LISTING.into(), MTU.into()],
+            runs: vec![VERSION.into(), LISTING.into(), MTU.into()],
             record_kept: true,
         },
         "no rerun under an unchanged name"
@@ -528,6 +544,7 @@ fn each_restore_batch_orders_the_mtu_link_addresses_and_routes() {
     assert_eq!(
         seen.runs,
         [
+            VERSION,
             LISTING,
             MTU,
             "ip link set dev if6 up",

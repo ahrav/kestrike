@@ -190,7 +190,7 @@ fn zone_directory(zone: Zone, shards: u32) -> Directory<ReconcilerProjection> {
 #[test]
 fn validation_keeps_the_values_the_caller_supplies() {
     let replacement = Layout {
-        units: 19,
+        units: 24,
         ..layout()
     };
     let mut config = ZoneConfig::defaults(
@@ -216,7 +216,7 @@ fn validation_keeps_the_values_the_caller_supplies() {
             c.replacement.slots,
             c.replacement.entries
         ),
-        (19, 3, 64)
+        (24, 3, 64)
     );
     assert_eq!((c.loss_ticks, c.population_cap), (3, 5));
     assert_eq!(
@@ -315,17 +315,28 @@ fn each_invalid_relation_refuses_naming_it() {
         refusal(|c| c.owner.registrant_max = 2),
         ConfigRefusal::PairCap
     );
-    assert_eq!(
-        refusal(|c| c.replacement.units = 18),
-        ConfigRefusal::Layout(LayoutRefusal::NoDeltaBlock { units: 18 })
-    );
-    assert_eq!(
-        refusal(|c| {
-            c.replacement.slots = 4;
-            c.replacement.units = 21;
-        }),
-        ConfigRefusal::Layout(LayoutRefusal::NoDeltaBlock { units: 21 })
-    );
+    for units in [18, 19, 23] {
+        assert_eq!(
+            refusal(|c| c.replacement.units = units),
+            ConfigRefusal::Layout(LayoutRefusal::TooFewDeltaBlocks { units, least: 24 })
+        );
+    }
+    for units in [21, 22, 26] {
+        assert_eq!(
+            refusal(|c| {
+                c.replacement.slots = 4;
+                c.replacement.units = units;
+            }),
+            ConfigRefusal::Layout(LayoutRefusal::TooFewDeltaBlocks { units, least: 27 })
+        );
+    }
+    for (slots, units) in [(3, 24), (4, 27)] {
+        let mut config = config_of(8);
+        (config.replacement.slots, config.replacement.units) = (slots, units);
+        let bounds = config.validate().unwrap();
+        let kept = bounds.config().replacement.units;
+        assert_eq!(kept, units);
+    }
     assert_eq!(
         refusal(|c| c.tick_us = c.report_period_us + 1),
         ConfigRefusal::Tick
@@ -468,10 +479,10 @@ fn each_relation_validates_at_its_inside_edge() {
         |c| c.absent_ticks = 1,
         |c| c.loss_ticks = 60,
         |c| c.owner.registrant_max = 3,
-        |c| c.replacement.units = 19,
+        |c| c.replacement.units = 24,
         |c| {
             c.replacement.slots = 4;
-            c.replacement.units = 22;
+            c.replacement.units = 27;
         },
         |c| {
             c.standby_target_us = 700_000_000;
@@ -599,7 +610,10 @@ fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
                 c.replacement.units = 18;
                 c.fresh_periods = 1;
             },
-            ConfigRefusal::Layout(LayoutRefusal::NoDeltaBlock { units: 18 }),
+            ConfigRefusal::Layout(LayoutRefusal::TooFewDeltaBlocks {
+                units: 18,
+                least: 24,
+            }),
         ),
         (
             |c| {

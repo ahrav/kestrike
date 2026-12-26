@@ -1483,6 +1483,8 @@ fn the_result_s_members_are_the_members_of_the_cell_s_check() {
     };
     let pattern = Pattern::new(6, 1, vec![class], &[1]).unwrap();
     let header = Header::new("made-run-1", 1, pattern.seed, pattern.keys);
+    let own = resulted(&WHOLE, ("made-run-1", 1), "made").unwrap();
+    let _live = crate::bind::fixture::Live::enter();
     let mut book = Book::create(dir.path(), &header).unwrap();
     let ledger = Ledger {
         header,
@@ -1498,6 +1500,7 @@ fn the_result_s_members_are_the_members_of_the_cell_s_check() {
         cycle: 1,
         format_version: crate::storage::recovery::BLOCK_VERSION,
         composition: Composition::Fixture,
+        clock: super::super::cell::rules::Clock::Scripted,
     };
     let scene = Scene {
         pattern: &pattern,
@@ -1508,7 +1511,6 @@ fn the_result_s_members_are_the_members_of_the_cell_s_check() {
         start_us: None,
     };
     let cell = check(&scene, (ledger, &mut book), None, &mut || None).unwrap();
-    let own = resulted(&WHOLE, ("made-run-1", 1), "made").unwrap();
     let names = |object: &Value| -> Vec<String> {
         let members = object.as_object().expect("an object");
         members.keys().cloned().collect()

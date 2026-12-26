@@ -19,7 +19,8 @@
 //!   owner stages in the slot of the successor's named checkpoint refuses the next load `Unloadable(StaleWrite)`.
 //! - A moving clock withdraws the readmitted owner at its first Report, and its serving duties exit `Deposed` at
 //!   their first record view. Where those duties have run since the owner's start and the platform clock moves, the
-//!   volume's tick writes the owner's open block ahead of that view.
+//!   volume's tick writes the owner's open block ahead of that view. With `owing: false`, an owner that publishes
+//!   once and idles through a time ceiling waits for the record view before its next pass.
 //!
 //! The ownership monitor fails each history in which a command of the readmitted owner succeeded, under the rule
 //! [`DEPOSED`]: that verdict states the history's premise. The history rows' verdict is read apart from it
@@ -99,6 +100,9 @@ struct Row {
     /// Whether C runs its serving duties from its start. They publish a checkpoint of C's session ahead of C's
     /// fills and stay for [`Act::Turn`].
     long_lived: bool,
+    /// With `owing` set, each turn of a tenure's duties owes a publication when `capture_due` returns
+    /// `Some(true)`.
+    owing: bool,
 }
 
 impl Row {
@@ -113,6 +117,7 @@ impl Row {
             detached: false,
             moving: None,
             long_lived: false,
+            owing: true,
         }
     }
 }
@@ -261,6 +266,7 @@ fn published<'w>(world: &mut World, serving: &mut Serving<'w>, host: Host) -> St
     let session = crate::net::ownership::session_of(tenure.g as u32, tenure.a as u32);
     for _ in 0..4096 {
         let now = serving.step();
+        owe_when_due(&mut duties, now);
         let exit = duties.turn(&mut serving.owner, now);
         assert_eq!(exit, None, "premise: the duties keep the tenure serving");
         if (world.checkpoint_named()).is_some_and(|named| named.session == session) {
@@ -279,6 +285,7 @@ fn turned<'w>(
 ) -> (u64, Option<crate::host::Exit>) {
     for turn in 1..=rounds {
         let now = serving.step();
+        owe_when_due(duties, now);
         if let Some(exit) = duties.turn(&mut serving.owner, now) {
             return (turn, Some(exit));
         }
@@ -616,6 +623,7 @@ pub(super) fn rule_of<T>(judged: Result<T, Verdict>) -> Result<T, String> {
 }
 
 fn run(row: Row) -> Shown {
+    let _owing = row.owing.then(Owing::set);
     let third = matches!(row.exit, Exit::Successor | Exit::SuccessorUnheld);
     let mut world = World::new(4, false);
     if let Some(strategy) = row.moving {
@@ -636,7 +644,7 @@ fn run(row: Row) -> Shown {
                 step: RESERVED,
                 ..suffix_bounds()
             };
-            let opened = c.open_suffix_over(&world.records, bounds, &seen.ends);
+            let opened = c.open_suffix_under_refused_bounds(&world.records, bounds, &seen.ends);
             assert!(opened, "premise: C's suffix opens");
             seen
         };
@@ -1346,6 +1354,44 @@ fn a_checkpoint_the_readmitted_owner_stages_over_its_successors_refuses_the_next
         (shown.named.map(|named| named.0), moved(&name, &shown)),
         (Some(2), (Vec::new(), Vec::new())),
         "behind D's second checkpoint the staged slot holds a checkpoint the record left: {name}"
+    );
+}
+
+/// D takes over before C publishes a fill. C's duties publish one checkpoint, D's first pass publishes into the
+/// lowest slot C's set holds free, and C then publishes fill 9 and turns its duties under the platform clock.
+fn idle_owner() -> Row {
+    Row {
+        before: &[],
+        owing: false,
+        ..lived(true, &[F9, Act::Clocked(TURNS)])
+    }
+}
+
+#[test]
+fn an_idle_readmitted_owner_reads_its_deposition_ahead_of_its_next_pass_and_writes_no_slot_unit() {
+    let (name, shown) = seen(idle_owner());
+    assert_eq!(
+        (shown.known, shown.named.map(|named| named.0)),
+        (Some(1), Some(0)),
+        "premise: C published once into slot 1, and D into slot 0, the lowest slot C's set holds free: {name}"
+    );
+    assert_eq!(
+        (
+            shown.acts[1].as_str(),
+            shown.changed,
+            moved(&name, &shown),
+            &swept(&name, &shown).missed,
+            &shown.history
+        ),
+        (
+            "clocked: 118 turns, exit Some(Deposed)",
+            (0, 1, 1),
+            (Vec::new(), Vec::new()),
+            &vec![9],
+            &Ok(4)
+        ),
+        "the start C's time ceiling asks waits for a record view, that view ends C, and the recovery loads D's \
+checkpoint and serves what D served: {name}"
     );
 }
 

@@ -208,6 +208,7 @@ fn a_tenure_with_no_free_checkpoint_slot_publishes_roll_due_with_no_handoff() {
         let link = leaked();
         let mut duties = capture_duties_under(&stage, policy_every(1_000_000)).linked(linked(link));
         let last = Cell::new(None);
+        let mut changed = 0;
         let (served, _) = stage.serve_until(
             |_, _, stop| {
                 let rolled = last
@@ -220,6 +221,7 @@ fn a_tenure_with_no_free_checkpoint_slot_publishes_roll_due_with_no_handoff() {
             },
             |owner, now| {
                 let exit = duties.turn(owner, now);
+                super::capture_tests::change_behind(&duties, owner, &mut changed);
                 if let Some(status) = link.status.take() {
                     last.set(Some(status));
                 }
@@ -1320,7 +1322,7 @@ fn churned_over(
         let link = leaked();
         let mut duties = step_duties(&stage, policy);
         if rolling {
-            duties = duties.rolling(super::roll_tests::deadline());
+            duties = duties.rolling(super::roll_tests::deadline(), 0);
         }
         let mut duties = duties.linked(linked(link));
         let storage = stage.storage;
