@@ -72,7 +72,8 @@ while [ $# -gt 1 ]; do
 done
 mkdir -p "$root/manifests"
 for profile in $(echo "$profiles" | tr , ' '); do
-  printf 'toolchain = t\nbuild = b\nexecutable = e\n' > "$root/manifests/$profile.manifest"
+  printf 'toolchain = t\nbuild = b\nexecutable = e\nroot = %s\n' "${root##*/}" \
+    > "$root/manifests/$profile.manifest"
 done
 "#;
 
@@ -81,6 +82,7 @@ echo profile > "$(echo "$LLVM_PROFILE_FILE" | sed "s/%p/$$/")"
 if [ "$1" = --capabilities ]; then
   echo "profile: upload class=live"
   if [ -n "$REACH_RECOVERY" ]; then echo "profile: $REACH_RECOVERY class=recovery"; fi
+  if [ -n "$REACH_LIVE" ]; then echo "profile: $REACH_LIVE class=live"; fi
   exit
 fi
 if [ "$REACH_MODE" = hold ]; then
@@ -1512,6 +1514,7 @@ fn the_scratch_directory_is_owner_only_and_the_listing_names_the_recovery_profil
         .measure("count", None)
         .env("REACH_UMASK", "000")
         .env("REACH_RECOVERY", "recovery-fixture")
+        .env("REACH_LIVE", "cluster-extent")
         .output()
         .expect("the script runs");
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1543,6 +1546,10 @@ fn the_scratch_directory_is_owner_only_and_the_listing_names_the_recovery_profil
     .expect("a run record");
     assert_eq!(run["counts"]["recovery-fixture"], "restarts=20");
     assert_eq!(run["counts"]["cluster-extent"], "same_time=800");
+    let copied =
+        std::fs::read_to_string(host.root.join("scratch/manifests/cluster-extent.manifest"))
+            .expect("the extent profile's manifest");
+    assert!(copied.ends_with("\nroot = extent\n"), "{copied}");
     assert_eq!(run["roots"], "1-50");
 }
 
