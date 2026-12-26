@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 52 |
+| Revision | 53 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -1777,7 +1777,17 @@ What the read does not see:
     with the device uncontained. Start nothing on `{bind_host}`, run no bind, run no release, and escalate
     to `{escalation_owner}` for the host's containment, with the journal's line and the reads above. A client
     whose state is not established is left the same way: this Deviation stops no client. By the Entry
-    conditions' rule, the state of a client that runs is not established. Where the lock is held
+    conditions' rule, the state of a client that runs is not established.
+    A hosted client's start lays a mark of the boot, the entry `cell-unstopped` of `{bind_state_dir}`, ahead
+    of its arena, and lifts it only behind a release that ran to its end with its network function out of
+    reach. A client that parked, one whose release held and one whose process ended ahead of its release each
+    leave that mark, and it stands once the process is gone. A later `kestrike-client` start that names
+    `{bind_state_dir}/mappings`, under any state directory, then ends with status 1 and the line
+    `kestrike-client: the mappings' directory: cell-unstopped holds this boot's id: a process may have taken this state directory's device in this boot, and no stop of it was proven; reboot the host before the next start`,
+    with no record removed, no count read and no stage called, and a service that hosts the client through
+    the library reads the same refusal from its start. That line is a reason to keep custody and lifts
+    nothing: do not remove the file, which a start in the next boot removes itself.
+    Where the lock is held
     with no client up and no bind or release running, do not remove or replace `bind.lock`: the next command
     would then lock a new file while the holder keeps the old one. Escalate to `{escalation_owner}` with the
     line and the output of `ls -ln {bind_state_dir}/bind.lock` and, of the process, what this Deviation lets an

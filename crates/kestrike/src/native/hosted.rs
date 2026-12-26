@@ -142,8 +142,13 @@
 //!   it decodes to is held to a client's: it records the client's network
 //!   interface and no storage controller, so a start refuses an owner's
 //!   inventory ahead of its first count. The program holds both
-//!   locks itself, to its process's exit, and gives its start's runtime the
-//!   mappings it read under them and no lock. The names of the bring-up's stages and release
+//!   locks to its process's exit. It gives its start's runtime the
+//!   mappings it read under them and, with them, the lock of their
+//!   directory, which is the polling thread's from there on: the owner
+//!   lock stays on one thread at a time. The starter keeps a share of that
+//!   lock, so the process holds it whatever the polling thread gives
+//!   back, and a handle of its own of the state directory for its
+//!   records. The names of the bring-up's stages and release
 //!   stages are part of the format: `failed`, `held` and the `us.` keys
 //!   spell them. `failed` also spells the three stages the hosted start
 //!   adds around the bring-up's own, `Thread`, `Memory` and `Driver`, and
@@ -156,6 +161,34 @@
 //!   behind the first count to the end of the bring-up's last stage, and so
 //!   holds the configuration's checks, the table's allocation and the
 //!   polling thread's start ahead of the first stage.
+//! - MARK: a start is refused in a boot in which an earlier start left a
+//!   network function in reach of memory. The record is the mark of the
+//!   boot, the entry `cell-unstopped` of the mappings' directory, which
+//!   holds a boot's ID and which the owner lock's three methods read, lay
+//!   and lift (`crate::bind`'s `BootMarkRefusal` names each refusal). It
+//!   stands in the mappings' directory, so it binds every start that
+//!   names that directory, whatever state directory the start names. A
+//!   start reads it in its admission, under both locks and ahead of
+//!   everything it does behind them: the sweep of staged records, the
+//!   removal of the earlier run's records, the guard and the first
+//!   count. A mark that holds the running boot's ID refuses the start,
+//!   and so do a mark that holds no boot's ID and any mark on a host
+//!   whose boot ID is malformed or does not read: the start ends at 1
+//!   with a line that names the reboot, removes no record, reads no
+//!   count, calls no stage, keeps the mark and gives both locks back. A
+//!   mark that holds the well-formed ID of another boot is stale, and
+//!   the admission removes it. No word of the program lifts a mark of
+//!   the running boot: the reboot is the operator's act. The start's
+//!   polling thread reads the mark again and lays the start's own ahead
+//!   of the arena's stage, on every host, whatever `--no-iommu` reads,
+//!   and lifts it only behind a release that ran to its end with no
+//!   network function in reach, as the runtime's THE BOOT IS MARKED
+//!   AHEAD OF THE ARENA states. A start that cannot lay its mark ends
+//!   unstarted, at 1. A park, an end by a signal, a held release and an
+//!   unwind each leave the mark. A lift that fails leaves it too: the
+//!   start then ends at 1 with a line that names the reboot, behind an
+//!   end record that reads the release as it ran, and holds no word of
+//!   the mark.
 //! - SIGNAL: a start holds SIGTERM through `Serving` from ahead of its
 //!   first count until its end line is written or its wait for that line
 //!   has ended, on its starter's thread, so the service manager's
@@ -286,7 +319,8 @@ use super::dma::DmaPolicy;
 use super::env::{Environment, Reservation};
 use super::watchdog::Supervisor;
 use crate::bind::{
-    HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, OwnerLock, Trusted,
+    BootMarkRefusal, HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError,
+    OwnerLock, Trusted,
 };
 use crate::host::keys::PrincipalKeys;
 use crate::net::driver::INVALIDATED_INBOX;
@@ -1487,6 +1521,8 @@ struct Seen {
     took: Option<Duration>,
     /// The environment's native log, where the stages kept it and the release has run or holds.
     native: Option<String>,
+    /// Why the polling thread could not lift the start's mark of the boot, where its lift failed.
+    unlifted: Option<String>,
 }
 
 /// COUNTS: the second count, read at the first call, by whichever thread asks first.
@@ -1529,6 +1565,10 @@ impl Observer for Probe {
 
     fn released(&mut self, native_log: Option<String>) {
         shared(&self.seen).native = native_log;
+    }
+
+    fn unlifted(&mut self, refused: &BootMarkRefusal) {
+        shared(&self.seen).unlifted = Some(refused.to_string());
     }
 }
 
@@ -1816,7 +1856,10 @@ fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<
 /// start's polling thread: COUNTS around the start and its stop, then the
 /// end record. The client is the words' own, [`Start::hosted`] under the
 /// key file's credential, and its driver is lent the transport `bench`
-/// names, the port's for the process's native stages. `reserve` gives the start's reservation of the process's
+/// names, the port's for the process's native stages. `lock` is the lock of
+/// the mappings' directory, which the start's rig takes: the polling thread
+/// holds it from there on and reads, lays and lifts the mark of the boot
+/// under it (MARK). `reserve` gives the start's reservation of the process's
 /// one environment, which the runtime's start takes on the calling thread
 /// ahead of what it builds. `at_ready` gets the
 /// ready record of a `serve` that came up, once it is published, and a
@@ -1992,9 +2035,15 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     if let Some(unmet) = end.unmet() {
         unsaid.push(format!("the start ended otherwise than at 0: {unmet}"));
     }
+    // MARK: a lift that failed leaves the mark, and the start ends at 1 whatever its record reads.
+    if let Some(refused) = &seen.unlifted {
+        unsaid.push(format!(
+            "the mark of the boot stands in the mappings' directory: {refused}; reboot the host before the next start"
+        ));
+    }
     Ran {
         end: record,
-        ok: published.is_ok() && end.ok(),
+        ok: published.is_ok() && end.ok() && seen.unlifted.is_none(),
         unsaid,
         native: seen.native,
     }
@@ -2258,29 +2307,30 @@ fn stoppable() -> std::io::Result<()> {
     }
 }
 
-/// What stands ahead of a start over the process's native stages: the two
-/// directories admitted as private, the mappings file's entry held to the
-/// proc rule, their locks, RECORDS under the locks,
-/// the mappings, held to the rule of owner and to a client's inventory,
-/// and the start's identity. The state directory's lock is
-/// waited for up to `wait`.
-///
-/// # Errors
-///
-/// Why the start cannot run, as a line for the error stream: among them
-/// the line of mappings that are no client's inventory, which record a
-/// storage controller, as an owner's do, or no network interface. The
-/// locks the refused start took are given back as this returns, ahead of
-/// that line. The cases call this form; the program's start passes its
-/// host to [`admitted_on`] itself.
+/// [`admitted_on`] on the running host, as the program's start calls it.
 #[cfg(test)]
 pub(crate) fn admitted(words: &Start, wait: Duration) -> Result<(Locks, Mappings, String), String> {
     admitted_on(&Host::system(), words, wait)
 }
 
-/// [`admitted`] with `host` as the host whose mount table names the proc
-/// file systems that neither directory's path, nor the mappings file's
-/// entry in its admitted directory, may read an entry of.
+/// What stands ahead of a start over the process's native stages: the two
+/// directories admitted as private, the mappings file's entry held to the
+/// proc rule, their locks, MARK and RECORDS under the locks,
+/// the mappings, held to the rule of owner and to a client's inventory,
+/// and the start's identity. The state directory's lock is
+/// waited for up to `wait`. `host` is the host whose mount table names the
+/// proc file systems that neither directory's path, nor the mappings
+/// file's entry in its admitted directory, may read an entry of, and whose
+/// boot ID a standing mark is read against.
+///
+/// # Errors
+///
+/// Why the start cannot run, as a line for the error stream: among them
+/// the line of a mark of the boot that refuses the start, which names the
+/// reboot, and the line of mappings that are no client's inventory, which
+/// record a storage controller, as an owner's do, or no network interface.
+/// The locks the refused start took are given back as this returns, ahead
+/// of that line.
 pub(crate) fn admitted_on(
     host: &Host,
     words: &Start,
@@ -2319,6 +2369,10 @@ pub(crate) fn admitted_on(
         Err(error) => return Err(format!("the state directory: {error}")),
     };
     let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
+    // MARK: the mark of the boot is read here, under both locks and ahead of everything a start does behind them: the sweep, the removal of the earlier run's records, the guard and the first count. The host's boot ID is the one the bind stamps its record by, read only where no mount covers it. A refused start leaves the mark and the records as they stand.
+    let boot = host.shown_instance_and_boot().map(|(_, boot)| boot);
+    lock.admit_boot(boot.as_deref())
+        .map_err(|refused| format!("the mappings' directory: {refused}"))?;
     let kept = crate::bind::sweep(state, &RECORDS);
     if !kept.is_empty() {
         let kept = crate::bind::KeptStaging::joined(&kept, &words.state, crate::bind::KEPT_ACT);
@@ -2376,7 +2430,7 @@ pub(crate) fn admitted_on(
     Ok(((lock, own), mappings, run))
 }
 
-/// A start over the process's native stages: what [`admitted`] gives, with
+/// A start over the process's native stages: what [`admitted_on`] gives on the running host, with
 /// `wait` as the bound of its wait for the state directory's lock, then
 /// the guarded start over [`native_bench`] with `streams` as its
 /// output. A start refused ahead of its first count, the guard's refusal

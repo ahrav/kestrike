@@ -83,6 +83,22 @@
 //! is another directory than `<dir>` is not waited for: no `check` and no
 //! `stop` takes it, and a start that finds it held is refused at once.
 //!
+//! A start reads the mark of the boot in `<bind dir>`, its entry
+//! `cell-unstopped`, under both locks and ahead of the records. The mark
+//! holds the ID of a boot in which a start over that directory kept
+//! memory its network device may still reach: a start that parked, was
+//! killed, unwound or ended with its release held. A start in that boot
+//! is refused with exit 1 and a line that names the reboot, whatever
+//! `<dir>` it names: it removes no record, reads no count and calls no
+//! stage. No word lifts the mark: the host is rebooted. A mark that holds
+//! no boot's ID refuses the same way, and so does any mark on a host
+//! whose boot ID does not read. A start removes the mark of another boot,
+//! lays its own ahead of its arena's stage, on every host, whatever
+//! `--no-iommu` reads, and lifts it only behind a release that ran to its
+//! end with its network function out of reach. A start that cannot lay
+//! its mark, or cannot lift it, exits 1. Keep no other file in
+//! `<bind dir>` under that name or under a name that opens with it.
+//!
 //! `--shard <number>`, required, is the shard number the client's one slot
 //! declares: the shard of the owner at `--peer`. The hosted configuration's
 //! checks refuse zero, as the paragraph below has it. The program lends its
