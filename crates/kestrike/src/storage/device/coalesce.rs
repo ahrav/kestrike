@@ -4,7 +4,7 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - LEADER: a read follows only a read of exactly its device range that the inner driver accepted through this value and has not reported, and that no write submitted since overlaps. Every other read this value admits goes to the inner driver.
+//! - LEADER: a read follows only a read of exactly its device range that the inner driver accepted through this value and has not reported, and that no write submitted since overlaps; both reads name memory as long as the range. Every other read this value admits goes to the inner driver.
 //! - WRITE-CLOSES: a write's submit closes every leader whose range it overlaps before the inner driver receives the write, whether or not the write is accepted. Reads that follow such a leader already keep it; a read submitted after the write takes a command of its own. So no read is answered by a command that reached the device ahead of a write the read's caller submitted first.
 //! - COPY-BEFORE-REPORT: a follower's bytes are copied after the inner driver reported its leader, when the device's writes to the leader's memory are visible (I4), and before either completion reaches a sink, so the caller holds a reference to neither range during the copy.
 //! - LEADER'S-STATUS: a follower's completion carries its leader's status unchanged, and its memory holds the leader's bytes, whatever the status. A failed or short leader fails its followers the same way.
@@ -31,7 +31,7 @@ struct Leader {
     token: CommandToken,
     device: DeviceRange,
     memory: DmaRange,
-    /// Whether a later read of `device` may follow: cleared by a write that overlaps `device`.
+    /// Whether a later read of `device` may follow: set for a memory range as long as `device`, and cleared by a write that overlaps `device`.
     open: bool,
 }
 
@@ -127,12 +127,12 @@ impl<D: Disk> Coalesce<D> {
                 return true;
             }
             debug_assert_eq!(follower.memory.byte_len(), leader.memory.byte_len());
-            // SAFETY: both ranges came through accepted submits of equal device ranges, so each is mapped and
-            // as long as its device range, and their callers keep them mapped, unreferenced and untouched by
-            // any other path until their completions are picked, which makes the two ranges disjoint. The
-            // inner driver reported the leader, so the device's access to the leader's memory has ended and
-            // its writes are visible here (I4); the follower's memory never reached a device. Neither
-            // completion has reached a sink yet.
+            // SAFETY: a leader is open, and a follower accepted, only with a memory range as long as its device
+            // range, and the two device ranges are equal, so both memory ranges hold the copied length. Their
+            // callers keep them mapped, unreferenced and untouched by any other path until their completions
+            // are picked, which makes the two ranges disjoint. The inner driver reported the leader, so the
+            // device's access to the leader's memory has ended and its writes are visible here (I4); the
+            // follower's memory never reached a device. Neither completion has reached a sink yet.
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     leader.memory.addr().as_ptr().cast_const(),
@@ -187,7 +187,9 @@ unsafe impl<D: Disk> Disk for Coalesce<D> {
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
         self.admit()?;
-        let leads = |leader: &&Leader| leader.open && leader.device == device;
+        // A memory range of another length than its device range is the inner driver's to refuse, and no leader's to answer.
+        let whole = memory.byte_len() == device.byte_len();
+        let leads = |leader: &&Leader| whole && leader.open && leader.device == device;
         if let Some(leader) = self.leaders.iter().find(leads) {
             self.followers.push(Follower {
                 token,
@@ -207,7 +209,7 @@ unsafe impl<D: Disk> Disk for Coalesce<D> {
                 token,
                 device,
                 memory,
-                open: true,
+                open: whole,
             });
         }
         Ok(())

@@ -334,6 +334,29 @@ fn a_read_the_driver_refuses_leads_no_later_read() {
     assert!(arena.release().is_ok());
 }
 
+/// A read whose memory is shorter than its device range follows no leader. It goes to the driver, whose refusal comes back, where a follower would be accepted and would take as many of its leader's bytes as its own range names.
+#[test]
+fn a_read_whose_memory_is_shorter_than_its_range_follows_no_leader() {
+    let arena = arena();
+    let (mut disk, control) = coalescer(9, 8);
+    let first = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let second = arena.acquire(PoolKind::ReadResponse).unwrap();
+    assert_eq!(read(&mut disk, 1, block(0), &first), Ok(()));
+    let short = second.range(LEN / 2).unwrap();
+    // SAFETY: as for `read`.
+    let refused = unsafe { disk.submit_read(token(2), block(0), short) };
+    let invalid = Err(SubmitRefusal {
+        reason: RefusalReason::InvalidRange,
+        code: None,
+    });
+    assert_eq!(refused, invalid);
+    assert_eq!(disk.followed(), 0);
+    control.tick(8);
+    assert_eq!(pick(&mut disk, 4), [done(1, WHOLE)]);
+    drop((first, second));
+    assert!(arena.release().is_ok());
+}
+
 /// A proven stop ends every command unreported: the completion of a follower that waited for a sink, a leader the device still held and that leader's follower. No leader and no count of outstanding tokens outlives the stop: with the depth of three taken at the stop, a later read of either block gets the stopped driver's refusal, where a leader left behind would accept it and a count left behind would refuse it `QueueFull`.
 #[test]
 fn a_proven_stop_ends_followers_and_queued_completions_unreported() {
