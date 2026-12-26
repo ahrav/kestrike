@@ -303,7 +303,7 @@ const RECEIVE: (u32, u32) = (1024, 600);
 /// not named before, so the count bounds a tenure's publications.
 const SLOTS: u64 = 4;
 /// The capture policy's time ceiling, in nanoseconds of the turn clock: a pass is due this long behind the last
-/// pass's start, whether or not the tenure changed anything since.
+/// pass's start.
 const CAPTURE_CEILING_NS: u64 = 60_000_000_000;
 /// The interval between the unit writes of a capture pass, in nanoseconds.
 const CAPTURE_UNIT_NS: u64 = 100_000;

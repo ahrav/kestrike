@@ -159,6 +159,34 @@ pub(super) fn published(duties: &CaptureDuties<'_>) -> u64 {
         .map_or(0, |capture| capture.published)
 }
 
+pub(crate) fn change_behind<'w>(
+    duties: &CaptureDuties<'w>,
+    owner: &mut TestOwner<'w>,
+    changed: &mut u64,
+) {
+    let capture = duties.capture.as_ref().unwrap();
+    if capture.published > *changed && *changed < 3 && matches!(capture.pass, Pass::Idle) {
+        let mut budget = WorkBudget::new(1 << 20);
+        let invalidated = owner.invalidate(&object_key(4 - *changed as u8), 4, &mut budget);
+        let removed = invalidated.map(|invalidation| invalidation.removed.is_some());
+        assert_eq!(removed, Ok(true), "the warm object is resident");
+        *changed += 1;
+    }
+}
+
+/// Returns true when every record in the open suffix log lies below the shard's published cut.
+pub(super) fn cut_covers_the_log(store: &Shared, storage: &Storage<TestPlatform>) -> bool {
+    let cut = shard_record(store).cut;
+    (storage.with_suffix(|log| log.empty_from(cut))).unwrap_or(false)
+}
+
+pub(crate) fn owe_each_slot(duties: &mut CaptureDuties<'_>) {
+    let capture = duties.capture.as_mut().unwrap();
+    if capture.published < u64::from(layout().slots) && matches!(capture.pass, Pass::Idle) {
+        capture.publish_due = true;
+    }
+}
+
 /// The bytes the warm volume's suffix and the tenure's fills leave for object `n`: the predecessor's suffix replaced
 /// object 2.
 pub(crate) fn replaced(n: u8) -> Vec<u8> {
@@ -348,8 +376,8 @@ struct Filled {
 /// Where [`fill_then_publish`] leaves its FILL when the tenure stops.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Lands {
-    /// In the cut: the FILL goes out once the open reached `Opened`, and the tenure runs until two passes published
-    /// after it. The second pass started after the first's Publish, so its cut follows the FILL.
+    /// The tenure ends when at least one pass has published after the FILL, the pass is idle, and the published cut
+    /// covers the open suffix log.
     Cut,
     /// As `Cut`, in a cold tenure, whose record names no checkpoint: the FILL can commit unrecorded while the first
     /// pass is in flight, which releases that pass, so one pass may end abandoned before the cut that holds the FILL
@@ -395,6 +423,7 @@ fn fill_then_publish_until(
 ) -> Filled {
     let mut duties = capture_duties_under(stage, policy);
     let storage = stage.storage;
+    let store = stage.store.clone();
     let script = stage.clock.clone();
     let mut filling: Filling<'_> = None;
     let (mut fill, mut id, mut published_at, mut removed) = (None, None, 0, None);
@@ -460,7 +489,9 @@ fn fill_then_publish_until(
             let pass_idle = matches!(duties.capture.as_ref().unwrap().pass, Pass::Idle);
             let after = published(&duties) - published_at;
             let done = match lands {
-                Lands::Cut | Lands::ColdCut => after >= 2 && pass_idle,
+                Lands::Cut | Lands::ColdCut => {
+                    after >= 1 && pass_idle && cut_covers_the_log(&store, storage)
+                }
                 Lands::Suffix | Lands::SuffixOverLoaded => true,
                 Lands::SuffixThenRemoval => removed.is_some(),
                 Lands::Unpublished => written,
@@ -639,7 +670,7 @@ fn reused_after_a_restart(lands: Lands) -> ((u64, u32), (u64, u32), Filled) {
     );
     assert_eq!((second.fill, second.absent), (Some(Ok(())), 0));
     match lands {
-        Lands::Cut => assert!(second.published_after >= 2, "B's cut holds object 10"),
+        Lands::Cut => assert!(second.published_after >= 1, "B's cut holds object 10"),
         _ => assert_eq!(second.published, 0, "the record still names A's checkpoint"),
     }
     (first.units.unwrap(), second.units.unwrap(), second)
@@ -881,10 +912,11 @@ struct Ran {
 fn run_steps(stage: &mut Stage<'_>, steps: &[Step]) -> Ran {
     let mut duties = capture_duties_under(stage, policy_every(20_000_000));
     let storage = stage.storage;
+    let store = stage.store.clone();
     let script = stage.clock.clone();
     let at = Cell::new(0);
     let mut filling: Filling<'_> = None;
-    let (mut id, mut seen, mut mark) = (None, usize::MAX, 0);
+    let mut id = None;
     let (mut filled, mut served) = (Vec::new(), Vec::new());
     let mut get: Option<GetRun<'_>> = None;
     let ended = Cell::new(false);
@@ -903,9 +935,6 @@ fn run_steps(stage: &mut Stage<'_>, steps: &[Step]) -> Ran {
         },
         |owner, now| {
             let exit = duties.turn(owner, now);
-            if seen != at.get() {
-                (seen, mark) = (at.get(), published(&duties));
-            }
             let idle = matches!(duties.capture.as_ref().unwrap().pass, Pass::Idle);
             let sealed = || {
                 let _ = storage.with_suffix(|log| log.flush_due(u64::MAX));
@@ -936,7 +965,9 @@ fn run_steps(stage: &mut Stage<'_>, steps: &[Step]) -> Ran {
                     assert!(removed.is_ok(), "the INVALIDATE of object {n}");
                     true
                 }
-                Some(Step::Cut) => published(&duties) - mark >= 2 && idle,
+                Some(Step::Cut) => {
+                    published(&duties) >= 1 && idle && cut_covers_the_log(&store, storage)
+                }
                 Some(Step::Seal) => sealed(),
                 Some(Step::Reads(reading)) => {
                     script.queue(&[reading]);
@@ -1532,7 +1563,7 @@ fn expiring_nine() -> (Filled, Option<NamedCheckpoint>, SuffixRecord) {
         let fill = (9, &content(9, 9)[..], false);
         let filled = fill_then_publish_until(&mut stage, fill, LIVE_NS, (policy(), Lands::Cut));
         assert_eq!(filled.fill, Some(Ok(())));
-        assert!(filled.published_after >= 2, "W's cut holds object 9");
+        assert!(filled.published_after >= 1, "W's cut holds object 9");
         let on_helper = |thread: &Option<String>| {
             (thread.as_deref()).is_some_and(|name| name.starts_with("recovery-"))
         };
@@ -3470,6 +3501,7 @@ fn a_pass_writes_into_the_units_the_last_pass_kept_and_a_withdrawal_frees_them()
         let mut kept_between = Vec::new();
         let mut withdrawn = None;
         let mut freed = None;
+        let mut changed = 0;
         let ended = Cell::new(false);
         let (served, _) = stage.serve_until(
             |_, _, stop| {
@@ -3479,6 +3511,7 @@ fn a_pass_writes_into_the_units_the_last_pass_kept_and_a_withdrawal_frees_them()
             },
             |owner, now| {
                 let exit = duties.turn(owner, now);
+                change_behind(&duties, owner, &mut changed);
                 let capture = duties.capture.as_ref().unwrap();
                 if let Pass::Writing { staged, .. } = &capture.pass
                     && stages.len() == capture.published as usize
@@ -3586,6 +3619,7 @@ fn a_walk_that_takes_the_kept_units_bytes_waits_for_their_discard_to_land() {
         let mut duties = capture_duties(&stage);
         PARK_RECOVERY.with(|park| park.set(true));
         let (mut planted, mut waited, mut landed, mut reserved) = (false, 0u32, false, false);
+        let mut changed = 0;
         let ended = Cell::new(false);
         let (served, _) = stage.serve_until(
             |_, _, stop| {
@@ -3595,6 +3629,7 @@ fn a_walk_that_takes_the_kept_units_bytes_waits_for_their_discard_to_land() {
             },
             |owner, now| {
                 let exit = duties.turn(owner, now);
+                change_behind(&duties, owner, &mut changed);
                 let capture = duties.capture.as_mut().unwrap();
                 if matches!(capture.pass, Pass::Encoding { .. }) {
                     owner.release_parked();

@@ -261,6 +261,7 @@ fn published<'w>(world: &mut World, serving: &mut Serving<'w>, host: Host) -> St
     let session = crate::net::ownership::session_of(tenure.g as u32, tenure.a as u32);
     for _ in 0..4096 {
         let now = serving.step();
+        owe_when_due(&mut duties, now);
         let exit = duties.turn(&mut serving.owner, now);
         assert_eq!(exit, None, "premise: the duties keep the tenure serving");
         if (world.checkpoint_named()).is_some_and(|named| named.session == session) {
@@ -271,6 +272,12 @@ fn published<'w>(world: &mut World, serving: &mut Serving<'w>, host: Host) -> St
     panic!("premise: the duties publish a checkpoint of the tenure's session");
 }
 
+fn owe_when_due(duties: &mut StageDuties<'_>, now: u64) {
+    if duties.capture_due(now) == Some(true) {
+        duties.owe_publication();
+    }
+}
+
 /// Turns `duties` for at most `rounds` rounds of `serving`. Returns the turns taken and the exit that ended them.
 fn turned<'w>(
     serving: &mut Serving<'w>,
@@ -279,6 +286,7 @@ fn turned<'w>(
 ) -> (u64, Option<crate::host::Exit>) {
     for turn in 1..=rounds {
         let now = serving.step();
+        owe_when_due(duties, now);
         if let Some(exit) = duties.turn(&mut serving.owner, now) {
             return (turn, Some(exit));
         }

@@ -2991,6 +2991,9 @@ impl<'w> Serving<'w> {
                 commands_step(steps, control, tenure, deposed);
                 withdrawal_step(steps, withdrawn, tenure, owner.authority_report().state);
             }
+            if OWING.with(Cell::get) && duties.capture_due(at) == Some(true) {
+                duties.owe_publication();
+            }
             let named = duties.turn(owner, at);
             sample_units(records, shard, landed);
             let state = owner.authority_report().state;
@@ -3527,6 +3530,25 @@ impl Unarmed {
 impl Drop for Unarmed {
     fn drop(&mut self) {
         write_guard::arm(self.0);
+    }
+}
+
+thread_local! {
+    static OWING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// While `OWING` is set, a serving turn owes publication when `duties.capture_due(at)` returns `Some(true)`.
+struct Owing(bool);
+
+impl Owing {
+    fn set() -> Self {
+        Self(OWING.with(|owing| owing.replace(true)))
+    }
+}
+
+impl Drop for Owing {
+    fn drop(&mut self) {
+        OWING.with(|owing| owing.set(self.0));
     }
 }
 

@@ -1370,7 +1370,12 @@ fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoin
         *passes.entry(pass).or_default() += 1;
         let (named, published) = ran.named_at_end.expect("the record at the end");
         assert_eq!(ran.after.checkpoint, named.checkpoint, "{from}: {pass}");
-        assert_eq!(ran.publications, published, "{from}: {pass}");
+        let adopted = u64::from(pass == "publishing");
+        assert_eq!(
+            ran.publications,
+            published + adopted,
+            "{from}: {pass}: the Publish in flight at the end is counted once adopted"
+        );
         let restarted = world.restart(Identity::owner(), (&ran, ran.durable), &warm);
         let (again, [durable, prefix, applied]) = restarted.unwrap();
         assert_eq!(again.before.checkpoint, named.checkpoint, "{from}: {pass}");
@@ -1383,7 +1388,7 @@ fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoin
         "{passes:?}"
     );
     assert!(
-        passes.get("finishing").is_some_and(|runs| *runs >= 1),
+        passes.get("publishing").is_some_and(|runs| *runs >= 1),
         "{passes:?}"
     );
     assert!(

@@ -6,8 +6,8 @@ use std::sync::atomic::Ordering;
 
 use super::capture::{Pass, Unit, nanos};
 use super::capture_tests::{
-    CaptureDuties, Unanswered, capture_duties_under, policy_bounded, policy_every, published,
-    replaced, shard_record,
+    CaptureDuties, Unanswered, capture_duties_under, change_behind, policy_bounded, policy_every,
+    published, replaced, shard_record,
 };
 use super::tests::{Filling, records};
 use super::view_tests::{Events, Listing};
@@ -548,6 +548,7 @@ fn a_tenure_that_used_every_checkpoint_slot_sets_roll_due_and_reuses_no_slot() {
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = capture_duties_under(&stage, policy_every(1_000_000));
         let mut slots = Vec::new();
+        let mut changed = 0;
         let mut stagers = std::collections::BTreeMap::new();
         let mut gets = Gets::default();
         let rolled = Cell::new(false);
@@ -560,6 +561,7 @@ fn a_tenure_that_used_every_checkpoint_slot_sets_roll_due_and_reuses_no_slot() {
             },
             |owner, now| {
                 let exit = duties.turn(owner, now);
+                change_behind(&duties, owner, &mut changed);
                 assert_eq!(exit, None);
                 if let Some((counter, slot)) = pass_stage(&duties) {
                     match stagers.entry(slot) {
@@ -591,6 +593,111 @@ fn a_tenure_that_used_every_checkpoint_slot_sets_roll_due_and_reuses_no_slot() {
             "each staged slot took a committed Publish"
         );
     });
+}
+
+const CEILING_US: u64 = 8 * VIEW_US;
+
+struct Ceilings {
+    /// `starts` holds, for each pass, the microseconds from the first `Opened` turn to the turn the pass started.
+    starts: Vec<u64>,
+    /// `changed` measures microseconds from the first `Opened` turn to the turn that invalidated object 4.
+    changed: Option<u64>,
+    published: u64,
+    refused: Option<u64>,
+    roll_due: bool,
+}
+
+/// Serves a warm tenure under a time ceiling of [`CEILING_US`] until `ceilings * CEILING_US` microseconds have
+/// elapsed since the first `Opened` turn. When `change_behind` is `Some(behind)`, the tenure invalidates object 4 on
+/// the first turn when `idle(&duties)` holds and at least `behind * CEILING_US` microseconds have elapsed since the
+/// first `Opened` turn. The removal appends one REMOVE record to the tenure's suffix.
+fn ceilings_of_a_warm_tenure(ceilings: u64, change_behind: Option<u64>) -> Ceilings {
+    let mut left = None;
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties(&stage, Some(policy_every(CEILING_US * 1_000)));
+        let storage = stage.storage;
+        let (mut opened, mut changed) = (None, None);
+        let (mut starts, mut running) = (Vec::new(), false);
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                if duties.open != Open::Opened {
+                    return exit;
+                }
+                let since = now - *opened.get_or_insert(now);
+                tick_fills(storage, now);
+                if !idle(&duties) && !running {
+                    starts.push(since);
+                }
+                running = !idle(&duties);
+                let due = change_behind.is_some_and(|behind| since >= behind * CEILING_US);
+                if due && changed.is_none() && !running {
+                    let mut budget = WorkBudget::new(1 << 20);
+                    let invalidated = owner.invalidate(&object_key(4), 4, &mut budget);
+                    let removed = invalidated.map(|invalidation| invalidation.removed.is_some());
+                    assert_eq!(removed, Ok(true), "object 4 is resident");
+                    changed = Some(since);
+                }
+                ended.set(since >= ceilings * CEILING_US);
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        left = Some(Ceilings {
+            starts,
+            changed,
+            published: published(&duties),
+            refused: duties.captures().refused,
+            roll_due: duties.roll_due(),
+        });
+    });
+    left.expect("the tenure served")
+}
+
+#[test]
+fn an_idle_tenure_starts_one_pass_in_sixty_ceilings_and_keeps_roll_due_clear() {
+    let left = ceilings_of_a_warm_tenure(60, None);
+    assert_eq!(
+        left.starts.len(),
+        1,
+        "the pass whose checkpoint names the tenure: {:?}",
+        left.starts
+    );
+    assert!(left.starts[0] <= CEILING_US + VIEW_US, "{:?}", left.starts);
+    assert_eq!(left.published, 1);
+    assert_eq!(left.refused, Some(0));
+    assert!(!left.roll_due);
+}
+
+#[test]
+fn one_change_after_idle_ceilings_starts_the_next_pass_within_one_ceiling() {
+    let left = ceilings_of_a_warm_tenure(12, Some(5));
+    let changed = left.changed.expect("the INVALIDATE ran");
+    assert_eq!(
+        left.starts.len(),
+        2,
+        "the first pass and the pass of the change: {:?}",
+        left.starts
+    );
+    assert!(
+        left.starts[1] > changed && left.starts[1] <= changed + CEILING_US + VIEW_US,
+        "{:?} behind {changed}",
+        left.starts
+    );
+    assert!(
+        left.starts[1] >= left.starts[0] + 5 * CEILING_US,
+        "the change waits for the fifth ceiling behind the first pass's start: {:?}",
+        left.starts
+    );
+    assert_eq!(left.published, 2);
+    assert_eq!(left.refused, Some(0));
+    assert!(!left.roll_due);
 }
 
 /// What a planted stage refusal left: `roll_due` and the refused count on the turn of the plant, the turn time the
@@ -1387,11 +1494,11 @@ fn a_panic_in_a_cycle_fails_with_its_seed_and_cycle() {
 }
 
 const PINNED: [&str; 3] = [
-    "publishing: seed 1 cycles 2: every warm load held the published cut plus the suffix; publications 4; fills 7; \
+    "publishing: seed 1 cycles 2: every warm load held the published cut plus the suffix; publications 2; fills 7; \
      removals 7; checks 24; suffix loads 1; identity ba766a5eec6969ce",
-    "publishing: seed 2 cycles 2: every warm load held the published cut plus the suffix; publications 4; fills 7; \
+    "publishing: seed 2 cycles 2: every warm load held the published cut plus the suffix; publications 2; fills 7; \
      removals 7; checks 24; suffix loads 1; identity 932e82358997f56a",
-    "publishing: 2 seeds of 2 restarts; publications 8; fills 14; removals 14; checks 48",
+    "publishing: 2 seeds of 2 restarts; publications 4; fills 14; removals 14; checks 48",
 ];
 
 /// The shard record's version in `store`.
@@ -1868,6 +1975,7 @@ fn a_proved_pass_publishes_on_the_turn_that_adopts_an_outstanding_step() {
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = step_duties_every(&stage, Some(policy_every(1_000_000)), ROUND_US);
         let (mut beside, mut run, mut longest, mut turns) = (0u32, 0u32, 0u32, 0u32);
+        let mut changed = 0;
         let ended = Cell::new(false);
         let (served, _) = stage.serve_until(
             |_, _, stop| {
@@ -1877,6 +1985,7 @@ fn a_proved_pass_publishes_on_the_turn_that_adopts_an_outstanding_step() {
             },
             |owner, now| {
                 let exit = duties.turn(owner, now);
+                change_behind(&duties, owner, &mut changed);
                 turns += 1;
                 let pass = &duties.capture.as_ref().unwrap().pass;
                 if matches!(pass, Pass::Proving { .. }) {

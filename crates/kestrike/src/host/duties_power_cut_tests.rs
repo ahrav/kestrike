@@ -3380,8 +3380,8 @@ fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_
         " 27 short of the ledger and 20 over a durable floor;",
         " 76 that changed payload bytes under a waiting two-unit write;",
         " 70 behind an acknowledged cover;",
-        " 73 ahead of the first named checkpoint and 33 behind it over a served object;",
-        " chain 8 cuts, 1 over a ledger; identity 868ff61cbde43c40",
+        " 73 ahead of the first named checkpoint and 30 behind it over a served object;",
+        " chain 8 cuts, 1 over a ledger; identity d05d6f237b6d51d5",
     ] {
         assert!(line.contains(reached), "{reached}: {line}");
     }
@@ -3399,8 +3399,8 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
         " 14 short of the ledger and 12 over a durable floor;",
         " 18 that changed payload bytes under a waiting two-unit write;",
         " 45 behind an acknowledged cover;",
-        " 46 ahead of the first named checkpoint and 18 behind it over a served object;",
-        " chain 8 cuts, 1 over a ledger; identity b320d761e4972b57",
+        " 46 ahead of the first named checkpoint and 17 behind it over a served object;",
+        " chain 8 cuts, 1 over a ledger; identity c2c809b6694016e7",
     ] {
         assert!(line.contains(reached), "{reached}: {line}");
     }
