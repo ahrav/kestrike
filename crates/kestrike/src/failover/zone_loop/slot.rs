@@ -45,7 +45,9 @@ impl Slots {
     pub(super) fn stepped(&mut self, shard: Shard, host: Host, verdict: Verdict) {
         use Reason::{Budget, OwnerNotReady, Settling};
         if let Some(clock) = (self.clocks.get_mut(&shard)).filter(|clock| clock.host == host) {
-            clock.waited |= matches!(verdict, Verdict::Wait(Settling | Budget));
+            let enrolling = clock.reached < Reached::Enrolled;
+            let settles = enrolling && verdict == Verdict::Wait(Settling);
+            clock.waited |= settles || verdict == Verdict::Wait(Budget);
             clock.unready &= verdict == Verdict::Wait(OwnerNotReady);
         }
     }
