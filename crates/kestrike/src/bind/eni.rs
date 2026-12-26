@@ -2426,6 +2426,16 @@ impl<'r> RouteWords<'r> {
     /// annotation, which may run on over further words, so the read marks
     /// such a route ([`annotated`](Self::annotated)).
     fn read(listed: &[&'r str], strict: bool) -> Option<Self> {
+        Self::read_judging(listed, strict, &mut |_| ())
+    }
+
+    /// [`read`](Self::read), which hands `judge` each word it takes as a type of service, behind `tos`, at
+    /// the word: ahead of a later word that ends the read with no route or writes over the type of service.
+    fn read_judging(
+        listed: &[&'r str],
+        strict: bool,
+        judge: &mut dyn FnMut(&'r str),
+    ) -> Option<Self> {
         let mut words = listed.iter();
         let kind = listed.first().copied().filter(|word| {
             matches!(*word, "multicast" | "local" | "broadcast" | "anycast")
@@ -2537,7 +2547,11 @@ impl<'r> RouteWords<'r> {
                     }
                     route.metric = Some(metric);
                 }
-                "tos" => route.tos = Some(*words.next()?),
+                "tos" => {
+                    let tos = *words.next()?;
+                    judge(tos);
+                    route.tos = Some(tos);
+                }
                 "onlink" => route.onlink = true,
                 "realm" => {
                     let realm = *words.next()?;
@@ -3119,13 +3133,17 @@ pub(crate) fn replay_order(route: &str) -> u8 {
     RouteWords::read(&words, false).map_or(2, |route| route.order())
 }
 
-/// Whether `ip` reads the word the recorded route `route` holds behind `tos` as a number in another form than
+/// Whether `ip` reads a word the recorded route `route` holds behind `tos` as a number in another form than
 /// `0x` and hexadecimal digits, on a host whose files of `rt_dsfield` name the types of service `named`
-/// ([`names::respells_number`]).
+/// ([`names::respells_number`]). Each such word is judged where the route's read takes it, whatever the read
+/// makes of the words behind it.
 pub(crate) fn respells_tos(route: &str, named: &std::collections::BTreeMap<Vec<u8>, u32>) -> bool {
     let words: Vec<&str> = route.split_whitespace().collect();
-    (RouteWords::read(&words, false).and_then(|route| route.tos))
-        .is_some_and(|tos| names::respells_number(tos, named))
+    let mut respelled = false;
+    RouteWords::read_judging(&words, false, &mut |tos| {
+        respelled |= names::respells_number(tos, named);
+    });
+    respelled
 }
 
 /// What a release reads of the host's IPv4 routes between its replay of the
