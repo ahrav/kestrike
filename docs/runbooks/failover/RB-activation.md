@@ -437,8 +437,8 @@ the deployment runs on AArch64.
   phase `recovering` or `withdrawn`, where it classes the shard `recovering` or `withdrawn` unless a hold or a
   survey state of the shard classes it `blocked`
   ([RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). An entry that reads
-  `unsupported` in phase `starting`, `standby` or `closing` would class the shard the same way, and no row reads
-  it. No code of this tree publishes such an entry, and it is none of the five: a change whose build can publish
+  `unsupported` in phase `starting`, `standby` or `closing` would class the shard the same way, and no row reads it. The host code builds one in phase `closing`,
+  under a closed authority, and hands it over as its incarnation ends; it builds none in phase `starting` or `standby`. It is none of the five: a change whose build can publish
   one names a row or a monitor for it, or the gate stays closed. Of the five rows, two read an entry that code of
   this tree publishes. `owner-stalled` reads a serving owner's entry: the serving duties publish it, and the host
   agent seals it. `retirement-parked-fresh` reads the entry of a fresh acquisition's retirement request: its park
@@ -454,8 +454,8 @@ the deployment runs on AArch64.
   behind a report that omits the entry or carries it under another role or with another exit label or none, and
   raises nothing more for a second successor whose entry reads the label on the next report, which continues the
   run ([RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A firing on a serving
-  successor's entry reports a fault a rerun cured; it is no alarm for a bring-up that keeps
-  faulting, whose own entry no code of this tree publishes, and that state keeps the gate closed until a build
+  successor's entry reports a fault a rerun cured; it is no alarm for a bring-up that keeps faulting: the host code builds the entry of a bring-up that ends on a
+  setup fault and hands it over as the bring-up ends, the supervisor that hands such a status to a host agent ships on no tree, and that state keeps the gate closed until a build
   seals that entry. A row opens its procedure only where the alarm evaluator the deployment runs evaluates it.
   `owner-stalled` is the one row under the condition `flat`, which a reader of the catalog's conditions as they
   stood before it does not hold, and the catalog's `version` reads 1 with and without the condition, so the
