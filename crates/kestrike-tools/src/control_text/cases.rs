@@ -14,7 +14,7 @@ use crate::classes::{SPACE, compiled, word_edges};
 use crate::rust_text::code;
 
 use super::declarations::{blank, inline_modules, visibility};
-use super::generated::{attributed, starts_item};
+use super::generated::{KEYWORDS, attributed, starts_item};
 use super::items::listed_name;
 use super::roots::LIMIT;
 
@@ -67,6 +67,18 @@ static PATH_HEAD: LazyLock<Regex> = LazyLock::new(|| {
 
 /// A `let` statement at the start of masked input.
 static LET: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\Alet{SPACE}")));
+
+/// The plain path at the start of masked `text` with what opens behind it, as
+/// [`PATH_HEAD`] reads them; `None` where the path's first segment is a keyword other than
+/// `crate`, `self` and `super`, which open a path. Such a keyword ahead of a `(` opens a
+/// loop, a `match` or a restricted visibility and no call: behind the block or in the item
+/// it opens, a statement that binds a name can stand with no `;` between them.
+fn path_head(text: &str) -> Option<regex::Captures<'_>> {
+    let head = PATH_HEAD.captures(text)?;
+    let first = head[1].trim_start_matches("::").split("::").next()?;
+    let opens = ["crate", "self", "super"].contains(&first) || !KEYWORDS.contains(&first);
+    opens.then_some(head)
+}
 
 static WORD_CASES: LazyLock<Regex> = LazyLock::new(|| compiled(r"\bCASES\b"));
 
@@ -332,10 +344,12 @@ pub(crate) fn table_place(text: &str) -> Result<Place, String> {
 /// The paths of the call resolve from the root only where the body binds no name of its
 /// own, so every other statement of the body is one of two forms that bind none a path
 /// could resolve to: a `let`, which binds values alone, and an expression that opens with
-/// a plain path and its call or a method call on it. An import, an item, a macro's call,
-/// a block and an attributed statement are refused, since each can give the table's path
-/// or the callee's another meaning. A callee of one segment is a value's name, which a
-/// `let` can bind, so it stands once in the body.
+/// a plain path and its call or a method call on it, where the path opens with no keyword
+/// but `crate`, `self` or `super`. An import, an item, a macro's call, a block and an
+/// attributed statement are refused, since each can give the table's path or the callee's
+/// another meaning. A callee of one segment is a value's name, which a `let` can bind, so
+/// it stands once in the body, and the body's code is ASCII: the build reads a name in its
+/// normal form, in which U+212A spells `K`.
 ///
 /// # Errors
 ///
@@ -381,14 +395,14 @@ pub(crate) fn table_dispatch(main: &str, modules: &[String]) -> Result<String, S
     let statements = parts(&masked, body.start, body.end, b';');
     let binds_none = |&(from, to): &(usize, usize)| {
         let written = masked[from..to].trim_start();
-        (from..to).contains(&at) || LET.is_match(written) || PATH_HEAD.is_match(written)
+        (from..to).contains(&at) || LET.is_match(written) || path_head(written).is_some()
     };
     if !statements.iter().all(binds_none) {
         return Err(unread());
     }
     let (mut from, mut to) = holding(statements).ok_or_else(unread)?;
     loop {
-        let callee = PATH_HEAD.captures(&masked[from..to]).ok_or_else(unread)?;
+        let callee = path_head(&masked[from..to]).ok_or_else(unread)?;
         let (called, opener) = (&callee[1], &callee[2]);
         let open = from + callee.get_match().end() - 1;
         if opener != "(" || group_end(&masked, open) != Some(to) {
@@ -403,7 +417,9 @@ pub(crate) fn table_dispatch(main: &str, modules: &[String]) -> Result<String, S
         let within = &masked[body.clone()];
         let places = within.match_indices(called);
         let places = places.filter(|&(at, _)| word_edges(within, at, at + called.len()));
-        if !called.contains("::") && places.count() != 1 {
+        // The build compares names in their normal form, so a name outside ASCII can spell
+        // the callee in other bytes than its own.
+        if !called.contains("::") && (places.count() != 1 || !within.is_ascii()) {
             return Err(unread());
         }
         return Ok(called.to_owned());
@@ -997,9 +1013,12 @@ mod tests {
     /// of its own. A statement of the body, other than the one that passes the table, is a
     /// `let` or opens with a plain path and its call or its method call: an import, an item,
     /// a macro's call, a block and an attributed statement can each give the table's path
-    /// or the callee's another meaning, and a body that holds one passes no table. A `let`
-    /// binds a value alone, so it stands beside a path of two segments, and a callee of one
-    /// segment stands once in the body: a second place can bind it.
+    /// or the callee's another meaning, and a body that holds one passes no table, ahead of
+    /// the call or behind it. A keyword and a `(` open no call: behind a loop or a `match`,
+    /// and in an item of a restricted visibility, an import stands with no `;` ahead of it.
+    /// A `let` binds a value alone, so it stands beside a path of two segments, and a
+    /// callee of one segment stands once in the body: a second place can bind it, and so
+    /// can a name that the build reads as the callee's and that is written in other bytes.
     #[test]
     fn a_main_whose_body_can_bind_a_name_of_its_call_passes_no_table() {
         let cases = ["cases".to_owned()];
@@ -1024,22 +1043,33 @@ mod tests {
             "if cold() { warm(); }",
             "unsafe { rebind() }",
             "{ prepare(); }",
+            "for (at, part) in parts() {} use crate::other as cases;",
+            "match (cold(), warm()) { _ => {} } use crate::other as cases;",
+            "pub(crate) use crate::other as cases;",
         ];
-        assert_eq!(bound.map(passes), [false; 14], "{bound:?}");
+        assert_eq!(bound.map(passes), [false; 17], "{bound:?}");
+        let behind = format!("{call}\n    use crate::other as cases;");
+        assert!(table_dispatch(&main(&behind), &cases).is_err());
         let plain = [
             "let args: Vec<String> = std::env::args().skip(1).collect();",
             "let (mut out, mut err) = (std::io::stdout(), std::io::stderr());",
             "crate::storage::INLINE_RECOVERY.with(|inline| inline.set(true));",
+            "self::prepare(1, 2);",
             "prepare(1, 2);",
             "let cases = 1;",
             "let ready = { use crate::other as cases; cases::READY };",
         ];
-        assert_eq!(plain.map(passes), [true; 6], "{plain:?}");
+        assert_eq!(plain.map(passes), [true; 7], "{plain:?}");
         let lone = |body: &str| table_dispatch(&main(body), &[]).is_ok();
         assert!(lone("let args = args();\n    run(&args, &CASES);"));
         assert!(!lone("let run = decoy;\n    run(&CASES);"));
         assert!(!lone("let (run, rest) = decoys();\n    run(&CASES);"));
         assert!(!lone("prepare(run);\n    run(&CASES);"));
+        assert!(!lone("pub(crate) use crate::other::*;\n    run(&CASES);"));
+        assert!(lone("let other = decoy;\n    runKernel(&CASES);"));
+        assert!(!lone(
+            "let run\u{212a}ernel = decoy;\n    runKernel(&CASES);"
+        ));
     }
 
     /// The module around a table is named by the whole identifier its header writes, as
