@@ -17,7 +17,8 @@ pub enum Grade {
     Healthy { full: bool },
     /// A takeover by the serving host, a refused restart, a hold, a withdrawal other than the planned one, or a warm
     /// load that ended refused or reports slot damage, a damaged suffix or omitted entries; `grade` tests these before
-    /// basic evidence.
+    /// basic evidence, behind the final entry of a hold on a `collided` or `metadata-failed` load, which grades
+    /// [`Grade::Inconclusive`] whatever its account reports.
     Unhealthy(Reason),
     /// Evidence is missing, stale or short of basic evidence.
     Inconclusive,
@@ -27,15 +28,17 @@ pub enum Grade {
 /// recovery at the record's tenure, above the admitted one, grades [`Reason::Takeover`] before any evidence is read:
 /// a restart's host and a planned transfer's target each reach their tenure by a restart of their own. So does a
 /// transfer's target that serves at the tenure one above the admitted one: the planned transfer writes that tenure
-/// unactivated and its target serves only from its own bump.
+/// unactivated and its target serves only from its own bump. The final entry of a hold on a `collided` or
+/// `metadata-failed` load ([`VolumeEntry::held_unrefused_load`]) grades [`Grade::Inconclusive`] ahead of both, as a
+/// report with no entry of the shard does.
 ///
 /// Basic evidence requires the record to match the admitted generation, reach the admitted attempt count plus one for
 /// a restart and plus two for a transfer (its write and its target's own bump), and name
 /// the serving host as owner and a standby that `standby_of` accepts; the serving host's fresh report to name the
-/// target digest and hold the owner entry at the record's tenure, serving with nothing withheld, no refusal, no
-/// withdrawal and a nonzero served count; that report to carry another boot or a higher sequence than `action.seen`;
-/// and the observation window since admission to have passed. Full evidence adds a checkpoint in the
-/// record whose session matches `tenure(record)`.
+/// target digest and hold the owner entry at the record's tenure, in present service ([`VolumeEntry::in_service`])
+/// with nothing withheld, no refusal, no withdrawal and a nonzero served count; that report to carry another boot or
+/// a higher sequence than `action.seen`; and the observation window since admission to have passed. Full evidence
+/// adds a checkpoint in the record whose session matches `tenure(record)`.
 ///
 /// A healthy grade releases a restart. It releases a transfer only beside two readings the gate keeps across ticks:
 /// the outgoing owner's reported exit and the target's lineage recovery ([`graded`]), which tell the transfer from
@@ -46,7 +49,8 @@ pub fn grade(action: &Action, observation: &Observation<'_>, bounds: &Bounds) ->
 
 /// [`grade`], and whether the same tick shows a transfer's target at the tenure of its own bump by a completed
 /// lineage recovery (`recovered`). One reading of the record and of the serving host's entry gives both, and a
-/// tick without that reading shows no such recovery. It is inlined into its two callers, so [`grade`] computes
+/// tick without that reading, or whose entry is the final entry of a hold on a `collided` or `metadata-failed`
+/// load, shows no such recovery. It is inlined into its three callers, so [`grade`] computes
 /// the grade alone.
 #[inline(always)]
 pub(crate) fn graded(
@@ -91,6 +95,11 @@ pub(crate) fn graded(
     let Some(entry) = entry_of(report, record) else {
         return (Grade::Inconclusive, false);
     };
+    // The final entry of a hold on a collided or metadata-failed load grades as a report with no entry of the shard
+    // does: it shows no recovery of a transfer's target, no takeover and no load damage.
+    if entry.held_unrefused_load() {
+        return (Grade::Inconclusive, false);
+    }
     let lineage = recovered(action, record, entry);
     if took_over(action, serving, record, entry) {
         return (Grade::Unhealthy(Reason::Takeover), lineage);
@@ -114,7 +123,7 @@ pub(crate) fn graded(
         && record.owner == serving
         && built(report, action)
         && entry.role == Some(RecordedRole::Owner)
-        && entry.serving == Some(Serving::Serving)
+        && entry.in_service()
         && !entry.withheld
         && entry.refusal.is_none()
         && entry.withdrawal.is_none()
@@ -148,7 +157,9 @@ pub(crate) fn graded(
 /// - It is a transfer's target and serves while the record stands one attempt above the admitted count. The planned
 ///   transfer writes that tenure unactivated and the target serves from its own bump one higher, so service there
 ///   is the standby's takeover whatever kind the entry reports. A restart's own bump ends on that count, so service
-///   there names no takeover by a restart's host.
+///   there names no takeover by a restart's host. The state is read whatever phase the entry reports: on that
+///   tenure it is a witness of past service, which a park behind it keeps, and present service
+///   ([`VolumeEntry::in_service`]) is not what this reading asks.
 ///
 /// Elsewhere the kind is the only reading: an entry that reports no kind, or the kind of a restart the serving host
 /// ran after its takeover, grades as the action's serving host does.

@@ -75,7 +75,7 @@ impl Withhold {
 
     /// The latest peer read time, `None` with no peer input or no heartbeat carrying a read age.
     pub fn peer(&mut self, read_at: Option<u64>) {
-        self.peer_read_at = read_at;
+        self.peer_read_at = read_at.and_then(|at| self.peer_read_at.max(Some(at)));
     }
 
     #[cfg(test)]
