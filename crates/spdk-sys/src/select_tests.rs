@@ -2152,6 +2152,19 @@ fn built_at(root: &Path, dir: &Path, prefix: &Path, midr: Option<&[u8]>) -> Buil
 }
 
 fn built_as(root: &Path, dir: &Path, prefix: &Path, midr: Option<&[u8]>, start: &Start) -> Built {
+    built_under(root, dir, prefix, midr, start, "")
+}
+
+/// `env --default-signal` resets the dispositions named by a nonempty `signals`, so Bash can trap signals
+/// the test process ignores.
+fn built_under(
+    root: &Path,
+    dir: &Path,
+    prefix: &Path,
+    midr: Option<&[u8]>,
+    start: &Start,
+    signals: &str,
+) -> Built {
     let stub = root.join("stub");
     let register = dir.join("midr_el1");
     if let Some(midr) = midr {
@@ -2169,12 +2182,15 @@ fn built_as(root: &Path, dir: &Path, prefix: &Path, midr: Option<&[u8]>, start: 
         _ => {}
     }
     std::os::unix::fs::symlink(dir, &words).unwrap();
+    let text = r#"source "$0" normalize && MIDR_EL1=$1 && build "$2""#;
+    let through = r#"exec env "--default-signal=$0" bash "$@""#;
     let mut command = bash(&stub);
+    if signals.is_empty() {
+        command.args(["-c", text]);
+    } else {
+        command.args(["-c", through, signals, "-c", text]);
+    }
     command
-        .args([
-            "-c",
-            r#"source "$0" normalize && MIDR_EL1=$1 && build "$2""#,
-        ])
         .arg(&start.script)
         .arg(&register)
         .arg(prefix)
@@ -3784,6 +3800,12 @@ fn entries(directory: &Path) -> Vec<OsString> {
     names
 }
 
+/// `mktemp -d` uses the `tmp.` prefix by default.
+fn scratch_left(root: &Path) -> Vec<OsString> {
+    let made = |name: &OsString| name.to_string_lossy().starts_with("tmp.");
+    entries(root).into_iter().filter(made).collect()
+}
+
 /// The tool judges the directory PREFIX names ahead of the clone and prints its device and inode.
 /// Where a link of PREFIX names another directory by the time of the install, the build stops
 /// with both directories as they stood: `make install` writes to a stage of the build's own tree,
@@ -4125,15 +4147,14 @@ fn a_hangup_that_reaches_the_cleanup_leaves_no_scratch_tree() {
         "the build removes its tree with one `rm`: {}",
         built.stderr
     );
-    let left: Vec<OsString> = entries(root)
-        .into_iter()
-        .filter(|name| name.to_string_lossy().starts_with("tmp."))
-        .collect();
+    let left = scratch_left(root);
     assert!(left.is_empty(), "the scratch root holds {left:?}");
 }
 
+/// The shell that runs `build` starts with HUP, INT and TERM at their default action. The stand-in `make`
+/// of the `ignoring` row ignores TERM so the test can check that the build takes at least 5 seconds.
 #[test]
-fn a_term_of_the_shell_that_runs_the_build_ends_the_job_and_installs_nothing() {
+fn a_signal_of_the_shell_that_runs_the_build_ends_the_job_and_installs_nothing() {
     let tree = Tree::new("install-term");
     let root = &tree.0;
     let stub = root.join("stub");
@@ -4148,23 +4169,40 @@ fn a_term_of_the_shell_that_runs_the_build_ends_the_job_and_installs_nothing() {
                 shell=$PPID\n\
                 while [ \"$(cat \"/proc/$(up \"$shell\")/comm\")\" = bash ]; do shell=$(up \"$shell\"); done\n\
                 echo $$ > \"$TMPDIR/words/make-pid\"\n\
-                kill -TERM \"$shell\"\n\
-                for _ in $(seq 200); do [ -d \"/proc/$shell\" ] || break; sleep 0.05; done\n";
-    let line = "install.sh: the signal TERM stops the build";
-    for (case, at, steps) in [
-        ("compile", "-j1", "-j1\n"),
-        ("install", "install", "-j1\ninstall\n"),
+                kill -s \"$(cat \"$TMPDIR/words/signal\")\" \"$shell\"\n\
+                for _ in $(seq 200); do [ -d \"/proc/$shell\" ] || break; sleep 0.05; done\n\
+                echo > \"$TMPDIR/words/outlived\"\n";
+    for (case, signal, code, at, steps) in [
+        ("compile", "TERM", 143, "-j1", "-j1\n"),
+        ("install", "TERM", 143, "install", "-j1\ninstall\n"),
+        ("hangup", "HUP", 129, "-j1", "-j1\n"),
+        ("interrupt", "INT", 130, "install", "-j1\ninstall\n"),
+        ("ignoring", "TERM", 143, "-j1", "-j1\n"),
     ] {
         let dir = root.join(case);
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("at"), at).unwrap();
+        std::fs::write(dir.join("signal"), signal).unwrap();
+        let ignoring = case == "ignoring";
+        let kill = match ignoring {
+            true => std::format!("trap '' TERM\n{kill}"),
+            false => kill.to_string(),
+        };
         std::fs::write(dir.join("kill"), kill).unwrap();
-        let built = built_at(root, &dir, &dir.join("prefix"), None);
+        let (prefix, start) = (dir.join("prefix"), Start::plain());
+        let began = std::time::Instant::now();
+        let built = built_under(root, &dir, &prefix, None, &start, "HUP,INT,TERM");
+        let took = began.elapsed();
         if unlisted(root, &built.stderr) {
             return;
         }
-        assert_eq!(built.code, Some(143), "{case}: {}", built.stderr);
-        assert!(built.stderr.contains(line), "{case}: {}", built.stderr);
+        let line = std::format!("install.sh: the signal {signal} stops the build");
+        assert_eq!(built.code, Some(code), "{case}: {}", built.stderr);
+        assert!(built.stderr.contains(&line), "{case}: {}", built.stderr);
+        assert!(
+            !ignoring || took >= std::time::Duration::from_secs(5),
+            "{case}: the build ended {took:?} behind its start, ahead of 50 probes 0.1 seconds apart"
+        );
         assert_eq!(
             read_if_present(&dir.join("steps")).as_deref(),
             Some(steps),
@@ -4177,19 +4215,93 @@ fn a_term_of_the_shell_that_runs_the_build_ends_the_job_and_installs_nothing() {
         let state = stat.as_deref().and_then(|stat| stat.rsplit_once(") "));
         let ended = state.is_none_or(|(_, state)| state.starts_with('Z'));
         assert!(
-            !make.is_empty() && ended,
+            !make.is_empty() && ended && read_if_present(&dir.join("outlived")).is_none(),
             "{case}: the stand-in make `{make}` runs behind the build's exit"
         );
         assert!(
             !built.prefix.exists() || entries(&built.prefix).is_empty(),
             "{case}: PREFIX holds an entry made behind the signal"
         );
-        let left: Vec<OsString> = entries(root)
-            .into_iter()
-            .filter(|name| name.to_string_lossy().starts_with("tmp."))
-            .collect();
+        let left = scratch_left(root);
         assert!(left.is_empty(), "{case}: the scratch root holds {left:?}");
     }
+}
+
+#[test]
+fn a_step_of_the_build_s_job_that_fails_behind_a_staged_entry_ends_the_build_at_its_status() {
+    let tree = Tree::new("install-failed-step");
+    let root = &tree.0;
+    let (stub, dir) = (root.join("stub"), root.join("case"));
+    let prefix = dir.join("prefix");
+    for made in [&stub, &prefix] {
+        std::fs::create_dir_all(made).unwrap();
+    }
+    let staging = "find \"$stage\" -type f -printf '%f\\n' > \"$TMPDIR/words/staged\"\nexit 7\n";
+    build_stubs(
+        &stub,
+        HONORING_CONFIGURE,
+        &std::format!("{HONORING_MAKE}{staging}"),
+    );
+    let built = built_at(root, &dir, &prefix, None);
+    if unlisted(root, &built.stderr) {
+        return;
+    }
+    assert_eq!(
+        read_if_present(&dir.join("staged")).as_deref(),
+        Some("libspdk_stub.a\n"),
+        "the failing step staged no archive: {}",
+        built.stderr
+    );
+    assert_eq!(built.code, Some(7), "{}", built.stderr);
+    assert!(
+        entries(&prefix).is_empty(),
+        "PREFIX holds an entry of a build whose job failed"
+    );
+    let left = scratch_left(root);
+    assert!(left.is_empty(), "the scratch root holds {left:?}");
+}
+
+/// The stand-in `pkg-config` names the core of one of the checkout's install records, so `record` makes
+/// its scratch directory before it refuses that record's target line.
+#[test]
+fn a_hangup_that_reaches_the_cleanup_of_record_leaves_no_scratch_directory() {
+    let tree = Tree::new("record-cleanup-hangup");
+    let root = &tree.0;
+    let (stub, prefix) = (root.join("stub"), root.join("prefix"));
+    let share = prefix.join("share/spdk-sys");
+    for made in [&stub, &prefix.join("include"), &share] {
+        std::fs::create_dir_all(made).unwrap();
+    }
+    let target = std::format!("{}-unknown-linux-gnu-", std::env::consts::ARCH);
+    let installs = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/generated/installs");
+    let named = |name: OsString| name.to_str()?.strip_prefix(&target).map(str::to_string);
+    let core = entries(&installs).into_iter().find_map(named).unwrap();
+    let flags = std::format!(
+        "case \"$*\" in\n  --cflags*) echo \"-I$STUB_PREFIX/include -mcpu={core}\" ;;\n  \
+         --variable=includedir*) echo \"$STUB_PREFIX/include\" ;;\nesac\n"
+    );
+    executable(&stub, "pkg-config", &flags);
+    let hangup = "printf 'rm\\n' >> \"$(dirname \"$0\")/removals\"\nkill -HUP $$\nPATH=${PATH#*:} exec rm \"$@\"\n";
+    executable(&stub, "rm", hangup);
+    let (spdk, dpdk) = (pinned("SPDK_COMMIT"), pinned("DPDK_COMMIT"));
+    let source = std::format!("Source: SPDK {spdk} DPDK {dpdk}\n");
+    std::fs::write(share.join("build.txt"), source).unwrap();
+    let through = r#"exec env --default-signal=HUP bash "$0" record "$1""#;
+    let mut record = bash(&stub);
+    record.args(["-c", through]).arg(script()).arg(&prefix);
+    let recorded = record.env("STUB_PREFIX", &prefix).output().unwrap();
+    let stderr = String::from_utf8_lossy(&recorded.stderr);
+    assert!(
+        stderr.contains(", not this install's `Target: "),
+        "record stops at another line than the record's target line: {stderr}"
+    );
+    assert_eq!(
+        read_if_present(&stub.join("removals")).as_deref(),
+        Some("rm\n"),
+        "record removes its scratch directory with one `rm`: {stderr}"
+    );
+    let left = scratch_left(root);
+    assert!(left.is_empty(), "the scratch root holds {left:?}");
 }
 
 /// `configure` must receive the `LDFLAGS` value recorded in `build-inputs.txt` even when
