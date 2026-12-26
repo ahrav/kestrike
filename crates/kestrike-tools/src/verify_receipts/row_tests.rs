@@ -10,28 +10,35 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 
-use super::super::admit::Checkout;
+use super::super::admit::{Checkout, INVENTORY, WORKFLOW};
 use super::super::arguments::{KEYED, parse};
 use super::super::checker::{Checker, QUINT};
 use super::super::command::judged;
 use super::super::evidence::named;
 use super::super::pointer::WORKSPACE;
-use super::super::pointer_links::{Judge, Selection};
+use super::super::pointer_links::{Judge, Selection, judge_of};
 use super::super::pointer_sides::Tree;
+use super::super::quint_cases::Runner;
+use super::super::quint_declaration::QuintDeclaration;
+use super::super::row_copy_tests::Temporary;
 use super::super::row_loom::LOOM;
 use super::super::row_receipt::Outcome;
-use super::super::row_tlc::TLC;
+use super::super::row_tlc::{TLC, Tlc};
 use super::super::row_workspace::Workspace;
+use super::super::starts::Starts;
+use super::super::unheld::LANE_SCRIPT;
 use super::super::values::said;
 use super::{
     ARMS, Fault, Mutant, Run, Verdict, asked, commit, live, refusal, reported, searched, stated,
     unnamed,
 };
 use crate::args::{Parsed, Values};
-use crate::environ::Environ;
+use crate::environ::{self as environment, Environ};
 use crate::json::{self, Text, Value};
 use crate::measurement_frame::tracked_tree::{self, environ, git, repository};
+use crate::ownership::foreign_toolchain_paths;
 use crate::paths::tests::Scratch;
+use crate::temp_dir::make_temp_dir;
 
 /// An inventory of three packages: one with a library, a binary and an integration test, one
 /// whose name holds a `-`, and one that lists an integration test of the first one's name.
@@ -634,4 +641,180 @@ fn a_credited_or_mismatched_verdict_states_the_arm_s_search_and_no_other_outcome
         let reason = refused.err().expect("no verdict").reason().to_string();
         assert_eq!(reason, "the lane run states no effective search");
     }
+}
+
+/// The refusal names the missing row member or identifies `mutant.old` or `mutant.new` as
+/// the field containing a line feed.
+#[test]
+fn a_row_is_refused_with_the_name_of_each_member_it_lacks_or_that_holds_two_lines() {
+    let judge = "scripts/tool.sh verify-receipts row --ledger l.json --row r --job workspace --record unit-one";
+    let asked = judge_of(judge).expect("a judge of the form");
+    let row = |members: &str| {
+        let doc = format!(r#"{{"rows": [{{"id": "r", "judge": "{judge}"{members}}}]}}"#);
+        json::parse(&doc).expect("the ledger is JSON")
+    };
+    let refused = |members: &str| match stated(&row(members), &asked) {
+        Ok(_) => panic!("a row with the members `{members}` was read"),
+        Err(refused) => refused.reason().to_string(),
+    };
+    let mutant = r#""mutant": {"path": "t.rs", "old": "a", "new": "b", "expect": "c"}"#;
+    let whole = format!(r#", "statement": {{"path": "s.md"}}, {mutant}"#);
+    let form = "a row holds statement.path and mutant.path, each a path below the top with no white space in it, and the texts mutant.old, mutant.new and mutant.expect";
+    for (members, lacked) in [
+        (
+            String::new(),
+            "statement.path, mutant.path, mutant.old, mutant.new, mutant.expect",
+        ),
+        (
+            r#", "statement": {"path": "s.md"}"#.to_owned(),
+            "mutant.path, mutant.old, mutant.new, mutant.expect",
+        ),
+        (
+            format!(r#", "statement": "s.md", {mutant}"#),
+            "statement.path",
+        ),
+        (
+            format!(r#", "statement": {{"path": "/s.md"}}, {mutant}"#),
+            "statement.path",
+        ),
+        (
+            format!(r#", "statement": {{"path": "my s.md"}}, {mutant}"#),
+            "statement.path",
+        ),
+        (whole.replace(r#""t.rs""#, r#""../t.rs""#), "mutant.path"),
+        (
+            whole.replace(r#""expect""#, r#""expected""#),
+            "mutant.expect",
+        ),
+        (whole.replace(r#""c""#, "7"), "mutant.expect"),
+        (
+            whole.replace(r#""old": "a", "new": "b""#, r#""old": 1"#),
+            "mutant.old, mutant.new",
+        ),
+    ] {
+        assert_eq!(
+            refused(&members),
+            format!("the row r lacks {lacked}: {form}")
+        );
+    }
+    for (member, two_lines) in [
+        ("mutant.old", whole.replace(r#""a""#, r#""a\nA""#)),
+        ("mutant.new", whole.replace(r#""b""#, r#""b\n""#)),
+    ] {
+        assert_eq!(
+            refused(&two_lines),
+            format!(
+                "the row r holds a mutant whose {member} holds a line feed: a mutant is one line"
+            )
+        );
+    }
+    for (slip, said) in [
+        (
+            whole.replace(r#""a""#, r#""""#),
+            "mutant.old is empty, which stands once in no file",
+        ),
+        (
+            whole.replace(r#""b""#, r#""a""#),
+            "mutant.new is its mutant.old, so it changes nothing",
+        ),
+    ] {
+        assert_eq!(
+            refused(&slip),
+            format!("the row r holds a mutant whose {said}")
+        );
+    }
+    let doc = row(&whole);
+    let Ok((statement, mutant, assumed)) = stated(&doc, &asked) else {
+        panic!("a row that holds the five members was refused");
+    };
+    let read = (
+        statement,
+        mutant.path,
+        mutant.old,
+        mutant.new,
+        mutant.expect,
+    );
+    assert_eq!(read, ("s.md", "t.rs", "a", "b", "c"));
+    assert!(assumed.is_empty(), "{assumed:?}");
+}
+
+#[test]
+fn a_tlc_run_with_no_receipt_and_no_report_says_how_its_first_step_ended() {
+    const PINS: &[u8] = b"env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\"\n";
+    const LANE: &[u8] =
+        b"mkdir -p \"$EVIDENCE\"\necho 'tlc: the cache holds no tla2tools.jar' >&2\nexit 1\n";
+    let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let inventory = fs::read(own.join(INVENTORY)).expect("the checkout's inventory reads");
+    let files: [(&str, &[u8]); 3] = [
+        (WORKFLOW, PINS),
+        (LANE_SCRIPT, LANE),
+        (INVENTORY, &inventory),
+    ];
+    let repository = repository("row-tlc-no-receipt", &files);
+    let top = repository.0.as_path();
+    let head = tracked_tree::commit(top, "a commit");
+    let beside = std::env::current_exe().expect("the test executable's path");
+    let beside = beside.parent().expect("the executable's directory");
+    let scratch = make_temp_dir("row-tlc-tmp-", beside).expect("a directory beside it");
+    let scratch = Temporary(scratch);
+    if !foreign_toolchain_paths(&scratch.0)
+        .expect("the directory's owners read")
+        .is_empty()
+    {
+        return;
+    }
+    let programs = Scratch::new("row-tlc-programs");
+    let cargo = programs.0.join("cargo");
+    fs::write(&cargo, "#!/bin/sh\necho '{}'\n").expect("the stand-in Cargo is written");
+    let run_by_all = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&cargo, run_by_all).expect("the stand-in Cargo is executable");
+    let mut environ = environ();
+    let mut path = programs.0.clone().into_os_string();
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap_or_default());
+    environment::set(&mut environ, "PATH", path);
+    environment::set(&mut environ, "TMPDIR", scratch.0.clone().into());
+    let checkout = Checkout {
+        top,
+        quint: Runner::new(Starts::own(top)),
+        declaration: QuintDeclaration::new(top),
+        catalog: Value::Null,
+        inventory: Value::Null,
+        fuzz: Vec::new(),
+        qualified: Vec::new(),
+    };
+    let judge = Judge {
+        ledger: "verification/e/ledger.json",
+        project: None,
+        row: "r",
+        job: TLC,
+        module: Some("pr"),
+        selection: Selection::Record("a-record"),
+    };
+    let run = Run {
+        top,
+        environ: &environ,
+        checkout: &checkout,
+        commit: &head,
+        side: Tree::new(top, &environ).at(&head),
+        judge: &judge,
+        mutant: Mutant {
+            path: "",
+            old: "",
+            new: "",
+            expect: "",
+        },
+        reported: None,
+    };
+    let Err(fault) = live(&run, &Tlc, None, &[], false) else {
+        panic!("a run that left no receipt was judged");
+    };
+    let reason = fault.reason().to_string();
+    let first = "receipt.json'; the lane's first step ended its error stream with: \"tlc: the cache holds no tla2tools.jar\"";
+    assert!(
+        fault.class() == "Crash" && reason.starts_with("unreadable ") && reason.ends_with(first),
+        "{fault}"
+    );
+    let copies = fs::read_dir(&scratch.0).expect("the temporary directory lists");
+    assert_eq!(copies.count(), 0, "the run leaves no scratch copy");
 }

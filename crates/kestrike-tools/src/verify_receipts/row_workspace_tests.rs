@@ -14,8 +14,8 @@ use super::super::row_copy_tests::Temporary;
 use super::super::unheld::LANE_SCRIPT;
 use super::{
     Attempt, Ended, HOMES, Held, JOBS, LINE_BOUNDS, PINS, PROFILE, RECIPE, REQUIRE_BODY, Rerun,
-    STREAM_LIMIT, THREADS, borne, built, child, children, failed, halt, held, inherited, pinned,
-    settled, stored, unrerunnable, worded,
+    STREAM_LIMIT, THREADS, borne, built, child, children, failed, first_ended, halt, held,
+    inherited, pinned, settled, stored, unrerunnable, worded,
 };
 use crate::environ;
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
@@ -1631,4 +1631,43 @@ fn a_record_s_test_is_rerun_in_the_one_target_of_its_package_that_bears_the_inve
         let reason = reason.reason().to_string();
         assert!(reason.starts_with(&why), "{package} {own}: {reason}");
     }
+}
+
+/// The reader reports a missing error stream or a link as unread.
+#[test]
+fn the_first_step_s_error_stream_is_told_by_its_last_line_or_as_empty_or_as_unread() {
+    let scratch = Directory::new("row-first-step");
+    let stream = scratch.0.join("lane-0.stderr");
+    let ended = "the lane's first step ended its error stream with: ";
+    fs::write(
+        &stream,
+        "the lane starts\nline 594: X: unbound variable\r\n \n\n",
+    )
+    .expect("the stream is written");
+    assert_eq!(
+        first_ended(&scratch.0),
+        format!("{ended}\"line 594: X: unbound variable\"")
+    );
+    fs::write(&stream, format!("a line\n{}\n", "x".repeat(300))).expect("a long line is written");
+    assert_eq!(
+        first_ended(&scratch.0),
+        format!("{ended}\"{}\" and 44 more bytes", "x".repeat(256))
+    );
+    for blank in ["", " \n\t\n"] {
+        fs::write(&stream, blank).expect("a blank stream is written");
+        assert_eq!(
+            first_ended(&scratch.0),
+            "the lane's first step wrote nothing to its error stream"
+        );
+    }
+    let unread = "the error stream of the lane's first step could not be read: ";
+    fs::remove_file(&stream).expect("the stream is removed");
+    let absent = first_ended(&scratch.0);
+    assert!(absent.starts_with(unread), "{absent}");
+    let elsewhere = scratch.0.join("elsewhere.txt");
+    fs::write(&elsewhere, "a line of another file\n").expect("a file beside it is written");
+    std::os::unix::fs::symlink(&elsewhere, &stream).expect("a link stands at the stream's name");
+    let linked = first_ended(&scratch.0);
+    assert!(linked.starts_with(unread), "{linked}");
+    assert!(!linked.contains("a line of another file"), "{linked}");
 }

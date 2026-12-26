@@ -648,8 +648,8 @@ native_pc() {
 
 pins() {
   local header spdk dpdk
-  [[ :$SPDK_PKG_CONFIG_PATH: != *:[!/]* ]] \
-    || fail "SPDK_PKG_CONFIG_PATH is \`$SPDK_PKG_CONFIG_PATH\`; each of its entries must be an absolute path"
+  [[ :${SPDK_PKG_CONFIG_PATH-}: != *:[!/]* ]] \
+    || fail "SPDK_PKG_CONFIG_PATH is \`${SPDK_PKG_CONFIG_PATH-}\`; each of its entries must be an absolute path"
   target_dir
   # SPDK installs its headers under the bundled DPDK's prefix, and only
   # libdpdk's metadata names the include directory.

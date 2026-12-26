@@ -85,7 +85,7 @@ Beside the section, three rules hold:
   then only the tests for the changed code and `/doc-rigor`, the documentation
   step: a session with no skill of that name reads the change against
   `docs/agents/comments.md` and `docs/agents/writing.md`. Select tests by
-  the crate and module touched, for example
+  the crate and the top directory touched, for example
   `cargo test -p kestrike --lib -- storage::` and then
   `cargo test -p kestrike --test storage_unit -- storage::` for a change under
   `crates/kestrike/src/storage/` (a change under `net/` or `failover/` runs
@@ -97,7 +97,9 @@ Beside the section, three rules hold:
   so read [Cases that read the host sources](docs/agents/ci.md#cases-that-read-the-host-sources) before an edit under `host/`;
   and a change under the trees `batch`, `cell` or `gated` of
   `storage/device/spdk/hardware_tests/` runs `--test cell_unit` beside `--lib`), and add the tests of any module whose
-  callers the change reaches. Run `cargo test --workspace` only when a change
+  callers the change reaches. Read the count of each run: a file's cases often
+  stand under another name, and a filter that matches none ends `ok` with
+  `0 passed`. Run `cargo test --workspace` only when a change
   crosses crate boundaries, edits a trait, type or config that every module
   consumes, or alters the test harness itself, and state that reason before
   running it. Every other change, a merge that touches many files included,

@@ -7,7 +7,7 @@ active session and a re-key of every endpoint.
 The network loses, duplicates, reorders and delays frames until the
 environment sets `stable`. The tool `quint-check` runs every case and refuses
 any outcome other than the one the case declares. The scheduled and manual
-`quint` lane runs all 46 families through the Rust runner. The `judge-quint`
+`quint` lane runs all 47 families through the Rust runner. The `judge-quint`
 tool evaluates the evidence against those same declarations.
 
 ## Handlers and the client rule
@@ -256,7 +256,7 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,911 cases from all 46
+pinned Rust toolchain. `quint-check cases` lists the 2,980 cases from all 47
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -10325,21 +10325,13 @@ and a fresh acquisition, 3).
 
 ## Binding end model
 
-No lane of this repository checks [endbind.qnt](endbind.qnt). The case
-`the_committed_traces_bind_to_the_model_and_the_declaration_and_a_changed_recipe_drifts`
-in `crates/kestrike-tools/src/quint_check/endbind_tests.rs` holds the 29
-committed traces under `crates/kestrike/src/failover/endbind_replay_fixtures`
-to the model's digest and to their declaration in
-`crates/kestrike-tools/src/quint_check/endbind.rs`. The replay in
-`crates/kestrike/src/failover/endbind_replay_tests.rs` reads those traces
-against the reconciler and not against the model: it compares the digest
-each trace records with the model file's bytes, reads the actions of the
-model's `step` from its text, and runs no state of the model.
-`bash scripts/tool.sh endbind_fixtures --quint QUINT --output DIR` writes the
-traces from that declaration. The model's 69 runner cases stand in the same
-declaration; the runner's dispatch does not list the family, so `safety`
-below is checked only where a person runs those cases under
-`quint verify --backend tlc`.
+The `quint` lane checks [endbind.qnt](endbind.qnt) through the family
+`endbind`: the runner's dispatch, its order and its run table list the
+family, and its 69 cases stand in the registry.
+[The binding end cases](#the-binding-end-cases) below states them and what
+they cost the lane, and
+[Replay of the binding end traces](#replay-of-the-binding-end-traces) states
+where the model's committed traces are replayed.
 
 The file models the end of a live attach, the detach judge and the gone mark
 over one volume record whose entries bind instances:
@@ -10411,6 +10403,124 @@ The model leaves out, and so the replay of its traces does not show:
 | `KindMovesForward` | An entry's kind stays, or moves from attach to ended or from ended to gone. |
 | `EndReturnsBehindItsWriteBack` | An end returns `ended` or `found` in the step that commits its write of the shard record at the version it read. |
 | `RefusedWritesNothing` | An end that holds a refusal of its volume read stands ahead of its shard read, which ends it, so it reaches no write. An end at its volume write ends an attach under a named instance, and one at its shard write stands behind an entry that reads ended or gone. |
+
+### The binding end cases
+
+[The endbind family](../crates/kestrike-tools/src/quint_check/endbind.rs)
+declares 69 cases, which the runner lists behind the creation family's and
+ahead of the standbys family's. Each case names its root through the
+constant `ROOT` and searches to the root's bound: 9 steps from `stuck` and
+`ended`, and 8 from `free` and `stored`, whose records hold more entries
+that take an instance.
+
+| Cases | Count | Outcome |
+|---|---|---|
+| `endbind-typecheck` | 1 | `quint typecheck` passes. |
+| `endbind-<root>-safety` | 4 | An exhaustive TLC check of `safety` from the root, to the root's bound. |
+| `endbind-<root>-reach-<witness>` | 36 | TLC finds a trace to the witness, checked as the inverted invariant `unreached`: 22 witnesses under `stuck`, 2 under `free`, 5 under `stored` and 7 under `ended`. |
+| `endbind-run-<name>` | 4 | A directed run holds `runSafety`, which is `safety` and the run's stated end at its last step, with `BOUND` set to the recipe's length. |
+| `endbind-run-<name>-reached` | 4 | The run's twin finds that end as a violation of `runWitness`, in a trace of the recipe's length plus one states. |
+| `endbind-mutant-<name>` | 19 | One text replacement of the model, which ends in a violation of the invariant the case names at the last step of its recipe. |
+| `endbind-mutant-end-counts-a-gone-instance` | 1 | The search of the `free` root completes with two witnesses unreached. |
+
+The witnesses are predicates over the model's state that the family states
+itself. Under `stuck` they are an end that ends an entry as it stands and
+one that binds in the write that ends it, an end that returns, a write-back
+that is refused, one that commits with no reply and a held one delivered
+committed and refused, the refusals of an end (no row, the instance of a
+live attach, the owner's entry, a write that lost its version condition), a
+gone mark refused with no witness, each unknown outcome, a delivery that
+commits and one that is refused, and another writer's proposal: a first
+instance admitted as the entry stays an attach and in the write that ends
+it, a second and a lost instance refused, and a first instance refused over
+the instance a live attach binds. Under `free` an end binds the instance a
+gone entry binds, and a proposal gives a live attach that instance. Under
+`stored` an instance is refused on the ended entry and on the hidden
+attach, an end returns over the stored ended entry, the detach judge gives
+no witness for it, and the hidden attach stays as the live one ends. Under
+`ended` an end finds the entry ended, refuses over the instance an ended
+entry binds and refuses a host with no live entry, a gone mark lands, finds
+its entry gone and loses its version condition, and a proposal is refused
+over the instance an ended entry binds.
+
+The four directed runs are `endbind-run-binding-end` (27 steps from
+`stuck`), `endbind-run-racing-ends` (13 from `stuck`),
+`endbind-run-gone-instance-is-free` (8 from `free`) and
+`endbind-run-stored-record` (15 from `stored`).
+
+Each mutant is one case:
+
+| Case | Mutation | Invariant |
+|---|---|---|
+| `endbind-mutant-end-drops-the-binding` | The binding end's write ends the entry and leaves the instance out. | `EndBinds` |
+| `endbind-mutant-end-without-a-row-ends-unbound` | An end with no row goes on to its write, which ends the entry as it stands. | `EndBinds` |
+| `endbind-mutant-binding-ahead-of-the-end` | The binding end's write binds the entry and leaves it an attach. | `BindsInTheEndingWrite` |
+| `endbind-mutant-end-binds-a-taken-instance-twice` | The end no longer asks whether an attach or ended entry binds the listed instance, and its write lands. | `EndBindsAFreeInstance` |
+| `endbind-mutant-held-end-lands-on-a-moved-record` | A delivered write ignores its version condition, after another writer bound the instance. | `EndBindsAFreeInstance` |
+| `endbind-mutant-end-without-a-row` | The mutation of the second case, at the volume read. | `NoRowRefuses` |
+| `endbind-mutant-end-binds-a-taken-instance` | The mutation of the fourth case, at the volume read. | `TakenRefuses` |
+| `endbind-mutant-rule-binds-an-ended-entry` | The successor rule asks for the host's latest entry and not for an attach. | `EndedTakesNone` |
+| `endbind-mutant-rule-binds-a-hidden-attach` | The successor rule asks for an attach and not for the host's latest entry. | `NoLiveAttachTakesNone` |
+| `endbind-mutant-rule-binds-a-second-instance` | The successor rule no longer asks that the entry binds none. | `BoundTakesNoSecond` |
+| `endbind-mutant-rule-binds-an-ended-entrys-instance` | The successor rule no longer asks that no attach or ended entry binds the instance, and a live attach takes the instance an ended entry binds. | `OneEntryBindsAnInstance` |
+| `endbind-mutant-rule-binds-a-live-attachs-instance` | The same mutation, where the write that ends an entry gives it the instance a live attach binds. | `OneEntryBindsAnInstance` |
+| `endbind-mutant-rule-moves-a-witnessed-entry` | The same mutation behind a gone mark's first read: an attach takes the witnessed instance, and the mark's second read refuses. | `WitnessHolds` |
+| `endbind-mutant-rule-rebinds-a-witnessed-entry` | The successor rule gives a host's latest entry an instance whatever its kind and whatever it binds, and the witnessed entry takes another instance. | `WitnessHolds` |
+| `endbind-mutant-rule-moves-an-attach-to-gone` | A proposal moves an entry's kind to any kind, and an attach turns gone. | `KindMovesForward` |
+| `endbind-mutant-end-returns-over-a-refused-write-back` | An end whose write-back the store refuses returns `ended`. | `EndReturnsBehindItsWriteBack` |
+| `endbind-mutant-found-end-skips-the-write-back` | An end over an entry it found ended returns `found` at its shard read, with no write-back. | `EndReturnsBehindItsWriteBack` |
+| `endbind-mutant-end-drops-its-refusal` | An end that holds a refusal goes on from its shard read to the write-back. | `RefusedWritesNothing` |
+| `endbind-mutant-witness-without-an-instance` | The detach judge gives a witness for an ended entry that names none. | `GoneNamesItsInstance` |
+
+`endbind-mutant-end-counts-a-gone-instance`, an end that counts a gone
+entry's instance as taken, refuses more and breaks no invariant. Its case
+completes the search of the `free` root with `BoundToAGoneEntrysInstance`
+and `FirstInstanceAGoneEntryHeld` unreached, the outcome that the two reach
+cases of that root refuse.
+
+On a 32-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and Apalache
+0.62.1 with that host's aarch64 builds of Temurin 21.0.12.1 and Node.js
+v24.22.3, at the registry's eight workers, one case at a time, the 69 cases
+took 1,482 seconds in one run with the host's processors free to it, and
+2,577 seconds in one run under the limits of a runner service, a four-CPU
+quota and a 12 GiB memory maximum. Both runs stood beside builds and tests
+of the tools crate on that host, and both gave the registry's counts:
+
+| Case | Distinct states | Depth | Seconds | Seconds under the quota |
+|---|---|---|---|---|
+| `endbind-stuck-safety` | 7,693,340 | 10 | 186 | 327 |
+| `endbind-free-safety` | 16,583,101 | 9 | 405 | 771 |
+| `endbind-stored-safety` | 6,493,376 | 9 | 215 | 424 |
+| `endbind-ended-safety` | 7,480,762 | 10 | 166 | 332 |
+| `endbind-mutant-end-counts-a-gone-instance` | 4,830,239 | 9 | 121 | 232 |
+
+The 36 reach cases took 5 to 27 seconds each and 252 together, 5 to 55 and
+353 under the quota, and each directed run, each twin and each violating
+mutant about 5 seconds. `endbind-free-safety` is the family's longest case:
+its 771 seconds under the quota stand against the runner's limit of 1,100
+seconds a case. The lane's two shards split the names by their digests:
+shard 0 takes 38 of the cases, the four safety searches among them, which
+took 2,141 of the 2,577 seconds, and shard 1 takes 31, which took 435. The
+x86-64 runner has run none of them.
+
+### Replay of the binding end traces
+
+The replay of the model's traces is the reconciler's own test and runs in
+the workspace suite: `failover::reconcile_tests::endbind_replay` in
+`crates/kestrike/src/failover/endbind_replay_tests.rs` reads the 29
+committed traces under `crates/kestrike/src/failover/endbind_replay_fixtures`
+against the reconciler, and the obligation record
+`binding-end-trace-correspondence` cites it. It compares the digest each
+trace records with the model file's bytes, reads the actions of the model's
+`step` from its text, and runs no state of the model. The family lists no
+replay case, and its `command` refuses one with
+`the endbind replay has no declared command`. The case
+`the_committed_traces_bind_to_the_model_and_the_declaration_and_a_changed_recipe_drifts`
+in `crates/kestrike-tools/src/quint_check/endbind_tests.rs` holds the traces
+to the model's digest and to their declaration in the family's file, so an
+edit of the model owes the traces again in the same change.
+`bash scripts/tool.sh endbind_fixtures --quint QUINT --output DIR` writes the
+traces from that declaration.
 
 ## Parked table model
 
