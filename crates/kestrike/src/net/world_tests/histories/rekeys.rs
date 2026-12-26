@@ -185,7 +185,7 @@ fn judge_settled(world: &mut Mixed<'_, '_, '_>, seen: u64, turns: usize) -> u64 
     world.history.wake = None;
     let late = seen > world.history.since + EPISODE_US || turns > EPISODE_TURNS;
     if late || !all_decided(world) {
-        return fail(world, Obligation::Progress, STALLED);
+        return fail(world, Obligation::Progress, rule!(STALLED));
     }
     mark(world, SETTLED)
 }
@@ -229,7 +229,7 @@ fn ended_unread(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
             })
     });
     if !unread {
-        return fail(world, Obligation::Progress, UNHEALED);
+        return fail(world, Obligation::Progress, rule!(UNHEALED));
     }
     mark(world, UNREAD)
 }
@@ -244,7 +244,7 @@ fn judge_exact_reads(
         .iter()
         .any(|(outcome, bytes)| *outcome != Some(Outcome::Complete) || *bytes != world.read.1);
     if inexact {
-        return fail(world, Obligation::History, INEXACT);
+        return fail(world, Obligation::History, rule!(INEXACT));
     }
     mark(world, EXACT)
 }

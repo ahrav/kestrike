@@ -130,7 +130,7 @@ fn judge_tokens(world: &mut Mixed<'_, '_, '_>, read: impl Fn(&mut [CommandToken]
         .enumerate()
         .any(|(at, later)| tokens[..at].contains(later));
     if retaken {
-        return fail(world, Obligation::Custody, RETAKEN);
+        return fail(world, Obligation::Custody, rule!(RETAKEN));
     }
     mark(world, DISTINCT)
 }

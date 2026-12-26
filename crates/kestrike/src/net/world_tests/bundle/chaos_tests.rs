@@ -140,7 +140,7 @@ fn an_unarmed_run_after_an_armed_one_records_its_own_bundle() {
 fn the_contended_control_fails_through_its_named_check() {
     let failure = Failure::Violation(
         Obligation::History,
-        "an upload collected as published without its result",
+        rule!("an upload collected as published without its result"),
     );
     let identities =
         [Site::Run, Site::Settled].map(|site| FailureIdentity::of_failure(&failure, site));
@@ -330,7 +330,7 @@ fn the_contended_plant_acts_exactly_where_the_upload_ends_contended() {
             control.settled.first,
             Some(Failure::Violation(
                 Obligation::History,
-                "an upload collected as published without its result"
+                rule!("an upload collected as published without its result")
             )),
             "root {root}"
         );

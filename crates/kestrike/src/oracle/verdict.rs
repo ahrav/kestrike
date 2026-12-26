@@ -2,6 +2,8 @@
 //! activated; `Violation` keeps the first broken rule and `Inconclusive`
 //! names why judgment stopped.
 
+use std::fmt;
+
 use super::evidence::Decision;
 use super::ids::{OpId, Tenure};
 use super::obligation::Obligation;
@@ -38,7 +40,70 @@ impl Activations {
 pub(crate) struct Violation {
     pub(crate) obligation: Obligation,
     pub(crate) op: OpId,
-    pub(crate) rule: &'static str,
+    pub(crate) rule: RuleText,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RuleText(&'static str);
+
+impl RuleText {
+    /// # Panics
+    ///
+    /// Panics when no list in `lists` holds `text`.
+    pub(crate) const fn listed(text: &'static str, lists: &[&[&str]]) -> Self {
+        let mut list = 0;
+        while list < lists.len() {
+            let mut at = 0;
+            while at < lists[list].len() {
+                if same(text.as_bytes(), lists[list][at].as_bytes()) {
+                    return Self(text);
+                }
+                at += 1;
+            }
+            list += 1;
+        }
+        panic!("the rule catalog lists no such text")
+    }
+
+    pub(crate) const fn unlisted(text: &'static str) -> Self {
+        Self(text)
+    }
+
+    pub(crate) const fn text(self) -> &'static str {
+        self.0
+    }
+}
+
+const fn same(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut at = 0;
+    while at < left.len() {
+        if left[at] != right[at] {
+            return false;
+        }
+        at += 1;
+    }
+    true
+}
+
+impl fmt::Debug for RuleText {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.0, out)
+    }
+}
+
+impl fmt::Display for RuleText {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self.0, out)
+    }
+}
+
+impl PartialEq<&str> for RuleText {
+    fn eq(&self, text: &&str) -> bool {
+        self.0 == *text
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,7 +206,7 @@ impl Verdict {
 
     pub(crate) const fn violated(&self) -> Option<(Obligation, &'static str)> {
         match self {
-            Self::Violation(violation) => Some((violation.obligation, violation.rule)),
+            Self::Violation(violation) => Some((violation.obligation, violation.rule.text())),
             Self::Pass(_) | Self::Inconclusive(_) => None,
         }
     }

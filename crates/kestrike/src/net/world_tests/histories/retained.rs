@@ -87,7 +87,7 @@ fn judge_retained(world: &mut Mixed<'_, '_, '_>, charge: u32) -> u64 {
     }
     mark(world, WITHHELD);
     if charge != 1 {
-        return fail(world, Obligation::Resources, LEFT_EARLY);
+        return fail(world, Obligation::Resources, rule!(LEFT_EARLY));
     }
     mark(world, KEPT)
 }

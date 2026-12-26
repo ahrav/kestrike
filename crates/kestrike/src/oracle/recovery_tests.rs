@@ -932,7 +932,7 @@ fn a_live_only_restore_or_hit_fails_only_where_no_other_origin_explains_it() {
         .find(|row| row.kind == ActionKind::Restore)
         .map(|row| row.op);
     let failed = match check(&restored_and_read) {
-        Verdict::Violation(violation) => Some((violation.rule, Some(violation.op))),
+        Verdict::Violation(violation) => Some((violation.rule.text(), Some(violation.op))),
         _ => None,
     };
     assert_eq!(
