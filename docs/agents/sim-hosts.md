@@ -795,7 +795,9 @@ While it waits, `fetch_error` of the health record reads
 `the sweep`, `a confirm`, `the profile probe` and `the store pass`,
 joined by commas, then ` to end: ` and why the fetch is due: the
 build's failed check, or
-`builds/<build>/record.json names another campaign binary`. It stands
+`builds/<build>/record.json names another campaign binary`, or
+`names another commit` where the record differs in its commit id
+alone. It stands
 beside the error of an earlier failed fetch, the two joined by `; `,
 and is a warning of [`status`](#health-and-status). The fetch starts at
 the first poll at which none of them runs, which is a stint boundary
@@ -822,10 +824,14 @@ the probe finish within the stint that read it.
 
 A build already at `builds/<build>/` is admitted when its build record
 and binary have the digests of its own `record.json` and that record
-names the commit's binary. A build whose record is missing or damaged
+equals the commit record, its commit id included. A build whose record
+is missing, damaged or under another commit id
 while its build record and binary still have the commit record's digests
 gets a new `record.json` and no download, so the archive a running sweep
-or `confirm` uses stays in place; any other build without a valid record
+or `confirm` uses stays in place. Where that file cannot be replaced,
+the build is fetched again, and the error of a download that then
+fails ends with `; the record alone was not replaced: ` and the cause.
+Any other build without a valid record
 is fetched again. The sweep's archive verification checks the other members before
 each use. Before each sweep, each `confirm` and each snapshot the runner
 checks the binary against `builds/<build>/record.json`; a binary whose

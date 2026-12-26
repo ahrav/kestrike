@@ -659,15 +659,27 @@ pub fn fetch(bucket: &Bucket, state: &Path, commit: &Commit, reserve: u64) -> Re
     // A tree whose archive build record and binary match the commit record
     // needs only its own record; replacing that file alone keeps the
     // archive and binary that a running sweep or confirm uses.
+    let mut alone = None;
     if check(&final_path, build, &commit.campaign).is_ok()
         && archive_mode(&final_path).is_ok()
         && binary_mode(&final_path).is_ok()
     {
         let bytes = serde_json::to_vec_pretty(commit).map_err(|error| error.to_string())?;
         let path = record(state, build);
-        return file::replace(&path, &bytes)
-            .map_err(|error| format!("{}: {error}", path.display()));
+        match file::replace(&path, &bytes) {
+            Ok(()) => return Ok(()),
+            Err(error) => alone = Some(format!("{}: {error}", path.display())),
+        }
     }
+    download(bucket, state, commit, reserve).map_err(|error| match alone {
+        Some(alone) => format!("{error}; the record alone was not replaced: {alone}"),
+        None => error,
+    })
+}
+
+fn download(bucket: &Bucket, state: &Path, commit: &Commit, reserve: u64) -> Result<(), String> {
+    let build = &commit.build;
+    let final_path = dir(state, build);
     let (archive_head, binary_head) = need(bucket, state, build, reserve)?;
     let staging = builds(state).join(format!(".fetch-{build}"));
     file::remove_entry(&staging).map_err(|error| format!("{}: {error}", staging.display()))?;
@@ -725,13 +737,18 @@ pub fn fetch(bucket: &Bucket, state: &Path, commit: &Commit, reserve: u64) -> Re
 
 pub fn absent(state: &Path, commit: &Commit) -> Option<String> {
     match verify_recorded(state, &commit.build) {
-        Ok(recorded) if recorded.campaign == commit.campaign => {
+        Ok(recorded) if recorded == *commit => {
             let dir = dir(state, &commit.build);
             archive_mode(&dir).and_then(|()| binary_mode(&dir)).err()
         }
-        Ok(_) => Some(format!(
-            "builds/{}/record.json names another campaign binary",
-            commit.build
+        Ok(recorded) => Some(format!(
+            "builds/{}/record.json names another {}",
+            commit.build,
+            if recorded.campaign == commit.campaign {
+                "commit"
+            } else {
+                "campaign binary"
+            }
         )),
         Err(reason) => Some(reason),
     }
@@ -1109,6 +1126,53 @@ mod tests {
         }
         fs::set_permissions(&archive, fs::Permissions::from_mode(0o700)).expect("the mode");
         assert_eq!(super::absent(&state, &commit), None);
+        fs::remove_dir_all(&state).expect("cleanup");
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_replaced_alone_leaves_the_repair_to_the_download() {
+        let state = scratch("record-blocked");
+        let (build, commit) = build_on_disk(&state);
+        let record = super::record(&state, &build);
+        fs::remove_file(&record).expect("the record leaves");
+        fs::create_dir(&record).expect("a directory at the record's path");
+        let halted =
+            crate::store::Bucket::new("bucket").halted_by(Halt::At(std::time::Instant::now()));
+        let refused = super::fetch(&halted, &state, &commit, 0)
+            .expect_err("a halted store supplies no build");
+        let asked = format!("builds/{build}/archive.tar: ");
+        let alone = format!(
+            "; the record alone was not replaced: {}: ",
+            record.display()
+        );
+        assert!(
+            refused.starts_with(&asked) && refused.contains(&alone),
+            "the failed replacement of the record ended the fetch ahead of its download: \
+             {refused}"
+        );
+        fs::remove_dir_all(&state).expect("cleanup");
+    }
+
+    #[test]
+    fn a_record_that_names_another_commit_counts_as_absent_and_is_replaced_alone() {
+        let state = scratch("record-commit");
+        let (build, commit) = build_on_disk(&state);
+        let named = super::Commit {
+            commit: "b".repeat(40),
+            ..commit.clone()
+        };
+        let another = Some(format!("builds/{build}/record.json names another commit"));
+        assert_eq!(
+            super::absent(&state, &named),
+            another,
+            "a record under another commit id counts as installed, so no fetch corrects it"
+        );
+        let halted =
+            crate::store::Bucket::new("bucket").halted_by(Halt::At(std::time::Instant::now()));
+        assert_eq!(super::fetch(&halted, &state, &named, 0), Ok(()));
+        assert_eq!(super::verify_recorded(&state, &build), Ok(named.clone()));
+        assert_eq!(super::absent(&state, &named), None);
+        assert_eq!(super::absent(&state, &commit), another);
         fs::remove_dir_all(&state).expect("cleanup");
     }
 
