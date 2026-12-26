@@ -101,7 +101,7 @@ enum Planted {
     Delayed,
     Kept,
     Overflow,
-    Ends,
+    Ends(u64),
     DurableBlock,
     Payload,
     Pages,
@@ -184,7 +184,7 @@ fn damage(left: &Left) {
             | Planted::Capture
             | Planted::Kept
             | Planted::Overflow
-            | Planted::Ends
+            | Planted::Ends(_)
             | Planted::Unenrolled
             | Planted::Pending
             | Planted::Unnamed
@@ -659,10 +659,9 @@ fn tenure(
                         return None;
                     }
                     let exit = duties.turn(owner, now);
-                    let exit = match cut {
-                        Some((offset, _))
-                            if PLANTED.get() == Some(Planted::Ends)
-                                && span.get().1 + 1 == span.get().0 + offset =>
+                    let exit = match (PLANTED.get(), cut) {
+                        (Some(Planted::Ends(ahead)), Some((offset, _)))
+                            if span.get().1 + ahead == span.get().0 + offset =>
                         {
                             Some(Exit::Deposed)
                         }
@@ -1532,6 +1531,7 @@ struct Row {
     durable: usize,
     certified: usize,
     cut: bool,
+    ended: Option<Exit>,
     dropped: bool,
     refusal: Option<OpenReason>,
     marks: Vec<String>,
@@ -1911,6 +1911,7 @@ fn sweep(
                 durable: left.durable,
                 certified: left.certified,
                 cut: true,
+                ended: left.ended,
                 dropped,
                 refusal,
                 marks,
@@ -2221,9 +2222,12 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept 
             &acquire,
             Some((round, cut_seed)),
         );
+        let ran = ran.map_err(|failure| (failure, false, None));
         let ran = ran.and_then(|left| match &left.ended {
-            Some(exit) if *exit != Exit::Stopped => Err(format!(
-                "the tenure ended {exit:?} ahead of its drawn round"
+            Some(exit) if *exit != Exit::Stopped => Err((
+                format!("the tenure ended {exit:?} ahead of its drawn round"),
+                left.cut,
+                left.ended,
             )),
             Some(_) | None => Ok(left),
         });
@@ -2237,16 +2241,18 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept 
         }
         let left = match ran {
             Ok(left) => left,
-            Err(failure) => {
+            Err((failure, cut, ended)) => {
+                let marks = vec![format!("ENDED: {failure}")];
                 lines.push(format!(
-                    "chain seed {seed} step {step} round {round}: ENDED {failure}"
+                    "chain seed {seed} step {step} round {round}: MARKS {marks:?}"
                 ));
                 marked += 1;
                 rows.push(Row {
                     round,
                     draw: cut_seed,
-                    cut: true,
-                    marks: vec![format!("ENDED: {failure}")],
+                    cut,
+                    ended,
+                    marks,
                     ..Row::default()
                 });
                 break;
@@ -2275,6 +2281,7 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept 
         let (waiting, ledger) = (regions(&left.waiting), left.acked.len());
         let waits = left.waiting.clone();
         let (was_cut, floor, certified) = (left.cut, left.durable, left.certified);
+        let ended = left.ended.clone();
         let mut served_prefix = None;
         let again = reopened(&probe.0, &probe.1, (shape.wide(), &acquire));
         line.push_str(&again.text);
@@ -2339,6 +2346,7 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept 
             durable: floor,
             certified,
             cut: was_cut,
+            ended,
             dropped,
             refusal: again.refusal,
             marks,
@@ -2790,20 +2798,37 @@ fn chains_of_cut_tenures_restart_on_a_durable_prefix_of_each_ledger() {
     }
 }
 
+const ENDED: &str = "ENDED: the tenure ended Deposed ahead of its drawn round";
+
+fn ended_chain(ahead: u64, shape: Shape) -> (bool, Option<Exit>) {
+    let swept = planted(Planted::Ends(ahead), || {
+        crate::host::serve::tests::inline(|| chain(1, 8, shape, 40, Base::Warm))
+    });
+    let failure = failure_of("chain", &swept);
+    assert!(failure.contains(ENDED), "{failure}");
+    let [row] = &swept.rows[..] else {
+        panic!("the chain runs on behind its first tenure: {failure}");
+    };
+    assert_eq!(row.marks, [ENDED], "{failure}");
+    (row.cut, row.ended.clone())
+}
+
+const FAULTED: Shape = Shape {
+    faults: Some(0),
+    ..PLAIN
+};
+
 #[test]
 fn control_a_tenure_that_ends_deposed_one_round_ahead_of_its_drawn_cut_fails_the_chain() {
-    let faulted = Shape {
-        faults: Some(0),
-        ..PLAIN
-    };
-    for shape in [PLAIN, faulted] {
-        let swept = planted(Planted::Ends, || {
-            crate::host::serve::tests::inline(|| chain(1, 8, shape, 40, Base::Warm))
-        });
-        let failure = failure_of("chain", &swept);
-        let ended = "ENDED: the tenure ended Deposed ahead of its drawn round";
-        assert_eq!(swept.marked(ended), 1, "{failure}");
+    for shape in [PLAIN, FAULTED] {
+        assert_eq!(ended_chain(1, shape), (true, Some(Exit::Deposed)));
     }
+}
+
+#[test]
+fn control_a_faulted_tenure_that_ends_deposed_with_its_teardown_ahead_of_its_drawn_cut_fails_the_chain()
+ {
+    assert_eq!(ended_chain(11, FAULTED), (false, Some(Exit::Deposed)));
 }
 
 #[test]
