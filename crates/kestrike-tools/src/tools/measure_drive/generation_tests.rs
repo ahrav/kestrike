@@ -12,17 +12,18 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use super::support_tests::{Call, File, POPULATION, Sample};
+use super::support_tests::{Call, Case, File, POPULATION, Sample};
 use super::{Admission, Client, Decided, Decision, StandIn, TURN_US};
 use super::{client, samples, span_tests, tape};
 
 /// What the driver of this thread did with content, in its order: each content it generated,
-/// by its key and the capacity of the buffer the driver handed the generator for it, and the key
-/// of each PUT of a new key it offered.
+/// by its key and the capacity of the buffer the driver handed the generator for it, the key of
+/// each PUT of a new key it offered, and that key again where the client admitted the PUT.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Event {
     Generated(u64, usize),
     Put(u64),
+    Admitted(u64),
 }
 
 thread_local! {
@@ -71,6 +72,15 @@ fn generated(of: impl Fn(u64) -> bool) -> usize {
 /// published and whose PUT is a steady fill.
 fn new(key: u64) -> bool {
     key >= POPULATION
+}
+
+/// The place in `trace` of the admission of the PUT of the new key `key`. An offer the client
+/// answered `busy` is no admission.
+fn admitted(trace: &[Event], key: u64) -> usize {
+    let admission = trace
+        .iter()
+        .position(|event| *event == Event::Admitted(key));
+    admission.expect("the fill's admission")
 }
 
 /// The place in `trace` of the generation of the fill of the new key `key`, the key's first
@@ -141,6 +151,7 @@ impl Client for Shut {
                 self.busy += 1;
                 return Admission::Busy;
             }
+            TRACE.with_borrow_mut(|trace| trace.push(Event::Admitted(key)));
         }
         self.inner.put(token, key, metadata, body)
     }
@@ -194,7 +205,7 @@ fn a_fill_that_waits_for_admission_generates_its_content_once() {
     // The client answers the load's first PUT `busy` three times, and takes no fill of a new key
     // for three quarters of the steady phase's two seconds, so several fills wait at once while
     // the driver compares the hits of the requests between them.
-    let (client, _) = runs(Shut {
+    let (client, trace) = runs(Shut {
         busy_load: 3,
         open_us: 1_500_000,
         ..Shut::default()
@@ -210,6 +221,17 @@ fn a_fill_that_waits_for_admission_generates_its_content_once() {
         "{busy} offers and {hits} hits"
     );
     assert_eq!(generated, waited, "a fill that waits generates once");
+    // Each fill was admitted, whatever offers of it the client answered `busy`: the client
+    // admitted the PUTs of the tape's new keys, each once and in the tape's order. A driver that
+    // dropped a fill it had kept names fewer keys here, and its file closes all the same.
+    let admitted = trace.iter().filter_map(|event| match event {
+        Event::Admitted(key) => Some(*key),
+        _ => None,
+    });
+    let admitted: Vec<u64> = admitted.collect();
+    let steady = Case::new().steady;
+    let fresh = steady.iter().map(|asked| asked.key).filter(|key| new(*key));
+    assert_eq!(admitted, fresh.collect::<Vec<u64>>());
 }
 
 #[test]
@@ -252,8 +274,7 @@ fn a_fill_generated_into_a_shorter_spare_buffer_stands_in_exactly_its_content_s_
         open_us: 650_000,
         ..Shut::default()
     });
-    let admitted = |key: u64| trace.iter().rposition(|event| *event == Event::Put(key));
-    let admitted = |key: u64| admitted(key).expect("the fill's PUT");
+    let admitted = |key: u64| admitted(&trace, key);
     assert!(admitted(first) < admitted(second), "{trace:?}");
     assert!(admitted(second) < handed(&trace, third).0, "{trace:?}");
     // The generator is handed that buffer for the third fill, and it holds between half and all
@@ -284,9 +305,9 @@ fn the_run_keeps_one_spare_buffer_and_no_buffer_of_an_earlier_backlog() {
     assert!(client.busy > 4, "{} offers answered busy", client.busy);
     let handed = |key: u64| handed(&trace, key);
     // Both fills of the first backlog were admitted ahead of the next two fills' generation.
-    let offered = |key: u64| trace.iter().rposition(|event| *event == Event::Put(key));
-    let last = first.map(|key| offered(key).expect("the fill's PUT"));
-    assert!(last.iter().all(|at| *at < handed(next[0]).0), "{trace:?}");
+    let admitted = first.map(|key| admitted(&trace, key));
+    let ahead = admitted.iter().all(|at| *at < handed(next[0]).0);
+    assert!(ahead, "{trace:?}");
     // The first of the next two fills is generated into the run's one spare buffer. The second
     // is generated while the first waits with that buffer, so it is handed a buffer with no
     // allocation: the run kept no second buffer of the two it had admitted.
