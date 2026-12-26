@@ -60,10 +60,11 @@
 //! whose top holds `#[path = "..."] mod name;` and a `main` that forwards to that module, and
 //! nothing else, while [`walked`] follows the declaration through every file it reaches and
 //! finds each outside the crate's source directory, and the package includes neither the root
-//! nor a file it reaches. These are comparisons of paths as texts, so the root, each reached
-//! file and each file the package includes from outside it is held to the names its
-//! directories list ([`spelled`]): a path that no listing spells keeps the root's stop. An
-//! ordering in a reached file is no site: the classification lists
+//! nor a file it reaches among the sources it takes from outside its own directory, which are
+//! the files this classification places. These are comparisons of paths as texts, so the
+//! root, each reached file and each file the package includes from outside it is held to the
+//! names its directories list ([`spelled`]): a path that no listing spells keeps the root's
+//! stop. An ordering in a reached file is no site: the classification lists
 //! the files the package includes and no other. A judged path attribute whose target leaves the
 //! checkout ends the classification in every source the classifier tokenizes and in every file
 //! [`walked`] reads; the walk ends at the first load that keeps the root's stop and reads no
@@ -2133,8 +2134,11 @@ struct Survey {
     /// [`placed`] refuses.
     outside: Option<Outside>,
     /// The stop's line where no binary root is exempt: `stop` wherever [`walked`] lifted no stop.
+    /// It is the first construct in component order with every exemption undone, whichever
+    /// root's stop a caller means to put back.
     kept: Option<String>,
-    /// Each exempt binary root and the files [`walked`] reached from it.
+    /// Each exempt binary root and the files [`walked`] reached from it. Each root's walk holds
+    /// a file to one declaration within that root's reach; two roots can reach one file.
     reached: BTreeSet<String>,
 }
 
@@ -2380,9 +2384,9 @@ fn spelled(root: &Path, path: &str) -> bool {
 /// another reason than a missing entry or a component that is no directory leaves the one file
 /// unknown and keeps the stop. Each file followed is a regular file, has no symbolic link among
 /// the components of its path as written, stands outside the crate's source directory, is
-/// reached by one declaration alone, is read, and holds no lone `\r`. The root and each file
-/// followed have a path that its directories list by that spelling ([`spelled`]), so the walk's
-/// comparisons of paths as texts hold for the files.
+/// reached by one declaration alone among those this root reaches, is read, and holds no lone
+/// `\r`. The root and each file followed have a path that its directories list by that
+/// spelling ([`spelled`]), so the walk's comparisons of paths as texts hold for the files.
 ///
 /// # Errors
 ///
@@ -3174,9 +3178,12 @@ impl Classifier<'_> {
 /// load from each ancestor directory for a declaration inside inline modules, for an included
 /// file until either standing is production and for a module file until its bare standing is.
 /// The classifier lists files that declarations exclude as production when [`surveyed`] reports
-/// a stop line, which [`Scope::stop`] returns, and when the package includes an exempt binary
-/// root or a file [`walked`] reached from one, where the stop line is [`Survey::kept`]. The classifier refuses each unreadable module file
-/// in a searched directory by name, and the
+/// a stop line, which [`Scope::stop`] returns, and when a source the package includes from
+/// outside its own directory is an exempt binary root or a file [`walked`] reached from one. The
+/// stop line is then [`Survey::kept`], the first construct with every exemption undone, which
+/// can stand in another root than the one whose reach holds that source. A source inside the
+/// package's directory is not classified and undoes no exemption, whichever root reaches it.
+/// The classifier refuses each unreadable module file in a searched directory by name, and the
 /// file takes the standing its other declarations give it, in neither list when they give none.
 /// Unless the read reports a path outside the checkout, the classifier treats an unreadable crate
 /// source as having no path attributes. A read refused as outside the checkout ends the

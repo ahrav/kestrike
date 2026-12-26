@@ -596,16 +596,25 @@ that unknown and keeps the root's construct.
 Each file followed is a regular file, with a name that ends in `.rs`
 where a path attribute names it and no symbolic link at any component of
 its path, stands outside `crates/kestrike/src`, is reached by one
-declaration alone and can be read. Neither the root nor a file it
-reaches is a file the kernel package includes. The check compares these
-paths as texts, so it holds the root, each file followed and each file
-the kernel package includes from outside it to the names its
-directories list, component by component: on a file system that folds
-case `SRC` opens `src` under a spelling no listing holds, and a
-directory that cannot be listed spells nothing. Where one of these fails,
+declaration alone among those that root reaches, and can be read. Two
+exempt roots can each reach the same file. Neither the root nor a file
+it reaches is one of the files the kernel package includes from outside
+its own directory, which are the files the check classifies; a file
+inside the package's directory that a root also reaches is held against
+nothing. The check compares these paths as texts, so it holds the root,
+each file followed and each file the kernel package includes from
+outside it to the names its directories list, component by component:
+on a file system that folds case `SRC` opens `src` under a spelling no
+listing holds, and a directory that cannot be listed spells nothing.
+Where one of these fails,
 the root's construct stands as it does for every other binary root, and
 the check exits 1 where the catalog lacks a file the stop makes
-production. One failure gives no stop: in each reached file the check
+production. Where the failure lies with a file the kernel package
+includes, a reached one or one that no listing spells, every exemption
+is undone together, and the stop the report names is the first
+construct with none lifted: with two exempt roots it can name the root
+whose files the package does not include. One failure gives no
+stop: in each reached file the check
 reads, a path attribute whose target leaves the checkout ends the check
 with exit 2, as a crate source's attribute does, whatever else that
 file holds. The check reads the reached files one at a time and ends at
