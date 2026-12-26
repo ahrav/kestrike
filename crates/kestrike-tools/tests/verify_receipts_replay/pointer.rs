@@ -349,6 +349,9 @@ struct Case {
     read: &'static [&'static str],
     /// The end of the one notice line the run prints, and empty for a run that prints none.
     notice: &'static str,
+    /// An empty `word` expects zero `ledger-word` lines; any other value specifies the required
+    /// suffix of exactly one such line.
+    word: &'static str,
 }
 
 /// What a run of the tool left: its exit status, its standard output and its standard error.
@@ -535,12 +538,21 @@ fn difference(case: &Case, Ran(code, stdout, stderr): &Ran) -> Option<String> {
         "" => left.is_empty(),
         end => left.len() == 1 && left[0].ends_with(end),
     };
+    let worded: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("verify-receipts: ledger-word: "))
+        .collect();
+    let named = match case.word {
+        "" => worded.is_empty(),
+        end => worded.len() == 1 && worded[0].ends_with(end),
+    };
     let holds = found == stated
         && reasons
         && lined
         && read == case.read
         && !unread
         && noticed
+        && named
         && *code == u8::from(!case.refused.is_empty())
         && headed
         && member(report, "crash") == &Value::Null;
@@ -762,7 +774,7 @@ const MODEL_REFUSED: &[(&str, &str, &str)] = &[
 /// or behind the base: each row of the table starts from one of them.
 #[rustfmt::skip]
 const GOOD: Case = Case {
-    name: "", falsifier: "", side: &[], base: &[], ahead: &[], tip: &[], long: false, index: &[], head: &[], staged: &[], args: &[], refused: &[], read: &[], notice: "",
+    name: "", falsifier: "", side: &[], base: &[], ahead: &[], tip: &[], long: false, index: &[], head: &[], staged: &[], args: &[], refused: &[], read: &[], notice: "", word: "",
 };
 const ON_E: Case = Case {
     args: &["--ledger", E],
@@ -1443,6 +1455,26 @@ const CASES: &[Case] = &[
     Case { name: "a status rises alone",
         falsifier: "PT4: a credit change that changes statuses alone is refused",
         head: &[ROW_CREDITED], ..BASE_E },
+    Case { name: "a row the base holds comes to read a word that is no status of a row",
+        falsifier: "PT4: a row of the base passes under a misspelled status, which no rule of a credit reads as open or as credited, where a row that enters under it is refused",
+        head: &[&[Set(E, "rows/1/status", r#""creditted""#)]],
+        refused: &[("ledger-change", ROW, "row e-unit-one-holds: the base holds the row, and it reads creditted, not open or credited$")], ..BASE_E },
+    Case { name: "a credited row of the base comes to read a status that is no text",
+        falsifier: "PT4: a credited row sheds its status for a value that no rule reads, and no refusal names it",
+        base: &[ROW_CREDITED], head: &[&[Set(E, "rows/1/status", "7")]],
+        refused: &[("ledger-change", ROW, "row e-unit-one-holds: the base holds the row, and it reads no text, not open or credited$")], ..BASE_E },
+    Case { name: "a row's assumption is the id of a record in one word",
+        falsifier: "a row that names a record by its id alone assumes none, and the run says nothing of the form by which a row names one",
+        head: &[&[Set(E, "rows/1/assumptions", r#"["one caller", "ledger-one"]"#)]],
+        word: "ledger-word: verification/e/ledger.json: row e-unit-one-holds: its assumptions hold \"ledger-one\", the id of a record of verification/obligations.json in one word, which names no record to the rule: a row assumes a record as `verification/obligations.json, record <record id>`", ..ON_E },
+    Case { name: "a row's assumption is one word that is no record's id, beside one of several words that holds an id",
+        falsifier: "the note of a record's id in one word is printed for a word that names no record of the catalog, or for an id inside a sentence",
+        head: &[&[Set(E, "rows/1/assumptions", r#"["DURABLE", "the record ledger-one holds"]"#)]], ..ON_E },
+    Case { name: "a property's intent.ref is the id of a record in one word",
+        falsifier: "a property that names its record by the id alone links none, and the run says nothing of the form by which a property links one",
+        head: &[&[Set(F, REF, r#""binder-unlink-only-after-restores-model""#)]],
+        notice: "the formal validator: e-unlink-only-after-restores",
+        word: "ledger-word: formal/ledger.json: property e-unlink-only-after-restores: its intent.ref is \"binder-unlink-only-after-restores-model\", the id of a record of verification/obligations.json in one word, which links no record: a property links its record as `verification/obligations.json, record <record id>`", ..ON_F },
     Case { name: "a project file whose opening line holds a comment behind the key",
         falsifier: "the frozen paths read empty, and a credited row passes beside a frozen change",
         head: &[&[Write(E_PROJECT, "frozen_paths: # the frozen files\n  - verification/e/statements/\n")]],
