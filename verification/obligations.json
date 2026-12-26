@@ -22450,6 +22450,8 @@
         "storage::device::spdk::reach_tests::nvme_on_1d0f_cd01_attaches_with_all_four_supplies_and_a_device_other_than_the_recorded_one_is_refused",
         "storage::device::acceptance_tests::no_mechanism_is_s4_of_each_hdd_row_outside_the_assumed_supplies",
         "storage::device::acceptance_tests::the_table_accepts_the_nvme_row_with_no_selection_and_serves_kind_refuses_it_there",
+        "storage::device::spdk::reach_tests::a_single_reach_restart_refuses_the_accepted_nvme_mapping_outside_its_selection_before_the_device_lock",
+        "storage::device::spdk::reach_tests::the_single_reach_fresh_admission_and_attach_refuse_the_accepted_nvme_mapping_outside_its_selection",
         "storage::device::acceptance_tests::a_set_sharing_bit_refuses_s3_of_every_single_reach_row_and_ends_the_attach_unsupplied",
         "host::serve::record_tests::label_tests::a_stepped_single_reach_bring_up_ends_where_the_whole_one_does_on_a_blank_and_a_warm_device",
         "storage::recovery::label_tests::positions::a_verified_header_over_a_root_payload_the_decoder_refuses_reads_clear_at_another_position",
