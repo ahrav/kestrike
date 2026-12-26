@@ -264,7 +264,8 @@ const OPTIONS: [Opt; 5] = [
 /// `mappings_after` the pass takes as a release, a log that does not hold the start event the case
 /// records under `start`, or the case's two observations of the released record, one of each name
 /// with the recorded digest, the selection behind that start event and ahead of the release and
-/// both ahead of that exit event. A profile that the receipts'
+/// both ahead of that exit event, or transcripts of the case that do not print the line of each
+/// of the two observations once with the recorded digest. A profile that the receipts'
 /// own values leave uncredited keeps the reasons of [`judge_profile`] alone.
 ///
 /// `judge` writes one line to `out` and returns the corresponding exit code:

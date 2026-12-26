@@ -1,7 +1,8 @@
 //! The files a role's run leaves beside its receipt, to which [`defect`] holds the receipt ahead of a
 //! credit: the two transcripts of each recorded case, the case's exit event in the observer's log
 //! of the receipt's episode and, for a case that ends as a release, its start event and its two
-//! observations of the released record in that log.
+//! observations of the released record in that log and the two lines of those observations in
+//! its own transcripts.
 //!
 //! The lane makes a role's run directory under its artifacts directory, directly under it where the
 //! directory's name, which the lane makes of the run's id, the attempt, the profile and the role,
@@ -52,6 +53,16 @@
 //! keeps the credit of its release. Two runs of a role that append to one log at the same time
 //! are not told apart: the reads hold the observations to the lines between a run's start and its
 //! exit and do not show which run wrote them.
+//!
+//! The start and the exit that bound the two observations in the log are the receipt's own word
+//! for its execution: a receipt given another run's `start`, or its `start` and its `end`, names
+//! that run's lines. So a release is also held to the case's own transcripts, which stand in the
+//! receipt's own directory: for each name of [`RELEASED_RECORDS`] they must print exactly one line
+//! `observe: <name> <detail>` whose detail is the recorded `mappings.sha256`. The lane relays each
+//! such line of the two transcripts into the log, and the reads repeat the relay's reading of a
+//! line here, by [`observation`], since the relay's module is built on Linux alone. A run that
+//! printed no such line earns no credit by another run's events in the log. A writer who changes
+//! the transcripts as well as the receipt is not refused.
 //!
 //! The other events a receipt copies from the log, the start of a case that is no release, its
 //! readiness, an acknowledgement, a kill and every other observation, are judged from the
@@ -162,8 +173,12 @@ struct Events {
 ///    `name`, its `detail` must equal the recorded `mappings.sha256`, and its line must stand
 ///    behind the first line that holds the case's `start`, behind the line of the name ahead of it
 ///    and ahead of the first line that holds the case's `end`. The defect names the first name
-///    whose event does not stand so, and the log. A fault of [`released`], which the pass returns
-///    ahead of these reads, is a defect here.
+///    whose event does not stand so, and the log. Then the case's two transcripts, read as the
+///    lane's relay reads them: each stream apart, up to its last line feed, split into lines, and
+///    each line by [`observation`]. For each name of [`RELEASED_RECORDS`], exactly one line of
+///    the two transcripts must state an observation of that name, and its detail must be the
+///    recorded `mappings.sha256`. The defect names the first name the transcripts do not print
+///    so. A fault of [`released`], which the pass returns ahead of these reads, is a defect here.
 ///
 /// Values compare by Python's `==`, as the pass over a receipt's own values compares them. The
 /// caller has judged the receipt with [`judge_profile`](crate::hardware_lane::judge_profile), which
@@ -295,9 +310,10 @@ fn case_defect(held: &Held, case: &Value, claims: &mut Claims) -> Option<Text> {
         ));
     }
     claims.insert(own);
-    if let Some(defect) = told(name, entry, held.declared, opened) {
-        return Some(defect);
-    }
+    let printed = match told(name, entry, held.declared, opened) {
+        Ok(printed) => printed,
+        Err(defect) => return Some(defect),
+    };
     let events = match &held.events {
         Ok(events) => events,
         Err(cause) => return Some(text!(name, " has no exit event: ", cause)),
@@ -393,6 +409,26 @@ fn case_defect(held: &Held, case: &Value, claims: &mut Claims) -> Option<Text> {
         };
         behind = at;
     }
+    for record in RELEASED_RECORDS {
+        let mut lines = printed.iter().filter(|(name, _)| name == record);
+        let once = match (lines.next(), lines.next()) {
+            (Some((_, detail)), None) => {
+                matches!(digest, Value::String(held) if *held == detail.as_str())
+            }
+            _ => false,
+        };
+        if !once {
+            let record = Text::from(record).repr();
+            return Some(text!(
+                name,
+                " ",
+                ENDED,
+                ": the case's transcripts do not print the observation ",
+                record,
+                " once, with the recorded digest"
+            ));
+        }
+    }
     None
 }
 
@@ -408,21 +444,41 @@ fn placed(observed: &[&(usize, Value)], record: &str, digest: &Value) -> Option<
     }
 }
 
-/// The first defect of what the two opened transcripts of the case `name` print against what its
-/// entry `entry` records, as item 3 of [`defect`] states it. `opened` holds each stream's word, path
-/// and file, standard output first, and `declared` the cases the manifest declares for the role.
+/// The observation a line of a transcript states, as the lane's relay reads it: for a line that
+/// starts with `observe: `, the rest split at its first space into the event's `name` and its
+/// `detail`, and a rest without a space as the whole `name` with an empty `detail`. Every other
+/// line states none.
+pub(super) fn observation(line: &str) -> Option<(&str, &str)> {
+    let observed = line.strip_prefix("observe: ")?;
+    Some(observed.split_once(' ').unwrap_or((observed, "")))
+}
+
+/// What the two opened transcripts of the case `name` print against what its entry `entry`
+/// records, as item 3 of [`defect`] states it: the name and the detail of each observation the
+/// transcripts state, standard output's first, where they print what the entry records. `opened`
+/// holds each stream's word, path and file, standard output first, and `declared` the cases the
+/// manifest declares for the role.
+///
+/// The observations are read as the lane's relay reads them from the same two files: from each
+/// stream apart, up to its last line feed, with each invalid UTF-8 sequence replaced, split by
+/// [`Text::splitlines`], and each line by [`observation`].
+///
+/// # Errors
+///
+/// `told` returns the first defect of the transcripts.
 fn told(
     name: &Text,
     entry: Option<&Object>,
     declared: &[Value],
     opened: Vec<(&str, PathBuf, File)>,
-) -> Option<Text> {
+) -> Result<Vec<(String, String)>, Text> {
     let mut output = Text::new();
+    let mut printed = Vec::new();
     for (at, (stream, path, mut file)) in opened.into_iter().enumerate() {
         let mut bytes = Vec::new();
         if let Err(error) = file.read_to_end(&mut bytes) {
             let (at, cause) = (shown(&path), error.to_string());
-            return Some(text!(
+            return Err(text!(
                 name,
                 " has a ",
                 stream,
@@ -435,17 +491,25 @@ fn told(
         if at > 0 {
             output.push_str("\n");
         }
+        let complete = bytes.iter().rposition(|&byte| byte == b'\n');
+        let complete = complete.map_or(&bytes[..0], |last| &bytes[..=last]);
+        let complete = Text::from(String::from_utf8_lossy(complete).into_owned());
+        for line in complete.splitlines() {
+            if let Some((observed, detail)) = line.to_str().and_then(observation) {
+                printed.push((observed.to_owned(), detail.to_owned()));
+            }
+        }
         let decoded = newlines(String::from_utf8_lossy(&bytes).into_owned());
         output.push_text(&Text::from(decoded).strip());
     }
     let prefix = Text::from("test result:");
     let lines = output.splitlines().into_iter();
     let lines = lines.filter(|line| line.starts_with(&prefix));
-    let printed = Value::Array(lines.map(Value::String).collect());
+    let printed_summary = Value::Array(lines.map(Value::String).collect());
     let summary = keyed(entry, "summary");
-    if !equal(summary, &printed) {
-        let (summary, printed) = (repr(summary), repr(&printed));
-        return Some(text!(
+    if !equal(summary, &printed_summary) {
+        let (summary, printed) = (repr(summary), repr(&printed_summary));
+        return Err(text!(
             name,
             " records the summary ",
             summary,
@@ -455,14 +519,14 @@ fn told(
     }
     let id = keyed(entry, "id");
     let Some(case) = declared.iter().find(|case| equal(member(case, "id"), id)) else {
-        return Some(text!(
+        return Err(text!(
             name,
             " is no case the manifest declares for its role"
         ));
     };
     let counts = shape::object(keyed(entry, "witness_counts")).ok();
     let witnesses = iterated(member(case, "witnesses")).unwrap_or_default();
-    witnesses.iter().find_map(|witness| {
+    let defect = witnesses.iter().find_map(|witness| {
         let Ok(witness) = shape::string(witness) else {
             return Some(text!(name, " has a declared witness that is no text"));
         };
@@ -482,7 +546,8 @@ fn told(
             " where its transcripts hold ",
             seen
         ))
-    })
+    });
+    defect.map_or(Ok(printed), Err)
 }
 
 /// The count of `needle` in `text` without overlap, as the lane's writer counts a declared witness
