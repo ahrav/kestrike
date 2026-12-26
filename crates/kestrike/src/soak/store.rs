@@ -1526,7 +1526,8 @@ fn open_typed(
 
 fn seeded(store: &LocalStore) -> Result<(HeldLog, bool), Unopened> {
     reported(&store.swept(), &store.dir);
-    let mut log = HeldLog::in_dir(&store.dir).map_err(unopened)?;
+    let mut log =
+        HeldLog::in_dir(&store.dir).map_err(|error| Unopened::other(unopened(error).text()))?;
     let first = first_run(store, &mut log, HeldLog::seed)?;
     Ok((log, first))
 }
