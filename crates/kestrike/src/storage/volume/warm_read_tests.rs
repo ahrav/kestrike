@@ -2335,11 +2335,8 @@ fn a_warm_load_converts_expiry_under_the_shards_configured_contract() {
             load(volume, control);
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
             assert_eq!(resident(storage), entries.len());
-            assert_eq!(
-                volume.recovery_report().warm.omitted,
-                0,
-                "every pair converts"
-            );
+            let warm = volume.recovery_report().warm;
+            assert_eq!((warm.omitted, warm.expired), (0, 0), "every pair converts");
             live(storage, volume);
             let mut reader = storage.register().unwrap();
             let lease = lookup(&mut reader, &key(1), 4).expect("served");

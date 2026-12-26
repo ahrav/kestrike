@@ -441,6 +441,8 @@ pub(super) struct Converted {
     late: Vec<Placed>,
     extents: Vec<Vec<u64>>,
     omitted: u64,
+    /// Entries outside the fence's coverage whose deadline is `Err(Withheld::Expired)`.
+    expired: u64,
     units: usize,
     payload: usize,
     refusal: Option<MetadataOutcome>,
@@ -506,6 +508,7 @@ pub(super) fn convert(job: Convert) -> Converted {
         late: Vec::new(),
         extents: vec![Vec::new(); split.lanes],
         omitted: 0,
+        expired: 0,
         units: 0,
         payload: 0,
         refusal: None,
@@ -544,12 +547,16 @@ pub(super) fn convert(job: Convert) -> Converted {
                 true => Ok(u32::MAX - 1),
                 false => deadline,
             };
-            if deadline == Err(Withheld::Expired)
-                || job
-                    .coverage
-                    .excludes(&named.key, CacheVersion(named.version))
+            // A fence exclusion takes precedence over deadline expiry in the omission count.
+            if job
+                .coverage
+                .excludes(&named.key, CacheVersion(named.version))
             {
                 out.omitted += 1;
+                continue;
+            }
+            if deadline == Err(Withheld::Expired) {
+                out.expired += 1;
                 continue;
             }
             let (1, Some(&bits), Ok(expires_at_s)) = (extents.len(), extents.first(), deadline)
@@ -1171,6 +1178,7 @@ pub(super) struct Warm {
     units: usize,
     payload: usize,
     omitted: u64,
+    expired: u64,
     /// Each lane's install merge, each destination's pairs grouped for its publication at the marks and the pairs it
     /// published, the first publication group of each enabled shard with the group count, and the publication ticks
     /// taken.
@@ -1352,6 +1360,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             units: 0,
             payload: 0,
             omitted: 0,
+            expired: 0,
             merges: vec![
                 Merge {
                     taken: vec![0; runs],
@@ -1711,10 +1720,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             warm.payload + converted.payload,
         );
         warm.omitted += converted.omitted;
+        warm.expired += converted.expired;
         warm.converted.push(converted);
         if warm.queued.is_empty() && warm.converting == 0 {
             warm.stage = Stage::Mark;
-            self.recovery.warm_converted(warm.omitted);
+            self.recovery.warm_converted(warm.omitted, warm.expired);
         }
     }
 

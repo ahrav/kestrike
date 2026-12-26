@@ -108,10 +108,11 @@ pub struct WarmReport {
     /// The slot's entries a suffix entry superseded, and those withheld for a session the reader does not admit.
     pub slot_superseded: u64,
     pub slot_withheld: u64,
-    /// Entries the conversion omitted: a portable pair whose deadline lies at or below the earliest bound of the load's
-    /// reading, less one second on a stepped scale, a covered `(key, version)`, or a version-0 entry whose key the
-    /// coverage touches. Every other unrestorable entry refuses the attempt.
+    /// Entries the conversion omitted with an absent pair, with a covered `(key, version)`, or at version 0 with a
+    /// key the coverage touches.
     pub omitted: u64,
+    /// The conversion counts each entry it skips for permanent expiry.
+    pub expired: u64,
     /// Entries installed at the commit. An entry whose pair the load's reading or sample alone judges expired counts
     /// here: it installs as a member that reads expired and holds its units.
     pub installed: u64,
@@ -122,6 +123,12 @@ pub struct WarmReport {
     pub reason: Option<ClockReason>,
     /// `cold_root` records the cold attach decision and can be `false` even when the warm root gate passes.
     pub cold_root: bool,
+}
+
+impl WarmReport {
+    pub fn left_out(&self) -> u64 {
+        self.omitted.saturating_add(self.expired)
+    }
 }
 
 impl RecoveryReport {
@@ -203,6 +210,7 @@ struct WarmRecord {
     slot_superseded: u64,
     slot_withheld: u64,
     omitted: u64,
+    expired: u64,
     installed: u64,
 }
 
@@ -303,8 +311,8 @@ impl Recorder {
         caused && report.warm.unread_units == 0 && report.suffix_missed == 0
     }
 
-    pub(super) fn warm_converted(&mut self, omitted: u64) {
-        self.report.warm.omitted = omitted;
+    pub(super) fn warm_converted(&mut self, omitted: u64, expired: u64) {
+        (self.report.warm.omitted, self.report.warm.expired) = (omitted, expired);
     }
 
     /// A commit decides the warm load even when it installs zero entries.
@@ -371,6 +379,7 @@ impl Recorder {
                 slot_superseded: warm.slot_superseded,
                 slot_withheld: warm.slot_withheld,
                 omitted: warm.omitted,
+                expired: warm.expired,
                 installed: warm.installed,
                 cause,
                 reason,

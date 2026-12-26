@@ -224,7 +224,7 @@ impl Rounds<'_> {
     }
 
     /// The lines `serve` wrote to its record sink so far.
-    fn lines(&self) -> Vec<String> {
+    pub(crate) fn lines(&self) -> Vec<String> {
         let record = String::from_utf8(self.record.borrow().clone()).unwrap();
         record.lines().map(str::to_owned).collect()
     }
@@ -925,9 +925,10 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
             "no fill was submitted by the first hit"
         );
         let warm = report.warm;
-        let counts: [(&str, u64); 10] = [
+        let counts: [(&str, u64); 11] = [
             ("installed", warm.installed),
             ("omitted", warm.omitted),
+            ("expired", warm.expired),
             ("failed-units", warm.failed_units.into()),
             ("unread-units", warm.unread_units.into()),
             ("suffix-damage", warm.suffix_damage.into()),

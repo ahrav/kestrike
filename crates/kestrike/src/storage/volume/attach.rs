@@ -165,6 +165,7 @@ pub struct VolumeReport {
     pub short: u64,
     /// Counts reads with `ReadStatus::Complete`.
     pub complete: u64,
+    pub complete_earlier: u64,
     /// Reads whose `Done` carried `Cancelled`.
     pub cancelled: u64,
     /// Reads whose `Done` carried `TimedOut`.
