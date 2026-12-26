@@ -355,11 +355,18 @@ struct Wires {
     busy: Box<[u64]>,
     /// `refused` uses the same bit layout as `busy`. When [`hold`](Self::hold) takes a marked slot, it clears every refusal mark of that peer.
     refused: Box<[u64]>,
-    left: Box<[Option<Left>]>,
-    due: Box<[u64]>,
+    left: Box<[[Option<Left>; 2]]>,
+    due: Box<[[u64; 2]]>,
     armed: Box<[u64]>,
     uploads: Box<[u64]>,
     dues: u32,
+}
+
+fn of(operation: Operation) -> usize {
+    match operation {
+        Operation::Get => 0,
+        Operation::Put => 1,
+    }
 }
 
 impl Wires {
@@ -370,8 +377,8 @@ impl Wires {
 
     fn charge(peers: u16, width: u32) -> Option<usize> {
         usize::from(peers).checked_mul(
-            width as usize * (size_of::<u16>() + size_of::<Option<Left>>())
-                + 5 * width.div_ceil(64) as usize * size_of::<u64>(),
+            width as usize * (size_of::<u16>() + size_of::<[Option<Left>; 2]>())
+                + 6 * width.div_ceil(64) as usize * size_of::<u64>(),
         )
     }
 
@@ -384,8 +391,8 @@ impl Wires {
             routes: vec![0; peers * width as usize].into_boxed_slice(),
             busy: vec![0; peers * words].into_boxed_slice(),
             refused: vec![0; peers * words].into_boxed_slice(),
-            left: vec![None; peers * width as usize].into_boxed_slice(),
-            due: vec![0; peers * words].into_boxed_slice(),
+            left: vec![[None; 2]; peers * width as usize].into_boxed_slice(),
+            due: vec![[0; 2]; peers * words].into_boxed_slice(),
             armed: vec![0; peers * words].into_boxed_slice(),
             uploads: vec![0; peers * words].into_boxed_slice(),
             dues: 0,
@@ -472,28 +479,25 @@ impl Wires {
         operation: Operation,
     ) -> Option<(usize, usize, u64)> {
         let place = self.place(session.peer, RequestId::from_wire(header.request).slot())?;
-        self.left[place.0]
+        self.left[place.0][of(operation)]
             .is_some_and(|left| {
-                left.wire == header.request
-                    && left.epoch == session.epoch
-                    && left.key == header.key
-                    && left.operation == operation
+                left.wire == header.request && left.epoch == session.epoch && left.key == header.key
             })
             .then_some(place)
     }
 
-    fn raise(&mut self, word: usize, bits: u64) -> bool {
-        let fresh = bits & !self.due[word];
-        self.due[word] |= bits;
+    fn raise(&mut self, operation: Operation, word: usize, bits: u64) -> bool {
+        let due = &mut self.due[word][of(operation)];
+        let fresh = bits & !*due;
+        *due |= bits;
         self.dues += fresh.count_ones();
         fresh != 0
     }
 
-    fn clear(&mut self, word: usize, bit: u64) {
-        self.dues -= u32::from(self.due[word] & bit != 0);
-        self.due[word] &= !bit;
-        self.armed[word] &= !bit;
-        self.uploads[word] &= !bit;
+    fn lower(&mut self, operation: Operation, word: usize, bit: u64) {
+        let due = &mut self.due[word][of(operation)];
+        self.dues -= u32::from(*due & bit != 0);
+        *due &= !bit;
     }
 
     fn leave(&mut self, left: Left) {
@@ -501,8 +505,8 @@ impl Wires {
         let Some((at, word, bit)) = self.place(left.peer, slot) else {
             return;
         };
-        self.clear(word, bit);
-        self.left[at] = Some(left);
+        self.lower(left.operation, word, bit);
+        self.left[at][of(left.operation)] = Some(left);
         if left.operation == Operation::Put {
             self.armed[word] |= bit;
             self.uploads[word] |= bit;
@@ -512,8 +516,10 @@ impl Wires {
     fn answer(&mut self, session: Admitted, header: &Header, operation: Operation) -> bool {
         match self.named(session, header, operation) {
             Some((_, word, bit)) => {
-                self.armed[word] &= !bit;
-                self.raise(word, bit)
+                if operation == Operation::Put {
+                    self.armed[word] &= !bit;
+                }
+                self.raise(operation, word, bit)
             }
             None => false,
         }
@@ -523,7 +529,7 @@ impl Wires {
         let mut raised = false;
         for word in 0..self.armed.len() {
             let armed = std::mem::take(&mut self.armed[word]);
-            raised |= armed != 0 && self.raise(word, armed);
+            raised |= armed != 0 && self.raise(Operation::Put, word, armed);
         }
         raised
     }
@@ -534,15 +540,17 @@ impl Wires {
         for word in row..(row + self.words).min(self.uploads.len()) {
             let uploads = self.uploads[word];
             self.armed[word] &= !uploads;
-            raised |= uploads != 0 && self.raise(word, uploads);
+            raised |= uploads != 0 && self.raise(Operation::Put, word, uploads);
         }
         raised
     }
 
     fn settle(&mut self, session: Admitted, header: &Header) {
         if let Some((at, word, bit)) = self.named(session, header, Operation::Put) {
-            self.clear(word, bit);
-            self.left[at] = None;
+            self.lower(Operation::Put, word, bit);
+            self.armed[word] &= !bit;
+            self.uploads[word] &= !bit;
+            self.left[at][of(Operation::Put)] = None;
         }
     }
 
@@ -550,11 +558,13 @@ impl Wires {
         if self.dues == 0 {
             return None;
         }
-        let word = self.due.iter().position(|bits| *bits != 0)?;
-        let bit = self.due[word].trailing_zeros() as usize;
-        self.due[word] &= self.due[word] - 1;
+        let word = self.due.iter().position(|due| due[0] | due[1] != 0)?;
+        let [gets, puts] = self.due[word];
+        let bit = (gets | puts).trailing_zeros() as usize;
+        let kind = usize::from(gets & 1 << bit == 0);
+        self.due[word][kind] &= !(1 << bit);
         self.dues -= 1;
-        self.left[word / self.words * self.width as usize + word % self.words * 64 + bit]
+        self.left[word / self.words * self.width as usize + word % self.words * 64 + bit][kind]
     }
 
     fn unsend(&mut self, wire: u64) -> bool {
@@ -565,16 +575,25 @@ impl Wires {
         if slot >= width {
             return false;
         }
-        let named = |left: &Option<Left>| left.is_some_and(|left| left.wire == wire);
-        match self.left.iter().skip(slot).step_by(width).position(named) {
-            Some(peer) => self.raise(peer * self.words + slot / 64, 1 << (slot % 64)),
+        let named = |left: Option<Left>| left.is_some_and(|left| left.wire == wire);
+        let kept = self.left.iter().skip(slot).step_by(width);
+        let found = kept.enumerate().find_map(|(peer, kept)| {
+            let operation = [Operation::Get, Operation::Put]
+                .into_iter()
+                .find(|operation| named(kept[of(*operation)]))?;
+            Some((peer, operation))
+        });
+        match found {
+            Some((peer, operation)) => {
+                self.raise(operation, peer * self.words + slot / 64, 1 << (slot % 64))
+            }
             None => false,
         }
     }
 
     fn forget(&mut self) {
-        self.left.fill(None);
-        self.due.fill(0);
+        self.left.fill([None; 2]);
+        self.due.fill([0; 2]);
         self.armed.fill(0);
         self.uploads.fill(0);
         self.dues = 0;

@@ -492,3 +492,46 @@ fn a_caller_that_hedges_its_gets_completes_ninety_nine_in_a_hundred_at_one_datag
 }
 
 const HEDGE_ROUNDS: u64 = 20_000;
+
+#[test]
+fn a_get_the_caller_cancels_during_the_outage_leaves_the_ended_upload_its_put_cancel() {
+    let other = payload(1_000, 0xB0D);
+    scene_with(0x1055, slot_zero, &[], |mut scene| {
+        scene.open(1);
+        let fresh = payload(200_000, 0xB0C);
+        let put = scene.submit(key(3), put_of(7, &fresh), &fresh, WAIT_US);
+        for _ in 0..5 {
+            scene.round();
+        }
+        scene.lost = true;
+        let dark_from = scene.turn;
+        let ended = scene.end(put, 700);
+        assert_eq!(
+            ended.outcome,
+            Outcome::Unknown,
+            "the outage outlasts the upload's resends"
+        );
+        let get = scene.submit(key(1), Request::Get, &[], WAIT_US);
+        for _ in 0..50 {
+            scene.round();
+        }
+        assert!(scene.cancel(get), "a get in flight takes a cancel");
+        assert_eq!(scene.end(get, 10).outcome, Outcome::Cancelled);
+        while scene.turn < dark_from + 2_000 {
+            scene.round();
+        }
+        scene.lost = false;
+        let lit = scene.turn;
+        let (refused, published_us) = puts_until_published(&mut scene, &other, lit);
+        assert_eq!(
+            refused,
+            vec![Some(Status::RequestPressure)],
+            "the one put the owner refused drew the ended upload's PUT CANCEL"
+        );
+        assert!(
+            published_us <= 100_000,
+            "the put is published {published_us} us behind the link's return"
+        );
+        assert_eq!(put_cancels(&scene), 1, "one PUT CANCEL reached the owner");
+    });
+}

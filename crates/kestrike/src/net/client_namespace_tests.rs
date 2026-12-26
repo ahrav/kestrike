@@ -569,15 +569,72 @@ fn an_upload_s_identity_is_due_once_for_an_accepted_datagram_and_for_each_refuse
     let get = left(1, 1 << 48 | 8, Operation::Get);
     requests.leave(get);
     requests.refused(PeerId(1));
+    assert_eq!(
+        (requests.take_left(), requests.take_left()),
+        (Some(put), None),
+        "a GET ended on the upload's wire slot leaves the upload's identity"
+    );
+    let peer = Admitted {
+        peer: PeerId(1),
+        ..SESSION
+    };
+    requests.answer(peer, &start(get.wire));
+    requests.refused(PeerId(1));
+    assert_eq!(
+        (
+            requests.take_left(),
+            requests.take_left(),
+            requests.take_left()
+        ),
+        (Some(get), Some(put), None),
+        "the slot's GET and its upload are due together"
+    );
+    requests.settle(peer, &header(Kind::PutError, put.wire, put.key));
+    requests.refused(PeerId(1));
+    requests.answer(peer, &start(get.wire));
+    assert_eq!(
+        (requests.take_left(), requests.take_left()),
+        (Some(get), None),
+        "the owner's answer settles the upload and leaves the GET"
+    );
+    let later = left(1, 1 << 48 | 9, Operation::Put);
+    requests.leave(later);
+    requests.answer(peer, &start(get.wire));
     requests.heard();
-    assert!(!requests.left_due(), "a GET's identity took the wire slot");
+    assert_eq!(
+        (
+            requests.take_left(),
+            requests.take_left(),
+            requests.take_left()
+        ),
+        (Some(get), Some(later), None),
+        "a frame of the slot's GET leaves its upload's wait for a datagram"
+    );
+    requests.unsend_left(later.wire);
+    requests.unsend_left(get.wire);
+    assert_eq!(
+        (
+            requests.take_left(),
+            requests.take_left(),
+            requests.take_left()
+        ),
+        (Some(get), Some(later), None),
+        "each CANCEL put back is due again under its own wire ID"
+    );
+    requests.leave(left(1, 1 << 48 | 10, Operation::Get));
+    requests.refused(PeerId(1));
+    assert_eq!(
+        (requests.take_left(), requests.take_left()),
+        (Some(later), None),
+        "a later GET takes the place of the slot's GET alone"
+    );
 }
 
 #[test]
-fn the_namespace_charges_an_identity_of_64_bytes_for_each_wire_slot() {
+fn the_namespace_charges_two_identities_of_64_bytes_for_each_wire_slot() {
     let table = RequestTable::<Record>::new(8, 2, 4);
-    let wire_slot = size_of::<u16>() + 64;
-    let words = 5 * size_of::<u64>();
+    let wire_slot = size_of::<u16>() + 2 * 64;
+    let words = 6 * size_of::<u64>();
     assert_eq!(
         ClientNamespace::charge(&table),
         Some(2 * (4 * wire_slot + words))
