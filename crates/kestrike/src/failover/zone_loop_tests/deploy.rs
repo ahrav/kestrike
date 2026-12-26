@@ -51,7 +51,10 @@ use crate::failover::report::{
     Restart, Resume, VolumeEntry, Withdrawal,
 };
 use crate::failover::retire::Stale;
-use crate::failover::rollout::{Bounds, Command, Decision, Detail, MoveId, Reason, State};
+use crate::failover::rollout::tests::{self as gate_tests, reads_above, with_row, writes_above};
+use crate::failover::rollout::{
+    Bounds, Command, Decision, Detail, Family, FormatSet, MoveId, Reason, State, Versions,
+};
 use crate::failover::serving::State as Serving;
 use crate::failover::sim::host;
 use crate::failover::zone_loop::ZoneLoop;
@@ -6912,4 +6915,169 @@ fn a_reopen_over_a_latched_halt_reads_as_a_rebuild_wait_and_hands_on_the_rows_it
     );
     zone.rebuild(Vec::new());
     assert_eq!(read(&zone), (Some(true), before));
+}
+
+const EXPIRY: u64 = 1 << 50;
+
+fn start_until(color: Color, sets: [FormatSet; 2], until_us: u64) -> Command {
+    use crate::failover::rollout::{Authorization, Release, Wave};
+    Command::Start {
+        authorization: Authorization {
+            wave: Wave { zone: ZONE, color },
+            target: NEW,
+            until_us,
+        },
+        release: Release {
+            id: 1,
+            target: NEW,
+            configuration: [0x22; 32],
+            policy: 1,
+            colors: vec![color],
+            formats: vec![(OLD, sets[0]), (NEW, sets[1])],
+        },
+    }
+}
+
+fn unread_sets() -> [FormatSet; 2] {
+    let current = FormatSet::current();
+    [reads_above(current), writes_above(current)]
+}
+
+fn reopened(sets: [FormatSet; 2]) -> Zone {
+    let (mut zone, _) = reporting_old();
+    let command = start_until(zone.owner_color(), sets, EXPIRY);
+    gate_tests::with_plant(gate_tests::Plant::OwnBuildUnread, || {
+        let (_, decisions, ..) = zone.decided(vec![command]);
+        assert_eq!(decisions, [Decision::Accepted]);
+        assert_eq!(zone.decided(Vec::new()).0, 1, "the first copy leaves");
+    });
+    let gate = zone.fixture.zone.gate().unwrap();
+    let log = gate.unreleased().copied().collect::<Vec<_>>();
+    assert_eq!(log.len(), 1);
+    let handed = zone.fixture.zone.handover();
+    zone.open(200);
+    let rebuilt = (zone.fixture.zone).rebuild_deploy(log, Vec::new(), handed, zone.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    zone
+}
+
+#[test]
+fn a_start_toward_a_target_whose_reports_this_build_cannot_read_installs_and_sends_nothing() {
+    let (mut zone, _) = reporting_old();
+    let command = start_until(zone.owner_color(), unread_sets(), EXPIRY);
+    let refused = vec![Decision::Refused(Reason::Incompatible)];
+    let idle = |decisions| (0, decisions, State::Idle, Some(Reason::NoWave));
+    assert_eq!(zone.decided(vec![command]), idle(refused));
+    let family = Family::Report;
+    let details = &zone.fixture.zone.deployed().unwrap().details;
+    assert_eq!(details[..], [Some(Detail::OwnReads { family })]);
+    for _ in 0..4 {
+        assert_eq!(zone.decided(Vec::new()), idle(vec![]));
+    }
+    assert!(zone.fixture.zone.gate().unwrap().members().is_none());
+}
+
+#[test]
+fn a_reopened_phase_whose_build_cannot_read_the_installed_target_sends_no_copy_and_seals_the_hold()
+{
+    let mut zone = reopened(unread_sets());
+    let held = |decisions| (1, decisions, State::Held, Some(Reason::OwnBuild));
+    for _ in 0..4 {
+        assert_eq!(zone.decided(Vec::new()), held(vec![]));
+    }
+    let renewal = start_until(zone.owner_color(), unread_sets(), EXPIRY + 1);
+    let decisions = vec![Decision::Refused(Reason::Incompatible), Decision::Accepted];
+    let commands = vec![renewal, Command::Resume];
+    assert_eq!(zone.decided(commands), held(decisions));
+    let part = zone.sealed();
+    let sealed = (part.gate_state, part.gate_reason);
+    assert_eq!(sealed, (Some(State::Held), Some(Reason::OwnBuild)));
+    assert_eq!((zone.unreleased(), zone.requests().len()), (1, 1));
+}
+
+#[test]
+fn a_reopened_phase_whose_build_reads_the_installed_target_sends_the_restored_action_s_copy() {
+    let current = FormatSet::current();
+    let mut zone = reopened([current, current]);
+    let lapsed = (1, vec![], State::Held, Some(Reason::Authorization));
+    assert_eq!(zone.decided(Vec::new()), lapsed);
+    let renewal = start_until(zone.owner_color(), [current, current], EXPIRY + 1);
+    let (sent, decisions, ..) = zone.decided(vec![renewal]);
+    assert_eq!((sent, decisions), (2, vec![Decision::Accepted]));
+    let [first, second] = zone.requests()[..] else {
+        panic!("two copies");
+    };
+    assert_eq!(first.operation, second.operation);
+    assert!(first.sequence < second.sequence);
+}
+
+const ADMITTED_ABOVE: &str =
+    "a restart was admitted toward a target that writes a volume record this build cannot read";
+const HELD_STORE: &str = "the zone's gate held store behind a volume record the target wrote";
+
+fn volume_above() -> (u16, [FormatSet; 2]) {
+    let current = FormatSet::current();
+    let family = Family::VolumeRecord;
+    let own = current.versions(family);
+    let above = own.reads.1 + 1;
+    let reads = (own.reads.0, above);
+    let present = Versions {
+        reads,
+        writes: own.writes,
+    };
+    let target = Versions {
+        reads,
+        writes: (own.writes.0, above),
+    };
+    let sets = [present, target].map(|versions| with_row(current, family, versions));
+    (u16::try_from(above).unwrap(), sets)
+}
+
+fn volume_above_failures() -> (Vec<&'static str>, Vec<Decision>, Vec<Option<Detail>>) {
+    let (above, sets) = volume_above();
+    let (mut zone, _) = reporting_old();
+    let command = start_until(zone.owner_color(), sets, EXPIRY);
+    let (_, decisions, ..) = zone.decided(vec![command]);
+    let details = zone.fixture.zone.deployed().unwrap().details.clone();
+    let mut failures = Vec::new();
+    if zone.unreleased() > 0 {
+        failures.push(ADMITTED_ABOVE);
+        zone.decided(Vec::new());
+        zone.restart_owner();
+        let key = Key::Volume(zone.record().active);
+        let stored = zone
+            .fixture
+            .store
+            .0
+            .borrow()
+            .current(&key)
+            .unwrap()
+            .value
+            .clone();
+        let mut written = stored;
+        written[4..6].copy_from_slice(&above.to_be_bytes());
+        super::loss::overwrite(&zone.fixture.store, key, written);
+    }
+    let last = (0..3).map(|_| zone.decided(Vec::new())).last().unwrap();
+    if (last.2, last.3) == (State::Held, Some(Reason::Store)) {
+        failures.push(HELD_STORE);
+    }
+    (failures, decisions, details)
+}
+
+#[test]
+fn a_start_toward_a_target_that_writes_a_volume_record_above_this_build_s_reads_is_refused() {
+    let (failures, decisions, details) = volume_above_failures();
+    assert_eq!(failures, [""; 0]);
+    assert_eq!(decisions, [Decision::Refused(Reason::Incompatible)]);
+    let family = Family::VolumeRecord;
+    assert_eq!(details, [Some(Detail::OwnReads { family })]);
+}
+
+#[test]
+fn control_own_build_unread_admits_toward_a_volume_record_above_and_the_zone_holds_store() {
+    let plant = gate_tests::Plant::OwnBuildUnread;
+    let (failures, decisions, _) = gate_tests::with_plant(plant, volume_above_failures);
+    assert_eq!(decisions, [Decision::Accepted]);
+    assert_eq!(failures, [ADMITTED_ABOVE, HELD_STORE]);
 }

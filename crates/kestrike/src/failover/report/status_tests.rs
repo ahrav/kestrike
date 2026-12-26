@@ -1054,7 +1054,7 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let verifying = State::Verifying.position() as u8 + 1;
     let ended = alarms - 8;
     let enrolling = alarms - 4;
-    let cases: [Edit<'_>; 32] = [
+    let cases: [Edit<'_>; 34] = [
         ("a flag byte of 2", &[(stale, 2)], 0, ReportError::Flag),
         (
             "one more shard enrolling past the stuck bound than shards that read enrolling",
@@ -1107,6 +1107,18 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
         (
             "the gate reason operator-hold beside verifying",
             &[(gate, verifying), (gate + 1, code(Reason::OperatorHold))],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "the gate reason own-build beside halted",
+            &[(gate + 1, code(Reason::OwnBuild))],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "the gate reason own-build beside verifying",
+            &[(gate, verifying), (gate + 1, code(Reason::OwnBuild))],
             0,
             ReportError::Field,
         ),
@@ -1480,6 +1492,7 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
         (Some(State::Held), Some(Reason::Rebuilding)),
         (Some(State::Held), Some(Reason::Inventory)),
         (Some(State::Held), Some(Reason::OperatorHold)),
+        (Some(State::Held), Some(Reason::OwnBuild)),
         (Some(State::Halted), Some(Reason::ProgressUnverified)),
         (Some(State::Done), None),
     ];
@@ -1519,6 +1532,12 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
         (Some(State::Done), Some(Reason::OperatorHold)),
         (Some(State::Idle), Some(Reason::OperatorHold)),
         (None, Some(Reason::OperatorHold)),
+        (Some(State::Halted), Some(Reason::OwnBuild)),
+        (Some(State::Verifying), Some(Reason::OwnBuild)),
+        (Some(State::Admitting), Some(Reason::OwnBuild)),
+        (Some(State::Done), Some(Reason::OwnBuild)),
+        (Some(State::Idle), Some(Reason::OwnBuild)),
+        (None, Some(Reason::OwnBuild)),
     ];
     for (state, reason) in refused {
         assert_eq!(

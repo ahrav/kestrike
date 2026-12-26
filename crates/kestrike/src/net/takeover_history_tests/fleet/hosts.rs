@@ -4394,7 +4394,8 @@ impl<'c> Fleet<'c> {
             let at_us = self.round * ROUND_US;
             (self.alarms).receive(super::alarms::Source::Report, at_us, &bytes);
             let key = |host: Host| Some(report::ReportKey::derive(&host_key(host)));
-            match self.reader.accept(&bytes, key) {
+            let read = self.reader.accept(&bytes, key);
+            match &read {
                 Ok(accepted) => {
                     self.log.reports += 1;
                     let h = accepted.host.headroom;
@@ -4449,7 +4450,7 @@ impl<'c> Fleet<'c> {
             // A forged report reaches the zone loop with its tag's last byte flipped; under `ForgeUndelivered` it does
             // not reach the loop, which keeps the host's earlier report.
             let forged = (self.forging.iter()).position(|&of| of == member);
-            let mut bytes = bytes;
+            let mut bytes = self.sealed_for(own, bytes, read.as_ref().ok());
             let mut delivered = true;
             if let Some(index) = forged {
                 self.forging.swap_remove(index);

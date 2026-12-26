@@ -352,7 +352,10 @@ pub enum Decision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Detail {
     /// `host` stands under the move `id` outside the gate, until that move's `HostMoved`.
-    Move { host: Host, id: MoveId },
+    Move {
+        host: Host,
+        id: MoveId,
+    },
     /// The last accepted report of `host` shows `exit` in progress on its entry of `shard`. `fresh` is that
     /// report's [`HostFact::fresh`].
     Exit {
@@ -369,14 +372,27 @@ pub enum Detail {
         fresh: bool,
     },
     /// The unreleased action `id` has `host` as its host or as its transfer's target.
-    Unreleased { host: Host, id: ExitOperation },
+    Unreleased {
+        host: Host,
+        id: ExitOperation,
+    },
     /// The unreleased action `id` and the refused handoff share `shard`.
-    Predecessor { shard: Shard, id: ExitOperation },
+    Predecessor {
+        shard: Shard,
+        id: ExitOperation,
+    },
     /// The decision answers a `Handoff` from its receipt ([`Gate::replayed`]): its action is the row the gate
     /// holds under the command's id, with the time and the target of its admission, and the answer adds nothing
     /// to the tick's admissions. The rebuild sets each restored row's `action.admitted_us` to `now_us` and
     /// preserves the logged admission time in `logged_us`. The tick pairs each new admission with `None`.
     Receipt,
+    OwnReads {
+        family: Family,
+    },
+    OwnWrites {
+        family: Family,
+        digest: [u8; 32],
+    },
 }
 
 /// The zone's gate state.
@@ -556,10 +572,11 @@ pub enum Reason {
     Inventory,
     /// The operator's zone hold stands ([`Inputs::operator`]).
     OperatorHold,
+    OwnBuild,
 }
 
 impl Reason {
-    pub const COUNT: usize = 40;
+    pub const COUNT: usize = 41;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Rebuilding,
         Self::NoWave,
@@ -601,6 +618,7 @@ impl Reason {
         Self::Owns,
         Self::Inventory,
         Self::OperatorHold,
+        Self::OwnBuild,
     ];
 
     /// The reason's place in [`Reason::ALL`]. The exhaustive match binds one of [`Reason::COUNT`] positions per
@@ -647,6 +665,7 @@ impl Reason {
             owns,
             inventory,
             operator_hold,
+            own_build,
         ] = positions::<{ Self::COUNT }>();
         match self {
             Self::Rebuilding => rebuilding,
@@ -689,6 +708,7 @@ impl Reason {
             Self::Owns => owns,
             Self::Inventory => inventory,
             Self::OperatorHold => operator_hold,
+            Self::OwnBuild => own_build,
         }
     }
 
@@ -2913,7 +2933,10 @@ impl Gate {
     /// The first zone hold input that stands determines the reason the gate reports.
     fn hold(&self, observation: &Observation<'_>) -> Option<Reason> {
         let inputs = observation.inputs;
+        let unread =
+            (self.wave.as_ref()).is_some_and(|started| own_build(&started.release).is_err());
         let holds = [
+            (unread, Reason::OwnBuild),
             (inputs.warming, Reason::Rebuilding),
             (!inputs.store, Reason::Store),
             (!inputs.control_plane, Reason::ControlPlane),
@@ -2936,15 +2959,16 @@ impl Gate {
         if let Some(decision) = self.replayed(&command, observation) {
             return (decision, receipt(&command, decision));
         }
+        let mut detail = None;
         let decision = match command {
             Command::Start {
                 release,
                 authorization,
-            } => self.start(release, authorization, observation, false),
+            } => self.start(release, authorization, observation, false, &mut detail),
             Command::Rollback {
                 release,
                 authorization,
-            } => self.start(release, authorization, observation, true),
+            } => self.start(release, authorization, observation, true, &mut detail),
             Command::Handoff {
                 id,
                 shard,
@@ -2986,7 +3010,7 @@ impl Gate {
             Command::HostMoved { host, id } => self.host_moved(host, id),
             Command::Removed { shard, directory } => self.removed(shard, directory, observation),
         };
-        (decision, None)
+        (decision, detail)
     }
 
     fn removed(&mut self, shard: Shard, directory: u64, observation: &Observation<'_>) -> Decision {
@@ -3308,15 +3332,18 @@ impl Gate {
         authorization: Authorization,
         observation: &Observation<'_>,
         rollback: bool,
+        detail: &mut Option<Detail>,
     ) -> Decision {
         let order = match self.start_head(&release, &authorization, observation, rollback) {
             Head::Install(order) => order,
             Head::Decided(decision) => return decision,
         };
         let wave = authorization.wave;
-        if release.formats(&release.target).is_none() {
-            return Decision::Refused(Reason::Digest);
+        if let Err((reason, unread)) = own_build(&release) {
+            *detail = unread;
+            return Decision::Refused(reason);
         }
+        let own = FormatSet::current();
         let mut passed = Passed::default();
         for fact in &observation.hosts {
             let report = observation.report(fact.host);
@@ -3325,6 +3352,12 @@ impl Gate {
             };
             if let Err(reason) = passed.check(&release, &digest) {
                 return Decision::Refused(reason);
+            }
+            let family = Family::Request;
+            let reads = |listed: &FormatSet| listed.reads(&own, family);
+            if fact.fresh && !release.formats(&digest).is_none_or(reads) {
+                *detail = Some(Detail::OwnWrites { family, digest });
+                return Decision::Refused(Reason::Incompatible);
             }
         }
         let renewed = (self.wave.as_ref()).is_some_and(|started| {
@@ -4555,6 +4588,37 @@ fn attached(
         let rows = listed.and_then(|listed| ListedVolume::attachments_of(listed, volume));
         rows.is_none_or(|ids| ids.iter().any(|id| id == instance.as_str()))
     })
+}
+
+/// For each family, the first flag requires the running build to read every version the target writes, and the
+/// second requires the target to read every version the running build writes.
+const OWN: [(Family, bool, bool); 4] = [
+    (Family::ShardRecord, true, true),
+    (Family::VolumeRecord, true, true),
+    (Family::Report, true, false),
+    (Family::Request, false, true),
+];
+
+/// Starting a wave requires the build that runs the gate ([`FormatSet::current`]) and the release's target to pass
+/// each row of [`OWN`] in the directions the row marks.
+fn own_build(release: &Release) -> Result<(), (Reason, Option<Detail>)> {
+    let digest = release.target;
+    let target = release.formats(&digest).ok_or((Reason::Digest, None))?;
+    #[cfg(test)]
+    if super::tests::planted(super::tests::Plant::OwnBuildUnread) {
+        return Ok(());
+    }
+    let own = FormatSet::current();
+    let unread = |detail: Detail| Err((Reason::Incompatible, Some(detail)));
+    for (family, reads, writes) in OWN {
+        if reads && !own.reads(target, family) {
+            return unread(Detail::OwnReads { family });
+        }
+        if writes && !target.reads(&own, family) {
+            return unread(Detail::OwnWrites { family, digest });
+        }
+    }
+    Ok(())
 }
 
 /// Whether the build of `digest` and the release's target each read every format version the other writes.

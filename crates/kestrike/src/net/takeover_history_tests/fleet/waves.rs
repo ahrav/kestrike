@@ -28,7 +28,8 @@ use std::rc::Rc;
 use crate::failover::planned::RequestKey;
 use crate::failover::records::{Host, ShardRecord};
 use crate::failover::rollout::{
-    Action, Authorization, Bounds, Command, FormatSet, Release, State, Wave,
+    Action, Authorization, Bounds, Command, Decision, Detail, Family, FormatSet, Reason, Release,
+    State, Versions, Wave,
 };
 use crate::failover::zone_loop::directory::{Color, DirectoryState};
 use crate::failover::zone_loop::sources::Delivery;
@@ -92,6 +93,22 @@ pub(crate) fn release() -> Release {
         policy: 0,
         colors: COLORS.to_vec(),
         formats: vec![(DIGEST, FormatSet::current())],
+    }
+}
+
+pub(crate) fn release_sealing(schema: u16) -> Release {
+    let current = FormatSet::current();
+    let (low, high) = current.versions(Family::Report).reads;
+    let schema = u32::from(schema);
+    let mut rows = Family::ALL.map(|family| current.versions(family));
+    rows[Family::Report.position()] = Versions {
+        reads: (low.min(schema), high.max(schema)),
+        writes: (schema, schema),
+    };
+    let set = FormatSet::new(rows).expect("a set that reads what it writes");
+    Release {
+        formats: vec![(DIGEST, set)],
+        ..release()
     }
 }
 
@@ -207,6 +224,7 @@ struct Controller {
     handed: bool,
     /// Whether a fault cell's controller abandoned the resumed handoff.
     abandoned: bool,
+    refused: bool,
 }
 
 /// What the waves of a run did, which the wave scenario's checks read: the requests the sink routed; each admission
@@ -274,6 +292,8 @@ pub(crate) struct WaveLog {
     pub(crate) owners: Vec<(u64, u32, u64, u32)>,
     /// Each transfer a deploy phase released, in the order its gate released them.
     pub(crate) released: Vec<Released>,
+    pub(crate) refusals: Vec<(u64, u16, Reason, Option<Detail>)>,
+    pub(crate) resealed: u32,
 }
 
 /// A transfer a deploy phase released: the gate of `zone` listed an unreleased transfer of `shard` to host `to` from
@@ -773,7 +793,7 @@ impl<'c> Fleet<'c> {
             until_us: u64::MAX,
         };
         let started = zone_loop.command(Command::Start {
-            release: release(),
+            release: self.sealing.map_or_else(release, release_sealing),
             authorization,
         });
         started.expect("the deploy phase queues the start");
@@ -781,6 +801,34 @@ impl<'c> Fleet<'c> {
         controller.attempts = attempts;
         let round = self.round - self.host_start;
         (self.waves.log.borrow_mut().colors).push((round, zone.0, COLORS[next].0));
+    }
+
+    pub(super) fn sealed_for(
+        &mut self,
+        host: Host,
+        mut bytes: Vec<u8>,
+        read: Option<&crate::failover::report::HostReport>,
+    ) -> Vec<u8> {
+        let Some(schema) = self.sealing else {
+            return bytes;
+        };
+        let restarted = |log: &WaveLog| log.restarted.iter().any(|&(_, on, ..)| on == host.get());
+        let Some(report) = read.filter(|_| restarted(&self.waves.log.borrow())) else {
+            return bytes;
+        };
+        self.waves.log.borrow_mut().resealed += 1;
+        if schema == 7 {
+            let writer = (host, &super::hosts::host_key(host), report.writer.boot);
+            let slot = (report.sequence, report.sealed_at_us);
+            return crate::failover::report::form_tests::sealed_7(
+                writer,
+                &report.host,
+                &report.entries,
+                slot,
+            );
+        }
+        bytes[4..6].copy_from_slice(&schema.to_be_bytes());
+        bytes
     }
 
     /// The planned handoff's controller before reconciler `r`'s actuation: once every owner has acknowledged its
@@ -979,7 +1027,8 @@ impl<'c> Fleet<'c> {
             let state = (actor.zone_loop.as_ref())
                 .and_then(|l| l.deployed())
                 .map(|outcome| outcome.state);
-            (last && state == Some(State::Done)) || halted(actor, state)
+            let refused = started.is_some_and(|c| c.refused);
+            (last && state == Some(State::Done)) || halted(actor, state) || refused
         })
     }
 
@@ -1116,6 +1165,13 @@ impl<'c> Fleet<'c> {
         let mut armed = Vec::new();
         let wave_log = self.waves.log.clone();
         let mut log = wave_log.borrow_mut();
+        for (decision, detail) in outcome.decisions.iter().zip(&outcome.details) {
+            if let Decision::Refused(reason) = decision {
+                log.refusals.push((round, zone.0, *reason, *detail));
+                let wave = self.config.scenario.wave().is_some();
+                self.waves.controllers.entry(zone.0).or_default().refused |= wave;
+            }
+        }
         if let Ok(view) = &survey.observation().zone {
             for index in 0..log.transfers.len() {
                 let transfer = log.transfers[index];

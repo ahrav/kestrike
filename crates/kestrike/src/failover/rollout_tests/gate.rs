@@ -240,7 +240,7 @@ fn with_volume(set: FormatSet, reads: (u32, u32), writes: (u32, u32)) -> FormatS
 fn compatibility_failures() -> (Vec<&'static str>, Vec<Decision>) {
     let current = FormatSet::current();
     let writer = with_volume(current, (2, 3), (2, 3));
-    let reader = with_volume(current, (2, 3), (2, 2));
+    let reader = with_volume(current, (2, 4), (2, 2));
     let early = with_volume(current, (2, 2), (2, 2));
     let ahead = with_volume(current, (2, 4), (4, 4));
     let mut failures = Vec::new();
@@ -714,7 +714,7 @@ fn sent(command: Make, sets: [FormatSet; 2], third: Option<FormatSet>, halt: boo
 }
 
 /// `set` with `versions` as the row of `family`.
-fn with_row(set: FormatSet, family: Family, versions: Versions) -> FormatSet {
+pub(crate) fn with_row(set: FormatSet, family: Family, versions: Versions) -> FormatSet {
     let mut rows = Family::ALL.map(|at| set.versions(at));
     rows[family.position()] = versions;
     FormatSet::new(rows).unwrap()
