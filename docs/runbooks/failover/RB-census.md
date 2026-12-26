@@ -447,7 +447,9 @@
   [RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) step R1 holds the
   unit, read as that step's Rollback reads it, this undo restores the file and starts nothing. A restart resets
   the service's process memory: follow [RB-control-plane](RB-control-plane.md) step 4 after it.
-- **Evidence:** both configuration values.
+- **Evidence:** both configuration values; the readings of the target proof and of the baseline, each as read:
+  the unit's replies, and for each document its `tick`, its `run` and `directory_read` members and its whole
+  seconds with their time in UTC ([the recipe](README.md#reading-the-reconciler-status)).
 
 ### Step 4: A cap below the shard count by choice
 

@@ -473,5 +473,9 @@
   {"case": "a_committed_census_runbook_says_how_the_cap_below_row_fires",
    "document": "crates/kestrike/src/failover/report/alarms.json",
    "region": [{"member": ["rows", {"id": "census-cap-below-shards"}]}],
-   "equals": {"id": "census-cap-below-shards", "class": "protocol-event", "source": "status", "signal": "zones.flags.cap-below", "where": [], "condition": {"op": "in", "values": [true]}, "window": {"reports": 1}, "guard": [], "missing": "quiet", "severity": "ticket", "route": "standby-capacity", "runbook": "RB-census", "basis": {"window.reports": "derived"}, "control": "census_cap_below_shards", "clean": "census_cap_below_shards.clean"}}
+   "equals": {"id": "census-cap-below-shards", "class": "protocol-event", "source": "status", "signal": "zones.flags.cap-below", "where": [], "condition": {"op": "in", "values": [true]}, "window": {"reports": 1}, "guard": [], "missing": "quiet", "severity": "ticket", "route": "standby-capacity", "runbook": "RB-census", "basis": {"window.reports": "derived"}, "control": "census_cap_below_shards", "clean": "census_cap_below_shards.clean"}},
+  {"case": "a_committed_cap_raise_proves_the_directory_file_by_its_time_its_version_and_no_refusal",
+   "document": "docs/runbooks/failover/RB-census.md",
+   "region": [{"step": "3"}, {"after": "**Evidence:**"}],
+   "in": ["the readings of the target proof and of the baseline, each as read: the unit's replies, and for each document its `tick`, its `run` and `directory_read` members and its whole seconds with their time in UTC"]}
 ]}

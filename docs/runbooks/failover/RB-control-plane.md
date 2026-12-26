@@ -99,7 +99,7 @@
     `sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq -r '.format, .tick, .run.invocation, .run.directory, (.directory_read | tojson), (.observed_at_us / 1000000 | floor, todate)'`.
     It prints the document's `format` and `tick`, the invocation and the directory path that its writer
     states, what became of the tick's read of the directory file, and the tick's whole seconds and its time in
-    UTC, a line each. Take every value that a branch uses from this one read, since a second read can meet a
+    UTC ([the recipe](README.md#reading-the-reconciler-status)), a line each. Take every value that a branch uses from this one read, since a second read can meet a
     later tick's document.
   - Last the first command once more.
 
@@ -124,8 +124,7 @@
   - `status-late` fired beside a unit that is active: [a late status](#a-late-status) routes it.
   - A document that counts reads `refused` or `unread` under `directory_read.outcome`, beside a null
     `directory_version` and, where it lists a shard, rows that read `Unobserved` with source `Directory` or
-    `Succession`: the loop refused,
-    or could not read, the directory file it rereads at each tick (`fn read_directory` in
+    `Succession`: the loop refused, or could not read, the directory file it rereads at each tick (`fn read_directory` in
     `crates/kestrike-reconciler/src/run.rs`). `refused` holds the check or the succession rule, and `unread` the kind of
     the failed read. The journal names the cause in the line `tick <n>: directory file <path>: ...` whose `<n>` equals
     the document's `tick`, read under the replies' `InvocationID`; a line whose text behind the path begins with
@@ -144,7 +143,8 @@
     identifies the unit at its read and no longer. This step's boundaries are ahead of the document's read and behind
     it. A document whose `run.invocation` differs from the replies' is another process's: an earlier run's, where the
     unit has started again since, or one that a process outside the unit's invocation published. A document whose
-    `run.invocation` reads `null` names no invocation. This step holds a document to the unit by those two words alone
+    `run.invocation` reads `null` names no invocation. A unit whose build writes a format below 7 publishes no other
+    document, and the closing reading below stands for it. This step holds a document to the unit by those two words alone
     and compares no time of a document with the unit's start. A date that this step's Action prints for a time, from
     `systemctl status` or from `journalctl`, stands in the time zone of the shell that asks: hold no such text against a
     document. An `InvocationID` that differs reads as a restart; a unit in any other state than `active` is stopping,
@@ -172,10 +172,10 @@
     [the reconciler guide](../../agents/reconciler.md#status-output)). Where the journal holds no such line, read the
     schema the service seals and the time of the unit's last start: the `status_schema=<n>` line of the unit's running
     invocation, which each run prints once, ahead of the status line of the first tick whose sealed status it published,
-    and the start that `--timestamp=unix` prints as `ActiveEnterTimestamp=@<seconds>`, a count of seconds since the Unix
+    and the start that `--timestamp=unix` prints as `ExecMainStartTimestamp=@<seconds>`, a count of seconds since the Unix
     epoch. Read the line behind a reply that shows the unit running: take `ActiveState`, `InvocationID` and the start in
     one reply,
-    `systemctl show -p ActiveState -p InvocationID -p ActiveEnterTimestamp --timestamp=unix kestrike-reconciler`, and
+    `systemctl show -p ActiveState -p InvocationID -p ExecMainStartTimestamp --timestamp=unix kestrike-reconciler`, and
     where it reads `ActiveState=active` make the match on the `InvocationID` it prints, written in the place of `ID`:
     `journalctl '_SYSTEMD_INVOCATION_ID=ID' | grep status_schema=; echo "${PIPESTATUS[*]}"`; then take the reply once
     more. The last line prints the exit statuses of `journalctl` and of `grep`: `0 0` beside the line, `0 1` where the
@@ -194,7 +194,9 @@
     any other day, and from that start `status-absent` is the one row of the status that fires
     ([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)). Record the line, the start's
     count with its time in UTC, which `date -u -d @<seconds>` prints, and whether the start followed a change of the
-    binary, with the time of that change held to the start as a count of the same epoch; the service runs as built, so
+    binary, with the time of that change held to the start as a count of the same epoch; the start followed the
+    change only where its count reads above the change's, and equal counts, or a change time that cannot be read,
+    are recorded as not shown. The service runs as built, so
     leave the unit running. The reads of `status.sealed`, of its collection and of the evaluator's acceptance are
     `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with the journal and, where read, the `status_schema=`
     line and the start's time in UTC, for the evaluator's reader to take the schema the service seals.
@@ -260,7 +262,8 @@
   For the volume listing alone, the service's read can be made once by hand, by a process of its own, with the
   binary at the path the shipped unit's `ExecStart` names:
   `sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler verdict --config {config}` on
-  `{reconciler_host}`. That process reads the instance role's credentials from the instance's metadata service
+  `{reconciler_host}`. Make that run only behind a document that counts, as the Deviation's comparison has
+  it; with none inside this step's timeout, make no run. That process reads the instance role's credentials from the instance's metadata service
   at the run, and nothing it prints attributes its read to an authenticated principal. The read role cannot
   make this run: its one sudo rule allows the read of `status.json`
   alone ([reading the reconciler status](README.md#reading-the-reconciler-status)), and the command reads the
@@ -477,9 +480,9 @@
   on the unit's documents and record the run apart; take step 1's directory branch on no document that
   does not count. The document read before the run has no such wait behind the run, since a document that
   is published behind the run can be of a tick that began on either side of it and so cannot stand for the
-  reading ahead of the run: hold that document to the
-  start ahead of the run and, where it does not count, make no run yet and read the unit's next document in
-  its place. Where a finished run has no document read before it that counts, record the run with no
+  reading ahead of the run: count that document ahead of the run and, where it does not count, make no run
+  yet and read the unit's next document in its place. Where no document counts inside this step's timeout,
+  make no run and escalate to `{escalation_owner}` with the replies and the documents read. Where a finished run has no document read before it that counts, record the run with no
   comparison. In the sixth this step's Precondition no longer holds: the comparison counts for nothing,
   record the run apart, and take step 1 again to classify the unit before any repair. A run that prints no
   first line and exits 2 or 1 made no volume read: keep what it printed on standard error, which is one line
@@ -539,7 +542,8 @@
   which for a refused `{config}` is the exit status and the line's opening words alone,
   and a refused command line with the usage under it; a
   `{config}` that another user owns or that its group or others may write goes to `{escalation_security}` as
-  well, with its owner, group and mode (`sudo stat -c '%U %G %a %F %s' -- {config}`). For a refused
+  well, with its owner, group and mode (`sudo stat -L -c '%U %G %a %F %s' -- {config}`, which reads the file
+  that the run opened, through a final link). For a refused
   `{config}`, or an exit 2 that may be one, route and record by the exit status and the line's opening words
   alone (`configuration file:`, `configuration field` or `zone configuration refused:`): the rest of that
   line and of the stream can quote the file. Copy none of it into the ticket, a journal excerpt or
@@ -627,7 +631,8 @@
   branch records it; with these, the reading of `date -u +%s` ahead of each run, or that none was taken, the
   readings of the change times of `{config}` and of the resolution of its path, and the reply of
   `systemctl show` at each boundary (`ActiveState`, `InvocationID` and `ExecMainStartTimestamp`),
-  each as read; for a
+  each as read, each count with its time in UTC, and for each document its `tick`, its `run` member and its
+  whole seconds with their time in UTC; for a
   `sudo` that started no run, its line; for a run that exits 2 over `{config}`, the directory file or the
   status key file,
   the path read, which for those two files is the value of `directory` or of `status_key` in `{config}`,
@@ -837,7 +842,8 @@
       (`it belongs to a user other than root and this process's user`) or that its group or others may write
       (`its group or others may write it`) has no repair in this step either: another writer can have set any
       of those fields, and a change of the file's owner or mode would start the service on them. Read its owner,
-      group and mode (`sudo stat -c '%U %G %a %F %s' -- {config}`), keep the unit stopped and escalate to
+      group and mode (`sudo stat -L -c '%U %G %a %F %s' -- {config}`, which reads the file that the start
+      opened, through a final link), keep the unit stopped and escalate to
       `{escalation_owner}` and `{escalation_security}` with that reading.
     - `directory file: ...`, a refused directory file. The file holds the report key and the planned-request
       key of every listed host, and the service takes it only from a regular file that `{reconciler_user}` owns

@@ -31,7 +31,7 @@
    "region": [{"step": "4"}, {"after": "**Deviation:**"}, {"before": "- **Retry or reconcile:**"}],
    "in": ["reads terminated",
           "[RB-blocker](RB-blocker.md)",
-          "The directory edit is refused (the tick reads `Unobserved` with source `Succession` or `Directory`): apply the README's rule for a refusal. Only where that rule restored the previous content, start the old host's processes again, which the reversible stop allows, and enter this step again.",
+          "The directory edit is refused (a document that counts reads `refused` under `directory_read.outcome`; one that reads `unread` takes that rule's escalation and no restore): apply the README's rule for a refused file. Only where that rule restored the previous content, and a later document that counts reads `admitted` with the restored `version`, start the old host's processes again, which the reversible stop allows, and enter this step again.",
           "On every other outcome of the rule the new directory file stands: keep the processes stopped, and wait or escalate as the rule states."],
    "out": ["restore the previous content as the README's rule states",
            "for a refusal, then start the old host's processes again"]},

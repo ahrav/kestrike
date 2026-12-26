@@ -526,6 +526,13 @@ document's identity. Below format 4 take `RetirementRequested`, `VolumeImpaired`
 A second read can meet the next tick's document. The fifth line reads the unit's journal from `{since}`, the
 time that the step's operator sets ([Parameters](#parameters)).
 
+A step holds a time of a document or of the unit as a count of whole seconds since the Unix epoch, which reads
+the same in every time zone, and records it beside its time in UTC. In a `jq` filter
+`(.observed_at_us / 1000000 | floor, todate)` prints both for a document, a line each, and
+`date -u -d @<seconds>` prints the time in UTC of a count from another reading, as one of `date -u +%s`, of
+`stat -c %Z` or of `systemctl show --timestamp=unix`. This paragraph is the home of that recipe: a step names
+it and gives the reading it applies to.
+
 The read role's one sudo rule allows exactly `/usr/bin/cat -- {state_dir}/status.json`
 as `{reconciler_user}`; the directory file, the status key file and `watermark`
 stay unreadable to it. Judge liveness by whether new documents keep arriving:
@@ -936,7 +943,12 @@ Three rules hold for every runbook:
 
 Evidence goes to `{evidence_store}`. Record versions, digests, times and the
 names of the persons who acted. Never copy key material: for a key in the
-directory file, record its host and a SHA-256 of the key.
+directory file, record its host and a SHA-256 of the key. A step that takes a
+proof of [editing the directory file](#editing-the-directory-file) records
+its readings as read: each reply of the unit, for each document its `tick`,
+its `run` and `directory_read` members and its whole seconds with their time
+in UTC, and the count of seconds that part 5 prints with its time in UTC
+([the recipe](#reading-the-reconciler-status)).
 
 ## Editing the directory file
 
@@ -1014,7 +1026,8 @@ The rules below state what each part shows and where the edit stops:
   behind the lock: its `tick` reads two or more above the `tick` of the first document that part 2 read
   under the lock, under one `run.invocation`, since the tick one above that first document can have read
   the file ahead of the lock. Reread the document for such a `tick` for at most two tick periods, or for the
-  timeout of the step that called for this proof where that is longer. Take every value from one read of a
+  timeout of the step that called for this proof where that is longer. Each reread is part 2's second
+  command, run again. Take every value from one read of a
   document, since a second read can meet a later tick's document. Where one of the four is not shown inside
   that wait, where a reply fails or names another state or another ID, or where `run.directory` reads `null`
   or another path, the proof is unmet: stop, change nothing, release `{directory_lock}` and escalate to the
@@ -1077,9 +1090,11 @@ The rules below state what each part shows and where the edit stops:
 - Expected result: the next document reads the new `directory_version`. A file
   the loop refuses leaves the shards `Unobserved` with source `Succession` (a
   succession refusal) or `Directory` (a failed check or a failed read), and
-  `directory_read` of the same document tells the three apart. With `{directory_lock}` held, and behind the rename where this edit
+  `directory_read` of the same document tells the three apart. With
+  `{directory_lock}` held, and behind the rename where this edit
   made one, read the baseline of this decision, as part 5 does: the unit's
-  `InvocationID` and the `tick` of the document in place, with its `run.invocation`. `tick` is the
+  `InvocationID` and the `tick` of the document in place, with its
+  `run.invocation`. `tick` is the
   loop's count of its ticks in one run: a run's first document reads 1 and
   each tick reads one above the tick before it, so two documents of one run
   are ordered by their `tick`, on no clock. A refusal is one of this file
@@ -1087,8 +1102,10 @@ The rules below state what each part shows and where the edit stops:
   `tick`, read under the baseline `InvocationID`: no rename follows the
   baseline under the lock, the tick one above it can have read the file ahead
   of the rename, and each later tick reads the file behind the document of
-  the tick before it. A baseline document whose `run.invocation` differs from the reply's `InvocationID`, or reads `null`, is
-  another process's: wait for the running unit's first document and take its `tick` as the baseline. Read the `InvocationID` and the document together at
+  the tick before it. A baseline document whose `run.invocation` differs from
+  the reply's `InvocationID`, or reads `null`, is another process's: wait for
+  the running unit's first document and take its `tick` as the baseline. Read
+  the `InvocationID` and the document together at
   each reading, as part 2 does. The count of `date -u +%s` that part 5 prints
   and a document's whole seconds are readings of the wall clock of
   `{reconciler_host}`, which can step: record each with its time in UTC, and
@@ -1146,7 +1163,7 @@ The rules below state what each part shows and where the edit stops:
   rule, and go by exit 2 of
   [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service).
   With no kept copy, with a refused version that cannot be read,
-  or where the journal names a failed read, stop and escalate to the contact
+  or where the document reads `unread`, stop and escalate to the contact
   that the runbook's Escalation row names. A repair has its own stop, in place
   of the stops of every rule of this section, the stop behind a count of 0
   and the stop where `mktemp` gives no `$refusal` file among them: at every

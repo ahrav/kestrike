@@ -263,8 +263,10 @@
   enrolled pair the record holds only once the record's owner serves (`end_deferred` in `failover/zone_loop/plan.rs`;
   `TBD - BLOCKS EXECUTION` on this tree).
 - **Timeout:** the wait above, then the reads of the Action, then the reclaim times of [RB-attach-slots](RB-attach-slots.md).
-- **Deviation:** The directory edit is refused (the tick reads `Unobserved` with source `Succession` or
-  `Directory`): apply the README's rule for a refusal. Only where that rule restored the previous content,
+- **Deviation:** The directory edit is refused (a document that counts reads `refused` under
+  `directory_read.outcome`; one that reads `unread` takes that rule's escalation and no restore): apply the
+  README's rule for a refused file. Only where that rule restored the previous content, and a later document
+  that counts reads `admitted` with the restored `version`,
   start the old host's processes again,
   which the reversible stop allows, and enter this step again. Started again, the host is the named standby, and
   behind a mark of a fence the loop started before the stop, or behind its own nomination after the start, its
