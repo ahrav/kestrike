@@ -2126,6 +2126,7 @@ fn a_cycle_judgment_of_a_world_whose_cut_captured_an_unlisted_object_is_refused(
         label,
         units: (row + 64, payload + 64),
         cut: CUT,
+        version: 0,
     });
     let tenure = Tenure { g: 3, a: 10 };
     let activation = world.events.len();

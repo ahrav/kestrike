@@ -749,6 +749,13 @@ impl ZoneBounds {
         self.fence_us
     }
 
+    pub fn unserved_us(&self) -> u64 {
+        let silences = self.silent_us.saturating_mul(2);
+        STANDBY_WAIT_US
+            .saturating_add(self.fence_us)
+            .saturating_add(silences)
+    }
+
     /// For a directory of the configuration's zone, `cap_below_shards` returns the census cap and the shard count
     /// when the cap is below the shard count. For a directory of another zone it returns `None`.
     pub fn cap_below_shards<P>(&self, directory: &Directory<P>) -> Option<CapBelowShards> {

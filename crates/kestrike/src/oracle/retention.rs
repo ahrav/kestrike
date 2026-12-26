@@ -207,6 +207,7 @@ use super::candidates::{
     ConstraintsOf, Derived, Start, constraints, key_ops, landings, placements,
 };
 use super::coverage::Cover;
+use super::history::History;
 use super::ids::{ClockSample, CutId, KeyId, OpId, Ordinal, Tenure};
 use super::key_model::expired;
 use super::ledger::EXCLUSION_REVIVED;
@@ -851,6 +852,22 @@ fn uses_cut(rows: &[&Row], log: &ActivationLog, tenure: Tenure, cut: CutId) -> b
             && row.records_event()
             && log.tag(row) == tenure
     })
+}
+
+/// `used_drops` returns one flag per drop in `history`, in row order. The flag is `true` if the drop's tenure used
+/// the index it loaded from the dropped cut ([`uses_cut`]).
+pub(crate) fn used_drops(history: &History) -> Vec<bool> {
+    let rows: Vec<&Row> = history.rows().iter().collect();
+    let log = ActivationLog::of(&rows);
+    let of_a_cut = |row: &&&Row| matches!(row.kind, ActionKind::Dropped | ActionKind::LoadRefused);
+    let drops = rows.iter().filter(of_a_cut);
+    let used = drops.map(|drop| {
+        let (Ok(log), Some(tenure), Some(cut)) = (&log, drop.tenure, drop.cut) else {
+            return false;
+        };
+        uses_cut(&rows, log, tenure, cut)
+    });
+    used.collect()
 }
 
 /// `behind_drop` returns the latest activation before `activation` that
@@ -1537,9 +1554,8 @@ impl Member<'_> {
         any_held([published, both].into_iter())
     }
 
-    /// Whether `capture` was recorded in a tenure activated behind the drop
-    /// that held the member before `capture` responded. Real time orders
-    /// each publication against the capture's response.
+    /// `carried` checks whether the tenure that recorded `capture` activated behind the drop and held the member
+    /// before `capture` responded.
     fn carried(&self, capture: &Row) -> Result<bool, Inconclusive> {
         let row = std::ptr::from_ref(capture) as usize;
         if let Some(&known) = self.carried.borrow().get(&row) {
