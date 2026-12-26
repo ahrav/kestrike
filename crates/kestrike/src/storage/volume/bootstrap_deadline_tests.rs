@@ -322,6 +322,15 @@ fn warm_on<R>(
     commands: u32,
     body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
 ) -> (R, bool) {
+    warm_ticked(area, other_encoding, (commands, TICK), body)
+}
+
+fn warm_ticked<R>(
+    area: BlockWrite,
+    other_encoding: bool,
+    shape: (u32, super::TickConfig),
+    body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
+) -> (R, bool) {
     let write = match (other_encoding, area) {
         (false, _) => area,
         (true, BlockWrite::Atomic) => BlockWrite::Sealed,
@@ -334,7 +343,7 @@ fn warm_on<R>(
     let (mut named, mut versions, mut drops) = (None, 0, false);
     let result = inline(|| {
         takeover_with(
-            commands,
+            shape,
             &records,
             &media,
             (c_host(), &mut card, &stored_c()),
@@ -1633,14 +1642,15 @@ fn an_overdue_command_in_a_later_cell_ends_the_open_held_in_the_tick_that_finds_
                 picked.delivered,
                 picked.stale,
                 picked.eligible,
+                picked.behind,
             ),
             end(ended(storage, volume)),
         )
     });
     assert_eq!(
         seen,
-        (((2, 0, 0, true), HELD), true),
-        "one drained tick reads the younger read, in the earlier cell, without a stamp and the older read past its bound: the overdue read comes first, so the tick makes its second pick and ends the open held"
+        (((2, 0, 0, true, Some((0, true))), HELD), true),
+        "one drained tick reads the younger read, in the earlier cell, without a stamp and the older read past its bound: the overdue read comes first, so the tick makes its second pick, which returns nothing and reads the driver's word true, and ends the open held"
     );
 }
 
@@ -2180,7 +2190,12 @@ fn a_stall_between_the_readiness_checks_sample_and_the_step_is_judged_by_the_pic
 #[test]
 fn terminals_the_pick_behind_the_overdue_reading_took_keep_every_check_off_the_bound_until_they_apply()
  {
-    let (seen, kept) = warm_on(BlockWrite::Atomic, false, 3, |storage, volume, control| {
+    let burst = super::TickConfig {
+        terminal_burst: 2,
+        ..TICK
+    };
+    let by = (3, burst);
+    let (seen, kept) = warm_ticked(BlockWrite::Atomic, false, by, |storage, volume, control| {
         let warm_read = |submitted: Submitted| slot_read(submitted) || suffix_read(submitted);
         let first = hold_first(volume, control, |_, _, submitted| warm_read(submitted));
         let second = hold_first(volume, control, |_, _, submitted| {
@@ -2190,12 +2205,11 @@ fn terminals_the_pick_behind_the_overdue_reading_took_keep_every_check_off_the_b
             submitted.token != first && submitted.token != second && warm_read(submitted)
         });
         assert_eq!(
-            outstanding(volume),
-            3,
-            "premise: three reads are outstanding"
+            (outstanding(volume), volume.scratch.capacity()),
+            (3, 2),
+            "premise: three reads are outstanding and the scratch holds the attach's burst of two"
         );
         first_check(volume, control);
-        volume.tick.terminal_burst = 1;
         at(storage, Some(T0 + BOUND + 1));
         let device = control.clone();
         IN_SAMPLE.with(|slot| {
@@ -2234,8 +2248,8 @@ fn terminals_the_pick_behind_the_overdue_reading_took_keep_every_check_off_the_b
     );
     assert_eq!(
         seen.1,
-        (1, 1, true, true, 0, LOADING),
-        "a tick whose burst applies one terminal and leaves one waiting reads no bound and no sample of the platform's clock, though its own pick is empty and drained and the third read is overdue"
+        (2, 0, false, true, 1, LOADING),
+        "the next tick's pick has no spare slot of the scratch and is not drained; the tick applies both terminals, and its check takes one sample of the platform's clock and reads no bound, though the third read is overdue"
     );
     assert_eq!(
         seen.2,
@@ -2373,7 +2387,8 @@ fn a_full_pick_of_another_terminal_leaves_the_wanted_one_with_the_driver_and_the
             delivered: 1,
             stale: 0,
             drained: false,
-            eligible: false
+            eligible: false,
+            behind: None,
         },
         "premise: the pick filled its one slot"
     );
@@ -2723,6 +2738,7 @@ struct Pick {
     stale: usize,
     drained: bool,
     eligible: bool,
+    behind: Option<(usize, bool)>,
 }
 
 const SKIPPED: Pick = Pick {
@@ -2732,6 +2748,7 @@ const SKIPPED: Pick = Pick {
     stale: 0,
     drained: false,
     eligible: false,
+    behind: None,
 };
 
 fn decisive(volume: &mut Successor<'_, '_>, out: usize) -> Pick {
@@ -2758,15 +2775,17 @@ fn decisive(volume: &mut Successor<'_, '_>, out: usize) -> Pick {
             stale,
             drained: word,
             eligible,
+            behind: None,
         },
         _ => match behind_the_reading(&recorded) {
-            Some((limit, _, _)) => Pick {
+            Some((limit, raw, word)) => Pick {
                 picks: 2,
                 limit,
                 delivered: 0,
                 stale: 0,
                 drained: true,
                 eligible,
+                behind: Some((raw, word)),
             },
             None => panic!(
                 "a tick makes one pick, and one more only behind an overdue reading that follows an empty, drained pick: {recorded:?}"
@@ -2909,9 +2928,10 @@ fn an_overdue_read_whose_success_waits_behind_a_pick_that_proved_nothing_opens_w
             twin.2.stale,
             twin.2.drained,
             twin.2.eligible,
+            twin.2.behind,
             twin.3
         ),
-        (2, 0, 0, true, true, HELD),
+        (2, 0, 0, true, true, Some((0, true)), HELD),
         "premise: the arrangement stamps its read at or before T0 and the spent pick gives it no later stamp, so a proved empty pick at the same clock reading, with one more empty pick behind the overdue reading, ends the open held"
     );
 }
@@ -3013,7 +3033,8 @@ fn a_pick_of_stale_work_alone_leaves_the_wanted_terminal_queued_and_the_bound_wa
             delivered: 0,
             stale: 1,
             drained: false,
-            eligible: false
+            eligible: false,
+            behind: None,
         },
         "premise: the pick took the stale completion alone"
     );
@@ -3074,10 +3095,11 @@ fn a_pick_of_stale_work_alone_with_room_and_a_true_word_defers_the_expiry() {
             seen.2.stale,
             seen.2.drained,
             seen.2.eligible,
+            seen.2.behind,
             seen.3
         ),
-        (0, 0, true, true, HELD),
-        "premise: the read is overdue, so the next proved empty pick ends the open held"
+        (0, 0, true, true, Some((0, true)), HELD),
+        "premise: the read is overdue, so the next proved empty pick, with one more empty, drained pick behind its reading, ends the open held"
     );
     assert!(kept, "the record keeps its checkpoint named");
 }
@@ -3144,10 +3166,11 @@ fn an_omitted_terminal_waits_at_equality_and_behind_an_unproved_pick_and_ends_he
             proved.stale,
             proved.drained,
             proved.eligible,
+            proved.behind,
             end(seen.2)
         ),
-        (0, 0, true, true, HELD),
-        "the first eligible empty pick past the bound ends the open held"
+        (0, 0, true, true, Some((0, true)), HELD),
+        "the first eligible empty pick past the bound, with one more empty, drained pick behind its reading, ends the open held"
     );
     assert_eq!(
         seen.3,
@@ -3278,7 +3301,8 @@ fn a_full_pick_of_stale_work_fills_no_stamp_and_the_sibling_counts_from_the_next
             delivered: 0,
             stale: 1,
             drained: true,
-            eligible: false
+            eligible: false,
+            behind: None,
         },
         "premise: a stale completion filled the deferring tick's one-slot pick"
     );
