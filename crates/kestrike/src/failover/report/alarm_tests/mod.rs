@@ -1660,7 +1660,7 @@ fn report_rows_fired(catalog: &Value, steps: &[controls::Step]) -> Vec<(String, 
 
 /// Each shipped report row that fires over `entry` sealed by host 1 in one report more than the longest report
 /// window, with its count of firings, and those reports.
-fn report_rows_firing(
+pub(crate) fn report_rows_firing(
     entry: crate::failover::report::VolumeEntry,
 ) -> (Vec<(String, usize)>, Vec<controls::Step>) {
     let catalog = catalog();

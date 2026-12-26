@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-attach-gate-precedes-every-medium-command-third-gate",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record attach-gate-precedes-every-medium-command. The gate's pass reads the device loss ahead of its own checks, the held-token check among them, and a loss it reads there stops the bootstrap Bootstrapping with the readiness Withheld, no crossing and no admission. The earlier text stated the refusal Unfenced(NotHolder) of a value of another pair with no such condition. The single-reach arm refuses a pair other than the driver's ahead of the pass, with no loss read in that step. No production code changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "attach-gate-precedes-every-medium-command",
+    "reason": "The record's invariant states the condition, and its tests add storage::volume::loss_grant_tests::a_gate_or_a_publication_behind_a_latched_loss_is_refused, whose witness of a pending value of another pair reads the stopped bootstrap and whose healthy control reads Unfenced(NotHolder)."
+  }
+}
