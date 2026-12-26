@@ -2124,6 +2124,9 @@ fn sweep_open(
     expected: &Held,
     draws: u64,
 ) -> Result<Swept, String> {
+    if draws == 0 {
+        return Err(format!("{name}: a sweep of zero draws cuts no bring-up"));
+    }
     let mut lines = Vec::new();
     let mut rows = Vec::new();
     let (mut cuts, mut marked) = (0, 0);
@@ -2811,6 +2814,18 @@ fn control_a_bring_up_that_ends_short_of_live_ahead_of_a_cut_fails_the_open_swee
             .expect_err("a bring-up that ends short of Live reaches no later cut");
         assert!(failure.contains("the bring-up ended Held"), "{failure}");
         assert!(failure.contains("ahead of the cut"), "{failure}");
+    });
+}
+
+#[test]
+fn control_an_open_sweep_of_zero_draws_is_refused_ahead_of_its_first_round() {
+    crate::host::serve::tests::inline(|| {
+        let base = warm_volume_certified(0);
+        let swept = sweep_open("warm", &base, &warm_objects(), 0);
+        assert_eq!(
+            swept.map(|swept| swept.cuts),
+            Err("warm: a sweep of zero draws cuts no bring-up".to_owned())
+        );
     });
 }
 
