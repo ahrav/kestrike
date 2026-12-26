@@ -1,6 +1,3 @@
-//! The bound soak run opens its store only for a mapped device of [`Reach::Shared`] reach and requires both
-//! reservation inputs for every device kind.
-
 use super::bound::{OperatorInputError, operator_reservations};
 use crate::bind::NvmeBinding;
 use crate::failover::records::Reach;
