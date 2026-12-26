@@ -87,8 +87,10 @@
 //! after its successor's fence, succeeded". A second control runs the history over a store that commits the
 //! takeover's write without C's suffix, the version and the checkpoint of that write kept ([`Dropping`]): D's
 //! takeover refuses that store at its last shard read, whose record's suffixes do not extend the ones its write
-//! committed (LAST-READ-JUDGED in `failover::takeover`), ahead of [`run`]'s own reading of the record D takes over,
-//! which no control reaches.
+//! committed (LAST-READ-JUDGED in `failover::takeover`), ahead of [`run`]'s own reading of the record D takes over.
+//! The history, its sibling and the first control reach that reading, with its comparison against the suffix
+//! noted at step 2, and pass it; no control makes it fail, since a takeover refuses a store that commits another
+//! record than its write.
 //!
 //! A root draws the invalidated object and the rounds between the window's commands ([`Drawn`]). [`ROOTS`] pins
 //! three, and a failure names its root ([`Rooted`]). The history's test runs its first pinned root twice and requires
