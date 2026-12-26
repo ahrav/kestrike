@@ -133,6 +133,12 @@ impl RunnerView for NativeView {
                 .map(|(key, value)| (key.as_str(), value.as_str())),
         ))
     }
+    fn stated(&self, case: &Case) -> Result<(&'static str, Object), Error> {
+        DISPATCH
+            .stated(case)
+            .map_err(|refusal| Error::Value(refusal.to_string()))
+    }
+
     fn replays(&self, case: &Case) -> Result<bool, Error> {
         DISPATCH
             .replay_steps(case)

@@ -774,6 +774,28 @@ fn the_replay_declares_a_trace_for_each_run_with_its_recipe_steps_limit_and_mode
     assert_eq!(steps, 369);
 }
 
+/// The replay's result and its receipt state what each trace ran under and the steps driven of it, in the place of
+/// the case's constants: the run whose limit binds, one of the other limit, and the one that drives no step.
+#[test]
+fn the_replay_states_what_each_trace_ran_under_and_its_driven_steps() {
+    let (member, stated) = DISPATCH.stated(&replay()).unwrap();
+    assert_eq!(member, "trace_bounds");
+    assert_eq!(stated.iter().count(), 30);
+    for (trace, own) in [
+        (
+            "uncertifiedCap",
+            r#"{"BOUND": 9, "UNCERTIFIED": 2, "driven": 7}"#,
+        ),
+        ("tombLost", r#"{"BOUND": 8, "UNCERTIFIED": 4, "driven": 3}"#),
+        (
+            "handoffResumeAdmitsFill",
+            r#"{"BOUND": 3, "UNCERTIFIED": 4, "driven": 0}"#,
+        ),
+    ] {
+        assert_eq!(crate::json::line_sorted(stated.get(trace).unwrap()), own);
+    }
+}
+
 /// A trace's recorded limit is the one its case text binds, also where a run's settings name it twice: the last value
 /// stands in both.
 #[test]

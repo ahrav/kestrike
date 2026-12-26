@@ -28,7 +28,7 @@ use crate::json::{Integer, Object, Value};
 #[path = "suffix_tests.rs"]
 mod tests;
 
-const FAMILY: &str = "suffix";
+pub(super) const FAMILY: &str = "suffix";
 const MODEL: &str = "suffix.qnt";
 const FIXTURES: &str = "crates/kestrike/src/storage/suffix_replay_fixtures";
 const REPLAY_TEST: &str = "storage::suffix_replay_tests::generated_suffix_traces_replay";
@@ -363,6 +363,22 @@ fn driven(recipe: &[&str]) -> usize {
         DRIVEN.contains(&action)
     };
     recipe.iter().take_while(taken).count()
+}
+
+/// What each trace of `declared` ran under, by its name: the bound its case text binds, which is its recipe's length,
+/// and its uncertified limit, beside the count of `driven` that the replay drives of it.
+pub(super) fn trace_bounds(declared: &Declaration, driven: &[Integer]) -> Object {
+    let mut bounds = Object::new();
+    for (trace, driven) in declared.traces().iter().zip(driven) {
+        let limit = trace.metadata().get("uncertified");
+        let limit = limit.expect("the declaration gives each trace its limit");
+        let mut own = Object::new();
+        own.insert("BOUND", Value::Integer(trace.steps().clone()));
+        own.insert("UNCERTIFIED", limit.clone());
+        own.insert("driven", Value::Integer(driven.clone()));
+        bounds.insert(trace.name(), Value::Object(own));
+    }
+    bounds
 }
 
 /// Each committed trace binds by its recipe, its count of steps, its uncertified limit and the model's digest, and

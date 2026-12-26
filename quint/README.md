@@ -3931,10 +3931,11 @@ another action than its recipe's, is refused by name. The `suffix-replay` case
 makes the traces again with `suffix_fixtures`, requires each to equal its
 committed fixture byte for byte and replays them; the runner holds its report
 to the 130 steps the family declares as driven. Its result and its receipt
-state under `constants` the defaults its own case text binds, `BOUND` 12 and
-`UNCERTIFIED` 4, as each replay's do. No trace runs under that pair: each runs
-at its recipe's length and its own limit, which the fixture records and the
-runner checks. The replay
+state under `trace_bounds`, by the name of each trace, the `BOUND` and the
+`UNCERTIFIED` it ran under and, apart from them, the steps driven of it. They
+stand there in the place of the `constants` of every other case, since the
+defaults of the replay's own case text describe two of the thirty traces
+alone, `logFull` and `midRegion`. The replay
 is a simulation result: it shows agreement on these schedules and is
 exhaustive over no bound of the model or of the code. It rests on no
 assumption about a provider, and a reader who takes it to a deployment takes
