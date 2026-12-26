@@ -1511,17 +1511,15 @@ when the step's test selection or the nightly pin changes.
   lanes. It runs on x86-64 alone: it builds for `x86_64-unknown-linux-gnu`,
   both sanitized install records are of x86-64 installs, and the lane refuses
   another host before it reads an install. It runs the unit tests of
-  `spdk-sys` and four of the five unit-test targets
-  of `kestrike`, the library's, `net_unit`, `failover_unit` and
-  `storage_unit`, and builds them in a step each, `build`, `build-net`,
-  `build-failover` and `build-storage`, since each
+  `spdk-sys` and the five unit-test targets
+  of `kestrike`, the library's, `net_unit`, `failover_unit`,
+  `storage_unit` and `cell_unit`, and builds them in a step each, `build`,
+  `build-net`, `build-failover`, `build-storage` and `build-cell`, since each
   compiles Kestrike's whole module tree and two of the sanitized
   compilers at once pass a runner's
-  memory. It builds and runs no test of `cell_unit`: that target holds the
-  cases of the measurement cell's rigs, the lane has no measured sanitized
-  build of it, and `select-tests check` holds the lane's targets to the
-  crate's `unit_tests` less `cell_unit`. The check also holds the modules of
-  an `asan` entry of `scripts/test-inventory.json` that names `cell_unit` to
+  memory. `select-tests check` holds the lane's targets to the
+  crate's `unit_tests`. The check also holds the modules of
+  the `cell_unit` member of the `asan` entry of `scripts/test-inventory.json` to
   the three trees of `CELL_UNIT`, `batch`, `cell` and `gated`: the listing
   judge refuses a target that lists no runnable test of a required module, so
   those three modules have the judge require a runnable test of each tree.
@@ -1534,64 +1532,69 @@ when the step's test selection or the nightly pin changes.
   returns null for a size it refuses, as the system allocator does, so a
   test of a reservation that must be refused sees the refusal where the
   sanitizer would otherwise end the process.
-  The four build steps run on two Cargo jobs, the lane's own count
+  The five build steps run on two Cargo jobs, the lane's own count
   (`ASAN_BUILD_JOBS`), which each step names on its command line, where
   Cargo takes it ahead of the workflow's `CARGO_BUILD_JOBS`: under a
   four-CPU mask on an x86-64 host the process tree of `build` peaked at
   13,066 MiB on four jobs, above a runner's 12,288 MiB, and at 11,377 MiB on
-  two.
-  Its deadlines derive from `verification/asan/measurement.json`,
-  taken at that count on an x86-64 host of 16 CPUs under a four-CPU mask,
-  against the portable sanitized install, while the unit tests of
-  `failover` built in the library's target: four times the 931 s of the
-  longer build step gives `build` and `build-net` 63 minutes each, ten
-  times the run's 713 s gives the run 119, and each listing, which builds
-  nothing, keeps two. Those five sum to 249 minutes. The lane holds no
-  constant for `build-failover`: it reads that step's deadline from the
-  record, four times its field `build_failover_seconds` rounded up to
+  two. In the three runs of 25 and 26 December 2026 that the record's seconds
+  are of, the largest single process of each build step read 14,168 MiB for
+  `build`, 15,705 for `build-net`, 13,285 for `build-failover`, 11,710 for
+  `build-storage` and 11,852 for `build-cell`, with the host's memory
+  available. Three of the five pass that quota, so a runner at it can end
+  those builds for memory. The record's caveats state the readings, and its
+  peak members stay those of the run of 4 December, which the envelope reads.
+  Its deadlines derive from `verification/asan/measurement.json`.
+  The record's seconds are of those three runs, at revision `49d336a6233a`
+  on an x86-64 host of 8 CPUs under a four-CPU mask, at that job count:
+  each run made the lane's five
+  build commands in the lane's order and then the run, from an empty target
+  directory. `build` read 1,123, 1,124 and 1,121 s, `build-net` 942, 941 and
+  946 s, `build-failover` 831, 835 and 832 s, `build-storage` 658, 659 and
+  659 s, `build-cell` 723, 723 and 721 s, and the run 2,926, 2,927 and
+  2,930 s. Each member holds the longest of its step's three readings.
+  Four times the 1,124 s of the
+  longer build step gives `build` and `build-net` 75 minutes each, ten
+  times the run's 2,930 s gives the run 489, and each listing, which builds
+  nothing, keeps two. Those five sum to 643 minutes. The lane holds no
+  constant for `build-failover`, `build-storage` or `build-cell`: it reads
+  each step's deadline from the
+  record, four times its member (`build_failover_seconds`,
+  `build_storage_seconds`, `build_cell_seconds`) rounded up to
   whole minutes
-  (`bash scripts/tool.sh qualified-envelope minutes asan build-failover`),
-  and with a record that lacks the field it fails ahead of its envelope
-  and of any build, naming the field. No other step's minutes stand in for
-  a build nobody measured. The field holds 312 s, of a second run on
-  5 December 2026 that built the three targets in the lane's order on an
-  x86-64 host of 16 cores under the same mask, beside a Quint run on its
-  other cores (load 9.7 at its start): `build` 935 s, `build-net` 818 s
-  and `build-failover` 312 s, which gives that step 21 minutes. That run
-  built `failover_unit` before the unit tests of `host` moved into it, and
-  no sanitized build of the target with them has been measured, a stated
-  limit. It built
-  behind the two steps that had built the standard library, `spdk-sys`
-  and every dependency in the same target directory, so the figure serves
+  (`bash scripts/tool.sh qualified-envelope minutes asan build-failover`,
+  and the same with `build-storage` and `build-cell`),
+  and with a record that lacks the member it fails ahead of its envelope
+  and of any build, naming the member. No other step's minutes stand in for
+  a build nobody measured. The members hold 835 s, 659 s and 723 s, which
+  give the three steps 56, 44 and 49 minutes. Each step built
+  behind the steps ahead of it, which had built the standard library, `spdk-sys`
+  and every dependency in the same target directory, so each figure serves
   the step in this lane and no build of the target from an empty
-  directory. The lane reads `build-storage`'s deadline from the record in
-  the same way, four times its field `build_storage_seconds` rounded up to
-  whole minutes
-  (`bash scripts/tool.sh qualified-envelope minutes asan build-storage`),
-  and with a record that lacks the field it fails ahead of its envelope
-  and of any build, naming the field. The field holds 453 s, of a third
-  run on 10 December 2026 at revision `a2e7eaae2185` that built the four
-  targets in the lane's order from an empty target directory on an x86-64
-  host under the same mask: `build` 885.5 s, `build-net` 784.4 s,
-  `build-failover` 334.7 s and `build-storage` 453.0 s, which gives that
-  step 31 minutes. It built behind the three steps ahead of it, so the
-  figure serves the step in this lane and no build of the target from an
-  empty directory. The seven deadlines sum to 301 minutes. The
-  workflow's step holds five minutes beyond them, 306, and the case
+  directory. The eight deadlines sum to 792 minutes. The
+  workflow's step holds five minutes beyond them, 797, and the case
   `rust_lane_asan_qemu::asan::the_asan_step_budget_holds_the_builds_the_listings_and_the_run`
   of `crates/kestrike-tools/tests/rust_lane_asan_qemu/` holds it.
   The job holds the toolchain step and ten minutes of margin beyond that,
-  326, and the case
+  817, and the case
   `rust_lane_workflows::every_lane_keeps_its_prerequisite_and_run_deadlines`
   of `crates/kestrike-tools/tests/rust_lane_workflows/` holds that margin at
-  ten minutes or more. A build
+  ten minutes or more. Two limits stand on the run's figure. Each of the
+  three runs ended with status 101 and gave no result of `cell_unit`: the
+  sanitizer's runtime ended that executable on a failed check at a thread's
+  start, inside a case of the gated owner's tests that this tree holds
+  repaired, so the 2,930 s are a low reading of a whole run. And the rule of
+  ten times a run keeps the job's limit inside a day only while a run stays
+  below about 110 minutes beside these builds; a run past that needs
+  another rule. A build
   step stays in the `asan` job while each deadline of the
   lane is its factor times a figure the record holds and the job's limit
-  holds their sum with those margins; `build-failover` and `build-storage`
+  holds their sum with those margins; `build-failover`, `build-storage` and
+  `build-cell`
   stay by that rule. A build leaves the job for a job of its own only with that job's
   own measure in the record first: a sanitized build of its target from
   an empty target directory, which such a job starts from, and a run of
-  that target's tests alone. The 312 s and the 453 s serve no such job.
+  that target's tests alone. The 835 s, the 659 s and the 723 s serve no such job.
   Re-measure on the runner at the lane's first
   dispatch and whenever the suite or toolchain grows, and update the record.
   The runner's install is the portable sanitized one, built with
@@ -2146,18 +2149,30 @@ reading.
 
 The `isa-aarch64` job runs `bash scripts/rust-lane.sh tsan` after its
 qualification step, with its own evidence directory, `evidence/tsan`. The step
-credits no obligation record. It builds the kestrike library tests and
+credits no obligation record. It builds the kestrike library tests,
 `storage_unit`, which holds the unit tests of `storage` that no lane names
-in the library's target, on the
+in the library's target, and `cell_unit`, which holds the unit tests of the
+trees `batch`, `cell` and `gated` below the SPDK hardware tests, on the
 pinned nightly with `-Zsanitizer=thread`, `-C target-feature=+lse` and
 `-Zbuild-std`: its step `build` builds the library's test target
-(`--lib --no-run`), and its listing, which names `--lib --test
-storage_unit`, then builds `storage_unit` alone. Each of the two has
-`TSAN_BUILD_MINUTES`, 26 minutes, the deadline the one build had; neither
-build of the two targets apart was measured under the sanitizer, a stated
-limit. The step builds no `cell_unit`, so the cases of the three trees below
-the SPDK hardware tests that build in that target run in no sanitized step,
-though their names start with `storage::`. The workflow's step holds 76 minutes and the job 201. The LSE flag satisfies the aarch64 build guard. The sanitizer
+(`--lib --no-run`), its step `build-cell` builds `cell_unit`
+(`--test cell_unit --no-run`), and its listing, which names `--lib --test
+storage_unit --test cell_unit`, then builds `storage_unit` alone. `build`
+and the listing each have `TSAN_BUILD_MINUTES`, 48 minutes, `build-cell`
+has `TSAN_BUILD_CELL_MINUTES`, 38, and the run has `TSAN_RUN_MINUTES`, 178:
+four times the longest build and ten times the longest run of three
+sequences on 26 December 2026 on one aarch64 host of 32 CPUs (Neoverse V2),
+each from an empty target directory at four Cargo jobs and four test
+threads, in the step's order, with nothing else running on the host. The
+library's build read 545.9, 705.5 and 627.2 s, `cell_unit`'s 396.7, 559.7
+and 404.7 s behind it, and `storage_unit`'s 328.1, 475.3 and 331.6 s behind
+both, which the listing's deadline holds. The run of the three executables
+read 1,063.1 and 960.5 s, over 9,190 passed tests with no report file; the
+first sequence's run ended at a case of `cell_unit` that has since been
+fitted to the runtime, after 752.0 s, and gives no third figure. The same
+build read 29 to 45 percent apart between two of the sequences, so each
+deadline rests on the longest reading and none on a difference between
+them. The workflow's step holds 320 minutes and the job 445. The LSE flag satisfies the aarch64 build guard. The sanitizer
 replaces each atomic `load`, `store`, `swap` and `compare_exchange`, and each
 `fetch_add`, `fetch_sub`, `fetch_and`, `fetch_or`, `fetch_xor` and
 `fetch_nand`, with a call into its runtime. The pinned toolchain's pass leaves
@@ -2168,18 +2183,20 @@ does not record. The tests this step runs reach `fetch_max` in
 `crates/kestrike/src/storage/publish.rs`; the crate calls no `fetch_min`.
 The step holds two rules:
 
-- The selection, the tests of both targets matched by `storage::`,
-  `index::` and `net::client::route`, runs with the planted race skipped
+- The selection, the tests of the three targets matched by `storage::`,
+  `index::`, `net::client::route` and `native::hosted::`, runs with the planted race skipped
   and passes only
   with no failed test, a passed test for each filter, the production gate's
   contention test among them, a passing result of at least one test from
-  each of the two executables, and no report file.
+  each of the three executables, and no report file.
   `bash scripts/tool.sh select-tests sections` judges the whole run: it
-  takes the step's selection, `--lib --test storage_unit`, reads each
+  takes the step's selection, `--lib --test storage_unit --test cell_unit`,
+  reads each
   executable's result from that executable's own sections of the run, each
   from its `Running` line to the next `Running` or `Doc-tests` line, and
   requires exactly one complete passing result line in each, so the
   library's passed tests of `storage` do not stand in for a `storage_unit`
+  or a `cell_unit`
   that ran none. The same scan holds the gate's passing line, the absent
   control and each filter's passed test. An ignored test stays ignored and
   does not run.
@@ -2210,8 +2227,8 @@ the cases that ThreadSanitizer's runtime ended, failed or reported on, under
   and removes below the temporary directory. A sanitized child started
   under a file size limit of 0 ends there on `SIGXFSZ`, and a temporary
   directory's modification time moves. Under `cfg(kestrike_tsan)` the
-  merge's case of a limited start reads that signal where every other build
-  reads the merge's exit 2, and the fixture's case of a refused temporary
+  merge's case and the usage path's case of a limited start read that signal
+  where every other build reads the merge's exit 2 and the list's status, and the fixture's case of a refused temporary
   directory leaves the directory's pinned time uncompared.
 - The runtime keeps one record of descriptors for the process, by number.
   A thread with a descriptor table of its own beside other test threads
@@ -7417,6 +7434,13 @@ charge under the maximum, which the page cache fills. The frame sets no
 memory-high threshold: a runner whose service sets one at 11 GiB
 throttles a step whose processes and cache together pass it, and these
 runs show nothing of that state.
+The sanitized compilers of the `asan` lane read higher: in three runs of 25
+and 26 December 2026 on an x86-64 host of 8 CPUs with 31 GiB and no memory
+maximum, under a four-CPU mask at two Cargo jobs, the largest single
+process read 14,168 MiB in `build`, 15,705 in `build-net`, 13,285 in
+`build-failover`, 11,710 in `build-storage` and 11,852 in `build-cell`, so
+on a registration with a 12 GiB maximum the kernel can kill the first three
+whatever their deadlines.
 With
 every unit test in the library's target no profile
 setting for debug info, codegen units, incremental state or LTO took off

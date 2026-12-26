@@ -11488,7 +11488,8 @@
       "kestrike",
       "net_unit",
       "failover_unit",
-      "storage_unit"
+      "storage_unit",
+      "cell_unit"
     ],
     "required": {
       "spdk_sys": {
@@ -11530,6 +11531,14 @@
       "storage_unit": {
         "modules": [
           "storage"
+        ],
+        "tests": []
+      },
+      "cell_unit": {
+        "modules": [
+          "storage::device::spdk::hardware_tests::batch",
+          "storage::device::spdk::hardware_tests::cell",
+          "storage::device::spdk::hardware_tests::gated"
         ],
         "tests": []
       }

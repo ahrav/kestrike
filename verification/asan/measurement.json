@@ -1,23 +1,26 @@
 {
   "domain": "asan",
-  "date": "2026-12-04",
-  "host": "Linux 7.0.0-1018-aws x86_64 (Ubuntu 24.04), 16 CPUs, 61 GiB, four-CPU affinity mask (taskset -c 0-3), the two build steps at two Cargo jobs, RUST_TEST_THREADS=4, cold target directory",
+  "date": "2026-12-26",
+  "host": "Linux 6.18 x86_64 (Amazon Linux 2023), Intel Xeon 8488C, 8 CPUs, 31 GiB, four-CPU affinity mask (taskset -c 0-3), the five build steps at two Cargo jobs, RUST_TEST_THREADS=4, cold target directory",
   "cpus": 4,
   "memory_mib": 12288,
   "toolchain": "rustc 1.99.0-nightly (dc3f85158 2026-07-26), -Zbuild-std, RUSTFLAGS=-Zsanitizer=address -Cforce-frame-pointers=yes, ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1, CARGO_PROFILE_DEV_OPT_LEVEL=1, CARGO_PROFILE_DEV_DEBUG=line-tables-only",
   "install": "SPDK v25.05.1 44b23be7c35469bc0aba4b942c08c935125e2315 with bundled DPDK 25.03.0 cf36799c473a686fa14fde9af97f917a2125d3d5, configured with --target-arch=x86-64-v2 --enable-asan",
   "build_jobs": 2,
-  "build_seconds": 931,
-  "build_failover_seconds": 312,
-  "build_storage_seconds": 453,
+  "build_seconds": 1124,
+  "build_failover_seconds": 835,
+  "build_storage_seconds": 659,
+  "build_cell_seconds": 723,
   "build_peak_rss_mib": 11377,
-  "run_seconds": 713,
+  "run_seconds": 2930,
   "peak_rss_mib": 3674,
   "executed": {
-    "kestrike": 8761,
-    "net_unit": 2922,
-    "spdk_sys": 49
+    "kestrike": 5768,
+    "net_unit": 3969,
+    "failover_unit": 5249,
+    "storage_unit": 4941,
+    "spdk_sys": 205
   },
   "method": "the summed resident memory of each step's whole process tree sampled every two seconds, an upper bound that counts shared pages once per process",
-  "caveats": "the host held 16 CPUs and 61 GiB: the affinity mask bounded the CPUs, the process tree ran with the host's memory available, and the 12 GiB figure is the runner quota the peaks are read against; the two build steps ran at two Cargo jobs, and at four the first peaked at 13066 MiB, above the quota; build_seconds and build_peak_rss_mib are the longer and the higher of the two build steps, `build` at 931 s and 11377 MiB and `build-net` at 688 s and 10715 MiB; the run ended with status 101: of the library's 8761 executed tests 8755 passed and six failed on premises of the host (a umask, a listing's order, two thread tests under load), `net_unit` passed 2922 and `spdk_sys` 49, and the run's output held no line `ERROR: AddressSanitizer`; taken at revision 1dd27c70f9f7, whose lane set neither the job count nor the allocator option: the measuring run supplied both; build_failover_seconds is of a second run, of the three build steps alone, on 2026-12-05 at revision f4bf22892223, which builds the unit tests of `failover` as the target `failover_unit` in a third build step: on an x86-64 host of 16 cores (Ubuntu, glibc 2.39) under the same four-CPU mask, at two Cargo jobs, against the portable sanitized install, from an empty target directory, the lane's three build commands in the lane's order read `build` 935 s and 10456 MiB, `build-net` 818 s and 10707 MiB and `build-failover` 312 s and 6275 MiB, each peak the summed resident memory of the step's process tree sampled every two seconds; one shard of a Quint run held other cores of the host throughout, and the host's load read 9.71 at the start, 7.07, 10.65 and 10.45 at the three steps' ends, so each figure of that run is an upper reading; `build-failover` ran behind the two steps that built the standard library, `spdk-sys` and every dependency in the same target directory, as it does in the lane, and its 312 s are no figure for a build of that target from an empty directory; build_seconds and build_peak_rss_mib stay the first run's 931 s and 11377 MiB: the second run's `build` read 4 s more, and four times either rounds up to the same 63 minutes; build_storage_seconds is of a third run, of the four build steps alone, on 2026-12-10 at revision a2e7eaae2185, which builds the unit tests of `storage` as the target `storage_unit` in a fourth build step: on an x86-64 host under a four-CPU mask (taskset -c 0-3), at two Cargo jobs, against the portable sanitized install, from an empty target directory, the lane's four build commands in the lane's order read `build` 885.5 s and 10564 MiB, `build-net` 784.4 s and 11598 MiB, `build-failover` 334.7 s and 8038 MiB and `build-storage` 453.0 s and 8305 MiB, each time the wall clock read before and after the Cargo call and each peak the maximum resident size of the step's largest single process, a narrower figure than the summed tree of `method`; `build-storage` ran behind the three steps that built the standard library, `spdk-sys` and every dependency in the same target directory, as it does in the lane, and its 453 s are no figure for a build of that target from an empty directory; build_seconds, build_failover_seconds and build_peak_rss_mib stay the earlier runs' figures: four times the third run's 885.5 s rounds up to 60 minutes, inside the 63 the lane holds, and four times its 334.7 s rounds up to 23 minutes against the 21 the record's 312 s give `build-failover`; re-measure on the runner at its first dispatch and whenever the suite or the toolchain grows, and update this record"
+  "caveats": "the seconds are of three runs on 2026-12-25 and 2026-12-26 at revision 49d336a6233a on the host this record names, each the lane's five build commands in the lane's order and then the run of the six executables, from an empty target directory: `build` read 1123, 1124 and 1121 s, `build-net` 942, 941 and 946 s, `build-failover` 831, 835 and 832 s, `build-storage` 658, 659 and 659 s, `build-cell` 723, 723 and 721 s, and the run 2926, 2927 and 2930 s; each seconds field holds the longest of its step's three readings, and build_seconds the longest of `build` and `build-net`; each build step ran behind the steps ahead of it in the same target directory, as it does in the lane, so no figure is of a build of that target from an empty directory; each of the three runs ended with status 101 and held no line `ERROR: AddressSanitizer`; `cell_unit` gave no result in any of them: the sanitizer's runtime ended its process on a failed check at a thread's start inside a case of the gated owner's tests, so run_seconds is of a run that left a part of `cell_unit` unrun and is a low reading of a whole run; executed holds the passed tests of the other five executables; the toolchain and install members stand as the earlier runs recorded them and were not read again for these runs; build_peak_rss_mib and peak_rss_mib stay the figures of the run of 2026-12-04 on another x86-64 host (16 CPUs, 61 GiB, Ubuntu 24.04, a four-CPU mask), which `method` describes; the runs of 25 and 26 December read the largest single process of each build step, a narrower figure than the summed tree of `method`, with the host's memory available: `build` 14168 MiB, `build-net` 15705 MiB, `build-failover` 13285 MiB, `build-storage` 11710 MiB and `build-cell` 11852 MiB; three of the five read above the 12288 MiB of memory_mib, the runner quota the peaks are read against, so a runner at that quota can end those builds for memory, and the peak members do not show it; no peak of the run was taken in those runs; re-measure on the runner at its first dispatch and whenever the suite or the toolchain grows, and update this record"
 }

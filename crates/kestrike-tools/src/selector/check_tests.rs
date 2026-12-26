@@ -7804,30 +7804,23 @@ fn a_plant_whose_proof_cell_unit_builds_names_that_target() {
 }
 
 fn name_cell_unit(inventory: &mut Value, modules: &[&str]) {
-    let Value::Object(required) = at_mut(inventory, &["asan", "required"]) else {
-        panic!("the asan entry's required member is an object");
-    };
-    let enrolled = required.get("cell_unit").is_some();
-    if !enrolled {
-        let mut witness = json::Object::new();
-        witness.insert("modules", Value::Array(Vec::new()));
-        witness.insert("tests", Value::Array(Vec::new()));
-        required.insert("cell_unit", Value::Object(witness));
-    }
     let held = ["asan", "required", "cell_unit", "modules"];
     *at_mut(inventory, &held) = super::strings_value(modules);
-    if !enrolled {
-        push_name(inventory, &["asan", "targets"], "cell_unit");
-    }
 }
 
 #[test]
 fn an_asan_entry_whose_targets_differ_from_the_sanitized_unit_test_targets_is_a_problem() {
-    const PAST: &str = "the asan entry's targets past spdk_sys are other than Kestrike's unit-test targets less cell_unit";
+    const PAST: &str =
+        "the asan entry's targets past spdk_sys are other than Kestrike's unit-test targets";
     let scratch = Top::new();
     assert_eq!(rule(&scratch, super::asan_entry), [""; 0]);
     scratch.edit("scripts/test-inventory.json", |inventory| {
-        name_cell_unit(inventory, &["storage"]);
+        if let Value::Array(targets) = at_mut(inventory, &["asan", "targets"]) {
+            targets.retain(|target| !matches!(target, Value::String(name) if *name == "cell_unit"));
+        }
+        if let Value::Object(required) = at_mut(inventory, &["asan", "required"]) {
+            required.remove("cell_unit");
+        }
     });
     let found = rule(&scratch, super::asan_entry);
     assert!(found.iter().any(|problem| problem == PAST), "{found:?}");
@@ -8250,7 +8243,7 @@ fn the_bare_name_of_a_tree_of_cell_unit_is_a_name_the_target_builds() {
 }
 
 #[test]
-fn a_command_s_own_name_is_a_problem_of_the_library_s_required_tests_alone() {
+fn a_command_s_own_name_is_a_problem_of_both_of_the_library_s_test_lists() {
     const INVENTORY: &str = "scripts/test-inventory.json";
     let lists = [
         (
@@ -8276,14 +8269,9 @@ fn a_command_s_own_name_is_a_problem_of_the_library_s_required_tests_alone() {
             let built = format!(
                 "{list} in scripts/test-inventory.json name {command}, which cell_unit builds"
             );
-            let expected = if path[0] == "ordinary" {
-                vec![built]
-            } else {
-                Vec::new()
-            };
             assert_eq!(
                 rule(&scratch, super::cell_unit_cited),
-                expected,
+                [built],
                 "{list}: {command}"
             );
             let nested = command.replace("::a_case", "::tests::a_case");
@@ -8359,23 +8347,29 @@ fn a_library_module_witness_at_or_below_a_tree_of_cell_unit_is_a_problem() {
 }
 
 #[test]
-fn a_command_the_library_keeps_stands_in_its_asan_tests_and_not_in_its_required_tests() {
-    let shared = format!(
-        "the library's tests in scripts/test-inventory.json name {KEPT_GATED}, which cell_unit builds"
-    );
-    let lists: [(&[&str], Vec<String>); 2] = [
+fn a_command_the_library_keeps_stands_in_neither_of_the_library_s_test_lists() {
+    let lists: [(&[&str], &str); 2] = [
         (
             &["ordinary", "kestrike", "required", "kestrike", "tests"],
-            vec![shared],
+            "the library's tests",
         ),
-        (&["asan", "required", "kestrike", "tests"], Vec::new()),
+        (
+            &["asan", "required", "kestrike", "tests"],
+            "the library's asan tests",
+        ),
     ];
-    for (path, problems) in lists {
+    for (path, list) in lists {
         let scratch = Top::new();
         scratch.edit("scripts/test-inventory.json", |inventory| {
             push_name(inventory, path, KEPT_GATED);
         });
-        assert_eq!(rule(&scratch, super::cell_unit_cited), problems, "{path:?}");
+        assert_eq!(
+            rule(&scratch, super::cell_unit_cited),
+            [format!(
+                "{list} in scripts/test-inventory.json name {KEPT_GATED}, which cell_unit builds"
+            )],
+            "{path:?}"
+        );
     }
 }
 
