@@ -273,9 +273,9 @@ the soak's attach shape, and on `ebs` it can stand beside
 `reservations=false` or an atomic unit below 4,096 bytes, where an owner's
 attach can still refuse. A verdict of `accepted` states that the record's
 four mechanisms judged the device and accepted each supply. It does not
-state that a build serves the device: on `nvme` the record can read
-`accepted`, while the soak run refuses the mapping for its single reach
-and no shipped build serves the kind.
+state that a build serves the device: on `nvme`, and on an `st1` volume
+of kind `hdd`, the record can read `accepted`, while the soak run refuses
+the mapping for its single reach and no shipped build serves the kind.
 
 Exit status, each with what stands behind it:
 

@@ -39,10 +39,6 @@
 //!   [`SupplyRefusal::SharedNamespace`] when NMIC bit 0 of the mapped
 //!   namespace's Identify data is set. Every build selects
 //!   [`Mechanism::LabelAtOpen`] for S4 of a single-reach `nvme` identity.
-//!   S4 selects [`Mechanism::LabelAtOpen`] for a single-reach `hdd`
-//!   identity when the calling thread holds an [`Assumption`] for `hdd`.
-//!   Without an `hdd` assumption, the mechanism table leaves S4 of `hdd`
-//!   unsupplied, and the slot reads [`SupplyRefusal::NoMechanism`].
 //! - In crate tests, [`serves_kind`] accepts a single-reach pair exactly
 //!   when [`attaches_kind`] returns `true` and the calling thread holds an
 //!   [`Assumption`] for the kind.
@@ -321,7 +317,7 @@ fn mechanisms(kind: DeviceKind, pci: (u16, u16)) -> [Option<Mechanism>; 4] {
                 Some(Mechanism::IdentifyAtomicUnit),
                 ownership,
                 LossState::of(reach)
-                    .filter(|_| labelled(kind))
+                    .filter(|_| labelled(kind, pci))
                     .map(|_| Mechanism::LabelAtOpen),
             ]
         }
@@ -339,10 +335,11 @@ impl LossState {
     }
 }
 
-/// For `hdd`, S4 requires the calling thread to hold an [`Assumption`] for `hdd` to select
-/// [`Mechanism::LabelAtOpen`].
-fn labelled(kind: DeviceKind) -> bool {
-    kind == DeviceKind::Nvme || assumed(kind)
+/// For `hdd` on a PCI pair other than the EBS controller's, S4 requires the calling thread to hold an
+/// [`Assumption`] for `hdd` to select [`Mechanism::LabelAtOpen`].
+fn labelled(kind: DeviceKind, pci: (u16, u16)) -> bool {
+    let st1 = kind == DeviceKind::Hdd && pci == crate::bind::ControllerIdentity::EBS.pci;
+    kind == DeviceKind::Nvme || st1 || assumed(kind)
 }
 
 #[cfg(any(test, feature = "measure"))]

@@ -3496,7 +3496,7 @@
   {"case": "the_committed_device_hold_runbook_says_that_no_hold_at_a_device_check_has_an_entry_on_this_tree",
    "document": "docs/runbooks/failover/RB-hold-device.md",
    "region": [{"row": "Revision"}],
-   "equals": "48"},
+   "equals": "49"},
   {"case": "a_committed_route_guide_that_decodes_a_store_record_names_the_decoder_under_required_access",
    "document": "docs/runbooks/failover/RB-route-deploy.md",
    "region": [{"row": "Required access"}],

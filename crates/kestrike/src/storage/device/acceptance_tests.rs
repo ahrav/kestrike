@@ -228,7 +228,7 @@ fn the_report_writes_its_instance_and_boot_as_one_word_each() {
 }
 
 #[test]
-fn no_mechanism_is_s4_of_each_hdd_row_outside_the_assumed_supplies() {
+fn no_mechanism_is_s4_of_the_hdd_row_on_1d0f_cd02_outside_the_assumed_supplies() {
     let local = |loss| {
         [
             Some(Mechanism::CompletionWithoutVolatileCache),
@@ -239,11 +239,11 @@ fn no_mechanism_is_s4_of_each_hdd_row_outside_the_assumed_supplies() {
     };
     for (kind, pci) in identities() {
         let at = format!("{kind} on {}", crate::bind::format_pci(pci));
-        let hdd = kind == DeviceKind::Hdd;
-        let built = match kind {
-            DeviceKind::Ebs => FULL,
-            DeviceKind::Nvme => local(Some(Mechanism::LabelAtOpen)),
-            DeviceKind::Hdd => local(None),
+        let hdd = (kind, pci) == (DeviceKind::Hdd, CD02);
+        let built = match (kind, pci) {
+            (DeviceKind::Ebs, _) => FULL,
+            (DeviceKind::Hdd, CD02) => local(None),
+            (DeviceKind::Nvme | DeviceKind::Hdd, _) => local(Some(Mechanism::LabelAtOpen)),
         };
         assert_eq!(
             SUPPLIES.map(|supply| mechanism(kind, pci, supply)),
@@ -343,11 +343,9 @@ fn the_table_accepts_the_nvme_row_with_no_selection_and_serves_kind_refuses_it_t
     for (kind, pci) in [(DeviceKind::Nvme, EBS_PCI), (DeviceKind::Ebs, CD01)] {
         assert!(!serves_kind(kind, pci), "{kind}: no identity row");
     }
-    for (kind, pci) in [(DeviceKind::Hdd, EBS_PCI), (DeviceKind::Hdd, CD02)] {
-        assert!(!serves_kind(kind, pci) && !attaches_kind(kind, pci));
-        let _selected = assume_label(kind);
-        assert!(serves_kind(kind, pci) && attaches_kind(kind, pci));
-    }
+    assert!(!serves_kind(DeviceKind::Hdd, CD02) && !attaches_kind(DeviceKind::Hdd, CD02));
+    let _selected = assume_label(DeviceKind::Hdd);
+    assert!(serves_kind(DeviceKind::Hdd, CD02) && attaches_kind(DeviceKind::Hdd, CD02));
 }
 
 #[test]
@@ -380,8 +378,8 @@ fn a_kind_attaches_exactly_when_its_record_is_supplied() {
     }
     assert_eq!(
         rows.map(|(kind, pci)| ((kind, pci), attaches_kind(kind, pci))),
-        rows.map(|(kind, pci)| ((kind, pci), kind != DeviceKind::Hdd)),
-        "outside the assumed supplies the ebs row and the nvme row attach, and no hdd row"
+        rows.map(|(kind, pci)| ((kind, pci), (kind, pci) != (DeviceKind::Hdd, CD02))),
+        "outside the assumed supplies every row attaches but hdd on 1d0f:cd02"
     );
     let single = |(kind, _): &&(DeviceKind, (u16, u16))| *kind != DeviceKind::Ebs;
     assert_eq!(rows.iter().filter(single).count(), 3);
@@ -1657,7 +1655,7 @@ fn hdd_on_ebs_holds_for_the_hdd_row_of_the_ebs_controller_alone() {
 }
 
 #[test]
-fn the_nvme_row_attaches_under_the_sealed_verdict_with_no_selection_so_every_build_declares_the_sealed_root_s_write()
+fn the_nvme_row_and_the_st1_row_attach_under_the_sealed_verdict_with_no_selection_so_every_build_declares_the_sealed_root_s_write()
  {
     use crate::failover::rollout::{Family, FormatSet};
     let below = facts(NVME_CD01);
@@ -1667,8 +1665,8 @@ fn the_nvme_row_attaches_under_the_sealed_verdict_with_no_selection_so_every_bui
     };
     assert_eq!(
         sealed_rows(false),
-        [(DeviceKind::Nvme, CD01)],
-        "with no selection the nvme row attaches under the sealed verdict, and no hdd row attaches"
+        [(DeviceKind::Hdd, EBS_PCI), (DeviceKind::Nvme, CD01)],
+        "with no selection the nvme row and the st1 row attach under the sealed verdict, and hdd on 1d0f:cd02 does not"
     );
     for (kind, pci) in sealed_rows(false) {
         assert!(
@@ -1836,8 +1834,9 @@ fn the_label_selection_accepts_s4_and_leaves_s1_and_s2_to_their_mechanisms() {
             ..fields_of(kind, pci)
         });
         let unselected = record_at(kind, pci, &quiet, true);
-        let hdd = kind == DeviceKind::Hdd;
-        assert_eq!(unselected.loss().verdict(), unselected_loss(kind), "{at}");
+        let hdd = (kind, pci) == (DeviceKind::Hdd, CD02);
+        let loss = if hdd { NO_MECHANISM } else { LABEL_AT_OPEN };
+        assert_eq!(unselected.loss().verdict(), loss, "{at}");
         assert_eq!(unselected.unsupplied(), hdd, "{at}");
         assert_eq!(attaches_kind(kind, pci), !hdd, "{at}");
         {
@@ -1861,7 +1860,7 @@ fn the_label_selection_accepts_s4_and_leaves_s1_and_s2_to_their_mechanisms() {
             assert!(attaches_kind(kind, pci), "{at}");
             for (other, other_pci) in identities() {
                 let labels = mechanism(other, other_pci, Supply::Loss);
-                let own = other == kind || other == DeviceKind::Nvme;
+                let own = other != DeviceKind::Ebs && (other == kind || other_pci != CD02);
                 assert_eq!(labels == Some(Mechanism::LabelAtOpen), own, "{at}: {other}");
             }
             let apart = std::thread::spawn(move || mechanism(kind, pci, Supply::Loss));
@@ -2542,4 +2541,103 @@ fn the_running_compare_holds_each_accepted_fact_and_passes_the_allocation_counts
         !facts_hold(&whole, &c, &n),
         "pages that did not decode are held byte for byte"
     );
+}
+
+#[test]
+fn the_table_accepts_the_st1_row_with_no_selection_and_serves_kind_refuses_it_there() {
+    use super::acceptance::{assume_label, assume_supplies, serves_kind};
+    let (kind, pci) = (DeviceKind::Hdd, EBS_PCI);
+    let labelled = [
+        Some(Mechanism::CompletionWithoutVolatileCache),
+        Some(Mechanism::IdentifyAtomicUnit),
+        Some(Mechanism::SingleReach),
+        Some(Mechanism::LabelAtOpen),
+    ];
+    let row = move || SUPPLIES.map(|supply| mechanism(kind, pci, supply));
+    assert_eq!(
+        row(),
+        labelled,
+        "a table that reads S4 of hdd from the thread's selection on every pair holds no mechanism here"
+    );
+    let apart = std::thread::spawn(row);
+    assert_eq!(apart.join().unwrap(), labelled, "another thread");
+    let record = record_at(kind, pci, &facts(HDD_8061), true);
+    assert_eq!(
+        record.verdicts(),
+        [ACCEPTED_S1, ACCEPTED_S2, SINGLE_REACH, LABEL_AT_OPEN],
+        "{record}"
+    );
+    assert_eq!(
+        *record.loss().reading(),
+        LossReading::LabelAtOpen {
+            state: LossState::Volume
+        }
+    );
+    assert!(record.accepted() && !record.unsupplied(), "{record}");
+    assert!(attaches_kind(kind, pci));
+    assert!(
+        !serves_kind(kind, pci),
+        "a serving rule that follows the table admits an attach authority for an st1 volume in every build"
+    );
+    assert!(
+        !std::thread::spawn(move || serves_kind(kind, pci))
+            .join()
+            .unwrap()
+    );
+    {
+        let _other = assume_supplies(DeviceKind::Nvme);
+        assert!(!serves_kind(kind, pci), "the selection of another kind");
+    }
+    for select in [assume_supplies, assume_label] {
+        let selected = select(kind);
+        assert!(serves_kind(kind, pci));
+        assert_eq!(row(), labelled);
+        drop(selected);
+        assert!(!serves_kind(kind, pci), "the guard's drop");
+    }
+    assert_eq!(
+        mechanism(DeviceKind::Hdd, CD02, Supply::Loss),
+        None,
+        "the direct disk's pair keeps its S4 behind the selection"
+    );
+}
+
+#[test]
+fn the_direct_seek_disk_on_1d0f_cd02_stays_refused_by_s1_with_and_without_the_label() {
+    let cached = SupplyVerdict::Refused(SupplyRefusal::Derive(DeriveRefusal::Ineligible(
+        ProfileRefusal::VolatileWriteCache,
+    )));
+    let captured = facts(HDD_CD02);
+    let unselected = record_at(DeviceKind::Hdd, CD02, &captured, true);
+    assert_eq!(
+        unselected.verdicts(),
+        [cached, cached, SINGLE_REACH, NO_MECHANISM],
+        "{unselected}"
+    );
+    assert!(!unselected.accepted() && unselected.unsupplied());
+    assert!(!attaches_kind(DeviceKind::Hdd, CD02));
+    let _label = super::acceptance::assume_label(DeviceKind::Hdd);
+    let labelled = record_at(DeviceKind::Hdd, CD02, &captured, true);
+    assert_eq!(
+        labelled.verdicts(),
+        [cached, cached, SINGLE_REACH, LABEL_AT_OPEN],
+        "{labelled}"
+    );
+    assert!(
+        !labelled.accepted(),
+        "a table that gives every hdd pair its label and reads acceptance from the supplied slots accepts a disk with a volatile write cache: {labelled}"
+    );
+    assert_eq!(
+        *labelled.durable().reading(),
+        Observation::Read(CacheReading {
+            volatile_write_cache: true
+        })
+    );
+    let text = labelled.to_string();
+    let s1 = text.lines().find(|line| line.starts_with("S1 ")).unwrap();
+    assert_eq!(
+        s1,
+        "S1 ProfileRefusal::VolatileWriteCache volatile_write_cache=true"
+    );
+    assert!(text.ends_with("verdict=refused"), "{text}");
 }
