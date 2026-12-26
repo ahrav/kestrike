@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-one-clock",
+  "kind": "contract-change",
+  "changed": "The loss fence's step reads the clock of the tick's budget ahead of its barrier and ahead of each detach, and sends none on a reading one tick past its survey's time. It had read a clock of its own and counted the tick from the barrier. A step that is late ahead of the barrier writes no fence mark and ends no entry, and a late step waits Overrun in place of Moved.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "The survey's time stands ahead of the barrier, so the new bound is the tighter one and one rule covers every call of the loop. a_step_a_tick_past_its_barrier_sends_no_detach_and_the_next_step_bars_first and a_step_whose_clock_fails_to_read_leaves_no_fence_mark_that_a_restarted_loop_waits_on hold the two readings."
+  }
+}

@@ -29,8 +29,7 @@ use crate::failover::zone_loop::directory::{Color, DirectoryState, ShardEntry};
 use crate::failover::zone_loop::evidence::InstanceState;
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::sources::{
-    AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, Elapsed, LoopClock, RequestSink,
-    Witness,
+    AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, Elapsed, RequestSink, Witness,
 };
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::Shard;
@@ -311,12 +310,6 @@ impl RequestSink for Calls<'_> {
     }
 }
 
-impl LoopClock for Calls<'_> {
-    fn read_us(&mut self) -> Option<u64> {
-        self.world.read_us()
-    }
-}
-
 impl Attacher for Calls<'_> {
     fn attach(&mut self, volume: VolumeId, instance: InstanceId) -> AttachReply {
         self.taken.call();
@@ -379,6 +372,7 @@ pub(super) struct Stalled {
     script: VecDeque<Option<u64>>,
     later: Option<u64>,
     taken: Taken,
+    stood: Rc<std::cell::Cell<Option<u64>>>,
 }
 
 impl Stalled {
@@ -389,6 +383,7 @@ impl Stalled {
             script: VecDeque::new(),
             later,
             taken: Taken::default(),
+            stood: Rc::new(std::cell::Cell::new(Some(0))),
         }
     }
 }
@@ -402,7 +397,8 @@ impl Elapsed for Stalled {
             Some(read) => read,
             None => self.later,
         };
-        read.map(|read| read.saturating_add(self.taken.spent.get()))
+        let stood = self.stood.get()?.saturating_add(self.taken.spent.get());
+        read.map(|read| read.saturating_add(stood))
     }
 }
 
@@ -594,6 +590,7 @@ impl Cell {
             call_us: self.call_us,
             spent: Rc::default(),
         };
+        let stood = self.fixture.world.clock.clone();
         let mut calls = Calls {
             world: &mut self.fixture.world,
             faults: &self.faults,
@@ -607,8 +604,10 @@ impl Cell {
             script: script.into_iter().map(|read| read.map(at)).collect(),
             later: self.stall_us.map(at),
             taken,
+            stood: stood.clone(),
         };
         let outcomes = self.zone.actuate(&gate, survey, clock, &mut calls);
+        stood.set(Some(0));
         let after = self.snapshot();
         self.breaks.extend(order_breaks(&before, &after));
         self.breaks

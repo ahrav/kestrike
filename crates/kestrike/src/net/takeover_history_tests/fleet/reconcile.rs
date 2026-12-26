@@ -35,7 +35,7 @@ use crate::failover::zone_loop::evidence::{
 };
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::sources::{
-    AttachReply, Attacher, Delivery, DetachReply, Elapsed, LoopClock, RequestSink, Witness,
+    AttachReply, Attacher, Delivery, DetachReply, Elapsed, RequestSink, Witness,
 };
 use crate::failover::zone_loop::status::{Blocker, ShardState, ZoneStatus};
 use crate::failover::zone_loop::tests::world::World as ZoneDouble;
@@ -1052,12 +1052,6 @@ impl Provider for Effects<'_> {
     }
 }
 
-impl LoopClock for Effects<'_> {
-    fn read_us(&mut self) -> Option<u64> {
-        self.zone.read_us()
-    }
-}
-
 impl Attacher for Effects<'_> {
     /// An aimed request reaches the zone double once, under the double's own fault for the cell's ending, so the
     /// double logs it and checks its order whether or not it lands.
@@ -1165,12 +1159,6 @@ impl RequestSink for Effects<'_> {
     }
 }
 
-impl LoopClock for Unreached {
-    fn read_us(&mut self) -> Option<u64> {
-        panic!("an unreached loop clock was read")
-    }
-}
-
 impl Attacher for Unreached {
     fn attach(&mut self, _: VolumeId, _: InstanceId) -> AttachReply {
         panic!("an unreached attacher's attach was called")
@@ -1212,12 +1200,6 @@ impl Provider for RaceCalls {
 impl RequestSink for RaceCalls {
     fn deliver(&mut self, host: Host, request: &[u8; REQUEST_LEN]) -> Delivery {
         RequestSink::deliver(&mut Unreached, host, request)
-    }
-}
-
-impl LoopClock for RaceCalls {
-    fn read_us(&mut self) -> Option<u64> {
-        LoopClock::read_us(&mut Unreached)
     }
 }
 

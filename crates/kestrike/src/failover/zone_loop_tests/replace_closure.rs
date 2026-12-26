@@ -38,7 +38,7 @@ use super::super::super::super::takeover_fence::{
     FRESH_US, fenced_cell, free_host, marked, nominated_tick,
 };
 use super::super::super::super::takeover_set::attach;
-use super::super::super::super::world::{DetachFault, Event, ListingHook, World};
+use super::super::super::super::world::{DetachFault, Event, ListingHook, Standing, World};
 use super::super::super::{Lost, flipped, lost_zone, named, open_with, peer, receipt, record_of};
 use super::super::{bumped, count_reads, same_volume_takeover};
 use super::{
@@ -1119,7 +1119,8 @@ fn a_loop_that_stands_still_behind_its_barrier_while_another_hands_the_shard_ove
     });
     let active = ahead.borrow().shard(1).active;
     *after.borrow_mut() = Some((Key::Volume(active), stands_still));
-    let ran = stalled.actuate(&gate, &survey, now_us, &mut seen);
+    let clock = Standing(now_us, seen.clock.clone());
+    let ran = stalled.actuate(&gate, &survey, clock, &mut seen);
     assert!(ran.is_ok());
     assert!(after.borrow().is_none(), "the standstill");
     assert_eq!(detaches(&seen), 0, "a detach behind the handover");
@@ -1315,27 +1316,27 @@ fn late_detach(ends: impl FnOnce(&mut Cell, VolumeId)) {
 
 #[test]
 fn a_step_whose_clock_fails_to_read_leaves_no_fence_mark_that_a_restarted_loop_waits_on() {
-    let (mut cell, lost, standby) = barrier_due();
-    let clock = cell.fixture.world.clock.clone();
-    let reading = clock.take();
-    let step = turn(&mut cell);
-    assert_eq!(step.detaches, []);
-    assert_eq!(verdict(&step), Some(Verdict::Wait(Reason::Moved)));
-    assert_eq!(receipt(&cell, 1).unwrap().fence, None);
-    assert!(cell.volume(1).live(standby).is_some(), "no end");
-    clock.set(reading);
-    cell.restart();
-    let owner = instance(lost.owner.get());
-    cell.fixture.world.detach(lost.active, owner);
-    let mut rounds = 0..ROUNDS;
-    loop {
-        assert!(rounds.next().is_some(), "the awaited flip holds the fence");
-        cell.fixture.world.volume(lost.active, unvalued());
-        if round(&mut cell) == Some(standby) {
-            break;
+    for stood in [None, Some(TICK_US)] {
+        let (mut cell, lost, standby) = barrier_due();
+        cell.fixture.world.clock.set(stood);
+        let step = turn(&mut cell);
+        assert_eq!(step.detaches, []);
+        assert_eq!(verdict(&step), Some(Verdict::Wait(Reason::Overrun)));
+        assert_eq!(receipt(&cell, 1).unwrap().fence, None);
+        assert!(cell.volume(1).live(standby).is_some(), "no end");
+        cell.restart();
+        let owner = instance(lost.owner.get());
+        cell.fixture.world.detach(lost.active, owner);
+        let mut rounds = 0..ROUNDS;
+        loop {
+            assert!(rounds.next().is_some(), "the awaited flip holds the fence");
+            cell.fixture.world.volume(lost.active, unvalued());
+            if round(&mut cell) == Some(standby) {
+                break;
+            }
         }
+        assert!(lists(&cell, lost.active, standby));
     }
-    assert!(lists(&cell, lost.active, standby));
 }
 
 #[test]

@@ -224,7 +224,8 @@ fn a_step_a_tick_past_its_barrier_sends_no_detach_and_the_next_step_bars_first()
             continue;
         }
         assert_eq!(step.detaches, [], "{case}");
-        assert_eq!(verdict(&step), Some(Verdict::Wait(Reason::Moved)), "{case}");
+        let late = Some(Verdict::Wait(Reason::Overrun));
+        assert_eq!(verdict(&step), late, "{case}");
         let before = shard_commits(&cell);
         let again = turn(&mut cell);
         assert_eq!(shard_commits(&cell), before + 1, "{case}: a new barrier");
@@ -261,7 +262,7 @@ fn a_step_whose_clock_fails_to_read_sends_no_detach() {
     let reading = clock.take();
     let step = turn(&mut cell);
     assert_eq!(step.detaches, []);
-    assert_eq!(verdict(&step), Some(Verdict::Wait(Reason::Moved)));
+    assert_eq!(verdict(&step), Some(Verdict::Wait(Reason::Overrun)));
     clock.set(reading);
     assert_eq!(turn(&mut cell).detaches, [(lost.active, owner)]);
 }
@@ -1180,9 +1181,10 @@ fn a_loop_that_stands_still_while_a_second_loop_settles_and_flips_sends_no_detac
             false => before_nth_read(&pair.faults, last, count.get() - 1, stands_still),
         }
         let now = pair.ahead.borrow().now_us;
+        let clock = super::super::super::world::Standing(now, pair.seen.clock.clone());
         let ran = pair
             .stalled
-            .actuate(&gate, &pair.survey, now, &mut pair.seen);
+            .actuate(&gate, &pair.survey, clock, &mut pair.seen);
         assert!(ran.is_ok(), "{between}");
         assert!(pair.hook.borrow().is_none(), "{between}: the standstill");
         assert!(

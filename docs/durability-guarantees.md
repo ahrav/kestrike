@@ -198,9 +198,10 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   it stands behind the request of any reconciler of the zone. No new entry of the shard is written ahead of that
   start, and one written later refuses where the receipt moved behind the survey that planned it.
   Ahead of each detach the fence reads the receipt, the shard record and last the displaced volume's record again,
-  each at the version the barrier wrote (`Reconciler::barred_stands`), and then its own clock: the last reading ahead
-  of a request stands less than one tick behind the reading ahead of the barrier, and a step without the first
-  reading writes no fence mark, ends no entry and sends nothing. No check holds a thread that stands still between
+  each at the version the barrier wrote (`Reconciler::barred_stands`), and then its own clock (`Budget::in_tick`): the
+  last reading ahead of a request stands less than one tick past the survey's time, so less than one tick behind the
+  barrier's first write, and a step without such a reading ahead of the barrier writes no fence mark, ends no entry
+  and sends nothing. No check holds a thread that stands still between
   that last reading and its request.
   Six limits stand on this order. That a request acts on no attachment made behind those two listings is the row
   REQUEST-SETTLE of `docs/storage-assumptions.md`, which counts from the request's start, so it holds a request that a
