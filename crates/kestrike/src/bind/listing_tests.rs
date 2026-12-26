@@ -1,0 +1,446 @@
+//! The closed form of `ip`'s texts, row by row: the line of `ip -V`, the
+//! JSON of a listing and a link object.
+//!
+//! Each case holds one row of the form's table in `listing.rs` to texts in
+//! it and texts outside it. The texts of a listing are written out, since
+//! a text outside the form is one no writer of the tool prints; the two
+//! listings named for a version are what a build of that tag of iproute2
+//! printed for an ENA device, with the fixture's names in the place of the
+//! host's.
+
+use super::listing::{FLOOR, Refusal, Value, Version, admitted, arrays, device_at, links};
+
+/// The link listing of iproute2 6.1.0 for a host with a loopback device
+/// and an ENA device with three alternative names. It prints no
+/// `gso_ipv4_max_size` and no `gro_ipv4_max_size`.
+const LINKS_6_1_0: &str = "[{\"ifindex\":1,\"ifname\":\"lo\",\"flags\":[\"LOOPBACK\",\"UP\",\"LOWER_UP\"],\"mtu\":65536,\"qdisc\":\"noqueue\",\"operstate\":\"UNKNOWN\",\"linkmode\":\"DEFAULT\",\"group\":\"default\",\"txqlen\":1000,\"link_type\":\"loopback\",\"address\":\"00:00:00:00:00:00\",\"broadcast\":\"00:00:00:00:00:00\",\"promiscuity\":0,\"allmulti\":0,\"min_mtu\":0,\"max_mtu\":0,\"inet6_addr_gen_mode\":\"eui64\",\"num_tx_queues\":1,\"num_rx_queues\":1,\"gso_max_size\":65536,\"gso_max_segs\":65535,\"tso_max_size\":524280,\"tso_max_segs\":65535,\"gro_max_size\":65536},{\"ifindex\":6,\"ifname\":\"ens6\",\"flags\":[\"BROADCAST\",\"MULTICAST\",\"UP\",\"LOWER_UP\"],\"mtu\":9001,\"qdisc\":\"mq\",\"operstate\":\"UP\",\"linkmode\":\"DEFAULT\",\"group\":\"default\",\"txqlen\":1000,\"link_type\":\"ether\",\"address\":\"0a:11:22:33:44:55\",\"broadcast\":\"ff:ff:ff:ff:ff:ff\",\"promiscuity\":0,\"allmulti\":0,\"min_mtu\":128,\"max_mtu\":9216,\"inet6_addr_gen_mode\":\"eui64\",\"num_tx_queues\":16,\"num_rx_queues\":16,\"gso_max_size\":65536,\"gso_max_segs\":65535,\"tso_max_size\":65536,\"tso_max_segs\":65535,\"gro_max_size\":65536,\"parentbus\":\"pci\",\"parentdev\":\"0000:00:06.0\",\"altnames\":[\"enp0s6\",\"eni-0123456789abcdef0\",\"device-number-1.0\"]}]\n";
+
+/// The link listing of iproute2 6.10.0 for the same host: each device
+/// gains the two members 6.1.0 does not print.
+fn links_6_10_0() -> String {
+    LINKS_6_1_0.replace(
+        "\"gro_max_size\":65536",
+        "\"gro_max_size\":65536,\"gso_ipv4_max_size\":65536,\"gro_ipv4_max_size\":65536",
+    )
+}
+
+/// The byte at which `output`, the output of one command, leaves the
+/// closed form, or `None` where it is inside it.
+fn leaves(output: &str) -> Option<usize> {
+    match arrays::<1>(output) {
+        Ok(_) => None,
+        Err(Refusal::Form { at, .. }) => Some(at),
+        Err(other) => panic!("the form's check answers a place: {other:?}"),
+    }
+}
+
+/// What the link at `index` of the one-command listing `output` reads as:
+/// its name and alternative names, or the refusal.
+fn named(output: &str, index: u32) -> Result<(String, Vec<String>), Refusal> {
+    let [devices] = arrays(output)?;
+    let read = links(&devices)?;
+    let own = device_at(&read, index)?;
+    let altnames = own.altnames.iter().map(|name| (*name).to_owned()).collect();
+    Ok((own.name.to_owned(), altnames))
+}
+
+/// The line of `ip -V` is taken in its one form, alone or with the libbpf
+/// version, at or above 6.1.0 as three numbers: 10.0.0 stands above the
+/// floor, where a comparison of the texts puts it below, and 6.10.0 above
+/// 6.9.0. A lower version is refused by its numbers, and every other text
+/// by its form: the form of iproute2 before its releases took the
+/// kernel's numbers, two numbers, four, a leading zero, a sign, a space,
+/// a second line, a carriage return, no newline, and a libbpf version of
+/// another form.
+#[test]
+fn the_version_line_is_taken_in_its_one_form_at_or_above_the_floor() {
+    assert_eq!(FLOOR, Version(6, 1, 0));
+    let taken = [
+        ("ip utility, iproute2-6.1.0\n", Version(6, 1, 0)),
+        (
+            "ip utility, iproute2-6.10.0, libbpf 1.6.1\n",
+            Version(6, 10, 0),
+        ),
+        (
+            "ip utility, iproute2-6.9.0, libbpf 0.8.1\n",
+            Version(6, 9, 0),
+        ),
+        ("ip utility, iproute2-10.0.0\n", Version(10, 0, 0)),
+        ("ip utility, iproute2-6.1.1\n", Version(6, 1, 1)),
+    ];
+    for (line, version) in taken {
+        assert_eq!(admitted(line), Ok(version), "{line:?}");
+    }
+    assert!(Version(6, 10, 0) > Version(6, 9, 0) && Version(6, 10, 0) > FLOOR);
+    let below = [
+        ("ip utility, iproute2-6.0.0\n", Version(6, 0, 0)),
+        (
+            "ip utility, iproute2-6.0.9, libbpf 1.0.0\n",
+            Version(6, 0, 9),
+        ),
+        ("ip utility, iproute2-5.19.0\n", Version(5, 19, 0)),
+        ("ip utility, iproute2-5.5.0\n", Version(5, 5, 0)),
+    ];
+    for (line, version) in below {
+        assert_eq!(admitted(line), Err(Refusal::Below(version)), "{line:?}");
+    }
+    let outside = [
+        "",
+        "\n",
+        "ip utility, iproute2-ss200127\n",
+        "ip utility, iproute2-6.1\n",
+        "ip utility, iproute2-6.1.0.1\n",
+        "ip utility, iproute2-6.01.0\n",
+        "ip utility, iproute2-+6.1.0\n",
+        "ip utility, iproute2-6.1.0 \n",
+        "ip utility, iproute2-6.1.0",
+        "ip utility, iproute2-6.1.0\r\n",
+        "ip utility, iproute2-6.1.0\nip utility, iproute2-6.1.0\n",
+        " ip utility, iproute2-6.1.0\n",
+        "ip utility, iproute2-6.1.0, libbpf 1.6\n",
+        "ip utility, iproute2-6.1.0, libbpf 1.6.1, extra\n",
+        "ip utility, iproute2-6.1.0, libbpf \n",
+        "ip utility, iproute2-4294967296.0.0\n",
+    ];
+    for line in outside {
+        assert_eq!(admitted(line), Err(Refusal::VersionLine), "{line:?}");
+    }
+}
+
+/// A listing of the floor's release reads as one of the release the cases
+/// ran: iproute2 6.1.0 prints a link without the two members 6.10.0 adds,
+/// which the reader does not read, and both listings give the device at
+/// the index with its alternative names.
+#[test]
+fn a_link_listing_of_iproute2_6_1_0_reads_as_one_of_6_10_0() {
+    let own = (
+        "ens6".to_owned(),
+        vec![
+            "enp0s6".to_owned(),
+            "eni-0123456789abcdef0".to_owned(),
+            "device-number-1.0".to_owned(),
+        ],
+    );
+    let newer = links_6_10_0();
+    assert_ne!(newer, LINKS_6_1_0, "premise: the two listings differ");
+    assert_eq!(
+        [named(LINKS_6_1_0, 6), named(&newer, 6)],
+        [Ok(own.clone()), Ok(own)]
+    );
+    assert_eq!(named(LINKS_6_1_0, 1), Ok(("lo".to_owned(), vec![])));
+}
+
+/// An output is one array for each command, each closed by one newline,
+/// with nothing between the values and nothing behind the last array. A
+/// missing array, a second one, text or a space behind a close, a space
+/// between two values, a missing newline and an object in the place of an
+/// array each leave the form where they stand.
+#[test]
+fn an_output_is_one_array_a_command_each_closed_by_one_newline() {
+    assert_eq!(arrays::<1>("[]\n"), Ok([vec![]]));
+    assert_eq!(
+        arrays::<2>("[1]\n[\"a\",true,false,null]\n"),
+        Ok([
+            vec![Value::Number(1)],
+            vec![
+                Value::String("a".to_owned()),
+                Value::Bool(true),
+                Value::Bool(false),
+                Value::Null
+            ],
+        ])
+    );
+    assert_eq!(arrays::<0>(""), Ok([]));
+    let outside = [
+        ("", 0),
+        ("\n", 0),
+        ("[]", 2),
+        ("[]\n[]\n", 3),
+        ("[]\n\n", 3),
+        ("[]x\n", 2),
+        ("[] \n", 2),
+        (" []\n", 0),
+        ("[ ]\n", 1),
+        ("[1, 2]\n", 3),
+        ("[1 ]\n", 2),
+        ("[1,]\n", 3),
+        ("[,1]\n", 1),
+        ("[1\n", 2),
+        ("{}\n", 0),
+        ("[{\"a\" :1}]\n", 5),
+        ("[{\"a\":1,}]\n", 8),
+        ("[{a:1}]\n", 2),
+        ("[tru]\n", 1),
+        ("[True]\n", 1),
+    ];
+    for (output, at) in outside {
+        assert_eq!(leaves(output), Some(at), "{output:?}");
+    }
+    assert!(matches!(
+        arrays::<2>("[]\n"),
+        Err(Refusal::Form { at: 3, .. })
+    ));
+}
+
+/// A string takes the seven escapes the tool's writer prints, each read as
+/// the byte it stands for, and every other byte as it stands, the bytes of
+/// a character outside ASCII among them. A raw control byte, an escape
+/// outside the seven (`\/` and `\u` among them, which JSON has and the
+/// tool does not print) and a string with no close leave the form.
+#[test]
+fn a_string_takes_the_tool_s_seven_escapes_and_no_raw_control_byte() {
+    let text = "[\"a\\\"b\\\\c\\bd\\fe\\nf\\rg\\th \u{2003}\u{e9}\u{7f}\"]\n";
+    assert_eq!(
+        arrays::<1>(text),
+        Ok([vec![Value::String(
+            "a\"b\\c\u{8}d\u{c}e\nf\rg\th \u{2003}\u{e9}\u{7f}".to_owned()
+        )]])
+    );
+    let outside = [
+        ("[\"a\nb\"]\n", 3),
+        ("[\"a\tb\"]\n", 3),
+        ("[\"a\u{1}b\"]\n", 3),
+        ("[\"a\u{1b}b\"]\n", 3),
+        ("[\"a\u{0}b\"]\n", 3),
+        ("[\"a\\/b\"]\n", 4),
+        ("[\"a\\u0041b\"]\n", 4),
+        ("[\"a\\x41\"]\n", 4),
+        ("[\"a\\", 4),
+        ("[\"a", 3),
+        ("['a']\n", 1),
+    ];
+    for (output, at) in outside {
+        assert_eq!(leaves(output), Some(at), "{output:?}");
+    }
+}
+
+/// A number is JSON's: an unsigned whole number that fits 64 bits reads as
+/// its value, and a number with a minus, a fraction or an exponent, or
+/// past 64 bits, as a number of another form, which a member the binder
+/// does not read may hold. A leading zero, a plus sign, a fraction or an
+/// exponent with no digit and a bare hexadecimal word leave the form.
+#[test]
+fn a_number_is_json_s_and_reads_as_a_value_only_unsigned_and_whole() {
+    assert_eq!(
+        arrays::<1>("[0,7,18446744073709551615]\n"),
+        Ok([vec![
+            Value::Number(0),
+            Value::Number(7),
+            Value::Number(u64::MAX)
+        ]])
+    );
+    let other = "[-1,0.00,98.16,-0,1e3,1E+3,2.5e-2,18446744073709551616]\n";
+    assert_eq!(arrays::<1>(other), Ok([vec![Value::OtherNumber; 8]]));
+    let outside = [
+        ("[01]\n", 3),
+        ("[00]\n", 3),
+        ("[-01]\n", 4),
+        ("[+1]\n", 1),
+        ("[-]\n", 2),
+        ("[1.]\n", 3),
+        ("[.5]\n", 1),
+        ("[1e]\n", 3),
+        ("[1e+]\n", 4),
+        ("[8cf]\n", 2),
+        ("[c0]\n", 1),
+        ("[0x1f]\n", 2),
+        ("[1_000]\n", 2),
+    ];
+    for (output, at) in outside {
+        assert_eq!(leaves(output), Some(at), "{output:?}");
+    }
+}
+
+/// A listing nests six containers at the most, the array of its command
+/// among them: the deepest listing the tool prints is a device with an
+/// XDP program, whose object holds an array of attached programs, each an
+/// object with a `prog` object. That listing is taken, and one container
+/// more, or seven arrays, leaves the form where the seventh opens.
+#[test]
+fn a_listing_nests_six_containers_and_no_seventh() {
+    let deepest = "[{\"ifindex\":6,\"ifname\":\"ens6\",\"xdp\":{\"mode\":1,\"prog\":{\"id\":7,\
+                   \"tag\":\"a04f5eef06a7f555\",\"jited\":1},\"attached\":[{\"mode\":1,\"prog\":{\"id\":7,\
+                   \"tag\":\"a04f5eef06a7f555\",\"jited\":1}}]}}]\n";
+    assert_eq!(named(deepest, 6), Ok(("ens6".to_owned(), vec![])));
+    let deeper = deepest.replace("\"jited\":1}}]", "\"jited\":1,\"maps\":[]}}]");
+    assert_ne!(
+        deeper, deepest,
+        "premise: the inner program holds one container more"
+    );
+    let seventh = deeper
+        .find("[]}}]")
+        .expect("premise: the seventh container");
+    assert_eq!(leaves(&deeper), Some(seventh));
+    assert_eq!(leaves("[[[[[[]]]]]]\n"), None);
+    assert_eq!(leaves("[[[[[[[]]]]]]]\n"), Some(6));
+    assert_eq!(leaves("[[[[[[{}]]]]]]\n"), Some(6));
+}
+
+/// A member name stands once in an object: a second member of one name
+/// leaves the form behind the object's close, in a device's object and in
+/// an object nested in it. The same name in two objects is two members.
+#[test]
+fn a_member_name_stands_once_in_an_object() {
+    let twice = "[{\"ifindex\":6,\"ifname\":\"ens6\",\"ifname\":\"if7\"}]\n";
+    assert_eq!(leaves(twice), Some(twice.len() - 2));
+    let nested = "[{\"ifindex\":6,\"ifname\":\"ens6\",\"linkinfo\":{\"a\":1,\"b\":2,\"a\":3}}]\n";
+    assert_eq!(leaves(nested), Some(nested.len() - 3));
+    let apart = "[{\"ifindex\":6,\"ifname\":\"ens6\",\"linkinfo\":{\"ifname\":\"x\"}},{\"ifindex\":7,\
+                 \"ifname\":\"ens7\"}]\n";
+    assert_eq!(named(apart, 6), Ok(("ens6".to_owned(), vec![])));
+}
+
+/// A link object gives `ifindex` as an unsigned whole number that fits 32
+/// bits, `ifname` as a string and `altnames`, where it stands, as an array
+/// of strings. One of the three in another type, a missing `ifindex` or
+/// `ifname`, an `ifindex` with a sign, a fraction or an exponent are
+/// refused by the member's name, and an element that is no object as
+/// such, whichever
+/// index is asked for; two objects with one `ifindex` are refused by the
+/// index.
+#[test]
+fn a_link_object_gives_its_index_its_name_and_its_alternative_names_in_their_types() {
+    let listing =
+        |members: &str| format!("[{{\"ifindex\":5,\"ifname\":\"ens5\"}},{{{members}}}]\n");
+    let own = "\"ifindex\":6,\"ifname\":\"ens6\"";
+    assert_eq!(
+        named(&listing(&format!("{own},\"altnames\":[\"a\",\"b\"]")), 6),
+        Ok(("ens6".to_owned(), vec!["a".to_owned(), "b".to_owned()]))
+    );
+    assert_eq!(
+        named(&listing(&format!("{own},\"altnames\":[]")), 6),
+        Ok(("ens6".to_owned(), vec![]))
+    );
+    let refused = [
+        ("\"ifname\":\"ens6\"", "ifindex"),
+        ("\"ifindex\":\"6\",\"ifname\":\"ens6\"", "ifindex"),
+        ("\"ifindex\":-6,\"ifname\":\"ens6\"", "ifindex"),
+        ("\"ifindex\":6.0,\"ifname\":\"ens6\"", "ifindex"),
+        ("\"ifindex\":6e0,\"ifname\":\"ens6\"", "ifindex"),
+        ("\"ifindex\":4294967296,\"ifname\":\"ens6\"", "ifindex"),
+        ("\"ifindex\":null,\"ifname\":\"ens6\"", "ifindex"),
+        ("\"ifindex\":6", "ifname"),
+        ("\"ifindex\":6,\"ifname\":6", "ifname"),
+        ("\"ifindex\":6,\"ifname\":[\"ens6\"]", "ifname"),
+        (
+            "\"ifindex\":6,\"ifname\":\"ens6\",\"altnames\":\"a\"",
+            "altnames",
+        ),
+        (
+            "\"ifindex\":6,\"ifname\":\"ens6\",\"altnames\":[\"a\",7]",
+            "altnames",
+        ),
+        (
+            "\"ifindex\":6,\"ifname\":\"ens6\",\"altnames\":null",
+            "altnames",
+        ),
+    ];
+    for (members, member) in refused {
+        for index in [5, 6] {
+            assert_eq!(
+                named(&listing(members), index),
+                Err(Refusal::Member(member)),
+                "{members} read for {index}"
+            );
+        }
+    }
+    assert_eq!(named("[6]\n", 6), Err(Refusal::Element));
+    assert_eq!(named("[[]]\n", 6), Err(Refusal::Element));
+    let twice = "[{\"ifindex\":6,\"ifname\":\"ens6\"},{\"ifindex\":6,\"ifname\":\"eth9\"}]\n";
+    assert_eq!(named(twice, 6), Err(Refusal::Twice(6)));
+    assert_eq!(named(twice, 5), Err(Refusal::Twice(6)));
+    assert_eq!(named("[]\n", 6), Err(Refusal::Absent(6)));
+}
+
+/// The link at a release's index gives `link_type` and `address` as
+/// strings, and holds the recorded MAC where the first reads `ether` and
+/// the second spells that MAC. Another address, another link type, and
+/// the type as `ip -N` prints it, hold it not; a missing member and one
+/// in another type are refused by the member's name. The alias and the
+/// group of the link are members of their own and name no type.
+#[test]
+fn the_link_at_the_index_gives_its_type_and_its_address_as_strings() {
+    const MAC: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55];
+    let holds = |members: &str| {
+        let output = format!("[{{\"ifindex\":6,\"ifname\":\"ens6\"{members}}}]\n");
+        let [devices] = arrays(&output)?;
+        let read = links(&devices)?;
+        device_at(&read, 6)?.holds_mac(MAC)
+    };
+    let ether = ",\"link_type\":\"ether\"";
+    let own = ",\"address\":\"0a:11:22:33:44:55\"";
+    assert_eq!(
+        [
+            holds(&format!("{ether}{own}")),
+            holds(&format!("{ether},\"address\":\"0a:99:99:99:99:99\"")),
+            holds(&format!(",\"link_type\":\"loopback\"{own}")),
+            holds(&format!(",\"link_type\":\"[1]\"{own}")),
+            holds(",\"link_type\":\"ipip\",\"address\":\"10.0.0.1\""),
+            holds(&format!(
+                ",\"group\":\"ether\",\"link_type\":\"none\"{own},\"ifalias\":\"link/ether 0a:11:22:33:44:55\""
+            )),
+        ],
+        [
+            Ok(true),
+            Ok(false),
+            Ok(false),
+            Ok(false),
+            Ok(false),
+            Ok(false)
+        ],
+        "(the recorded MAC on an Ethernet link, another MAC, a loopback link, the numeric form of \
+         the type, a tunnel, a link of no type whose group and alias read as the type and the MAC)"
+    );
+    let refused = [
+        (own.to_owned(), "link_type"),
+        (format!(",\"link_type\":1{own}"), "link_type"),
+        (format!(",\"link_type\":null{own}"), "link_type"),
+        (ether.to_owned(), "address"),
+        (",\"link_type\":\"none\"".to_owned(), "address"),
+        (format!("{ether},\"address\":11"), "address"),
+        (
+            format!("{ether},\"address\":[\"0a:11:22:33:44:55\"]"),
+            "address",
+        ),
+    ];
+    for (members, member) in refused {
+        assert_eq!(holds(&members), Err(Refusal::Member(member)), "{members}");
+    }
+}
+
+/// A member the binder does not read may hold any number of JSON's form:
+/// the tool prints a bridge's timers as fractions under `-details`, and
+/// the `link_netnsid` of a link whose peer's network namespace has no id
+/// as `-1`. A listing that holds either gives the device at the index as
+/// one without them does. The bridge's object is what iproute2 prints for
+/// a bridge with its default settings, by its print path at 6.1.0 and
+/// 6.10.0, less the members that hold no number; the other is a veth
+/// device's.
+#[test]
+fn a_bridge_s_timers_and_a_link_netnsid_of_minus_one_leave_the_listing_its_devices() {
+    let own = "{\"ifindex\":6,\"ifname\":\"ens6\",\"altnames\":[\"enp0s6\"]}";
+    let bridge = "{\"ifindex\":9,\"ifname\":\"docker0\",\"mtu\":1500,\"link_type\":\"ether\",\
+                  \"linkinfo\":{\"info_kind\":\"bridge\",\"info_data\":{\"forward_delay\":1500,\
+                  \"hello_time\":200,\"max_age\":2000,\"ageing_time\":30000,\"stp_state\":0,\
+                  \"priority\":32768,\"hello_timer\":0.00,\"tcn_timer\":0.00,\
+                  \"topology_change_timer\":0.00,\"gc_timer\":98.16,\"vlan_default_pvid\":1}}}";
+    let veth = "{\"ifindex\":11,\"link_index\":2,\"ifname\":\"veth0\",\"mtu\":1500,\
+                \"link_type\":\"ether\",\"link_netnsid\":-1,\"linkinfo\":{\"info_kind\":\"veth\"}}";
+    let named_in = |devices: &[&str]| named(&format!("[{}]\n", devices.join(",")), 6);
+    let ens6 = Ok(("ens6".to_owned(), vec!["enp0s6".to_owned()]));
+    assert_eq!(
+        [
+            named_in(&[own]),
+            named_in(&[own, bridge]),
+            named_in(&[veth, own]),
+            named_in(&[bridge, own, veth]),
+        ],
+        [ens6.clone(), ens6.clone(), ens6.clone(), ens6]
+    );
+    // A device of such a listing still holds the index's word by its name.
+    let holder = veth.replace("veth0", "if6");
+    assert_eq!(
+        named_in(&[own, &holder]),
+        Err(Refusal::Held { index: 6, by: 11 })
+    );
+}

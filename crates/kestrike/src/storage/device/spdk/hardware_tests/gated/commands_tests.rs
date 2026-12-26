@@ -300,7 +300,7 @@ pub(super) fn judge_refused(dir: &std::path::Path, open: &Opening, event: (Event
     judge_behind(dir, None, open, (false, event))
 }
 
-fn judge_behind(
+pub(super) fn judge_behind(
     dir: &std::path::Path,
     call: Option<&mut dyn Call>,
     open: &Opening,
@@ -330,7 +330,8 @@ fn judge_behind(
         peer: None,
         start_us: None,
     };
-    judged_under(&scene, (ledger, &mut book), call, &mut clock_us, arm)
+    judged_under(&scene, None, (ledger, &mut book), call, &mut clock_us, arm)
+        .map(|(result, missed, _)| (result, missed))
 }
 
 pub(super) fn ledger(dir: &std::path::Path) -> Ledger {
@@ -1679,13 +1680,103 @@ fn finished_forgets_the_payload_of_a_writer_that_panics_behind_its_answer() {
 }
 
 fn unlocked() -> std::path::PathBuf {
-    use std::os::unix::fs::MetadataExt;
-    let owner = std::fs::metadata("/proc/self").unwrap().uid();
-    let states = std::env::var_os("HOME")
-        .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
-        .join(".tmp/kestrike-gated-commands-tests");
-    crate::bind::prepare_state_dir(&states, owner).unwrap();
-    crate::scratch::own_dir(&states, "ready", 0o700)
+    crate::scratch::own_dir(&custody::states(), "ready", 0o700)
+}
+
+/// A gated start requires `<state>/owner.sock` to fit within the 107-byte Unix socket pathname limit. The longest
+/// home directory that keeps a cycle's socket path within the limit yields the state directory. A home one byte
+/// longer yields an error that reports the home, the socket path length, the 107-byte limit, and the maximum
+/// home length in bytes.
+#[test]
+fn a_home_that_puts_a_cycle_s_socket_past_its_address_gives_these_cases_a_refusal_that_names_the_bound()
+ {
+    use std::os::unix::net::SocketAddr;
+    use std::path::{Path, PathBuf};
+    let home = |bytes: usize| PathBuf::from(format!("/{}", "h".repeat(bytes - 1)));
+    let socket = |states: &Path| {
+        let root = crate::scratch::named("cycle", std::process::id(), u64::MAX);
+        states.join(root).join("state/owner.sock")
+    };
+    let length = |path: &Path| path.as_os_str().len();
+    let below = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
+    let own = custody::states_below(&below).map(|states| length(&socket(&states)));
+    let made = custody::Cycle::new();
+    assert_eq!(
+        own,
+        Ok(length(&made.state.join("owner.sock"))),
+        "premise: the length this case reads is the length of a cycle's socket path"
+    );
+    let tail = length(&socket(&custody::states_below(Path::new("/")).unwrap()));
+    let longest = custody::ADDRESS_BYTES - tail;
+    let fitting = custody::states_below(&home(longest)).unwrap();
+    assert!(fitting.starts_with(home(longest)), "{fitting:?}");
+    let at_bound = socket(&fitting);
+    assert_eq!(length(&at_bound), custody::ADDRESS_BYTES);
+    assert!(SocketAddr::from_pathname(&at_bound).is_ok());
+    let long = home(longest + 1);
+    let refused = custody::states_below(&long).unwrap_err();
+    let words = format!(
+        "the home directory {} gives the gated cases no state directory: a cycle's socket path below it takes \
+         108 bytes, and a Unix socket address holds 107 at most; run the cases under a home directory of \
+         {longest} bytes or fewer",
+        long.display()
+    );
+    assert_eq!(refused, words);
+    let far = custody::states_below(&home(longest + 11)).unwrap_err();
+    let named = far.contains(" takes 118 bytes, ")
+        && far.ends_with(&format!(" of {longest} bytes or fewer"));
+    assert!(named, "{far}");
+}
+
+/// A relative home directory yields the relative-path error for a short path and for one longer than the
+/// socket limit. The empty path is relative.
+#[test]
+fn a_relative_home_gives_these_cases_a_refusal_of_its_own_ahead_of_the_length_check() {
+    use std::path::Path;
+    let words = |home: &str| {
+        format!(
+            "the home directory {home:?} gives the gated cases no state directory: its path is relative, and a \
+             gated start takes its state directory as an absolute path; run the cases under an absolute home \
+             directory"
+        )
+    };
+    let long = "h".repeat(2 * custody::ADDRESS_BYTES);
+    for home in ["h", "", ".", "home/user", long.as_str()] {
+        let refused = custody::states_below(Path::new(home)).unwrap_err();
+        assert_eq!(refused, words(home));
+    }
+    let fitting = custody::states_below(Path::new("/h"));
+    assert!(
+        fitting.is_ok(),
+        "premise: the absolute home of the same length fits: {fitting:?}"
+    );
+}
+
+/// An absolute home directory that is not valid UTF-8 yields the UTF-8 error for a short path and for one
+/// longer than the socket limit. A relative home that is not valid UTF-8 yields the relative-path error.
+#[test]
+fn a_home_outside_utf_8_gives_these_cases_a_refusal_of_its_own_ahead_of_the_length_check() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+    let short = Path::new(OsStr::from_bytes(b"/h\xff"));
+    let refused = custody::states_below(short).unwrap_err();
+    let words = "the home directory \"/h\\xFF\" gives the gated cases no state directory: its path is not valid \
+                 UTF-8, and the cases pass a gated start its state directory as text; run the cases under a home \
+                 directory whose path is valid UTF-8";
+    assert_eq!(refused, words);
+    let mut bytes = vec![b'/'];
+    bytes.extend([b'h'; 2 * custody::ADDRESS_BYTES]);
+    bytes.push(0xff);
+    let long = custody::states_below(Path::new(OsStr::from_bytes(&bytes))).unwrap_err();
+    assert!(long.contains(": its path is not valid UTF-8, "), "{long}");
+    let relative = custody::states_below(Path::new(OsStr::from_bytes(b"h\xff"))).unwrap_err();
+    assert!(relative.contains(": its path is relative, "), "{relative}");
+    let fitting = custody::states_below(Path::new("/h\u{ff}"));
+    assert!(
+        fitting.is_ok(),
+        "premise: a home of UTF-8 text beside it fits: {fitting:?}"
+    );
 }
 
 #[test]
@@ -1936,6 +2027,7 @@ pub(super) mod custody {
     use super::super::super::cell::binding::{
         Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound, admitted_volume,
     };
+    use super::super::super::cell::channel::SOCKET;
     use super::super::super::cell::commands::Owner;
     use super::super::super::cell::exercise::{record_name, start_record};
     use super::super::super::cell::inputs::{Launch, Reader};
@@ -2074,12 +2166,58 @@ pub(super) mod custody {
         pub(in super::super) vars: HashMap<String, String>,
     }
 
-    /// The state directory holds each `Cycle`'s root.
+    /// The maximum length in bytes of a Unix socket pathname: `sun_path` holds 108 bytes, the last a NUL.
+    pub(super) const ADDRESS_BYTES: usize = 107;
+
+    /// `states_below` returns the directory below `home` that holds each `Cycle`'s root.
+    ///
+    /// # Errors
+    ///
+    /// `states_below` names `home` in the error if `home` is relative, or if `home` is absolute but is not valid
+    /// UTF-8. For any other `home`, when `<root>/state/owner.sock` exceeds [`ADDRESS_BYTES`] for the longest
+    /// `Cycle` root name, the error reports `home`, the socket path length, the 107-byte limit, and the maximum
+    /// `home` length in bytes.
+    pub(super) fn states_below(home: &Path) -> Result<PathBuf, String> {
+        if !home.is_absolute() {
+            return Err(format!(
+                "the home directory {home:?} gives the gated cases no state directory: its path is relative, and \
+                 a gated start takes its state directory as an absolute path; run the cases under an absolute \
+                 home directory"
+            ));
+        }
+        if home.to_str().is_none() {
+            return Err(format!(
+                "the home directory {home:?} gives the gated cases no state directory: its path is not valid \
+                 UTF-8, and the cases pass a gated start its state directory as text; run the cases under a \
+                 home directory whose path is valid UTF-8"
+            ));
+        }
+        let states = home.join(".tmp/kestrike-gated-commands-tests");
+        let root = crate::scratch::named("cycle", std::process::id(), u64::MAX);
+        let socket = states.join(root).join("state").join(SOCKET);
+        if std::os::unix::net::SocketAddr::from_pathname(&socket).is_ok() {
+            return Ok(states);
+        }
+        let taken = socket.as_os_str().len();
+        let longest = (home.as_os_str().len().saturating_add(ADDRESS_BYTES)).saturating_sub(taken);
+        Err(format!(
+            "the home directory {} gives the gated cases no state directory: a cycle's socket path below it \
+             takes {taken} bytes, and a Unix socket address holds {ADDRESS_BYTES} at most; run the cases under a \
+             home directory of {longest} bytes or fewer",
+            home.display()
+        ))
+    }
+
+    /// `states` returns the state directory that holds each `Cycle`'s root and creates it when missing.
+    ///
+    /// # Panics
+    ///
+    /// If [`states_below`] rejects the process's home directory, `states` panics with that error before
+    /// creating any directory.
     pub(super) fn states() -> PathBuf {
         let owner = std::fs::metadata("/proc/self").unwrap().uid();
-        let states = std::env::var_os("HOME")
-            .map_or_else(std::env::temp_dir, PathBuf::from)
-            .join(".tmp/kestrike-gated-commands-tests");
+        let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
+        let states = states_below(&home).unwrap_or_else(|refusal| panic!("{refusal}"));
         crate::bind::prepare_state_dir(&states, owner).unwrap();
         states
     }
@@ -2202,6 +2340,7 @@ pub(super) mod custody {
             Records {
                 host,
                 metadata: &crate::bind::authority_tests::Placement,
+                successor: None,
             }
         }
     }
@@ -2462,6 +2601,7 @@ fn the_owner_command_lodges_its_armed_record_ahead_of_its_tenure_and_ends_where_
                 &*binder,
                 (&records, &crash),
                 super::hold::Armed::Nothing,
+                super::clock::Provider::Scripted,
             );
             assert_eq!(
                 (served, log.borrow().len()),
@@ -2849,8 +2989,16 @@ fn held_owner(row: Row) -> (HeldServing, String, HeldEnd) {
         let given = (1, (serial.serial.as_str(), digest.as_str()), &shape);
         let crash = super::instants::Given::default();
         let armed = super::hold::Armed::Nothing;
-        let served =
-            || super::commands::served(&exercise, given, &binder, (&records, &crash), armed);
+        let served = || {
+            super::commands::served(
+                &exercise,
+                given,
+                &binder,
+                (&records, &crash),
+                armed,
+                super::clock::Provider::Scripted,
+            )
+        };
         let exit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(served));
         let exit = exit.map_or_else(|_| "unwound".to_owned(), |exit| exit.to_string());
         std::thread::sleep(lingers);
@@ -4186,7 +4334,8 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
         "instants::Watch::of(&base.state, base, of, crash.instant, instants::parked())",
         "Armed::lodged(&base.state, base, ordinal, crash)",
         "let watching = instants::watching(watch);",
-        "commands::owner_held(&exercise.base, ordinal, |lock| {\n        tenure(",
+        "commands::owner_held(&exercise.base, ordinal, |lock| {\n        let clean = tenure(",
+        "            (armed, clock, &mut road),\n        );\n        commands::Parted {\n            clean,\n            cause: road.0,\n        }\n",
         "    });\n    drop(watching);\n    exit",
     ];
     let places = steps.map(|step| served.find(step).unwrap_or_else(|| panic!("{step}")));
@@ -4386,4 +4535,79 @@ fn a_gated_start_writes_its_armed_record_behind_a_launch_that_returned_0_and_beh
     assert_eq!(started(1, 0), 0);
     let armed = Armed::read(&cycle.state, &base, 1).unwrap().unwrap();
     assert_eq!(armed.instant, Instant::PayloadWrite);
+}
+
+#[test]
+fn the_gated_owner_s_road_keeps_the_cause_of_its_tenure_s_end_for_the_end_record() {
+    use super::commands::{Owned, Road};
+    use super::owner::Recorded;
+    let lost = "Exit::Rerun(ControllerEvent): DeviceRequest";
+    for ended in [Some("Exit::Rerun(ControllerEvent)"), None] {
+        let tenured = Tenured {
+            open: Opened::Warm,
+            code: String::new(),
+            reason: None,
+            ended: ended.map(str::to_owned),
+            stopped: Stopped::Clean,
+            installed: 0,
+            record: Recorded::Written,
+            start_unsettled: false,
+        };
+        let mut road = Owned::default();
+        assert_eq!(road.0, None, "ahead of the tenure's end");
+        road.caused(ended.map(|_| lost.to_owned()));
+        let served = road.served(&tenured, (true, true), Some(&Ok(Vec::new())));
+        assert_eq!(served, ended.is_none(), "{ended:?}");
+        assert_eq!(road.0.as_deref(), ended.map(|_| lost), "{ended:?}");
+    }
+}
+
+#[test]
+fn the_gated_tenure_hands_its_road_the_cause_with_the_halted_driver_s_event_and_the_stop_request() {
+    let source = include_str!("commands.rs");
+    let body = &source[source.find("\nfn tenure(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let handed = concat!(
+        "    let (tenured, latched) = super::hold::tenured(&mut rig, direct, arming, gated);\n",
+        "    let stop_requested = requested.load(Ordering::Acquire);\n",
+        "    road.caused(cause(\n",
+        "        tenured.ended.as_deref(),\n",
+        "        halted_event().filter(|_| !latched),\n",
+        "        stop_requested,\n",
+        "    ));\n",
+    );
+    assert_eq!(body.matches(handed).count(), 1, "{body}");
+    assert_eq!(body.matches("requested.store(true, ").count(), 1, "{body}");
+    let device = include_str!("../cell/device.rs");
+    let halt = concat!(
+        "    fn halt(&mut self, disk: SpdkDisk<'l>) -> Result<(), Cut> {\n",
+        "        #[cfg(test)]\n",
+        "        held(&disk);\n",
+        "        let halted = self.halted(disk);\n",
+    );
+    assert_eq!(
+        device.matches(halt).count(),
+        1,
+        "the event is kept ahead of the quiesce"
+    );
+    let stopped = concat!(
+        "    fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {\n",
+        "        self.halt(disk.into_inner())\n",
+        "    }\n",
+    );
+    assert_eq!(
+        device.matches(stopped).count(),
+        1,
+        "the gated tenure's stop reaches the halt that keeps the event"
+    );
+    assert_eq!(device.matches("self.halt(disk.into_inner())").count(), 1);
+    assert_eq!(device.matches("disk.quiesce()").count(), 1);
+    let quiesce = device.find("disk.quiesce()").unwrap();
+    let halted = device
+        .find("\n    fn halted(&mut self, mut disk: SpdkDisk<'l>)")
+        .unwrap();
+    assert!(
+        halted < quiesce,
+        "the quiesce stands in the step behind the kept event"
+    );
 }

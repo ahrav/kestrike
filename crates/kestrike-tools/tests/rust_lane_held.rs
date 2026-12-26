@@ -305,6 +305,8 @@ fn the_lane_fails_where_a_case_that_mounts_does_not_run_and_pass_outside_the_hol
             .cloned()
             .collect();
         let written = unheld_text(&others);
+        let lines: Vec<&str> = written.split_inclusive('\n').collect();
+        let tail = lines[lines.len().saturating_sub(40)..].concat();
         let shown = (
             ended.code,
             behind_the_unheld_step(&ended),
@@ -312,11 +314,7 @@ fn the_lane_fails_where_a_case_that_mounts_does_not_run_and_pass_outside_the_hol
         );
         assert_eq!(
             shown,
-            (
-                Some(1),
-                format!("{written}::error::{reason}\n").as_str(),
-                ""
-            ),
+            (Some(1), format!("{tail}::error::{reason}\n").as_str(), ""),
             "{case}"
         );
         assert_eq!(suite.evidence_text("unheld.txt"), written);

@@ -1,3 +1,4 @@
+use crate::failover::reconcile::Readiness;
 use crate::failover::records::{EventKind, Host, ShardRecord, VolumeRecord};
 use crate::failover::report::tests::bare;
 use crate::failover::report::{
@@ -1594,7 +1595,10 @@ fn a_standby_s_write_at_the_cap_ahead_of_the_gone_mark_is_refused_and_the_next_o
     let mut peer = Reconciler::new(super::actuate::reconciler_client(cell.store()));
     let active = cell.shard(1).active;
     let shard = cell.shard(1).shard;
-    assert_eq!(peer.standby_ready(shard, active, third), Ok(true));
+    assert_eq!(
+        peer.standby_ready(shard, active, third),
+        Ok(Readiness::Ready)
+    );
     let written = commits(&cell);
     let refused = peer.record_standby(&gate, shard, active, third, ERA, &bounds, &binding);
     assert_eq!(refused.err(), Some(ReconcileError::Conflict));
@@ -1866,7 +1870,10 @@ fn a_host_closed_behind_a_bare_detach_takes_a_new_entry_once_the_mark_at_the_cap
     let (shard, active) = (cell.shard(1).shard, cell.shard(1).active);
     let gate = StandbyGate::qualified();
     let mut peer = Reconciler::new(super::actuate::reconciler_client(cell.store()));
-    assert_eq!(peer.standby_ready(shard, active, third), Ok(true));
+    assert_eq!(
+        peer.standby_ready(shard, active, third),
+        Ok(Readiness::Ready)
+    );
     let mut record = |listing: &[String]| {
         let binding = Binding {
             instance: instance(third.get()),
@@ -2976,6 +2983,7 @@ fn an_unrecorded_instance_listed_beside_the_owner_s_alarms_foreign_ahead_of_its_
 
 #[test]
 fn a_marked_predecessor_that_lists_beside_a_wide_record_alarms_fence_and_takes_no_detach() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     let (mut cell, owner) = fenced_cell();
     let standby = cell.shard(1).standby;
     cell.lose(owner.get());

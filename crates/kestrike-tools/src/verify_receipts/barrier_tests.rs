@@ -1,11 +1,15 @@
 //! Each case plants a barrier lane's evidence beside a scratch checkout that holds the
 //! committed declaration, and reads the receipt and the refusals the judgment gives it.
 
+#[cfg(target_os = "linux")]
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::{barrier_judgment, barrier_receipt};
 use crate::json::{self, Object, Text, Value};
+#[cfg(target_os = "linux")]
+use crate::measurement_frame::test_support::Opens;
 use crate::paths::tests::Scratch;
 use crate::verify_receipts::domains::BARRIERS;
 use crate::verify_receipts::shared::{Crash, READ_LIMIT};
@@ -71,9 +75,10 @@ impl Lane {
         assert_eq!(refusals, ["raw-scan-mismatch"]);
         let declared = lane.scratch.0.join(BARRIERS);
         let declaration = fs::read(&declared).unwrap();
-        let scan = super::barrier_scan(&declared, &declaration, &lane.evidence())
-            .unwrap()
-            .unwrap();
+        let sites = crate::scan_barriers::declared_in(&declared, &declaration)
+            .unwrap_or_else(|_| panic!("the committed declaration holds its sites"));
+        let extents = Ok(Value::Object(lane.extents.clone()));
+        let scan = super::barrier_scan(&sites, &extents).unwrap().unwrap();
         for (name, value) in scan.into_members() {
             lane.report.insert(name, value);
         }
@@ -334,6 +339,190 @@ fn the_receipt_binds_the_digest_of_the_declaration_bytes_its_sites_and_callers_c
     };
     let bound = json::line(inputs.get(BARRIERS).unwrap());
     assert_eq!(bound, format!("{:?}", crate::python::hexdigest(&judged)));
+}
+
+#[test]
+fn the_receipt_binds_the_digest_of_the_record_bytes_its_scan_was_judged_from() {
+    let lane = Lane::new();
+    let at = |name: &str| lane.evidence().join(name);
+    let judged = ["extents.json", "report.json", "identity.json"].map(|name| {
+        let mut bytes = fs::read(at(name)).unwrap();
+        bytes.extend_from_slice(b" \n");
+        fs::write(at(name), &bytes).unwrap();
+        (name, bytes)
+    });
+    let rewritten = |_: &[Text]| {
+        let mut failing = lane.extents.clone();
+        let Some(Value::Object(sites)) = failing.get_mut("sites") else {
+            panic!("the extents record holds no sites");
+        };
+        sites.remove("fill-run");
+        fs::write(at("extents.json"), json::line(&Value::Object(failing))).unwrap();
+        fs::write(at("report.json"), r#"{"credited": false}"#).unwrap();
+        Ok(Vec::new())
+    };
+    let (receipt, refusals) =
+        barrier_receipt(&lane.scratch.0, &lane.evidence(), &rewritten).unwrap();
+    assert!(refusals.is_empty(), "the lane is refused");
+    let Value::Object(members) = &receipt else {
+        panic!("the receipt is no object");
+    };
+    assert_eq!(
+        json::line(members.get("executed").unwrap()),
+        r#"["fill-run", "segment-attempt", "sequence-begin", "sequence-terminate"]"#
+    );
+    let Some(Value::Object(inputs)) = members.get("inputs") else {
+        panic!("the inputs are no object");
+    };
+    for (name, bytes) in judged {
+        let rewritten = fs::read(at(name)).unwrap() != bytes;
+        assert_eq!(rewritten, name != "identity.json", "{name}");
+        let bound = json::line(inputs.get(name).unwrap());
+        assert_eq!(
+            bound,
+            format!("{:?}", crate::python::hexdigest(&bytes)),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_link_at_a_record_s_name_is_a_fault_ahead_of_the_callers_run() {
+    let unstarted = |_: &[Text]| -> Result<Vec<Text>, Crash> {
+        panic!("the callers ran behind a record that is a link")
+    };
+    for name in ["report.json", "extents.json"] {
+        for target in ["kept.json", "gone.json"] {
+            let lane = Lane::new();
+            let path = lane.evidence().join(name);
+            fs::rename(&path, lane.evidence().join("kept.json")).unwrap();
+            std::os::unix::fs::symlink(target, &path).unwrap();
+            let fault = barrier_receipt(&lane.scratch.0, &lane.evidence(), &unstarted).unwrap_err();
+            assert_eq!(
+                fault.to_string(),
+                format!("OSError: {}: '{name}' is a symbolic link", path.display()),
+                "{name} -> {target}"
+            );
+        }
+    }
+    let lane = Lane::new();
+    let path = lane.evidence().join("identity.json");
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink("gone.json", &path).unwrap();
+    let fault = barrier_receipt(&lane.scratch.0, &lane.evidence(), &no_gap).unwrap_err();
+    assert_eq!(
+        fault.to_string(),
+        format!(
+            "OSError: {}: 'identity.json' is a symbolic link",
+            path.display()
+        )
+    );
+}
+
+#[test]
+fn an_entry_that_is_no_regular_file_is_no_record_and_bytes_that_are_no_json_keep_their_digest() {
+    type Plant = fn(&Path);
+    let plants: [(&str, Plant, &str); 4] = [
+        (
+            "no entry",
+            |_| (),
+            "[Errno 2] No such file or directory: '{path}'",
+        ),
+        (
+            "a directory",
+            |path| fs::create_dir(path).unwrap(),
+            "[Errno 21] Is a directory: '{path}'",
+        ),
+        ("a FIFO", fifo_at, "it is no regular file"),
+        (
+            "a socket",
+            crate::genmc::case::tests::socket_at,
+            "it is no regular file",
+        ),
+    ];
+    let leads = [
+        (
+            "extents.json",
+            "the lane holds no extents.json to judge its scan from: ",
+        ),
+        ("identity.json", "the lane left no build identity to read: "),
+    ];
+    for (what, plant, reason) in plants {
+        for (name, lead) in leads {
+            let lane = Lane::new();
+            let path = lane.evidence().join(name);
+            fs::remove_file(&path).unwrap();
+            plant(&path);
+            let (top, evidence) = (lane.scratch.0.clone(), lane.evidence());
+            let (receipt, refusals) = unwaited(&path, move || {
+                barrier_receipt(&top, &evidence, &no_gap).unwrap()
+            });
+            let shown = path.display().to_string();
+            let wanted = format!(
+                "{lead}unreadable {shown}: {}",
+                reason.replace("{path}", &shown)
+            );
+            let reasons: Vec<String> = refusals
+                .iter()
+                .map(|refused| json::line(&refused.reason))
+                .collect();
+            assert!(
+                reasons.contains(&format!("{wanted:?}")),
+                "{what} at {name}: {reasons:?}"
+            );
+            assert!(
+                !json::line(&receipt).contains(&format!("{name:?}")),
+                "{what} at {name} is bound"
+            );
+        }
+    }
+    let lane = Lane::new();
+    fs::write(lane.evidence().join("extents.json"), "{").unwrap();
+    let (receipt, refusals) = barrier_receipt(&lane.scratch.0, &lane.evidence(), &no_gap).unwrap();
+    assert_eq!(refusals[0].code, "unbound-input");
+    let Value::Object(members) = &receipt else {
+        panic!("the receipt is no object");
+    };
+    let Some(Value::Object(inputs)) = members.get("inputs") else {
+        panic!("the inputs are no object");
+    };
+    assert_eq!(
+        json::line(inputs.get("extents.json").unwrap()),
+        format!("{:?}", crate::python::hexdigest(b"{"))
+    );
+}
+
+#[test]
+fn a_declaration_the_scan_refuses_is_the_fault_ahead_of_a_link_at_the_extents_record() {
+    let lane = Lane::new();
+    let declared = lane.scratch.0.join(BARRIERS);
+    fs::write(&declared, "{}").unwrap();
+    let extents = lane.evidence().join("extents.json");
+    fs::remove_file(&extents).unwrap();
+    std::os::unix::fs::symlink("gone.json", &extents).unwrap();
+    let fault = barrier_receipt(&lane.scratch.0, &lane.evidence(), &no_gap).unwrap_err();
+    let fault = fault.to_string();
+    assert!(!fault.contains("is a symbolic link"), "{fault}");
+    assert!(fault.contains(&declared.display().to_string()), "{fault}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_receipt_opens_each_file_it_binds_for_reading_once() {
+    let lane = Lane::new();
+    fs::write(lane.evidence().join("pins.txt"), "pin\n").unwrap();
+    let declared = lane.scratch.0.join(BARRIERS);
+    let mut records = Opens::own(&lane.evidence());
+    let mut declaration = Opens::own(declared.parent().unwrap());
+    barrier_receipt(&lane.scratch.0, &lane.evidence(), &no_gap).unwrap();
+    let once = |names: &[&str]| -> BTreeMap<String, usize> {
+        names.iter().map(|name| ((*name).to_owned(), 1)).collect()
+    };
+    assert_eq!(
+        records.counted(),
+        once(&["extents.json", "identity.json", "pins.txt", "report.json"])
+    );
+    assert_eq!(declaration.counted(), once(&["expected.json"]));
 }
 
 #[test]

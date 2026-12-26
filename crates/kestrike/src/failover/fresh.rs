@@ -31,8 +31,9 @@
 //!   `Reconciler::flip_for`. These
 //!   refusals request nothing: a read that returned no value or shows another owner, another active volume or
 //!   `E > 0`; a bump that failed its version condition, after which the next start rereads the stored record; a
-//!   deposing or controller-event status on the activation command; a Confirm store outcome that is unavailable,
-//!   unknown or a failed version condition; a shard record superseded before Confirm; every refusal of the
+//!   deposing or controller-event status on the activation command; a Confirm whose write or intervening reread ends
+//!   unavailable or unknown, in `StoreError::Refused(_)` or in [`StoreError::Log`]; a shard record superseded before
+//!   Confirm; every refusal of the
 //!   coverage fence, whose record and pages a replacement volume reads unchanged, and for the same reason a page cap
 //!   below the encoded empty page, which the record checks refuse ([`Check::PageCap`]) before the local record, the
 //!   enrollment and the bump, where the fence would refuse it behind them and every device command; a failed or
@@ -275,7 +276,8 @@ pub struct Refused {
 impl Refused {
     /// A recovering request accounts for a bump that may still commit after an unknown outcome, including the bump
     /// behind a refusal retained when `flip.attempts == 0`. A [`Check::Retention`] requests the exact target.
-    pub fn retirement(&self, volume: VolumeId) -> Option<Retirement> {
+    /// The request names `shard`, the shard of the sequence that refused, as its issuing shard.
+    pub fn retirement(&self, shard: Shard, volume: VolumeId) -> Option<Retirement> {
         let trigger = match &self.check {
             Check::Volume(trigger) => trigger.clone(),
             Check::NotSole(refusal) if refusal.observed() => Trigger::Report(*refusal),
@@ -283,11 +285,13 @@ impl Refused {
         };
         let flip = self.flip?;
         match self.check {
-            Check::Bump(StoreError::Unknown) => Retirement::recovering(volume, flip, trigger),
-            Check::Persist(AdmissionError::Retained) if flip.attempts == 0 => {
-                Retirement::recovering(volume, flip, trigger)
+            Check::Bump(StoreError::Unknown) => {
+                Retirement::recovering(shard, volume, flip, trigger)
             }
-            _ => Retirement::new(volume, Role::Active, flip, trigger),
+            Check::Persist(AdmissionError::Retained) if flip.attempts == 0 => {
+                Retirement::recovering(shard, volume, flip, trigger)
+            }
+            _ => Retirement::new(shard, volume, Role::Active, flip, trigger),
         }
     }
 }
@@ -669,8 +673,13 @@ impl Fresh {
         };
         let store_refusal = |error| Refused {
             check: Check::Confirm(error),
-            flip: (!matches!(error, StoreError::Unavailable | StoreError::Unknown)
-                && !uncommitted(&error))
+            flip: (!matches!(
+                error,
+                StoreError::Unavailable
+                    | StoreError::Unknown
+                    | StoreError::Refused(_)
+                    | StoreError::Log
+            ))
             .then_some(own),
         };
         if bumped.value().checkpoint.is_none() {

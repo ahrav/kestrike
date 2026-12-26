@@ -370,6 +370,7 @@ fn waiting(
         (entry.shard, entry.volume, entry.phase) == (shard, record.active, Some(Phase::Standby))
             && entry.role == Some(RecordedRole::Standby)
             && entry.serving.is_none()
+            && entry.named == Some(true)
             && entry.tenure.is_some()
             && entry.tenure == held_tenure(Target::of(record))
             && recovery.kind == Some(RecoveryKind::Takeover)
