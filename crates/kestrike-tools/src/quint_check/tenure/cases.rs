@@ -20,7 +20,7 @@ fn init_of(run: &str) -> &'static str {
     }
 }
 
-fn scheduled(mut f: CaseFields, schedule: Option<Schedule>) -> CaseFields {
+pub(super) fn scheduled(mut f: CaseFields, schedule: Option<Schedule>) -> CaseFields {
     if let Some(Schedule { step, settings }) = schedule {
         f.step = Some(step.into());
         for &(name, value) in settings {
@@ -36,7 +36,7 @@ fn at(recipe: &[String], case: &str, action: &str, from: usize) -> Result<usize,
     found.map(|found| found + from).ok_or_else(refusal)
 }
 
-fn control(
+pub(super) fn control(
     name: &str,
     invariant: &str,
     recipe: &[String],
@@ -190,7 +190,9 @@ pub(super) fn cases(
 }
 
 pub(super) fn family_cases() -> Result<Vec<Case>, Refusal> {
-    cases(&*RUNS, &RUN_MUTATIONS, &MUTANTS)
+    let mut cases = cases(&*RUNS, &RUN_MUTATIONS, &MUTANTS)?;
+    cases.extend(resume_cases(&*RESUME_RUNS, &RESUME_CONTROLS)?);
+    Ok(cases)
 }
 
 #[rustfmt::skip]

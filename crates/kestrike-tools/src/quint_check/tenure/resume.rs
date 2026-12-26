@@ -1,0 +1,202 @@
+//! These cases check how `quint/tenure.qnt` resumes a first acquisition (RESUME-UNFENCED).
+//!
+//! Invariants:
+//!
+//! - Every recipe starts at the model's `init` with a first acquisition of `h1` whose bump commits and whose reply
+//!   is lost. The shard record then reads `E = 1` with nobody holding, and the restart of `h1` is process 2.
+//! - Each edit replaces one `val` that the model text contains once, and the case that carries it must end in a
+//!   violation of the invariant its row names.
+
+use std::sync::LazyLock;
+
+use super::cases::{control, scheduled};
+use super::head::{RESTART_STEP, Replacement};
+use super::*;
+use crate::quint_check::{Case, Expected, Refusal, forms};
+
+/// The restart schedule's step includes every action of the resume, so each witness takes a reach case under
+/// that schedule.
+pub const RESUME_WITNESSES: [&str; 3] = [
+    "witnessResumeFb",
+    "witnessResumeWrite",
+    "witnessResumeRefusedFenced",
+];
+
+/// Disabling `unfenced` as a guard admits the resume after an earlier attempt has served. That attempt's
+/// outstanding write then lands after the resume's FB.
+pub const RESUME_IGNORES_PAGE_FENCE: Replacement = (
+    "val unfenced = not(fb.keys().exists(f => procs.get(f).g == q.g))",
+    "val unfenced = true",
+);
+/// Disabling `sole` as a guard admits the resume while the listing shows a foreign attachment that wrote the
+/// volume.
+pub const RESUME_IGNORES_LISTING: Replacement = (
+    "val sole = listed.get(q.vol) == Set(q.host) and events.get(q.vol) == Set(q.host)",
+    "val sole = true",
+);
+/// Disabling `reread` as a guard lets the resume reach its FB on an attach entry that the takeover fence ended.
+pub const RESUME_SKIPS_REREAD: Replacement = ("val reread = liveKey(q.key)", "val reread = true");
+/// Disabling `acquires` as a guard lets the resume's Acquire take a reservation that another key holds.
+pub const RESUME_ACQUIRES: Replacement = (
+    "val acquires = not(holding) or holder == q.key",
+    "val acquires = true",
+);
+
+#[rustfmt::skip]
+pub static RESUME_ADMITTED: LazyLock<Vec<String>> = LazyLock::new(|| acts(&[
+    r#"start("h1")"#, "decideAny", "timeout(1)", r#"restartRecords("h1")"#, "restartReady(2)", "restartReport1(2)",
+]));
+
+pub static RESUME_REGISTERED: LazyLock<Vec<String>> = LazyLock::new(|| {
+    let bumped = acts(&[
+        "restartBump(2)",
+        "decideAny",
+        "reply(2)",
+        "restartRegister(2)",
+    ]);
+    [&RESUME_ADMITTED[..], &bumped].concat()
+});
+
+/// The model records a stale foreign attachment's event at attach time, so the restart sees the attachment in
+/// both `listed` and `events`.
+#[rustfmt::skip]
+pub static RESUME_ATTACHED: LazyLock<Vec<String>> = LazyLock::new(|| acts(&[
+    r#"start("h1")"#, "decideAny", "timeout(1)", r#"foreignAttach("v1", true)"#, r#"foreignWrite("v1")"#,
+    r#"restartRecords("h1")"#, "restartReady(2)", "restartReport1(2)",
+]));
+
+pub const RESUME_FB: &str = concat!(
+    "witnessResumeFb and fb.keys().contains(2) and procs.get(2).resume and not(procs.get(2).registered) ",
+    "and holder == \"h1\" and rc.regs == Set(\"h1\") and activations == Set((1, 1, 2)) and rec.e == 2 ",
+    "and preempts == Set() and writes == Set((2, 12)) and freshChecks == Set((\"v1\", true))",
+);
+pub const RESUME_RERUN_FB: &str = concat!(
+    "procs.get(2).phase == \"refusedDevice\" and not(fb.keys().contains(2)) and procs.get(3).resume ",
+    "and procs.get(3).registered and fb.keys().contains(3) and activations.contains((1, 2, 3)) ",
+    "and rec.e == 3 and holder == \"h1\" and rc.regs == Set(\"h1\") and preempts == Set()",
+);
+pub const RESUME_REREAD_REFUSED: &str = concat!(
+    "procs.get(2).phase == \"refused\" and not(fb.keys().contains(2)) and holding and holder == \"h1\" ",
+    "and rc.attaches.get(1).state == \"ended\" and rc.grants == Set() and writes == Set()",
+);
+pub const RESUME_ATTACHED_REFUSED: &str = concat!(
+    "witnessResumeRefusedAttached and foreignWritten == Set(\"v1\") and freshChecks == Set((\"v1\", true)) ",
+    "and not(retired.contains(\"v1\"))",
+);
+pub const RESUME_HOLDER_REFUSED: &str = concat!(
+    "witnessResumeRefusedHolder and holder == \"x\" and rc.regs == Set(\"h1\", \"x\") ",
+    "and activations == Set((1, 1, 2))",
+);
+
+/// Each row gives the run's name, its recipe, the end its last state must satisfy, and the conjuncts every state
+/// of the run satisfies in addition to `safety`, each written with its leading ` and `.
+pub type ResumeRun = (&'static str, Vec<String>, &'static str, &'static str);
+
+#[rustfmt::skip]
+pub static RESUME_RUNS: LazyLock<[ResumeRun; 5]> = LazyLock::new(|| {
+    let then = |actions: &[&str]| [&RESUME_REGISTERED[..], &acts(actions)].concat();
+    [
+        ("resumeReachesFb", then(&["resumeReport(2)", "freshWrite(2)"]), RESUME_FB, ""),
+        ("resumeRerunIssuesNoRegister", then(&[
+            "restartDeviceFail(2)", r#"restartRecords("h1")"#, "restartReady(3)", "restartReport1(3)",
+            "restartBump(3)", "decideAny", "reply(3)", "restartRegister(3)", "resumeReport(3)",
+        ]), RESUME_RERUN_FB, ""),
+        ("resumeRereadRefusesBehindFence", then(&[r#"fenceEnd("h1")"#, "resumeReport(2)"]),
+         RESUME_REREAD_REFUSED, " and EndedGrantsNothing"),
+        ("resumeRefusesBehindSecondAttach", RESUME_ATTACHED.clone(), RESUME_ATTACHED_REFUSED, ""),
+        ("resumeAcquireRefusesBehindHolder", then(&[
+            r#"foreignAttach("v1", false)"#, "foreignAcquire", "resumeReport(2)",
+        ]), RESUME_HOLDER_REFUSED, ""),
+    ]
+});
+
+/// Each row gives the control's suffix, the run whose recipe it takes, the invariant its last state must violate,
+/// its model edit, and whether that invariant is the run's end. When it is, the control defines the end under the
+/// invariant's name.
+pub type ResumeControl = (&'static str, &'static str, &'static str, Replacement, bool);
+
+pub const RESUME_CONTROLS: [ResumeControl; 3] = [
+    (
+        "skips-reread",
+        "resumeRereadRefusesBehindFence",
+        "EndedGrantsNothing",
+        RESUME_SKIPS_REREAD,
+        false,
+    ),
+    (
+        "ignores-listing",
+        "resumeRefusesBehindSecondAttach",
+        "FreshIsEmpty",
+        RESUME_IGNORES_LISTING,
+        false,
+    ),
+    (
+        "acquires",
+        "resumeAcquireRefusesBehindHolder",
+        "acquireEnd",
+        RESUME_ACQUIRES,
+        true,
+    ),
+];
+
+/// If `runs` lacks a control's run, the resulting `Refusal` names the control.
+pub(super) fn resume_cases(
+    runs: &[ResumeRun],
+    controls: &[ResumeControl],
+) -> Result<Vec<Case>, Refusal> {
+    let restart = |name: String, invariant: &str| {
+        scheduled(
+            declared(name, invariant, Vec::new(), String::new()),
+            Some(RESTART_STEP),
+        )
+    };
+    let mut cases = vec![Case::try_from(restart(
+        "tenure-restart-FreshIsEmpty".into(),
+        "FreshIsEmpty",
+    ))?];
+    for witness in RESUME_WITNESSES {
+        let reach = forms::reach("tenure", witness)?.fields().clone();
+        cases.push(Case::try_from(scheduled(reach, Some(RESTART_STEP)))?);
+    }
+    let mut plant = restart(
+        "tenure-mutant-resume-ignores-page-fence".into(),
+        "NoPredecessorEffectAfterFB",
+    );
+    plant.mutations = vec![edit(RESUME_IGNORES_PAGE_FENCE)];
+    plant.expected = Expected::Violation;
+    cases.push(Case::try_from(plant)?);
+    for (name, recipe, end, beside) in runs {
+        let safety = format!(
+            "  val runSafety = safety{beside} and (turn == {} implies ({end}))\n",
+            recipe.len()
+        );
+        let f = declared(
+            format!("tenure-run-{name}"),
+            "runSafety",
+            Vec::new(),
+            safety,
+        );
+        cases.push(Case::try_from(directed(f, recipe))?);
+    }
+    for &(suffix, run, invariant, replacement, ends) in controls {
+        let case = format!("{run}-{suffix}");
+        let name = format!("tenure-run-{case}");
+        let (_, recipe, end, _) = found(runs, |row| row.0, &name, "resume runs", run)?;
+        let extra = if ends {
+            format!(
+                "  val {invariant} = turn == {} implies ({end})\n",
+                recipe.len()
+            )
+        } else {
+            String::new()
+        };
+        cases.push(control(
+            &case,
+            invariant,
+            recipe,
+            vec![edit(replacement)],
+            extra,
+        )?);
+    }
+    Ok(cases)
+}
