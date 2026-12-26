@@ -2085,10 +2085,12 @@ fn an_eviction_and_an_expiry_record_their_removes_and_hold_their_slots_until_dur
         .suffix_tail
         .load(std::sync::atomic::Ordering::Relaxed);
     storage.platform.ticks(&[Some(10 * SECOND)]);
+    storage.pool().ask_sweep();
     assert_eq!(
         storage.expire_step(&mut generous()).unwrap().commit,
         Some(Commit::History)
     );
+    storage.pool().ask_sweep();
     let maintained = storage.maintain(&mut WorkBudget::new(1 << 20)).unwrap();
     let super::super::super::Maintained::Open(report) = maintained else {
         panic!("{maintained:?}")

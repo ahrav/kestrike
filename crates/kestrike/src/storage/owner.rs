@@ -148,6 +148,7 @@ pub(super) struct Pool {
     /// hold when the bound says nothing can be expired; the gate-held copy
     /// in the pool state stays the one the sweep decides by.
     pub(super) deadline_bound: AtomicU32,
+    pub(super) sweep_owed: AtomicUsize,
     /// Whether a warm attempt holds the restored slots it installed. The
     /// attempt sets it under the pool gate, in the hold that precedes its
     /// first install, and clears it under the pool gate at its readiness
@@ -163,6 +164,18 @@ impl Pool {
     #[inline(always)]
     pub(super) fn publish_deadline_bound(&self, bound: u32) {
         self.deadline_bound.store(bound, Ordering::Relaxed);
+    }
+
+    pub(super) fn ask_sweep(&self) {
+        self.sweep_owed
+            .store(self.records().len(), Ordering::Relaxed);
+    }
+
+    pub(super) fn pay_sweep(&self, owed: usize, visited: usize) {
+        let left = owed.saturating_sub(visited);
+        let _ = self
+            .sweep_owed
+            .compare_exchange(owed, left, Ordering::Relaxed, Ordering::Relaxed);
     }
 
     /// Records that a warm attempt holds every restored slot it installs

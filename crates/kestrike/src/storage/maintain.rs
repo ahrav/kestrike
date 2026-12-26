@@ -166,7 +166,7 @@ use crate::index::ShardIndex;
 
 /// Steps the headroom stage pays to read its predicate under the selection
 /// hold: one comparison.
-const PREDICATE_READ: usize = 1;
+pub(super) const PREDICATE_READ: usize = 1;
 
 /// Steps the certify stage pays before its call: the era, the certificate
 /// and the grace gate word, one visit each.
@@ -368,7 +368,7 @@ impl DomainReport {
         self.free_slots + self.in_flight < self.min_free_slots
     }
 
-    fn short(&self) -> bool {
+    pub(super) fn short(&self) -> bool {
         self.members > 0 && (self.units_short() || self.slots_short())
     }
 }
@@ -770,13 +770,13 @@ impl<P: Platform> Storage<P> {
     /// is configuration read from no mapping, so the minimum is answered in
     /// every phase, a drained owner's included.
     pub(super) fn stage_minima(&self) -> [usize; MaintainStage::ALL.len()] {
-        let removal = SELECT_MIN + self.commit_bundle();
+        let removal = PREDICATE_READ + SELECT_MIN + self.commit_bundle();
         [
             1 + FILL_SERVICE_PER_RECORD,
             CERTIFY_SIGHTING + certify_minimum(self.root_image.registrations.len()),
             self.service_minimum(),
             removal,
-            PREDICATE_READ + removal,
+            removal,
         ]
     }
 
@@ -1183,7 +1183,7 @@ impl<P: Platform> Storage<P> {
 
     /// The domain's exact state under the caller's hold on the pool gate.
     #[inline(always)]
-    fn read_domain(
+    pub(super) fn read_domain(
         &self,
         tables: &mut super::tables::Tables<'_>,
         marks: VolumeWatermarks,

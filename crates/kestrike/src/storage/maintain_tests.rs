@@ -1317,6 +1317,7 @@ fn a_corrupt_expiry_commit_is_counted() {
     super::attempt_tests::shard_control(&storage)
         .visible
         .store(0, std::sync::atomic::Ordering::Relaxed);
+    storage.pool().ask_sweep();
     let report = maintain(&storage);
     assert!(report.expiry.visited > 0, "{report:?}");
     assert_eq!(report.expired, 0, "{report:?}");
@@ -1402,6 +1403,7 @@ fn an_absent_expiry_commit_keeps_more_work() {
         assert!(calls < 50, "more_work never cleared");
     }
     storage.platform.ticks(&[Some(10 * 1_000_000_000)]);
+    storage.pool().ask_sweep();
     STORAGE.with(|cell| cell.set(Some(storage)));
     super::evict::INTERPOSE_BEFORE_COMMIT.with(|hook| {
         hook.set(Some(|| {
@@ -1645,10 +1647,10 @@ fn headroom_eviction_and_its_reclaim_debit_no_io() {
 /// in-flight unit meets the unit target while the slot target stays short;
 /// one headroom stage commits the four victims the slot target takes.
 /// Headroom eviction stops when free plus in-flight slots reach the slot
-/// target. Expiry then retires an expired member although both targets are
-/// met.
+/// target.
 #[test]
-fn headroom_commits_victims_up_to_the_slot_target_and_expiry_runs_past_the_targets() {
+fn headroom_commits_victims_up_to_the_slot_target_and_an_expired_member_stands_once_the_targets_are_met()
+ {
     let min_free_slots = SLOTS - 5;
     let storage = storage_with(Some(watermarks(8, min_free_slots)));
     for n in 1..=8u8 {
@@ -1673,13 +1675,13 @@ fn headroom_commits_victims_up_to_the_slot_target_and_expiry_runs_past_the_targe
         assert_eq!(maintain(&storage).evicted, 0);
     }
     assert_eq!(storage.maintain_totals().evicted, before);
-    // Past key 99's deadline, expiry removes it whatever the targets say.
     storage.platform.ticks(&[Some(6 * 1_000_000_000)]);
     let mut expired = 0;
     for _ in 0..10 {
         expired += maintain(&storage).expired;
     }
-    assert_eq!(expired, 1);
+    assert_eq!(expired, 0);
+    assert_eq!(storage.expired_in_place(), Some(1));
     drop(protected);
 }
 
@@ -3377,4 +3379,109 @@ fn maintain_into_writes_the_callers_report_on_an_open_call_alone() {
         Ok(Some(_))
     ));
     assert_eq!((report, removals), (MaintainReport::default(), 0));
+}
+
+#[test]
+fn an_expired_resident_stands_while_the_volume_has_room_and_leaves_ahead_of_the_living_once_it_is_short()
+ {
+    const SECOND: u64 = 1_000_000_000;
+    let storage = ready(2);
+    super::lookup_tests::publish(&storage, key(1), 10 * SECOND, &[1; 100]);
+    publish_big(&storage, 2);
+    storage.platform.ticks(&[Some(10 * SECOND)]);
+    for call in 0.. {
+        let report = maintain(&storage);
+        assert_eq!((report.expired, report.evicted), (0, 0), "{report:?}");
+        if !report.more_work {
+            break;
+        }
+        assert!(call < 50, "more_work never cleared");
+    }
+    assert_eq!(storage.maintain_totals().expired, 0);
+    assert_eq!(storage.expired_in_place(), Some(1));
+    assert_eq!(storage.domain_report().unwrap().members, 2);
+    let mut reader = storage.register().unwrap();
+    assert_eq!(
+        lookup(&mut reader, &key(1), RETRIES).err(),
+        Some(super::LookupError::Expired)
+    );
+    let mut living = vec![2u8];
+    while storage.pool_report().unwrap().ledger.unwrap().raw.free != RESERVE {
+        let n = living.len() as u8 + 2;
+        publish_big(&storage, n);
+        living.push(n);
+    }
+    let report = maintain(&storage);
+    assert_eq!((report.expired, report.evicted), (1, 0), "{report:?}");
+    assert_eq!(storage.expired_in_place(), Some(0));
+    for n in living {
+        drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
+    }
+}
+
+#[test]
+fn a_claim_beside_residents_of_one_deadline_is_admitted_while_the_volume_has_room() {
+    const SECOND: u64 = 1_000_000_000;
+    let marks = VolumeWatermarks {
+        low_units: 2,
+        min_free_slots: 1,
+        retired_units: 1,
+    };
+    let storage = storage_with(Some(marks));
+    for n in 1..=4u8 {
+        super::lookup_tests::publish(&storage, key(n), 10 * SECOND, &[n; 100]);
+    }
+    storage.platform.ticks(&[Some(10 * SECOND)]);
+    for call in 0..4 {
+        let report = maintain(&storage);
+        assert_eq!(report.expired, 0, "call {call}: {report:?}");
+        assert_eq!(reserve_big(&storage), Ok(()), "call {call}");
+    }
+    assert_eq!(storage.expired_in_place(), Some(4));
+}
+
+#[test]
+fn a_fill_refused_for_its_index_has_the_sweep_take_the_expired_resident_of_a_volume_with_room() {
+    use super::publication_tests::reserved;
+    use super::writable::FillReserveError;
+    const SECOND: u64 = 1_000_000_000;
+    let fills = [2usize];
+    let index = IndexConfig {
+        fills: &fills,
+        ..index_config(&[1], (1, 1), 1)
+    };
+    let mut volume = crate::storage::test_volume(UNITS * crate::storage::IO_UNIT, SLOTS);
+    volume.maintenance = Some(watermarks(2, 1));
+    let config = StorageConfig {
+        lease_limit: 64,
+        volume,
+        ..storage_config(SLOTS)
+    };
+    let validated = config.validate().unwrap();
+    let index = index.validate(&validated).unwrap();
+    let placement = PlacementConfig { control_home: 0 };
+    let storage =
+        Storage::initialize_indexed(&validated, index, &placement, TestPlatform::heap(PAGE))
+            .unwrap();
+    storage.platform.ticks(&[Some(1)]);
+    super::lookup_tests::publish(&storage, key(1), 10 * SECOND, &[1; 100]);
+    storage.platform.ticks(&[Some(10 * SECOND)]);
+    for call in 0.. {
+        if !maintain(&storage).more_work {
+            break;
+        }
+        assert!(call < 50, "more_work never cleared");
+    }
+    assert_eq!(storage.expired_in_place(), Some(1));
+    assert_eq!(
+        reserved(&storage, &key(2), &[2; 20]).err(),
+        Some(FillReserveError::IndexFull)
+    );
+    let mut expired = 0;
+    for _ in 0..4 {
+        expired += maintain(&storage).expired;
+    }
+    assert_eq!(expired, 1);
+    assert_eq!(storage.expired_in_place(), Some(0));
+    assert!(reserved(&storage, &key(2), &[2; 20]).is_ok());
 }
