@@ -457,6 +457,8 @@ impl Reader<'_> {
             if !marked {
                 continue;
             }
+            let entry = above.join(".git");
+            let filed = fs::metadata(&entry).is_ok_and(|status| status.is_file());
             for (word, name) in [
                 ("--git-dir", "Git directory"),
                 ("--git-common-dir", "common directory"),
@@ -469,6 +471,13 @@ impl Reader<'_> {
                         "git rev-parse {word} could not name a directory at {at} for {evidence}, {whose}"
                     ));
                 };
+                if word == "--git-dir" && !filed && entered(&entry).as_ref() != Some(&found) {
+                    return Some(format!(
+                        "git rev-parse --git-dir passes over {} and names {} for {evidence}, {whose}",
+                        shown(&entry),
+                        shown(&found)
+                    ));
+                }
                 if resolved.starts_with(&found) {
                     return Some(format!(
                         "{lead}, and {evidence} stands in the {name} {}",

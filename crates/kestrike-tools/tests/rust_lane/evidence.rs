@@ -105,13 +105,16 @@ fn a_start_over_a_record_that_git_tracks_or_cannot_rule_out_ends_with_every_reco
     let lane = Lane::new();
     let mut cases = 0;
     for (words, records) in lanes() {
-        for (tracked, state) in records
-            .iter()
-            .map(|name| (name, "read"))
-            .chain(["torn", "headless", "owned"].map(|state| (&"receipt.json", state)))
-        {
+        for (tracked, state) in records.iter().map(|name| (name, "read")).chain(
+            ["torn", "headless", "nested", "dangling", "owned"]
+                .map(|state| (&"receipt.json", state)),
+        ) {
             cases += 1;
-            let root = checkout(&lane, &format!("case-{cases}"));
+            let outer = checkout(&lane, &format!("case-{cases}"));
+            let root = match state {
+                "nested" | "dangling" => checkout(&lane, &format!("case-{cases}/inner")),
+                _ => outer.clone(),
+            };
             evidenced(&root);
             let evidence = root.join("evidence");
             seeded(&root, records);
@@ -130,6 +133,20 @@ fn a_start_over_a_record_that_git_tracks_or_cannot_rule_out_ends_with_every_reco
                     reason = reason.replace(&unnamed, "git ls-files could not list");
                 }
                 "headless" => fs::write(root.join(".git/HEAD"), "torn\n").expect("a torn HEAD"),
+                "nested" | "dangling" => {
+                    let (inner, outer) = (root.join(".git"), outer.join(".git"));
+                    if state == "nested" {
+                        fs::write(inner.join("HEAD"), "torn\n").expect("a torn HEAD");
+                    } else {
+                        fs::remove_dir_all(&inner).expect("the repository leaves");
+                        symlink(root.join("absent"), &inner).expect("a link to nothing");
+                    }
+                    let (inner, outer) = (inner.display(), outer.display());
+                    let passed = format!(
+                        "git rev-parse --git-dir passes over {inner} and names {outer} for"
+                    );
+                    reason = reason.replace(&unnamed, &passed);
+                }
                 "owned" => drop(command.env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")),
                 _ => {
                     reason = format!(
@@ -288,7 +305,10 @@ fn a_tlc_lane_writes_its_0_behind_every_check_of_the_lock_and_the_checkout() {
         let lines: Vec<&str> = body.lines().collect();
         for pair in lines.windows(2) {
             let ends = pair[0].contains("printf") && pair[0].contains("$EVIDENCE/exit.txt\"");
-            assert!(!ends || pair[1].contains("fail \""), "{lane}: {pair:?}");
+            let next = pair[1].trim_start();
+            let next = next.trim_start_matches("[ -f \"$EVIDENCE/report.json\" ] ");
+            let fails = next.starts_with("fail \"") || next.starts_with("|| fail \"");
+            assert!(!ends || fails, "{lane}: {pair:?}");
         }
     }
 }

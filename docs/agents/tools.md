@@ -3373,8 +3373,9 @@ judges the physical path: the nearest entry of `PATH` that exists, with its link
 behind it as named. For every kind it refuses a physical path whose nearest entry cannot be entered, one
 that holds a step named `.git`, one at or under a directory that holds `HEAD` beside `objects` or
 `commondir`, and one at or under the directory that `git rev-parse --path-format=absolute --git-dir` or
-`--git-common-dir` names at a directory above it that holds `.git`. `lane` is the kind of every lane but
-`quint`. For every kind the word also refuses a repository above `PATH` that holds a commit and no
+`--git-common-dir` names at a directory above it that holds `.git`. Git passes over a damaged `.git`
+directory and names a repository further up, so the word also refuses where such a `.git` is no regular
+file and is not the directory that `--git-dir` names. `lane` is the kind of every lane but `quint`. For every kind the word also refuses a repository above `PATH` that holds a commit and no
 index, and one that tracks an entry the lane changes: any entry under `PATH`, or for a join one of its
 nine. `run`, for a Quint run or the shard `SHARD`, and `join` make the Quint lane's further checks,
 which [the Quint guide](../../quint/README.md) states: a run's name with a line feed and a run's `PATH` that

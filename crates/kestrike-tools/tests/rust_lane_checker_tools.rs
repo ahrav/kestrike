@@ -921,8 +921,6 @@ exec unshare --user --map-root-user --mount /bin/bash -c '
   exit "$code"' bash "$0" "$@"
 "#;
 
-/// `mounting` returns the path to a `BASH_ENV` script that restarts the lane in new user and mount
-/// namespaces with a tmpfs below the one tool cache entry of `HOME`, or `None` where `unshare` fails.
 pub(crate) fn mounting(lane: &Lane, below: &str) -> Option<String> {
     let mut probe = lane.command("unshare");
     probe.args(["--user", "--map-root-user", "--mount", "true"]);
