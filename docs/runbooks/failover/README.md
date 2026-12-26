@@ -66,7 +66,7 @@ Each runbook starts with its title, then a header table with these rows:
 | Row | Content |
 | --- | --- |
 | Owner | The owning role, a parameter. |
-| Revision | The runbook's revision, raised on every change. |
+| Revision | The runbook's revision, raised on every change. A change of a step that another runbook delegates to raises the revision of each runbook that delegates to it as well. |
 | Status | `DRAFT` until someone other than its author rehearses it; the index entry holds the same status. Write the cell as the plain word: `readiness check` refuses a cell that is, whole, `DRAFT`, `VERIFIED` or `VERIFIED WITH LIMITATIONS` and is not the entry's status, and compares no other cell. |
 | Outcome | The state the procedure ends in. |
 | Applies to / excludes | The conditions it covers, and the nearby ones it hands to another runbook. |
@@ -649,7 +649,7 @@ members as they stand. Five rules bound what a
 member shows. Beside `rebuilt` false, a zero in `unreleased`, `transfers`
 or `moves`, an empty `abandoned` and a `null` `release` show nothing of the
 controller's log, which that gate has not taken: record them as unread. A
-document below format 10 holds `state` and `reason` alone:
+document below format 11 holds `state` and `reason` alone:
 read `format` first, and record each other member as unread, never as
 zero, false or empty. `release.on_target` and an operation's `exiting` read
 `null` where the tick read no zone or holds no fresh report of the host,

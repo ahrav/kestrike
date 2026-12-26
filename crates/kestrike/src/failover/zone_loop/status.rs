@@ -228,11 +228,12 @@ pub enum Blocker {
     /// successor, until the record names another standby.
     StandbySilent,
     ForeignVolume,
+    StandbyStalled,
 }
 
 impl Blocker {
     /// The number of blockers.
-    pub const COUNT: usize = 21;
+    pub const COUNT: usize = 22;
 
     /// Every blocker, at its [`Blocker::position`].
     pub const ALL: [Self; Self::COUNT] = [
@@ -257,6 +258,7 @@ impl Blocker {
         Self::RestartHeld,
         Self::StandbySilent,
         Self::ForeignVolume,
+        Self::StandbyStalled,
     ];
 
     /// The blocker's position in [`Blocker::ALL`], the closed table the reconciler status counts blockers by. The
@@ -285,6 +287,7 @@ impl Blocker {
             restart_held,
             standby_silent,
             foreign_volume,
+            standby_stalled,
         ] = positions::<{ Self::COUNT }>();
         match self {
             Self::CensusFull => census_full,
@@ -308,6 +311,7 @@ impl Blocker {
             Self::RestartHeld => restart_held,
             Self::StandbySilent => standby_silent,
             Self::ForeignVolume => foreign_volume,
+            Self::StandbyStalled => standby_stalled,
         }
     }
 }

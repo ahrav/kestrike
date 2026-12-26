@@ -470,7 +470,7 @@ impl Run {
             }
             Step::Overtake(row) => {
                 if let Some(action) = pick(row).filter(|action| action.release().is_none()) {
-                    world.hosts.get_mut(&action.host).unwrap().schema = 9;
+                    world.hosts.get_mut(&action.host).unwrap().schema = 10;
                     let overtaken = ExitStatus::Overtaken;
                     world.entry(action.shard.0.get()).exit = exit(action.id, overtaken);
                 }

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use kestrike::failover::loss::Phase;
-use kestrike::failover::records::{Host, Layout, LayoutRefusal, VolumeId};
+use kestrike::failover::records::{Host, LayoutRefusal, VolumeId};
 use kestrike::failover::report::status::{CLASSES, Class, MAX_ROWS, StoreAlarm, ZonePart};
 use kestrike::failover::retire::Target;
 use kestrike::failover::standbys::{Closed, Need, Zone};
@@ -96,26 +96,11 @@ fn zone_config() -> ZoneConfig {
         report_period: 20,
         clock_error: 5,
     };
-    let replacement = Layout {
-        units: 64,
-        slots: 3,
-        slot_units: 3,
-        entries: 64,
-    };
     let directory = PathBuf::from(DIRECTORY);
     let (zone, name) = (Zone(1), "us-east-1a".to_owned());
     let period_us = 10_000_000;
     let absent = Controller::Absent;
-    let defaults = ZoneConfig::defaults(
-        zone,
-        name,
-        1,
-        owner,
-        replacement,
-        directory,
-        period_us,
-        absent,
-    );
+    let defaults = ZoneConfig::defaults(zone, name, 1, owner, directory, period_us, absent);
     ZoneConfig {
         debt_max_us: DEBT_MAX_US,
         detach_settle_us: DETACH_SETTLE_US,
@@ -253,7 +238,7 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     assert_eq!(
         rendered,
         json!({
-            "format": 10, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
+            "format": 11, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
             "observed_us": 90, "observed_at_us": 1_000,
             "run": {
                 "invocation": INVOCATION, "directory": DIRECTORY,

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 40 |
+| Revision | 41 |
 | Status | DRAFT |
 | Outcome | A return stopped before a batch or before the hold clears (a deviation of step 2) or at an unverified batch (a deviation of step 3 or step 4): the verified batches run, the hosts not yet started stay stopped, `holds.operator` is recorded as the run last read it, and what stopped it is recorded with the runbook, the escalation or the pending read it stands at: a shard row, a count, a record, a listed volume or a receipt, by step 2's Deviation; a shard that held or parked, in [RB-blocker](RB-blocker.md); an owner entry that serves with a withhold or a refusal label, pending by step 4's Deviation; and an owner entry that serves without a warm load, a host that does not run or report, or an origin rate past its budget, at its escalation. A return that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops; no further batch starts. On a completed return, every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. |
 | Applies to / excludes | The return of one zone's hosts after they stopped together. Excludes the loss of one host ([RB-blocker](RB-blocker.md)), a volume loss ([RB-correlated-hold](RB-correlated-hold.md)), an impaired volume ([RB-hold-device](RB-hold-device.md)) and a retirement request ([RB-retirement](RB-retirement.md)). |
@@ -55,7 +55,8 @@ standby silent, in place of the enrollment's blocker and of the owner's hold (`S
 `failover/zone_loop/plan.rs`). The reading is each tick's own: the blocker leaves on the tick that accepts a report
 with the wait entry, on a tick that cannot judge the owner's or the standby's host, and once the record names
 another standby. For a standby with no wait entry the loop counts no silence while the owner's last report reads
-`health` `unhealthy` (`ZoneLoop::silent` in `failover/zone_loop/silent.rs`), and the host of a held owner seals that
+`health` `unhealthy` and holds no entry of the shard on the active volume at the record's tenure in phase `serving`
+with a Report at most 60 s old (`ZoneLoop::silent` in `failover/zone_loop/silent.rs`), and the host of a held owner seals that
 reading while its synced record names the standby (HOST-HEALTH in `host/agent.rs`), so a held owner's row reads as
 it does beside a waiting standby: with `RestartHeld` where the row carries no blocker of its own, and with the enrollment's
 blocker ahead of it where a successor is enrolled, as the wait rule's `NoEligibleHost`. For a standby whose host reads

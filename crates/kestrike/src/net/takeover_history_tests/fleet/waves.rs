@@ -900,7 +900,7 @@ impl<'c> Fleet<'c> {
         if schema == crate::failover::report::READS.1 {
             let writer = (host, &super::hosts::host_key(host), report.writer.boot);
             let slot = (report.sequence, report.sealed_at_us);
-            return crate::failover::report::form_tests::sealed_9(
+            return crate::failover::report::form_tests::sealed_10(
                 writer,
                 &report.host,
                 &report.entries,

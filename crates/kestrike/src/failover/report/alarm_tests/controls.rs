@@ -477,6 +477,15 @@ pub(crate) fn report_schema() -> Twin<[u32; 2]> {
     }
 }
 
+/// The flag refusals of two successive statuses: one report with a label above the reader's table between them, and
+/// none.
+pub(crate) fn report_label() -> Twin<[u32; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
 /// One stale serving entry, and none.
 pub(crate) fn stale_serving() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
@@ -849,7 +858,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 84] = [
+    let rows: [(&'static str, Build); 85] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1078,6 +1087,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             let counts = report_schema().pick(f);
             zones(span(row), |at, z| {
                 z.events.refused[slot(REFUSED, Refused::Schema)] = counts[(at as usize).min(1)]
+            })
+        }),
+        ("report_label", |row, f| {
+            let counts = report_label().pick(f);
+            zones(span(row), |at, z| {
+                z.events.refused[slot(REFUSED, Refused::Flag)] = counts[(at as usize).min(1)]
             })
         }),
         ("stale_serving", |row, f| {

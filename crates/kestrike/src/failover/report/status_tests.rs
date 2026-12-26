@@ -502,7 +502,7 @@ fn a_sealed_status_of_each_earlier_schema_refuses_by_schema() {
     reader.accept(&first, key_of).unwrap();
     let kept = format!("{reader:?}");
     // Each fixture has two zone parts and 35 rows total. `part` gives the fixed byte count per zone for that schema.
-    for (found, part) in [(3u8, 587), (4, 595), (5, 599), (6, 619), (7, 627)] {
+    for (found, part) in [(3u8, 587), (4, 595), (5, 599), (6, 619), (7, 627), (8, 631)] {
         let fixture = &contract["refusals"][format!("schema-{found}")];
         let bytes = unhex(fixture["bytes"].as_str().unwrap());
         assert_eq!(
@@ -540,7 +540,7 @@ fn a_sealed_status_of_each_earlier_schema_refuses_by_schema() {
 }
 
 #[test]
-fn a_schema_7_reader_refuses_the_hold_alarm_by_schema_and_a_schema_8_reader_reads_it() {
+fn a_schema_8_reader_refuses_the_hold_alarm_by_schema_and_a_schema_9_reader_reads_it() {
     use crate::failover::rollout::{Reason, State};
     let mut part = sample(1, 3);
     part.events.alarms = [7, 9, 11];
@@ -549,9 +549,9 @@ fn a_schema_7_reader_refuses_the_hold_alarm_by_schema_and_a_schema_8_reader_read
     part.gate_hold_alarm = HoldAlarm::Raised;
     let bytes = sealed(core::slice::from_ref(&part));
     let calls = std::cell::Cell::new(0);
-    let seven = crate::failover::report::authenticated(
+    let eight = crate::failover::report::authenticated(
         &bytes,
-        (b"RSTS", (7, 7), b"ebs-recon-status"),
+        (b"RSTS", (8, 8), b"ebs-recon-status"),
         |_| Ok(()),
         |host| {
             calls.set(calls.get() + 1);
@@ -559,8 +559,8 @@ fn a_schema_7_reader_refuses_the_hold_alarm_by_schema_and_a_schema_8_reader_read
         },
     );
     assert_eq!(
-        (seven.err(), calls.get()),
-        (Some(ReportError::Schema { found: 8 }), 0)
+        (eight.err(), calls.get()),
+        (Some(ReportError::Schema { found: 9 }), 0)
     );
     let read = StatusReader::default().accept(&bytes, key_of).unwrap();
     assert_eq!(read.zones, [part]);
@@ -825,7 +825,7 @@ fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_17_kib() {
         .seal(&zones, SEALED, 0)
         .expect("each budget member seals known or unavailable beside either state of the others");
     assert_eq!(bytes.len(), MAX_LEN);
-    assert_eq!(bytes.len(), 17_296);
+    assert_eq!(bytes.len(), 17_360);
     assert!(bytes.len() <= 17 * 1024, "STATUS-BOUNDED");
     let accepted = StatusReader::default().accept(&bytes, key_of).unwrap();
     assert_eq!(accepted.zones, zones);
@@ -905,7 +905,7 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         edited(row + 5, STANDBYS.len() as u8),
         Err(ReportError::Flag)
     );
-    for found in [1, 2, 3, 4, 5, 6, 7, 9] {
+    for found in [1, 2, 3, 4, 5, 6, 7, 8, 10] {
         let mut schema = bytes.clone();
         schema[5] = found;
         let mut oversized = schema.clone();
@@ -1628,6 +1628,7 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
         R::Incompatible,
         R::Receipts,
         R::OperatorHold,
+        R::HostUnhealthy,
         R::OwnBuild,
     ];
     let halts = [
@@ -1656,7 +1657,7 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
     published.extend(beside(State::Verifying, &waits));
     published.extend(beside(State::Held, &holds));
     published.extend(beside(State::Halted, &halts));
-    assert_eq!(published.len(), 43, "the pairs a gate tick publishes");
+    assert_eq!(published.len(), 44, "the pairs a gate tick publishes");
     let states = std::iter::once(None).chain(State::ALL.map(Some));
     let mut sealed = 0;
     for state in states {
@@ -1675,5 +1676,5 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
             }
         }
     }
-    assert_eq!(sealed, 44, "the 43 pairs and the closed phase");
+    assert_eq!(sealed, 45, "the 44 pairs and the closed phase");
 }

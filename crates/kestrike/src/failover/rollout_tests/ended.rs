@@ -6,7 +6,7 @@ use crate::failover::report::{Ended, EndedExit, Phase, Restart};
 pub(super) fn admitted() -> (World, Gate, Action) {
     let mut world = World::new();
     for hosted in world.hosts.values_mut() {
-        hosted.schema = 9;
+        hosted.schema = 10;
     }
     let mut gate = gate();
     let command = handoff(&world, 1, 7);
@@ -43,7 +43,7 @@ pub(super) fn waiting(world: &World, ended: Option<EndedExit>) -> VolumeEntry {
 pub(super) fn leave(world: &mut World, entry: VolumeEntry) {
     assert_eq!(
         entry
-            .encode_as::<{ crate::failover::report::ENTRY_9 }>()
+            .encode_as::<{ crate::failover::report::ENTRY_10 }>()
             .err(),
         None
     );
@@ -83,15 +83,15 @@ fn a_transfer_s_exit_is_read_from_the_ended_exit_of_the_admitted_tenure_and_oper
         (
             "exited at the admitted tenure",
             |a| kept(a, ExitStatus::Exited, 0),
-            9,
+            10,
             0,
         ),
-        ("withdrawn", |a| kept(a, ExitStatus::Withdrawn, 0), 9, 0),
-        ("waiting", |a| kept(a, ExitStatus::Waiting, 0), 9, 0),
+        ("withdrawn", |a| kept(a, ExitStatus::Withdrawn, 0), 10, 0),
+        ("waiting", |a| kept(a, ExitStatus::Waiting, 0), 10, 0),
         (
             "one attempt above",
             |a| kept(a, ExitStatus::Exited, 1),
-            9,
+            10,
             1,
         ),
         (
@@ -103,7 +103,7 @@ fn a_transfer_s_exit_is_read_from_the_ended_exit_of_the_admitted_tenure_and_oper
                 },
                 ..kept(a, ExitStatus::Exited, 0)
             },
-            9,
+            10,
             1,
         ),
         (
@@ -112,7 +112,7 @@ fn a_transfer_s_exit_is_read_from_the_ended_exit_of_the_admitted_tenure_and_oper
                 withdrawal: None,
                 ..kept(a, ExitStatus::Exited, 0)
             },
-            9,
+            10,
             1,
         ),
         (
@@ -121,19 +121,19 @@ fn a_transfer_s_exit_is_read_from_the_ended_exit_of_the_admitted_tenure_and_oper
                 withdrawal: Some(Withdrawal::Flipped),
                 ..kept(a, ExitStatus::Exited, 0)
             },
-            9,
+            10,
             1,
         ),
         (
             "a planned restart",
             |a| kept(a, ExitStatus::Restarting(Restart::Planned), 0),
-            9,
+            10,
             1,
         ),
         (
-            "a target of schema 8",
+            "a target of schema 9",
             |a| kept(a, ExitStatus::Exited, 0),
-            8,
+            9,
             1,
         ),
     ];
@@ -144,25 +144,25 @@ fn a_transfer_s_exit_is_read_from_the_ended_exit_of_the_admitted_tenure_and_oper
         let entry = waiting(&world, Some(ended(&action)));
         leave(&mut world, entry);
         world.later(20);
-        let label = (target == 9).then_some(Ended::RoleChanged);
+        let label = (target == 10).then_some(Ended::RoleChanged);
         serve(&mut world, action.shard.2, label);
         assert_eq!(read(&mut gate, &mut world), (None, unreleased), "{name}");
     }
 }
 
 #[test]
-fn a_completed_lineage_recovery_counts_for_a_transfer_beside_role_changed_alone_in_schema_9() {
+fn a_completed_lineage_recovery_counts_for_a_transfer_beside_role_changed_alone_in_schema_10() {
     let halted = Some(Reason::Takeover);
     let rows = [
-        (9, Some(Ended::RoleChanged), (None, 0)),
-        (9, Some(Ended::Takeover), (halted, 1)),
-        (9, Some(Ended::Rerun), (None, 1)),
-        (9, Some(Ended::Held), (None, 1)),
-        (9, Some(Ended::Stopped), (None, 1)),
-        (9, None, (None, 1)),
-        (8, Some(Ended::Rerun), (None, 0)),
-        (8, Some(Ended::Held), (None, 0)),
-        (8, None, (None, 0)),
+        (10, Some(Ended::RoleChanged), (None, 0)),
+        (10, Some(Ended::Takeover), (halted, 1)),
+        (10, Some(Ended::Rerun), (None, 1)),
+        (10, Some(Ended::Held), (None, 1)),
+        (10, Some(Ended::Stopped), (None, 1)),
+        (10, None, (None, 1)),
+        (9, Some(Ended::Rerun), (None, 0)),
+        (9, Some(Ended::Held), (None, 0)),
+        (9, None, (None, 0)),
     ];
     for (schema, label, expected) in rows {
         let (mut world, mut gate, action) = admitted();
@@ -263,7 +263,7 @@ fn an_unknown_omitted_count_grades_the_load_damaged_and_a_count_of_zero_does_not
     for (omitted, halt) in rows {
         let mut world = solo();
         for hosted in world.hosts.values_mut() {
-            hosted.schema = 9;
+            hosted.schema = 10;
         }
         let mut gate = gate();
         let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
@@ -291,15 +291,15 @@ fn resumed_reads_none(gate: &mut Gate, world: &mut World, name: &str) {
 }
 
 #[test]
-fn an_ended_exit_and_a_lineage_read_under_schema_8_release_nothing_in_either_order() {
+fn an_ended_exit_and_a_lineage_read_under_schema_9_release_nothing_in_either_order() {
     let (mut world, mut gate, action) = admitted();
     let entry = waiting(&world, Some(kept(&action, ExitStatus::Exited, 0)));
     leave(&mut world, entry);
-    world.hosts.get_mut(&host(3)).unwrap().schema = 8;
+    world.hosts.get_mut(&host(3)).unwrap().schema = 9;
     world.later(20);
     serve(&mut world, action.shard.2, None);
     assert_eq!(read(&mut gate, &mut world), (None, 1));
-    world.hosts.get_mut(&host(3)).unwrap().schema = 9;
+    world.hosts.get_mut(&host(3)).unwrap().schema = 10;
     world.later(1);
     let above = action.shard.2 + 3;
     serve_at(&mut world, above, RecoveryKind::Restart, Some(Ended::Rerun));
@@ -309,7 +309,7 @@ fn an_ended_exit_and_a_lineage_read_under_schema_8_release_nothing_in_either_ord
     let entry = waiting(&world, Some(kept(&action, ExitStatus::Exited, 0)));
     leave(&mut world, entry);
     assert_eq!(read(&mut gate, &mut world), (None, 1));
-    world.hosts.get_mut(&host(3)).unwrap().schema = 8;
+    world.hosts.get_mut(&host(3)).unwrap().schema = 9;
     world.later(20);
     serve(&mut world, action.shard.2, None);
     assert_eq!(read(&mut gate, &mut world), (None, 1), "ended exit first");

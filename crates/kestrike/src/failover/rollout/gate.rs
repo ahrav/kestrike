@@ -165,7 +165,7 @@ use crate::failover::records::{
 };
 use crate::failover::report::status::positions;
 use crate::failover::report::{
-    Exit, ExitOperation, ExitStatus, Gauge, HostReport, Restart, VolumeEntry,
+    Exit, ExitOperation, ExitStatus, Gauge, Health, HostReport, Restart, VolumeEntry,
 };
 use crate::failover::rollout::formats::{Family, FormatRefusal, FormatSet, compatible};
 use crate::failover::rollout::grade::{
@@ -619,11 +619,14 @@ pub enum Reason {
     Inventory,
     /// The operator's zone hold stands ([`Inputs::operator`]).
     OperatorHold,
+    /// The fresh report of a restart's host states the health bit `Unhealthy`. The refusal ends on the first tick
+    /// whose fresh report of the host states another health; a transfer off the host passes this check.
+    HostUnhealthy,
     OwnBuild,
 }
 
 impl Reason {
-    pub const COUNT: usize = 41;
+    pub const COUNT: usize = 42;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Rebuilding,
         Self::NoWave,
@@ -665,6 +668,7 @@ impl Reason {
         Self::Owns,
         Self::Inventory,
         Self::OperatorHold,
+        Self::HostUnhealthy,
         Self::OwnBuild,
     ];
 
@@ -712,6 +716,7 @@ impl Reason {
             owns,
             inventory,
             operator_hold,
+            host_unhealthy,
             own_build,
         ] = positions::<{ Self::COUNT }>();
         match self {
@@ -755,6 +760,7 @@ impl Reason {
             Self::Owns => owns,
             Self::Inventory => inventory,
             Self::OperatorHold => operator_hold,
+            Self::HostUnhealthy => host_unhealthy,
             Self::OwnBuild => own_build,
         }
     }
@@ -2892,7 +2898,18 @@ impl Gate {
                 verified.push(read.action);
             }
             if ended && !released {
-                against |= owned && admitted.clean();
+                let shown = grade(&admitted.action, observation, &self.bounds);
+                let by_lineage = matches!(read.latched, Latched::Shown(shown) if shown.recovered || shown.labeled);
+                let waits = by_lineage
+                    && shown == Grade::Inconclusive
+                    && admitted.clean()
+                    && parked_target(&admitted.action, observation);
+                if waits {
+                    admitted.latched = read.latched;
+                    self.omitted.insert(admitted.action.id.bytes());
+                } else {
+                    against |= owned && admitted.clean();
+                }
                 continue;
             }
             against |= owned && unverified && !ended && read.countered(admitted);
@@ -3062,7 +3079,7 @@ impl Gate {
     }
 
     fn taken(&self, fact: &ShardFact<'_>) -> bool {
-        if self.refused && self.awaited(fact.shard) {
+        if self.awaited(fact.shard) {
             return false;
         }
         let read = (fact.record).zip(self.owners.get(&fact.shard));
@@ -3075,7 +3092,9 @@ impl Gate {
 
     /// A handoff of `shard` that a rebuild ended waits for the first tick that fits the bound of the kept baselines.
     /// Through each refused tick the gate keeps the owner it recorded ahead of the handoff, and the fitting tick
-    /// judges the handoff against that owner.
+    /// judges the handoff against that owner. [`Gate::grade_all`] keeps the handoff's ID in `omitted` on a fitting
+    /// tick that finds the handoff's target parked, so the handoff stays awaited until a fitting tick verifies it
+    /// or reads a takeover.
     fn awaited(&self, shard: Shard) -> bool {
         (self.actions.iter()).any(|admitted| {
             let action = &admitted.action;
@@ -4824,6 +4843,9 @@ impl Gate {
         if !entry.is_some_and(usable) {
             return Err(Reason::OwnerNotServing);
         }
+        if target(action).is_none() && report.host.health == Some(Health::Unhealthy) {
+            return Err(Reason::HostUnhealthy);
+        }
         if self.unwritten(action, observation).is_some() {
             return Err(Reason::Incompatible);
         }
@@ -5359,6 +5381,17 @@ fn handled(mut exits: impl Iterator<Item = ShownExit>) -> bool {
                 ExitStatus::Withdrawn | ExitStatus::Waiting | ExitStatus::Exited
             )
     })
+}
+
+fn parked_target(action: &Action, observation: &Observation<'_>) -> bool {
+    let record = observation
+        .shard(action.shard.0)
+        .and_then(|fact| fact.record);
+    let report = target(action).and_then(|host| observation.report(host));
+    let entry = record
+        .zip(report)
+        .and_then(|(record, report)| entry_of(report, record));
+    entry.is_some_and(|entry| !entry.in_service())
 }
 
 fn refused(action: &Action, observation: &Observation<'_>) -> bool {

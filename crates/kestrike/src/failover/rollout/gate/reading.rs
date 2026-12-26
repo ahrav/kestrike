@@ -167,6 +167,7 @@ pub fn published(state: State, reason: Option<Reason>) -> bool {
         | R::Inventory
         | R::Receipts
         | R::OperatorHold
+        | R::HostUnhealthy
         | R::OwnBuild => &[State::Held],
         R::RestartRefused
         | R::Takeover

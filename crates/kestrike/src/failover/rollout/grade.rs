@@ -110,9 +110,9 @@ pub(crate) fn graded(
         return (Grade::Inconclusive, Lineage::Unread);
     }
     let lineage = match (report.schema, entry.ended) {
-        (9.., Some(Ended::Takeover)) if completed(action, record, entry) => Lineage::Takeover,
-        (..=8, _) if recovered(action, record, entry) => Lineage::Unlabeled,
-        (9.., Some(Ended::RoleChanged)) if recovered(action, record, entry) => Lineage::Transfer,
+        (10.., Some(Ended::Takeover)) if completed(action, record, entry) => Lineage::Takeover,
+        (..=9, _) if recovered(action, record, entry) => Lineage::Unlabeled,
+        (10.., Some(Ended::RoleChanged)) if recovered(action, record, entry) => Lineage::Transfer,
         _ => Lineage::Unread,
     };
     if took_over(action, serving, record, entry) {

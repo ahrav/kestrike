@@ -11,6 +11,9 @@
 //!
 //! STATUS-STEPS: the breaks of `Status` in [`BREAKS`] are the steps of `report::status::SCHEMA` from 1 to this
 //! build's value, one version each, in that order.
+//!
+//! OWED-STEPS: the breaks of `Link` in [`BREAKS`] are the steps from 2, and the breaks of `Report` the steps from 3,
+//! to the version this build writes, one version each, in that order.
 
 use super::*;
 
@@ -33,8 +36,8 @@ const LANDED: &[Row] = &[
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (9, 9), (9, 9)),
-    ("Report", (8, 8), (8, 8)),
+    ("Link", (10, 10), (10, 10)),
+    ("Report", (9, 9), (9, 9)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -61,8 +64,8 @@ const TABLE: &[Row] = &[
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (9, 9), (9, 9)),
-    ("Report", (8, 9), (8, 8)),
+    ("Link", (10, 10), (10, 10)),
+    ("Report", (9, 10), (9, 9)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -115,7 +118,7 @@ no reconciler executable that a zone's deployment can start seals it and \
 the evaluator has read each status sealed in it or that status is discarded on record \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
-const BREAKS: [Break; 21] = [
+const BREAKS: [Break; 24] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -175,9 +178,17 @@ const BREAKS: [Break; 21] = [
     },
     Break {
         family: "Status",
-        change: "status-gate-hold-alarm",
+        change: "status-standby-stalled-count",
         migration: Migration::Telemetry {
             step: (7, 8),
+            reader: STATUS_ROAD,
+        },
+    },
+    Break {
+        family: "Status",
+        change: "status-gate-hold-alarm",
+        migration: Migration::Telemetry {
+            step: (8, 9),
             reader: STATUS_ROAD,
         },
     },
@@ -295,6 +306,24 @@ const BREAKS: [Break; 21] = [
         migration: Migration::Owed {
             before: Versions::one(7),
             after: Versions::one(8),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Link",
+        change: "host-states-clock-trust-and-refused-entries",
+        migration: Migration::Owed {
+            before: Versions::one(9),
+            after: Versions::one(10),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Report",
+        change: "host-states-clock-trust-and-refused-entries",
+        migration: Migration::Owed {
+            before: Versions::one(8),
+            after: Versions::one(9),
             work: "format-step-migrations",
         },
     },
@@ -453,15 +482,15 @@ fn the_readers_build_admits_a_wave_with_the_landed_build_and_with_a_build_that_s
     };
     let link = current.versions(Family::Link).writes.0;
     assert_eq!(current.versions(Family::Link), Versions::one(link));
-    assert_eq!(current.versions(Family::Report), reads(8, 8));
+    assert_eq!(current.versions(Family::Report), reads(9, 9));
     let with = |link: Versions, report: Versions| {
         let mut rows = Family::ALL.map(|family| current.versions(family));
         rows[Family::Link.position()] = link;
         rows[Family::Report.position()] = report;
         FormatSet::new(rows).unwrap()
     };
-    let landed = with(Versions::one(link), Versions::one(8));
-    let sealing = with(reads(link, link + 1), reads(8, 9));
+    let landed = with(Versions::one(link), Versions::one(9));
+    let sealing = with(reads(link, link + 1), reads(9, 10));
     for (present, target) in [
         (&landed, &current),
         (&current, &landed),
@@ -481,7 +510,7 @@ fn the_readers_build_admits_a_wave_with_the_landed_build_and_with_a_build_that_s
     let neither = FormatRefusal::PresentReads(Family::Link);
     assert_eq!(compatible(&current, &apart), Err(neither));
     assert_eq!(compatible(&apart, &current), Err(neither));
-    let one_way = with(Versions::one(link), reads(9, 9));
+    let one_way = with(Versions::one(link), reads(10, 10));
     assert_eq!(
         compatible(&current, &one_way),
         Err(FormatRefusal::TargetReads(report)),
@@ -557,6 +586,20 @@ fn the_status_breaks_are_the_steps_of_the_status_schema_up_to_the_one_this_build
 }
 
 #[test]
+fn the_link_and_report_breaks_are_the_steps_up_to_the_versions_this_build_writes() {
+    for (family, first) in [(Family::Link, 2), (Family::Report, 3)] {
+        let name = format!("{family:?}");
+        let steps: Vec<(u32, u32)> = (BREAKS.iter())
+            .filter(|each| each.family == name)
+            .map(Break::step)
+            .collect();
+        let written = FormatSet::current().versions(family).writes.1;
+        let expected: Vec<(u32, u32)> = (first..written).map(|from| (from, from + 1)).collect();
+        assert_eq!(steps, expected, "{name}");
+    }
+}
+
+#[test]
 fn a_break_that_names_no_migration_is_reported() {
     let mut blank = BREAKS.to_vec();
     for at in [0, 2] {
@@ -606,8 +649,8 @@ fn a_family_that_left_the_table_needs_a_telemetry_break_and_such_a_family_has_no
         ["Status left the table at 3 with no telemetry break that ends there"]
     );
     assert_eq!(
-        unrecorded(&with_row("Status", 9), &BREAKS),
-        ["Status left the table at 9 with no telemetry break that ends there"]
+        unrecorded(&with_row("Status", 10), &BREAKS),
+        ["Status left the table at 10 with no telemetry break that ends there"]
     );
     let mut listed = BREAKS.to_vec();
     listed[1].family = "Report";
