@@ -93,7 +93,7 @@ fn the_locked_directory_is_read_again_ahead_of_the_roles_mark() {
                 return None;
             };
             seen.borrow_mut().push(path.clone());
-            if seen.borrow().len() < 2 {
+            if seen.borrow().len() < 3 {
                 return None;
             }
             kind.set(second);
@@ -108,10 +108,55 @@ fn the_locked_directory_is_read_again_ahead_of_the_roles_mark() {
         );
         assert!(case.stderr().ends_with(&removed), "{}", case.stderr());
         let evidence = fs::canonicalize(&case.evidence).expect("the directory resolves");
+        let beside = fs::canonicalize(&case.scratch.0).expect("the directory resolves");
         assert_eq!(
             *read.borrow(),
-            [evidence.clone(), evidence.join("injection")]
+            [evidence.clone(), beside, evidence.join("injection")]
         );
+    }
+}
+
+#[test]
+fn an_operator_directory_on_tmpfs_or_with_an_unread_file_system_is_refused_with_no_call() {
+    let rows: [(Option<u32>, Option<i32>, &str); 3] = [
+        (
+            Some(TMPFS),
+            None,
+            " is on tmpfs, which keeps its files in memory, so a restart of the host would lose \
+             the approval's spent mark; keep the operator file's directory on a disk file system",
+        ),
+        (
+            Some(RAMFS),
+            None,
+            " is on ramfs, which keeps its files in memory, so a restart of the host would lose \
+             the approval's spent mark; keep the operator file's directory on a disk file system",
+        ),
+        (
+            None,
+            Some(libc::EIO),
+            "'s file system cannot be read, so whether the approval's spent mark would hold \
+             across a restart of the host is unknown: Input/output error",
+        ),
+    ];
+    for (second, failure, reason) in rows {
+        let mut case = Case::new("operator-in-memory");
+        let kind = Rc::clone(&case.kind);
+        let mut reads = 0;
+        case.plant(Box::new(move |_, step| {
+            if !matches!(step, Step::FileSystem(_)) {
+                return None;
+            }
+            reads += 1;
+            if reads != 2 {
+                return None;
+            }
+            kind.set(second);
+            failure.map(errno)
+        }));
+        let beside = fs::canonicalize(&case.scratch.0).expect("the directory resolves");
+        let sentence = format!("{}{reason}", beside.display());
+        refused_with_no_call(&mut case, &sentence, "");
+        assert!(!case.scratch.0.join("evidence.spent").exists(), "{reason}");
     }
 }
 

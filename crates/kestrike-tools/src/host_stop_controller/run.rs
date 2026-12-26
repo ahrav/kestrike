@@ -193,7 +193,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                 .map_err(|error| Fault::Refusal(lock_sentence(&injection, &error)))?;
             let kind = lock.file_system(self.cx.files);
             self.held = Some(lock);
-            if let Some(sentence) = memory_refusal(&injection, kind) {
+            if let Some(sentence) = memory_refusal(&injection, kind, MARKS) {
                 return Err(Halt::Fault(Fault::Refusal(sentence)));
             }
             self.spend(&place.approvals)?;
@@ -350,7 +350,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             }
             Err(error) => (None, Err(error)),
         };
-        if let Some(sentence) = memory_refusal(&root, kind) {
+        if let Some(sentence) = memory_refusal(&root, kind, MARKS) {
             return Err(Halt::refused(sentence));
         }
         let held = held.expect("a file system's type is read from an open directory");
@@ -394,6 +394,10 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                     &strerror(&error),
                 ))
             })?;
+        let kind = files.file_system(&approvals);
+        if let Some(sentence) = memory_refusal(directory, kind, SPENT_MARK) {
+            return Err(Halt::refused(sentence));
+        }
         let through = within(&approvals);
         let entry = |path: &Path| {
             let name = path.file_name().expect("an approved name is one component");
@@ -963,20 +967,31 @@ pub(super) fn probe_refusal(root: &Path, error: &ProbeError) -> Halt {
     }
 }
 
-fn memory_refusal(directory: &Path, kind: io::Result<u32>) -> Option<Text> {
+const MARKS: (&str, &str) = ("the run's marks", "the evidence directory");
+const SPENT_MARK: (&str, &str) = ("the approval's spent mark", "the operator file's directory");
+
+fn memory_refusal(
+    directory: &Path,
+    kind: io::Result<u32>,
+    (lost, kept): (&str, &str),
+) -> Option<Text> {
     match kind.map(in_memory) {
         Ok(None) => None,
         Ok(Some(name)) => Some(text!(
             Text::from_os(directory.as_os_str()),
             " is on ",
             name,
-            ", which keeps its files in memory, so a restart of the host would lose the run's \
-             marks; keep the evidence directory on a disk file system",
+            ", which keeps its files in memory, so a restart of the host would lose ",
+            lost,
+            "; keep ",
+            kept,
+            " on a disk file system",
         )),
         Err(error) => Some(text!(
             Text::from_os(directory.as_os_str()),
-            "'s file system cannot be read, so whether the run's marks would hold across a \
-             restart of the host is unknown: ",
+            "'s file system cannot be read, so whether ",
+            lost,
+            " would hold across a restart of the host is unknown: ",
             &strerror(&error),
         )),
     }
