@@ -815,11 +815,11 @@ fn stage(
     let receipt = pending(held)?;
     let made = receipt.phase.volume();
     let volume = made.and_then(|made| created(held, made));
-    let owing = owed.get(&shard).filter(|owing| owing.stands(held));
-    let witnessed = owing.is_some_and(|owing| owing.retired.is_some());
     let named = (held.record.spare).is_some_and(|(spare, _)| Some(spare) == made);
+    let owing = owed.get(&shard).is_some_and(|owing| owing.stands(held));
+    let kept = owing || made.is_some_and(|made| rejected.contains_key(&made));
+    let witnessed = owing && (owed.get(&shard)).is_some_and(|owing| owing.retired.is_some());
     let flags = [receipt.held, receipt.released, named && !witnessed];
-    let kept = owing.is_some() || made.is_some_and(|made| rejected.contains_key(&made));
     let listed = made.filter(|_| !kept && !hold);
     let health = listed.and_then(|made| volumes.health(made, tick));
     let settled = volume.is_some_and(|volume| volume.state >= VolumeState::Retired);
@@ -2250,7 +2250,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         for (_, _, sent) in self.detach_turns.values_mut() {
             sent.returned_at(now_us);
         }
-        self.date_deliveries(now_us);
         for create in self.creates.values_mut() {
             create.stamp(now_us);
         }

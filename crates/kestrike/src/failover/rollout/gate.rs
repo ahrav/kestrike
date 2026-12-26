@@ -2510,6 +2510,10 @@ impl Gate {
         }
     }
 
+    pub fn progress_us(&self) -> u64 {
+        self.bounds.progress_us()
+    }
+
     /// `resumed` reports whether an unverified row for `id` has a recorded resume ([`Reading::resumed`]).
     pub fn resumed(&self, id: ExitOperation) -> bool {
         (self.actions.iter()).any(|admitted| {

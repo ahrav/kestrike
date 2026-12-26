@@ -134,7 +134,6 @@ use crate::failover::zone_loop::plan::{
     Moves, Plan, Step, Survey, complete_loss, created, displaced, inert, need_of, next_generation,
     owner_hold, pending,
 };
-use crate::failover::zone_loop::reclaim::Sent;
 use crate::failover::zone_loop::replace::admits;
 use crate::failover::zone_loop::sources::{Delivery, RequestSink};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
@@ -150,9 +149,8 @@ pub struct Deploy {
     counter: u32,
     deadline_us: NonZeroU32,
     resend_us: u64,
-    progress_us: u64,
     commands: Vec<Command>,
-    sent: BTreeMap<[u8; 16], Sent>,
+    sent: BTreeMap<[u8; 16], u64>,
     last: Option<TickOutcome>,
 }
 
@@ -240,7 +238,7 @@ impl Deploy {
 
     fn resend(&self, action: &Action, view: &ZoneView, now_us: u64) -> bool {
         let sent = self.sent.get(&action.id.bytes());
-        let due = sent.is_none_or(|sent| now_us.saturating_sub(sent.at_us) >= self.resend_us);
+        let due = sent.is_none_or(|&at_us| now_us.saturating_sub(at_us) >= self.resend_us);
         if !due || self.gate.resumed(action.id) {
             return false;
         }
@@ -367,7 +365,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             counter: 0,
             deadline_us,
             resend_us,
-            progress_us: bounds.progress_us(),
             commands,
             sent: BTreeMap::new(),
             last: None,
@@ -487,16 +484,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         designating(survey, loss_run(self.bounds.config().loss_ticks))
     }
 
-    pub(super) fn date_deliveries(&mut self, now_us: u64) {
-        let sent = self
-            .deploy
-            .iter_mut()
-            .flat_map(|deploy| deploy.sent.values_mut());
-        for sent in sent {
-            sent.returned_at(now_us);
-        }
-    }
-
     pub(super) fn deploy(
         &mut self,
         survey: &Survey,
@@ -519,22 +506,22 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let outcome = deploy.gate.tick(&observation, commands);
         let deliverable =
             |action: &Action| deploy.gate.deliverable(action.id, &observation).is_ok();
-        let mut waiting: Vec<Action> = (deploy.gate.unreleased())
+        let waiting: Vec<Action> = (deploy.gate.unreleased())
             .filter(|action| !outcome.admitted.contains(action))
             .filter(|action| deploy.resend(action, view, now_us) && deliverable(action))
             .copied()
             .collect();
-        let next_us = now_us.saturating_add(tick_us);
-        let last =
-            |action: &Action| next_us.saturating_sub(action.admitted_us) >= deploy.progress_us;
-        waiting.sort_by_key(|action| deploy.sent.contains_key(&action.id.bytes()) && !last(action));
-        for action in &waiting {
+        let (next_us, progress_us) = (now_us.saturating_add(tick_us), deploy.gate.progress_us());
+        let last = |action: &Action| next_us.saturating_sub(action.admitted_us) > progress_us;
+        let mut ordered = waiting;
+        ordered.sort_by_key(|action| deploy.sent.contains_key(&action.id.bytes()) && !last(action));
+        for action in &ordered {
             let Ok(ahead_us) = budget.in_tick() else {
                 break;
             };
             if deploy.send(action, view, sink).is_some() {
                 let sent = budget.behind(ahead_us);
-                deploy.sent.insert(action.id.bytes(), sent);
+                deploy.sent.insert(action.id.bytes(), sent.at_us);
             }
         }
         let kept: BTreeSet<[u8; 16]> = (deploy.gate.unreleased())
