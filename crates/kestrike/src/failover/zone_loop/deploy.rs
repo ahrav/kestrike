@@ -95,6 +95,7 @@
 //!   the opened phase is the zone's first. With `Predecessor::Unread`, a first open halts the opened gate
 //!   ([`Gate::presume`]). After rebuild, `ZoneLoop::moving` reports the hosts holding moves even while the gate
 //!   is halted.
+//!   [`Handed::NeverRebuilt`] marks a gate whose presumed halt reaches its successor only through `Predecessor::Unread`.
 //!   A reopen takes its gate from [`Gate::succeeding`], which keeps the halt of the open phase's gate.
 //! - DESIGNATING: `designating` counts every `Replace` step that can attach, name or flip
 //!   its replacement on the step's host this tick, and the gate holds `Enrolling` on a tick with a designation.
@@ -184,6 +185,24 @@ pub enum Predecessor {
     Read,
     /// With `Unread`, a first open latches `Reason::Halted` on the opened gate.
     Unread,
+}
+
+#[derive(Debug, Clone)]
+pub enum Handed {
+    Closed,
+    /// A halt latched by [`Gate::presume`] enters the handover record only when [`Gate::seeded`] returns `true`.
+    /// A successor of such a gate holds that halt again only where its first open passes [`Predecessor::Unread`].
+    NeverRebuilt,
+    Record(Handover),
+}
+
+impl Handed {
+    pub fn record(self) -> Option<Handover> {
+        match self {
+            Self::Record(record) => Some(record),
+            Self::Closed | Self::NeverRebuilt => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -399,10 +418,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// The controller hands the phase gate's complete [`Gate::handover`] record to its successor. The controller
-    /// keeps its last record on `None`, and `Some` replaces that record.
-    pub fn handover(&self) -> Option<Handover> {
-        let seeded = (self.deploy.as_ref()).filter(|deploy| deploy.gate.seeded());
-        seeded.map(|deploy| deploy.gate.handover())
+    /// keeps its last record on [`Handed::Closed`] and [`Handed::NeverRebuilt`], and [`Handed::Record`] replaces it.
+    pub fn handover(&self) -> Handed {
+        match &self.deploy {
+            None => Handed::Closed,
+            Some(deploy) if !deploy.gate.seeded() => Handed::NeverRebuilt,
+            Some(deploy) => Handed::Record(deploy.gate.handover()),
+        }
     }
 
     /// `Some(false)` means the open phase's gate is waiting for its rebuild ([`Gate::rebuilt`]), `Some(true)` that

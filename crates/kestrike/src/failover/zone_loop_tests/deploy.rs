@@ -57,7 +57,7 @@ use crate::failover::rollout::{
 use crate::failover::serving::State as Serving;
 use crate::failover::sim::host;
 use crate::failover::zone_loop::ZoneLoop;
-use crate::failover::zone_loop::deploy::{CommandRefusal, OpenRefusal, Predecessor};
+use crate::failover::zone_loop::deploy::{CommandRefusal, Handed, OpenRefusal, Predecessor};
 use crate::failover::zone_loop::directory::{Color, DirectoryState, Listing};
 use crate::failover::zone_loop::evidence::InstanceState;
 use crate::failover::zone_loop::plan::{Moves, Step, Survey};
@@ -1588,11 +1588,11 @@ fn a_host_move_is_refused_on_the_loop_s_view_which_reads_the_directory_s_shards_
 fn a_reopened_phase_takes_an_omitted_shard_s_baseline_and_reads_a_removal_at_the_view_s_version() {
     use crate::failover::rollout::Kept;
     let mut zone = Zone::new();
-    assert!(zone.fixture.zone.handover().is_none());
+    assert!(matches!(zone.fixture.zone.handover(), Handed::Closed));
     zone.open(100);
-    assert!(zone.fixture.zone.handover().is_none());
+    assert!(matches!(zone.fixture.zone.handover(), Handed::NeverRebuilt));
     zone.rebuild(Vec::new());
-    assert!(zone.fixture.zone.handover().is_some());
+    assert!(matches!(zone.fixture.zone.handover(), Handed::Record(_)));
     zone.step();
     let record = zone.record();
     let listing = zone.fixture.listing.as_mut().unwrap();
@@ -1609,11 +1609,11 @@ fn a_reopened_phase_takes_an_omitted_shard_s_baseline_and_reads_a_removal_at_the
         marked: true,
     };
     assert_eq!(owners(&zone), [baseline]);
-    let handed = zone.fixture.zone.handover().unwrap();
+    let handed = zone.fixture.zone.handover().record().unwrap();
     zone.open(200);
     zone.step();
     assert_eq!(owners(&zone), []);
-    assert!(zone.fixture.zone.handover().is_none());
+    assert!(matches!(zone.fixture.zone.handover(), Handed::NeverRebuilt));
     let rebuilt = (zone.fixture.zone).rebuild_deploy(Vec::new(), Vec::new(), handed, zone.now_us);
     assert_eq!(rebuilt, Some(Ok(())));
     assert_eq!(owners(&zone), [baseline]);
@@ -7377,7 +7377,7 @@ fn a_resume_that_the_gate_has_read_ends_the_resend_of_its_operation_on_that_gate
     let phase = zone.fixture.zone.gate().unwrap();
     let log: Vec<_> = phase.unreleased().copied().collect();
     assert!(phase.resumed(log[0].id));
-    let handed = zone.fixture.zone.handover().unwrap();
+    let handed = zone.fixture.zone.handover().record().unwrap();
     let opened = (zone.fixture.zone).open_served(&gate, patient, deadline(), 101);
     assert_eq!(opened, Ok(()));
     let rebuilt = (zone.fixture.zone).rebuild_deploy(log, Vec::new(), handed, zone.now_us);
@@ -7398,7 +7398,7 @@ fn a_seeded_gate_behind_a_refused_rebuild_hands_on_the_abandon_it_accepts() {
     let read = |zone: &Zone| {
         (
             zone.fixture.zone.rebuilt(),
-            zone.fixture.zone.handover().is_some(),
+            zone.fixture.zone.handover().record().is_some(),
         )
     };
     assert_eq!(
@@ -7427,7 +7427,10 @@ fn a_seeded_gate_behind_a_refused_rebuild_hands_on_the_abandon_it_accepts() {
     zone.step();
     let decided = zone.fixture.zone.deployed().unwrap().decisions.clone();
     assert_eq!(decided, [Decision::Accepted]);
-    assert_eq!(zone.fixture.zone.handover().unwrap().abandoned(), [action]);
+    assert_eq!(
+        zone.fixture.zone.handover().record().unwrap().abandoned(),
+        [action]
+    );
     assert_eq!(
         read(&zone),
         (Some(false), true),
@@ -7435,7 +7438,10 @@ fn a_seeded_gate_behind_a_refused_rebuild_hands_on_the_abandon_it_accepts() {
     );
     zone.rebuild(Vec::new());
     assert_eq!(read(&zone), (Some(true), true));
-    assert_eq!(zone.fixture.zone.handover().unwrap().abandoned(), [action]);
+    assert_eq!(
+        zone.fixture.zone.handover().record().unwrap().abandoned(),
+        [action]
+    );
 }
 
 #[test]
@@ -7616,7 +7622,7 @@ fn the_cancel_request_goes_out_under_a_latched_halt_while_no_command_arrives() {
 fn a_successor_that_takes_the_record_holds_the_abandoned_slot_and_sends_the_cancel_request_itself()
 {
     let (mut zone, id) = abandoned_handoff();
-    let handed = zone.fixture.zone.handover();
+    let handed = zone.fixture.zone.handover().record();
     assert!(handed.is_some());
     zone.open(200);
     let rebuilt = (zone.fixture.zone).rebuild_deploy(Vec::new(), Vec::new(), handed, zone.now_us);
@@ -7916,7 +7922,7 @@ fn reserved_behind_a_halt(halt: Halt, fresh: bool) -> Option<crate::failover::st
         Halt::Reopened => halted_past_the_progress_bound(&mut cell),
         Halt::Presumed => (State::Halted, Some(Reason::Halted)),
     };
-    let handed = cell.zone.handover();
+    let handed = cell.zone.handover().record();
     let record = cell.shard(2);
     cell.lose(record.standby.unwrap().get());
     if fresh {
@@ -8032,7 +8038,7 @@ fn a_loop_ended_in_order_hands_its_successor_the_gate_s_last_state_with_its_halt
             false => deployed_state(&cell),
         };
         let log = cell.zone.unreleased().unwrap();
-        let handed = cell.zone.handover();
+        let handed = cell.zone.handover().record();
         assert_eq!((log.len(), handed.is_some()), (usize::from(halted), true));
         let sent = cell.fixture.world.requests.len();
         successor_of(&mut cell, Predecessor::Read);
@@ -8079,7 +8085,7 @@ fn the_loop_hands_its_caller_an_action_under_its_logged_time_behind_a_rebuild_th
     zone.step();
     let admitted = zone.fixture.zone.deployed().unwrap().admitted.clone();
     assert_eq!(admitted.len(), 1);
-    let handed = zone.fixture.zone.handover();
+    let handed = zone.fixture.zone.handover().record();
     zone.step();
     zone.open(101);
     let rebuilt = (zone.fixture.zone).rebuild_deploy(Vec::new(), Vec::new(), handed, zone.now_us);
@@ -8097,7 +8103,7 @@ fn a_presumed_halt_withholds_a_restored_handoff_s_request_until_a_resume() {
     cell.zone.command(handoff_of(&cell, 2)).unwrap();
     turn_over(&mut cell, None);
     let log = cell.zone.unreleased().unwrap();
-    let handed = cell.zone.handover();
+    let handed = cell.zone.handover().record();
     assert_eq!((log.len(), handed.is_some()), (1, true));
     let sent = cell.fixture.world.requests.len();
     successor_of(&mut cell, Predecessor::Unread);
@@ -8128,7 +8134,7 @@ fn a_resume_queued_ahead_of_the_first_rebuild_is_refused_by_the_first_phase_behi
     cell.zone.command(handoff_of(&cell, 2)).unwrap();
     turn_over(&mut cell, None);
     let log = cell.zone.unreleased().unwrap();
-    let handed = cell.zone.handover();
+    let handed = cell.zone.handover().record();
     let sent = cell.fixture.world.requests.len();
     successor_of(&mut cell, Predecessor::Unread);
     cell.zone.command(Command::Resume).unwrap();
@@ -8155,7 +8161,7 @@ fn a_resume_of_a_presumed_halt_under_the_operator_s_hold_sends_no_copy_until_the
     cell.zone.command(handoff_of(&cell, 2)).unwrap();
     turn_over(&mut cell, None);
     let log = cell.zone.unreleased().unwrap();
-    let handed = cell.zone.handover();
+    let handed = cell.zone.handover().record();
     let sent = cell.fixture.world.requests.len();
     successor_of(&mut cell, Predecessor::Unread);
     let rebuilt = (cell.zone).rebuild_deploy(log.clone(), Vec::new(), handed, cell.now_us);
@@ -8209,7 +8215,7 @@ fn a_reopen_reads_the_halt_of_the_open_phase_s_gate_whatever_its_caller_names_th
 #[test]
 fn a_presumed_gate_that_never_rebuilt_hands_on_no_record_and_its_successor_opens_unread_again() {
     let mut cell = shared_candidate();
-    let older = cell.zone.handover();
+    let older = cell.zone.handover().record();
     assert!(older.is_some());
     successor_of(&mut cell, Predecessor::Unread);
     turn_over(&mut cell, None);
@@ -8217,7 +8223,7 @@ fn a_presumed_gate_that_never_rebuilt_hands_on_no_record_and_its_successor_opens
     assert_eq!(deployed_state(&cell), waiting);
     let unseeded = cell.zone.gate().unwrap();
     assert_eq!(unseeded.halt(), Some(Reason::Halted));
-    assert!(cell.zone.handover().is_none());
+    assert!(matches!(cell.zone.handover(), Handed::NeverRebuilt));
     for (predecessor, halt) in [
         (Predecessor::Read, None),
         (Predecessor::Unread, Some(Reason::Halted)),
