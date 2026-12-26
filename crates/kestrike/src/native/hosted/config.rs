@@ -292,7 +292,7 @@ pub enum ConfigError {
     Entries,
     /// The entries' bytes cannot be counted: the buffers' `entries × (metadata_cap + body_cap)` bytes, the entries' fixed bytes or the sum of the two overflow, where `requested` reads `usize::MAX`. The one refusal of a budget's charge that names `entries`.
     EntryBytes(EngineBudgetExceeded),
-    /// The start's budget is short: `dataplane.engine_bytes` does not hold the whole of what the start charges, the sum [`Config::engine_bytes_needed`] gives. `exceeded` holds the stated limit, as `used` the bytes of the parts ahead of `part`, which the limit holds, and as `requested` the bytes the start needs from `part` on, so `used` and `requested` together are the bytes needed, the sum. `part` names the first part of the start's charges past the limit, in the order the start charges them: `entries` where the completion table's entries, their buffers, records and waiters, are it. Where the running sum of the parts passes `usize`, `part` names the part whose addition passed it and `requested` reads `usize::MAX`: the bytes needed cannot be counted. The entries' own debit, called on a budget of its own, gives the same variant with that budget's own refusal.
+    /// The start's budget is short: `dataplane.engine_bytes` does not hold the whole of what the start charges, the sum [`Config::engine_bytes_needed`] gives. `exceeded` holds the limit the sum was held against, the stated one for a start and `usize::MAX` for the sizing call, which holds the sum against no limit, as `used` the bytes of the parts ahead of `part`, which the limit holds, and as `requested` the bytes the start needs from `part` on, so `used` and `requested` together are the bytes needed, the sum. `part` names the first part of the start's charges past the limit, in the order the start charges them: `entries` where the completion table's entries, their buffers, records and waiters, are it. Where the running sum of the parts passes `usize`, `part` names the part whose addition passed it and `requested` reads `usize::MAX`: the bytes needed cannot be counted. The entries' own debit, called on a budget of its own, gives the same variant with that budget's own refusal.
     EngineBytes {
         exceeded: EngineBudgetExceeded,
         part: &'static str,
@@ -487,7 +487,7 @@ impl Config {
     ///
     /// The first failing check, in the order of [`ConfigError`]'s variants.
     pub(crate) fn validate(self) -> Result<Valid, ConfigError> {
-        let (endpoint, parts) = self.checked()?;
+        let (endpoint, parts) = self.checked(self.dataplane.engine_bytes)?;
         // THE WHOLE IS HELD AT LOAD: a comparison and no debit, ahead of the reservation, the arena's map and the environment's start. Each stage keeps its own charge behind it.
         held(&parts, self.dataplane.engine_bytes)?;
         // THE TABLE'S ENTRIES ARE THE START'S FIRST CHARGE: the budget is new here, so the debit is held against the stated limit whole.
@@ -500,22 +500,25 @@ impl Config {
         })
     }
 
-    /// The bytes a start from this value charges its one budget, as one checked sum: the least `dataplane.engine_bytes` the value's start is admitted with. A service calls it before it sets its limit: the value's own `dataplane.engine_bytes` is not read, and every other field is, since each sizes a part.
+    /// The bytes a start from this value charges its one budget, as one checked sum: the least `dataplane.engine_bytes` the value's start is admitted with. A service calls it before it sets its limit: the value's own `dataplane.engine_bytes` is not read, and the sum depends on the fields that size a part alone.
     ///
     /// The sum is the build's own charge functions composed, each the function its part's constructor charges by, in the order a start charges: the completion table's entries (their buffers, and for each entry its record in the table and its waiter in the lock), the arena's backing, the arena's pool records, the header pool, the payload pool, the receive pool, the wire, the peers' station table, the burst, the release board, the polling side's storage, the source slots, the shard routes, and the request driver's eight: its own records with its waiting queue, the client's request table, the key ring, the sessions, the client's scratch, its wire slots, the fetch core and the upload core. It counts one build of each part and shared storage once: the arena's backing, the receive view and the shard routes. A start builds no part a second time behind its return, so no charge follows the sum.
     ///
-    /// The sum is a limit on what the runtime charges and no bound on the process's memory: it leaves out the native library's own allocations, the environment's hugepages, thread stacks, allocator overhead, and the storage a start allocates without a charge. Its one call into the native library is the computation of an object's size, which reserves, maps and initializes nothing. A part whose own function gives no size, as a payload pool of no descriptor, is counted at no byte: its stage refuses that value, as it did before the sum.
+    /// The sum is a limit on what the runtime charges and no bound on the process's memory: it leaves out the native library's own allocations, the environment's hugepages, thread stacks, allocator overhead, and the storage a start allocates without a charge. Its one call into the native library is the computation of an object's size, which reserves, maps and initializes nothing. A part whose own function gives no size, as a payload pool of no descriptor, is counted at no byte, and its stage refuses that value.
     ///
     /// # Errors
     ///
     /// The first failing check of the value other than the budget's, as a start refuses it; `EntryBytes`, naming `entries`, where the entries' bytes cannot be formed; and `EngineBytes`, naming `dataplane.engine_bytes` and the overflowing part, where the running sum of the parts passes `usize`.
     pub fn engine_bytes_needed(&self) -> Result<usize, ConfigError> {
-        let (_, parts) = self.checked()?;
+        let (_, parts) = self.checked(usize::MAX)?;
         held(&parts, usize::MAX)
     }
 
-    /// Every check of the value but the budget's, in the order of [`ConfigError`]'s variants, with the endpoint's validated shape and the parts of what the value's start charges.
-    fn checked(&self) -> Result<(ValidEndpointConfig<ClientRequest>, Parts), ConfigError> {
+    /// Every check of the value but the budget's, in the order of [`ConfigError`]'s variants, with the endpoint's validated shape and the parts of what the value's start charges. `limit` is the limit a refusal of the entries' bytes carries: the stated one for a start, and `usize::MAX` for the sizing call, which reads no limit of the value.
+    fn checked(
+        &self,
+        limit: usize,
+    ) -> Result<(ValidEndpointConfig<ClientRequest>, Parts), ConfigError> {
         let arena = (self.dataplane.arena().validate()).map_err(ConfigError::Arena)?;
         // A WATCHED DEADLINE IS POSITIVE: the bring-up's watchdogs read a zero deadline as one already passed.
         if !watchable(self.dataplane.recovery) {
@@ -631,7 +634,7 @@ impl Config {
         if self.entries < client.caps.slots {
             return Err(ConfigError::Entries);
         }
-        let parts = self.parts(&arena, &shape, &endpoint, burst)?;
+        let parts = self.parts(&arena, &shape, &endpoint, burst, limit)?;
         Ok((endpoint, parts))
     }
 
@@ -639,17 +642,18 @@ impl Config {
     ///
     /// # Errors
     ///
-    /// `EntryBytes` where the entries' bytes cannot be formed, as [`charge_entries`](Self::charge_entries) refuses them against a new budget of the stated limit.
+    /// `EntryBytes` where the entries' bytes cannot be formed, with `limit` as its limit, as [`charge_entries`](Self::charge_entries) refuses them against a new budget of that limit.
     fn parts(
         &self,
         arena: &ValidatedBufferConfig,
         shape: &EndpointConfig,
         endpoint: &ValidEndpointConfig<ClientRequest>,
         burst: usize,
+        limit: usize,
     ) -> Result<Parts, ConfigError> {
         let Some(entries) = self.entry_bytes() else {
             return Err(ConfigError::EntryBytes(EngineBudgetExceeded {
-                limit: self.dataplane.engine_bytes,
+                limit,
                 used: 0,
                 requested: usize::MAX,
             }));

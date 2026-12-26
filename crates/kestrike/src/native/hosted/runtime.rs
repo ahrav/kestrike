@@ -611,6 +611,7 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///         recovery: Duration::from_secs(30),
 ///         teardown: Duration::from_secs(60),
 ///         peers: vec![(Ipv4Addr::new(10, 0, 2, 7), 9_000)],
+///         // At least the bytes this configuration's start charges, which the call below gives.
 ///         engine_bytes: 64 << 20,
 ///     },
 ///     // A service names the `mappings` file of the state directory `kestrike-bind` wrote for the
@@ -639,8 +640,14 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///     silence_floor_us: 1_000_000,
 /// };
 ///
+/// // A service sizes its budget by the public sum, the bytes this configuration's start charges,
+/// // and states a limit that holds it.
+/// let needed = config.engine_bytes_needed().expect("the configuration's parts sum");
+/// assert!(needed <= config.dataplane.engine_bytes);
+///
 /// # // A copy of the configuration with a budget of no byte: the last of the configuration's checks,
-/// # // the entries' debit, refuses its start, so every check ahead of that one took the example's
+/// # // which holds the whole of the start's charges against the budget, refuses its start, so every
+/// # // check ahead of that one took the example's
 /// # // values, the check of the mappings path's form among them, and a refusal that names
 /// # // `mappings` below is the start's own.
 /// # let mut short = config.clone();

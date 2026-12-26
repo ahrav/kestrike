@@ -10,13 +10,13 @@ use super::super::dataplane::SOURCE_PORTS;
 use super::super::ena::EnaPort;
 use super::super::env::EnvError;
 use super::super::env::init_tests::scripted;
+use super::super::mempool::PacketMempool;
 use super::super::wire::{Station, Wire, WireError};
 use super::config::{
     Charged, Config, ConfigError, Dataplane, KeyFunction, PrincipalKey, RESERVE_UNJUDGED, Slot,
     Valid,
 };
 use super::lock::{Monotonic, Shared, WAITER_BYTES};
-use super::runtime_tests::whole;
 use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::driver::table::RECORD_BYTES;
 use crate::net::{
@@ -381,6 +381,12 @@ fn largest_entries(config: &mut Config) {
     let room = u32::try_from(room).expect("a record and a waiter hold two bytes or more");
     (config.entries, config.metadata_cap, config.body_cap) = (u32::MAX, room, 0);
     config.dataplane.engine_bytes = usize::MAX;
+}
+
+/// The bytes a start from `config` charges its one budget, from the table's entries to the driver's last charge: the public sum, [`Config::engine_bytes_needed`].
+pub(super) fn whole(config: &Config) -> usize {
+    let sum = config.engine_bytes_needed();
+    sum.expect("the parts of a valid configuration sum")
 }
 
 /// The bytes of the completion table's buffers under `config`, by the case's own arithmetic.
@@ -996,6 +1002,26 @@ fn a_debit_whose_sum_overflows_names_entries_though_its_product_can_be_formed() 
     assert_eq!(refused, ConfigError::EntryBytes(uncounted));
     assert_eq!(refused.field(), "entries");
     assert_eq!(budget.used(), 0, "a refused debit leaves the use unchanged");
+}
+
+/// A PART WITH NO SIZE IS ITS STAGE'S TO REFUSE: a payload pool of no descriptor has no size by the pool's own function, and the sum counts it at no byte. The value passes the checks under the fixture's limit, so its refusal stays the payload pool's stage's, and the public sum of that value is the fixture's less the fixture's payload pool, by the pool's own function at the fixture's descriptors. A sum that refused such a part at load, or one that took the missing size for the largest count, would refuse the value by `dataplane.engine_bytes`.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_payload_pool_of_no_descriptor_is_counted_at_no_byte_and_passes_the_checks() {
+    let fixture = config();
+    let payload = PacketMempool::payload_charge(fixture.dataplane.descriptors);
+    let payload = payload.expect("the fixture's payload pool has a size");
+    assert_eq!(PacketMempool::payload_charge(0), None);
+    let mut config = config();
+    config.dataplane.descriptors = 0;
+    assert_eq!(whole(&config), whole(&fixture) - payload);
+    assert!(
+        config.validate().is_ok(),
+        "the stage refuses, not the checks"
+    );
 }
 
 /// THE TWO OVERFLOWS, the second: entries whose bytes can be formed and are the largest count exactly leave no room for the next part, so the sum of the start's parts passes `usize` at the arena's backing. The refusal names `dataplane.engine_bytes` and that part, with the entries' bytes as the bytes ahead of it and a request that cannot be counted, through the checks and through the public sum alike. The entries' own overflow, of their product or of their sum with the fixed bytes, names `entries`, as the two cases above this one hold.

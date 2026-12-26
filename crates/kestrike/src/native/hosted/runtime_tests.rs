@@ -22,7 +22,7 @@ use super::super::env::Reservation;
 use super::super::hosted_tests::{LIVE, QUIET, private_scratch};
 use super::super::mempool::mbuf_room;
 use super::config::{Charged, Config, ConfigError, DROPPED, FIXED_BYTES, PrincipalKey, Slot};
-use super::config_tests::{self, config};
+use super::config_tests::{self, config, whole};
 use super::handle::{Completion, Handle, LeftBehind, PeerRow, Refusal, Shell, Taken, Ticket};
 use super::lock::Tell;
 use super::runtime::{
@@ -1430,7 +1430,7 @@ fn a_client_s_batch_outside_one_through_the_driver_s_bound_is_refused_ahead_of_a
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// A budget that holds the table's entries, their buffers and their fixed bytes, and no byte more is refused at load, ahead of the reservation: the whole of what the start charges is held against the stated limit, and the arena's backing, the arena's stage's first charge to the same budget, is the first part past it. The refusal is the configuration's and names `dataplane.engine_bytes`, with the entries' bytes as the bytes the limit holds; no stage runs, so the corrected budget starts in the same process. Before the whole was held at load the arena's stage refused this budget, behind the entries' debit, which is what the case's name still says of it.
+/// A budget that holds the table's entries, their buffers and their fixed bytes, and no byte more is refused at load, ahead of the reservation: the whole of what the start charges is held against the stated limit, and the arena's backing, the arena's stage's first charge to the same budget, is the first part past it. The refusal is the configuration's and names `dataplane.engine_bytes`, with the entries' bytes as the bytes the limit holds; no stage runs, so the corrected budget starts in the same process. The case's name states the stage whose first charge the budget does not hold.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1456,12 +1456,6 @@ fn a_budget_that_holds_the_buffers_and_not_the_backing_is_refused_at_the_arena_s
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// The bytes a start from `config` charges its one budget, from the table's entries to the driver's last charge: the public sum, [`Config::engine_bytes_needed`].
-pub(super) fn whole(config: &Config) -> usize {
-    let sum = config.engine_bytes_needed();
-    sum.expect("the parts of a valid configuration sum")
-}
-
 /// Starts `config` over the scripted stages with its limit at its own public sum, and holds the budget's use where the start returns to that sum. The budget's own count is the reference: each constructor of the start debits it, apart from the sum's composition.
 fn started_at_its_sum(mut config: Config) {
     let sum = whole(&config);
@@ -1476,7 +1470,7 @@ fn started_at_its_sum(mut config: Config) {
     assert_eq!(charged, sum, "the start's budget reads the sum as used");
 }
 
-/// EQUALITY: a start whose `dataplane.engine_bytes` equals the public sum comes up over the scripted stages, and its budget reads that sum as used where the start returns, at the fixture's values and at a table of other entries and limits, whose parts differ in size.
+/// EQUALITY: a start whose `dataplane.engine_bytes` equals the public sum comes up over the scripted stages, and its budget reads that sum as used where the start returns, at the fixture's values and at a second shape whose sizing values all differ from one another: other entries and limits, one request slot under a batch of two, a session window of 65 fragments beside a fetch window of four, and twelve read-response buffers beside eight of each packet kind. The fixture's own values coincide in pairs, so a part sized by the wrong one of a pair passes at the fixture and fails at the second shape.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1486,6 +1480,10 @@ fn a_start_at_the_public_sum_comes_up_with_its_budget_s_use_at_the_sum() {
     started_at_its_sum(config());
     let mut other = config();
     (other.entries, other.metadata_cap, other.body_cap) = (7, 0, 1);
+    (other.clients[0].caps.slots, other.clients[0].caps.window) = (1, 65);
+    let sources = |pool: &&mut PoolSpec| pool.kind == PoolKind::ReadResponse;
+    let pool = other.dataplane.pools.iter_mut().find(sources);
+    pool.expect("a read-response pool").count = 12;
     started_at_its_sum(other);
 }
 
@@ -1538,7 +1536,7 @@ const PARTS: [&str; 21] = [
     "upload core",
 ];
 
-/// THE FIRST PART PAST THE LIMIT, as one table: a limit one byte under the sum of the parts through a part names that part, for each of the 21 parts in the start's order, with the limit and the bytes needed. The case walks the table from its end: each refusal gives the bytes of the parts ahead of the named part, which are the sum through the part before it. Two sums of the walk are held to figures formed apart from the sum: through the entries, the case's own arithmetic, and through the burst, the bring-up cases' figures for the stages.
+/// THE FIRST PART PAST THE LIMIT, as one table: a limit one byte under the sum of the parts through a part names that part, for each of the 21 parts in the start's order, with the limit and the bytes needed. The case walks the table from its end: each refusal gives the bytes of the parts ahead of the named part, which are the sum through the part before it. Five sums of the walk are held to figures formed apart from the sum: through the entries, the case's own arithmetic, and through the receive pool, the wire, the station table and the burst, the bring-up cases' four figures for the stages. The twelve parts behind the burst have no figure apart from the sum: the walk holds their names and their order, and the equality holds their bytes together.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1548,15 +1546,20 @@ fn a_limit_one_byte_under_the_sum_through_a_part_names_that_part_in_the_start_s_
     let config = config();
     let sum = whole(&config);
     let entries = config_tests::entry_bytes(&config) + config_tests::fixed_bytes(&config);
-    let stages: usize = bringup_tests::charges(config.dataplane.peers.len())
-        .iter()
-        .sum();
+    let [arena, wire, stations, burst] = bringup_tests::charges(config.dataplane.peers.len());
     let mut through = sum;
     for part in PARTS.iter().rev() {
-        match *part {
-            "entries" => assert_eq!(through, entries, "the sum through the entries"),
-            "burst" => assert_eq!(through, entries + stages, "the sum through the burst"),
-            _ => {}
+        // The bring-up cases' first figure is the arena with its three pools.
+        let apart = match *part {
+            "entries" => Some(entries),
+            "receive pool" => Some(entries + arena),
+            "wire" => Some(entries + arena + wire),
+            "station table" => Some(entries + arena + wire + stations),
+            "burst" => Some(entries + arena + wire + stations + burst),
+            _ => None,
+        };
+        if let Some(apart) = apart {
+            assert_eq!(through, apart, "the sum through {part}");
         }
         let mut short = config.clone();
         short.dataplane.engine_bytes = through - 1;
