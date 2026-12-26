@@ -138,6 +138,14 @@ struct Tenure {
 impl Tenure {
     /// One Report stamped on `clock` opens a window of `window` microseconds.
     fn open(world: &World, clock: &Clock, window: u64) -> Self {
+        Self::stamped(world, window, || {
+            clock.now_us().expect("premise: the clock answers")
+        })
+    }
+
+    /// One Report, stamped by `read` at its submission and again 3,000 ns later at its certification, opens a
+    /// window of `window` microseconds.
+    fn stamped(world: &World, window: u64, read: impl Fn() -> u64) -> Self {
         let session = crate::storage::recovery::next_session();
         let pair = super::gate_fixture::own();
         let bounds = Bounds::new(8, 1, window, 10, 10, 0).expect("premise: the bounds are valid");
@@ -149,9 +157,9 @@ impl Tenure {
         machine.step(Event::Readiness(Readiness::ReadReady { token }));
         machine.step(Event::Readiness(Readiness::AllocationReady { token }));
         let end = world.kernel_us() + WINDOW;
-        let submitted_at = clock.now_us().expect("premise: the clock answers");
+        let submitted_at = read();
         world.run(3_000);
-        let certified_at = clock.now_us().expect("premise: the clock answers");
+        let certified_at = read();
         machine.step(Event::OwnHolder(OwnReport {
             pair,
             lineage: token.lineage,
@@ -178,7 +186,10 @@ impl Tenure {
 fn suspended(watched: bool, counted: bool) -> (Rc<World>, Clock, Tenure) {
     let world = World::new(watched);
     let clock = steady(&world);
-    let tenure = Tenure::open(&world, &clock, WINDOW - clock.charge());
+    let window = clock
+        .serves(WINDOW)
+        .expect("premise: the charge leaves a span");
+    let tenure = Tenure::open(&world, &clock, window);
     world.run(200);
     assert!(
         tenure.admits(&clock),
@@ -249,6 +260,9 @@ fn a_window_shortened_by_the_charge_admits_no_read_once_the_kernel_reads_its_unc
         charge, 2,
         "nine eighths of 1,000 ns and 999 ns of truncation"
     );
+    let clock = steady(&World::new(true));
+    assert_eq!(clock.serves(WINDOW), Some(WINDOW - charge));
+    assert_eq!(clock.serves(charge), None, "the charge leaves no span");
     for phase in (0..2_000).step_by(37) {
         for step in [61, 211, 997] {
             let (past, last, end, until) = walked(WINDOW - charge, phase, step);
@@ -309,6 +323,64 @@ fn a_reused_reading_stands_at_most_the_charge_below_the_kernel_and_never_steps_b
     );
 }
 
+/// An owner on the kernel's clock opens its window while a successor on a held clock starts a wait of `wait`
+/// microseconds at the same instant, `phase` ns after a kernel reading. `waited` returns whether the owner
+/// still admits a read on the kernel's reading when the successor's wait ends, and how many microseconds
+/// past the owner's end the kernel then reads.
+fn waited(wait: u64, phase: u64, step: u64) -> (bool, u64) {
+    let world = World::new(true);
+    let clock = steady(&world);
+    world.run(2 * HORIZON_NS);
+    assert_eq!(world.below(&clock), Some(0), "premise: a kernel reading");
+    world.run(phase);
+    let started = clock.now_us().expect("premise: the clock answers");
+    let owner = Tenure::stamped(&world, WINDOW, || world.kernel_us());
+    loop {
+        world.run(step);
+        let now = clock.now_us().expect("premise: the clock answers");
+        if now - started >= wait {
+            break;
+        }
+    }
+    let admits = owner
+        .machine
+        .admit_at(Operation::Read, owner.token, world.kernel_us())
+        .is_ok();
+    (admits, world.kernel_us().saturating_sub(owner.end))
+}
+
+#[test]
+fn a_wait_of_the_window_on_a_held_clock_ends_while_an_owner_on_the_kernels_clock_still_admits() {
+    let mut early = 0;
+    for phase in (0..HORIZON_NS).step_by(37) {
+        for step in [61, 211, 997] {
+            early += u32::from(waited(WINDOW, phase, step).0);
+        }
+    }
+    assert!(
+        early > 0,
+        "a wait that starts on a reused reading starts a unit below its instant"
+    );
+}
+
+#[test]
+fn a_wait_lengthened_by_the_charge_ends_after_an_owner_on_the_kernels_clock_has_stopped() {
+    let clock = steady(&World::new(true));
+    let wait = clock.waits(WINDOW).expect("premise: the sum fits");
+    assert_eq!(wait, WINDOW + clock.charge());
+    assert_eq!(clock.waits(u64::MAX), None, "the sum overflows");
+    for phase in (0..HORIZON_NS).step_by(37) {
+        for step in [61, 211, 997] {
+            let (admits, past) = waited(wait, phase, step);
+            assert!(!admits, "phase {phase}, step {step}");
+            assert!(
+                past <= clock.charge() + 2,
+                "the wait ends within the charge and two readings of the owner's end, phase {phase}, step {step}"
+            );
+        }
+    }
+}
+
 /// A Report submitted on a unit boundary and certified 11.1 units later by the kernel, 600 ns after a kernel
 /// reading of 10 units: returns the certification reading, the kernel's, and the machine before the Report.
 fn certified_late() -> (u64, u64, u64, Machine, Token) {
@@ -359,6 +431,90 @@ fn a_report_the_kernel_reads_past_its_deadline_renews_nothing_when_its_certifica
     report(&mut machine, token, submitted_at, certified_at + charge());
     assert_eq!(machine.window_start(), before);
     assert!(before.is_some_and(|start| start < submitted_at));
+}
+
+/// The initial kernel reading falls 400 ns into a microsecond.
+fn read_twice(first: u64, second: u64) -> ((u64, u64), (u64, u64), Rc<World>, Clock) {
+    let world = World::new(true);
+    let clock = steady(&world);
+    world.run(1_000_400 - world.boot_ns.get() % 1_000);
+    assert_eq!(world.below(&clock), Some(0), "premise: a kernel reading");
+    world.run(first);
+    let one = (
+        clock.now_us().expect("premise: the clock answers"),
+        world.kernel_us(),
+    );
+    world.run(second);
+    let two = (
+        clock.now_us().expect("premise: the clock answers"),
+        world.kernel_us(),
+    );
+    (one, two, world, clock)
+}
+
+#[test]
+fn a_report_submitted_behind_a_close_renews_on_held_stamps_where_the_kernels_stamps_tie() {
+    let ((closed, kernel_closed), (sent, kernel_sent), world, clock) = read_twice(700, 400);
+    assert_eq!(
+        (closed + 1, kernel_closed, sent),
+        (kernel_sent, kernel_sent, kernel_sent),
+        "premise: the close reuses a reading one unit below the kernel's, and the Report reads the kernel"
+    );
+    let mut held = Tenure::open(&world, &clock, WINDOW);
+    let mut kernel = Tenure::stamped(&world, WINDOW, || world.kernel_us());
+    held.machine.step(Event::Expire { now: closed });
+    kernel.machine.step(Event::Expire { now: kernel_closed });
+    report(&mut held.machine, held.token, sent, sent);
+    report(&mut kernel.machine, kernel.token, kernel_sent, kernel_sent);
+    assert_eq!(held.machine.window_start(), Some(sent));
+    assert_eq!(
+        kernel.machine.window_end(),
+        Some(kernel_closed),
+        "equal stamps refuse the renewal"
+    );
+}
+
+/// A machine in `Recovering` whose window opens on naming reads.
+fn on_record() -> (Machine, Token) {
+    let session = crate::storage::recovery::next_session();
+    let pair = super::gate_fixture::own();
+    let bounds = Bounds::new(8, 1, WINDOW, 10, 10, 0).expect("premise: the bounds are valid");
+    let mut machine = Machine::issued(bounds, &session, pair);
+    machine.cross_boundary(&crate::storage::Fenced::assumed_record_for(pair));
+    let token = machine
+        .token()
+        .expect("premise: the machine issued its token");
+    machine.step(Event::Readiness(Readiness::ReadReady { token }));
+    machine.step(Event::Readiness(Readiness::AllocationReady { token }));
+    (machine, token)
+}
+
+#[test]
+fn a_failed_read_sent_behind_a_naming_read_keeps_the_window_on_held_stamps_where_the_kernels_stamps_close_it()
+ {
+    let ((named, kernel_named), (failed, kernel_failed), _, _) = read_twice(300, 500);
+    assert_eq!(
+        (named, failed, kernel_failed),
+        (kernel_named, kernel_named, kernel_named + 1),
+        "premise: both sends reuse one reading, and the kernel reads the second a unit later"
+    );
+    let ((mut held, held_token), (mut kernel, kernel_token)) = (on_record(), on_record());
+    held.step(Event::Refresh { at: named });
+    held.step(Event::ReadFailed { sent_at: failed });
+    kernel.step(Event::Refresh { at: kernel_named });
+    kernel.step(Event::ReadFailed {
+        sent_at: kernel_failed,
+    });
+    let admits = |machine: &Machine, token| {
+        machine
+            .admit_at(Operation::Read, token, kernel_failed)
+            .is_ok()
+    };
+    assert!(
+        admits(&held, held_token),
+        "equal stamps keep the window open"
+    );
+    assert!(!admits(&kernel, kernel_token));
 }
 
 impl World {
@@ -525,42 +681,168 @@ fn a_second_clock_on_the_thread_takes_the_mark_so_the_first_reads_the_kernel_aft
 #[cfg(all(target_arch = "aarch64", target_os = "linux", not(miri)))]
 mod thread {
     use super::super::authority::{BootClock, ServingClock};
-    use super::super::held::{Held, Processor, Thread};
+    use super::super::held::{Ground, Held, Processor, Thread, ground};
     use super::HORIZON_NS;
+    use core::arch::asm;
     use std::cell::Cell;
     use std::rc::Rc;
 
-    /// Blocks the calling thread, which the kernel switches out.
-    fn block() {
+    /// Blocks the calling thread, which the kernel switches out, and returns whether the wait ran in full.
+    fn block() -> bool {
         let wait = libc::timespec {
             tv_sec: 0,
             tv_nsec: 1_000,
         };
         // SAFETY: `wait` is a live `timespec`, and a null second argument asks for no remainder.
-        unsafe { libc::nanosleep(&wait, std::ptr::null_mut()) };
+        unsafe { libc::nanosleep(&raw const wait, std::ptr::null_mut()) == 0 }
+    }
+
+    /// Whether `thread` keeps a guard that stands behind `mark`.
+    fn guarded(thread: &Thread) -> bool {
+        (0..1_000).any(|_| {
+            thread.mark();
+            thread.marked()
+        })
+    }
+
+    struct Counted(BootClock, Rc<Cell<u32>>);
+
+    impl ServingClock for Counted {
+        fn now_us(&self) -> Option<u64> {
+            self.1.set(self.1.get() + 1);
+            self.0.now_us()
+        }
+
+        fn clear_suspend(&mut self) {
+            self.0.clear_suspend();
+        }
+    }
+
+    const READINGS: u32 = 200_000;
+
+    /// The boot-clock readings that `READINGS` readings in a row take on `thread`.
+    fn backing_readings(thread: Thread) -> u32 {
+        let backing = Rc::new(Cell::new(0));
+        let clock = Held::new(
+            Counted(BootClock::default(), Rc::clone(&backing)),
+            thread,
+            HORIZON_NS,
+        );
+        for _ in 0..READINGS {
+            assert!(clock.now_us().is_some(), "premise: a reading");
+        }
+        backing.get()
     }
 
     #[test]
-    fn the_kernel_clears_the_mark_when_it_switches_the_thread_out() {
-        let thread = Thread::new();
-        assert!(
-            (0..1_000).any(|_| {
-                thread.mark();
-                thread.marked()
-            }),
-            "the C library registered an area for this thread"
+    fn the_kernels_two_statements_give_the_ground() {
+        let counter = Some("arch_sys_counter\n");
+        assert_eq!(ground(counter, Some("")), Ground::Sleepless);
+        assert_eq!(ground(counter, Some("disk\n")), Ground::Mark);
+        assert_eq!(ground(counter, Some("freeze mem disk\n")), Ground::Mark);
+        assert_eq!(
+            ground(counter, None),
+            Ground::Mark,
+            "an unread list counts as a kernel that can sleep"
         );
+        assert_eq!(ground(Some("jiffies\n"), Some("")), Ground::Absent);
+        assert_eq!(
+            ground(Some("arch_sys_counter"), Some("")),
+            Ground::Absent,
+            "a statement cut short of its newline"
+        );
+        assert_eq!(ground(None, Some("")), Ground::Absent);
+    }
+
+    #[test]
+    fn a_thread_with_no_ground_reads_the_boot_clock_at_every_reading() {
+        let thread = Thread::on(Ground::Absent, block);
+        assert!(!guarded(&thread));
+        assert_eq!(backing_readings(thread), READINGS);
+    }
+
+    #[test]
+    fn a_mark_that_survives_its_probe_leaves_the_thread_with_no_ground() {
+        // The probe's call returns without blocking, as on a kernel that leaves the mark across a block.
+        let thread = Thread::on(Ground::Mark, || true);
+        assert!(!guarded(&thread));
+        assert_eq!(backing_readings(thread), READINGS);
+    }
+
+    #[test]
+    fn a_thread_whose_mark_fell_across_its_probe_loses_the_mark_at_the_next_block() {
+        let thread = Thread::on(Ground::Mark, block);
+        if guarded(&thread) {
+            thread.mark();
+            assert!(block(), "premise: the thread blocked");
+            assert!(!thread.marked());
+        } else {
+            assert_eq!(
+                backing_readings(thread),
+                READINGS,
+                "a kernel that leaves the mark across a block gives no ground"
+            );
+        }
+    }
+
+    #[test]
+    fn a_thread_on_a_kernel_that_lists_no_sleep_state_keeps_its_guard_across_a_block() {
+        let thread = Thread::on(Ground::Sleepless, block);
         thread.mark();
-        block();
-        assert!(!thread.marked());
+        assert!(block(), "premise: the thread blocked");
+        assert!(thread.marked());
     }
 
     #[test]
     fn a_second_value_on_the_thread_takes_the_mark_from_the_first() {
-        let (first, second) = (Thread::new(), Thread::new());
+        let (first, second) = (
+            Thread::on(Ground::Mark, block),
+            Thread::on(Ground::Mark, block),
+        );
         first.mark();
         second.mark();
         assert!(!first.marked());
+    }
+
+    /// Gives up the calling thread's registration of the area the C library registered for it, and returns
+    /// whether the kernel took the call.
+    fn unregistered() -> bool {
+        // SAFETY: the name is NUL-terminated, and `dlsym` returns null or the address of the C library's
+        // `ptrdiff_t`, which lives for the process's life.
+        let offset =
+            unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"__rseq_offset".as_ptr()).cast::<isize>() };
+        if offset.is_null() {
+            return false;
+        }
+        let pointer: usize;
+        // SAFETY: the instruction reads the thread pointer into a general register.
+        unsafe {
+            asm!("mrs {pointer}, tpidr_el0", pointer = out(reg) pointer, options(nomem, nostack, preserves_flags));
+        }
+        // SAFETY: `offset` is non-null.
+        let area = pointer.wrapping_add_signed(unsafe { *offset });
+        // The kernel takes the call only with the registration's own length and signature; flag 1 unregisters.
+        [32_u32, 20].into_iter().any(|length| {
+            // SAFETY: the call names the calling thread's own area and changes its registration alone.
+            unsafe { libc::syscall(libc::SYS_rseq, area, length, 1_i32, 0xd428_bc00_u32) == 0 }
+        })
+    }
+
+    #[test]
+    fn a_thread_that_gave_up_its_registration_keeps_no_mark() {
+        let case = std::thread::spawn(|| {
+            let thread = Thread::on(Ground::Mark, block);
+            if !guarded(&thread) {
+                return;
+            }
+            assert!(
+                unregistered(),
+                "premise: the kernel took the unregistration"
+            );
+            thread.mark();
+            assert!(!thread.marked(), "no kernel clears this thread's mark");
+        });
+        case.join().expect("the case's thread ended");
     }
 
     #[test]
@@ -577,21 +859,9 @@ mod thread {
         assert!(counted.abs_diff(u128::from(read)) * 8 <= u128::from(read));
     }
 
-    struct Counted(BootClock, Rc<Cell<u32>>);
-
-    impl ServingClock for Counted {
-        fn now_us(&self) -> Option<u64> {
-            self.1.set(self.1.get() + 1);
-            self.0.now_us()
-        }
-
-        fn clear_suspend(&mut self) {
-            self.0.clear_suspend();
-        }
-    }
-
     #[test]
     fn a_reading_in_front_of_the_boot_clock_stands_within_the_charge_of_a_direct_one() {
+        let reuses = guarded(&Thread::new());
         let backing = Rc::new(Cell::new(0));
         let clock = Held::new(
             Counted(BootClock::default(), Rc::clone(&backing)),
@@ -600,13 +870,20 @@ mod thread {
         );
         let direct = BootClock::default();
         let mut last = 0;
-        for _ in 0..200_000 {
+        for _ in 0..READINGS {
             let low = direct.now_us().expect("premise: a reading");
             let reading = clock.now_us().expect("premise: a reading");
             let high = direct.now_us().expect("premise: a reading");
             assert!(last <= reading && low <= reading + clock.charge() && reading <= high);
             last = reading;
         }
-        assert!(backing.get() < 100_000, "premise: readings were reused");
+        if reuses {
+            assert!(
+                backing.get() < READINGS / 2,
+                "a thread with a ground reuses readings"
+            );
+        } else {
+            assert_eq!(backing.get(), READINGS);
+        }
     }
 }
