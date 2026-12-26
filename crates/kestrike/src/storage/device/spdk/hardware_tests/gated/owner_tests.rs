@@ -39,6 +39,56 @@ use crate::storage::{
     Refusal, ReservationLimits, ServingAuthority,
 };
 
+thread_local! {
+    static ALONE: Cell<Option<crate::bind::DeviceKind>> = const { Cell::new(None) };
+}
+
+pub(super) struct Reached {
+    earlier: Option<crate::bind::DeviceKind>,
+    _supplied: crate::storage::device::Assumed,
+}
+
+impl Drop for Reached {
+    fn drop(&mut self) {
+        ALONE.set(self.earlier);
+    }
+}
+
+pub(super) fn reached_by_one_host(kind: crate::bind::DeviceKind) -> Reached {
+    Reached {
+        earlier: ALONE.replace(Some(kind)),
+        _supplied: crate::storage::device::assume_supplies(kind),
+    }
+}
+
+pub(super) fn entry(kind: crate::bind::DeviceKind) -> crate::bind::NvmeBinding {
+    use crate::bind::DeviceKind;
+    let sample = crate::bind::mappings_tests::sample(None).nvme.unwrap();
+    let pci = match kind {
+        DeviceKind::Nvme => (0x1d0f, 0xcd01),
+        DeviceKind::Ebs | DeviceKind::Hdd => sample.pci,
+    };
+    crate::bind::NvmeBinding {
+        kind,
+        pci,
+        ..sample
+    }
+}
+
+pub(super) fn alone() -> Option<crate::bind::NvmeBinding> {
+    ALONE.get().map(entry)
+}
+
+pub(super) fn bind_alone(setup: &Setup) {
+    if let Some(mapped) = alone() {
+        let mappings = crate::bind::Mappings {
+            nvme: Some(mapped),
+            ..crate::bind::mappings_tests::sample(None)
+        };
+        mappings.write(&setup.state.join("mappings")).unwrap();
+    }
+}
+
 const WATCHDOG: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -50,7 +100,7 @@ enum Unstopped {
 }
 
 pub(super) struct Doubled {
-    registry: Control,
+    pub(super) registry: Control,
     limits: ReservationLimits,
     pinned: Option<Pair>,
     unstopped: Unstopped,
@@ -62,6 +112,10 @@ pub(super) struct Doubled {
 }
 
 impl Doubled {
+    pub(super) fn registry(&self) -> &Control {
+        &self.registry
+    }
+
     pub(super) fn new() -> Self {
         Self {
             registry: registry(),
@@ -72,6 +126,16 @@ impl Doubled {
             gate_refused: None,
             at_connect: None,
         }
+    }
+}
+
+pub(super) trait Made: for<'a> Inside<'a, Sim<'a>> + Sized {
+    fn made() -> Self;
+}
+
+impl Made for Doubled {
+    fn made() -> Self {
+        Self::new()
     }
 }
 
@@ -226,6 +290,7 @@ pub(super) struct Run<'r> {
     pub(super) keys: u64,
     pub(super) stopped: bool,
     pub(super) patience_us: u64,
+    pub(super) ceiling_ns: u64,
     pub(super) limit_s: u64,
     pub(super) opened: &'r dyn Fn(&Setup),
     pub(super) ticks_ns: &'r dyn Fn() -> Option<u64>,
@@ -242,9 +307,11 @@ pub(super) struct Run<'r> {
     pub(super) local: Option<FreshRecords<'r>>,
     pub(super) stops_at_open: bool,
     pub(super) launch: Option<String>,
+    pub(super) clock: super::clock::Source<'r>,
     pub(super) intake: &'r dyn Fn() -> bool,
     /// The creator of the endings record's file that the tenure's `Gated` carries; `None` arms no record.
     pub(super) endings: Option<&'r super::endings::Create<'r>>,
+    pub(super) successor: Option<&'r super::successor::Taking>,
 }
 
 pub(super) const SEED: u64 = 0x6761_7465_6400_0001;
@@ -260,6 +327,7 @@ impl Run<'_> {
             keys: KEYS,
             stopped: false,
             patience_us: 10_000_000,
+            ceiling_ns: super::owner::TIME_CEILING_NS,
             limit_s: LIMIT_S,
             opened: &|_| {},
             ticks_ns: &boot_ticks,
@@ -274,8 +342,10 @@ impl Run<'_> {
             local: None,
             stops_at_open: true,
             launch: None,
+            clock: super::clock::Provider::Scripted.source(),
             intake: &|| true,
             endings: None,
+            successor: None,
         }
     }
 }
@@ -338,6 +408,7 @@ where
                 stop_asked,
                 limit_s: run.limit_s,
                 patience_us: run.patience_us,
+                ceiling_ns: run.ceiling_ns,
                 opened: &opened,
                 intake: run.intake,
                 ticks_ns: run.ticks_ns,
@@ -346,6 +417,8 @@ where
                 publish: run.publish,
                 launch: run.launch.clone(),
                 endings: run.endings,
+                successor: run.successor,
+                clock: run.clock,
             },
         )
     });
@@ -422,7 +495,7 @@ pub(super) fn shard_read(setup: &Setup) -> crate::storage::store::Read<ShardReco
     client.read::<ShardRecord>(Key::Shard(shard)).unwrap()
 }
 
-fn seeded_for(setup: &Setup, change: impl FnOnce(&mut ShardRecord), volume: bool) {
+pub(super) fn seeded_for(setup: &Setup, change: impl FnOnce(&mut ShardRecord), volume: bool) {
     seeded_with(setup, |shard, _| change(shard), (true, volume));
 }
 
@@ -993,22 +1066,26 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let connect = body(owner, "\n    let connect = || {\n", "\n    };\n");
     let handed = "letstarted=inside.borrow_mut().gated(&mut**rig.borrow_mut());matchstarted{\
                   Ok(capped)=>{letcapped=inside.borrow_mut().wrap(capped,pair);\
-                  Ok((Relayed::over(capped),pair))}";
+                  Ok((Relayed::tapped(capped,tap),pair))}";
     assert_eq!(connect.matches(handed).count(), 1, "{connect}");
     assert_eq!(connect.matches("rig.borrow_mut()").count(), 1, "{connect}");
-    assert_eq!(connect.matches("Relayed::over(").count(), 1, "{connect}");
+    assert_eq!(connect.matches("Relayed::tapped(").count(), 1, "{connect}");
     // The tenure's one fencer is the incarnation's: the gated owner hands its connect to the incarnation's device
     // and builds no fencer of its own. The incarnation's file builds a fencer at two places, the sequence's in
     // `begin` and a standby's in the branch `begin` dispatches to, each in this one form over that device's
     // connect: the count of the whole statement is the count of `Fencer::new(` there.
-    let handed_on = "device:Device{connect,arena,clock:&turns,},";
+    let handed_on = "device:Device{connect,arena,clock:&turns,single,},";
     let whole = tokens(owner).concat();
     assert_eq!(whole.matches(handed_on).count(), 1);
     assert_eq!(whole.matches("Fencer::new(").count(), 0);
+    assert_eq!(whole.matches("Fencer::single_reach(").count(), 0);
     let incarnation = tokens(include_str!("../../../../../host/incarnation.rs")).concat();
-    let fenced = "letfencer=Fencer::new(gate,connect,inputs.limits(),arena,steps);";
+    let fenced = "Fencer::new(gate,connect,inputs.limits(),arena,steps)";
     assert_eq!(incarnation.matches(fenced).count(), 2);
     assert_eq!(incarnation.matches("Fencer::new(").count(), 2);
+    let alone = "Fencer::single_reach(gate,&mapped,(connect,admit),arena)";
+    assert_eq!(incarnation.matches(alone).count(), 1);
+    assert_eq!(incarnation.matches("Fencer::single_reach(").count(), 1);
 
     assert!(calls("match rig.borrow_mut().driver() {", "driver"));
     assert!(calls("CellRig::driver(rig)", "driver"));
@@ -1036,9 +1113,9 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     }
     assert_eq!(
         (starts, forwards),
-        (4, 2),
-        "the trait's method, the device adapter's, and the recording and the reading adapters', which \
-         hand on their inner adapter's"
+        (5, 3),
+        "the trait's method, the device adapter's, and the recording, the reading and the returned owner's \
+         adapters', which hand on their inner adapter's"
     );
     let direct = body(
         owner,
