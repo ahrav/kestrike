@@ -1948,6 +1948,96 @@ fn each_activation_is_made_once_by_the_owner_at_twice_its_attempt_counter() {
     );
 }
 
+#[test]
+fn the_stopped_host_is_silent_from_its_stop_to_the_end_of_the_observation() {
+    let judging = Judging::blocked_alone();
+    let before_the_collection = |fixture: &mut Fixture| fixture.activations("h1").clear();
+    let again = |at: i64| activation("h1", "s1", 7, 2, int(at));
+    let answered = |at: i64, outcome: &'static str| {
+        witness_rows(
+            "img/k1",
+            &[("h2", int(140), "hit"), ("h1", int(at), outcome)],
+        )
+    };
+    judging.assert_pair(&planted(&[&before_the_collection]), "COMPLETED", "HELD");
+    let unanswered = planted(&[&answered(210, "error")]);
+    judging.assert_pair(&unanswered, "COMPLETED", "HELD");
+    let lone = planted(&[&before_the_collection, &again(200)]);
+    let record = judging.assert_disproven(&lone, &TENURE, "COMPLETED");
+    assert_eq!(
+        detail(&record, "one-owner-per-tenure"),
+        ["h1, the stopped host, activates s1 at generation 7 epoch 2 at 200, behind its stop"]
+    );
+    for outcome in ["hit", "miss"] {
+        let fixture = planted(&[&answered(210, outcome)]);
+        let record = judging.assert_disproven(&fixture, &["witness-first-hit"], "COMPLETED");
+        assert_eq!(
+            detail(&record, "witness-first-hit"),
+            [format!(
+                "img/k1 is answered with a {outcome} at 210 by h1, the stopped host, behind its stop"
+            )]
+        );
+    }
+    let error = error();
+    let beside = planted(&[
+        &error,
+        &before_the_collection,
+        &again(113),
+        &answered(113, "miss"),
+    ]);
+    let (_, record) = judging.record(&beside);
+    for rule in ["one-owner-per-tenure", "witness-first-hit"] {
+        assert_eq!(result(&record, rule), text("unobserved"), "{rule}");
+    }
+    assert_eq!(
+        detail(&record, "witness-first-hit"),
+        [
+            "img/k1 is answered with a miss at 113 by h1, the stopped host, within the clock error of its stop"
+        ]
+    );
+    let reported_before_the_request = |fixture: &mut Fixture| {
+        update(fixture.file("injection/stopped.json"), &[("time", int(90))]);
+        update(&mut fixture.activations("h1")[0], &[("time", int(100))]);
+    };
+    let stale = planted(&[&reported_before_the_request]);
+    judging.assert_pair(&stale, "FAILED_TO_INJECT", "INCONCLUSIVE");
+}
+
+#[test]
+fn a_witness_log_that_starts_late_keeps_the_stopped_hosts_answer_and_no_first_hit_finding() {
+    let judging = Judging::blocked_alone();
+    let from_101 = collected("witness.jsonl", "from", int(101));
+    let served = witness_rows(
+        "img/k1",
+        &[("h2", int(140), "hit"), ("h1", int(210), "hit")],
+    );
+    let on_another_host = witness_rows("img/k3", &[("h3", int(142), "hit")]);
+    let rows: [Plants<'_>; 2] = [
+        vec![&served, &from_101],
+        vec![&served, &on_another_host, &from_101],
+    ];
+    for plants in &rows {
+        let record =
+            judging.assert_disproven(&planted(plants), &["witness-first-hit"], "COMPLETED");
+        assert_eq!(
+            detail(&record, "witness-first-hit"),
+            ["img/k1 is answered with a hit at 210 by h1, the stopped host, behind its stop"]
+        );
+    }
+    let record = judging.assert_disproven(
+        &planted(&[&on_another_host]),
+        &["witness-first-hit"],
+        "COMPLETED",
+    );
+    assert_eq!(
+        first_words(&detail(&record, "witness-first-hit")),
+        ["img/k3"]
+    );
+    let withdrawn = planted(&[&on_another_host, &from_101]);
+    let record = judging.assert_pair(&withdrawn, "COMPLETED", "INCONCLUSIVE");
+    assert_eq!(results(&record, "unobserved"), names(&WITNESS));
+}
+
 fn assert_cut(record: &Value, end: &str, kept: &[&str]) {
     assert_eq!(results(record, "held"), names(kept));
     let rest: Vec<&str> = rule_names()
