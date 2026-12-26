@@ -11,6 +11,7 @@
 use std::fs;
 use std::io;
 use std::net::Ipv4Addr;
+use std::os::fd::BorrowedFd;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -327,9 +328,10 @@ fn a_listing_run_whose_output_is_no_valid_utf8_fails_and_every_other_run_decodes
     assert_eq!(children(), before, "each tool is reaped");
 }
 
-/// A kernel that forwards its two starts to the real runner, with every
-/// listing form the trait's own: what an implementation holds that wraps
-/// a kernel and overrides the listing primitive alone.
+/// A kernel that forwards its two starts and its run that holds a file to
+/// the real runner, with every listing form the trait's own: what an
+/// implementation holds that wraps a kernel and, of the listing forms,
+/// overrides the primitive alone.
 struct Forwarding;
 
 impl Kernel for Forwarding {
@@ -348,6 +350,16 @@ impl Kernel for Forwarding {
         stdout: Option<usize>,
     ) -> io::Result<Box<dyn Started + 'k>> {
         SysfsKernel.start_listing(program, args, stdout)
+    }
+
+    fn run_holding(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        held: BorrowedFd<'_>,
+    ) -> io::Result<String> {
+        SysfsKernel.run_holding(program, args, input, held)
     }
 
     fn solicit(&self, _: &str, _: Ipv4Addr) -> io::Result<()> {

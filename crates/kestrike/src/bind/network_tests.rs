@@ -48,6 +48,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::net::Ipv4Addr;
+use std::os::fd::BorrowedFd;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1688,6 +1689,18 @@ impl Kernel for Partial {
         stdout: Option<usize>,
     ) -> io::Result<Box<dyn Started + 'k>> {
         self.real.start_listing(program, args, stdout)
+    }
+
+    /// A route batch goes to the real kernel uncut, whose `ip` holds `held`: the cut is taken by the first
+    /// batch of a replay, which [`start`](Self::start) fails ahead of the replay's route step.
+    fn run_holding(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        held: BorrowedFd<'_>,
+    ) -> io::Result<String> {
+        self.real.run_holding(program, args, input, held)
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {
