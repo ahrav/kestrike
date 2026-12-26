@@ -1785,6 +1785,9 @@ impl Gate {
                 if !replaces(&parent.action, row) {
                     continue;
                 }
+                if parent.action.saved && !row.saved {
+                    return Err(RebuildError::Conflict(row.id));
+                }
                 // A newly added first retry conflicts with a verified or abandoned parent.
                 let settled = matches!(
                     parent.progress,

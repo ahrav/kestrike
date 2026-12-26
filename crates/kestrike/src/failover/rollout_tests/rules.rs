@@ -5792,6 +5792,34 @@ fn a_renewed_tenure_is_released_only_on_a_known_count_of_zero_read_defects() {
     }
 }
 
+#[test]
+fn a_rebuild_refuses_a_retry_that_drops_the_checkpoint_reading_of_its_parent() {
+    let (world, restart, retry) = retried();
+    let target = world.records[&shard(1)].standby.unwrap();
+    let kinds = [restart.kind, ActionKind::Transfer { target }];
+    for kind in kinds {
+        let row = |saved: bool, of: Action| Action { saved, kind, ..of };
+        let (parent, dropped) = (row(true, restart), row(false, retry));
+        let conflict = Err(RebuildError::Conflict(dropped.id));
+        for log in [[parent, dropped], [dropped, parent]] {
+            let mut rebuilt = Gate::new(bounds());
+            assert_eq!(rebuilt.rebuild(log, [], None, world.now_us), conflict);
+        }
+        let mut held = Gate::new(bounds());
+        held.rebuild([parent], [], None, world.now_us).unwrap();
+        let mut successor = Gate::new(bounds());
+        let taken = successor.rebuild([dropped], [], held.handover(), world.now_us);
+        assert_eq!(taken, conflict, "a parent held from the record");
+        for log in [
+            [row(false, restart), row(true, retry)],
+            [parent, row(true, retry)],
+        ] {
+            let mut rebuilt = Gate::new(bounds());
+            assert_eq!(rebuilt.rebuild(log, [], None, world.now_us), Ok(()));
+        }
+    }
+}
+
 fn saved_world() -> World {
     let mut world = solo();
     let record = world.records.get_mut(&shard(1)).unwrap();
