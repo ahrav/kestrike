@@ -9317,6 +9317,25 @@ fn a_withheld_shard_plans_no_reservation_designation_or_release_and_no_attach_re
         [true, false, true],
         "the capacity end waits unless its host is the transfer's target"
     );
+    let mut unwound = third_attached(false);
+    let active = &mut unwound.shards[0].active;
+    let seq = active.live(host(13)).unwrap();
+    let event = active.events.iter_mut().find(|event| event.seq == seq);
+    event.unwrap().kind = EventKind::Ended;
+    unwound.volumes = vec![listed(volume(1), &[13])];
+    let detach = Step::Detach {
+        shard: shard(1),
+        host: host(13),
+    };
+    let detaches = |withheld: &[(u32, u64)]| {
+        let plan = plan_withheld(&unwound, &bounds, withheld);
+        plan.steps.contains(&detach)
+    };
+    assert_eq!(
+        [detaches(&[]), detaches(&[(1, other)]), detaches(&[(1, 13)])],
+        [true, false, true],
+        "a detach whose loop did not commit the end writes the shard record back, so it waits as the end does"
+    );
 }
 
 /// Shard 1's start leads the queue. Withheld, it is left out before admission, so the one in-flight unit, or the
