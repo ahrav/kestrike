@@ -41,7 +41,7 @@
 //! | a file | at most 65,536 bytes and 1,024 entries, in lines that a line feed or the file's end closes | a larger file; more entries; a line of 511 bytes or more, which `ip` reads in two pieces through its buffer of 512 bytes; a NUL byte, at which `ip` ends its line |
 //! | a line | spaces and tabs alone; a comment behind `#`; a number, white space and a name, with optional text behind white space and `#`; each behind leading spaces and tabs or none | every other line, for the safe side: `ip` takes a line once it has read the number and the name, whatever stands behind the name, and ends its read of a file at a line in which it reads no number and name |
 //! | the number | decimal digits, or `0x` and hexadecimal digits; 0 to 255, and 0 to 4,294,967,295 for a table | every other first word, a sign and a number out of range among them, for the safe side: `ip` passes over a line with a negative number and reads on, reads a `+` as part of the number, and takes 256 one place past its table of 256; this reader refuses a greater number whatever `ip` makes of it |
-//! | the name | text with no white space that spells no number (not digits alone, not `0x` with hexadecimal digits, no sign ahead of either) and, in `rt_tables`, is not `all` | a name that spells a number; a built-in name at another value than its built-in one; one name at two values among the files of its kind |
+//! | the name | text with no white space that spells no number (not digits alone, not `0x` with hexadecimal digits, no sign ahead of either) and, in `rt_tables`, is not `all` | a name that spells a number; a built-in name of a protocol, a scope or a table at another value than its built-in one; another name at a built-in value of a protocol or a scope, which takes the built-in name out of `ip`'s table; one name at two values among the files of its kind |
 //!
 //! All three directories are judged, whichever the installed `ip` reads:
 //! that its compiled directories are among the three is a premise the check
@@ -182,6 +182,12 @@ fn judge(
         }
         if (built_in.iter()).any(|(held, at)| held.as_bytes() == name && *at != value) {
             return Err(refused("a built-in name at another value"));
+        }
+        // `ip` keeps one name a protocol and a scope, so another name at a built-in number takes the built-in
+        // name out of its table. It keeps every name of a table, so the rule leaves the tables' numbers free.
+        let renamed = |(held, at): &(&str, u32)| *at == value && held.as_bytes() != name;
+        if file != "rt_tables" && built_in.iter().any(renamed) {
+            return Err(refused("a built-in value under another name"));
         }
         if *names.entry(name.to_owned()).or_insert(value) != value {
             return Err(refused("a name at two values"));
