@@ -305,7 +305,9 @@ fn the_commit_form_gives_exit_2_for_a_root_entry_named_as_a_path_below_a_directo
     let (code, out, err) = at(&malformed);
     assert_eq!((code, out.as_str()), (Some(2), ""), "{err}");
     assert!(
-        err.starts_with("workload-inputs: src/b.rs: Git's lookup finds no object at the path: "),
+        err.starts_with(&format!(
+            "workload-inputs: git rev-parse --verify --end-of-options {malformed}:src/b.rs: "
+        )),
         "{err}"
     );
 }

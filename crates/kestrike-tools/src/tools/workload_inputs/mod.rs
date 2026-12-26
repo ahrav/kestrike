@@ -18,8 +18,9 @@ use crate::process::refuse_ignored_sigchld;
 use crate::python::hexdigest;
 use crate::stream::{catch_file_size_signal, emit};
 use crate::tools::no_python::{
-    LISTING, SETS, STORED, Start, Tree, entered_of, is_object_id, looked_up, output, output_of,
+    LISTING, SETS, STORED, Start, Tree, entered_of, is_object_id, output, output_of,
 };
+use crate::tools::record_places::resolved;
 use crate::verify_receipts::walk::{self, Unopened};
 use crate::verify_receipts::{Link, bounded_read, open_nowait};
 
@@ -203,7 +204,7 @@ pub(super) fn committed_of(
                 "{path}: the commit holds no regular file at the path"
             ));
         };
-        looked_up(start, id, path, blob.as_bytes())?;
+        resolved(start, id, path, blob)?;
         let kind = output(start, &["cat-file", "-t", blob])?;
         if kind != b"blob\n" {
             return Err(format!(
