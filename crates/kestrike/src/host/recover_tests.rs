@@ -1725,6 +1725,7 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
             Some(at),
             held.clone(),
         ),
+        (Check::Unfenced, None, Some(at), held.clone()),
         (
             Check::Coverage(FenceRefused::Unresolved { page: 0 }),
             None,

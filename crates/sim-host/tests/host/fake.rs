@@ -23,23 +23,31 @@ extern "C" fn terminated(_: libc::c_int) {
 }
 
 /// Milliseconds since the Unix epoch, the clock of a record's `written`.
-pub fn unix_ms() -> u64 {
+fn unix_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("a clock after the epoch")
         .as_millis() as u64
 }
 
-pub fn now_ms() -> u64 {
+fn clock_ms(clock: libc::clockid_t) -> u64 {
     let mut now = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
     // SAFETY: `now` is a valid `timespec` for the call to fill.
-    let read = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
-    assert_eq!(read, 0, "the monotonic clock reads");
+    let read = unsafe { libc::clock_gettime(clock, &mut now) };
+    assert_eq!(read, 0, "the clock reads");
     u64::try_from(now.tv_sec).unwrap_or(0) * 1000
         + u64::try_from(now.tv_nsec).unwrap_or(0) / 1_000_000
+}
+
+pub fn now_ms() -> u64 {
+    clock_ms(libc::CLOCK_MONOTONIC)
+}
+
+pub fn boot_ms() -> u64 {
+    clock_ms(libc::CLOCK_BOOTTIME)
 }
 
 fn log(case: &Path, entry: &Value) {
@@ -147,6 +155,7 @@ fn campaign(case: &Path, args: &[String]) -> u64 {
     log(
         case,
         &json!({"event": "start", "command": command, "index": index, "t": now_ms(),
+                "boot_ms": boot_ms(),
                 "args": args, "program": std::env::args().next(),
                 "pid": std::process::id(), "parent": std::os::unix::process::parent_id()}),
     );
@@ -154,6 +163,7 @@ fn campaign(case: &Path, args: &[String]) -> u64 {
     let code = match (command.as_str(), root) {
         ("sweep", Some(root)) => sweep(case, args, &root, index, code),
         ("confirm", Some(root)) => confirm(case, &root, index, code),
+        ("dispose", None) => dispose(args, code),
         _ => 2,
     };
     let terminated = TERMINATED.load(Ordering::SeqCst);
@@ -168,6 +178,7 @@ fn campaign(case: &Path, args: &[String]) -> u64 {
     log(
         case,
         &json!({"event": "exit", "command": command, "index": index, "t": now_ms(),
+                "boot_ms": boot_ms(),
                 "code": code, "terminated": terminated}),
     );
     code
@@ -200,9 +211,55 @@ fn report(case: &Path, command: &str, args: &[String]) -> u64 {
         return 2;
     }
     match fs::read_to_string(case.join("findings.json")) {
-        Ok(text) => print!("{text}"),
+        Ok(text) => print!("{}", disposed(&state, text)),
         Err(_) => print!(r#"{{"findings":[],"release_blockers":[]}}"#),
     }
+    0
+}
+
+fn disposition(state: &Path, finding: &str) -> PathBuf {
+    state.join(format!("{finding}.disposition"))
+}
+
+/// `disposed` sets `"resolved": true` on each finding whose
+/// `<id>.disposition` file exists under `state`. When zero findings match,
+/// `disposed` returns `text` unchanged.
+fn disposed(state: &Path, text: String) -> String {
+    let Ok(mut listing) = serde_json::from_str::<Value>(&text) else {
+        return text;
+    };
+    let mut changed = false;
+    for row in listing["findings"].as_array_mut().into_iter().flatten() {
+        let evidence = row["id"]
+            .as_str()
+            .and_then(|id| fs::read_to_string(disposition(state, id)).ok());
+        if let Some(evidence) = evidence {
+            row["resolved"] = json!(true);
+            if let Some(entries) = row["dispositions"].as_array_mut() {
+                let number = entries.len() + 1;
+                entries.push(json!({"number": number, "decision": "resolved",
+                                    "evidence": evidence}));
+            }
+            changed = true;
+        }
+    }
+    if changed { listing.to_string() } else { text }
+}
+
+fn dispose(args: &[String], code: u64) -> u64 {
+    if code != 0 {
+        eprintln!("campaign dispose: a scripted failure with code {code}");
+        return code;
+    }
+    let finding = flag(args, "--finding").unwrap_or_default();
+    let state = PathBuf::from(flag(args, "--state").unwrap_or_default());
+    let evidence = flag(args, "--evidence").unwrap_or_default();
+    fs::write(disposition(&state, &finding), &evidence).expect("the disposition is written");
+    println!(
+        "{}",
+        json!({"disposition": {"finding": finding, "evidence": evidence,
+                               "decision": flag(args, "--disposition")}})
+    );
     0
 }
 
@@ -227,6 +284,8 @@ fn archive(case: &Path, args: &[String]) -> u64 {
                 "opt_level": std::env::var("CARGO_PROFILE_DEV_OPT_LEVEL").ok()}),
     );
     fs::create_dir_all(&output).expect("the archive directory");
+    fs::set_permissions(&output, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .expect("the archive directory's mode");
     fs::write(output.join("build"), build_record(case, &head)).expect("the build record");
     fs::write(output.join("worker"), "worker").expect("the worker");
     0
@@ -317,7 +376,7 @@ fn sweep(case: &Path, args: &[String], root: &Path, index: usize, code: u64) -> 
         return code;
     }
     let campaign = flag(args, "--campaign").unwrap_or_default();
-    fs::create_dir_all(root).expect("the root is created");
+    sim_host::file::private_dir(root).expect("the root is created");
     let bound = root.join("sweep.json");
     let binding = format!(
         "{campaign} {}",
@@ -409,8 +468,9 @@ fn confirm(case: &Path, root: &Path, index: usize, code: u64) -> u64 {
     let backlog = code == 4 && scripted(case, "confirm.backlog", index, 0) == 1;
     if code == 0 || backlog {
         let dir = root.join("confirm");
-        fs::create_dir_all(dir.join("state")).expect("the confirm directory is created");
-        fs::write(dir.join("confirmed"), window.to_string()).expect("confirmed is written");
+        sim_host::file::private_dir(&dir.join("state")).expect("the confirm directory is created");
+        sim_host::file::replace(&dir.join("confirmed"), window.to_string().as_bytes())
+            .expect("confirmed is written");
     }
     if code == 0 {
         let dispatch =
@@ -494,9 +554,10 @@ fn aws(case: &Path, args: &[String]) -> u64 {
         .cloned()
         .unwrap_or_default();
     let key = flag(args, "--key").unwrap_or_default();
+    let began = now_ms();
     log(
         case,
-        &json!({"event": "call", "command": "aws", "op": op, "key": key, "t": now_ms(),
+        &json!({"event": "call", "command": "aws", "op": op, "key": key, "t": began,
                 "unix_ms": unix_ms(),
                 "once": args.iter().any(|arg| arg == "--if-none-match"),
                 "range": flag(args, "--range"), "max_items": flag(args, "--max-items"),
@@ -533,6 +594,14 @@ fn aws(case: &Path, args: &[String]) -> u64 {
         format!("aws.fail.{op}.{}", key.replace('/', "_")),
     ];
     if failed.iter().any(|name| case.join(name).exists()) || under("aws.fail.prefix") {
+        if op == "put-object" && key == sim_host::publish::RECORD {
+            let body = flag(args, "--body").and_then(|path| fs::read(path).ok());
+            log(
+                case,
+                &json!({"event": "failed", "command": "aws", "key": key, "t": now_ms(),
+                        "body": body.and_then(|body| serde_json::from_slice::<Value>(&body).ok())}),
+            );
+        }
         eprintln!(
             "\nCould not connect to the endpoint URL: \"https://sims.s3.amazonaws.com/{key}\""
         );
@@ -604,10 +673,36 @@ fn aws(case: &Path, args: &[String]) -> u64 {
                             "body": serde_json::from_slice::<Value>(&body).ok()}),
                 );
             }
+            // A put that stored its object logs a `done` event as its last
+            // act before its reply, with the `t` of its call as `began`, so
+            // a case reads how long the put took and when it ended. The
+            // event marks the stored object and not the end of the caller's
+            // upload: the reply, this process's exit and the caller's
+            // collection of both follow it.
+            log(
+                case,
+                &json!({"event": "done", "command": "aws", "op": op, "key": key,
+                        "began": began, "t": now_ms(), "unix_ms": unix_ms()}),
+            );
             println!("{}", json!({"ChecksumSHA256": digest64(&body)}));
             0
         }
         "get-object" => {
+            // `aws.stamp.<key>` gives the object's age in seconds at the
+            // start of each `get-object`, whenever the case began.
+            let stamp = case.join(format!("aws.stamp.{}", key.replace('/', "_")));
+            if let Some(age) = fs::read_to_string(stamp)
+                .ok()
+                .and_then(|age| age.trim().parse::<u64>().ok())
+            {
+                let stored = fs::read(&object).expect("the stamped object reads");
+                let mut stored: Value =
+                    serde_json::from_slice(&stored).expect("the stamped object parses");
+                stored["written"] = json!(unix_ms() / 1_000 - age);
+                let stored = stored.to_string();
+                fs::write(&object, &stored).expect("the stamped object is written");
+                fs::write(&checksum, digest64(stored.as_bytes())).expect("its checksum");
+            }
             let delays = [
                 "aws.delay".to_owned(),
                 format!("aws.delay.{}", key.replace('/', "_")),

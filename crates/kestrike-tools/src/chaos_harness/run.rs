@@ -5,6 +5,9 @@
 //! The run record is on file with `complete` false before the first campaign command starts. The
 //! stop signals stay blocked while the final record is taken and written, so a stop the stopper saw
 //! is in that record. Every line the harness prints follows the run record and the receipts.
+//!
+//! The archive, the campaign binary and the roots stand in one directory, the campaign's directory. The
+//! run record names each of them, and each path below them, relative to it, as [`placed`] writes them.
 
 use std::collections::BTreeSet;
 use std::ffi::{CString, OsStr, OsString};
@@ -373,6 +376,8 @@ fn executable(path: &Path) -> bool {
 struct Recorded<'a> {
     start: &'a Start<'a>,
     cgroup_root: &'a Path,
+    /// The replacements [`placed`] makes in the record.
+    places: [(Text, Text); 3],
     started: String,
     environment: Vec<String>,
 }
@@ -488,8 +493,32 @@ impl Recorded<'_> {
         record.insert("error", error.map_or(Value::Null, Value::String));
         record.insert("seconds", optional(&end.seconds));
         record.insert("complete", Value::Bool(end.complete));
-        record
+        members(&record, &self.places)
     }
+}
+
+/// `placed` gives `value` with each text of `places` replaced by its second text, in every string
+/// it holds.
+fn placed(value: &Value, places: &[(Text, Text)]) -> Value {
+    match value {
+        Value::String(text) => {
+            let replaced = |text: Text, (from, to): &(Text, Text)| text.replace(from, to);
+            Value::String(places.iter().fold(text.clone(), replaced))
+        }
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|item| placed(item, places)).collect())
+        }
+        Value::Object(object) => Value::Object(members(object, places)),
+        other => other.clone(),
+    }
+}
+
+fn members(object: &Object, places: &[(Text, Text)]) -> Object {
+    let mut found = Object::new();
+    for (name, value) in object.iter() {
+        found.insert(name.clone(), placed(value, places));
+    }
+    found
 }
 
 fn written(record: &Object) -> String {
@@ -722,6 +751,15 @@ fn harness(
     if !fs::metadata(&roots).is_ok_and(|status| status.is_dir()) {
         return Err(Refused(Text::from("--roots names a directory")));
     }
+    let beside = |place: &&Path| {
+        let within = |path: &Path| path.parent().is_some_and(|held| held.starts_with(place));
+        place.parent().is_some() && within(&archive) && within(&campaign)
+    };
+    let Some(place) = roots.parent().filter(beside).map(Path::to_owned) else {
+        let rule = "--archive and --campaign name entries of the directory that holds --roots: the \
+                    run record names each path relative to it";
+        return Err(Refused(Text::from(rule)));
+    };
     let named = given("--cgroup-root").map(locale::encode).transpose();
     let named = named.map_err(unencodable)?;
     let named = named.or_else(|| environ::get(environ, "CAMPAIGN_CGROUP_ROOT").cloned());
@@ -757,6 +795,7 @@ fn harness(
     let run = Run {
         start,
         top: &top,
+        place: &place,
         environ,
         plan: &plan,
         cgroup: &cgroup,
@@ -770,6 +809,8 @@ fn harness(
 struct Run<'a> {
     start: &'a Start<'a>,
     top: &'a Path,
+    /// The campaign's directory, which holds the archive, the campaign binary and the roots.
+    place: &'a Path,
     environ: &'a Environ,
     plan: &'a Plan,
     cgroup: &'a Root,
@@ -817,9 +858,17 @@ impl Run<'_> {
         let named = |(name, _): &(OsString, OsString)| name.to_string_lossy().into_owned();
         let mut environment: Vec<String> = child.iter().map(named).collect();
         environment.sort();
+        let below = |path: &Path| (text!(decoded(path), "/"), Text::new());
+        let cgroup = self.cgroup.path();
+        let group = Path::new(cgroup.file_name().unwrap_or_default());
         let recorded = Recorded {
             start: self.start,
-            cgroup_root: self.cgroup.path(),
+            cgroup_root: cgroup,
+            places: [
+                (decoded(cgroup), decoded(group)),
+                below(self.place),
+                below(self.top),
+            ],
             started: stamp_now(),
             environment,
         };
