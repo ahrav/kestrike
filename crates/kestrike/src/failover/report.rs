@@ -1484,6 +1484,17 @@ impl VolumeEntry {
         }
     }
 
+    /// Whether the entry states present service: the serving state `Serving` under no phase, or under a phase other
+    /// than `Held` and `Parked`. The phase is read ahead of the serving state, as `status::build` reads it for the
+    /// shard's class: a parked status keeps the entry of the tenure that ended, with the serving state that tenure's
+    /// last turn left, and a held process serves nothing whatever state its entry carries. An entry that reports no
+    /// phase reads by its serving state alone. The withheld flag, a refusal and every other field stay with the
+    /// caller.
+    pub fn serves(&self) -> bool {
+        !matches!(self.phase, Some(Phase::Held | Phase::Parked))
+            && self.serving == Some(serving::State::Serving)
+    }
+
     /// Whether this is the diagnostic entry of a restart held after a bump whose reply is unknown (HELD-RESTART): role
     /// `Owner`, a tenure at an activated epoch, phase `Held`, the exit label `held`, the recovery part of
     /// [`Recovery::unknown_bump_hold`], and every other field absent or unavailable, so no serving state, flip, exit

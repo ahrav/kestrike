@@ -1113,6 +1113,7 @@
             "failover::report::tests::a_sealed_schema_4_report_refuses_by_schema",
             "failover::report::tests::a_sealed_schema_5_report_refuses_by_schema",
             "failover::report::tests::accept_boot_names_the_slot_the_reader_keeps_the_boot_in",
+            "failover::report::tests::an_entry_serves_from_its_serving_state_under_no_phase_and_under_each_phase_but_held_and_parked",
             "failover::report::tests::an_evicted_boot_s_earlier_reports_drop_after_a_wall_clock_step",
             "failover::report::tests::an_observation_moves_an_exit_by_its_authority_and_record",
             "failover::report::tests::exit_status_and_build_identity",

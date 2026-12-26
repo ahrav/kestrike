@@ -7475,6 +7475,7 @@
         "failover::rollout::tests::parked::a_transfer_s_target_parked_or_held_at_the_tenure_the_transfer_wrote_is_no_takeover_and_keeps_the_slot",
         "failover::rollout::tests::parked::an_owner_entry_with_no_phase_or_the_serving_phase_reads_as_its_serving_state_does",
         "host::agent::tests::a_parked_owners_kept_serving_entry_refuses_a_move_of_its_standby_s_host",
+        "failover::report::tests::an_entry_serves_from_its_serving_state_under_no_phase_and_under_each_phase_but_held_and_parked",
         "failover::rollout::tests::host_move::a_host_move_is_refused_and_a_standing_move_keeps_its_stamp_on_a_view_without_an_inventory",
         "failover::rollout::tests::gate::the_standby_of_an_omitted_shard_beside_its_owner_in_flight_is_refused_inventory",
         "failover::rollout::tests::gate::the_standby_of_a_listed_shard_beside_its_owner_in_flight_is_refused_by_the_pair_check",

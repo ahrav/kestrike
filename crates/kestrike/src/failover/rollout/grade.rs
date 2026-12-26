@@ -6,7 +6,6 @@ use crate::failover::report::{
     RecoveryOutcome, VolumeEntry, Withdrawal,
 };
 use crate::failover::rollout::gate::{Action, ActionKind, Bounds, Observation, Reason, ShardFact};
-use crate::failover::serving::State as Serving;
 use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::{ShardGeneration, session_of};
 
@@ -32,10 +31,10 @@ pub enum Grade {
 /// Basic evidence requires the record to match the admitted generation, reach the admitted attempt count plus one for
 /// a restart and plus two for a transfer (its write and its target's own bump), and name
 /// the serving host as owner and a standby that `standby_of` accepts; the serving host's fresh report to name the
-/// target digest and hold the owner entry at the record's tenure, serving with nothing withheld, no refusal, no
-/// withdrawal and a nonzero served count; that report to carry another boot or a higher sequence than `action.seen`;
-/// and the observation window since admission to have passed. Full evidence adds a checkpoint in the
-/// record whose session matches `tenure(record)`.
+/// target digest and hold the owner entry at the record's tenure, in present service ([`VolumeEntry::serves`]) with
+/// nothing withheld, no refusal, no withdrawal and a nonzero served count; that report to carry another boot or a
+/// higher sequence than `action.seen`; and the observation window since admission to have passed. Full evidence adds
+/// a checkpoint in the record whose session matches `tenure(record)`.
 ///
 /// A healthy grade releases a restart. It releases a transfer only beside two readings the gate keeps across ticks:
 /// the outgoing owner's reported exit and the target's lineage recovery ([`graded`]), which tell the transfer from
@@ -114,7 +113,7 @@ pub(crate) fn graded(
         && record.owner == serving
         && built(report, action)
         && entry.role == Some(RecordedRole::Owner)
-        && entry.serving == Some(Serving::Serving)
+        && entry.serves()
         && !entry.withheld
         && entry.refusal.is_none()
         && entry.withdrawal.is_none()
@@ -148,7 +147,8 @@ pub(crate) fn graded(
 /// - It is a transfer's target and serves while the record stands one attempt above the admitted count. The planned
 ///   transfer writes that tenure unactivated and the target serves from its own bump one higher, so service there
 ///   is the standby's takeover whatever kind the entry reports. A restart's own bump ends on that count, so service
-///   there names no takeover by a restart's host.
+///   there names no takeover by a restart's host. An entry that a park or a hold kept there is no service
+///   ([`VolumeEntry::serves`]) and reads by its kind alone.
 ///
 /// Elsewhere the kind is the only reading: an entry that reports no kind, or the kind of a restart the serving host
 /// ran after its takeover, grades as the action's serving host does.
@@ -160,8 +160,7 @@ fn took_over(action: &Action, serving: Host, record: &ShardRecord, entry: &Volum
         }
         ActionKind::Transfer { .. } => {
             let written = Some(record.attempts) == attempts.checked_add(1);
-            entry.recovery.kind == Some(RecoveryKind::Takeover)
-                || (written && entry.serving == Some(Serving::Serving))
+            entry.recovery.kind == Some(RecoveryKind::Takeover) || (written && entry.serves())
         }
     };
     reading
