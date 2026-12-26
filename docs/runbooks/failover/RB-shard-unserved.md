@@ -112,7 +112,7 @@ shard, and hears nothing of it while its clock stands still.
   ahead of `ForeignVolume` on such a row (`ShardPlan::name_foreign` in `failover/zone_loop/plan.rs`), and nine of them
   have a line below. A record that cannot be read or decoded shows no name: record it and go on.
   Then take the first line of the table below that fits the row: the blocker first, then the state, then the
-  reach, then the alarm `owner-lost-unfenced`, then the class. The attempts and the reach are the `attempts:` and `reach:` lines of the shard record. A blocker that the table leaves out says why the
+  reach, then the alarm `owner-lost-unfenced`, then the class. The attempts and the reach are the `attempts:` and `reach:` lines of the shard record. A blocker that the table leaves out, on a row of another state than `Replacing`, says why the
   shard has no standby: take the class for what holds the owner, and
   [RB-route-standby-capacity](RB-route-standby-capacity.md) for the standby. For a row of class `Served`, read the
   owner's entry of the shard first ([reading a host report](README.md#reading-a-host-report)): the table takes its line
@@ -138,7 +138,7 @@ shard, and hears nothing of it while its clock stands still.
 | Blocker `DeviceFailureHold` | The device refused the owner's recovery | [RB-hold-device](RB-hold-device.md#a-device-hold) |
 | Blocker `SelfSuspect` | The standby suspects itself and takes nothing over | [RB-blocker](RB-blocker.md#a-host-that-suspects-itself) |
 | State `Replacing` with the blocker `NoEligibleHost` | The shard's disk is lost, and no disk that the directory lists holds its layout on a host that can take the role: each one is too small or in use, or its host fails a condition, the owner's host at its roles' cap among them | [Step L1 of RB-correlated-hold](RB-correlated-hold.md#step-l1-watch-the-replacement-on-a-listed-disk), whose step L2 says which disk to bind and of what size |
-| State `Replacing` | A replacement is under way | [RB-correlated-hold](RB-correlated-hold.md#step-a1-watch-the-replacement) |
+| State `Replacing`, with any other blocker or none | A replacement is under way, or due in a loop whose gate is closed | [RB-correlated-hold](RB-correlated-hold.md#step-a1-watch-the-replacement), whose step A1 sends a shard of single reach on to its step L1 |
 | Class `Silent` or `Fresh`, the shard record's `reach:` line reads `instance` or `attached`, and the owner's host has no fresh report | No other host reaches the disk, so no takeover comes, and the loop holds no evidence that the disk is lost: the host is silent, or its instance is stopped or has left the listing | [What a person does for a disk that one host reaches](RB-retirement.md#what-a-person-does-for-a-disk-that-one-host-reaches) |
 | Any class, where the row `owner-lost-unfenced` stands for the zone too | A shard's owner reads lost ahead of its generation's fence of coverage page 0, and no host takes that shard. That row names the cause and fires earlier: this page fires for any shard that nobody has served for 1,083 s at the default configuration | [Step U1 of RB-route-ownership](RB-route-ownership.md#step-u1-record-the-reading-and-escalate) |
 | Class `Blocked` | The owner parked, or holds | [RB-blocker](RB-blocker.md#step-1-find-the-blocked-shard) |

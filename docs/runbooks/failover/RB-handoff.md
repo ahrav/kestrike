@@ -849,8 +849,8 @@
   designation can still land across the edit: the loop carries out a designation it planned on the survey before
   the edit with no further read of the directory (`Reconciler::designate` reads the volume record, the shard
   record and the census), so the tick that spans the edit can name the host standby. That tick has ended once a
-  document shows the new `directory_version`, which is why the Action's second read waits for it. No step moves an
-  owner off a draining host by itself.
+  document shows the new `directory_version`, which is why the Action's second read waits for it. The drain moves no
+  owner off the host by itself.
 - **Timeout:** one tick for the directory; `status.json` `directory_version` shows the new version.
 - **Deviation:** a document that counts reads `refused` or `unread` under `directory_read.outcome`: the loop
   refused the file, or could not read it, and the two take different acts; follow

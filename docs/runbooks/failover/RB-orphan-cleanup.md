@@ -20,7 +20,7 @@
 
 ## What the code does
 
-- Every volume a replacement creates carries its receipt's token in the tag `kestrike:create-token`
+- Every volume that a replacement creates at the provider carries its receipt's token in the tag `kestrike:create-token`
   (`TOKEN_TAG` in `crates/kestrike-aws/src/ec2/actions.rs`) and its layout in `kestrike:layout`. The receipt
   records the attempt as `Issued` before the create call and the volume after it (CREATE-AFTER-ISSUE in
   `failover/loss.rs`).
@@ -72,7 +72,7 @@
   Once EC2 has dropped the token, the next repeat can make another volume; the receipt records at most one of the
   token's volumes, and each other one whose record was written keeps its `Provisioning` record; a stale attempt's
   repeat leaves its volume the same way. The loop retires only a volume its
-  receipt records as created or one of its own flips displaced (`reject`, `abandon`, `promote` and
+  receipt records as created or one that its own flip, or its replacement on a listed disk, displaced (`reject`, `abandon`, `promote` and
   `retire_displaced` in `failover/zone_loop/replace.rs`), so no step of it retires such a volume.
 - A volume left `Provisioning` that lists impaired or lost counts as unnamed. `count_unnamed` and `look_up` in
   `failover/zone_loop/observe.rs` count each listed volume of impaired or lost health that no shard record and no

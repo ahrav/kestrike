@@ -142,10 +142,11 @@ with that code ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the
 
 A build whose gate is open, here and on each page that links here, constructs `StandbyGate` for its loop and writes
 receipt format 3, which a ceiling of its own holds back (`RECEIPT_JUDGED_WRITE_MAX`). No field of `status.json` shows
-it: `gate` there is the deploy gate. Read the revision of the running file, the first line that
-`/usr/local/bin/kestrike-reconciler --version` prints on `{reconciler_host}`, and look in `{evidence_store}` for the
-signed record of [RB-activation step 13](RB-activation.md#step-13-decide) that opened both for this zone at that
-revision or an ancestor of it. With no such record the gate is closed.
+it: `gate` there is the deploy gate. Read the revision of the running process's file on `{reconciler_host}`, the first
+line that `kestrike-reconciler --version` prints where the file at the unit's path and `/proc/PID/exe` of its process
+have one SHA-256. Then look in `{evidence_store}` for the signed record of
+[RB-activation step 13](RB-activation.md#step-13-decide) whose change opened both, which that revision holds, with no
+later record that closed either. With no such record, or where one of the reads cannot be made, take the gate as closed.
 
 ### What a person does for a disk that one host reaches
 
@@ -159,7 +160,7 @@ no instance by either line takes the last row of the table.
 
 | The instance reads | What the loop does | What a person does |
 | --- | --- | --- |
-| `terminated` | In a build whose gate is open it writes the mark on the first tick whose whole and timely listing shows this row, and replaces the disk. The row leaves the listing within about an hour, and the mark stays. | Nothing starts or speeds the replacement. Watch it by [RB-correlated-hold step L1](RB-correlated-hold.md#step-l1-watch-the-replacement-on-a-listed-disk). In a build whose gate is closed, as every shipped one is, nothing moves: escalate to `{escalation_owner}` with the shard row, the shard record and this reading with its time. |
+| `terminated` | In a build whose gate is open it writes the mark on the first tick outside the warm-up hold whose whole and timely listing shows this row, and replaces the disk. The row leaves the listing within about an hour, and the mark stays. | No act starts or speeds the replacement. The shard's row reads `Replacing`: watch it by [RB-correlated-hold step L1](RB-correlated-hold.md#step-l1-watch-the-replacement-on-a-listed-disk). A row that reads neither `Replacing` nor `ReplacementHeld` on two documents in a row whose `complete.instances` reads true: escalate to `{escalation_owner}` at once, since the listing drops this row. In a build whose gate is closed, as every shipped one is, nothing moves: escalate to `{escalation_owner}` with the shard row, the shard record and this reading with its time. |
 | `stopped` | Nothing, for however long it stands, since a stopped instance can start again. | The stop took the instance's local disks. Decide the end of the instance by the first way of [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one), under its checks and its approvals; the ended instance is then the first row. In a build whose gate is closed that way is blocked: escalate to `{escalation_owner}` with the shard record and this reading. Do not start the instance: it comes back with another disk, and the first way then asks for a serial that no step keeps yet. One that was started already is the row of `running`. |
 | `stopping` or `shutting-down` | Nothing. | Read again until it reads `stopped` or `terminated`. |
 | `running` or `pending`, and the host reports nothing | Nothing, for however long the silence lasts: the disk may be whole, and the owner may still answer clients. | No standby takes this shard over, so the host's return is the way back. Escalate to `{escalation_owner}` for the repair of the host's network or its agent, with the shard record and this reading. End no instance on silence. A `launch` time behind the last report of the host says that the instance was stopped and started: its disk is another one, and the owner's entry goes by [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) once the host reports. |

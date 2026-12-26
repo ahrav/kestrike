@@ -306,8 +306,8 @@ stays `Enrolling` in that phase until the hold clears.
   volume is reserved and designated, which the hold allows where that entry needs no `Attach`, or until the hold
   clears and a new attach starts.
 - **Timeout:** `{zone_hold_review}` between reviews of the hold.
-- **Deviation:** a shard with a fresh need waits on a step the hold stops, as the action lists them: weigh clearing
-  the hold. A row the hold does not stop gains nothing from a cleared hold. Planned work can wait as well: `gate`
+- **Deviation:** a shard with a fresh need waits on a step the hold stops, as the action lists them, and so does a
+  `Replacing` row behind its receipt's mark: weigh clearing the hold. A row the hold does not stop gains nothing from a cleared hold. Planned work can wait as well: `gate`
   reads `Held` with `OperatorHold` with or without a wave, a rollback or a handoff behind it, so learn from the
   wave's owner whether one waits ([RB-wave](RB-wave.md) step 4) and weigh the clear.
 - **Retry or reconcile:** none.

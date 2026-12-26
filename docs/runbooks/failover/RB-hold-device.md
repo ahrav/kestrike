@@ -620,7 +620,8 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
 - **Deviation:** the row reads `ReplacementHeld`: the loop judged the volume lost beside another impaired or lost
   volume of the zone and holds the replacement; open [RB-correlated-hold](RB-correlated-hold.md). `Replacing`: the
   loop judged the volume lost alone and replaces it with no operator step; watch the row's `phase` on later ticks
-  ([RB-control-plane](RB-control-plane.md) reads a row that stays at `Issued`). `LossUnconfirmed`: the loop is
+  ([RB-control-plane](RB-control-plane.md) reads a row that stays at `Issued`), and beside a shard record of single
+  reach by [RB-correlated-hold step L1](RB-correlated-hold.md#step-l1-watch-the-replacement-on-a-listed-disk). `LossUnconfirmed`: the loop is
   confirming a loss; read the volume's state and status again on later ticks, read-only, and do not assume the
   loss will be confirmed ([RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard)).
   `ReplacementExhausted`: the volume is lost at the last generation; escalate to `{escalation_owner}`.

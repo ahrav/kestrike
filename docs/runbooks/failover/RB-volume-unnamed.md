@@ -127,7 +127,8 @@ receipt with their versions, leave the volume as it is, and escalate to `{escala
 command that clears the slot and moves the receipt.
 
 On this tree the loop retires only the displaced volumes in its own memory, through `ZoneLoop::actuate`, which no
-production command calls, so the operator retires a stranded volume by the steps below (`Reconciler::retire`).
+production command calls, so the operator retires a stranded volume by the steps below (`Reconciler::retire`). The
+volume of a shard of single reach is none of theirs (step 1's Deviation).
 
 ### Step 1: Find the stranded volume
 
@@ -188,9 +189,11 @@ production command calls, so the operator retires a stranded volume by the steps
   candidate is stranded and stays in the list (SUPERSEDED-RECEIPT). A receipt of a later generation than its
   shard record records a candidate as created, beside a record of single reach (`Reach::Instance` or
   `Reach::Attached`) as beside one of shared reach: the volume belongs to a replacement that goes on, so drop it. A
-  candidate that the list `disks` of the directory file holds is the displaced volume of a shard of single reach: the
-  loop retires it by itself, so take it to no later step of this procedure, and escalate to `{escalation_owner}` where
-  a build that actuates leaves it in the count over `{replacement_wait}`. A
+  candidate whose record names a shard whose own record reads `reach: attached` or `reach: instance` is the displaced
+  volume of a shard of single reach: the loop retires it by itself while the list `disks` of the directory file holds it,
+  so take it to no later step of this procedure. Escalate to `{escalation_owner}` with both records where the list does
+  not hold it, where the gate of the running build is closed, and where the count still holds it past
+  `{replacement_wait}`. A
   candidate is the active or spare volume
   of a shard the directory file omits, or the created volume of that shard's receipt of a later generation than
   its record: the scan's record or receipt of that shard names it, so it is in the named set and not stranded;

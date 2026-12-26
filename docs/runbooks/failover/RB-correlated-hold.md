@@ -147,7 +147,8 @@ pending receipt step 2 admits, does not wait for it.
   `shard#<shard>` beside it, for its generation and its reach. Beside a record whose `reach:` line reads `attached` or
   `instance`, hold the receipt's `judged:` line to the record's `owner:`, `attempts:` and `label:` lines: the owner and
   the attempt are equal, and the label's word is `committed` where the record's label reads committed and
-  `uncommitted` where it reads pending or `none`.
+  `uncommitted` where it reads pending or `none`, as in `judged: owner 11 attempts 3 label committed` beside
+  `owner: 11`, `attempts: 3` and a `label:` line that opens with `committed`.
 - **Expected invariant:** `held: true`, `released: false`, and the request's generation is one above the shard
   record's; and the shard record states shared reach (`Reach::Shared`), or it states single reach and the receipt's
   mark reads as the record does.
@@ -633,7 +634,8 @@ A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`
 `Replacing`, `ReplacementHeld` or `ReplacementExhausted` on a tick that holds this evidence, and on each later tick
 while a receipt of the next generation carries a mark that reads as the shard record does. In a build whose gate is
 open the loop then writes the receipt with the judged tenure, creates the record of a listed disk under the shard's
-name, writes the disk's attach event and the shard record, and retires the old volume. It sends the provider no
+name, writes the disk's attach event and the shard record, and retires the old volume where its record names the shard.
+It sends the provider no
 create, no attach and no detach, names no spare and flips nothing. The new owner starts cold on the new disk, and the
 data of the lost one never comes back.
 
@@ -653,7 +655,9 @@ each.
   `label:` lines, and the receipt's `generation:`, `layout:`, `phase:` and `judged:` lines
   (`kestrike-record 'replacement#<shard>'`). A receipt drives the replacement where its generation is one above the
   record's and its mark reads as the record does, by the comparison of step 2. `no item:` or another mark says that the
-  claim is still to come: it is written on a tick that holds the evidence.
+  claim is still to come: it is written on a tick that holds the evidence. The listed disks and each host's instance,
+  with no key of the file:
+  `sudo -u {reconciler_user} jq -c '.version, (.disks // [])[], (.hosts[] | {host, instance, state})' -- {directory_file}`.
 - **Action:** in a build whose gate is closed, as every build of this tree is, no write follows the row, whatever its
   blocker: escalate to `{escalation_owner}` with the row, both records and the words that the gate is closed, and stop.
   [RB-retirement](RB-retirement.md#a-single-reach-shard) says how to read which build runs. In a build whose gate
@@ -675,7 +679,9 @@ each.
   step.
 - **Deviation:** `holds.operator`, `holds.zone_host` or `holds.warm_up` reads true: the stall is hold-driven, as step
   5's Deviation reads the three. Under the first two the loop still writes the mark, so the shard keeps its evidence, and
-  it goes on from there once the hold ends. The row reads `ReplacementHeld`: step 1. `ReplacementExhausted`:
+  it goes on from there once the hold ends. Under the warm-up hold it writes nothing, and the instance's row leaves the
+  provider's listing within about an hour: escalate to `{escalation_owner}` at once with the source that holds the
+  warm-up. The row reads `ReplacementHeld`: step 1. `ReplacementExhausted`:
   [an exhausted generation](#an-exhausted-generation). The row leaves `Replacing` with the record at its former
   generation: the evidence has gone and no mark stands, or the record has moved past the mark. Read `complete.instances`:
   false, the tick had no whole listing, so stay in this step and read the next document. True: take the shard to
@@ -698,15 +704,16 @@ each.
   - The size. The loop's line for the shard in the journal of the unit `kestrike-reconciler` holds the units that the
     layout needs and the units of the largest free listed disk. Where no such line stands, take `units` of the `layout:` line of `kestrike-record 'replacement#<shard>'` or, with no receipt, of
     the active volume's record, and add 2. One unit is 4,096 bytes, and a disk's units are its whole size. The disk also
-    comes to no less than the `volume_bytes` that the shard's owner is configured with, by
+    comes to no less than the `volume_bytes` that the owner process on the disk's own host is configured with, by
     [the edit rules](README.md#editing-the-directory-file).
   - The host. It is a host of this zone that the directory lists `active`, whose report is fresh and shows a free slot
     under `headroom.recovery` ([reading a host report](README.md#reading-a-host-report)), that no move of the deploy
-    gate holds, and whose roles stand below `host_roles_max`. Where
+    gate holds, and whose roles stand below `host_roles_max`. Its fencing bound follows the rule of
+    [RB-retirement](RB-retirement.md#a-single-reach-shard). Where
     the largest free disk already has the units, the size is not the cause: each fitting disk stands on a host that fails
     one of these, the shard's own owner's host at its roles' cap among them, and a further disk on the same host changes
     nothing.
-  - The disk. Its serial on the host, its reading as blank by the fifth premise of
+  - The disk. Its serial, from `/sys/class/nvme/<controller>/serial` on the host, its reading as blank by the fifth premise of
     [RB-activation step 2](RB-activation.md#step-2-the-gone-rules-settle-time-covers-every-detach-in-flight), and a
     volume ID that no record holds: `kestrike-record 'volume#<volume id>'` prints `no item:`.
 - **Action:** bind the disk on its host under that volume ID: `TBD - BLOCKS EXECUTION`. The tool is

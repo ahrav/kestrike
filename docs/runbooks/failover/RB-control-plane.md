@@ -1100,9 +1100,14 @@
         picks the disk of a shard's next generation from the list, so a removal can change a replacement under way.
         A disk whose volume a receipt records as created, and that is not active yet, is given up: the loop retires
         its record and takes another listed disk for the shard. A lost disk that leaves the list ahead of its record's
-        retirement leaves that record short of retired. So read `kestrike-record 'volume#<volume id>'` of each
-        volume ahead of its removal ([reading a store record](README.md#reading-a-store-record)) and keep the
-        lines. No build that the service runs actuates, and there a removal changes no shard. A later edit lists the
+        retirement leaves that record short of retired. A disk in service, whose shard names it active, loses
+        nothing by the removal. So ahead of the removal print the list with no key of the file,
+        `sudo -u {reconciler_user} jq -c '(.disks // [])[]' -- {directory_file}`, and keep it with the lines of
+        `kestrike-record 'volume#<volume id>'` for each volume that leaves
+        ([reading a store record](README.md#reading-a-store-record)): one short of
+        `retired` whose `shard:` line names a shard with another volume active is the disk of a replacement under way or
+        a displaced one. No act follows from a record left short of retired: the
+        later edit lists that entry again, also where its disk is gone, and the loop then retires it. No build that the service runs actuates, and there a removal changes no shard. A later edit lists the
         disk again, behind a reading of the disk on its host.
       - A key error has no repair in this step. It is every error of `report_keys`, of `request_keys` or of
         one of their entries: `the report key of host N` or `the request key of host N` (a key that is not 64
@@ -1556,7 +1561,10 @@ Read the document's `owed` beside the rows: the number of abandons the loop owes
   read complete once; with the report source answering `Unreachable`, it stays on while the directory lists a host
   in the zone.
 - **Timeout:** `{warm_up_wait}`.
-- **Deviation:** a shard row reads `Replacing` with `phase` `Issued` for many ticks: its creates keep failing or
+- **Deviation:** a shard row reads `Replacing` with `phase` `Issued` for many ticks. Beside a shard record of single
+  reach no create is sent: open
+  [RB-correlated-hold step L1](RB-correlated-hold.md#step-l1-watch-the-replacement-on-a-listed-disk). Beside one of
+  shared reach its creates keep failing or
   returning an unknown outcome. A token EC2 dropped shows instead as two or more volumes under one token value; see the
   orphan cleanup procedure [RB-orphan-cleanup](RB-orphan-cleanup.md). With one volume or none under the token, no
   step of this procedure repeats a create. The journal names no create error: a create that returns no volume

@@ -524,8 +524,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `format:` line: 1 for a receipt with no mark, 2 for one with the loss fence's mark, 3 for one with a judged tenure.
   Hold each to the receipt read range that the target's set declares and to that of each reconciler of the zone, the build
   of its reconciler service and each reconciler executable its deployment can start. Where a receipt's format lies
-  outside one of them, that build refuses the receipt and a loop it runs starts no replacement in the zone
-  ([RB-rollback](RB-rollback.md#what-the-code-does)): the wave ends here the same way. It ends so as well where a
+  outside one of them, that build refuses the receipt, and a loop it runs takes no step for its shard and decides no
+  isolated loss of a shared volume in the zone ([RB-rollback](RB-rollback.md#what-the-code-does)): the wave ends here the same way. It ends so as well where a
   receipt or its format cannot be read, since a receipt that was not read shows no format. A decode by
   `kestrike-record` is no pass: `main`'s decoder reads formats that the target may not. The wave of the first build that
   writes format 2 or 3 takes this stop like every other, and each later read of this step's stops makes it again.
@@ -564,15 +564,15 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `TBD - BLOCKS EXECUTION`: escalate to `{escalation_owner}` with the list. A record whose chain ends at
   `2^32 - 1` is stored in format 2, 3 or 4 and is no such record: it passes the target's limit check. Where
   the rollout plan names a rollback release, apply [RB-rollback](RB-rollback.md) step 1's two history-list
-  stops, its stop on a writer of a wide shard format and its stop on a retained shard record's format to that
-  rollback's artifact as well, on the reads this step has made: where one holds, or a read it needs was not
+  stops, its stop on a writer of a wide shard format and its stop on a retained shard record's format, and the stop on a
+  stored receipt's format above, to that rollback's artifact as well, on the reads this step has made: where one holds, or a read it needs was not
   made, do not start. A pass shows that those reads met no stop for the rollback's artifact. It keeps no later
   writer out, and RB-rollback makes its own reads ahead of any `Rollback`. No shipped build writes a format-4
   record of single reach at attempt zero with a label: such bytes come from a hand-planted record, a fixture
   or a build of an unmerged commit. This step uses the release's listed sets as compared with their artifacts
   in the format comparison record. The gate compares the listed sets with each other and reads no artifact.
   Where this step is entered on a return from step 2 with a wave of the release installed, each end it gives
-  on the record, on its two lists or on a retained shard record is taken by step 2's end, whose rule for that
+  on the record, on its two lists, on a retained shard record or on a stored receipt is taken by step 2's end, whose rule for that
   wave applies first.
 - **Expected invariant:** no hold, every source complete, `client` `Admitted`, no shard `ReplacementHeld`,
   `RetirementRequested` or blocked on a host hold, `gate.state` `Idle` or `Done`. The release lists one format
@@ -607,7 +607,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   of shard formats 2 to 3. The target and each reconciler of the zone read the format of every stored replacement
   receipt: the gate reads no stored receipt.
 - **Timeout:** none.
-- **Deviation:** any of these fails: do not start. Where the failed item is a stop of the Action, on the record, the plan, a list, a listed set or a stored shard record, and a wave of the release is installed or a `Start` or a `Rollback` of the release sent earlier has no decision read, take step 2's end, as the Action's first stop states. A failed zone input alone, as a hold or an incomplete source, withholds the `Start` and is read again (Retry or reconcile). The gate itself stops only some of them. It holds on
+- **Deviation:** any of these fails: do not start. Where the failed item is a stop of the Action, on the record, the plan, a list, a listed set, a stored shard record or a stored receipt, and a wave of the release is installed or a `Start` or a `Rollback` of the release sent earlier has no decision read, take step 2's end, as the Action's first stop states. A failed zone input alone, as a hold or an incomplete source, withholds the `Start` and is read again (Retry or reconcile). The gate itself stops only some of them. It holds on
   `holds.warm_up`, `holds.zone_host` and an incomplete `complete.store`, `complete.instances` or
   `complete.volumes` (`ZoneLoop::gate_view` in `failover/zone_loop/deploy.rs`), and it halts on a `client` other
   than `Admitted`, on a shard that reads `ReplacementHeld`, and on a shard that reads `Replacing` on the tick its
@@ -692,8 +692,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   repeated checks pass and the current deployment matches their evidence. If either check fails or cannot be
   completed, take the end below. Then, before each send of a `Start`,
   the first included, read step 1's two lists again and apply its stops on those lists. Each read of the two
-  lists ahead of a send takes in every stored shard record, listed and read again as step 1 states, with step 1's stop on
-  a retained shard record's format applied to the send's target and to the reconciler read ranges RB-activation step 11 names, with `{approver}`'s acceptance of the park list read again against the list this read makes and, where the rollout plan names a rollback release, step 1's stops for that rollback's artifact: a record or a format that cannot be read counts as a list that cannot be read, and that stop as a stop on a list. With that read, under
+  lists ahead of a send takes in every stored shard record and every stored receipt, listed and read again as step 1 states, with step 1's stop on
+  a stored receipt's format and its stop on a retained shard record's format applied to the send's target and to the reconciler read ranges RB-activation step 11 names, with `{approver}`'s acceptance of the park list read again against the list this read makes and, where the rollout plan names a rollback release, step 1's stops for that rollback's artifact: a record or a format that cannot be read counts as a list that cannot be read, and that stop as a stop on a list. With that read, under
   the hold below, read again the shard record of every shard row of the current directory and apply step 1's
   stored-format stop to the target of the release this send carries, a replacement `Start` of another release
   id included. A record that cannot be read, or a shard row that read did not reach, withholds the send as a
@@ -705,7 +705,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   be shown, withhold the send and take the end below.
   Where a list changed and `gate.state` reads `Idle` or `Done`, return to step 1. Where a list changed and it
   reads another state, as for the renewal of an authorization under a `Held` wave (step 4), do not return to step 1, whose invariant asks `Idle` or `Done`: read each changed list whole
-  with each build's declared format set, apply step 1's two history-list stops, its stop on a writer of a wide shard format and its stop on a retained shard record's format to the send's target and to the reconciler read ranges RB-activation step 11 names, with `{approver}`'s acceptance of the park list read again, under the hold below, and, where the rollout plan names a rollback release,
+  with each build's declared format set, apply step 1's two history-list stops, its stop on a stored receipt's format, its stop on a writer of a wide shard format and its stop on a retained shard record's format to the send's target and to the reconciler read ranges RB-activation step 11 names, with `{approver}`'s acceptance of the park list read again, under the hold below, and, where the rollout plan names a rollback release,
   step 1's stops for that rollback's artifact, and where none of those stops holds, and the shard record read above read every shard row's
   record and met no stored-format stop, go on to the last
   deployment check below and send behind
@@ -926,7 +926,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   wave: its move to the target digest is the controller's act outside the gate (What the code does), and that act
   reads neither list. Ahead of each such move read step 1's two lists again and apply its stops to the target,
   with the hold of step 2's action standing from before that read until the move has ended; where a list cannot
-  be read, a stop holds or the hold is not shown to stand, the host is not moved. A hold shown to have ended as step 2's action states counts as standing for that read and that move: the move is withheld, and the wave taken to the end below, only at a hold that is neither shown to stand nor shown to have ended so. That read takes in every stored shard record, listed and read again as step 1 states, with step 1's stop on a retained shard record's format applied to the target and to the reconciler read ranges RB-activation step 11 names, and with `{approver}`'s acceptance of the park list read again against the list this read makes: a record or a format that cannot be read counts as a list that cannot be read, and that stop as a
+  be read, a stop holds or the hold is not shown to stand, the host is not moved. A hold shown to have ended as step 2's action states counts as standing for that read and that move: the move is withheld, and the wave taken to the end below, only at a hold that is neither shown to stand nor shown to have ended so. That read takes in every stored shard record and every stored receipt, listed and read again as step 1 states, with step 1's stop on a stored receipt's format and its stop on a retained shard record's format applied to the target and to the reconciler read ranges RB-activation step 11 names, and with `{approver}`'s acceptance of the park list read again against the list this read makes: a record or a format that cannot be read counts as a list that cannot be read, and that stop as a
   stop on a list. That read takes with it,
   under the same hold, the read of every shard row's shard record and step 1's stored-format stop for the
   target; where a record cannot be read, a shard row of the current directory is not reached or that stop
@@ -1555,7 +1555,7 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   list, and while the wave stood halted a build that declares writes of volume format 4 or of shard record
   format 4 can have run against the
   store, or a possible writer of recovery block version `0x8005` ([RB-rollback](RB-rollback.md#a-possible-writer-of-the-sealed-root)) attached a device of the zone. That
-  read takes in every stored shard record, listed and read again as step 1 states, with step 1's stop on a retained shard record's format
+  read takes in every stored shard record and every stored receipt, listed and read again as step 1 states, with step 1's stop on a stored receipt's format and its stop on a retained shard record's format
   applied to the installed release's target and, where the rollout plan names a rollback release, to that rollback's artifact, or RB-rollback step 1's applied to the earlier artifact, and in either case to the reconciler read ranges RB-activation step 11 names, and with `{approver}`'s acceptance of the park list read again against the list this read makes: a record
   or a format that cannot be read counts as a list that cannot be read, and that stop as a stop on a list.
   The stop below applies in two cases and in no other: that read could not read a list or met a stop, or an

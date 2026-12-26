@@ -164,7 +164,8 @@ status), in either case built from the same process's recovery status for this v
   `0x8005`, this build's sealed encoding, or cannot read is never served: step M1 holds it with the volume
   retained and escalates it, and [RB-retirement](RB-retirement.md) takes no exit B for it. State `VolumeImpaired`:
   open [RB-hold-device](RB-hold-device.md#an-impaired-volume). State `ReplacementHeld`: open
-  [RB-correlated-hold](RB-correlated-hold.md). State `Replacing` with the blocker `NoEligibleHost`, which a shard of
+  [RB-correlated-hold](RB-correlated-hold.md). State `Replacing`, for a row that something named: open
+  that runbook at step A1. With the blocker `NoEligibleHost`, which a shard of
   single reach alone reads: no listed disk fits it, so open
   [step L1 of that runbook](RB-correlated-hold.md#step-l1-watch-the-replacement-on-a-listed-disk). State `LossUnconfirmed`: the active volume reads lost and the loop
   has not confirmed the loss, beside another impaired or lost volume before its confirmation, or alone in a view
@@ -2810,8 +2811,8 @@ A handoff, fresh-host, wait-for-enrollment or exit B step of a failover runbook 
 shared reach and stops on a shard whose record states single reach (`Reach::Instance` or `Reach::Attached`): such a
 shard has no standby and no spare, and its device is bound
 by the record's label. A replacement step for a shard of shared reach sends such a shard to
-[RB-correlated-hold step L1](RB-correlated-hold.md#step-l1-watch-the-replacement-on-a-listed-disk), since the zone loop
-replaces its disk by steps of their own. At each of the others stop. Escalate to `{escalation_owner}` with the shard row and the shard record's reach and label,
+[RB-correlated-hold step L1](RB-correlated-hold.md#step-l1-watch-the-replacement-on-a-listed-disk), since the zone loop,
+in a build whose gate is open, replaces its disk by steps of their own. At each of the others stop. Escalate to `{escalation_owner}` with the shard row and the shard record's reach and label,
 read from the shard record: `kestrike-record 'shard#<shard>'` prints them in its `reach:` and `label:` lines
 ([reading a store record](README.md#reading-a-store-record)).
 
