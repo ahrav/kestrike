@@ -424,7 +424,8 @@ provisions none for such a record: the row reads `ReplacementExhausted`, the ala
 
 The owner of the lost volume holds, and its host reports itself unhealthy where the lost shard's record names a
 standby on another host. The standbys of that host's other shards keep each one whose tenure the host's
-unhealthy heartbeat lists on an active volume, so the loss moves the lost shard alone. One heartbeat holds 128
+unhealthy heartbeat lists on an active volume, so the loss moves the lost shard and leaves each neighbour the
+host serves. A neighbour that still loads names no tenure and moves with the lost shard. One heartbeat holds 128
 entries: on a host that serves more tenures, the tenures the heartbeat leaves out are open to a takeover beside
 the lost shard, and every shard of the host is once its heartbeats stop.
 

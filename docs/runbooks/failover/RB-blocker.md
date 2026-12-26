@@ -842,8 +842,8 @@ this host owner and a standby on another host (HOST-HEALTH in `host/agent.rs`). 
 declared failure and its arbiter nominates on the ordinary quorum while its counted votes read silent or declared
 and fewer than `self_suspect` declarations stand (DECLARED-BRAKE in `failover/detect/host.rs`). The declaration
 nominates the held shard and each other shard of the host whose tenure the host's unhealthy heartbeat leaves
-out; a shard whose tenure that heartbeat lists on an active volume keeps its owner (`Watch::kept` in the same
-file). The takeover's
+out. That heartbeat lists each tenure whose last Report is younger than the restart grace, and a shard whose
+tenure it lists on an active volume keeps its owner (`Watch::kept` in the same file). The takeover's
 compare-and-swap clears the standby's name, so one nomination yields at most one takeover (NAMED-STANDBY in
 `failover/takeover.rs`).
 
