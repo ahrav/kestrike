@@ -322,10 +322,19 @@ pub(super) const SUFFIX: Family = Family {
     binds_traces: Traces::Bound(|_| declaration()),
 };
 
-/// Each run's name, its recipe and the settings its case brings beside the bound: one replay trace a run.
-fn replayed() -> impl Iterator<Item = (&'static str, Vec<&'static str>, Pairs)> {
+/// A run that a trace replays: its name, its recipe and the settings its case binds.
+type Replayed = (&'static str, Vec<&'static str>, Settings);
+
+/// Each run with its settings, which [`recipe_settings`] checks as it does the registered run's: one replay trace a
+/// run.
+fn replayed() -> Result<Vec<Replayed>, Refusal> {
     let runs = RUNS.iter().chain(HANDOFF_RUNS);
-    runs.map(|&(name, recipe, _)| (name, recipe.concat(), run_settings(name)))
+    runs.map(|&(name, recipe, _)| {
+        let recipe = recipe.concat();
+        let settings = recipe_settings(name, recipe.len(), run_settings(name))?;
+        Ok((name, recipe, settings))
+    })
+    .collect()
 }
 
 /// The model's `UNCERTIFIED` under a run's `settings`, the value its case text binds. A trace records it beside its
@@ -340,20 +349,22 @@ fn uncertified(settings: &Settings) -> Value {
     Value::Integer(Integer::from_digits(false, value).expect("a limit is a count of blocks"))
 }
 
+/// # Panics
+///
+/// Where [`replayed`] refuses a run, as the listing of the family's cases does.
 pub(crate) fn writer_traces() -> Vec<fixtures::Trace> {
-    replayed()
-        .map(|(name, recipe, more)| {
-            let case = |steps, recipe: Option<&[&str]>| {
-                case_text(&settings(steps, more), "", recipe.unwrap_or_default())
-            };
-            let limit = uncertified(&settings(recipe.len(), more));
-            let meta = vec![("uncertified", limit)];
-            fixtures::Trace::new(name.into(), REPLAY_SEED, Some(&recipe), 0, case, meta)
+    let runs = replayed().unwrap_or_else(|refusal| panic!("{refusal}"));
+    runs.into_iter()
+        .map(|(name, recipe, settings)| {
+            let case = case_text(&settings, "", &recipe);
+            let meta = vec![("uncertified", uncertified(&settings))];
+            let recipe = recipe.into_iter().map(String::from).collect();
+            fixtures::Trace::directed(name.into(), REPLAY_SEED, recipe, case, meta)
         })
         .collect()
 }
 
-/// The leading actions of `recipe` that the replay drives. A recipe's entry picks its arguments ahead of its action.
+/// The leading actions of `recipe` that the replay drives. A recipe's entry may pick arguments ahead of its action.
 fn driven(recipe: &[&str]) -> usize {
     let taken = |entry: &&&str| {
         let call = entry
@@ -384,14 +395,14 @@ pub(super) fn trace_bounds(declared: &Declaration, driven: &[Integer]) -> Object
 /// Each committed trace binds by its recipe, its count of steps, its uncertified limit and the model's digest, and
 /// declares the steps the replay drives of it.
 fn declaration() -> Result<Declaration, Refusal> {
-    let traces = replayed()
-        .map(|(name, recipe, more)| {
+    let traces = replayed()?
+        .into_iter()
+        .map(|(name, recipe, settings)| {
             let actions = recipe.iter().map(|&action| Value::String(action.into()));
             let mut metadata = Object::new();
             metadata.insert("recipe", Value::Array(actions.collect()));
             metadata.insert("steps", Value::Integer(Integer::from(recipe.len())));
-            let limit = uncertified(&settings(recipe.len(), more));
-            metadata.insert("uncertified", limit);
+            metadata.insert("uncertified", uncertified(&settings));
             Trace::new(name, MODEL, metadata)?.driven(driven(&recipe))
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -634,7 +645,7 @@ fn command(
     }
     let Some(invariant) = f.invariant.as_deref() else {
         return Err(Refusal(format!(
-            "{}: a {FAMILY} command other than a typecheck needs an invariant",
+            "{}: a {FAMILY} command needs an invariant",
             f.name
         )));
     };

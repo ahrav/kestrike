@@ -379,8 +379,7 @@ fn compared(
                     assert!(nulls[last] && text(&recorded[last - 1]) == "--invariant");
                     agree(
                         &refusal(argv(&case), args)?,
-                        &"stray: a suffix command other than a typecheck needs an invariant"
-                            .to_owned(),
+                        &"stray: a suffix command needs an invariant".to_owned(),
                         args,
                     )?;
                 } else {
@@ -1063,7 +1062,7 @@ fn a_temporal_case_passes_an_empty_invariant_on_and_refuses_an_unset_one() {
         argv(&Case::try_from(f.clone()).unwrap())
             .unwrap_err()
             .to_string(),
-        "stray: a suffix command other than a typecheck needs an invariant"
+        "stray: a suffix command needs an invariant"
     );
     f.invariant = Some(String::new());
     assert_eq!(
