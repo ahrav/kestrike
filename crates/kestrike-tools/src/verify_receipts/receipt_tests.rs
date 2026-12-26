@@ -515,7 +515,49 @@ fn the_receipt_step_binds_the_commit_record_of_its_revision_and_refuses_another(
 }
 
 #[test]
+fn a_record_that_an_earlier_lane_left_is_bound_by_no_receipt_of_a_lane_that_writes_none() {
+    let bound = |job: &str, record: &str| {
+        let planted = Planted::new(&[
+            ("commit.txt", record),
+            ("loom-env.txt", "LOOM_LOG=1\n"),
+            ("exit.txt", "0"),
+        ]);
+        let receipt = planted.receipt(job)?;
+        let Value::Object(inputs) = at(&receipt, &["inputs"]) else {
+            panic!("the inputs are an object");
+        };
+        Ok::<_, String>(["commit.txt", "loom-env.txt"].map(|name| inputs.get(name).is_some()))
+    };
+    for job in ["miri", "asan", "sweep", "campaigns"] {
+        for record in ["r1\n", "r2\n"] {
+            assert_eq!(bound(job, record), Ok([false, false]), "{job}: {record:?}");
+        }
+    }
+    for (job, binds) in [
+        ("workspace", [true, false]),
+        ("loom", [true, true]),
+        ("tlc", [true, false]),
+    ] {
+        assert_eq!(bound(job, "r1\n"), Ok(binds), "{job}");
+        assert!(
+            bound(job, "r2\n").is_err(),
+            "{job}: a record of another commit"
+        );
+    }
+}
+
+#[test]
 fn a_linked_evidence_file_and_a_report_that_is_no_object_are_faults() {
+    for (job, name) in [("workspace", "commit.txt"), ("loom", "loom-env.txt")] {
+        let planted = Planted::new(&[("elsewhere", "r1\n"), ("exit.txt", "0")]);
+        let evidence = planted.evidence();
+        symlink(evidence.join("elsewhere"), evidence.join(name)).unwrap();
+        let fault = planted.receipt(job).unwrap_err();
+        assert!(
+            fault.contains(name) && fault.contains("is a symbolic link"),
+            "{name}: {fault}"
+        );
+    }
     for name in ["exit.txt", "failure.txt", "pins.txt", "run.txt"] {
         let planted = Planted::new(&[("report.json", CREDITED), ("elsewhere", "0")]);
         let evidence = planted.evidence();

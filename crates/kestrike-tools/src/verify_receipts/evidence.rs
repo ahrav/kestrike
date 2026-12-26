@@ -107,6 +107,15 @@ pub(super) fn read_open(file: File, path: &Path, limit: u64) -> Result<Vec<u8>, 
     bounded_read(file, limit).map_err(|unread| Fault::unread(path, &unread))
 }
 
+/// `bytes_of` returns `Ok(None)` when `name` is absent from `evidence`.
+#[cfg(target_os = "linux")]
+pub(super) fn bytes_of(evidence: &Path, name: &str, limit: u64) -> Result<Option<Vec<u8>>, Fault> {
+    match opened(evidence, name)? {
+        Some(file) => read_open(file, &named(evidence, name), limit).map(Some),
+        None => Ok(None),
+    }
+}
+
 /// `recorded` rejects symbolic links and reads `name` through a single file handle. It
 /// returns `None` for an absent entry.
 ///
@@ -115,10 +124,7 @@ pub(super) fn read_open(file: File, path: &Path, limit: u64) -> Result<Vec<u8>, 
 /// The entry is a link, fails to read, or exceeds [`RECORD_LIMIT`] bytes.
 #[cfg(target_os = "linux")]
 pub(super) fn recorded(evidence: &Path, name: &str) -> Result<Option<Vec<u8>>, Fault> {
-    match opened(evidence, name)? {
-        Some(file) => read_open(file, &named(evidence, name), RECORD_LIMIT).map(Some),
-        None => Ok(None),
-    }
+    bytes_of(evidence, name, RECORD_LIMIT)
 }
 
 /// # Errors

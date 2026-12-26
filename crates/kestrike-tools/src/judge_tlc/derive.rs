@@ -18,7 +18,7 @@ use crate::json::{Integer, Object, Value};
 use crate::python;
 use crate::text::Text;
 use crate::tla_check;
-use crate::verify_receipts::pin_lines;
+use crate::verify_receipts::{COMMIT_RECORD, pin_lines};
 
 /// The evidence files whose digests a receipt binds where they exist, in the receipt's order.
 const EVIDENCE: [&str; 6] = [
@@ -29,9 +29,6 @@ const EVIDENCE: [&str; 6] = [
     "tlc.txt",
     "results.json",
 ];
-
-/// `commit.txt` stores the lane's commit ID followed by one line feed.
-const COMMIT_RECORD: &str = "commit.txt";
 
 /// The committed files a receipt binds ahead of the registry and the models.
 const COMMITTED: [&str; 3] = [

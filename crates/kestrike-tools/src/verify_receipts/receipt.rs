@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use super::completion::{Completion, interrupted};
 use super::controls::control_runs;
 use super::envelope::ARCHIVE_ROWS;
-use super::evidence::{named, opened, read_committed, read_open};
+use super::evidence::{bytes_of, named, read_committed};
 use super::fault::Fault;
 use super::fuzz::{Logs, count, fuzz_completion_through};
 use super::lane_evidence::lane_evidence;
@@ -26,7 +26,7 @@ use crate::text::{newlines, text};
 use crate::{ownership, python, selector};
 
 /// The receipt binds the digest of each listed file present in the lane's evidence directory.
-const INPUTS: [&str; 19] = [
+const INPUTS: [&str; 17] = [
     "list.txt",
     "ignored.txt",
     "run.txt",
@@ -44,12 +44,10 @@ const INPUTS: [&str; 19] = [
     "contract.txt",
     "peak-rss.txt",
     ARCHIVE_ROWS,
-    "loom-env.txt",
-    COMMIT_RECORD,
 ];
 
 /// The evidence file that names the commit a lane ran on: the commit's id and one line feed.
-pub(super) const COMMIT_RECORD: &str = "commit.txt";
+pub(crate) const COMMIT_RECORD: &str = "commit.txt";
 
 /// The members of a selection report in which a saved report can differ from the judged one.
 const VERDICT_FIELDS: [&str; 6] = ["code", "credited", "cfg", "module", "rows", "targets"];
@@ -209,16 +207,6 @@ pub fn selection_args(
         _ => return Ok(None),
     };
     Ok(Some(vec![text!("--cfg=", cfg)]))
-}
-
-/// `bytes_of` returns the bytes of the evidence file `name`, or `None` where no entry stands at
-/// the name.
-fn bytes_of(evidence: &Path, name: &str, limit: u64) -> Result<Option<Vec<u8>>, Fault> {
-    let path = named(evidence, name);
-    match opened(evidence, name)? {
-        Some(file) => read_open(file, &path, limit).map(Some),
-        None => Ok(None),
-    }
 }
 
 /// `other_commit` returns `None` when `record` is `revision` followed by one line feed, and
@@ -689,7 +677,8 @@ pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Pas
             }
         },
     };
-    if let Some(record) = held.bytes(COMMIT_RECORD)?
+    if matches!(job.to_str(), Some("workspace" | "loom" | "tlc"))
+        && let Some(record) = held.bytes(COMMIT_RECORD)?
         && let Some(stated) = other_commit(&record, lane.revision.as_bytes())
     {
         let reason = text!(
@@ -808,6 +797,9 @@ pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Pas
         .collect(),
         None => Vec::new(),
     };
+    if *job == "loom" {
+        held.digest("loom-env.txt")?;
+    }
     let inputs = digests(lane, &mut held, fuzz)?;
     let name = match (job.to_str(), module) {
         (Some("loom"), Some(module)) => text!("loom ", module),
