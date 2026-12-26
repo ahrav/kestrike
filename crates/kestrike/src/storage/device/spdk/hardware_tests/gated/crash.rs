@@ -22,11 +22,11 @@
 //! - PASS-THROUGH: [`Relay`] and [`Tap`] hand each request to the connection they hold and return its reply
 //!   unchanged, in the order they were asked.
 //! - INSTANT-IN-FLIGHT: the watcher of `fill` prints the instant only where it took [`Noted::word`]. It takes the
-//!   word only behind a request of an act that the fill wrote whole, for a record that it read inside the limit of
-//!   the fill's wait for the relay. The first error that the fill reads from a call and the fill's own end, at
-//!   the end of that wait or ahead of it, each close the word where it is open, and it is set once. A connection
-//!   vouches for the whole write where it runs the hook of [`Call::called`] behind that write alone, as the
-//!   cell's does.
+//!   word only behind a request of an act that the fill wrote whole, for a record that it read ahead of the fill's
+//!   wait for the relay or inside the limit of that wait. The first call that ends with no acknowledgment and the
+//!   fill's own end, at the end of that wait or ahead of it, each close the word where it is open, and it is set
+//!   once. A connection vouches for the whole write where it runs the hook of [`Call::called`] behind that write
+//!   alone, as the cell's does.
 //! - ROW-BEHIND-ACK: the stream of `fill` and the refills of `reuse` append a ledger row only behind the owner's
 //!   acknowledgment under the open record's session. `reuse` and `check`, whose cell's check refills a key
 //!   that missed, each exit 2 ahead of their connection where the session of the last start's open wrote an
@@ -313,7 +313,7 @@ impl<C> Noted<C> {
 /// midpoint, and the fill then publishes no ask and relays no record for it.
 ///
 /// The fill's stream sends refills through `Relay`. `Relay` calls the connection through [`Call::called`] and
-/// raises [`Noted::sent`] in the hook, so over the cell's connection the flag stands while the first request
+/// raises [`Noted::sent`] in the hook, so over the cell's connection the flag stands while the first act's request
 /// awaits its reply and stays down where the channel ended ahead of that request. A call that ends in an error
 /// closes [`Noted::word`] where it is open, and `Relay` records the first such error with whether the hook ran.
 /// An error that the channel held ahead of the watcher's take, and that `Relay` reads behind it, finds the word
@@ -362,8 +362,9 @@ impl<C: Call> Call for Relay<'_, C> {
 
 /// Whether `error` is the cell's channel's report of a call that ended with no reply or at its limit. The texts
 /// are those of `cell/channel.rs`: of `Remote::sent` and `Remote::unchecked` for a channel that ended, of `broken`
-/// for one that broke, and of `left` for a passed limit. Every other error of a call names a reply, a clock, or a
-/// failure of the channel ahead of the call, whose cause the call's error does not state.
+/// for one that broke, and of `left` for a passed limit. `unanswered` takes no other error of a call as such a
+/// report: one that names a reply or a clock, among others, or a failure of the channel ahead of the call, whose
+/// cause the call's error does not state.
 fn unanswered(error: &str) -> bool {
     let texts = [
         "the channel ended",
@@ -635,13 +636,14 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// or a clock that cannot be read, and where the owner's record is refused, as a record that no owner beside the
 /// fill's instant writes is, or stands under another session, the streaming ask could not be published, the relay's
 /// line cannot be written or the watcher ended in a panic.
-/// Where a call's error or the fill's own end closes the word ahead of the watcher's take, it exits 1 and neither
-/// line follows, whatever record the watcher sees afterwards. The fill ends where its wait for the relay reaches
-/// its limit, and at an act that failed though its call returned a reply, such as a refused act or an
-/// acknowledged one whose row cannot be written. The error stream's line of such a failure stands behind the close,
-/// so no watcher takes the word behind a failure that `filling` has told. That limit bounds the watcher's read of
-/// the record as well, and it bounds no write of the two lines: a standard output that takes no byte holds the
-/// fill at its join of the watcher.
+/// A word that is closed ahead of the watcher's take keeps both lines out, whatever record the watcher sees
+/// afterwards, and decides no exit. The fill exits 1 behind a call's error, behind an act that failed though its
+/// call returned a reply, such as a refused act or an acknowledged one whose row cannot be written, and where its
+/// wait for the relay reached its limit. It exits 2 behind a refusal of the standing fill, which closes the word
+/// as every end of the fill does. The error stream's line of the standing fill's failure stands behind the close,
+/// so no watcher takes the word behind a failure that `filling` has told. Once the wait for the relay begins, its
+/// limit decides as well whether a record that the watcher has read is relayed. It bounds neither that read nor a
+/// write of the two lines: a standard output that takes no byte holds the fill at its join of the watcher.
 /// It exits 1 as well where the system gives the watcher no thread: the fill then ends ahead of the standing
 /// fill, connects to no owner and sends no act of the pattern.
 /// The call's error is told on the error stream in the channel's own words, so a reader of the fill's output
