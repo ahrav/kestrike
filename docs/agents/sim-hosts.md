@@ -1144,15 +1144,20 @@ A suspect line names the `build`, `campaign`, `profile`, `run` and
      SUM=$(jq -er .campaign commit.json) &&
      [ "$(sha256sum campaign | cut -d' ' -f1)" = "$SUM" ] &&
      chmod 0755 campaign &&
-     echo "build $BUILD checked: archive and campaign match their records"
+     echo "build $BUILD checked: the build record and campaign match; campaign verifies the archive's other files at each use" ||
+     { echo "build ${BUILD:-} is NOT checked" >&2; false; }
    ```
 
    The block ends at the first download or check that fails, an empty
-   `BUILD` first, and prints its last line only when every one of them
-   passed. Run `campaign` only after that line. Without it the binary is
-   unchecked, also where an earlier run left its execute bit set. The
-   checks find a binary or an archive that differs from the records in the
-   bucket; they do not authenticate the records.
+   `BUILD` first. It then writes `build <BUILD> is NOT checked` to standard
+   error and returns 1, which ends a script that runs under `set -e`. It
+   prints the line `build <BUILD> checked` only when every download and
+   check passed. Run `campaign` only after that line. Without it the binary
+   is unchecked, also where an earlier run left its execute bit set. The
+   block hashes the build record `archive/build` and `campaign`; `campaign`
+   verifies the archive's other files at each use. The checks find a binary
+   or a build record that differs from the records in the bucket; they do
+   not authenticate the records.
 
 2. In a delegated cgroup, configure a state directory as step 3 of
    [Run a supervised campaign](../../crates/campaign-supervisor/README.md#run-a-supervised-campaign)
