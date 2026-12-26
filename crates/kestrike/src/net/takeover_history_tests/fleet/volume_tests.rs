@@ -965,11 +965,9 @@ fn control_a_reconciler_that_enrolls_a_standby_for_the_held_successor_moves_a_st
     let early = (report.recon.designations.iter())
         .filter(|designation| designation.shard == S3 && designation.round < healed);
     assert_eq!(early.count(), 1);
+    let rule = "a shard on a stalled volume changed hands more than once";
     let twice = format!("shard {S3} moved 2 times");
-    assert_eq!(
-        hosts::expected(&report),
-        Verdict::Fail(hosts::MOVED_TWICE, twice)
-    );
+    assert_eq!(hosts::expected(&report), Verdict::Fail(rule, twice));
 }
 
 #[test]
