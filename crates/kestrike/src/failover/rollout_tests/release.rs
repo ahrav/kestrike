@@ -541,7 +541,8 @@ fn a_rollback_of_a_new_release_id_installs_past_an_absent_first_color_and_past_n
         let shown = run(gate, world, earlier, 12, World::complete);
         assert_eq!(shown.last(), (State::Done, None));
     };
-    let gates: [(&str, fn(&mut Gate, &mut World)); 2] = [
+    type Prepare = fn(&mut Gate, &mut World);
+    let gates: [(&str, Prepare); 2] = [
         ("a fresh gate", |_, _| ()),
         ("a gate that holds another release", another),
     ];
