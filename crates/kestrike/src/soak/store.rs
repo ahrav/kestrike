@@ -916,8 +916,7 @@ impl Store for LocalStore {
 
     /// The store directory's device and inode, the pair DIRECTORY-LOCK compares: one value for each store value
     /// over the directory, one after another under that lock, and another value for each other directory that
-    /// exists beside it. A client over `Shared`, the test and measure builds' handle on one store value, or over a
-    /// wrapper around it keeps the trait's default and is told apart by the namespace alone.
+    /// exists beside it.
     fn instance(&self) -> Instance {
         self.instance
     }
@@ -1795,6 +1794,10 @@ impl Store for Shared {
 
     fn namespace(&self) -> Namespace {
         NAMESPACE
+    }
+
+    fn instance(&self) -> Instance {
+        self.with(|held| held.store.instance())
     }
 }
 
