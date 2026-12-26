@@ -4909,9 +4909,11 @@ fn a_table_of_cases_counts_where_the_build_s_main_passes_it_to_a_call() {
     let unpassed = "its root declares a `fn main` that passes its table to no call the reader \
                     reads: the body names `CASES` once, and `cases::CASES`, with or without a \
                     `&`, is a whole argument of a call by a plain path that is a statement of \
-                    the body, or of such a call that is a whole argument of one; each other \
-                    statement of the body is a `let` or opens with a plain path and its call or \
-                    a method call on it, and a callee of one segment stands once in the body";
+                    the body, or of such a call that is a whole argument of one, in a \
+                    statement that holds no `<`; each other statement of the body is a `let` \
+                    or opens with a plain path and its call or a method call on it, where the \
+                    path opens with no keyword but `crate`, `self` or `super`; and a callee of \
+                    one segment stands once in the body, whose code is ASCII";
     assert_eq!(judged("i::runs"), refused("i::runs", "idle", unpassed));
     assert_eq!(judged("w::runs"), []);
     assert_eq!(judged("s::runs"), refused("s::runs", "swapped", unpassed));

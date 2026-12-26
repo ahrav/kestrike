@@ -337,9 +337,10 @@ pub(crate) fn table_place(text: &str) -> Result<Place, String> {
 /// statement at the body's own depth that is a call by a plain path, such as
 /// `cases::run(..)`. The table's path from the root, `<modules>::CASES` with an optional
 /// leading `&`, is one whole argument of that call, or of a call by a plain path that is
-/// itself one whole argument, at any nesting depth. The answer is the path of the call
-/// that takes the table as its argument, as the body writes it: the function that runs
-/// the cases, which a reader resolves from the root.
+/// itself one whole argument, at any nesting depth, in a statement that holds no `<`: a
+/// type named `CASES` between the angle brackets of a generic argument list is no table.
+/// The answer is the path of the call that takes the table as its argument, as the body
+/// writes it: the function that runs the cases, which a reader resolves from the root.
 ///
 /// The paths of the call resolve from the root only where the body binds no name of its
 /// own, so every other statement of the body is one of two forms that bind none a path
@@ -364,9 +365,11 @@ pub(crate) fn table_dispatch(main: &str, modules: &[String]) -> Result<String, S
             "declares a `fn main` that passes its table to no call the reader reads: the \
              body names `CASES` once, and `{path}`, with or without a `&`, is a whole \
              argument of a call by a plain path that is a statement of the body, or of such \
-             a call that is a whole argument of one; each other statement of the body is a \
-             `let` or opens with a plain path and its call or a method call on it, and a \
-             callee of one segment stands once in the body"
+             a call that is a whole argument of one, in a statement that holds no `<`; each \
+             other statement of the body is a `let` or opens with a plain path and its call \
+             or a method call on it, where the path opens with no keyword but `crate`, \
+             `self` or `super`; and a callee of one segment stands once in the body, whose \
+             code is ASCII"
         )
     };
     // The final `}` closes the function body, so its matching `{` marks the body start.
@@ -401,6 +404,11 @@ pub(crate) fn table_dispatch(main: &str, modules: &[String]) -> Result<String, S
         return Err(unread());
     }
     let (mut from, mut to) = holding(statements).ok_or_else(unread)?;
+    // The scan of a call's arguments counts no `<`, so a `,` between the angle brackets of
+    // a generic argument list would end an argument where the build reads on.
+    if masked[from..to].contains('<') {
+        return Err(unread());
+    }
     loop {
         let callee = path_head(&masked[from..to]).ok_or_else(unread)?;
         let (called, opener) = (&callee[1], &callee[2]);
@@ -1001,6 +1009,7 @@ mod tests {
             "run::<Wide>(&cases::CASES);",
             "run(&cases::CASES).unwrap();",
             "while run(&cases::CASES) {}",
+            "run(make::<Narrow, &cases::CASES, Wide>());",
         ] {
             let words = table_dispatch(&main(body), &cases).unwrap_err();
             assert!(words.contains("`cases::CASES`"), "{body}: {words}");
@@ -1070,6 +1079,8 @@ mod tests {
         assert!(!lone(
             "let run\u{212a}ernel = decoy;\n    runKernel(&CASES);"
         ));
+        let noted = "// gr\u{f6}\u{df}e\n    let note = \"gr\u{f6}\u{df}e\";\n    run(&CASES);";
+        assert!(lone(noted));
     }
 
     /// The module around a table is named by the whole identifier its header writes, as
