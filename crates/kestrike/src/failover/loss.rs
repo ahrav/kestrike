@@ -417,6 +417,7 @@ impl Drop for WriterHeld {
     }
 }
 
+/// Whether this build's writes may introduce a [`FenceMark`].
 pub(crate) fn marks_written() -> bool {
     #[cfg(test)]
     if MARK_WRITER.with(core::cell::Cell::get) {
@@ -425,6 +426,7 @@ pub(crate) fn marks_written() -> bool {
     RECEIPT_WRITE_MAX >= RECEIPT_FENCE_VERSION
 }
 
+/// Whether this build's writes may introduce a [`JudgedTenure`].
 pub(crate) fn judged_written() -> bool {
     #[cfg(test)]
     if JUDGED_WRITER.with(core::cell::Cell::get) {
