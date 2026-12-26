@@ -271,6 +271,14 @@ pub(super) fn inline_spans(code: &str) -> Vec<Range<usize>> {
     header_spans(code, &INLINE)
 }
 
+/// `pieces` returns, in order, the spans of `code`, a text's masked code, that contain `mod`. A
+/// span ends at the end of `code` or behind a `;`, `{` or `}` that stands outside every open
+/// bracket, on a line with no earlier `[`, and with no `(` as the nearest parenthesis ahead of it.
+///
+/// Every match of [`HEADER`], [`INLINE`] and [`LISTED_INLINE`] lies in one span. A match contains
+/// `mod`. It holds a `;`, `{` or `}` inside an attribute, inside a restriction's parentheses, or
+/// as its last character. An attribute of [`HEADER`] closes each bracket it opens, an attribute of
+/// the other two ends on the line of its `[`, and a restriction ends at its first `)`.
 fn pieces(code: &str) -> Vec<Range<usize>> {
     let bytes = code.as_bytes();
     let (mut depth, mut bracketed, mut opened) = (0_usize, false, false);
@@ -844,6 +852,10 @@ mod tests {
         }
     }
 
+    /// Each row holds a text and the count of distinct match starts in its masked form for
+    /// [`HEADER`], [`INLINE`] and [`LISTED_INLINE`], in that order, counted by hand. The rows put a
+    /// `;`, `{` or `}` inside attribute brackets, on a line behind a bracket and inside restriction
+    /// parentheses, where a span that ended there would hide the match around it.
     #[test]
     fn a_search_by_pieces_finds_the_whole_text_search_s_match_from_every_character_boundary() {
         let run = "#[a]\n".repeat(64);
