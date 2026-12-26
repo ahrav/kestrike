@@ -27545,7 +27545,7 @@
     {
       "id": "thp-fallback-requires-absent-control",
       "property": "thp-fallback-requires-absent-control",
-      "transition": "both LinuxPlatform advice methods over a live mapping",
+      "transition": "the two page-size advice methods of LinuxPlatform over a live mapping",
       "invariant": "madvise succeeds or EINVAL followed by observed ENOENT succeeds; access follows only EINVAL and every other result preserves original madvise errno",
       "job": "workspace",
       "tests": [

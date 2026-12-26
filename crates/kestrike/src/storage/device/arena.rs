@@ -1,5 +1,6 @@
-//! The arena creates one hugepage mapping, charges it before mapping, binds
-//! it before first touch, verifies each page, and releases it at most once.
+//! The arena creates one hugepage mapping, charges it before mapping, excludes
+//! it from a fork and binds it before first touch, verifies each page, and
+//! releases it at most once.
 //!
 //! Initialization runs in this order and stops at the first failure:
 //!
@@ -7,12 +8,14 @@
 //! 2. The backing length and the pool metadata charged to a copy of the caller's engine budget, and the metadata allocated.
 //! 3. One inaccessible hugepage mapping of the whole backing, whose base must
 //!    be aligned to the hugepage size.
-//! 4. The validated mask bound to the whole mapping, then read and write
+//! 4. The whole mapping advised `MADV_DONTFORK`, ahead of every other call
+//!    on it.
+//! 5. The validated mask bound to the whole mapping, then read and write
 //!    access enabled.
-//! 5. Per backing page, in address order: population of that page, a
+//! 6. Per backing page, in address order: population of that page, a
 //!    residency probe of its first base page with one status byte, and the
 //!    strict placement check against the bound mask.
-//! 6. The backing carved into the three pools, every buffer free.
+//! 7. The backing carved into the three pools, every buffer free.
 //!
 //! Nothing before step 3 maps memory, and the caller's budget is written only
 //! when initialization succeeds or when a rollback leaves the mapping
@@ -20,6 +23,18 @@
 //! Any failure after a successful map releases the mapping once at its base and full extent.
 //! A release the kernel refuses is reported with the mapping's base, length and code, and the mapping stays charged.
 //! Page indices in every error count backing pages from the base.
+//!
+//! A child forked behind step 4 holds no mapping of the arena, and one forked
+//! ahead of it holds no page of it, since the population is step 6. An arena
+//! is returned only behind step 4, and a device registration takes a returned
+//! arena, so no page of a registered arena is shared copy-on-write with a
+//! child: with no IOMMU a device addresses each page by the frame the
+//! registration read once, and a write of the parent to a page a child
+//! shared could be served from another frame. The advice guards that one
+//! defect and supports no fork of a process that holds an arena: what a
+//! forked copy does, and how it ends, stays outside what the arena promises.
+//! Blind spot: no stop and no recovery reads the page map again, so a frame
+//! that differs from the one a registration read is seen by neither.
 
 use std::cell::Cell;
 use std::fmt;
@@ -290,6 +305,7 @@ impl<P: Platform> BufferArena<P> {
     /// After a mapping attempt, errors occur in this order:
     ///
     /// - `Os` with phase `Map`, then `MisalignedBase`.
+    /// - `Os` with phase `ForkExclusion` for the fork advice.
     /// - `Os` with phase `Placement` for the bind, then `Os` with phase `Protect`.
     /// - Per backing page in address order: `Os` with phase `Populate` or `VerifyPopulation`, `Unpopulated`, then `Os` with phase `VerifyPlacement`, `PageStatusError` or `WrongNode`.
     ///
@@ -368,6 +384,9 @@ impl<P: Platform> BufferArena<P> {
         }
         let nodes = *self.config.nodes();
         // SAFETY: `base` and `len` are the original base and full extent of the live mapping this platform's `map_hugepages` returned, still owned by the arena.
+        unsafe { self.platform.advise_dont_fork(base, len) }
+            .map_err(os(InitPhase::ForkExclusion, region))?;
+        // SAFETY: as above.
         unsafe { self.platform.bind(base, len, &nodes) }
             .map_err(os(InitPhase::Placement, region))?;
         // SAFETY: as above.

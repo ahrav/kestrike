@@ -44,6 +44,24 @@
       "rationale": "whether a landed record keeps its host ID is decided by two branches of admission.rs on one call's inputs; the stale E reading and the failed decode of the hypothesis are inputs of that call"
     },
     {
+      "id": "arena-bring-up-fork-advice",
+      "title": "The fork advice in the buffer arena's bring-up",
+      "paths": [
+        "crates/kestrike/src/storage/device/arena.rs"
+      ],
+      "backend": "kani",
+      "kind": "code",
+      "artifact": "crates/kestrike",
+      "selector": {
+        "covers": "1",
+        "harness": "harnesses::arena_bring_up_fork_advice",
+        "inputs": "formal/harnesses,Cargo.toml,Cargo.lock,crates/kept-threads,crates/spdk-sys,crates/unit-test-attribute,crates/campaign-supervisor,crates/kestrike-tools,crates/sim-host,crates/kestrike/help,crates/kestrike/fuzz/corpus/frame,quint,scripts/hardware-profiles.json,scripts/judge-genmc-fixtures/check-lines.json,scripts/recovery-package-lines.json,scripts/test-inventory.json,tla/Lifecycle.cfg,verification/measurement/targets/workload-ebs.json,verification/obligations.json,verification/pairs/model.pict,verification/pairs/rows.tsv,verification/quint/expected.json,verification/readiness/failover.json"
+      },
+      "bounds": "one initialization of an arena of two 2 MiB backing pages over a platform that records each call it is given and answers for the mapping from memory of its own, with no call refused or any one call of the bring-up refused at its first or its second occurrence; the harness states the unwind value that covers the two pages",
+      "hypotheses": [],
+      "rationale": "the place and the range of the advice are an order of calls that one function makes on one mapping from one thread; a code backend runs the shipped bring-up over a platform that records each call and returns the orders that break the rule, where a model would restate the order by hand. What the advice does in the kernel is outside what a code backend runs and stands under uncovered"
+    },
+    {
       "id": "capture-cut-accounting",
       "title": "Bytes and counts of a capture cut",
       "paths": [
@@ -1170,6 +1188,19 @@
       "statement": null
     },
     {
+      "id": "arena-fork-advice-is-the-first-call-on-the-mapping",
+      "target": "arena-bring-up-fork-advice",
+      "name": "the fork advice is the first call on the mapping and a refused advice is followed by its release alone",
+      "text": "For every initialization inside the target's bounds whose map succeeds at an aligned base, the first call the bring-up makes on the mapping is the fork advice over the mapping's base and full extent, and an initialization whose advice is refused makes one further call, the release of that base and extent, and returns no arena.",
+      "intent": {
+        "kind": "inferred"
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
+      "statement": null
+    },
+    {
       "id": "cold-load-shards-hold-every-found-entry",
       "target": "checkpoint-slot-regroup",
       "name": "a returned load's shards hold every entry it counts as found",
@@ -2046,6 +2077,10 @@
     {
       "item": "the checksum folded over the activation header and the bytes from the first nonzero tail chunk on equals the crc32c of the whole unit with the crc field read as zero, for every 4 KiB unit",
       "why": "Needs a proof for every unit. activation-record-checksum checks tails with one nonzero byte. A candidate for a verus row on the fold."
+    },
+    {
+      "item": "the effect of the arena's fork advice in the kernel: a child forked behind the advice holds no mapping of the arena, and a write of the parent beside a living child leaves each backing page on its frame",
+      "why": "A kernel's behavior, which no backend of this contract runs. The gated case native_hugepage_arena_is_absent_from_a_forked_copy_and_keeps_its_frames of crates/kestrike/src/storage/device/arena_tests.rs observes it on a host with free 2 MiB hugepages; arena-bring-up-fork-advice takes the call's place and range alone."
     },
     {
       "item": "uncommitted-clear-drops-retained-held-status",
