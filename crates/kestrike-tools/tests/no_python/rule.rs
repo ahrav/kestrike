@@ -835,6 +835,42 @@ fn a_constant_s_value_is_read_behind_a_type_that_a_macro_s_call_in_round_or_squa
     assert_eq!(launched(behind), [] as [&str; 0]);
 }
 
+/// A constant's type may hold the binding of an associated type in its angle brackets, and
+/// the constant's value stands behind the `=` behind that type. The type here is a
+/// qualified path whose first group holds such a binding, for a constant and for a static.
+/// With `git` as the value the start by the name draws no line, in a source that the reader
+/// cuts for the name another constant spells. With the interpreter's name the start draws
+/// its line, and with the interpreter's absolute path the declaration draws its own as
+/// well; each line is written by hand. A reader that takes the `=` of the binding for the
+/// declaration's own finds no value for the constant and draws none of those lines, and
+/// one that refuses each start by a constant of such a type refuses the source of `git`.
+/// The case names every declaration whose source reads otherwise.
+#[test]
+fn a_constant_s_value_is_read_behind_a_type_whose_angle_brackets_hold_a_binding() {
+    let start = "    Command::new(P);";
+    let declared = |kind: &str, value: &str| {
+        format!("{kind} P: <dyn Iterator<Item = &'static str> as Iterator>::Item = \"{value}\";")
+    };
+    let source = |declaration: &str| {
+        format!("const NOTE: &str = \"python3 -V\";\n{declaration}\n\nfn run() {{\n{start}\n}}\n")
+    };
+    let mut lost = Vec::new();
+    for kind in ["const", "static"] {
+        let held = declared(kind, "/usr/bin/python3");
+        let cases = [
+            (declared(kind, "git"), Vec::new()),
+            (declared(kind, "python3"), vec![start]),
+            (held.clone(), vec![held.as_str(), start]),
+        ];
+        for (declaration, lines) in &cases {
+            if launched(&source(declaration)) != *lines {
+                lost.push(declaration.clone());
+            }
+        }
+    }
+    assert_eq!(lost, [] as [String; 0]);
+}
+
 #[test]
 fn a_script_s_text_names_the_interpreter_behind_an_exec_by_its_absolute_path() {
     for literal in [

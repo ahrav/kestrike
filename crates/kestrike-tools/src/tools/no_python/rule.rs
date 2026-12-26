@@ -734,9 +734,13 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///   that names the interpreter counts as the constant's, beside the value behind the
 ///   group. A brace of
 ///   another kind that
-///   stands in the type outside square brackets and outside such a group, as that of a
-///   const argument in `Name<{ N }>`, ends the
-///   search for the value, and a start by such a constant passes. A name that a `use` renames
+///   stands in the type outside square brackets and outside such a group ends that search.
+///   Where it ends at no literal with a `;` behind it, the value is searched a second time
+///   with each group in angle brackets passed, from a `<` to the `>` that closes it by the
+///   reading with the brackets and the arrow. The `=` of a binding, as in
+///   `<dyn Iterator<Item = &'static str> as Iterator>::Item`, and the brace of a const
+///   argument, as in `Name<{ N }>`, stand in such a group, and the value behind the type
+///   is the constant's. A name that a `use` renames
 ///   with `as` counts as the name it was brought from, also where the path of the `use` holds
 ///   a repetition of a macro's text, `$(..)` with a separator of one piece that is no
 ///   bracket, of `::` or none, and its mark: a rename inside it or behind it counts where the
@@ -838,12 +842,14 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// The pieces of the source and the lists the reader makes of them, its constants, where the
 /// search for a constant's value ends from each piece, which [`valued`] records for a source
 /// that declares one, with the `]`, `}` and `)` marks that wait for the piece that opens their
-/// group, its renamed
+/// group, and records a second time, with each group in angle brackets passed, for a source
+/// with a declaration whose value the first search finds no literal for, its renamed
 /// names, the names that hold the interpreter's, the words that may end the path of a `use`
 /// with a repetition and the stack of its open repetitions, the matching of its brackets,
-/// which [`matched`] makes for a source with a start or with a `$(` in a `use` that asks
-/// where a group ends, the piece that
-/// opens each group, for a source with a start that asks which `<` the `>` behind its
+/// which [`matched`] makes for a source with a start, with a `$(` in a `use` that asks
+/// where a group ends or with such a declaration, the piece that
+/// opens each group, for a source with such a declaration or with a start that asks which
+/// `<` the `>` behind its
 /// receiver closes, the count up to each piece of the `<` that the two readings close
 /// apart, for a source with a start behind a receiver that is no path, ahead of a list
 /// that both readings end at one `>`, the places of its
@@ -918,6 +924,28 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // Where the search for a constant's value ends from each piece, which `valued` records
     // at the first declaration: a source that declares no constant asks for none.
     let mut stops: Option<Vec<usize>> = None;
+    // Where that search ends from each piece with each group in angle brackets passed, which
+    // `valued` records over a second view of the pieces at the first declaration whose value
+    // the first search finds no literal for.
+    let mut passed: Option<Vec<usize>> = None;
+    // The piece that opens the group which each piece closes, by the reading with the brackets
+    // and the arrow, and the count of the pieces for a piece that closes none. `opening`
+    // makes it of the matching for the first reader that asks which `<` a `>` closes, and
+    // charges it to the room as the other lists are.
+    let mut openers: Option<Vec<usize>> = None;
+    let opening = |groups: &Option<Vec<[usize; 2]>>, room: &mut usize| {
+        let ends = groups.as_deref().unwrap_or_default();
+        let mut list = Vec::new();
+        for _ in 0..ends.len() {
+            kept(&mut list, ends.len(), room)?;
+        }
+        for (open, [_, behind]) in ends.iter().enumerate() {
+            if let Some(close) = behind.checked_sub(1) {
+                list[close] = open;
+            }
+        }
+        Some(list)
+    };
     // The index behind the group that the piece at `index` opens, a `<` by the count of `<`
     // and `>` alone or, as `whole`, a `<` or a bracket with the brackets and the arrow read:
     // `Some(None)` where the group never closes.
@@ -1178,20 +1206,46 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 // interpreter stands as the constant's own: the reader expands no macro, and
                 // a constant that it refused by that reading stays refused. `valued` records
                 // where the search ends from each piece, once for every constant of the
-                // source.
+                // source. Where that search finds no literal with a `;` behind it, the value
+                // is read from a second record, which `valued` makes over a view of the
+                // pieces in which each `<` that the matching closes, by its reading with the
+                // brackets and the arrow, and the `>` that closes it stand as `[` and `]`:
+                // that search passes a type's angle brackets as it passes square ones, so
+                // the `=` of a binding and the brace of a const argument inside them end
+                // none. A declaration whose first search finds a literal is read by it
+                // alone.
                 if !mark(name + 1, b':') || (mark(name + 2, b':') && !mark(name + 3, b':')) {
                     continue;
                 }
+                let kind = |index: usize| match pieces[index].1 {
+                    Piece::Mark(byte) => byte,
+                    Piece::Word(_) => b'a',
+                    Piece::Text(..) => 0,
+                };
+                let interpreter = |index: usize| text(index).is_some_and(program);
                 if stops.is_none() {
-                    let kind = |index: usize| match pieces[index].1 {
-                        Piece::Mark(byte) => byte,
-                        Piece::Word(_) => b'a',
-                        Piece::Text(..) => 0,
-                    };
-                    let named = |index: usize| text(index).is_some_and(program);
-                    stops = Some(valued(pieces.len(), kind, named, &mut room)?);
+                    stops = Some(valued(pieces.len(), kind, interpreter, &mut room)?);
                 }
-                let ends = stops.as_ref()?;
+                let mut ends = stops.as_ref()?;
+                let held = mark(ends[name], b'=')
+                    && text(ends[name] + 1).is_some()
+                    && mark(ends[name] + 2, b';');
+                if !held {
+                    if passed.is_none() {
+                        group(&mut groups, &mut room, name, true)?;
+                        if openers.is_none() {
+                            openers = Some(opening(&groups, &mut room)?);
+                        }
+                        let (closes, opens) = (groups.as_deref()?, openers.as_deref()?);
+                        let angled = |index: usize| match kind(index) {
+                            b'<' if closes[index][1] > 0 => b'[',
+                            b'>' if opens[index] < opens.len() => b']',
+                            byte => byte,
+                        };
+                        passed = Some(valued(pieces.len(), angled, interpreter, &mut room)?);
+                    }
+                    ends = passed.as_ref()?;
+                }
                 let equals = ends[name];
                 let value = equals + 1;
                 if !mark(equals, b'=') {
@@ -1290,11 +1344,6 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
             piece = behind + 2;
         }
     };
-    // The piece that opens the group which each piece closes, by the reading with the brackets
-    // and the arrow, and the count of the pieces for a piece that closes none. It is made of
-    // the matching for the first start that asks which `<` the `>` behind its receiver
-    // closes, and charged to the room as the other lists are.
-    let mut openers: Option<Vec<usize>> = None;
     // For each piece, how many `<` up to it the two readings of the matching close apart. It
     // is made of the matching for the first start that asks whether the count of `<` and `>`
     // alone reads a list as the other reading does, and charged to the room as the other
@@ -1393,17 +1442,7 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         let listed = whole != plain || plain != colons + 3;
         if listed && colons != index + 1 {
             if openers.is_none() {
-                let ends = groups.as_deref().unwrap_or_default();
-                let mut list = Vec::new();
-                for _ in 0..ends.len() {
-                    kept(&mut list, ends.len(), &mut room)?;
-                }
-                for (open, [_, behind]) in ends.iter().enumerate() {
-                    if let Some(close) = behind.checked_sub(1) {
-                        list[close] = open;
-                    }
-                }
-                openers = Some(list);
+                openers = Some(opening(&groups, &mut room)?);
             }
             let list = openers.as_deref().unwrap_or_default();
             let open = list.get(index + 1).copied().filter(|&open| {
