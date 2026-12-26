@@ -588,13 +588,11 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
     for args in [&["-h"][..], &["check", "-h"]] {
         let help = passed(finished(spawn_with_input(&mut tool(args), "")));
         let usage = "usage: activation-records [-h] {check} ...\n";
-        let option = "--partial      check the steps";
-        assert!(help.starts_with(usage) && help.contains(option), "{help}");
+        assert!(help.starts_with(usage), "{help}");
+        // The help is its usage lines, the whole of its text and the whole of the form's table.
+        let text = include_str!("../../src/tools/activation_records/help.md");
         let form = include_str!("../../src/tools/activation_records/form.md");
-        assert!(
-            help.ends_with(form),
-            "the help closes with the form's table"
-        );
+        assert!(help.ends_with(&format!("\n\n{text}\n{form}")), "{help}");
     }
     let full = || {
         let full = fs::File::options().write(true).open("/dev/full");
@@ -808,7 +806,7 @@ fn the_checkouts_runbook_marks_one_step_by_its_effect_item_and_binds_its_signers
         (runbook.steps.len(), runbook.ahead().len()),
         (headings.len(), ahead - 1)
     );
-    assert!(ahead > 1 && !runbook.slots.is_empty());
+    assert!(ahead > 1);
     // The record below is built from the reader's revision, numbers, titles and role slots, so
     // each is first held to the runbook's own lines.
     let revision = text
@@ -817,7 +815,7 @@ fn the_checkouts_runbook_marks_one_step_by_its_effect_item_and_binds_its_signers
     assert_eq!(revision, Some(runbook.revision.to_string().as_str()));
     for (number, ((_, line), step)) in (1u64..).zip(headings.iter().zip(&runbook.steps)) {
         let heading = format!("### Step {number}: {}", step.title);
-        assert_eq!((step.number, line.trim_end()), (number, heading.as_str()));
+        assert_eq!((step.number, *line), (number, heading.as_str()));
     }
     let (from, to) = (
         headings[ahead - 1].0,

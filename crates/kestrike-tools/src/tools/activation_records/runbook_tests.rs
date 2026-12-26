@@ -28,9 +28,7 @@ fn the_mark_is_read_from_the_one_effect_item_and_the_words_other_places_mark_no_
     // Carriage returns ahead of the line feeds and a missing last line feed change no reading.
     let returns = FIXTURE.replace('\n', "\r\n");
     for text in [returns.as_str(), FIXTURE.trim_end()] {
-        let other = read(text).expect("the text reads");
-        assert_eq!((other.marked, &other.slots), (9, &runbook.slots));
-        assert_eq!(other.steps[8].title, "Decide");
+        assert_eq!(read(text).as_ref(), Ok(&runbook));
     }
     // A table behind a step's heading is no header table: with the first table behind step
     // 1's heading the runbook has none, and the heading stands ahead of the header table.
@@ -235,18 +233,31 @@ fn refuses(rows: &[(&str, &str, usize, &str)]) {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// The form's check runs over the whole text ahead of any reading: a line outside the form
-/// behind the marked step is refused by its line, alone and beside a header row that gives
-/// no reading, and the same text in the form is refused by that row.
+/// The form's check runs over the whole text ahead of any reading: a line behind the marked
+/// step that leaves the form by a mark, by an inline row or by an item's indent is refused by
+/// its line, alone and beside a header row that gives no reading, and the same text in the
+/// form is refused by that row.
 #[test]
 fn a_line_outside_the_form_behind_the_marked_step_is_refused_ahead_of_any_reading() {
-    let after = "\n### Step 10: After\n\n- **Effect:** READ-ONLY\n- **Evidence:** a ~ b\n";
-    let late = format!("{FIXTURE}{after}");
-    let unnumbered = late.replace("| Revision | 4 |", "| Revision | 4a |");
-    let refusal = Err("line 85: the mark `~`".to_owned());
-    assert_eq!((read(&late), read(&unnumbered)), (refusal.clone(), refusal));
+    let unnumbered = |evidence: &str| {
+        let after = "\n### Step 10: After\n\n- **Effect:** READ-ONLY\n- **Evidence:** ";
+        let late = format!("{FIXTURE}{after}{evidence}\n");
+        let beside = late.replace("| Revision | 4 |", "| Revision | 4a |");
+        (read(&late).err(), read(&beside).err())
+    };
+    for (evidence, refusal) in [
+        ("a ~ b", "line 85: the mark `~`"),
+        ("a_b", "line 85: `_` outside a code span"),
+        (
+            "a\n   b",
+            "line 86: a further line at an indent of 3, where the text above it stands at 2",
+        ),
+    ] {
+        let refusal = Some(refusal.to_owned());
+        assert_eq!(unnumbered(evidence), (refusal.clone(), refusal));
+    }
     let row = "the header row `Revision` reads `4a`, no number";
-    assert_eq!(read(&unnumbered.replace(" ~ ", " ")), Err(row.to_owned()));
+    assert_eq!(unnumbered("a b"), (None, Some(row.to_owned())));
 }
 
 /// The page drops a row's second cell under a head of one column, so the header table's head
@@ -370,7 +381,7 @@ fn markup_in_an_effect_item_or_a_read_header_row_is_refused() {
         (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n- **2 Effect:** TWO-PERSON-REQUIRED\n", 69, UNOWNED),
         (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n- **Target_proof:** one run\n", 69, UNOWNED),
         (EFFECT_8, "trusted clock\n\n- **Effect:**  READ-ONLY\n", 68, UNOWNED),
-        ("- **Action:** read the clock's contract.", "- **Action:** read the clock's contract.\n- **Action:** read it again.", 72, "a label a second time in its step, `Action`"),
+        ("- **Evidence:** the reading.", "- **Evidence:** the reading.\n- **Action:** read it again.", 73, "a label a second time in its step, `Action`"),
         ("- **Evidence:** the signed record.", "- **Evidence:** the signed record.\n- **Evidence:** a second record.", 81, "a label a second time in its step, `Evidence`"),
         ("| Revision | 4 |", "| Revision | **4** |", 6, row),
         (repeat, "IRREVERSIBLE, **TWO-PERSON-REQUIRED** (step 9", 9, row),
@@ -506,6 +517,7 @@ fn an_indented_or_tabbed_or_other_heading_is_refused() {
         (step, "### Step 09: Decide", 74, other),
         (step, "### Step 10: Decide", 74, other),
         (step, "### Step 8: Decide", 74, other),
+        ("### Step 1: The supervisor", "### Step 2: The supervisor", 16, "a line that opens with `#` and is neither line 1 nor `### Step 1: Title` at column 1"),
         (step, "### Step 9: Decide ###", 74, text),
         (step, "### Step 9:  Decide", 74, text),
         (step, "Step 9: Decide\n---", 74, ITEMLESS),
@@ -546,6 +558,7 @@ fn a_list_item_under_a_star_a_plus_or_a_number_is_refused() {
         (last, &behind("  1. a reading\n  - a part\n  2. a proof"), 82, count),
         (last, &behind("  1. a reading\n     - a part\n  3. a proof"), 82, count),
         (last, &behind("  01. `relay-agent` signs"), 80, "a list number with a leading zero"),
+        (last, &behind("  1234567890. `relay-agent` signs"), 80, "a list number with a leading zero or more than nine digits"),
         (last, &behind("  -  `relay-agent` signs"), 80, "a list marker with other than one blank and its text behind it"),
         (last, &behind("  1."), 80, "a list marker with other than one blank and its text behind it"),
         (last, &behind("  - - `relay-agent` signs"), 80, "a heading or a second list marker behind a list marker"),
@@ -646,6 +659,7 @@ fn a_table_ahead_of_the_first_step_holds_its_heads_count_of_cells_in_each_line()
         ("| Revision | 4 |", "| Revision |", 6, &cells(1, 2)),
         ("| Revision | 4 |", "| Revision | 4 | TWO-PERSON-REQUIRED (step 8) |", 6, &cells(3, 2)),
         ("| Revision | 4 |", "|Revision|4|", 6, "a table line that is no `| cell | cell |`"),
+        ("| Revision | 4 |", "|Revision | 4 |", 6, "a table line that is no `| cell | cell |`"),
         ("| Revision | 4 |", "| Revision | 4", 6, "a table line that is no `| cell | cell |`"),
         ("| Revision | 4 |", "| Revision |  4 |", 6, "a table line that is no `| cell | cell |`"),
         ("| Revision | 4 |", "| Revision | 4 |\n| Revision | 5 |", 7, "a header row's name a second time, `Revision`"),
@@ -659,7 +673,7 @@ fn a_table_ahead_of_the_first_step_holds_its_heads_count_of_cells_in_each_line()
         ("| Status | DRAFT |", "| **Status** | DRAFT |", 7, "markup in a header row's name"),
         ("| Status | DRAFT |", "| Highest **effect** and overlays | none |", 7, "markup in a header row's name"),
         ("| Status | DRAFT |", "| Status | DRAFT |\n| Status | FINAL |", 8, "a header row's name a second time, `Status`"),
-        ("| Verification |", "| Highest effect and overlays | none |\n| Verification |", 10, "a header row's name a second time, `Highest effect and overlays`"),
+        ("| Evidence | The record", "| Highest effect and overlays | none |\n| Evidence | The record", 11, "a header row's name a second time, `Highest effect and overlays`"),
         ("| Status | DRAFT |", "| Status | [open |", 7, BRACKET),
         ("| Status | DRAFT |", "| Status |  |", 7, "a table line that is no `| cell | cell |`"),
         ("| Status | DRAFT |", "| Highest  effect and overlays | none |", 7, "two blanks in a row outside a code span"),
@@ -825,7 +839,7 @@ const fn lined(margin: bool, step: &'static str) -> [&'static str; 5] {
 /// the place's line or at that line's end, and its verdict at each of [`PLACES`], an empty one
 /// for a text that reads.
 #[rustfmt::skip]
-const TABLE: [(&str, bool, [&str; 5]); 91] = [
+const TABLE: [(&str, bool, [&str; 5]); 92] = [
     ("a\tb", false, everywhere("a tab")),
     ("caf\u{e9}", false, everywhere("a byte outside printable ASCII")),
     ("a\u{1f}b", false, everywhere("a byte outside printable ASCII")),
@@ -883,6 +897,7 @@ const TABLE: [(&str, bool, [&str; 5]); 91] = [
     ("[a](b(c)`{x}`)", false, marked_up(BRACKET)),
     ("[a](b%20c)", false, marked_up(BRACKET)),
     ("[a](x://y)", false, marked_up(BRACKET)),
+    ("[a]({b})", false, marked_up(BRACKET)),
     ("[a]()", false, marked_up(BRACKET)),
     ("[a [b](c)", false, marked_up(BRACKET)),
     ("[a][b]", false, marked_up(BRACKET)),
