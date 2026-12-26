@@ -868,10 +868,11 @@ Two readings wait on a tick that leaves a shard unread:
   sign that the volume came
   back ([the device guide](../runbooks/failover/RB-route-device.md) holds
   the whole reading). A volume that left state `error`
-  counts by that listing's judgement at once, and a loss that begins while
-  another volume counts as lost raises no page of its own, since the row
-  reads the zone's count (LOST-CARRIED in
-  `crates/kestrike/src/failover/report/status/build.rs`).
+  counts by that listing's judgement at once (LOST-CARRIED in
+  `crates/kestrike/src/failover/report/status/build.rs`). The row fires
+  again at each status whose count is above the last one read, so a loss
+  that begins while another volume counts as lost raises a page of its
+  own.
 
 The share of ticks that leave a shard unread grows with the zone. As an
 example, where each read fails independently with one chance in 1,000 and a
@@ -1545,9 +1546,10 @@ The files:
   (`generation`, `owner`, `attempts`), `exposure_us`, `overdue`,
   `unserved_us` (the time the loop has counted with nobody serving the
   shard, `null` where it holds no count: it has not judged the shard yet,
-  or 30 surveys have read it served, with none between them that read it
-  down; the count needs a source of host reports, and this service
-  installs none, so every document it writes prints `null`),
+  30 surveys have read it served, with none between them that read it
+  down, or a directory left it out since; the count needs a source of
+  host reports, and this service installs none, so every document it
+  writes prints `null`),
   `unserved_past` (whether nobody serves the shard and that time is past
   the bound of the alarm `shard-unserved`) and `class`
   (the serving class the tick's status builder counted for the shard:
