@@ -3146,7 +3146,7 @@ fn the_duties_hold_each_of_the_four_builders_whose_inputs_the_caller_gave() {
 struct Fixed(crate::storage::next_start_fixture::Composition);
 
 impl crate::host::duties::Composes for Fixed {
-    fn next_start(&self) -> crate::storage::NextStart<'_> {
+    fn next_start(&mut self) -> crate::storage::NextStart<'_> {
         self.0.start()
     }
 }

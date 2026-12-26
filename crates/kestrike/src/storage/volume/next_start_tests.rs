@@ -14,8 +14,8 @@ use super::super::ledger::EngineBudget;
 use super::super::placement::PlacementConfig;
 use super::super::portable::scripted::{ScriptedClock, TEST_EARLIEST};
 use super::super::portable::{
-    ClockContractFailure, ClockOther, ClockReason, ClockScale, PhysicalClock, ProviderCause,
-    Reading, Trust, Untrusted,
+    ClockContractFailure, ClockInput, ClockOther, ClockReason, ClockScale, PhysicalClock,
+    ProviderCause, Reading, StartReading, Trust, Untrusted,
 };
 use super::super::publish_tests::PAGE;
 use super::super::recovery::{LoadCause, LoadRefusal, MetadataOutcome, session_at};
@@ -33,8 +33,8 @@ use super::warm_sim::{
     storage_over, tenure_a_with,
 };
 use super::{
-    AttachError, NextStart, PlanMember, PlanShort, RecordShort, ServingClock, StartRefusal,
-    TickConfig, Volume,
+    AttachError, ChainMember, ChainShort, NextStart, PlanMember, PlanShort, RecordShort,
+    ServingClock, StartRefusal, TickConfig, Volume,
 };
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord};
 use crate::instrument;
@@ -64,7 +64,26 @@ pub(crate) struct Composition {
     pub(crate) limits: Option<ReservationLimits>,
     pub(crate) queue_depth: u32,
     pub(crate) intervals: usize,
+    pub(crate) reading: StartReading,
+    pub(crate) chain: Chain,
 }
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Chain {
+    pub(crate) load: (usize, usize),
+    pub(crate) overflow: (usize, usize),
+    pub(crate) depth: usize,
+}
+
+pub(crate) const READY: StartReading = StartReading {
+    sample: Some(1),
+    reading: Reading {
+        earliest: TEST_EARLIEST,
+        latest: TEST_EARLIEST + 2_000_000,
+        trust: Trust::Trusted,
+    },
+    waits: false,
+};
 
 type Serving = fn() -> Box<dyn ServingClock>;
 
@@ -110,6 +129,25 @@ impl Composition {
             limits: None,
             queue_depth: u32::from(DEPTH),
             intervals: 4,
+            reading: READY,
+            chain: Chain {
+                load: (1, 2),
+                overflow: (1, 1),
+                depth: 1,
+            },
+        }
+    }
+
+    fn index(&self) -> crate::index::IndexConfig<'_> {
+        let ratio = |(numerator, denominator)| crate::index::Ratio {
+            numerator,
+            denominator,
+        };
+        crate::index::IndexConfig {
+            load: ratio(self.chain.load),
+            overflow: ratio(self.chain.overflow),
+            depth: self.chain.depth,
+            ..index_over(&self.shards, &self.fills)
         }
     }
 
@@ -121,7 +159,7 @@ impl Composition {
     pub(crate) fn start(&self) -> NextStart<'_> {
         NextStart {
             storage: self.storage,
-            index: Some(index_over(&self.shards, &self.fills)),
+            index: Some(self.index()),
             buffers: buffer_config(&self.pools),
             depth: self.depth,
             tick: self.tick,
@@ -134,11 +172,12 @@ impl Composition {
             queue_depth: self.queue_depth,
             bounds: gate_fixture::bounds_of(self.limits.unwrap_or(gate_fixture::limits())),
             intervals: self.intervals,
+            reading: self.reading,
         }
     }
 
     pub(crate) fn storage_built(&self) -> Storage<TestPlatform> {
-        storage_over(&self.storage, &index_over(&self.shards, &self.fills))
+        storage_over(&self.storage, &self.index())
     }
 
     /// Whether `storage` and `arena` hold the values this composition plans.
@@ -785,6 +824,85 @@ fn an_index_whose_every_shard_holds_the_serving_slot_count_is_admitted_and_loads
         (c.shards, c.fills) = (vec![82], vec![4]);
     });
     assert_eq!(admitted(&raised, &written), Ok(()), "one shard of 82");
+
+    let wider = Composition::fixture(POOLS, BUDGET).changed(|c| {
+        sized(c, 83, 82);
+        (c.shards, c.fills) = (vec![64], vec![4]);
+    });
+    let held = admitted(&wider, &written);
+    assert_eq!(held, Ok(()), "one shard of the serving 64 slots under 82");
+    let partly = Composition::fixture(POOLS, BUDGET).changed(|c| {
+        sized(c, 83, 82);
+        c.shards = vec![64, 18];
+    });
+    assert_eq!(started(&partly, &written), Ok(()));
+    let limit = short(PlanMember::ShardLimit(1), 32, 18);
+    assert_eq!(
+        admitted(&partly, &written),
+        limit,
+        "one shard of two holds 64"
+    );
+}
+
+fn chain_short(
+    member: ChainMember,
+    serving: (usize, usize),
+    next: (usize, usize),
+) -> Result<(), StartRefusal> {
+    let ratio = |(numerator, denominator)| crate::index::Ratio {
+        numerator,
+        denominator,
+    };
+    Err(StartRefusal::Chain(ChainShort {
+        member,
+        serving: ratio(serving),
+        next: ratio(next),
+    }))
+}
+
+#[test]
+fn a_composition_with_less_chain_room_than_the_serving_index_is_refused_where_its_own_attach_admits_it()
+ {
+    let written = written();
+    let dense: Change = |c| c.chain.load = (9, 10);
+    let unreserved: Change = |c| c.chain.overflow = (0, 1);
+    let shallow: Change = |c| c.chain.depth = 0;
+    let one_dense: Change = |c| {
+        (c.shards, c.fills) = (vec![64], vec![4]);
+        c.chain = Chain {
+            load: (9, 10),
+            overflow: (0, 1),
+            depth: 0,
+        };
+    };
+    let one_unreserved: Change = |c| {
+        (c.shards, c.fills) = (vec![64], vec![4]);
+        c.chain.overflow = (0, 1);
+    };
+    let load = chain_short(ChainMember::Load, (1, 2), (9, 10));
+    let overflow = chain_short(ChainMember::Overflow, (1, 1), (0, 1));
+    let depth = chain_short(ChainMember::Depth, (1, 1), (0, 1));
+    for (change, refused) in [
+        (dense, load),
+        (unreserved, overflow),
+        (shallow, depth),
+        (one_dense, load),
+        (one_unreserved, overflow),
+    ] {
+        let composition = Composition::fixture(POOLS, BUDGET).changed(change);
+        assert_eq!(started(&composition, &written), Ok(()), "{refused:?}");
+        assert_eq!(admitted(&composition, &written), refused);
+        assert_eq!(refused.map_err(|refusal| refusal.stage()), Err("plan"));
+    }
+    let restated: Change = |c| c.chain.load = (2, 4);
+    let sparse: Change = |c| c.chain.load = (1, 4);
+    let reserved: Change = |c| c.chain.overflow = (3, 2);
+    let deep: Change = |c| c.chain.depth = 2;
+    for change in [restated, sparse, reserved, deep] {
+        let composition = Composition::fixture(POOLS, BUDGET).changed(change);
+        assert_eq!(started(&composition, &written), Ok(()));
+        assert_eq!(admitted(&composition, &written), Ok(()));
+    }
 }
 
 #[test]
@@ -1119,8 +1237,7 @@ fn bounded(max_uncertainty_ns: u64) -> Composition {
 }
 
 #[test]
-fn a_clock_bound_below_the_width_of_the_volume_s_last_reading_is_refused_by_the_load_s_own_reason()
-{
+fn a_clock_bound_below_the_width_of_the_start_s_own_reading_is_refused_by_the_load_s_own_reason() {
     let written = written();
     let (storage, arena) = (
         storage(1),
@@ -1130,7 +1247,12 @@ fn a_clock_bound_below_the_width_of_the_volume_s_last_reading_is_refused_by_the_
     let layout = layout();
     let source = Some(sourced(&written, &layout));
     assert_eq!(storage.clock.max_uncertainty_ns, 4_000_000);
-    read_by(&mut volume, TRUSTED);
+    let narrow = Reading {
+        latest: TEST_EARLIEST + 1_000_000,
+        ..TRUSTED
+    };
+    read_by(&mut volume, narrow);
+    assert_eq!(READY.reading, TRUSTED);
 
     let at = bounded(2_000_000);
     assert_eq!(loaded(&at, &written, TRUSTED), Load::LIVE);
@@ -1151,8 +1273,23 @@ fn a_clock_bound_below_the_width_of_the_volume_s_last_reading_is_refused_by_the_
     assert_eq!(cold, Ok(()), "a cold start runs no load");
 }
 
+fn read_as(reading: Reading, waits: bool) -> Composition {
+    Composition::fixture(POOLS, BUDGET).changed(|c| {
+        c.reading = StartReading {
+            reading,
+            waits,
+            ..READY
+        };
+    })
+}
+
+fn provider(cause: Untrusted) -> ClockReason {
+    let cause = ProviderCause::new(cause).expect("a provider cause");
+    ClockReason::Other(ClockOther::Provider(cause))
+}
+
 #[test]
-fn an_untrusted_last_reading_refuses_an_unchanged_composition_by_the_load_s_own_reason() {
+fn the_reading_of_the_start_s_own_reader_is_judged_and_the_serving_volume_s_reading_is_not() {
     let written = written();
     let (storage, arena) = (
         storage(1),
@@ -1161,43 +1298,75 @@ fn an_untrusted_last_reading_refuses_an_unchanged_composition_by_the_load_s_own_
     let (mut volume, _control) = serving(&storage, &arena, &written);
     let layout = layout();
     let source = Some(sourced(&written, &layout));
-    let fixture = Composition::fixture(POOLS, BUDGET);
-    let disrupted = Reading::untrusted(Untrusted::Disrupted);
-    let cause = ProviderCause::new(Untrusted::Disrupted).expect("a provider cause");
-    let reason = ClockReason::Other(ClockOther::Provider(cause));
-    assert_eq!(loaded(&fixture, &written, disrupted), Load::clocked(reason));
+    let stale = Reading::untrusted(Untrusted::NoWriterUpdate);
+    let reason = provider(Untrusted::NoWriterUpdate);
+    let stopped = read_as(stale, false);
+    assert_eq!(loaded(&stopped, &written, stale), Load::clocked(reason));
 
-    read_by(&mut volume, disrupted);
+    read_by(&mut volume, TRUSTED);
     let refused = StartRefusal::Clock {
         reason: Some(reason),
         width_ns: 0,
         bound_ns: 4_000_000,
     };
-    assert_eq!(volume.admit_start(&fixture.start(), source), Err(refused));
-    read_by(&mut volume, TRUSTED);
-    assert_eq!(volume.admit_start(&fixture.start(), source), Ok(()));
+    assert_eq!(volume.admit_start(&stopped.start(), source), Err(refused));
+
+    read_by(&mut volume, stale);
+    let anew = read_as(TRUSTED, false);
+    assert_eq!(loaded(&anew, &written, TRUSTED), Load::LIVE);
+    assert_eq!(volume.admit_start(&anew.start(), source), Ok(()));
+
+    let unsampled = anew.changed(|c| c.reading.sample = None);
+    let refused = StartRefusal::Clock {
+        reason: Some(ClockReason::MissingInput(ClockInput::Sample)),
+        width_ns: 2_000_000,
+        bound_ns: 4_000_000,
+    };
+    let unread = volume.admit_start(&unsampled.start(), source);
+    assert_eq!(unread, Err(refused), "a reading with no sample ahead of it");
 }
 
 #[test]
-fn with_no_reading_held_a_clock_bound_below_the_serving_one_is_refused_with_both_bounds() {
+fn a_reading_that_the_start_s_own_wait_still_covers_is_answered_awaited() {
     let written = written();
     let (storage, arena) = (
         storage(1),
         super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
     );
-    let (volume, _control) = serving(&storage, &arena, &written);
+    let (mut volume, _control) = serving(&storage, &arena, &written);
+    read_by(&mut volume, TRUSTED);
     let layout = layout();
     let source = Some(sourced(&written, &layout));
-    let admit = |bound: u64| volume.admit_start(&bounded(bound).start(), source);
-    assert_eq!(admit(4_000_000), Ok(()));
-    assert_eq!(admit(5_000_000), Ok(()));
-    let refused = StartRefusal::Uncertainty {
-        serving: 4_000_000,
-        next: 3_999_999,
+    let unsynchronized = Reading::untrusted(Untrusted::Unknown);
+    let wide = Reading {
+        latest: TEST_EARLIEST + 5_000_000,
+        ..TRUSTED
     };
-    assert_eq!(admit(3_999_999), Err(refused));
-    assert_eq!(refused.stage(), "plan");
-    let cold = volume.admit_start(&bounded(3_999_999).start(), None);
+    let width = ClockReason::Contract(ClockContractFailure::WidthExceeded);
+    for (reading, reason, width_ns) in [
+        (unsynchronized, provider(Untrusted::Unknown), 0),
+        (wide, width, 5_000_000),
+    ] {
+        let awaited = StartRefusal::Awaited {
+            reason: Some(reason),
+            width_ns,
+            bound_ns: 4_000_000,
+        };
+        let waiting = read_as(reading, true);
+        assert_eq!(volume.admit_start(&waiting.start(), source), Err(awaited));
+        assert_eq!(awaited.stage(), "load");
+        let ended = StartRefusal::Clock {
+            reason: Some(reason),
+            width_ns,
+            bound_ns: 4_000_000,
+        };
+        let over = read_as(reading, false);
+        assert_eq!(volume.admit_start(&over.start(), source), Err(ended));
+    }
+    let ready = read_as(TRUSTED, true);
+    let admitted = volume.admit_start(&ready.start(), source);
+    assert_eq!(admitted, Ok(()), "a reading the load takes ends the wait");
+    let cold = volume.admit_start(&read_as(unsynchronized, true).start(), None);
     assert_eq!(cold, Ok(()), "a cold start runs no load");
 }
 

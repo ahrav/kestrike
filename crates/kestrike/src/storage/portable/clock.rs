@@ -104,6 +104,13 @@ impl Reading {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StartReading {
+    pub sample: Option<u64>,
+    pub reading: Reading,
+    pub waits: bool,
+}
+
 /// The seal that keeps every provider inside this crate: the volume reads exactly one provider kind in production.
 pub(crate) mod sealed {
     pub trait Sealed {}

@@ -99,10 +99,20 @@ use crate::storage::checkpoint::{self, PossiblyNamed, WriteRefused};
 use crate::storage::store::{Outgoing, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{Disk, NextStart, Platform, StartRefusal};
 
-/// `next_start` returns the composition the host's next start attaches under, as it stands at the call.
+/// `next_start` returns the composition the host's next start attaches under, as it stands at the call. Each
+/// implementation supplies `NextStart::reading` for the host's next start.
 pub trait Composes {
-    fn next_start(&self) -> NextStart<'_>;
+    fn next_start(&mut self) -> NextStart<'_>;
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Admission {
+    Admitted,
+    Awaited,
+    Refused,
+}
+
+const AWAIT_US: u64 = 10_000;
 
 /// The capture pass a roll asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +129,7 @@ pub(super) struct Roll {
     roll_deadline: Option<Deadline>,
     planned: Option<Planned>,
     pub(super) start_at: u64,
+    ask_at: u64,
     attempt: u64,
     pub(super) capture: Option<Asked>,
     pub(super) published: Option<Published>,
@@ -170,6 +181,7 @@ impl Roll {
             roll_deadline: None,
             planned: None,
             start_at: 0,
+            ask_at: 0,
             attempt: 0,
             capture: None,
             published: None,
@@ -271,17 +283,16 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
 
     fn admits<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
-        owner: &mut Owner<'_, 'a, '_, P, D, T>,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
         record: Option<&ShardRecord>,
-    ) -> bool {
-        let Some(next) = self.composing.as_deref() else {
-            return true;
-        };
+    ) -> Admission {
         let shaped = self.shaped;
+        let Some(next) = self.composing.as_deref_mut() else {
+            return Admission::Admitted;
+        };
         let admitted = match record {
             // `next_start` is the composition's code: an unwind inside it refuses the restart.
             Some(record) => crate::storage::contain(|| {
-                owner.read_clock();
                 let start = NextStart {
                     shaped,
                     ..next.next_start()
@@ -292,7 +303,11 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             None => Err(StartRefusal::Unsized),
         };
         self.start_refused = admitted.err();
-        admitted.is_ok()
+        match admitted {
+            Ok(()) => Admission::Admitted,
+            Err(StartRefusal::Awaited { .. }) => Admission::Awaited,
+            Err(_) => Admission::Refused,
+        }
     }
 
     /// Which builders these duties were built through, in the order capture policy, roll cap, request intake and
@@ -706,8 +721,20 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 return None;
             }
             let step = match step {
-                Step::StopFills if !transfers(&planned) && !self.admits(owner, Some(&record)) => {
-                    Step::Resume(Resume::Store)
+                Step::StopFills if !transfers(&planned) => {
+                    if now < roll.ask_at {
+                        return None;
+                    }
+                    match self.admits(owner, Some(&record)) {
+                        Admission::Admitted => step,
+                        // The request stays accepted and keeps its attempt count while it awaits another
+                        // admission check.
+                        Admission::Awaited => {
+                            roll.ask_at = now.saturating_add(AWAIT_US);
+                            return None;
+                        }
+                        Admission::Refused => Step::Resume(Resume::Store),
+                    }
                 }
                 step => step,
             };
@@ -717,8 +744,13 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         }
         // A bound roll registers with the tenure's one ledger when it starts.
         let deadline = roll.roll_deadline?;
-        if !self.admits(owner, roll.viewed.as_ref()) {
-            roll.start_at = now.saturating_add(self.periods.view_us);
+        let retry_us = match self.admits(owner, roll.viewed.as_ref()) {
+            Admission::Admitted => None,
+            Admission::Awaited => Some(AWAIT_US),
+            Admission::Refused => Some(self.periods.view_us),
+        };
+        if let Some(retry_us) = retry_us {
+            roll.start_at = now.saturating_add(retry_us);
             return None;
         }
         let ledger = roll
@@ -901,7 +933,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 if step == Step::Withdraw(Then::Restart) {
                     let read = roll.certified_read.as_ref().or(self.read.as_ref());
                     let record = read.map(|read| *read.value());
-                    if !self.admits(owner, record.as_ref()) {
+                    if self.admits(owner, record.as_ref()) != Admission::Admitted {
                         return self.perform(roll, Step::Resume(Resume::Store), owner, now);
                     }
                 }

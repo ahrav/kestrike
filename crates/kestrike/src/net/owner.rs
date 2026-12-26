@@ -4489,32 +4489,30 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         (self.coverage.as_ref()).is_some_and(|fencing| fencing.coverage().is_some())
     }
 
-    pub(crate) fn read_clock(&mut self) {
-        self.volume.read_clock();
-    }
-
     pub(crate) fn admit_restart(
         &self,
         next: &crate::storage::NextStart<'_>,
         record: &crate::failover::records::ShardRecord,
     ) -> Result<(), crate::storage::StartRefusal> {
+        use crate::storage::StartRefusal;
         let coverage = (self.coverage.as_ref()).and_then(Fencing::successor_bytes);
-        (self.volume).admit_restart(next, record, coverage)?;
+        let awaited = match (self.volume).admit_restart(next, record, coverage) {
+            Err(awaited @ StartRefusal::Awaited { .. }) => Err(awaited),
+            admitted => Ok(admitted?),
+        };
         let serving = (self.coverage.as_ref()).map(Fencing::interval_bound);
         if let Some(serving) = serving.filter(|serving| next.intervals.max(1) < *serving) {
-            return Err(crate::storage::StartRefusal::Plan(
-                crate::storage::PlanShort {
-                    member: crate::storage::PlanMember::Intervals,
-                    serving: serving as u64,
-                    next: next.intervals.max(1) as u64,
-                },
-            ));
+            return Err(StartRefusal::Plan(crate::storage::PlanShort {
+                member: crate::storage::PlanMember::Intervals,
+                serving: serving as u64,
+                next: next.intervals.max(1) as u64,
+            }));
         }
         match next.storage.reader_limit {
-            0 => Err(crate::storage::StartRefusal::Register(
+            0 => Err(StartRefusal::Register(
                 crate::storage::RegisterError::ReaderLimit,
             )),
-            _ => Ok(()),
+            _ => awaited,
         }
     }
 

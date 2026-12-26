@@ -37,7 +37,7 @@ use super::super::init::{InitError, StorageCharges};
 use super::super::ledger::EngineBudget;
 use super::super::mapping::Region;
 use super::super::os::Platform;
-use super::super::portable::{ClockContract, ClockReason, ClockScale, PhysicalClock};
+use super::super::portable::{ClockContract, ClockReason, ClockScale, PhysicalClock, StartReading};
 use super::super::recovery::{LoadLimits, MetadataOutcome};
 use super::super::register::RegisterError;
 use super::ServingClock;
@@ -47,7 +47,7 @@ use super::config::{AttachError, TickConfig};
 use super::helpers::contain;
 use super::warm::Sourced;
 use crate::failover::bounds::Bounds;
-use crate::index::{GeometryError, IndexConfig, ValidatedIndex};
+use crate::index::{GeometryError, IndexConfig, Ratio, ValidatedIndex};
 
 /// A start validates these configurations and passes the attach inputs to [`Volume::attach`].
 #[derive(Clone, Copy)]
@@ -72,6 +72,7 @@ pub struct NextStart<'c> {
     pub bounds: Bounds,
     /// `intervals` bounds the number of intervals per key on a coverage page; 0 counts as 1.
     pub intervals: usize,
+    pub reading: StartReading,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,6 +203,56 @@ pub struct RecordShort {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChainMember {
+    /// `IndexConfig::load`.
+    Load,
+    /// `IndexConfig::overflow`.
+    Overflow,
+    /// `IndexConfig::depth`, over a denominator of 1.
+    Depth,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChainShort {
+    pub member: ChainMember,
+    pub serving: Ratio,
+    pub next: Ratio,
+}
+
+impl ChainShort {
+    fn between(serving: Option<&ValidatedIndex>, next: Option<&ValidatedIndex>) -> Option<Self> {
+        let (serving, next) = (serving?, next?);
+        let above = |left: Ratio, right: Ratio| {
+            let cross = |a: Ratio, b: Ratio| (a.numerator as u128) * (b.denominator as u128);
+            cross(left, right) > cross(right, left)
+        };
+        let depth = |index: &ValidatedIndex| Ratio {
+            numerator: index.depth(),
+            denominator: 1,
+        };
+        let short = |member, serving, next, holds: bool| {
+            (!holds).then_some(Self {
+                member,
+                serving,
+                next,
+            })
+        };
+        let load = (serving.load(), next.load());
+        let overflow = (serving.overflow(), next.overflow());
+        let depth = (depth(serving), depth(next));
+        short(ChainMember::Load, load.0, load.1, !above(load.1, load.0))
+            .or_else(|| {
+                let holds = !above(overflow.0, overflow.1);
+                short(ChainMember::Overflow, overflow.0, overflow.1, holds)
+            })
+            .or_else(|| {
+                let holds = depth.1.numerator >= depth.0.numerator;
+                short(ChainMember::Depth, depth.0, depth.1, holds)
+            })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartRefusal {
     Config(ConfigError),
     Index(GeometryError),
@@ -210,6 +261,7 @@ pub enum StartRefusal {
     Shape(ShapeRefusal),
     Attach(AttachError),
     Plan(PlanShort),
+    Chain(ChainShort),
     /// `PastCap` reports that `suffix::past_cap` holds for the start's slot count under the bound layout's entry
     /// cap.
     PastCap {
@@ -220,16 +272,19 @@ pub enum StartRefusal {
         serving: ClockScale,
         next: ClockScale,
     },
-    /// The warm load rejects the volume's last reading under the start's clock contract. `reason` is the load's
-    /// reason, `width_ns` the reading's width and `bound_ns` the contract's `max_uncertainty_ns`.
+    /// `Clock` reports that `warm::clock_verdict` refused `NextStart::reading` under the start's clock contract
+    /// while `reading.waits` was false. `reason` is the load's reason, `width_ns` the reading's width and
+    /// `bound_ns` the contract's `max_uncertainty_ns`.
     Clock {
         reason: Option<ClockReason>,
         width_ns: u64,
         bound_ns: u64,
     },
-    Uncertainty {
-        serving: u64,
-        next: u64,
+    /// `Awaited` carries the members of `Clock` for a refused reading whose `waits` was true.
+    Awaited {
+        reason: Option<ClockReason>,
+        width_ns: u64,
+        bound_ns: u64,
     },
     Record(RecordShort),
     /// `Named` reports that `restart::layout_holds` rejected the restart record under the bound layout.
@@ -256,13 +311,10 @@ impl StartRefusal {
             Self::Shape(_) | Self::Attach(_) | Self::Unsized | Self::Stopped | Self::Unwound => {
                 "attach"
             }
-            Self::Plan(_)
-            | Self::PastCap { .. }
-            | Self::Scale { .. }
-            | Self::Uncertainty { .. } => "plan",
+            Self::Plan(_) | Self::Chain(_) | Self::PastCap { .. } | Self::Scale { .. } => "plan",
             Self::Record(_) => "record",
             Self::Named | Self::PageCap => "shard-record",
-            Self::Load(_) | Self::Clock { .. } => "load",
+            Self::Load(_) | Self::Clock { .. } | Self::Awaited { .. } => "load",
         }
     }
 }
@@ -388,53 +440,51 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if let Some(short) = PlanShort::shards(serving.index, composed.index, serving.slot_count) {
             return Err(StartRefusal::Plan(short));
         }
+        if let Some(short) = ChainShort::between(serving.index, composed.index) {
+            return Err(StartRefusal::Chain(short));
+        }
         if serving.clock.scale != composed.clock.scale {
             return Err(StartRefusal::Scale {
                 serving: serving.clock.scale,
                 next: composed.clock.scale,
             });
         }
-        if source.is_some() {
-            self.clock_admits(&serving.clock, &composed.clock)?;
-        }
-        // `max_units` bounds the largest record the next start must accommodate.
         let next_units = composed.largest.units(0);
-        match super::warm::fits_largest(self.max_units, next_units) {
-            true => Ok(()),
-            false => Err(StartRefusal::Record(RecordShort {
+        if !super::warm::fits_largest(self.max_units, next_units) {
+            return Err(StartRefusal::Record(RecordShort {
                 serving_units: u64::from(self.max_units),
                 next_units,
                 serving_bytes: self.storage.payload_cap() as u64,
                 next_bytes: (config.metadata_cap() as u64).saturating_add(config.body_cap() as u64),
-            })),
+            }));
+        }
+        match source {
+            Some(_) => clock_admits(&composed.clock, &next.reading),
+            None => Ok(()),
         }
     }
+}
 
-    /// # Errors
-    ///
-    /// `Clock` when the volume holds a reading that `warm::clock_verdict` refuses under `next`. `Uncertainty`
-    /// when the volume holds no reading and `next.max_uncertainty_ns` is below `serving.max_uncertainty_ns`.
-    fn clock_admits(
-        &self,
-        serving: &ClockContract,
-        next: &ClockContract,
-    ) -> Result<(), StartRefusal> {
-        let Some((reading, sample)) = self.clock.held() else {
-            let bounds = (serving.max_uncertainty_ns, next.max_uncertainty_ns);
-            return match bounds.1 < bounds.0 {
-                true => Err(StartRefusal::Uncertainty {
-                    serving: bounds.0,
-                    next: bounds.1,
-                }),
-                false => Ok(()),
-            };
-        };
-        super::warm::clock_verdict(next, &(sample, reading)).map_err(|withheld| {
-            StartRefusal::Clock {
-                reason: ClockReason::of(withheld, &reading),
-                width_ns: reading.latest.saturating_sub(reading.earliest),
-                bound_ns: next.max_uncertainty_ns,
-            }
-        })
-    }
+fn clock_admits(next: &ClockContract, read: &StartReading) -> Result<(), StartRefusal> {
+    let reading = read.reading;
+    let Err(withheld) = super::warm::clock_verdict(next, &(read.sample, reading)) else {
+        return Ok(());
+    };
+    let (reason, width_ns, bound_ns) = (
+        ClockReason::of(withheld, &reading),
+        reading.latest.saturating_sub(reading.earliest),
+        next.max_uncertainty_ns,
+    );
+    Err(match read.waits {
+        true => StartRefusal::Awaited {
+            reason,
+            width_ns,
+            bound_ns,
+        },
+        false => StartRefusal::Clock {
+            reason,
+            width_ns,
+            bound_ns,
+        },
+    })
 }

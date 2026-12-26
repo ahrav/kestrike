@@ -29,7 +29,7 @@ struct Next {
 }
 
 impl crate::host::duties::Composes for Next {
-    fn next_start(&self) -> NextStart<'_> {
+    fn next_start(&mut self) -> NextStart<'_> {
         CHECKS.with(|checks| checks.borrow_mut().push(NOW.get()));
         self.all[self.at.get()].start()
     }
@@ -756,7 +756,7 @@ fn an_admitted_restart_runs_on_through_a_bring_up_under_its_own_composition_to_h
 }
 
 #[test]
-fn a_next_clock_bound_below_the_volume_clock_s_width_is_refused_where_its_own_start_holds_on_the_clock()
+fn a_next_clock_bound_below_the_width_of_the_next_start_s_reading_is_refused_where_its_own_start_holds_on_the_clock()
  {
     use crate::host::serve::loop_tests::staged_over_on;
     let refused = StartRefusal::Clock {
@@ -778,9 +778,11 @@ fn a_next_clock_bound_below_the_volume_clock_s_width_is_refused_where_its_own_st
     assert!(text.contains("Unloadable(Unrestorable)"), "{text}");
 }
 
+use crate::storage::next_start_fixture::READY;
 use crate::storage::portable::scripted::TEST_EARLIEST;
 use crate::storage::portable::{
-    ClockContractFailure, ClockOther, ClockReason, ProviderCause, Reading, Trust, Untrusted,
+    ClockContractFailure, ClockOther, ClockReason, ProviderCause, Reading, StartReading, Trust,
+    Untrusted,
 };
 
 const WIDE: Reading = Reading {
@@ -791,56 +793,199 @@ const WIDE: Reading = Reading {
 
 const DISRUPTED: Reading = Reading::untrusted(Untrusted::Disrupted);
 
-fn clocked(reading: Reading) -> StartRefusal {
-    let reason = match reading.trust {
+const STOPPED: Reading = Reading::untrusted(Untrusted::NoWriterUpdate);
+
+const UNSYNCHRONIZED: Reading = Reading::untrusted(Untrusted::Unknown);
+
+fn reason_of(reading: Reading) -> ClockReason {
+    match reading.trust {
         Trust::Trusted => ClockReason::Contract(ClockContractFailure::WidthExceeded),
         Trust::Untrusted(cause) => ClockReason::Other(ClockOther::Provider(
             ProviderCause::new(cause).expect("a provider cause"),
         )),
-    };
+    }
+}
+
+fn clocked(reading: Reading) -> StartRefusal {
     StartRefusal::Clock {
-        reason: Some(reason),
+        reason: Some(reason_of(reading)),
         width_ns: reading.latest - reading.earliest,
         bound_ns: hosted().storage.volume.clock.max_uncertainty_ns,
     }
 }
 
-#[test]
-fn a_requested_restart_is_refused_while_the_volume_clock_reads_what_the_next_load_refuses() {
+fn awaited(reading: Reading) -> StartRefusal {
+    StartRefusal::Awaited {
+        reason: Some(reason_of(reading)),
+        width_ns: reading.latest - reading.earliest,
+        bound_ns: hosted().storage.volume.clock.max_uncertainty_ns,
+    }
+}
+
+fn read_as(reading: Reading, waits: bool) -> Composition {
+    hosted().changed(|composition| {
+        composition.reading = StartReading {
+            reading,
+            waits,
+            ..READY
+        };
+    })
+}
+
+fn held_under(left: &Requested, reading: Reading) {
     use crate::host::serve::loop_tests::staged_reading_on;
     use crate::storage::{LoadRefusal, MetadataOutcome};
+    let volume = left.volume.clone();
+    let short = staged_reading_on(volume, left.registry.clone(), reading, |staged| {
+        staged.err()
+    });
+    let outcome = short.and_then(|(_, outcome)| outcome);
+    let unrestorable = MetadataOutcome::Unloadable(LoadRefusal::Unrestorable);
+    assert_eq!(outcome, Some(unrestorable), "{reading:?}");
+}
+
+#[test]
+fn a_requested_restart_is_refused_where_the_next_start_s_reader_finds_the_clock_daemon_stopped() {
+    refused_before_any_drain(read_as(STOPPED, false), clocked(STOPPED));
+
+    let (left, _) = composed(restart_request, vec![hosted()], &Rc::default(), |_| {});
+    assert_eq!(bindings(), [Binding::Accept]);
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+    held_under(&left, STOPPED);
+}
+
+#[test]
+fn a_requested_restart_is_admitted_where_the_segment_was_made_anew_behind_the_serving_reader() {
+    use crate::host::serve::loop_tests::staged_over_on;
+    let (left, kept) = with_cell(&CLOCK_READS, Some(STOPPED), || {
+        composed(restart_request, vec![hosted()], &Rc::default(), |_| {})
+    });
+    assert_eq!(bindings(), [Binding::Accept]);
+    assert_eq!(kept.refused.get(), None);
+    assert_eq!(left.resumed, None);
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+    assert_eq!(left.status, Some(ExitStatus::Restarting(Restart::Planned)));
+    let volume = left.volume.clone();
+    let served = staged_over_on(volume, left.registry.clone(), UNCHANGED, served);
+    let all = Served {
+        warm: true,
+        hits: 4,
+        others: 0,
+    };
+    assert_eq!(served, all);
+}
+
+#[derive(Default)]
+struct Waited {
+    turns: Cell<u32>,
+    drained: Cell<bool>,
+    closed: Cell<bool>,
+}
+
+fn waiting(
+    request: (Request, Deliver),
+    compositions: Vec<Composition>,
+    setup: impl FnOnce(&mut TestDuties<'_>),
+    switch_at: Option<usize>,
+) -> (Requested, Rc<Kept>, Rc<Waited>, Vec<u64>) {
+    CHECKS.with(|checks| checks.borrow_mut().clear());
+    let at = Rc::new(Cell::new(0));
+    let switch = Rc::clone(&at);
+    let waited = Rc::new(Waited::default());
+    let seen = Rc::clone(&waited);
+    let expected = awaited(UNSYNCHRONIZED);
+    let (left, kept) = composed_with(request, compositions, &at, setup, move |slot| {
+        let duties = slot.as_ref().expect("the harness keeps its duties");
+        if duties.start_refused() == Some(expected) {
+            seen.turns.set(seen.turns.get() + 1);
+            seen.drained
+                .set(seen.drained.get() || crate::net::owner_drain_tests::drains_begun() > 0);
+        }
+        let checks = CHECKS.with(|checks| checks.borrow().len());
+        if switch_at.is_some_and(|after| checks >= after) {
+            switch.set(1);
+        }
+    });
+    let checks = CHECKS.with(|checks| checks.borrow().clone());
+    (left, kept, waited, checks)
+}
+
+#[test]
+fn a_requested_restart_waits_with_the_tenure_serving_while_a_clock_daemon_started_ten_seconds_ago_synchronizes()
+ {
+    let unsynchronized = read_as(UNSYNCHRONIZED, true);
+    let (left, kept, waited, checks) = waiting(
+        (restart_request, at_open),
+        vec![unsynchronized, hosted()],
+        |_| {},
+        Some(3),
+    );
+    assert_eq!(bindings(), [Binding::Accept]);
+    assert!(
+        waited.turns.get() >= 200,
+        "{} turns under the awaited reading",
+        waited.turns.get()
+    );
+    assert!(!waited.drained.get(), "a drain began under the wait");
+    for pair in checks[..3].windows(2) {
+        assert!(pair[1] - pair[0] >= 10_000, "{checks:?}");
+    }
+    assert_eq!(kept.refused.get(), Some(awaited(UNSYNCHRONIZED)));
+    assert_eq!(kept.begun.get(), Some(0), "a drain begun inside the wait");
+    assert_eq!(left.resumed, None, "the wait resumed the request");
+    assert_eq!(left.started, Some(ExitKind::Restart));
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+    assert_eq!(left.status, Some(ExitStatus::Restarting(Restart::Planned)));
+}
+
+#[test]
+fn a_requested_restart_whose_reader_s_wait_ends_with_no_trusted_reading_resumes_before_any_drain() {
+    let control = unrequested();
+    let waits = read_as(UNSYNCHRONIZED, true);
+    let ended = read_as(UNSYNCHRONIZED, false);
+    let (left, kept, waited, _) = with_cell(&FILL_AFTER_RESUME, true, || {
+        waiting(
+            (restart_request, at_open),
+            vec![waits, ended],
+            |_| {},
+            Some(3),
+        )
+    });
+    assert_eq!(bindings(), [Binding::Accept]);
+    assert!(waited.turns.get() >= 200 && !waited.drained.get());
+    assert_eq!(kept.refused.get(), Some(clocked(UNSYNCHRONIZED)));
+    assert_eq!(left.resumed, Some(Resume::Store));
+    assert!(!left.drained && !kept.drained.get(), "a drain stage");
+    assert!(left.admission_open && left.session_kept);
+    assert_eq!(left.filled, Some(true));
+    assert_eq!(left.exit, Exit::Stopped);
+    assert_eq!(tenure_of(&left.record), tenure_of(&control.record));
+}
+
+#[test]
+fn a_requested_restart_is_refused_while_the_next_start_s_reader_reads_what_its_load_refuses() {
     for reading in [WIDE, DISRUPTED] {
-        with_cell(&CLOCK_READS, Some(reading), || {
-            refused_before_any_drain(hosted(), clocked(reading));
-        });
+        refused_before_any_drain(read_as(reading, false), clocked(reading));
 
         let (left, _) = composed(restart_request, vec![hosted()], &Rc::default(), |_| {});
         assert_eq!(bindings(), [Binding::Accept]);
         assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
-        let volume = left.volume.clone();
-        let short = staged_reading_on(volume, left.registry.clone(), reading, |staged| {
-            staged.err()
-        });
-        let outcome = short.and_then(|(_, outcome)| outcome);
-        let unrestorable = MetadataOutcome::Unloadable(LoadRefusal::Unrestorable);
-        assert_eq!(outcome, Some(unrestorable), "{reading:?}");
+        held_under(&left, reading);
     }
 }
 
 #[test]
-fn a_bound_roll_starts_no_drain_while_the_volume_clock_reads_what_the_next_load_refuses() {
+fn a_bound_roll_starts_no_drain_while_the_next_start_s_reader_reads_what_its_load_refuses() {
     let due = |duties: &mut TestDuties<'_>| duties.roll_due = true;
-    for reading in [WIDE, DISRUPTED] {
-        let (left, kept) = with_cell(&CLOCK_READS, Some(reading), || {
-            with_cell(&STOP_AT, Some(600), || {
-                composed_with(
-                    (restart_request, never),
-                    vec![hosted()],
-                    &Rc::default(),
-                    due,
-                    |_| {},
-                )
-            })
+    for reading in [STOPPED, WIDE, DISRUPTED] {
+        let (left, kept) = with_cell(&STOP_AT, Some(600), || {
+            composed_with(
+                (restart_request, never),
+                vec![read_as(reading, false)],
+                &Rc::default(),
+                due,
+                |_| {},
+            )
         });
         assert_eq!(kept.refused.get(), Some(clocked(reading)), "{reading:?}");
         assert_eq!((left.started, left.resumed), (None, None), "{reading:?}");
@@ -852,22 +997,52 @@ fn a_bound_roll_starts_no_drain_while_the_volume_clock_reads_what_the_next_load_
 }
 
 #[test]
-fn a_volume_clock_that_turns_between_the_check_and_the_stop_resumes_the_restart_at_the_withdrawal()
+fn a_bound_roll_waits_under_an_awaited_reading_and_starts_in_the_same_tenure_once_it_reads_trusted()
 {
+    let due = |duties: &mut TestDuties<'_>| duties.roll_due = true;
+    let unsynchronized = read_as(UNSYNCHRONIZED, true);
+    let (left, kept, waited, checks) = waiting(
+        (restart_request, never),
+        vec![unsynchronized, hosted()],
+        due,
+        Some(3),
+    );
+    assert!(waited.turns.get() >= 200 && !waited.drained.get());
+    for pair in checks[..3].windows(2) {
+        assert!(pair[1] - pair[0] >= 10_000, "{checks:?}");
+    }
+    assert_eq!(kept.refused.get(), Some(awaited(UNSYNCHRONIZED)));
+    assert_eq!(left.resumed, None);
+    assert!(matches!(left.started, Some(ExitKind::Roll { .. })));
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+}
+
+#[test]
+fn a_next_start_s_reading_that_turns_between_the_check_and_the_stop_resumes_the_restart_at_the_withdrawal()
+ {
     let control = unrequested();
-    for reading in [WIDE, DISRUPTED] {
-        let (left, kept) = with_cell(&CLOCK_READS, None, || {
-            with_cell(&FILL_AFTER_RESUME, true, || {
-                composed(restart_request, vec![hosted()], &Rc::default(), |slot| {
-                    let duties = slot.as_ref().expect("the harness keeps its duties");
-                    if duties.planned_state() == Some(crate::failover::planned::State::Sealed) {
-                        CLOCK_READS.with(|cell| cell.set(Some(reading)));
-                    }
-                })
+    for turned in [
+        read_as(WIDE, false),
+        read_as(DISRUPTED, false),
+        read_as(UNSYNCHRONIZED, true),
+    ] {
+        let reading = turned.reading;
+        let at = Rc::new(Cell::new(0));
+        let switch = Rc::clone(&at);
+        let (left, kept) = with_cell(&FILL_AFTER_RESUME, true, || {
+            composed(restart_request, vec![hosted(), turned], &at, move |slot| {
+                let duties = slot.as_ref().expect("the harness keeps its duties");
+                if duties.planned_state() == Some(crate::failover::planned::State::Sealed) {
+                    switch.set(1);
+                }
             })
         });
+        let refused = match reading.waits {
+            true => awaited(reading.reading),
+            false => clocked(reading.reading),
+        };
         assert_eq!(bindings(), [Binding::Accept], "{reading:?}");
-        assert_eq!(kept.refused.get(), Some(clocked(reading)), "{reading:?}");
+        assert_eq!(kept.refused.get(), Some(refused), "{reading:?}");
         assert!(
             left.drained && kept.begun.get().is_some_and(|begun| begun >= 1),
             "{reading:?}: the first admission passed and the restart drained"
@@ -881,4 +1056,107 @@ fn a_volume_clock_that_turns_between_the_check_and_the_stop_resumes_the_restart_
         assert_eq!((left.commands_after, left.medium_after), (None, None));
         assert_eq!(tenure_of(&left.record), tenure_of(&control.record));
     }
+}
+
+fn least_budget(
+    owner: &crate::host::serve::loop_tests::TestOwner<'_>,
+    record: &ShardRecord,
+) -> usize {
+    let admitted = |budget: usize| {
+        let next = Composition::over(specs_with((16, BUFFER), (9, BUFFER), 4096, 2), budget)
+            .changed(|composition| {
+                composition.limits = Some(crate::storage::gate_fixture::limits());
+            });
+        owner.admit_restart(&next.start(), record).is_ok()
+    };
+    let (mut refused, mut least) = (0_usize, 1_usize << 26);
+    assert!(admitted(least) && !admitted(refused));
+    while least - refused > 1 {
+        let middle = refused + (least - refused) / 2;
+        match admitted(middle) {
+            true => least = middle,
+            false => refused = middle,
+        }
+    }
+    least
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Priced {
+    successor: usize,
+    heap: usize,
+    least: usize,
+}
+
+#[test]
+fn the_owner_s_admission_prices_the_successor_s_coverage_table_and_not_the_serving_heap() {
+    use super::super::cover_tests::{entry, hold, key_on, pages};
+    const HELD: usize = 14;
+    let seen = Rc::new((
+        Cell::new(None::<Priced>),
+        Cell::new(0_usize),
+        Cell::new(None::<Priced>),
+    ));
+    let probe = Rc::clone(&seen);
+    let left = probed(
+        move |turn: Turn<'_, '_>| {
+            let Some(record) = turn.duties.read.as_ref().map(|read| *read.value()) else {
+                return;
+            };
+            if turn.duties.open() != super::super::Open::Opened || probe.2.get().is_some() {
+                return;
+            }
+            let priced = |owner: &mut crate::host::serve::loop_tests::TestOwner<'_>| {
+                let fencing = owner.coverage_mut().expect("the fencing");
+                let successor = fencing.successor_bytes().expect("a complete coverage");
+                let heap = fencing.coverage().expect("a complete coverage");
+                Priced {
+                    successor,
+                    heap: heap.heap_bytes(),
+                    least: least_budget(owner, &record),
+                }
+            };
+            if probe.0.get().is_none() {
+                probe.0.set(Some(priced(turn.owner)));
+            }
+            if turn.owner.held_invalidations() > 0 || turn.duties.paging {
+                return;
+            }
+            let held = probe.1.get();
+            if held < HELD {
+                let pages = pages(turn.owner);
+                hold(turn.owner, entry(key_on(0, pages, held)));
+                probe.1.set(held + 1);
+                return;
+            }
+            probe.2.set(Some(priced(turn.owner)));
+        },
+        || {
+            with_cell(&STOP_AT, Some(4_000), || {
+                requested_with(
+                    (warm(), restart_request, never),
+                    Answer::Commit,
+                    Built::BOTH,
+                    super::super::roll_tests::deadline(),
+                    |_| {},
+                    |_| {},
+                )
+            })
+        },
+    );
+    assert_eq!(left.exit, Exit::Stopped);
+    let before = seen
+        .0
+        .get()
+        .expect("the admission ran over the empty table");
+    let after = (seen.2.get()).expect("each INVALIDATE's page write was acknowledged");
+    assert_ne!(
+        after.successor, after.heap,
+        "premise: single adds leave another heap than a table built afresh"
+    );
+    assert_eq!(
+        after.least - before.least,
+        after.successor - before.successor,
+        "{before:?} to {after:?}"
+    );
 }

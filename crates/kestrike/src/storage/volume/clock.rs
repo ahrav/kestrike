@@ -36,10 +36,6 @@ impl Clock {
             self.report.last_trusted_at = after;
         }
     }
-
-    pub(super) fn held(&self) -> Option<(Reading, Option<u64>)> {
-        self.pair
-    }
 }
 
 impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
@@ -79,14 +75,6 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                 PortableExpiry::ABSENT
             }
         }
-    }
-
-    /// Publications reuse the provider reading and its following monotonic sample when `pair_serves` measures a
-    /// sample age less than `PAIR_NS`.
-    pub(crate) fn read_clock(&mut self) {
-        let (reading, sample) = self.sample_clock();
-        self.clock.pair = Some((reading, sample));
-        self.clock.note(&reading, sample);
     }
 
     /// Sampling before the provider reading keeps a recovered deadline's start at or before the reading's physical instant.
