@@ -89,7 +89,7 @@
   "quint/tenure_fixtures.py": "62a9385853acef3664fb03952a1a6846fe038208",
   "quint/visit.qnt": "f760bfd56a37c065d28ae0d4f1f27a6684e1c97a",
   "quint/visit_check.py": "48ac2562c41ecb35c53558ae76fc121ec83e02fe",
-  "quint/watchdog.qnt": "76873b88e32a582ee74a9b265feea7cbe1fb9e0c",
+  "quint/watchdog.qnt": "f37f1bb62e01a939a4a500fe212829c9b12ec727",
   "quint/watchdog_check.py": "b759a56f35bc1a810793f0a06845b41ab3742197",
   "quint/watermark.qnt": "518ea2b7be48e9b150cc43834cce63ad3f2d98be",
   "quint/watermark_check.py": "28f7b2e46f1ae3bb8be1e7d6bc89430a4876f075",

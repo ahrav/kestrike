@@ -961,6 +961,8 @@ mod record;
 pub(crate) mod record;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod recovery;
+#[cfg(all(any(test, fuzzing), target_os = "linux", target_pointer_width = "64"))]
+mod recovery_judge;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod refund_bound_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1268,9 +1270,10 @@ pub(crate) use record::HEADER_VERSION as RECORD_HEADER_VERSION;
 pub(crate) use record::take_zero_run_builds;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use record::{
-    Crc32c, Finding, HeaderMismatch, Image, RecordConfig, RecordConfigError, RecordIdentity,
-    RecordLayout, Report, RunningCrc, ValidRecordConfig, Verdict, Window, WindowError, ZeroRun,
-    ZeroRuns, inspect,
+    Crc32c, Differs, Finding, HeaderMismatch, Identity, Image, Node, Opened, RecordConfig,
+    RecordConfigError, RecordIdentity, RecordLayout, Report, RunningCrc, Sha256Value, Stated,
+    Target, ValidRecordConfig, Verdict, Window, WindowError, Withheld, ZeroRun, ZeroRuns, inspect,
+    withheld,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::BLOCK_VERSION as RECOVERY_BLOCK_VERSION;
@@ -1326,6 +1329,8 @@ pub(crate) use recovery::{LSN_LIMIT, LSN_READ_LIMIT, Labeled};
 pub(crate) use recovery::{
     next_session, restart_sessions, session_at, session_on, upcoming_session,
 };
+#[cfg(all(fuzzing, target_os = "linux", target_pointer_width = "64"))]
+pub use recovery_judge::{RecoveryVerdict, judge_recovery};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use register::{EraReport, RegisterError, Registration, RegistrationIndex, RegistrationReport};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
