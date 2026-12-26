@@ -206,7 +206,12 @@ fn held_by_an_ended_attach_of_c() -> World {
             key: volume.attach_key(c_host()).unwrap(),
         };
         let bounds = crate::storage::gate_fixture::bounds_of(limits());
-        volume.enroll(c_host(), again, &bounds).unwrap().unwrap();
+        *volume = volume.enroll(c_host(), again, &bounds).unwrap().unwrap();
+        assert_eq!(
+            volume.enrolled(c_host()),
+            Some(again),
+            "C's later attach holds its own pair"
+        );
     });
     world
 }
