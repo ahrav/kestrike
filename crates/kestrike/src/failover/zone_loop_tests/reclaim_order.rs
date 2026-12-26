@@ -389,8 +389,8 @@ fn entry_due_on_this_tick() -> (Cell, Loop, Host) {
 #[test]
 fn a_host_whose_instance_listed_ahead_of_its_attach_request_takes_no_role_inside_the_settle() {
     for road in ROADS {
-        for restarts in [false, true] {
-            let case = format!("{road:?} restarts {restarts}");
+        for (restarts, unread) in [(false, false), (true, false), (false, true)] {
+            let case = format!("{road:?} restarts {restarts} unread {unread}");
             let (mut cell, mut second, host) = entry_due_on_this_tick();
             let survey = cell.survey();
             assert!(survey.plan().steps.iter().any(entry_of(host)), "{case}");
@@ -404,6 +404,11 @@ fn a_host_whose_instance_listed_ahead_of_its_attach_request_takes_no_role_inside
             assert!(cell.volume(1).enrolled(host).is_some(), "{case}");
             if restarts {
                 cell.restart();
+            }
+            if unread {
+                cell.fixture.world.faults.volumes = true;
+                round(&mut cell);
+                cell.fixture.world.faults.volumes = false;
             }
             becomes_owner(&mut cell, host, road, Some(late), &case);
         }

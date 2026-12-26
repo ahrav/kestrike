@@ -12,7 +12,7 @@ citation of one of the three resolves in the tree that holds the citing text. Si
 `crates/kestrike/src/failover/reconcile.rs` are later than the commit above and resolve in that tree as well:
 `Reconciler::barred_stands`, HOLD-BARRIER, `ReconcileError::HoldLost`, `reconcile::flip_pends`,
 `Reconciler::end_named` and the write of `Reconciler::retire_spare` that the loss attempt's end rests on. So do
-`admits_transfer` of `crates/kestrike/src/host/lane.rs`, `ZoneLoop::attempt_settled` of
+`admits_transfer` of `crates/kestrike/src/host/lane.rs`, `ZoneLoop::detach_reaches` of
 `crates/kestrike/src/failover/zone_loop/reclaim.rs` and the case that step 2 of
 `docs/runbooks/failover/RB-activation.md` names. Every other place resolves at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
 `docs/storage-assumptions.md` to that rule, and `bash scripts/tool.sh record-places moved` reports each
@@ -209,13 +209,22 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   own entry stays live through an attempt, so an owner that starts again between the barrier and the detach can lose
   its device to the detach; it retires on that loss, and the takeover's fence then ends its entry. An owner that hands
   the shard over behind the attempt is named standby on that entry again only once the settle time above has passed
-  (`ZoneLoop::attempt_settled`), so a transfer back to it stands behind the request under REQUEST-SETTLE. A detach of an
+  (`ZoneLoop::detach_reaches`), so a transfer back to it stands behind the request under REQUEST-SETTLE. A detach of an
   instance that a gone entry alone binds ends no entry. A volume whose attachments the attempt took and which then
   lists no status value is neither flipped nor withdrawn by a reconciler that holds no evidence of its own detach: the
   shard waits under `Alarm(Fence)`. A loss that comes ahead of a stopped withdrawal's run of healthy ticks leaves the
   receipt over a retired spare, and the shard waits under `Alarm(Foreign)` for an operator. An owner's mark beside a named spare keeps the loss path
   closed, so where that standby is lost and the volume reads lost as well, the shard waits under `Alarm(Fence)` for an
   operator.
+  The reclaim's detach, of an ended or a gone entry's instance, stands in the same order against the next attachment
+  of that instance. It starts less than one tick behind a reading of the reconciler's clock that stands ahead of its
+  witness, or is not sent (`ZoneLoop::within_tick`). A host whose earlier entry on the volume closed takes a new entry
+  one tick and a settle time behind the start of the survey that follows the one that found the entry gone, by the
+  same count, in each reconciler and behind each restart. So a request of any
+  reconciler acts ahead of the new attachment under REQUEST-SETTLE. Where the volume's listing shows the instance
+  ahead of the reconciler's own attach request, the host takes no role until that count has passed again. Two cases
+  stay outside: an attach request of another reconciler has no bound on its start, and an instance that such a
+  request attaches and a detach takes again between two surveys starts no count.
   The gate that actuates the loss route stays closed outside tests and the lab. The change that opens it cites the case
   that runs both orders of the third write and the takeover's compare-and-swap
   (`docs/runbooks/failover/RB-activation.md`, step 2).

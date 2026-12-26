@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-one-rebind",
+  "kind": "contract-change",
+  "changed": "An attach entry for an instance whose earlier entry closed waits one tick and the settle time behind the survey that follows the loop's first one that finds that entry gone, in every loop. It had waited behind this loop's own detach request alone, and behind a new loop's first survey. Each detach of the reclaim goes out less than a tick behind the clock reading ahead of its witness, or not at all. A designation waits for the same count where the instance listed ahead of the loop's attach request.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "The invariant states the change in the clause ONE-REBIND. A detach names the volume and the instance alone, so a request that a second loop sends late, or that acts late, could take the attachment that the same instance made since. a_loop_that_stood_still_behind_its_witness_takes_no_device_of_the_next_owner parks one loop between its witness and its request across the other's detach, gone write, attach, enrollment and takeover, and across a planned transfer. a_request_that_acts_at_the_end_of_its_bound_finds_no_new_attachment_of_its_instance lets a request with a lost and with an unknown reply act at the end of its bound and of the settle time, with and without a restart. That a request acts within the settle time is REQUEST-SETTLE of docs/storage-assumptions.md, which no run proves."
+  }
+}

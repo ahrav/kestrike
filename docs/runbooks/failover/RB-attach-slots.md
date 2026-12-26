@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 36 |
+| Revision | 37 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -28,7 +28,9 @@ whose enrolled pair the record holds only once the record's owner serves (`end_d
 owner drops the ended pair once a Report it submitted past its fencing boundary shows the pair's key absent; the
 loop detaches the entry once its latest entry is ended with no pair, and marks it gone after two settled listings
 without its instance, `detach_settle_us` (300 s) apart; a full record sheds a gone entry at the next standby
-attach. On a full volume that holds `MAX_ATTACHED` live attaches and reads `Closed`, the plan also ends one
+attach. A host whose entry reads gone takes its next one on that volume one tick and `detach_settle_us` behind the
+second survey that finds it so (`ZoneLoop::detach_reaches` in `failover/zone_loop/reclaim.rs`): until then its census
+slot stands with no entry and holds an enrollment in flight. On a full volume that holds `MAX_ATTACHED` live attaches and reads `Closed`, the plan also ends one
 reclaimable attach outside the owner and standby roles so that a chosen candidate can attach (`Zone::crowded` in
 `failover/zone_loop/plan.rs`). That end passes over the attach of a host that reads live while DEPOSED-WAITS
 holds the host back, and takes the next such attach in entry order; once that host reads other than live, the

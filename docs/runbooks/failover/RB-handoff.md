@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 55 |
+| Revision | 56 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -102,8 +102,9 @@
   On a shard of shared reach, no standby, or the target's entry reads ended or unenrolled: the owner would resume
   `standby`; wait for enrollment and stop. Behind the end of a loss attempt on the same volume the loop names no host
   standby on an entry that the volume held at that time, the former owner's among them, until one tick and
-  `detach_settle_us` have passed behind the survey that dated the end (`ZoneLoop::attempt_settled` in
-  `failover/zone_loop/reclaim.rs`), since a detach request of the attempt can still name that host's instance. The
+  `detach_settle_us` have passed behind the survey that dated the end (`ZoneLoop::detach_reaches` in
+  `failover/zone_loop/reclaim.rs`), since a detach request of the attempt can still name that host's instance. A host
+  that returned to the volume behind a gone entry waits as long behind the first two surveys of a restarted loop. The
   gate refuses a handoff of the shard `no-standby` until then: wait, and read the record again. A record that names a
   spare whose receipt awaits its flip, and an active volume with a recorded modification, refuse the transfer write
   as well (`admits_transfer` in `host/lane.rs`): stop, and take the shard by its row.

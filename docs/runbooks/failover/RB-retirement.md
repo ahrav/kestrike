@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 52 |
+| Revision | 53 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -1148,9 +1148,16 @@ nothing: step F1 reads every shard of the zone.
   entry is a live attach with its recorded pair, and the volume's row lists its instance `attached`; and that row
   lists the owner's instance `detaching` or `busy`, and no instance that no entry of the record binds. The nomination
   is no part of the proof: behind the owner's ended entry the loop goes on without one, and a standby that restarted
-  has lost it.
+  has lost it. No earlier forced detach of this pair is still on its way: `detach_settle_us` has passed since the last
+  one was sent, whatever its reply.
 - **Action:** `TBD - BLOCKS EXECUTION` (no production command sends `DetachVolume`). The act is a forced detach of that
-  one attachment, `DetachVolume` with `Force`, by the volume's ID and the instance's ID.
+  one attachment, `DetachVolume` with `Force`, by the volume's ID and the instance's ID. Send it within one tick of the
+  target proof's reads; behind a longer pause read the proof again. Write down the time it is sent. The request names
+  no attach entry, so one that acts late takes the attachment that the same instance made since. Keep the owner's host
+  `draining` or `retired` in the directory until `detach_settle_us` has passed since the last request, also behind an
+  unknown reply: in either state the loop writes no new entry for this host, which the shard record then names in no
+  role. The loop's own wait ahead of a returning host's entry counts from the gone entry and reads no request of a
+  person.
 - **Expected invariant:** the row then omits the instance and keeps every other attachment. The act writes no record:
   the loop reads its own two listings `detach_settle_us` apart, writes the mark, and the standby's retry takes the
   shard over. A forced detach stops no process: the owner's process may still run and hold the device open. On a held
@@ -1163,6 +1170,8 @@ nothing: step F1 reads every shard of the zone.
 - **Deviation:** the row keeps the attachment: escalate to `{escalation_provider}`. The row omits it and no mark
   follows: step F1 again. The shard record names another owner or standby, the row omits the standby's instance, or a
   receipt is pending at `Created` with its volume named spare: do not force the detach; step F1 again.
-- **Retry or reconcile:** reread the row and the target proof before a second request.
+- **Retry or reconcile:** reread the row and the target proof before a second request. Send none once the row omits
+  the instance.
 - **Rollback or roll-forward:** none: attaching the instance again would undo the fence.
-- **Evidence:** both persons, the target proof's reads, and the row before and after, in `{evidence_store}`.
+- **Evidence:** both persons, the target proof's reads, the time of each request, and the row before and after, in
+  `{evidence_store}`.

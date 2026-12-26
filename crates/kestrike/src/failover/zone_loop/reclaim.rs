@@ -527,11 +527,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let ended = prior.and_then(|prior| prior.open.filter(|_| prior.open != open));
             let closed = gone.max(ended).max(prior.and_then(|prior| prior.closed));
             let shown = rows.contains(instance.as_str());
-            let requested = |seq| self.requests.contains_key(&(held.volume, seq));
             let stands = |prior: &&Bound| {
                 prior.closed == closed
                     && match open {
-                        Some(seq) => prior.open == open || requested(seq) || (whole && !shown),
+                        Some(_) => prior.open == open || (whole && !shown),
                         None => !shown,
                     }
             };
