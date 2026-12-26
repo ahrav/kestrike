@@ -3,6 +3,14 @@
 //! order archive, binary, commit record, and `current.json` is replaced
 //! last, so every commit record names objects already stored. A head that
 //! is refused for its content is skipped while `origin/main` names it.
+//!
+//! Under `--profile-use` each archive's worker is built with that profile
+//! (PROFILE-PINNED): the archive's build reads a copy of the file that the
+//! pass made in its work directory and named by the copy's SHA-256, through
+//! the rustflags variable of the host target Cargo lists, which the
+//! archive's build record keeps. So the record of a trained build names the
+//! bytes of its profile, and a pass whose profile cannot be read, or whose
+//! Cargo lists no host target, ends failed ahead of its build.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -21,6 +29,13 @@ use crate::{file, host, signal};
 const GIT_WAIT: Duration = Duration::from_secs(600);
 const BUILD_WAIT: Duration = Duration::from_secs(4 * 3600);
 const OUTPUT: u64 = 16 << 20;
+/// The most bytes a pass reads of the profile `--profile-use` names.
+const PROFILE_BOUND: u64 = 1 << 30;
+/// The variables that take the place of every target table's rustflags,
+/// and the one that can bind the archive's build to another target than
+/// the host: a publisher started with `--profile-use` beside one of them
+/// could give the profile to a variable the build does not read.
+const REPLACING: [&str; 3] = ["CARGO_BUILD_TARGET", "CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS"];
 const HOST_FAULT: i32 = 4;
 const INTERRUPTED: i32 = 5;
 
@@ -152,6 +167,8 @@ fn accompanied<T>(
 struct Paths {
     checkout: PathBuf,
     state: PathBuf,
+    /// The file `--profile-use` names.
+    profile: Option<PathBuf>,
 }
 
 fn put_record(
@@ -205,15 +222,34 @@ pub fn publish(options: &Publish) -> u8 {
         eprintln!("sim-host publish: signal handlers: {error}");
         return 2;
     }
-    let resolved = std::path::absolute(&options.checkout)
-        .and_then(|checkout| Ok((checkout, std::path::absolute(&options.state)?)));
+    let resolved = std::path::absolute(&options.checkout).and_then(|checkout| {
+        let state = std::path::absolute(&options.state)?;
+        let profile = options.profile_use.as_deref();
+        let profile = profile.map(std::path::absolute).transpose()?;
+        Ok(Paths {
+            checkout,
+            state,
+            profile,
+        })
+    });
     let paths = match resolved {
-        Ok((checkout, state)) => Paths { checkout, state },
+        Ok(paths) => paths,
         Err(error) => {
             eprintln!("sim-host publish: the working directory: {error}");
             return 2;
         }
     };
+    if paths.profile.is_some()
+        && let Some(name) = REPLACING
+            .iter()
+            .find(|name| std::env::var_os(name).is_some())
+    {
+        eprintln!(
+            "sim-host publish: --profile-use beside {name}, which takes the profile from the \
+             archive's build"
+        );
+        return 2;
+    }
     if let Err(error) = file::private_dir(&paths.state) {
         eprintln!("sim-host publish: {}: {error}", paths.state.display());
         return 2;
@@ -377,6 +413,46 @@ fn within(path: &Path, bound: u64) -> Result<bool, String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
+/// The variable that gives the archive's build the profile at `profile`, and
+/// its value (PROFILE-PINNED). The variable is Cargo's rustflags of the host
+/// target that `cargo -vV` lists, the target the archive's build binds where
+/// its environment names none; Cargo joins those flags with the flags of the
+/// checkout's own target tables. The value is what the publisher's
+/// environment holds for the variable, then `-Cprofile-use=` and the path of
+/// a copy of the profile in `work`, named by the copy's SHA-256.
+fn trained(profile: &Path, work: &Path, checkout: &Path) -> Result<(String, String), String> {
+    let bytes = file::read(profile, PROFILE_BOUND)
+        .map_err(|error| format!("{}: {error}", profile.display()))?
+        .ok_or_else(|| format!("{}: the profile is absent", profile.display()))?;
+    let copy = work.join(format!("worker-{}.profdata", file::sha256(&bytes)));
+    file::replace(&copy, &bytes).map_err(|error| format!("{}: {error}", copy.display()))?;
+    // Cargo splits the variable's value into flags at each space.
+    let path = copy
+        .to_str()
+        .filter(|path| !path.contains(char::is_whitespace))
+        .ok_or_else(|| format!("{}: the path holds a space or is no text", copy.display()))?;
+    let version = run(Path::new("cargo"), checkout, &["-vV"], &[], GIT_WAIT).map_err(
+        |failure| match failure {
+            Failure::Refused(reason) | Failure::Retry(reason) => reason,
+        },
+    )?;
+    let host = version
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .ok_or_else(|| "cargo -vV names no host target".to_owned())?;
+    let variable = format!(
+        "CARGO_TARGET_{}_RUSTFLAGS",
+        host.to_ascii_uppercase().replace(['-', '.'], "_")
+    );
+    let flag = format!("-Cprofile-use={path}");
+    let flags = match std::env::var(&variable) {
+        Ok(held) if !held.trim().is_empty() => format!("{held} {flag}"),
+        Ok(_) | Err(std::env::VarError::NotPresent) => flag,
+        Err(error) => return Err(format!("{variable}: {error}")),
+    };
+    Ok((variable, flags))
+}
+
 /// Checks that the archive's build record was made from a clean checkout
 /// of `head`. The build file is `campaign`'s record envelope, `{"format",
 /// "kind", "record", "sha256"}`, and the record's `provenance` must name
@@ -453,6 +529,10 @@ fn once(
             ),
         );
     }
+    let trained = match &paths.profile {
+        Some(profile) => Some(trained(profile, &work, checkout)?),
+        None => None,
+    };
     progress.update(|pass| pass.step = "build");
     git(checkout, &["checkout", "--quiet", "--detach", &head])?;
     let program = checkout.join("target/release/campaign");
@@ -485,11 +565,15 @@ fn once(
     }
     progress.update(|pass| pass.step = "archive");
     let archive = work.join("archive");
+    let mut env = vec![("CARGO_PROFILE_DEV_OPT_LEVEL", "3")];
+    if let Some((variable, flags)) = &trained {
+        env.push((variable.as_str(), flags.as_str()));
+    }
     let archived = run(
         &program,
         checkout,
         &["sim", "archive", "--output", &archive.to_string_lossy()],
-        &[("CARGO_PROFILE_DEV_OPT_LEVEL", "3")],
+        &env,
         BUILD_WAIT,
     );
     match archived {

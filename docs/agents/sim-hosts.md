@@ -215,6 +215,38 @@ stored binary's SHA-256 from its header. A stored commit record whose
 `commit` is not the head is reported and promotes nothing. `git` waits at
 most 600 seconds and each build step at most four hours.
 
+With `--profile-use FILE` the publisher builds each archive's worker with
+that profile. A pass copies the file into its work directory as
+`worker-<SHA-256>.profdata` and gives `campaign sim archive`
+`-Cprofile-use=` with the copy's path in Cargo's rustflags variable of the
+host target that `cargo -vV` lists, `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`,
+behind what the publisher's environment holds for that variable. Cargo
+joins those flags with the flags of the checkout's own target tables, and
+the archive's build record keeps the variable, so the record names the
+profile's bytes. A pass whose profile is absent or holds more than 1 GiB
+ends `failed` ahead of its build, and stores no archive. A publisher given
+`--profile-use` exits 2 where its environment holds `RUSTFLAGS`,
+`CARGO_ENCODED_RUSTFLAGS` or `CARGO_BUILD_TARGET`: the first two take the
+place of every target's flags, and the third can move the build to a
+target whose variable the publisher did not set.
+
+A profile is made from a worker of the same command. Where that variable
+holds `-Cprofile-generate=<directory>` and
+`-Clink-arg=-Wl,--unresolved-symbols=ignore-in-object-files`,
+`campaign sim archive` builds an instrumented worker; the link argument is
+needed because the instrumented build keeps a function of `libfuzzer-sys`
+that names a symbol the worker does not define, and that the plain build
+drops. Each process of that worker writes a raw profile into the directory
+when it exits, and `llvm-profdata merge` of the toolchain's `llvm-tools`
+joins the raw profiles into the file. The compiler uses a function's
+profile only while the function has the name and the control flow it had
+when the profile was made; it builds every other function as it does with
+no profile. Cargo derives the crate's part of a function's name from the
+crate's resolved dependencies and from whether the build names its
+target, among other inputs. So a profile made ahead of a change to the
+cache crate's dependencies, or by a build that names no target, trains
+none of that crate's functions.
+
 The publisher keeps its record at `publisher.json`: `format` (1),
 `written` (Unix seconds), `interval` (its `--interval`), `head` (the
 head of `main` the pass resolved, `null` until it has), `outcome` and

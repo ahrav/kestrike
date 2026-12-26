@@ -14,6 +14,7 @@ usage: sim-host run --state DIR --bucket NAME [HOST OPTIONS] [--disk-reserve BYT
        sim-host retire --state DIR --build ID --root CAMPAIGN --finding FINDING
            --dispositions COUNT
        sim-host publish --checkout DIR --state DIR --bucket NAME [--interval SECONDS]
+           [--profile-use FILE]
        sim-host report --bucket NAME [--build ID]
        sim-host watch --bucket NAME --state DIR [--interval SECONDS]
            [--cache-reserve BYTES]
@@ -38,6 +39,9 @@ HOST OPTIONS:
                           which a cycle removes every cache entry; an
                           entry is stored only beside twice as many
                           (default 2147483650, 2 GiB and 2 bytes)
+  --profile-use FILE      a merged profile of an instrumented worker's
+                          sweeps (`llvm-profdata merge`); publish builds
+                          each archive's worker with it
 
 run keeps the host sweeping until SIGTERM or SIGINT, then exits 0 after
 its children stop. Until a stop is requested it starts an upload of its
@@ -187,6 +191,9 @@ pub struct Publish {
     pub state: PathBuf,
     pub bucket: String,
     pub interval: u64,
+    /// The profile each archive's worker is built with, as the compiler's
+    /// `-C profile-use` takes it; `None` builds the worker untrained.
+    pub profile_use: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -283,7 +290,13 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         ),
         "publish" => (
             Kind::Publish,
-            &["--checkout", "--state", "--bucket", "--interval"],
+            &[
+                "--checkout",
+                "--state",
+                "--bucket",
+                "--interval",
+                "--profile-use",
+            ],
         ),
         "report" => (Kind::Report, &["--bucket", "--build"]),
         "watch" => (
@@ -413,6 +426,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             state: path("--state")?,
             bucket: bucket()?,
             interval: interval(DEFAULT_INTERVAL)?,
+            profile_use: values.get("--profile-use").map(PathBuf::from),
         })),
         Kind::Watch => Ok(Command::Watch(Watch {
             bucket: bucket()?,
@@ -550,6 +564,16 @@ mod tests {
             panic!("publish parses");
         };
         assert_eq!(publish.interval, 60, "the publisher keeps its default");
+        assert_eq!(publish.profile_use, None, "and builds an untrained worker");
+        let Ok(Command::Publish(trained)) = parse(&args(
+            "publish --checkout /c --state /s --bucket sims --profile-use /p/worker.profdata",
+        )) else {
+            panic!("publish takes a profile");
+        };
+        assert_eq!(
+            trained.profile_use,
+            Some(PathBuf::from("/p/worker.profdata"))
+        );
         for interval in [1, 4_294_967_295] {
             assert!(
                 matches!(

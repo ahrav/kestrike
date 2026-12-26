@@ -246,6 +246,18 @@ pub const CASES: &[(&str, fn())] = &[
         a_relative_checkout_and_state_publish_the_same_record,
     ),
     (
+        "a_given_profile_reaches_the_archive_build_as_a_copy_named_by_its_sha256",
+        a_given_profile_reaches_the_archive_build_as_a_copy_named_by_its_sha256,
+    ),
+    (
+        "a_publisher_with_an_absent_profile_fails_its_pass_and_builds_no_archive",
+        a_publisher_with_an_absent_profile_fails_its_pass_and_builds_no_archive,
+    ),
+    (
+        "a_publisher_with_a_profile_refuses_a_variable_that_takes_it_from_the_build",
+        a_publisher_with_a_profile_refuses_a_variable_that_takes_it_from_the_build,
+    ),
+    (
         "a_publisher_that_finds_its_build_stored_uses_the_stored_one",
         a_publisher_that_finds_its_build_stored_uses_the_stored_one,
     ),
@@ -3678,6 +3690,151 @@ fn a_relative_checkout_and_state_publish_the_same_record() {
     for nested in ["checkout/checkout", "checkout/publisher"] {
         assert!(!case.dir.join(nested).exists(), "{nested}");
     }
+}
+
+/// The variables beside which a publisher with a profile refuses to start.
+const REPLACING: [&str; 3] = ["CARGO_BUILD_TARGET", "CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS"];
+/// The rustflags variable of the host target the stand-in `cargo` names.
+const HOST_RUSTFLAGS: &str = "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS";
+/// SHA-256 of the three bytes `abc` (FIPS 180-2, appendix B.1).
+const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+/// The publisher's command over `case` with `--profile-use` naming
+/// `profile`, in an environment with none of [`REPLACING`], whatever the
+/// case's own environment holds.
+fn publish_with_profile(case: &Case, profile: &Path) -> Command {
+    let checkout = case.dir.join("checkout");
+    fs::create_dir_all(&checkout).expect("the checkout");
+    let state = case.dir.join("publisher");
+    let mut command = case.command(&[
+        "publish",
+        "--checkout",
+        checkout.to_str().expect("a text path"),
+        "--state",
+        state.to_str().expect("a text path"),
+        "--bucket",
+        "sims",
+        "--interval",
+        "1",
+        "--profile-use",
+        profile.to_str().expect("a text path"),
+    ]);
+    command.current_dir(&case.dir);
+    for name in REPLACING {
+        command.env_remove(name);
+    }
+    command
+}
+
+fn a_given_profile_reaches_the_archive_build_as_a_copy_named_by_its_sha256() {
+    let case = Case::new("publish-profile");
+    let head = "e".repeat(40);
+    fs::write(case.dir.join("git.head"), &head).expect("the head");
+    let profile = case.dir.join("worker.profdata");
+    fs::write(&profile, b"abc").expect("the profile");
+    let mut command = publish_with_profile(&case, &profile);
+    command.env(HOST_RUSTFLAGS, "-Ccodegen-units=1");
+    let publisher = Running(Some(command.spawn().expect("the publisher starts")));
+    case.wait_for("current.json", |case| published(case, &head));
+    stop(publisher);
+    let archived = case.events("campaign", "archive");
+    assert_eq!(archived.len(), 1);
+    let copy = case
+        .dir
+        .join("publisher/publish")
+        .join(format!("worker-{ABC_SHA256}.profdata"));
+    assert_eq!(
+        archived[0]["target_rustflags"][HOST_RUSTFLAGS],
+        format!("-Ccodegen-units=1 -Cprofile-use={}", copy.display()),
+        "the host target's flags keep what they held and name a copy by the profile's SHA-256"
+    );
+    assert_eq!(
+        archived[0]["profile_sha256"], ABC_SHA256,
+        "the archive's build reads the profile's bytes at that name"
+    );
+    assert_eq!(
+        archived[0]["opt_level"], "3",
+        "optimized with debug assertions"
+    );
+    assert_eq!(
+        calls(&case, "cargo").len(),
+        1,
+        "the version listing is no second build"
+    );
+    assert_eq!(fs::read(&profile).expect("the profile"), b"abc");
+}
+
+fn a_publisher_with_an_absent_profile_fails_its_pass_and_builds_no_archive() {
+    let case = Case::new("publish-profile-absent");
+    let head = "f".repeat(40);
+    fs::write(case.dir.join("git.head"), &head).expect("the head");
+    let profile = case.dir.join("worker.profdata");
+    let mut command = publish_with_profile(&case, &profile);
+    let publisher = Running(Some(command.spawn().expect("the publisher starts")));
+    case.wait_for("the record of a failed pass", |case| {
+        publisher_records(case)
+            .iter()
+            .any(|(_, record)| record["outcome"] == "failed")
+    });
+    stop(publisher);
+    let failed = publisher_records(&case)
+        .into_iter()
+        .find(|(_, record)| record["outcome"] != "running")
+        .expect("the record of the first pass's end")
+        .1;
+    assert_eq!(
+        (&failed["outcome"], &failed["head"]),
+        (&json!("failed"), &json!(head)),
+        "{failed:#}"
+    );
+    assert!(
+        failed["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("worker.profdata: the profile is absent")),
+        "{failed:#}"
+    );
+    assert!(
+        calls(&case, "cargo").is_empty() && case.events("campaign", "archive").is_empty(),
+        "nothing is built, and no archive untrained in the profile's place"
+    );
+    assert!(
+        calls(&case, "aws")
+            .iter()
+            .all(|call| call["op"] != "put-object" || call["key"] == sim_host::publish::RECORD),
+        "a pass with no profile stores nothing but the publisher's record"
+    );
+}
+
+fn a_publisher_with_a_profile_refuses_a_variable_that_takes_it_from_the_build() {
+    let case = Case::new("publish-profile-replaced");
+    fs::write(case.dir.join("git.head"), "9".repeat(40)).expect("the head");
+    let profile = case.dir.join("worker.profdata");
+    fs::write(&profile, b"abc").expect("the profile");
+    for name in REPLACING {
+        let mut command = publish_with_profile(&case, &profile);
+        command.env(name, "x86_64-unknown-linux-gnu");
+        let mut publisher = command.spawn().expect("the publisher starts");
+        // A publisher that takes the variable runs until it is stopped.
+        let until = Instant::now() + Duration::from_secs(20);
+        while publisher.try_wait().expect("its status").is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let refused = publisher.try_wait().expect("its status").is_some();
+        publisher.kill().expect("the publisher is ended");
+        let output = publisher.wait_with_output().expect("its output");
+        assert!(refused, "{name}: the publisher ran on: {output:?}");
+        assert_eq!(output.status.code(), Some(2), "{name}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains(&format!("--profile-use beside {name}")),
+            "{name}: {output:?}"
+        );
+    }
+    assert!(
+        case.log().is_empty(),
+        "a refused start runs no program: {:#?}",
+        case.log()
+    );
 }
 
 fn a_publisher_that_finds_its_build_stored_uses_the_stored_one() {

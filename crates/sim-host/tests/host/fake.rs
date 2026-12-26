@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 
 pub const CASE: &str = "SIM_HOST_FAKE";
 pub const NAMES: [&str; 4] = ["campaign", "aws", "git", "cargo"];
+/// The host target the stand-in `cargo` names in its version listing.
+pub const HOST: &str = "x86_64-unknown-linux-gnu";
 
 pub const BACKLOG: &str = "backlog holds 64 failure pins without a resolved disposition at limit 64; dispose findings or raise backlog";
 
@@ -281,7 +283,9 @@ fn archive(case: &Path, args: &[String]) -> u64 {
     log(
         case,
         &json!({"event": "archive", "command": "campaign", "t": now_ms(), "head": head,
-                "opt_level": std::env::var("CARGO_PROFILE_DEV_OPT_LEVEL").ok()}),
+                "opt_level": std::env::var("CARGO_PROFILE_DEV_OPT_LEVEL").ok(),
+                "target_rustflags": target_rustflags(),
+                "profile_sha256": profile_sha256()}),
     );
     fs::create_dir_all(&output).expect("the archive directory");
     fs::set_permissions(&output, std::os::unix::fs::PermissionsExt::from_mode(0o700))
@@ -289,6 +293,33 @@ fn archive(case: &Path, args: &[String]) -> u64 {
     fs::write(output.join("build"), build_record(case, &head)).expect("the build record");
     fs::write(output.join("worker"), "worker").expect("the worker");
     0
+}
+
+/// Each variable of the environment that Cargo reads as one target's
+/// rustflags, with its value.
+fn target_rustflags() -> Value {
+    let flags = std::env::vars()
+        .filter(|(name, _)| name.starts_with("CARGO_TARGET_") && name.ends_with("_RUSTFLAGS"));
+    flags
+        .map(|(name, value)| (name, Value::from(value)))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// The SHA-256 of the file that the first `-Cprofile-use=` flag of those
+/// variables names, read as the archive's build would read it; null where
+/// no variable holds the flag or the file does not read.
+fn profile_sha256() -> Value {
+    let held = target_rustflags();
+    let values = held.as_object().into_iter().flat_map(|held| held.values());
+    let mut named = values
+        .filter_map(Value::as_str)
+        .flat_map(|value| value.split(' '))
+        .filter_map(|word| word.strip_prefix("-Cprofile-use="));
+    named
+        .next()
+        .and_then(|path| fs::read(path).ok())
+        .map_or(Value::Null, |bytes| sim_host::file::sha256(&bytes).into())
 }
 
 fn capabilities(case: &Path, args: &[String]) -> u64 {
@@ -922,6 +953,16 @@ fn git(case: &Path, args: &[String]) -> u64 {
 }
 
 fn cargo(case: &Path, args: &[String]) -> u64 {
+    // The version listing is no build: it takes no ordinal and no scripted
+    // code, and its event is none of the calls a case counts.
+    if args == ["-vV"] {
+        log(
+            case,
+            &json!({"event": "version", "command": "cargo", "t": now_ms()}),
+        );
+        println!("cargo 1.0.0 (a stand-in)\nrelease: 1.0.0\nhost: {HOST}\nos: none");
+        return 0;
+    }
     let index = ordinal(case, "cargo");
     log(
         case,
