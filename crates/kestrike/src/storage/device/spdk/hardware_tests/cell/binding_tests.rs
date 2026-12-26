@@ -16881,7 +16881,7 @@ fn a_second_writer_s_file_at_a_recorded_name_stands_where_the_recorded_number_is
         "mv() {\n  command mv \"$@\" || return 1\n",
         "  case \"${!#}\" in */bind-t-h) second \"$earlier\" \"$aside\" ;; esac\n}\n",
     );
-    let unlinking = "ln() {\n  second \"${!#}\" \"${blank:-$aside}\"\n  return 1\n}\n";
+    let unlinking = "ln() {\n  second \"${!#}\" \"$aside\"\n  return 1\n}\n";
     let helpers = [function(first, "owned"), function(first, "undo"), reusing].concat();
     let publishing = [
         "kind=\"$KIND\" copy=\"$KIND/measure-t-h\" kept=\"$KIND/bind-t-h\" \
@@ -17019,8 +17019,12 @@ fn the_open_of_a_fifo_at_the_earlier_copy_s_name_ends_at_a_term_signal() {
         "kind=\"$KIND\" copy=\"$KIND/measure-t-h\" earlier= aside=\n(\n",
         span,
         ") &\nwaiter=$!\nsleep 1\nkill -TERM \"$waiter\"\n",
-        "( sleep 5; kill -KILL \"$waiter\" ) > /dev/null 2>&1 &\n",
-        "set +e\nwait \"$waiter\"\nprintf 'ended %s\\n' \"$?\"\n",
+        "( trap 'kill \"$nap\" 2> /dev/null; exit' TERM; sleep 5 & nap=$!\n",
+        "  wait \"$nap\" && kill -KILL \"$waiter\" ) > /dev/null 2>&1 &\nwatch=$!\n",
+        "set +e\nwait \"$waiter\"\ncode=$?\n",
+        "kill \"$watch\" 2> /dev/null\nwait \"$watch\" 2> /dev/null\n",
+        "printf 'ended %s\\n' \"$code\"\n",
+        "printf 'left %s\\n' \"$(jobs -pr | wc -l)\"\n",
     ]
     .concat();
     let (ended, output) = ran(dir, &script, &[("KIND", kind.as_os_str())]);
@@ -17029,6 +17033,7 @@ fn the_open_of_a_fifo_at_the_earlier_copy_s_name_ends_at_a_term_signal() {
         output.contains("ended 143\n"),
         "the open's wait ends at TERM: {output}"
     );
+    assert!(output.contains("left 0\n"), "{output}");
 }
 
 #[test]
