@@ -144,43 +144,9 @@
 //! and a low-unit mark at the structural floor the storage states for them. The caps' maintenance work is the
 //! storage's minimum, the least allowance a maintenance call accepts: with it a call that takes the root gate
 //! completes one decision in the stage its cursor stands in, and a serving owner makes at most one call a poll.
-//! With these a fill's record is serviced behind its fill, and maintenance evicts from a volume whose slots
-//! pass the floor while the tenure can record the removal. The module's cases hold both over a simulated
-//! device: an owner started from the plan's values publishes a PUT past its four fill records, and an owner
-//! started warm over ten residents under a plan of eight keys evicts four.
 //!
 //! What the terms cost, and what stands open:
 //!
-//! - Maintenance evicts an owner from the plan down to `min(keys_max - 2, (placeable ceiling - floor) / c)`
-//!   objects of the largest size its storage places, which is what the owner keeps at rest while maintenance
-//!   can evict. `keys_max - 2` is the keys less the cap's two PUTs, which the free-slot floor holds: the index
-//!   admits an entry for each object slot, so nothing but that floor ends a volume's growth at its keys, and
-//!   maintenance evicts while the free slots and the slots of evictions in flight are fewer than the slots
-//!   the keys do not take and two more. The placeable ceiling is the storage's count for the empty payload,
-//!   the floor is the low-unit mark, and `c` is the units of the largest object's first extent, which is that
-//!   object where it holds one extent with its metadata and the largest object the storage places where it
-//!   spans more: each resident of `c` units lowers the most placeable units by `c`, and maintenance looks for
-//!   a victim while the placeable units and the units of evictions in flight lie under the mark. That term is
-//!   a most: the free units reach it where they lie in one run, and free runs apart each lose a remainder of
-//!   their own, so fewer can rest behind a history of fills and evictions than on a fresh volume. The lab
-//!   configuration keeps 1,022 of its 1,024 keys, and a volume whose units bind first keeps fewer than its
-//!   keys: `object_bytes` is one object's cap and `keys_max` the configured key count, which sizes the layout's
-//!   entries, its delta region and the free-slot floor, and the plan holds no volume to the product of the two.
-//!   Fewer rest while a PUT holds a slot. More than the count stay resident for as long as maintenance cannot
-//!   evict them: an object under a lease is not evicted, and a tenure whose journal stands at its bound refuses
-//!   each removal that needs a record, as the text on the delta region says, until the tenure ends. A fresh
-//!   tenure ahead of its first publication records no removal and evicts, but for two spans in which a capture
-//!   pass holds the suffix required ahead of its opening, and a removal is refused: a pass behind one that an
-//!   unrecorded change released, and the time from a pass's proof to the log's opening.
-//! - The plan refuses a sizing whose count by that rule is zero: beside one resident of `c` units the most
-//!   placeable units lie under the mark, so every placement of such an object reads short of units while no
-//!   eviction is in flight, and maintenance takes the object for a victim once its lease ends. The check shows
-//!   that one object of the largest size the storage places can rest, where the free units beside it lie in
-//!   one run, as on a fresh volume, and no more: it does not show that the object rests behind every history
-//!   of fills. A payload between the structural floor and that point, on which a smaller object would stay, is
-//!   refused with it. A sizing of one key or of two does not pass the cap and, where it reaches that check, is
-//!   refused by the storage's own validation of the free-slot floor, and one of no key by its validation of
-//!   the slot count.
 //! - The retired allowance stands at the cap's count of largest charges for the window between a victim's
 //!   retirement and the return of its units: at one charge, one retired victim of the largest size stops every
 //!   claim until its units return. A case holds the admitted side of that window: a PUT whose claim arrives
@@ -237,7 +203,6 @@ const VOLUME: [&str; 1] = ["volume_bytes"];
 const KEYS: [&str; 1] = ["keys_max"];
 /// The key the largest object's extents are counted from.
 const OBJECT: [&str; 1] = ["object_bytes"];
-/// The two keys the layout's entry cap is counted from, a key's entries times the keys.
 const ENTRIES: [&str; 2] = ["keys_max", "object_bytes"];
 /// The key the reservation pool is sized from: its buffers hold a report with a row for each registrant. Its
 /// count is the command reserve, which no key of the configuration states, so a refusal of that count names no
@@ -274,7 +239,7 @@ const ENGINE_BUDGET: usize = 1 << 28;
 /// What a refusal at the engine budget says behind the budget's own words: which keys lower the charge, and
 /// what a workload needs that needs them as they are.
 const ENGINE_WORDS: &str = "the engine budget is the plan's and no key sets it; the charge grows with the entry \
-    cap, `keys_max` times one more than the extents of `object_bytes` and its metadata, and with the units of \
+    cap, `keys_max` and the PUT cap times the extents of `object_bytes` and its metadata, and with the units of \
     `volume_bytes`, so fewer keys, an `object_bytes` of fewer extents or a smaller `volume_bytes` lower it, and \
     a workload that needs all three as they are needs more than one owner";
 /// The attach shape a host gate holds a serving owner's volume to. The volume's read values, the length of its
@@ -407,9 +372,11 @@ pub fn recovery_cpus() -> Result<(CpuSet, u32), String> {
 /// between [`JOURNAL_MIN`] and [`JOURNAL_MAX`], rounded up to the root's unit. The rounding adds three blocks for
 /// every sizing: the slots end one unit past a multiple of the root's four, and the blocks asked are a multiple
 /// of four.
-fn layout(keys: u64, largest: u64) -> Result<Layout, String> {
-    let extents = largest.div_ceil(EXTENT_PAYLOAD) + 1;
-    let cap = (keys.checked_mul(extents)).ok_or("the entry cap passes its type")?;
+fn layout(keys: u64, largest: u64, puts: u32) -> Result<Layout, String> {
+    let extents = largest.div_ceil(EXTENT_PAYLOAD);
+    let cap = (keys.checked_add(u64::from(puts)))
+        .and_then(|objects| objects.checked_mul(extents))
+        .ok_or("the entry cap passes its type")?;
     let entries = u32::try_from(cap).map_err(|_| "the entry cap passes its type")?;
     let floor = prefix_floor(SLOTS, cap).ok_or("the entry cap has no prefix floor")?;
     let slot = u32::try_from(slot_units(cap)).map_err(|_| "the slot's units pass their type")?;
@@ -544,9 +511,6 @@ fn owner(endpoint: u32) -> OwnerConfig {
 /// - The retired allowance is `puts` charges of the largest object. The storage refuses every claim while the
 ///   retired units stand at the allowance or above, so a claim passes beside one retired victim of the largest
 ///   size fewer than the cap's PUTs.
-/// - The free-slot floor is the slots the keys do not take and `puts` more, so maintenance looks for a victim
-///   while more object slots are in use than `keys` less `puts`, the slots of evictions in flight counted as
-///   free. The module's text names what holds an eviction.
 ///
 /// The low-unit mark is the structural floor the storage states for that cap and that allowance, found by the
 /// procedure that floor's own text gives a deployer ([`ValidatedConfig::structural_floor`]), which the storage
@@ -559,13 +523,6 @@ fn owner(endpoint: u32) -> OwnerConfig {
 /// mark, every placement of such an object reads short of units while no eviction is in flight, and maintenance
 /// takes the object for a victim once its lease ends, so the volume keeps nothing of that size at rest while
 /// maintenance can evict.
-///
-/// # Errors
-///
-/// The storage configuration's refusal in its constructor's words, a floor above the placeable ceiling and a
-/// free-slot floor that leaves no slot among them, and the plan's words for a term that passes its type, which
-/// the plan's own call does not reach, since its slots are twice its keys or more, and for a sizing that keeps
-/// no object of that size at rest.
 fn watermarked(
     mut config: StorageConfig,
     keys: usize,
@@ -574,8 +531,7 @@ fn watermarked(
     let refused = |error| format!("storage config: {error:?}");
     let bare = config.validate().map_err(refused)?;
     let retired = u64::from(puts).checked_mul(bare.largest_geometry().total_units());
-    let spare = config.volume.slot_count.checked_sub(keys);
-    let free = spare.and_then(|spare| spare.checked_add(puts as usize));
+    let free = config.volume.slot_count.checked_sub(keys);
     let (Some(retired_units), Some(min_free_slots)) = (retired, free) else {
         return Err("a maintenance term passes its type".to_owned());
     };
@@ -683,7 +639,9 @@ impl Plan {
         let largest = (body.ok()).and_then(|body| Some((body, body.checked_add(METADATA_CAP)?)));
         let (body, largest) =
             largest.ok_or_else(|| typed(&OBJECT, "the largest object passes its type"))?;
-        let layout = layout(config.keys_max, largest as u64).map_err(refused(&ENTRIES))?;
+        let caps = owner(config.endpoint);
+        let layout =
+            layout(config.keys_max, largest as u64, caps.put.puts).map_err(refused(&ENTRIES))?;
         let keys = usize::try_from(config.keys_max)
             .map_err(|_| typed(&KEYS, "the key count passes its type"))?;
         // The storage's object slots are the layout's entry cap, and the index admits an entry for each slot, so
@@ -736,7 +694,6 @@ impl Plan {
             reader_limit: 2,
             volume,
         };
-        let caps = owner(config.endpoint);
         let storage = watermarked(storage, keys, caps.put.puts).map_err(&sizing)?;
         let index = index(&storage).map_err(&sizing)?;
         let charges = StorageCharges::of(&storage, Some(&index));

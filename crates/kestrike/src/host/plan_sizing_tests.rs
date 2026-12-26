@@ -36,13 +36,13 @@ fn client(host: u8) -> Client {
 fn a_sizing_s_figures_are_those_worked_by_hand_and_the_charge_of_its_initialized_storage() {
     let keys_bind = sized(GIB, 1024, 253_888);
     let layout = Layout {
-        units: 1240,
+        units: 1144,
         slots: 4,
-        slot_units: 51,
-        entries: 2048,
+        slot_units: 27,
+        entries: 1026,
     };
     assert_eq!((keys_bind.layout, keys_bind.delta_blocks), (layout, 1027));
-    assert_eq!((keys_bind.rest, keys_bind.placed_bytes), (1022, 253_952));
+    assert_eq!((keys_bind.rest, keys_bind.placed_bytes), (1024, 253_952));
     assert_eq!(keys_bind.engine_budget, 1 << 28);
     let plan = planned(&configured(GIB, 1024, 253_888).unwrap());
     let storage = plan.storage(TestPlatform::heap(4096));
@@ -50,14 +50,14 @@ fn a_sizing_s_figures_are_those_worked_by_hand_and_the_charge_of_its_initialized
     assert_eq!(storage.init_peak(), keys_bind.engine_bytes);
 
     let units_bind = sized(GIB, 8192, 253_888);
-    assert_eq!(units_bind.rest, 4114);
+    assert_eq!(units_bind.rest, 4126);
 
     let five_extents = sized(GIB, 64, 1 << 20);
     let layout = Layout {
-        units: 312,
+        units: 308,
         slots: 4,
-        slot_units: 11,
-        entries: 384,
+        slot_units: 10,
+        entries: 330,
     };
     assert_eq!(
         (five_extents.layout, five_extents.delta_blocks),
@@ -65,7 +65,7 @@ fn a_sizing_s_figures_are_those_worked_by_hand_and_the_charge_of_its_initialized
     );
     assert_eq!(
         (five_extents.rest, five_extents.placed_bytes),
-        (62, 253_952)
+        (64, 253_952)
     );
 }
 
@@ -91,7 +91,7 @@ fn the_figures_follow_the_three_sizing_keys_under_another_configuration_of_an_ow
 
 #[test]
 fn a_refused_sizing_returns_the_plan_s_own_refusal() {
-    let past_budget = Sizing::of(20 * GIB, 915_347, 20_000).unwrap_err();
+    let past_budget = Sizing::of(20 * GIB, 1_830_691, 20_000).unwrap_err();
     assert_eq!(past_budget.keys, SIZING);
     let opens = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 268438736 }; \
         the engine budget is the plan's and no key sets it";
@@ -111,7 +111,13 @@ fn a_refused_sizing_returns_the_plan_s_own_refusal() {
             &["keys_max", "object_bytes"][..],
             "the entry cap passes its type",
         ),
-        (GIB, 0, 4096, &SIZING[..], "storage config: ZeroSlotCount"),
+        (
+            GIB,
+            0,
+            4096,
+            &SIZING[..],
+            "storage config: MinFreeSlotsOutOfRange { min_free_slots: 2 }",
+        ),
     ] {
         let refused = Sizing::of(volume, keys, object).unwrap_err();
         assert_eq!((refused.keys, refused.refusal.as_str()), (named, words));
@@ -230,37 +236,37 @@ fn the_sizing_page_states_the_plan_s_figures() {
             assert_eq!(most_keys(*volume, *object), keys, "{volume} {object}");
             let sizing = sized(*volume, keys, *object);
             assert_eq!(sizing.rest, *stated, "{volume} {object}");
-            assert!(sizing.rest <= keys - 2 && sizing.delta_blocks == delta);
+            assert!(sizing.rest <= keys && sizing.delta_blocks == delta);
             let above = Sizing::of(*volume, keys + 1, *object).unwrap_err();
             assert!(above.refusal.contains("EngineBudgetExceeded"), "{above}");
         }
     }
     let keys: Vec<u64> = volumes.iter().map(|(_, counts)| counts[0]).collect();
-    assert!(keys[0] < 1_000_000 && keys.is_sorted_by(|small, large| small > large));
+    assert!(keys[0] < 2_000_000 && keys.is_sorted_by(|small, large| small > large));
     page.states(
-        "The plan admits a `keys_max` under a million, and a lower one on a larger volume.",
+        "The plan admits a `keys_max` under two million, and a lower one on a larger volume.",
     );
     let column = objects.iter().position(|object| *object == 20_000).unwrap() + 1;
     let binding = |units: bool| {
         let rows = volumes
             .iter()
-            .filter(move |(_, counts)| (counts[column] < counts[0] - 2) == units);
+            .filter(move |(_, counts)| (counts[column] < counts[0]) == units);
         rows.map(|(volume, _)| volume / GIB).collect::<Vec<_>>()
     };
     assert_eq!(
         (binding(true), binding(false)),
-        (vec![4, 16], vec![20, 64, 256, 1024])
+        (vec![4, 16, 20], vec![64, 256, 1024])
     );
     page.states(
-        "In the column of 20,000 bytes the units bind on 4 GiB and on 16 GiB. From 20 GiB on the \
-         count is `keys_max` less 2",
+        "In the column of 20,000 bytes the units bind on 4 GiB, on 16 GiB and on 20 GiB. From 64 GiB \
+         on the count is `keys_max`",
     );
 
-    let example = sized(20 * GIB, most_keys(20 * GIB, 20_000), 20_000);
+    let example = sized(64 * GIB, most_keys(64 * GIB, 20_000), 20_000);
     page.states(&format!(
         "kestrike-inspect plan --volume-bytes {} --keys-max {} --object-bytes 20000",
-        20 * GIB,
-        most_keys(20 * GIB, 20_000)
+        64 * GIB,
+        most_keys(64 * GIB, 20_000)
     ));
     page.states(&format!(
         "an engine budget of {} bytes, which no key sets",
@@ -289,7 +295,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let metadata = plan.storage.metadata_cap() as u64;
     let (one, two) = (EXTENT_PAYLOAD - metadata, EXTENT_PAYLOAD - metadata + 1);
     let entries = |object| sized(GIB, 1024, object).layout.entries;
-    assert_eq!((entries(one), entries(two)), (2 * 1024, 3 * 1024));
+    assert_eq!((entries(one), entries(two)), (1024 + 2, 2 * (1024 + 2)));
     page.states(&format!(
         "The largest object an owner stores is {} bytes, metadata and body together,",
         grouped(EXTENT_PAYLOAD)
@@ -374,13 +380,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
 
     let (wanted, owners) = (200_000_000_u64, 200_000_000_u64.div_ceil(example.rest));
     page.states(&format!(
-        "For {} objects of 20,000 bytes: an owner on 20 GiB rests {} of them, so the workload takes \
+        "For {} objects of 20,000 bytes: an owner on 64 GiB rests {} of them, so the workload takes \
          {owners} owners",
         grouped(wanted),
         grouped(example.rest)
     ));
     page.states(&format!(
-        "That is {owners} volumes of 20 GiB, {} processes with a standby for each shard, and {owners} \
+        "That is {owners} volumes of 64 GiB, {} processes with a standby for each shard, and {owners} \
          client processes",
         2 * owners
     ));

@@ -27,11 +27,11 @@ computes. The page states no throughput and no latency.
 An owner's start is planned from three keys of its configuration:
 `volume_bytes`, `keys_max` and `object_bytes`. `keys_max` is the key count
 the owner is sized for: the layout's entries, its delta blocks and the floor
-of free slots follow from it. Fewer objects rest: maintenance evicts down to
-the lesser of `keys_max` less 2 and the objects that the volume's units hold.
+of free slots follow from it. Maintenance evicts down to the lesser of
+`keys_max` and the objects that the volume's units hold.
 
 ```sh
-kestrike-inspect plan --volume-bytes 21474836480 --keys-max 915346 --object-bytes 20000
+kestrike-inspect plan --volume-bytes 68719476736 --keys-max 1817674 --object-bytes 20000
 ```
 
 The command builds the plan of the three values and opens no device. Its
@@ -49,29 +49,29 @@ in separate runs holds fewer, and no volume was filled for this page.
 
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
-| 4 GiB | 917,504 | 434,249 | 173,696 | 51,083 | 13,780 |
-| 16 GiB | 915,933 | 915,931 | 802,903 | 236,144 | 63,717 |
-| 20 GiB | 915,346 | 915,344 | 915,344 | 297,832 | 80,363 |
-| 64 GiB | 908,838 | 908,836 | 908,836 | 908,836 | 263,468 |
-| 256 GiB | 880,462 | 880,460 | 880,460 | 880,460 | 880,460 |
-| 1 TiB | 766,961 | 766,959 | 766,959 | 766,959 | 766,959 |
+| 4 GiB | 1,835,006 | 434,249 | 173,696 | 51,083 | 13,780 |
+| 16 GiB | 1,831,865 | 1,831,865 | 802,903 | 236,144 | 63,717 |
+| 20 GiB | 1,830,690 | 1,830,690 | 1,012,641 | 297,832 | 80,363 |
+| 64 GiB | 1,817,674 | 1,817,674 | 1,817,674 | 976,397 | 263,468 |
+| 256 GiB | 1,760,922 | 1,760,922 | 1,760,922 | 1,760,922 | 1,062,471 |
+| 1 TiB | 1,533,920 | 1,533,920 | 1,533,920 | 1,533,920 | 1,533,920 |
 
-- **The plan admits a `keys_max` under a million, and a lower one on a
+- **The plan admits a `keys_max` under two million, and a lower one on a
   larger volume.** The storage's memory, with its index, is charged to an
   engine budget of 268,435,456 bytes, which no key sets. The charge grows
   with the keys and with the volume's units, so a larger volume leaves room
   for fewer keys.
 - **A larger volume holds no more objects once the keys bind.** In the column
-  of 20,000 bytes the units bind on 4 GiB and on 16 GiB. From 20 GiB on the
-  count is `keys_max` less 2, and the rest of the volume stays empty.
+  of 20,000 bytes the units bind on 4 GiB, on 16 GiB and on 20 GiB. From
+  64 GiB on the count is `keys_max`, and the rest of the volume stays empty.
 - **The volume has a ceiling of its own near 2 TiB.** The warm load's guard
   holds one bit for each object slot and each unit of 4 KiB, and the plan
   holds it to 67,108,864 bytes. At 1,024 keys a volume of
-  2,199,019,945,984 bytes plans, and one of 4,096 bytes more is refused.
+  2,199,023,484,928 bytes plans, and one of 4,096 bytes more is refused.
 - **The largest object an owner stores is 253,952 bytes, metadata and body
   together,** which is one extent's payload. An `object_bytes` of 253,888
   leaves room for the 64 bytes of the metadata cap. A larger `object_bytes`
-  still plans, with fewer keys: 305,311 on 16 GiB at 1,048,576 bytes. The
+  still plans, with fewer keys: 366,371 on 16 GiB at 1,048,576 bytes. The
   owner then refuses each fill of two extents or more. The command prints
   the size the storage places as `placed_bytes`.
 
@@ -181,9 +181,9 @@ steps for both.
 
 ## A worked example
 
-For 200,000,000 objects of 20,000 bytes: an owner on 20 GiB rests 915,344 of
-them, so the workload takes 219 owners with every slot full and no room for
-skew. That is 219 volumes of 20 GiB, 438 processes with a standby for each
-shard, and 219 client processes on each host of a service that reads them
-all. 4 volumes of 1 TiB rest 3,067,836 objects, under 2 percent of the
+For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,817,674
+of them, so the workload takes 111 owners with every slot full and no room
+for skew. That is 111 volumes of 64 GiB, 222 processes with a standby for
+each shard, and 111 client processes on each host of a service that reads
+them all. 4 volumes of 1 TiB rest 6,135,680 objects, under 4 percent of the
 workload.

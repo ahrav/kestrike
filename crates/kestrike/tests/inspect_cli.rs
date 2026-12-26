@@ -2746,9 +2746,9 @@ mod plan_word {
     fn plan_prints_the_layout_the_engine_charge_and_the_objects_at_rest_of_an_admitted_sizing() {
         let one_extent = format!(
             "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=253888\n\
-             layout units=1240 slots=4 slot_units=51 entries=2048 delta_blocks=1027\n\
+             layout units=1144 slots=4 slot_units=27 entries=1026 delta_blocks=1027\n\
              engine charge_bytes={} budget_bytes=268435456\n\
-             rest objects=1022 placed_bytes=253952\n",
+             rest objects=1024 placed_bytes=253952\n",
             charge(1 << 30, 1024, 253_888)
         );
         assert_eq!(
@@ -2757,9 +2757,9 @@ mod plan_word {
         );
         let five_extents = format!(
             "sizing volume_bytes=1073741824 keys_max=64 object_bytes=1048576\n\
-             layout units=312 slots=4 slot_units=11 entries=384 delta_blocks=259\n\
+             layout units=308 slots=4 slot_units=10 entries=330 delta_blocks=259\n\
              engine charge_bytes={} budget_bytes=268435456\n\
-             rest objects=62 placed_bytes=253952\n",
+             rest objects=64 placed_bytes=253952\n",
             charge(1 << 30, 64, 1 << 20)
         );
         assert_eq!(
@@ -2769,13 +2769,13 @@ mod plan_word {
         let units_bind = plan("1073741824", "8192", "253888").1;
         assert_eq!(
             units_bind.lines().last(),
-            Some("rest objects=4114 placed_bytes=253952")
+            Some("rest objects=4126 placed_bytes=253952")
         );
     }
 
     #[test]
     fn plan_ends_1_with_the_plan_s_own_refusal_of_a_sizing() {
-        let (ended, printed, said) = plan("21474836480", "915347", "20000");
+        let (ended, printed, said) = plan("21474836480", "1830691", "20000");
         assert_eq!((ended, said.as_str()), (Some(1), ""));
         let lines: Vec<&str> = printed.lines().collect();
         let [asked, refusal] = lines[..] else {
@@ -2783,7 +2783,7 @@ mod plan_word {
         };
         assert_eq!(
             asked,
-            "sizing volume_bytes=21474836480 keys_max=915347 object_bytes=20000"
+            "sizing volume_bytes=21474836480 keys_max=1830691 object_bytes=20000"
         );
         let opens = "the values of volume_bytes, keys_max, object_bytes are refused: storage: \
             EngineBudgetExceeded { limit: 268435456, used: 0, requested: ";
