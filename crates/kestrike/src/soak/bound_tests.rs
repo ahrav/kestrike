@@ -3078,6 +3078,97 @@ fn the_bound_read_refuses_instance_and_boot_where_the_host_s_mount_table_cannot_
     assert_eq!(read, Err("instance and boot".to_owned()));
 }
 
+#[test]
+fn a_start_refuses_a_mappings_file_that_another_user_owns_or_can_write_ahead_of_its_receipt_its_device_lock_and_its_store()
+ {
+    use super::bound::{receipted, recorded, ruled};
+    use super::policy::tests::{mapped, simulated};
+    use crate::bind::authority_tests::Setup;
+    use crate::bind::{DEVICE_LOCKS, Trusted};
+    use std::os::unix::fs::PermissionsExt;
+    let user = crate::bind::fixture::euid();
+    let names = |dir: &Path| {
+        let read = fs::read_dir(dir).ok();
+        let mut names: Vec<OsString> = (read.into_iter().flatten())
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let starts = [
+        ("a file of another owner", 0o600, true, false),
+        ("a file that the group can write", 0o620, false, false),
+        ("a file that every user can write", 0o602, false, false),
+        ("a file that passes", 0o644, false, true),
+    ];
+    for (start, mode, another, admitted) in starts {
+        let mut setup = Setup::new();
+        let host = setup.host().clone();
+        let nvme = mapped(&setup, DeviceKind::Nvme, (0x1d0f, 0xcd01));
+        let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+        let file = setup.state.join("mappings");
+        fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+        let (owner, rule, started) = match (another, user) {
+            (false, user) => (user, user, true),
+            (true, 0) => {
+                std::os::unix::fs::chown(&file, Some(1), None).unwrap();
+                (1, 0, true)
+            }
+            (true, user) => (user, user.wrapping_add(1), false),
+        };
+        let sentence = format!(
+            "the mappings file {file:?} is to be a regular file that root or this user owns and no other user can write: it is user {owner}'s, with mode {mode:04o}"
+        );
+        let refused = |read: Result<(), String>| match admitted {
+            true => read,
+            false => Err(sentence.clone()),
+        };
+        let read = ruled(&setup.lock, Trusted::read(rule).unwrap());
+        let read = read.map(|read| read.map(drop).map_err(|error| format!("{error:?}")));
+        assert_eq!(
+            read,
+            refused(Ok(())).map(Ok),
+            "{start}: the read under the rule of user {rule}, where the file is user {owner}'s and this \
+             thread's user is {user}"
+        );
+        if !started {
+            continue;
+        }
+        let before = names(&setup.state);
+        let receipt = Cell::new(false);
+        let begun = simulated(&mut setup, |setup| {
+            let begun = receipted(&host, &mut setup.lock, |_| {
+                receipt.set(true);
+                Ok(())
+            });
+            begun.map(drop)
+        });
+        let device_lock = OsString::from(format!("{}.lock", nvme.bdf));
+        let device_locks = names(&host.under_root(Path::new(DEVICE_LOCKS)));
+        let seen = (
+            begun,
+            receipt.get(),
+            device_locks.contains(&device_lock),
+            store_files(&setup.state).is_some(),
+            names(&setup.state) == before,
+        );
+        let expected = match admitted {
+            true => (Ok(()), true, true, true, false),
+            false => (Err(sentence.clone()), false, false, false, true),
+        };
+        assert_eq!(
+            seen, expected,
+            "{start}: (the bound run's start, its receipt opened, a device lock at the address the file \
+             names, a soak store, the state directory's names as before the start)"
+        );
+        assert_eq!(
+            recorded(&host, &setup.lock).map(drop),
+            refused(Ok(())),
+            "{start}: the read of the acceptance mode's start"
+        );
+    }
+}
+
 /// Under each cover, and on a host whose mount table cannot be read, the bound run's read of a shared mapping
 /// refuses with `instance and boot` behind its receipt and makes no soak store: the refusal stands ahead of the
 /// store's open. The control runs the same read on a host with no cover, where it opens the store.

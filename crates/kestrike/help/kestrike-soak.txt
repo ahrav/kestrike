@@ -111,7 +111,13 @@ The state directory must be a 0700 directory of the running user under
 ancestors only root or that user can write, outside `/run` and `/var/run`.
 Two checks refuse a tmpfs or ramfs state directory: the path check, ahead of
 the owner lock, and the held directory's check, ahead of the mappings read
-and the soak store's open. Only recorded kinds the driver attaches pass the
+and the soak store's open. The mappings file must be one that root or the
+running user owns and that no other user can write: under the owner lock,
+both modes refuse any other file with the line `kestrike-client serve`
+prints for it, `the mappings file <path> is to be a regular file that root
+or this user owns and no other user can write: it is user <uid>'s, with
+mode <mode>`, and exit 2 ahead of the receipt's open, the device claim and
+the soak store. Only recorded kinds the driver attaches pass the
 mappings check. Each run that bumps the shard record in the state
 directory's `soak-store` consumes one attempt, even when it fails later; a
 refusal ahead of the bump consumes none. The bump follows the run's last
@@ -319,7 +325,8 @@ Exit status, each with what stands behind it:
      error. A refused word, a missing or invalid environment value, a
      refused environment name, a
      refused state directory, one on tmpfs or ramfs among them, a refused
-     owner lock and a mapping of single reach come ahead of the receipt's
+     owner lock, a mappings file that another user owns or can write and
+     a mapping of single reach come ahead of the receipt's
      open: the run makes no receipt, and a receipt that stands keeps its
      bytes. A receipt the run cannot open or create receives no byte.
      Every later error ahead of the run's first receipt write, which

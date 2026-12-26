@@ -9,13 +9,14 @@ use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened, Prepared, SoakClient};
 use super::{Closed, Ended, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    Host, Mappings, MappingsError, NvmeBinding, OwnerLock, authority_directory,
-    private_canonical_outside_proc, shell_word,
+    Host, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding, OwnerLock, Trusted,
+    authority_directory, private_canonical_outside_proc, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
 use crate::host::renewal::Renewal;
 use crate::index::{IndexConfig, Ratio, ShardLimits};
+use crate::native::hosted::{ruled_mappings, trust};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog, pci_address};
 use crate::net::serving::Serving;
 use crate::storage::device::DeviceClaim;
@@ -1160,7 +1161,8 @@ pub(super) fn claimed(
     }
 }
 
-/// `receipted` reads the mappings under the lock once. When [`admitted`](super::policy::admitted) refuses the
+/// `receipted` reads the mappings once under the lock. When [`ruled`] refuses the mappings file or
+/// [`admitted`](super::policy::admitted) refuses the
 /// recorded volume, `receipted` returns the refusal before calling `receipt`, for any recorded instance and boot.
 /// After `receipt` returns `Ok`, `receipted` propagates any mappings read error or [`current`] error.
 pub(super) fn receipted<W>(
@@ -1169,9 +1171,7 @@ pub(super) fn receipted<W>(
     receipt: impl FnOnce(&Locked<'_>) -> Result<W, String>,
 ) -> Result<(W, RecordedHost, StorePrepared), String> {
     let locked = Locked::under(lock);
-    let read = locked
-        .mappings()
-        .map_err(|error| format!("mappings: {error:?}"));
+    let read = ruled(&locked, trust()?)?.map_err(|error| format!("mappings: {error:?}"));
     if let Ok(Mappings {
         nvme: Some(nvme), ..
     }) = &read
@@ -1335,7 +1335,15 @@ fn unread(state: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// All three fields come from a single `lock.mappings()` read, whose instance and boot [`recorded`] matched against
+pub(super) fn ruled(
+    lock: &OwnerLock,
+    trusted: Trusted,
+) -> Result<Result<Mappings, MappingsError>, String> {
+    let named = lock.named().join(MAPPINGS_NAME);
+    ruled_mappings(&named, trusted, |admit| lock.mappings_where(admit))
+}
+
+/// All three fields come from a single [`ruled`] read, whose instance and boot [`recorded`] matched against
 /// the host's.
 pub(super) struct Recorded {
     pub(super) instance: String,
@@ -1347,11 +1355,10 @@ pub(super) struct Recorded {
 ///
 /// # Errors
 ///
-/// `lock.mappings()` fails, or [`current`] refuses the file it read.
+/// `recorded` returns an error if [`ruled`] refuses the mappings file, the mappings read fails, or [`current`]
+/// rejects the mappings.
 pub(super) fn recorded(host: &Host, lock: &OwnerLock) -> Result<Recorded, String> {
-    let recorded = lock
-        .mappings()
-        .map_err(|error| format!("mappings: {error:?}"))?;
+    let recorded = ruled(lock, trust()?)?.map_err(|error| format!("mappings: {error:?}"))?;
     current(host, lock.state_dir(), recorded)
 }
 
