@@ -83,6 +83,10 @@ const MARKED: &[u8] =
 const LIMIT: u64 = 64;
 
 fn stage_marked(state: &Path) {
+    stage(state, MARKED);
+}
+
+fn stage(state: &Path, bytes: &[u8]) {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let mut file = fs::OpenOptions::new()
@@ -91,8 +95,27 @@ fn stage_marked(state: &Path) {
         .mode(0o600)
         .open(state.join("watermark.tmp"))
         .unwrap();
-    file.write_all(MARKED).unwrap();
+    file.write_all(bytes).unwrap();
 }
+
+fn under_header(version: u16, digest: &str) -> Vec<u8> {
+    let mut file = MARKED.to_vec();
+    file[4..6].copy_from_slice(&version.to_be_bytes());
+    for (byte, pair) in file[32..64].iter_mut().zip(digest.as_bytes().chunks(2)) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+    }
+    file
+}
+
+const MOVE_ASIDE: &str = "with the service stopped, move each kept staging entry aside by hand, put no staging \
+                          entry in the place of `watermark`, restore a missing or damaged `watermark` as the \
+                          store-degraded runbook states, and open the directory again";
+const WRITER_FIRST: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
+                            and run the binary that wrote the `watermark`, which reads it or names its damage; \
+                            move aside by hand only a staging entry that binary keeps as well";
+const KEPT_FAILED: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
+                           and restore nothing: the read of the `watermark` failed and told no format version: \
+                           Too many levels of symbolic links (os error 40)";
 
 /// `Some(bytes)` sets the process's soft file size limit to the lesser of `bytes` and the hard limit; `None` sets
 /// it to the hard limit.
@@ -348,8 +371,13 @@ fn start(scratch: &Scratch, scenario: &str) -> ServiceChild {
 
 /// Starts the child of `scenario` with `stderr` as its standard error.
 fn start_with(scratch: &Scratch, scenario: &str, stderr: Stdio) -> ServiceChild {
+    ServiceChild(child_command(scratch, scenario, stderr).spawn().unwrap())
+}
+
+fn child_command(scratch: &Scratch, scenario: &str, stderr: Stdio) -> Command {
     let stdout = fs::File::create(scratch.path().join("stdout")).unwrap();
-    let child = Command::new(std::env::current_exe().unwrap())
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
         .args([
             "runs::child",
             "--exact",
@@ -360,10 +388,24 @@ fn start_with(scratch: &Scratch, scenario: &str, stderr: Stdio) -> ServiceChild 
         .env(CHILD, scratch.path())
         .env(SCENARIO, scenario)
         .stdout(Stdio::from(stdout))
-        .stderr(stderr)
-        .spawn()
+        .stderr(stderr);
+    command
+}
+
+fn replace_directory(scratch: &Path, version: u64) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut directory: Value = serde_json::from_str(fixture::DIRECTORY).unwrap();
+    directory["version"] = json!(version);
+    let staged = scratch.join(".directory.json.replaced");
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&staged)
         .unwrap();
-    ServiceChild(child)
+    file.write_all(directory.to_string().as_bytes()).unwrap();
+    fs::rename(&staged, scratch.join("directory.json")).unwrap();
 }
 
 /// The scratch directory that [`CHILD`] names, where the command line is the one a parent starts the child case
@@ -592,6 +634,68 @@ mod init {
             fs::read(state.join("watermark.tmp")).unwrap(),
             b"a cut watermark"
         );
+    }
+
+    #[test]
+    fn an_open_over_a_stage_kept_for_its_own_bytes_takes_its_step_from_one_load_of_the_watermark_beside_it()
+     {
+        let (version, digest) = runs::UNREAD_HEADERS[1];
+        let unread = under_header(version, digest);
+        assert_eq!(
+            version, 4,
+            "the header of a version this build does not read"
+        );
+        let writer = format!(
+            "the file `watermark` states format version 4, this build reads versions 2 and 3; {WRITER_FIRST}"
+        );
+        let rows = [
+            ("a watermark this build reads", Some(MARKED), MOVE_ASIDE),
+            ("a watermark of version 4", Some(&unread[..]), &writer[..]),
+            ("a symbolic link at the watermark's name", None, KEPT_FAILED),
+        ];
+        for name in ["init", "run"] {
+            for (case, beside, step) in rows {
+                let scratch = Scratch::new("own-stage");
+                let config = scratch.config(|_| {});
+                let first = command("init", &config);
+                assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+                let state = scratch.path().join("state");
+                let (watermark, elsewhere) =
+                    (state.join("watermark"), scratch.path().join("elsewhere"));
+                match beside {
+                    Some(file) => fs::write(&watermark, file).unwrap(),
+                    None => {
+                        fs::rename(&watermark, &elsewhere).unwrap();
+                        std::os::unix::fs::symlink(&elsewhere, &watermark).unwrap();
+                    }
+                }
+                let held = fs::read(&watermark).unwrap();
+                let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+                let touched = fs::OpenOptions::new().write(true).open(&watermark).unwrap();
+                touched.set_modified(past).unwrap();
+                drop(touched);
+                stage(&state, &unread);
+                let opened = command(name, &config);
+                let line = format!(
+                    "kestrike-reconciler: state directory {0}: kept the staging entry \"watermark.tmp\" in {0}: \
+                     bytes its record's proof refuses; {step}\n",
+                    state.display()
+                );
+                let stand = (
+                    fs::read(&watermark).unwrap() == held,
+                    fs::metadata(&watermark).unwrap().modified().unwrap() == past,
+                    fs::symlink_metadata(&watermark).unwrap().is_symlink() == beside.is_none(),
+                    fs::read(state.join("watermark.tmp")).unwrap() == unread,
+                );
+                assert_eq!(
+                    (opened.status.code(), stderr(&opened), stand),
+                    (Some(4), line, (true, true, true, true)),
+                    "(the exit, standard error, (the watermark holds its bytes, it keeps the modification \
+                     time set ahead of the command, its entry is the one placed, the stage holds its \
+                     bytes)): `{name}` beside {case}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1808,7 +1912,7 @@ mod runs {
 
     /// `sha256sum` prints these digests for the first 32 bytes of a 64-slot watermark header under versions 1
     /// and 4: `WMRK`, the version and the slot count as big-endian integers, and 22 zero bytes.
-    const UNREAD_HEADERS: [(u16, &str); 2] = [
+    pub(super) const UNREAD_HEADERS: [(u16, &str); 2] = [
         (
             1,
             "59590de13b9084dffd05e2007199afc610e78db9128e79f306f083154bd07f11",
@@ -1824,11 +1928,7 @@ mod runs {
         let mut rows: Vec<(String, Vec<u8>, String, String)> = UNREAD_HEADERS
             .iter()
             .map(|(version, digest)| {
-                let mut file = MARKED.to_vec();
-                file[4..6].copy_from_slice(&version.to_be_bytes());
-                for (byte, pair) in file[32..64].iter_mut().zip(digest.as_bytes().chunks(2)) {
-                    *byte = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
-                }
+                let file = under_header(*version, digest);
                 let cause =
                     format!("format version {version}, this build reads versions 2 and 3");
                 let line = format!(
@@ -1865,13 +1965,12 @@ mod runs {
             stage_marked(&state);
             let staged = command("run", &config);
             let said = stderr(&staged);
-            let beside = format!(
-                "the log \"watermark\" beside it does not load: {cause}; with the service stopped"
-            );
-            let writer_first = "keep the `watermark` and each kept staging entry in place and run the binary \
-                                that wrote the `watermark`";
-            let aside_first = "move each kept staging entry aside by hand";
+            let beside = format!("the log \"watermark\" beside it does not load: {cause}; ");
             let unread = cause.starts_with("format version");
+            let step = match unread {
+                true => format!("the file `watermark` states {cause}; {WRITER_FIRST}"),
+                false => MOVE_ASIDE.to_owned(),
+            };
             let stand = (
                 fs::read(&watermark).unwrap() == file,
                 fs::read(state.join("watermark.tmp")).unwrap() == MARKED,
@@ -1880,13 +1979,12 @@ mod runs {
                 (
                     staged.status.code(),
                     said.contains(&beside),
-                    (said.contains(writer_first), said.contains(aside_first)),
+                    said.ends_with(&format!("{cause}; {step}\n")),
                     stand
                 ),
-                (Some(4), true, (unread, !unread), (true, true)),
-                "(the exit, the kept line names the cause, (its step sends an unread version to its writer \
-                 with the stage in place, its step moves the stage aside), both files hold their bytes): \
-                 {case}: {said}"
+                (Some(4), true, true, (true, true)),
+                "(the exit, the kept line names the cause, the line ends in the whole step of that cause, \
+                 both files hold their bytes): {case}: {said}"
             );
         }
     }
@@ -1939,7 +2037,7 @@ mod runs {
                 table.once.push("shard#1".to_owned());
                 None
             }
-            "directory" | "clock" => None,
+            "directory" | "stamped" | "clock" => None,
             "absent" => {
                 table.items.clear();
                 Some(2)
@@ -2034,7 +2132,7 @@ mod runs {
         // record, so the first failed read is the one that ends the second tick. The `directory` scenario keeps
         // each published document aside at each clock read.
         let clock = || {
-            if scenario == "directory" {
+            if matches!(scenario.as_str(), "directory" | "stamped") {
                 keep_by_tick(&scratch);
             }
             let reads = (log.borrow().iter())
@@ -2045,7 +2143,17 @@ mod runs {
             }
             signal::boot_us()
         };
-        let exit = run::serve(&service, opener, instances, volumes, clock);
+        let mut stamps = 0;
+        let wall = || {
+            let stamp = run::wall_us();
+            stamps += 1;
+            if scenario == "stamped" && stamps == 2 {
+                replace_directory(&scratch, 2);
+                fs::write(scratch.join("stamp"), stamp.to_string()).unwrap();
+            }
+            stamp
+        };
+        let exit = run::serve(&service, opener, instances, volumes, clock, wall);
         if scenario == "limited" {
             file_size_limit(None);
         }
@@ -2130,6 +2238,12 @@ mod runs {
                 .collect();
             assert_eq!(printed, expected, "{scenario}");
             let document = read_json(&scratch.path().join("state").join("status.json"));
+            let admitted = json!({ "outcome": "admitted", "version": 1 });
+            assert_eq!(
+                (&document["directory_read"], &document["directory_version"]),
+                (&admitted, &json!(1)),
+                "{scenario}: {document}"
+            );
             let mut unavailable: Vec<&str> = (document["shards"].as_array().unwrap().iter())
                 .filter_map(|row| row["error"].as_str())
                 .filter(|error| error.starts_with("Unavailable"))
@@ -2395,7 +2509,7 @@ mod runs {
             let sealed = fs::read(sealed).unwrap();
             let status =
                 (reader.accept(&sealed, |host| (host.get() == 900).then_some(key))).unwrap();
-            assert_eq!(document["format"], json!(7));
+            assert_eq!(document["format"], json!(8));
             assert_eq!(
                 document["owed"],
                 json!(0),
@@ -2540,17 +2654,24 @@ mod runs {
         let document = document_at(&scratch, broken);
         assert_eq!(document["directory_version"], Value::Null, "{document}");
         assert_eq!(classes(&document), [unread(1), unread(2)], "{document}");
-        let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
-        assert!(
-            log.contains("directory.json: missing field `format`"),
-            "{log}"
-        );
+        let syntax = json!({ "outcome": "refused", "check": "Syntax" });
+        assert_eq!(document["directory_read"], syntax, "{document}");
+        let file = scratch.path().join("directory.json");
+        let line_of = |document: &Value, text: &str| {
+            let (tick, file) = (&document["tick"], file.display());
+            let line = format!("kestrike-reconciler: tick {tick}: directory file {file}: {text}");
+            let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+            assert!(log.lines().any(|printed| printed == line), "{line}: {log}");
+        };
+        line_of(&document, "missing field `format` at line 1 column 2");
         scratch.directory(|directory| directory["version"] = json!(2));
         let admitted = await_line(&scratch, broken + 1, |line| {
             line.contains("states=Initial:1,Unobserved:1")
         });
         let document = document_at(&scratch, admitted);
         assert_eq!(document["directory_version"], json!(2), "{document}");
+        let second = json!({ "outcome": "admitted", "version": 2 });
+        assert_eq!(document["directory_read"], second, "{document}");
         let fresh = (json!(2), json!("Initial"), json!("Fresh"));
         assert_eq!(classes(&document), [unread(1), fresh], "{document}");
         let named = format!(
@@ -2569,7 +2690,6 @@ mod runs {
             " version 1 as this run's first directory, compared with no earlier directory",
             ": version 1 -> 2; 2 of at most 4096 hosts listed",
         ];
-        assert_eq!(admissions(), both);
         scratch.directory(|directory| {
             directory["version"] = json!(2);
             directory["zone_hold"] = json!(true);
@@ -2590,14 +2710,137 @@ mod runs {
         assert_eq!(document["directory_version"], Value::Null, "{document}");
         assert_eq!(document["inflight"], Value::Null, "{document}");
         assert_eq!(document["verdicts"], Value::Null, "{document}");
+        let version = json!({ "outcome": "refused", "succession": "Version" });
+        assert_eq!(document["directory_read"], version, "{document}");
+        let rule = "the loop admits that listing and its report and request keys at its `version`, or a higher \
+                    `version` that keeps every host it listed, with its instance and zone, and every retired host \
+                    retired";
+        let succession = format!(
+            "kestrike-reconciler: tick {}: directory file {}: refused by succession (Version) over the directory \
+             last admitted, so the tick read no store record; {rule}",
+            document["tick"],
+            file.display()
+        );
+        let behind_change = || {
+            let printed = status_lines(&scratch).len();
+            let at = await_line(&scratch, printed + 1, |_| true);
+            document_at(&scratch, at)
+        };
+        fs::remove_file(&file).unwrap();
+        let document = behind_change();
+        let absent = json!({ "outcome": "unread", "kind": "NotFound" });
+        assert_eq!(document["directory_read"], absent, "{document}");
+        assert_eq!(document["directory_version"], Value::Null, "{document}");
+        line_of(&document, "No such file or directory (os error 2)");
+        scratch.directory(|directory| {
+            directory["version"] = json!(3);
+            directory["zone"] = json!(2);
+        });
+        let document = behind_change();
+        let foreign = json!({ "outcome": "refused", "check": "Zone" });
+        assert_eq!(document["directory_read"], foreign, "{document}");
+        assert_eq!(document["directory_version"], Value::Null, "{document}");
+        assert_eq!(classes(&document), [unread(1), unread(2)], "{document}");
+        line_of(&document, "zone 2, the configuration's zone is 1");
         child.signal(libc::SIGTERM);
         assert_eq!(exit_code(&mut child), Some(0));
+        let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+        let refusals = log
+            .lines()
+            .find(|line| line.contains("refused by succession"));
+        assert_eq!(refusals, Some(succession.as_str()), "{log}");
         assert_eq!(admissions(), both);
         let (_, calls) = calls(&scratch);
         assert!(
             calls.iter().all(|call| !call.starts_with("PutItem")),
             "{calls:?}"
         );
+    }
+
+    #[test]
+    fn a_directory_file_replaced_behind_a_ticks_stamp_is_the_file_that_tick_reads() {
+        let scratch = Scratch::new("stamped");
+        let mut child = spawn(&scratch, "stamped");
+        let second = await_line(&scratch, 1, |_| true);
+        let document = document_at(&scratch, second);
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        let stamp = fs::read_to_string(scratch.path().join("stamp")).unwrap();
+        let stamp: u64 = stamp.parse().unwrap();
+        let read = json!({ "outcome": "admitted", "version": 2 });
+        assert_eq!(
+            (
+                &document["tick"],
+                &document["observed_at_us"],
+                &document["directory_read"]
+            ),
+            (&json!(2), &json!(stamp), &read),
+            "{document}"
+        );
+    }
+
+    #[test]
+    fn each_document_names_its_run_by_its_invocation_its_directory_path_and_the_loops_bounds() {
+        const ID: &str = "00112233445566778899aabbccddeeff";
+        type Case = (
+            &'static str,
+            Option<&'static str>,
+            fn(&mut Value),
+            Value,
+            [u64; 2],
+        );
+        let cases: [Case; 3] = [
+            (
+                "run-set",
+                Some(ID),
+                |_| {},
+                json!(ID),
+                [900_000_000, 300_000_000],
+            ),
+            (
+                "run-none",
+                None,
+                |config| config["detach_settle_us"] = json!(400_000_000),
+                Value::Null,
+                [1_200_000_000, 400_000_000],
+            ),
+            (
+                "run-malformed",
+                Some("00112233445566778899AABBCCDDEEFF"),
+                |config| config["debt_max_us"] = json!(1_000_000_000),
+                Value::Null,
+                [1_000_000_000, 300_000_000],
+            ),
+        ];
+        for (name, invocation, edit, id, [debt_max_us, detach_settle_us]) in cases {
+            let scratch = Scratch::new(name);
+            let config = scratch.config(|config| {
+                config["tick_us"] = json!(50_000);
+                config["report_period_us"] = json!(50_000);
+                edit(config);
+            });
+            let init = command("init", &config);
+            assert_eq!(init.status.code(), Some(0), "{name}: {}", stderr(&init));
+            let stderr = fs::File::create(scratch.path().join("stderr")).unwrap();
+            let mut command = child_command(&scratch, "directory", Stdio::from(stderr));
+            match invocation {
+                Some(value) => command.env("INVOCATION_ID", value),
+                None => command.env_remove("INVOCATION_ID"),
+            };
+            let mut child = ServiceChild(command.spawn().unwrap());
+            let first = await_line(&scratch, 0, |_| true);
+            let document = document_at(&scratch, first);
+            child.signal(libc::SIGTERM);
+            assert_eq!(exit_code(&mut child), Some(0), "{name}");
+            let directory = scratch.path().join("directory.json");
+            let run = json!({
+                "invocation": id,
+                "directory": directory.to_str().unwrap(),
+                "debt_max_us": debt_max_us,
+                "detach_settle_us": detach_settle_us,
+            });
+            assert_eq!(document["run"], run, "{name}: {document}");
+        }
     }
 
     /// WATERMARK: shard 1's record reads at version 1 on the first tick and absent on the second; the client
@@ -3615,7 +3858,14 @@ mod long_ticks {
             Ok(now)
         };
         let none = || None::<CallFaults>;
-        let exit = run::serve(&service, || Ok((table, none)), instances, volumes, clock);
+        let exit = run::serve(
+            &service,
+            || Ok((table, none)),
+            instances,
+            volumes,
+            clock,
+            run::wall_us,
+        );
         std::process::exit(i32::from(exit.code()));
     }
 

@@ -47,9 +47,9 @@ use std::io::{self, Write};
 /// entry and syncs the directory. If a removal step fails after the first
 /// probe, the removal probes the hold's name again and writes the hold back:
 /// through a record write when the name is absent, and through the exclusive
-/// create when the probe fails. After the exclusive create, the hold's
-/// operation writes and syncs the hold file, then opens and syncs its
-/// directory.
+/// create when the probe fails or when that record write fails. After the
+/// exclusive create, the hold's operation writes and syncs the hold file,
+/// then opens and syncs its directory.
 ///
 /// A lab cycle's reset of the soak store (`soak::store::emptied`) takes its
 /// steps in this order: it reads the shard record's name and then the

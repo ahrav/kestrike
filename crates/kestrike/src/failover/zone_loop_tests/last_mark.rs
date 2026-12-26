@@ -891,6 +891,7 @@ fn a_stray_instance_in_one_writer_s_last_listing_starts_the_other_host_s_kept_li
 #[test]
 fn a_start_writes_nothing_back_over_a_record_that_it_may_not_write_and_settles_its_own_write_there()
 {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     use super::takeover_fence::plant_shard;
     use super::wide_record::{NARROW_END, chain_ending_at};
     use crate::failover::records::Reach;

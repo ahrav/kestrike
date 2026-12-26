@@ -69,4 +69,5 @@ pub use run::{
     shard_name, shard_run,
 };
 pub use shards::{judge, judge_shards, shard_manifest, shard_pins};
+pub(crate) use sources::own;
 pub use sources::{BUILT, sources};

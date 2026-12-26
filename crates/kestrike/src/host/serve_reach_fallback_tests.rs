@@ -25,7 +25,7 @@ use crate::storage::volume_fixture::{BUFFER, config_for, facts};
 use crate::storage::warm_sim::{block_unit, object_key, storage};
 use crate::storage::{
     DeviceStatus, EngineBudget, FormatId, Labeled, LoadRefusal, MetadataOutcome, Operation,
-    Readiness, WarmSource,
+    Readiness, Slot, WarmSource,
 };
 
 fn decided_fall_back<'a, P, D, T, S, L>(
@@ -45,6 +45,17 @@ where
     let verdict = fallback::decided(owner, exit);
     let recovery = &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT };
     fall_back_owner(gate, owner, exit, verdict, given, (client, recovery))
+}
+
+thread_local! {
+    static BUDGET: std::cell::Cell<usize> = const { std::cell::Cell::new(1 << 26) };
+}
+
+fn under<R>(budget: usize, case: impl FnOnce() -> R) -> R {
+    let before = BUDGET.replace(budget);
+    let result = case();
+    BUDGET.set(before);
+    result
 }
 
 fn commits(store: &Shared) -> usize {
@@ -75,7 +86,7 @@ fn hand_built<R>(
     let storage = storage(1);
     let wire = Wire::new();
     let receive = wire.pool();
-    let mut budget = EngineBudget::new(1 << 26);
+    let mut budget = EngineBudget::new(BUDGET.get());
     let gate = HostGate::qualified();
     let started = start_up(
         &gate,
@@ -108,14 +119,14 @@ fn format_id(world: &World, media: &Media) -> FormatId {
     })
 }
 
-fn labeled(world: &World, label: Option<Label>) {
+pub(super) fn labeled(world: &World, label: Option<Label>) {
     crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
         label,
         ..record
     });
 }
 
-fn committed(id: FormatId) -> Option<Label> {
+pub(super) fn committed(id: FormatId) -> Option<Label> {
     Some(Label {
         state: LabelState::Committed,
         id,
@@ -188,7 +199,7 @@ fn risen<R>(
     let storage = storage(1);
     let wire = Wire::new();
     let receive = wire.pool();
-    let mut budget = EngineBudget::new(1 << 26);
+    let mut budget = EngineBudget::new(BUDGET.get());
     let gate = HostGate::qualified();
     let started = start_up(
         &gate,
@@ -1349,5 +1360,105 @@ fn on_a_sealed_area_coverage_withdrawn_across_the_confirming_reads_completion_ke
             );
         }
         drop(release(Custody::Owner(Box::new(owner)), &control));
+    }
+}
+
+#[test]
+fn a_single_reach_restart_whose_warm_plan_passes_the_budget_drops_under_a_committed_label_alone() {
+    let (twin, damaged, _) = warm_volume_with(true);
+    let id = format_id(&World::over(twin), &damaged);
+    let labeled_volume = |label: bool| {
+        let (store, media, _) = warm_volume_with(false);
+        let world = World::over(store);
+        assert_eq!(shard_now(&world.store).1.reach, Reach::Instance);
+        labeled(&world, label.then(|| committed(id)).flatten());
+        (world, media, id)
+    };
+    let warm = |budget: usize| {
+        let (world, media, _) = labeled_volume(true);
+        let run = || under(budget, || incarnation((&world, &media), |_, _, _, _, _| ()));
+        let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+        BUDGET.set(1 << 26);
+        matches!(opened, Ok(Ok(_)))
+    };
+    let (mut below, mut least) = (0, 1 << 26);
+    while least - below > 1 {
+        let middle = below + (least - below) / 2;
+        match warm(middle) {
+            true => least = middle,
+            false => below = middle,
+        }
+    }
+    let (gate, budget) = (HostGate::qualified(), least - 1);
+    let unfit = "OpenReason::Unfit warm plan past the engine budget, cold plan attached";
+
+    let (world, media, id) = labeled_volume(false);
+    let before = shard_now(&world.store).1;
+    let label = Labeled::Committed(id);
+    let held = under(budget, || {
+        hand_built((&world, &media), label, |owner, exit, given| {
+            assert_eq!(owner.open_reason().to_string(), unfit);
+            decided_fall_back(&gate, owner, exit, &mut client(&world.store), given)
+        })
+    });
+    assert_eq!(held, Fallback::Held(fallback::Held::Identity));
+    let kept = ShardRecord {
+        attempts: before.attempts + 1,
+        ..before
+    };
+    assert_eq!(shard_now(&world.store).1, kept, "no committed label");
+
+    let (world, media, _) = labeled_volume(true);
+    let before = shard_now(&world.store).1;
+    let dropped = under(budget, || {
+        incarnation((&world, &media), |owner, exit, _, writes, given| {
+            assert_eq!(
+                (owner.open_reason().to_string(), writes),
+                (unfit.to_owned(), 0)
+            );
+            decided_fall_back(&gate, owner, exit, &mut client(&world.store), given)
+        })
+    });
+    let dropped = dropped.expect_err("the load ends short of Live");
+    assert!(matches!(dropped, Fallback::Dropped(_)), "{dropped:?}");
+    let cold = under(budget, || {
+        incarnation((&world, &media), |owner, exit, _, _, _| {
+            panic!(
+                "the cold incarnation ended {exit:?} at {:?}",
+                owner.volume_metadata_outcome()
+            )
+        })
+    });
+    let Ok((readiness, residents, writes, _)) = cold;
+    assert_eq!(
+        (readiness, residents, writes > 0),
+        (Readiness::Live, 0, true)
+    );
+    let after = shard_now(&world.store).1;
+    assert_eq!(
+        (after.checkpoint, after.attempts),
+        (None, before.attempts + 2)
+    );
+
+    for (format, finding) in [
+        (FormatId([0x5c; 16]), MetadataOutcome::OtherDevice),
+        (id, MetadataOutcome::FormatMismatch),
+    ] {
+        let (world, media, _) = labeled_volume(true);
+        let root = crate::storage::volume_fixture::root_of_unit(16_384, format, 3, Slot::B);
+        media.borrow_mut()[16_384..32_768].copy_from_slice(&root);
+        let before = shard_now(&world.store).1;
+        let kept = under(budget, || {
+            hand_built((&world, &media), label, |owner, exit, given| {
+                assert_eq!(owner.volume_metadata_outcome(), finding);
+                decided_fall_back(&gate, owner, exit, &mut client(&world.store), given)
+            })
+        });
+        assert_eq!(kept, Fallback::Held(fallback::Held::Outcome), "{finding:?}");
+        let kept = ShardRecord {
+            attempts: before.attempts + 1,
+            ..before
+        };
+        assert_eq!(shard_now(&world.store).1, kept, "{finding:?}");
     }
 }

@@ -23,6 +23,7 @@ use crate::failover::evidence::Pair;
 use crate::failover::record::LocalRecord;
 use crate::native::{
     ArenaRegistration, Kept, RegistrationError, Reserved, Supervisor, Unregistered, Watchdog,
+    write_signals_blocked,
 };
 use crate::storage::device::{
     CommandTable, DeviceAcceptance, Disk, QuiesceProgress, QuiesceStatus, ReservationLimits,
@@ -597,10 +598,12 @@ thread_local! {
     pub(crate) static HELD: std::cell::RefCell<Option<Held>> = const { std::cell::RefCell::new(None) };
 }
 
+const ENDS: &str = "kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained";
+
 /// A case's stand-ins for a park of its own thread: the lines written ahead of the first notice, in the place
 /// of the lines a caller left for the park, the stream that each attempt at the notice is given, in the place of
 /// standard error, and the wait of the park's loop, in the place of the thread's own. A park over them makes no
-/// mask call, takes no line a caller left and leaves `HELD` as it stands.
+/// mask call, sets no signal ignored, takes no line a caller left and leaves `HELD` as it stands.
 #[cfg(test)]
 pub(super) type ScriptedPark = (
     Option<String>,
@@ -624,7 +627,8 @@ pub(crate) fn hold(why: &str) -> ! {
     parked(why, Some(NOTICE_PERIOD))
 }
 
-/// The park of the hosted client, whose contract with the program that embeds it states one attempt at one line:
+/// The park of the hosted client, whose contract with the program that embeds it states one attempt at its
+/// notice:
 /// it parks the calling thread for good behind one attempt at its notice and makes none later. [`parked`] states
 /// what every park does.
 pub(crate) fn hold_once(why: &str) -> ! {
@@ -636,10 +640,13 @@ pub(crate) fn hold_once(why: &str) -> ! {
 /// it they are dropped, and a later attempt writes the notice alone.
 ///
 /// Parks the calling thread for good. It attempts a notice on standard error at once and, under a `period`, again
-/// behind each wait of that period; with no period it makes that one attempt alone. The thread first
-/// blocks `SIGXFSZ` and `SIGPIPE` on itself, by one mask call: a notice written past the file size limit, or into
-/// a pipe or a socket that nobody reads under a host that keeps the default action of `SIGPIPE`, would end the
-/// process and the custody with it. The block stays on the thread, which parks for good, so a signal that a
+/// behind each wait of that period; with no period it makes that one attempt alone. A notice is two lines, the
+/// line of `why` and [`ENDS`]. The thread first
+/// blocks `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` on itself, by one mask call: a notice written past the file size
+/// limit, or into a pipe or a socket that nobody reads under a host that keeps the default action of `SIGPIPE`,
+/// would end the process and the custody with it, and a notice written from a background group to a terminal
+/// that stops such writers would stop the process. It then sets the terminal's signals ignored for the process.
+/// The block stays on the thread, which parks for good, so a signal that a
 /// refused write leaves pending is never delivered. A thread whose mask call fails skips every notice. A notice
 /// standard error
 /// refuses is dropped: an unwind out of here would end the process with the custody the park exists to keep.
@@ -648,13 +655,8 @@ fn parked(why: &str, period: Option<Duration>) -> ! {
     if let Some((ahead, open, wait)) = SCRIPTED_PARK.take() {
         noticed(why, period, ahead, open, wait)
     }
-    let mut signals = crate::net::serving::only(libc::SIGXFSZ);
-    // SAFETY: `signals` is an initialized set and `SIGPIPE` is a signal's number; a null old mask is valid, and
-    // `pthread_sigmask` changes the mask of the calling thread alone.
-    let blocked = unsafe {
-        libc::sigaddset(&mut signals, libc::SIGPIPE) == 0
-            && libc::pthread_sigmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut()) == 0
-    };
+    let blocked = write_signals_blocked();
+    crate::net::serving::ignore_terminal_signals();
     let ahead = if blocked {
         (AHEAD_OF_A_PARK.try_lock().ok()).and_then(|mut ahead| ahead.take())
     } else {
@@ -698,7 +700,7 @@ fn noticed<W: Write>(
             }
             let _ = writeln!(
                 stream,
-                "kestrike: {why}; custody stays held until the host is contained"
+                "kestrike: {why}; custody stays held until the host is contained\n{ENDS}"
             );
         }
     };

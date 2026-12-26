@@ -996,7 +996,7 @@ pub(crate) fn scripted_park(
 /// that a refused write ends reaches no third wait.
 #[test]
 fn a_custody_notice_whose_first_write_is_refused_is_written_again_at_the_next_period() {
-    const NOTICE: &str = "kestrike: the controller's stop stayed unproven; custody stays held until the host is contained\n";
+    const NOTICE: &str = "kestrike: the controller's stop stayed unproven; custody stays held until the host is contained\nkestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n";
     let (kept, waits) = scripted_park(true, None, || hold("the controller's stop stayed unproven"));
     assert_eq!(kept, NOTICE.repeat(2));
     let period = Some(Duration::from_secs(60));
@@ -1013,7 +1013,7 @@ fn a_custody_notice_whose_first_write_is_refused_is_written_again_at_the_next_pe
 #[test]
 fn the_lines_left_for_a_park_are_written_once_ahead_of_its_first_notice() {
     const LINES: &str = "kestrike-soak: the soak recorded no failure ahead of this park\nkestrike-soak: remedy: escalate with these lines";
-    const NOTICE: &str = "kestrike: the volume's stop stayed unproven; custody stays held until the host is contained\n";
+    const NOTICE: &str = "kestrike: the volume's stop stayed unproven; custody stays held until the host is contained\nkestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n";
     let (kept, _) = scripted_park(false, Some(LINES), || {
         hold("the volume's stop stayed unproven")
     });
@@ -1030,7 +1030,7 @@ fn the_lines_left_for_a_park_are_written_once_ahead_of_its_first_notice() {
 fn the_lines_left_for_a_park_get_one_attempt_and_a_stream_that_refuses_it_holds_the_notices_alone()
 {
     const LINES: &str = "kestrike-soak: the soak recorded no failure ahead of this park\nkestrike-soak: remedy: escalate with these lines";
-    const NOTICE: &str = "kestrike: the volume's stop stayed unproven; custody stays held until the host is contained\n";
+    const NOTICE: &str = "kestrike: the volume's stop stayed unproven; custody stays held until the host is contained\nkestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n";
     let (kept, waits) = scripted_park(true, Some(LINES), || {
         hold("the volume's stop stayed unproven")
     });
