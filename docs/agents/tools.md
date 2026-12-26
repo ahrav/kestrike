@@ -1574,7 +1574,9 @@ the record beside the library it builds, `kani/<target>/debug/libkestrike.d` of 
 directory, when a build finishes. Each of the lanes `kani` and `kani-compare` takes an exclusive
 lock (`flock`) on the file `kani-target.lock` beside its target directory, ahead of provisioning,
 and holds it until the lane's shell exits; each command the lane starts inherits the lock's
-descriptor. Where the lock is held, the lane fails with the lock's path and builds nothing. Under
+descriptor. Where the lock is held, the lane fails with the lock's path and builds nothing. The
+lane opens the lock's name for reading and writing, an open that returns at once on a FIFO, and
+fails where the entry it opened is no regular file. Under
 the lock the lane removes the `kani` directory of its target directory,
 since Cargo's fingerprint compares file times and takes a build that an
 earlier run left there, from another checkout or behind a copy that keeps file times, as the build
@@ -1585,7 +1587,10 @@ no `.d` file. The target directory is `kani-target` under `RUNNER_TEMP`, or unde
 directory, so a relative name means one place for the listing, which Cargo starts in the
 package's directory, and for the batches. The lane fails ahead of provisioning where the name resolves to a place at
 or below the checkout, since the record would name the files a build generates there and the
-judge refuses a path below the checkout that Git does not track. The record is one rule, the library's path and a colon, then the absolute path
+judge refuses a path below the checkout that Git does not track. It fails as well, ahead of the
+lock and of any removal, where the checkout stands at or below the `kani` directory that the
+lane removes, and where the resolved path of the target directory or of the checkout holds a
+line feed. The record is one rule, the library's path and a colon, then the absolute path
 of each file the compiler read for the library and for each local package it depends on, build
 scripts included, and each path a build script asked Cargo to watch, with a space in a path written
 as `\ `. `Built::read` of `crates/kestrike-tools/src/kani/built.rs` requires that form and refuses

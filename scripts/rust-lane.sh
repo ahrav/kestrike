@@ -2188,7 +2188,7 @@ seconds_of() {
 # Clears the ambient compiler configuration, sets its caller's `root` and `jobs`, the latter from the default worker
 # count in its argument, provisions Kani and exports the environment of a Kani run.
 kani_setup() {
-  local survived target placed top lock code=0
+  local survived target placed top named lock code=0
   root="$HOME/.cache/kestrike-kani/$KANI"
   # Cargo replaces or wraps rustc, retargets and reflags a build from these
   # variables and from every config file it discovers under CARGO_HOME and the
@@ -2223,13 +2223,22 @@ kani_setup() {
   [ -z "${CARGO_BUILD_JOBS:-}" ] || [ "$jobs" -le "$CARGO_BUILD_JOBS" ] \
     || fail "KANI_JOBS=$jobs exceeds the per-job worker bound CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS"
   target="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/kani-target"
-  placed=$(realpath -m -- "$target") && top=$(pwd -P) || fail "the Kani target directory $target does not resolve"
+  # The appended `.` preserves trailing line feeds that command substitution strips.
+  placed=$(realpath -m -- "$target" && printf .) && top=$(pwd -P && printf .) \
+    || fail "the Kani target directory $target does not resolve"
+  placed=${placed%$'\n.'} top=${top%$'\n.'}
+  if [[ $placed == *$'\n'* || $top == *$'\n'* ]]; then
+    printf -v named 'the path of the Kani target directory %q or of the checkout %q holds a line feed' "$placed" "$top"
+    fail "$named"
+  fi
   [[ "$placed/" != "$top"/* ]] \
     || fail "the Kani target directory $placed stands in the checkout $top; set RUNNER_TEMP or TMPDIR to a directory outside it"
+  [[ "$top/" != "${placed%/}/kani/"* ]] \
+    || fail "the checkout $top stands in ${placed%/}/kani, which the lane removes ahead of its build; set RUNNER_TEMP or TMPDIR to a directory whose kani-target/kani holds no checkout"
   # The lane holds an exclusive lock on `$placed.lock` until its shell exits, and each command it starts inherits
   # the lock's descriptor. Under the lock the lane removes the `kani` directory, because Cargo judges a build
-  # fresh by file times.
-  { mkdir -p -- "$placed" && exec {lock}>> "$placed.lock"; } 2> /dev/null && [ -f "/proc/self/fd/$lock" ] \
+  # fresh by file times. The read-write open returns at once on a FIFO, and the type check refuses it.
+  { mkdir -p -- "$placed" && exec {lock}<> "$placed.lock"; } 2> /dev/null && [ -f "/proc/self/fd/$lock" ] \
     || fail "the lane could not open $placed.lock, the lock of the Kani target directory $placed, as a file"
   flock -n "$lock" 2> /dev/null || code=$?
   [ "$code" -ne 1 ] \
