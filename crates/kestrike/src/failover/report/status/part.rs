@@ -21,7 +21,8 @@ labels! {
     Class, pub CLASSES, [
         /// The owner's entry at the shard record's tenure reads serving and carries no refusal.
         Served,
-        /// The owner's entry reads a recovery in progress, or a serving state short of serving.
+        /// The owner's entry reads a recovery in progress, a serving state short of serving, or serving with a
+        /// refusal.
         /// `Recovering` is the fallback after the `Blocked`, `Served` and `Withdrawn` checks.
         Recovering,
         /// The owner's entry reads withdrawn or closed.
@@ -151,8 +152,9 @@ labels! {
 }
 
 labels! {
-    /// The status counts zone loop step alarms by reason.
-    Alarmed, pub ALARMS, [Foreign, Fence]
+    /// A shard alarm begins when a zone loop step returns `Foreign` or `Fence`, or when the shard exceeds the unserved
+    /// bound.
+    Alarmed, pub ALARMS, [Foreign, Fence, Unserved]
 }
 
 /// The highest generation a replacement can activate, the limit of the generation budget.
@@ -318,6 +320,7 @@ pub struct Events {
     pub attaches: [u32; ATTACHES.len()],
     pub reclaims: [u32; RECLAIMS.len()],
     pub alarms: [u32; ALARMS.len()],
+    pub begun: [u32; ALARMS.len()],
 }
 
 /// One shard outside the served class, or one served shard with no standby past its target: its class, its standby

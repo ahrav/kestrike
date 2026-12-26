@@ -856,6 +856,22 @@ fn negative_control_a_range_state_other_than_its_write_commands_fails_at_its_sta
             "failed",
             "range 0 at 2: none, recorded failed",
         ),
+        (
+            "revoked_at_completion",
+            6,
+            1,
+            "written",
+            "failed",
+            "range 1 at 6: written, recorded failed",
+        ),
+        (
+            "revoked_at_completion",
+            7,
+            1,
+            "written",
+            "none",
+            "range 1 at 7: written, recorded none",
+        ),
     ];
     let replayed = rows.map(|(name, at, range, recorded, altered, _)| {
         let mut trace: Value = serde_json::from_str(fixture(name)).unwrap();
@@ -1201,6 +1217,13 @@ fn negative_control_a_first_state_other_than_init_fails_at_its_field() {
             rows.push(rows[0].clone());
         }),
         Err(r##"credit {"#map":[[0,0],[1,0],[0,0]]} at 0"##.into())
+    );
+    assert_eq!(
+        first(&|state| {
+            let rows = state[STATE]["credit"]["#map"].as_array_mut().unwrap();
+            rows.push(serde_json::json!([number(2), number(0)]));
+        }),
+        Err(r##"credit {"#map":[[0,0],[1,0],[2,0]]} at 0"##.into())
     );
     assert_eq!(
         first(&|state| state[STATE]["credit"]["extra"] = false.into()),

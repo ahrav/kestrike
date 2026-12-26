@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-standbys-trace-correspondence-a-gone-write-s-shard-read",
+  "kind": "contract-change",
+  "changed": "The invariant of standbys-trace-correspondence states the requests of an end's cleanup as Reconciler::detachable's read and Reconciler::release_attach's read and gone write. A gone write that can complete a takeover's set now reads the shard record behind its read of the volume record and asks the owner of that record whether a fence waits for its host, so the cleanup makes one more read wherever fewer than two other hosts of the volume record stand unfenced. The replay derives that read from the volume record ahead of the cleanup and refuses a cleanup whose requests differ. The traces and the model keep their steps: the cleanup stands inside the model's endWrite. The kind is ebs, a shared Multi-Attach volume. nvme and hdd take no change: a shard record of Instance or Attached reach has no standby.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standbys-trace-correspondence",
+    "reason": "The invariant states the change in \"its read of the shard record where fewer than two other hosts of the volume record stand unfenced\". failover::reconcile_tests::standbys_replay::committed_standbys_traces_replay_and_reach_every_step_choice holds each trace to it, and negative_control_a_driver_that_breaks_a_compared_fact_fails_the_standbys_replay refuses a cleanup that makes other requests."
+  }
+}

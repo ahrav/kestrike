@@ -11,6 +11,7 @@ use super::super::*;
 use super::gone;
 use crate::fixtures::tests::script;
 use crate::json::{self, Integer, Value};
+use crate::measurement_frame::test_support::shell_word;
 use crate::paths::tests::Scratch;
 use crate::quint_check::case_tests::{array, object, text};
 use crate::quint_check::{CaseFields, DISPATCH, Settings, recorded_tests};
@@ -653,17 +654,49 @@ struct Own {
 }
 
 fn own(case: &Case, quint: &str, seconds: u64, interrupt: &Interrupt) -> Own {
+    own_behind(case, quint, seconds, interrupt, &|_| ())
+}
+
+fn own_behind(
+    case: &Case,
+    quint: &str,
+    seconds: u64,
+    interrupt: &Interrupt,
+    started: &dyn Fn(&Path),
+) -> Own {
+    let environ = std::env::vars_os().collect();
+    own_with(case, quint, seconds, interrupt, environ, started)
+}
+
+fn own_under(
+    case: &Case,
+    quint: &str,
+    seconds: u64,
+    interrupt: &Interrupt,
+    environ: Environ,
+) -> Own {
+    own_with(case, quint, seconds, interrupt, environ, &|_| ())
+}
+
+fn own_with(
+    case: &Case,
+    quint: &str,
+    seconds: u64,
+    interrupt: &Interrupt,
+    environ: Environ,
+    started: &dyn Fn(&Path),
+) -> Own {
     let source = source();
     let loaded = DISPATCH.load_cases(&source).unwrap();
     let standins = Scratch::new("quint-standins");
     let program = standins.0.join("quint");
     script(&program, quint);
     let output = Scratch::new("quint-output");
-    let environ: Environ = std::env::vars_os().collect();
     let mut out = Vec::new();
     let workers = Integer::from(1u64);
     let end = Runner::new(&environ, interrupt, &mut out)
         .with_bounds(seconds, Duration::from_secs(1))
+        .with_start_hook(started)
         .run_case(
             &loaded,
             case,
@@ -696,38 +729,61 @@ fn typecheck(name: &str, deadline: Option<Integer>) -> Case {
     Case::try_from(fields).unwrap()
 }
 
+/// The stand-in sleeps an hour, so that a deadline alone ends it. The runner counts its seconds
+/// from the return of the stand-in's start, which beside other cases can stand minutes behind the
+/// stand-in's own first line; a stand-in that sleeps a minute can have ended by itself by then.
 const SLEEPER: &str =
-    "#!/bin/sh\necho \"$*\" > args\necho $$ > pids\nsleep 60 &\necho $! >> pids\nwait\n";
+    "#!/bin/sh\necho \"$*\" > args\necho $$ > pids\nsleep 3600 &\necho $! >> pids\nwait\n";
 
 fn pids(directory: &Path) -> Vec<u32> {
     let read = fs::read_to_string(directory.join("pids")).unwrap();
     read.lines().map(|line| line.parse().unwrap()).collect()
 }
 
+fn slept(case: &Case, seconds: u64) -> (Own, Vec<u32>) {
+    let written = std::cell::Cell::new(None);
+    let ran = own_behind(case, SLEEPER, seconds, &Interrupt::new(), &|directory| {
+        written.set(Some(super::lines_within(
+            &directory.join("pids"),
+            2,
+            super::LONG,
+        )));
+    });
+    let written = written.take();
+    assert!(
+        matches!(written, Some(Ok(true))),
+        "the stand-in writes its two IDs: {written:?}"
+    );
+    let started = pids(&ran.output.0.join(&case.fields().name));
+    assert_eq!(started.len(), 2);
+    (ran, started)
+}
+
 #[test]
 fn a_case_with_no_deadline_runs_under_the_runner_s_seconds_and_ends_as_the_sentence_with_124() {
     let case = typecheck("deadline", None);
-    let ran = own(&case, SLEEPER, 1, &Interrupt::new());
+    let (ran, started) = slept(&case, 1);
     let sentence = "deadline: incomplete command exit 124".to_owned();
     assert_eq!(ran.end, End::Incomplete(sentence));
     assert_eq!(ran.lines, "RUN  deadline\n");
-    let directory = ran.output.0.join("deadline");
-    let started = pids(&directory);
-    assert_eq!(started.len(), 2);
     assert!(started.into_iter().all(gone));
 }
 
 #[test]
 fn a_declared_deadline_stands_in_the_place_of_the_runner_s_seconds() {
+    // The runner's seconds bound the run as well. The stand-in sleeps an hour, past them, so a
+    // deadline alone ends the run: the declared second returns it inside those seconds, and the
+    // runner's own would return it no sooner than they pass.
+    const RUNNER: u64 = 600;
     let case = typecheck("declared", Some(Integer::from(1u64)));
     let at = std::time::Instant::now();
-    let ran = own(&case, SLEEPER, 600, &Interrupt::new());
+    let (ran, started) = slept(&case, RUNNER);
     assert_eq!(
         ran.end,
         End::Incomplete("declared: incomplete command exit 124".into())
     );
-    assert!(at.elapsed() < Duration::from_secs(30));
-    assert!(pids(&ran.output.0.join("declared")).into_iter().all(gone));
+    assert!(at.elapsed() < Duration::from_secs(RUNNER));
+    assert!(started.into_iter().all(gone));
     let safety = listed("safety");
     assert_eq!(safety.fields().deadline, Some(Integer::from(5400u64)));
 }
@@ -763,21 +819,54 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
     let interrupt = Interrupt::new();
     let marks = Scratch::new("quint-marks");
     let args = marks.0.join("args");
-    let quint = format!(
-        "#!/bin/sh\necho \"$*\" > {0}.new\nmv {0}.new {0}\nsleep 60 &\nwait\n",
-        args.display()
-    );
+    // The stand-in sleeps an hour, so that no start, which beside other cases can take minutes,
+    // outlasts it and the signal finds the case running. The runner's seconds are that hour as
+    // well: a runner whose wait reads no signal then returns no sooner than the hour, far past
+    // the bound on the return behind the record, where under seconds within that bound it would
+    // end the case at them with the signal's code.
+    // The mark's path and the path it is staged at each stand in the stand-in's text as one shell
+    // word, so the stand-in writes the file the case reads under a scratch root whose path holds
+    // a space or another character that the shell reads.
+    let (mark, staged) = (shell_word(&args), shell_word(args.with_extension("new")));
+    let quint =
+        format!("#!/bin/sh\necho \"$*\" > {staged}\nmv {staged} {mark}\nsleep 3600 &\nwait\n");
     let case = listed("progress");
-    let ran = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let limit = std::time::Instant::now() + Duration::from_secs(30);
-            while !args.exists() && std::time::Instant::now() < limit {
+    let (ran, returned, (marked, recorded)) = std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| {
+            // The signal follows the stand-in's mark. The wait for the mark spans the stand-in's
+            // install and start beside other cases, so it runs far past either. A wait that ends
+            // with no mark records the signal as well, so that the case ends, and returns that it
+            // saw none.
+            let limit = std::time::Instant::now() + Duration::from_secs(600);
+            let marked = loop {
+                if args.exists() {
+                    break true;
+                }
+                if std::time::Instant::now() >= limit {
+                    break false;
+                }
                 std::thread::sleep(Duration::from_millis(10));
-            }
+            };
+            let recorded = std::time::Instant::now();
             interrupt.record(libc::SIGTERM);
+            (marked, recorded)
         });
-        own(&case, &quint, 600, &interrupt)
+        let ran = own(&case, &quint, 3600, &interrupt);
+        let returned = std::time::Instant::now();
+        (ran, returned, waiter.join().expect("the waiter ends"))
     });
+    assert!(
+        marked,
+        "the signal was recorded ahead of the stand-in's mark"
+    );
+    // The record can stand ahead of the return of the stand-in's start, which beside other cases
+    // can take minutes, so the bound outlasts such a start. A return ahead of the record is no
+    // answer to the signal and fails the bound as well.
+    let span = returned.checked_duration_since(recorded);
+    assert!(
+        span.is_some_and(|span| span < Duration::from_secs(600)),
+        "the run returned {span:?} behind the record"
+    );
     assert_eq!(ran.end, End::Stopped(143));
     assert_eq!(ran.lines, "RUN  progress\n");
     let directory = ran.output.0.join("progress");
@@ -859,4 +948,57 @@ fn a_read_back_refuses_a_link_and_a_file_past_its_bound() {
         linked.to_string().contains("link is a symbolic link"),
         "{linked}"
     );
+}
+
+const COLORS: &str = r#"#!/bin/sh
+case "${FORCE_COLOR-false}" in
+0 | false) green='' red='' yellow='' grey='' plain='' ;;
+*)
+  green=$(printf '\033[32m') red=$(printf '\033[31m') yellow=$(printf '\033[33m')
+  grey=$(printf '\033[90m') plain=$(printf '\033[39m')
+  ;;
+esac
+if [ "$1" = run ]; then
+  while [ "$1" != --witnesses ]; do shift; done
+  shift
+  printf '%s\n' "${green}[ok]${plain} No violation found ${grey}(12948ms at 31 traces/second).${plain}"
+  printf '%s\n' "${grey}Trace length statistics: max=41, min=41, average=41.00${plain}"
+  printf '%s\n' "Witnesses:"
+  for witness in "$@"; do
+    printf '%s\n' "${yellow}${witness}${plain} was witnessed in ${green}172${plain} trace(s) out of 400 explored ${grey}(43.00%)${plain}"
+  done
+  exit 0
+fi
+cat <<'END'
+Parsing file /scratch/quint-tlc-qRWE8G/q1case.tla
+Error: Invariant q_inv is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ q1case_session_last = [ act |-> "init", peer |-> "" ]
+
+State 2: <q1case_session_reboot("c1") line 1471, col 3 to line 1507, col 7 of module q1case>
+/\ q1case_session_last = [ act |-> "reboot", peer |-> "c1" ]
+
+39 states generated, 30 distinct states found, 13 states left on queue.
+The depth of the complete state graph search is 6.
+Finished in 00s at (2026-12-24 13:03:03)
+END
+printf '%s\n' "${red}[violation]${plain} Found an issue ${grey}(557ms).${plain}"
+printf '%s\n' "error: found a counterexample"
+exit 1
+"#;
+
+#[test]
+fn a_caller_s_force_color_reaches_no_quint_command_of_the_runner() {
+    let inherited = std::env::vars_os().filter(|(name, _)| name != "FORCE_COLOR");
+    let colored: Environ = inherited
+        .chain([("FORCE_COLOR".into(), "1".into())])
+        .collect();
+    for name in ["simulation", "reach-witnessReboot"] {
+        let case = listed(name);
+        let ran = own_under(&case, COLORS, 600, &Interrupt::new(), colored.clone());
+        assert!(matches!(ran.end, End::Passed(_)), "{name}: {:?}", ran.end);
+        let log = fs::read(ran.output.0.join(name).join("quint.log")).unwrap();
+        assert!(!log.is_empty() && !log.contains(&0x1b), "{name}");
+    }
 }

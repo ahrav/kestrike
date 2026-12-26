@@ -24,14 +24,14 @@ use kestrike::storage::store::{
 };
 use serde_json::{Value, json};
 
-use super::{OpenError, Table};
+use super::{CallFaults, Faults, OpenError, Table};
 use crate::DYNAMODB;
 use crate::client::Stage;
 use crate::config::Config;
 use crate::fake_table::{FakeTable, ITEM_BYTES, Plant, TABLE_ID};
 use crate::loopback::{
-    Answer, CAP, Counting, Credentials, Expect, Manual, Resend, Scripted, Server, faults, metadata,
-    origin, reply, serve, service, settled, silent, warmed,
+    Answer, CAP, Counting, Credentials, Expect, Manual, Resend, Scripted, Server, faults, greet,
+    metadata, origin, refused, reply, serve, service, settled, silent, warmed,
 };
 use crate::wire::{Https, Lost, Reply, Request, Wire};
 
@@ -68,6 +68,7 @@ fn table_at<W: Wire>(wire: W, host: &str, deadline: Duration) -> Table<W, Manual
         namespace: Namespace::new([0x5a; 16]).unwrap(),
         nonce: NONCE,
         writes: 0,
+        faults: Faults::default(),
     }
 }
 
@@ -281,6 +282,18 @@ fn open_refuses_a_failed_call_a_coded_reply_and_an_unusable_table_id() {
         OpenError::Code("Bad\nCode".into()).to_string(),
         r#"DescribeTable returned "Bad\nCode""#
     );
+}
+
+#[test]
+fn an_open_that_ends_at_its_lookup_prints_the_step_in_its_line() {
+    fn unreachable(_: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
+        Err(std::io::ErrorKind::HostUnreachable.into())
+    }
+    let client = store_client(Https::resolving(unreachable), "absent.invalid:80", DEADLINE);
+    let line = Table::open(client, NAME).unwrap_err().to_string();
+    let head = "DescribeTable call failed: Fault { action: \"DescribeTable\", stage: Connect, \
+                step: lookup, kind: HostUnreachable, elapsed: ";
+    assert!(line.starts_with(head), "{line}");
 }
 
 #[test]
@@ -1672,6 +1685,7 @@ fn coded_server_fault() -> Scripted {
         tls: false,
         requests: 1,
         expect: Expect::Reply(500, body),
+        step: None,
     }
 }
 
@@ -1722,6 +1736,77 @@ fn every_scripted_fault_sends_at_most_one_request_and_maps_to_its_fault() {
         }
         assert_eq!(settled(&scripted), Ok(()), "write={write}");
     }
+}
+
+fn late_lookup(_: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
+    thread::sleep(Duration::from_millis(600));
+    Err(std::io::ErrorKind::NotFound.into())
+}
+
+/// The 600 ms sleep makes the 300 ms call deadline expire during the
+/// lookup, before `late_lookup` returns `NotFound`.
+#[test]
+fn a_call_lost_at_each_step_ahead_of_the_request_reads_unsent_and_the_count_names_the_step() {
+    let deadline = Duration::from_millis(300);
+    let plain_reply = greet(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+    let reset = serve(|_| Answer::Reset(Vec::new()));
+    type Case = (fn() -> Https, String, &'static str, Fault);
+    let cases: [Case; 4] = [
+        (
+            || Https::resolving(late_lookup),
+            "store.invalid:443".to_owned(),
+            "stage: Connect, step: lookup, kind: TimedOut",
+            Fault::Unsent,
+        ),
+        (
+            Https::plain,
+            refused().to_string(),
+            "stage: Connect, step: connect, kind: ConnectionRefused",
+            Fault::Unsent,
+        ),
+        (
+            Https::new,
+            plain_reply.host(),
+            "stage: Connect, step: handshake, kind: InvalidData",
+            Fault::Unsent,
+        ),
+        (
+            Https::plain,
+            reset.host(),
+            "stage: Exchange, kind: ConnectionReset",
+            Fault::Transport,
+        ),
+    ];
+    for (wire, host, named, class) in cases {
+        let mut table = table_at(wire(), &host, deadline);
+        let faults = table.faults();
+        assert_eq!(table.get("shard#7"), Err(class.clone()), "{named}");
+        let written = table.write("shard#7", &Write::Create(Vec::new()));
+        assert_eq!(written, Err(class), "{named}");
+        let counted = faults.take().unwrap();
+        assert_eq!(counted.count, 2, "{named}");
+        let text = counted.to_string();
+        let head = format!(
+            "store calls that ended before a complete reply: 2; the first: Fault {{ action: \"GetItem\", {named}, elapsed: "
+        );
+        assert!(text.starts_with(&head), "{text}");
+        assert_eq!(faults.take(), None, "{named}");
+    }
+}
+
+#[test]
+fn a_coded_reply_and_an_answered_read_count_no_call_fault() {
+    let fake = FakeTable::new();
+    let mut table = opened(&fake);
+    let faults = table.faults();
+    fake.plant(Plant::Reply {
+        apply: false,
+        status: 500,
+        body: r#"{"__type":"com.amazonaws.dynamodb.v20120810#InternalServerError"}"#.into(),
+    });
+    assert_eq!(table.get("shard#7"), Err(Fault::Transport));
+    assert_eq!(table.get("shard#7"), Ok(None));
+    assert_eq!(faults.take(), None::<CallFaults>);
 }
 
 /// A `Stage::Connect` fault ends the call before the service receives `PutItem`.
@@ -1793,6 +1878,7 @@ fn a_put_item_whose_credential_refresh_fails_reads_not_sent_with_no_send() {
             namespace: Namespace::new([0x5a; 16]).unwrap(),
             nonce: NONCE,
             writes: 0,
+            faults: Faults::default(),
         };
         (table, sends)
     };
@@ -1987,4 +2073,38 @@ fn a_volume_record_read_through_the_table_reads_equal_bytes_until_a_write_change
         "a rewrite of the equal record stores equal bytes at a later version"
     );
     assert_eq!(written.version().get(), 3);
+}
+
+#[test]
+fn a_create_behind_a_read_with_a_second_reply_reads_its_own_refusal() {
+    let count = Mutex::new(0);
+    let server = serve(move |_| {
+        let mut count = count.lock().unwrap();
+        *count += 1;
+        match *count {
+            1 => {
+                let absent = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+                Answer::Keep([absent.as_slice(), absent.as_slice()].concat())
+            }
+            _ => {
+                let body = format!("{{\"__type\":\"{CONDITION_FAILED}\"}}");
+                let head = format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                Answer::Keep([head.into_bytes(), body.into_bytes()].concat())
+            }
+        }
+    });
+    let mut store = Dynamo(table_at(Https::plain(), &server.host(), DEADLINE));
+    let key = Key::Shard(Shard::new(7).unwrap());
+    assert_eq!(store.read(&key), Ok(None));
+    assert_eq!(
+        store.write(&key, &Write::Create(vec![1])),
+        Outcome::NotCommitted(Refusal::Condition)
+    );
+    assert_eq!(
+        (server.served.connections(), server.served.requests()),
+        (2, 2)
+    );
 }

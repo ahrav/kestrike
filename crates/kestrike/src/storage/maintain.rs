@@ -407,8 +407,9 @@ pub struct MaintainReport {
     /// Pending eviction marks found stale when applied.
     pub stale_marks: usize,
     /// Inner gate attempts that found the gate busy or poisoned, fill or
-    /// shard tables found malformed (their gate poisoned), and commits
-    /// refused `Contended`.
+    /// shard tables found malformed (their gate poisoned), commits
+    /// refused `Contended`, and reads of the suffix queue by the Headroom
+    /// stage that found the capture mutex held or poisoned.
     pub contended: usize,
     /// Evictions and expiries the tenure's suffix refused to record: the log is full, stalled, past its bound, not yet
     /// open or closed. The stage counts them as done with no more work, so a later call after the owner's rest
@@ -1169,8 +1170,13 @@ impl<P: Platform> Storage<P> {
         }
     }
 
+    /// Whether the Headroom stage may repeat: the suffix reports no queue, or fewer pending blocks than half of its
+    /// queue's bound, rounded down. The read is one try of the capture mutex on the owner thread, so a try that
+    /// finds the mutex held raises the pool's count of lost tries by one beside the stage's own `contended`. A
+    /// poisoned mutex returns `GateError::Poisoned` and leaves the pool's count unchanged; the stage counts it with
+    /// `contended` and admits the repeat.
     fn queue_admits_repeat(&self) -> Result<bool, GateError> {
-        let queue = self.pool.capture_lock()?.suffix.backlog(|| None);
+        let queue = self.pool.capture_lock_counted()?.suffix.backlog(|| None);
         Ok(queue
             .is_none_or(|queue| queue.blocks < queue.limit / SUFFIX_QUEUE_HALF_A_BATCH_LEAVES_FREE))
     }

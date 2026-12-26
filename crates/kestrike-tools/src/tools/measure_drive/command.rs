@@ -69,9 +69,10 @@ connections and link-local traffic, and then the receiving port's count of misse
 null on the stand-in, which reads no port, handle_counters, the client's own counters by name,
 an empty map on the stand-in, and poll_turns, the cumulative count of turns of the thread that
 turns the client's poll, read at that bound: the driver's own count of its turns on the
-stand-in, whose poll the driver's thread turns. A driver whose client's runtime turns the poll
-on a thread of its own writes that runtime's count there, and no such member where the runtime
-gives none; the member is never 0 in a missing count's place and never a member of the header.
+stand-in, which states the driver's thread as the one that turns its poll. A driver whose
+client states a thread of its own runtime writes that runtime's count there, and no such member
+where the runtime gives none or the client states neither thread; the member is never 0 in a
+missing count's place and never a member of the header.
 The read-back between the steady phase and the saturation writes
 an opening and a closing line of the word read_back, with the same members and no row between
 them. measure-pair lines reads a driver's file only beside its own flag
@@ -80,7 +81,18 @@ workload file it derives the cap of each throughput row, as its usage states; a 
 reads the client's port alone and not the owner's. The driver writes the rows of a
 phase when the phase closes, so
 a dry run also holds, until its saturation phase closes, one row for each request of that phase: on
-the stand-in that is concurrency * 1,000 * saturation_s rows. The samples file is created with the
+the stand-in that is concurrency * 1,000 * saturation_s rows. The saturation admits at most
+33,554,432 requests, a working value: a run whose span is still open at that count takes the
+decisions of the requests it has admitted and stops with no closing line, which is exit 1, so a
+dry run closes only where concurrency * 1,000 * saturation_s is at most that count. The load
+stops the run with a failed line where the fills of one body size that ended refused or failed,
+times 1,000, pass the fills the tape plans for that size, a working value as well; the stand-in
+fails no fill. At each 65,536 fills of the load that have ended the driver writes one line of
+progress to standard error. In the steady phase each turn offers every call that waits for
+admission again, so under a backlog the driver's own turn grows with the queue; lag_us, which
+measure-pair states in its record, is the largest lateness of a steady GET's first offer behind
+its intended send, and no measure of a turn's time, of the offers a call took or of a call's
+wait for a slot. The samples file is created with the
 mode 0644 at most, so that no group and no other account can write it.
 Behind a run that closed, dry syncs the data of the samples file it created, reads that file
 from its start through the handle it holds, whatever entry the path of --samples names by then,

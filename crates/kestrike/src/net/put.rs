@@ -57,20 +57,28 @@ pub struct PutConfig {
 }
 
 impl PutConfig {
+    /// Whether a volume's write share of `write_cap` commands covers `peers` peers: with PUTs on, a write command
+    /// for each. The owner's start asks it of the attached volume's share, and code that sizes a command table
+    /// ahead of an attach asks it of the share that table leaves.
+    pub(crate) fn write_share_covers(&self, write_cap: u64, peers: u16) -> bool {
+        self.puts == 0 || write_cap >= u64::from(peers)
+    }
+
     pub(super) fn fits(
         &self,
         (peers, slots): (u16, u32),
-        (data_cap, write_cap, segment_len): (u32, u64, usize),
+        (data_cap, write_cap, segment_len, joins): (u32, u64, usize, bool),
     ) -> bool {
         u64::from(peers) * u64::from(self.peer_puts) <= u64::from(self.puts)
             && self.puts <= slots
             && u64::from(self.puts) * u64::from(self.window) <= u64::from(data_cap)
             && self.publish_tries > 0
             && self.publish_work > 0
+            && (self.commands > 0 || !joins)
             && (self.puts == 0
                 || self.commands > 0
                     && self.get_backlog > 0
-                    && write_cap >= u64::from(peers)
+                    && self.write_share_covers(write_cap, peers)
                     && self.command_bytes >= segment_len
                     && self.copy_bytes >= 2 * MAX_DATAGRAM
                     && (1..=MAX_WINDOW).contains(&self.window))
@@ -573,6 +581,8 @@ pub(super) struct PutCore<'m> {
     lending: bool,
     /// Whether a PUT of a peer below its share found no write command it may take this turn; the next turn then lends nothing.
     short: bool,
+    /// An under-share peer's PUT sets both `awaits_command` and `short` when it records a wait for a write command or room in the turn ([`Wait::Command`]).
+    awaits_command: bool,
     lanes: Box<[Lane<'m>]>,
     free: Vec<u16>,
     /// `occupied` holds one bit per table slot, set exactly while that slot holds a PUT record.
@@ -756,6 +766,7 @@ impl<'m> PutCore<'m> {
             copy: WorkBudget::new(0),
             lending: true,
             short: false,
+            awaits_command: false,
             deadlines: Deadlines::new(config.puts, slots),
             released: false,
             run_waiter: false,
@@ -957,14 +968,15 @@ impl<'m> PutCore<'m> {
     /// Starts a turn with the write-command, command-byte and copy-byte budgets of [`PutConfig`]. Setting `short` disables lending for the next turn only.
     pub(super) fn begin_turn(&mut self) {
         self.turn_number += 1;
+        self.awaits_command = false;
         self.lending = !std::mem::take(&mut self.short);
         self.turn = WorkBudget::with_io(0, self.config.commands, self.config.command_bytes);
         self.copy = WorkBudget::with_io(0, usize::MAX, self.config.copy_bytes);
     }
 
-    /// Whether a PUT of a peer below its share found no write command it may take in the last turn, as [`wait_for_command`](Self::wait_for_command) notes it; the next [`begin_turn`](Self::begin_turn) clears the note.
+    /// Returns `true` after a turn in which an under-share peer's PUT recorded a wait for a write command or room in the turn ([`Wait::Command`]).
     pub(super) fn waits_for_command(&self) -> bool {
-        self.short
+        self.awaits_command
     }
 
     pub(super) fn take_released(&mut self) -> bool {
@@ -1642,11 +1654,11 @@ impl<'m> PutCore<'m> {
             }
         };
         if commands == 0 {
-            self.wait_for_command(requests, volume, peer);
+            self.wait_for(requests, volume, peer, Wait::Command);
             return;
         }
         match self.receive(put, volume, commands, (&[], None)) {
-            Ok((_, refused)) => {
+            Ok((_, wait)) => {
                 if let Some(Stage::Priming(fill)) = put.stage.take() {
                     put.stage = Some(Stage::Ready(fill));
                 }
@@ -1656,16 +1668,18 @@ impl<'m> PutCore<'m> {
                 put.ready_us = now_us;
                 self.report.begin_to_ready_us += now_us.saturating_sub(put.begun_us);
                 put.reply(serve, None, Kind::PutReady, None, 0);
-                if refused {
+                if let Some(wait) = wait {
                     let peer = put.peer;
-                    self.wait_for_command(requests, volume, peer);
+                    self.wait_for(requests, volume, peer, wait);
                 }
             }
             Err(
-                ReceiveError::Budget(_) | ReceiveError::PoolExhausted | ReceiveError::TableFull,
+                refusal @ (ReceiveError::Budget(_)
+                | ReceiveError::PoolExhausted
+                | ReceiveError::TableFull),
             ) => {
                 let peer = put.peer;
-                self.receive_wait(requests, volume, peer);
+                self.receive_wait(requests, volume, peer, refusal);
             }
             Err(error) => {
                 let status = self.receive_status(error);
@@ -2237,27 +2251,35 @@ impl<'m> PutCore<'m> {
     /// Notes a PUT of `peer` that has a write to submit, or an object to prime, and finds no command it may take: the volume admits none, the turn's budget is spent, or the turn lends nothing and the peer holds its share. A peer below its share makes the next turn lend nothing. The note stands for the rest of the turn, whatever the PUT does after it, because [`begin_turn`](Self::begin_turn) alone clears it: a submit the same turn accepts on a retry, or a PUT the same turn ends, leaves the next turn lending nothing.
     ///
     /// The peer's count is the sum of its uploads' counts as last observed. A count rises only through [`receive`](Self::receive), which observes at once, and falls only where the volume's count of ended write commands rises, so it is never below what the peer holds. When it shows the peer at its share, an upload whose command ended may not be observed yet in this turn, so [`observe_peer`](Self::observe_peer) makes the count what the peer holds before the share is judged.
-    fn wait_for_command<C, P: Platform, D: Disk>(
+    fn wait_for<C, P: Platform, D: Disk>(
         &mut self,
         requests: &mut Requests<C, Put<'_, '_, P>>,
         volume: &Volume<'_, '_, P, D>,
         peer: PeerId,
+        wait: Wait,
     ) {
         if self.below_share(peer) == 0 {
             self.observe_peer(requests, volume, peer);
         }
-        self.short |= self.below_share(peer) > 0;
+        let below = self.below_share(peer) > 0;
+        self.short |= below;
+        self.awaits_command |= below && wait == Wait::Command;
     }
 
-    /// Counts a refused receive and calls [`wait_for_command`](Self::wait_for_command) for `Budget`, `TableFull` or `PoolExhausted`, buffer exhaustion before the PUT takes any bytes included.
+    /// Counts a refused receive. For `Budget` and `TableFull`, the call records a command wait.
     fn receive_wait<C, P: Platform, D: Disk>(
         &mut self,
         requests: &mut Requests<C, Put<'_, '_, P>>,
         volume: &Volume<'_, '_, P, D>,
         peer: PeerId,
+        refusal: ReceiveError,
     ) {
         self.report.receive_waits += 1;
-        self.wait_for_command(requests, volume, peer);
+        let wait = match refusal {
+            ReceiveError::PoolExhausted => Wait::Buffer,
+            _ => Wait::Command,
+        };
+        self.wait_for(requests, volume, peer, wait);
     }
 
     fn funded<T>(&mut self, commands: usize, run: impl FnOnce(&mut WorkBudget) -> T) -> T {
@@ -2276,7 +2298,7 @@ impl<'m> PutCore<'m> {
     ///
     /// `checksum` is the crc32c of `bytes` when the caller holds one that was verified against them; the fill then derives the record's chunk checksums from it.
     ///
-    /// Returns the bytes taken and whether the PUT waits: the fill accepted them but a segment's submit was refused, on the turn's budget or by the volume or the device, so the segment waits staged, or the fill took fewer bytes than offered and submitted no write command, so it waits for a receive-write buffer; the caller then notes the PUT with [`wait_for_command`](Self::wait_for_command) once `put` is no longer borrowed.
+    /// Returns the bytes taken and the PUT's wait, if any: [`Wait::Command`] when the fill accepted the bytes and reports a refused submit, so a segment waits staged, and [`Wait::Buffer`] when the fill took fewer bytes than offered and the call submitted no write command. The caller passes the wait to [`wait_for`](Self::wait_for) after releasing the borrow of `put`.
     ///
     /// # Panics
     ///
@@ -2287,7 +2309,7 @@ impl<'m> PutCore<'m> {
         volume: &mut Volume<'s, 'a, P, D>,
         commands: usize,
         (bytes, checksum): (&[u8], Option<u32>),
-    ) -> Result<(usize, bool), ReceiveError> {
+    ) -> Result<(usize, Option<Wait>), ReceiveError> {
         let lent = Receiving(&mut put.stage);
         let Some(Stage::Priming(fill) | Stage::Ready(fill)) = &mut *lent.0 else {
             unreachable!("prime and consume receive only into a priming or ready fill");
@@ -2314,7 +2336,14 @@ impl<'m> PutCore<'m> {
         if put.commands != 0 {
             self.holding[usize::from(put.lane) / 64] |= 1 << (put.lane % 64);
         }
-        result.map(|taken| (taken, refused || starved))
+        let wait = if refused {
+            Some(Wait::Command)
+        } else if starved {
+            Some(Wait::Buffer)
+        } else {
+            None
+        };
+        result.map(|taken| (taken, wait))
     }
 
     fn consume<'s, 'a, C, P: Platform, D: Disk>(
@@ -2363,7 +2392,7 @@ impl<'m> PutCore<'m> {
                     || (put.consumed == put.fingerprint.manifest().count() && (!moved || staged()))
                 {
                     let peer = put.peer;
-                    self.wait_for_command(requests, volume, peer);
+                    self.wait_for(requests, volume, peer, Wait::Command);
                 }
                 break;
             }
@@ -2382,19 +2411,19 @@ impl<'m> PutCore<'m> {
                     && staged.submitted_units < staged.len_units
                 {
                     match self.receive(put, volume, commands, (&[], None)) {
-                        Ok((_, refused)) => {
-                            if refused {
+                        Ok((_, wait)) => {
+                            if let Some(wait) = wait {
                                 let peer = put.peer;
-                                self.wait_for_command(requests, volume, peer);
+                                self.wait_for(requests, volume, peer, wait);
                             }
                         }
                         Err(
-                            ReceiveError::Budget(_)
+                            refusal @ (ReceiveError::Budget(_)
                             | ReceiveError::PoolExhausted
-                            | ReceiveError::TableFull,
+                            | ReceiveError::TableFull),
                         ) => {
                             let peer = put.peer;
-                            self.receive_wait(requests, volume, peer);
+                            self.receive_wait(requests, volume, peer, refusal);
                         }
                         Err(error) => {
                             let status = self.receive_status(error);
@@ -2407,7 +2436,7 @@ impl<'m> PutCore<'m> {
             let payload = &held.bytes()[HEADER_LEN..];
             let room = self.copy.bytes_remaining().min(payload.len() - put.offset);
             let result = if room == 0 {
-                Ok((0, false))
+                Ok((0, None))
             } else {
                 let rest = &payload[put.offset..put.offset + room];
                 // The ring holds only frames whose body passed its crc check, and a lease holds its buffer alone from that check to this copy, so the header's field is the checksum of the payload as it stands; it covers the whole payload, so it serves only a fragment the copy budget takes whole.
@@ -2415,34 +2444,36 @@ impl<'m> PutCore<'m> {
                 self.receive(put, volume, commands, (rest, checksum))
             };
             match result {
-                Ok((taken, waits)) if put.offset + taken == payload.len() => {
+                Ok((taken, wait)) if put.offset + taken == payload.len() => {
                     let copied = self.copy.debit_command(WorkKind::Update, 0, taken);
                     debug_assert!(copied.is_ok());
                     put.held -= 1;
                     put.consumed += 1;
                     put.offset = 0;
                     moved = true;
-                    if waits {
+                    if let Some(wait) = wait {
                         let peer = put.peer;
-                        self.wait_for_command(requests, volume, peer);
+                        self.wait_for(requests, volume, peer, wait);
                     }
                 }
-                Ok((taken, waits)) => {
+                Ok((taken, wait)) => {
                     let copied = self.copy.debit_command(WorkKind::Update, 0, taken);
                     debug_assert!(copied.is_ok());
                     put.offset += taken;
                     self.lanes[lane].ring[at] = Some(held);
-                    if waits {
+                    if let Some(wait) = wait {
                         let peer = put.peer;
-                        self.wait_for_command(requests, volume, peer);
+                        self.wait_for(requests, volume, peer, wait);
                     }
                     break;
                 }
                 Err(
-                    ReceiveError::Budget(_) | ReceiveError::PoolExhausted | ReceiveError::TableFull,
+                    refusal @ (ReceiveError::Budget(_)
+                    | ReceiveError::PoolExhausted
+                    | ReceiveError::TableFull),
                 ) => {
                     let peer = put.peer;
-                    self.receive_wait(requests, volume, peer);
+                    self.receive_wait(requests, volume, peer, refusal);
                     self.lanes[lane].ring[at] = Some(held);
                     break;
                 }
@@ -2872,6 +2903,14 @@ enum LiveCause {
     PeerShare,
     GetBacklog,
     LaneGuard,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wait {
+    /// `Budget` and `TableFull` both cause the PUT to record `Wait::Command`.
+    Command,
+    /// A receive-write buffer.
+    Buffer,
 }
 
 /// Why a PREPARE or a placement turn refused its reservation.

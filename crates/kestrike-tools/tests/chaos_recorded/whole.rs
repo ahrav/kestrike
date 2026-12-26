@@ -36,7 +36,9 @@
 //! tools, so each row digest is the digest of the row with the tool's name. The run record and
 //! each receipt name `chaos-run-scenario` with the digest of `chaos_harness`, each receipt names
 //! its judge tool with the digest of `chaos_judges`, and `interpreter` names the tool with the
-//! package's version. A recorded `<time>` takes a time between the case's start and its end,
+//! package's version. The script recorded each path of the run record whole, and the harness writes it
+//! relative to the row's tree, which is the campaign's directory, and the cgroup root by its last
+//! name. A recorded `<time>` takes a time between the case's start and its end,
 //! `<seconds>` a count of seconds, and `<sha256:path>` the digest of the file at `path` after the
 //! run.
 
@@ -293,6 +295,21 @@ impl Owed<'_> {
         gave: &[u8],
     ) -> Result<String, String> {
         let recorded = self.places.fill(self.tree, recorded);
+        let recorded = match part {
+            Part::File(path) if path.ends_with("/run.json") => {
+                let cgroup = self
+                    .places
+                    .cgroup
+                    .to_str()
+                    .expect("a scratch path is UTF-8");
+                let group = cgroup.rsplit('/').next().unwrap_or(cgroup);
+                let tree = self.tree.root.to_str().expect("a scratch path is UTF-8");
+                recorded
+                    .replace(cgroup, group)
+                    .replace(&format!("{tree}/"), "")
+            }
+            _ => recorded,
+        };
         match part {
             Part::Stdout | Part::Stderr => Ok(named(row, &recorded)),
             Part::File(_) => self.file(&recorded, gave),
@@ -1289,6 +1306,30 @@ fn a_row_whose_signals_offsets_bounds_or_marker_the_replay_cannot_hold_is_refuse
     }
 }
 
+fn answered<T>(
+    answer: &std::sync::mpsc::Receiver<T>,
+    worker: std::thread::JoinHandle<()>,
+    fifo: &Path,
+) -> Result<T, std::sync::mpsc::RecvTimeoutError> {
+    let answered = answer.recv_timeout(Duration::from_secs(10));
+    let timeout = std::sync::mpsc::RecvTimeoutError::Timeout;
+    let mut ended = answered.as_ref().err() != Some(&timeout);
+    let begun = Instant::now();
+    while !ended && begun.elapsed() < Duration::from_secs(20) {
+        let writer = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(fifo);
+        let pause = Duration::from_millis(if writer.is_ok() { 100 } else { 1 });
+        drop(writer);
+        ended = answer.recv_timeout(pause).err() != Some(timeout);
+    }
+    if ended {
+        let _ = worker.join();
+    }
+    answered
+}
+
 #[test]
 fn a_marker_that_is_a_fifo_or_names_other_than_two_processes_is_a_difference() {
     let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
@@ -1300,9 +1341,12 @@ fn a_marker_that_is_a_fifo_or_names_other_than_two_processes_is_a_difference() {
     let absent = found();
     let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
     rustix::fs::mkfifoat(rustix::fs::CWD, &marker, mode).expect("the FIFO is made");
-    let begun = Instant::now();
-    let queue = found();
-    let took = begun.elapsed();
+    let (told, answer) = std::sync::mpsc::channel();
+    let (queued, at) = (row.clone(), folder.clone());
+    let worker = std::thread::spawn(move || {
+        let _ = told.send(running(&queued, &at).unwrap_or_default());
+    });
+    let queue = answered(&answer, worker, &marker);
     fs::remove_file(&marker).expect("the FIFO is removed");
     let mut others = Vec::new();
     for text in [
@@ -1320,7 +1364,8 @@ fn a_marker_that_is_a_fifo_or_names_other_than_two_processes_is_a_difference() {
     fs::remove_dir_all(&folder).expect("the scratch directory is removed");
     let none = "processes: the stand-in named none: ";
     assert!(absent.starts_with(none), "{absent}");
-    assert!(queue.starts_with(none) && took < GONE, "{queue}: {took:?}");
+    let queue = queue.expect("the marker's read answers with no FIFO writer");
+    assert!(queue.starts_with(none), "{queue}");
     for other in others {
         assert!(
             other.starts_with("processes: the stand-in named \""),
@@ -1371,22 +1416,7 @@ fn a_fifo_a_link_or_a_flood_left_in_the_token_s_directory_is_a_fault_with_no_wai
         };
         let _ = told.send([first, second, third, fourth].map(|at| read(&at)));
     });
-    let answered = answer.recv_timeout(Duration::from_secs(10));
-    let timeout = std::sync::mpsc::RecvTimeoutError::Timeout;
-    let mut ended = answered.as_ref().err() != Some(&timeout);
-    let begun = Instant::now();
-    while !ended && begun.elapsed() < Duration::from_secs(20) {
-        let writer = fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&fifo);
-        let pause = Duration::from_millis(if writer.is_ok() { 100 } else { 1 });
-        drop(writer);
-        ended = answer.recv_timeout(pause).err() != Some(timeout);
-    }
-    if ended {
-        let _ = worker.join();
-    }
+    let answered = answered(&answer, worker, &fifo);
     let bounded = place.join("bounded");
     let at = regular(&bounded, 3).map_err(|error| error.to_string());
     let over = regular(&bounded, 2).map_err(|error| error.to_string());
@@ -1497,7 +1527,7 @@ fn links() -> String {
          refused 'the parent names a {ROLE} with a line feed or the byte 2' 125 ;; esac\n\
          [ ! \"$place\" -ef / ] || refused 'the parent names the root directory as {ROLE}' 125\n\
          [ -f \"$place/environ\" ] && [ ! -h \"$place/environ\" ] || \
-         refused \"$place holds no environ\" 125\n\
+         refused \"$place holds no regular environ\" 125\n\
          if [ ! -h \"$place/exit\" ]; then\n\
          [ ! -e \"$place/exit\" ] || refused \"$place holds an exit\" 125\n\
          for name in stdout stderr; do\n\
@@ -1527,7 +1557,7 @@ fn the_linking_lines_ask_for_links_only_in_the_token_s_directory_their_parent_ho
         at
     };
     let held = directory("held dir", &["environ", "stdout", "stderr"]);
-    directory("decoy", &["environ", "stdout", "stderr"]);
+    let decoy = directory("decoy", &["environ", "stdout", "stderr"]);
     let unheld = directory("unheld", &["environ", "stdout", "stderr"]);
     let bare = directory("bare", &["stdout", "stderr"]);
     let planted = directory("planted", &["environ", "stdout"]);
@@ -1542,6 +1572,16 @@ fn the_linking_lines_ask_for_links_only_in_the_token_s_directory_their_parent_ho
     std::os::unix::fs::symlink(&other, into.join("stderr")).expect("the link is made");
     let null = directory("null", &["environ", "stderr"]);
     std::os::unix::fs::symlink("/dev/null", null.join("stdout")).expect("the link is made");
+    let relinked = directory("relinked", &["environ", "stderr"]);
+    std::os::unix::fs::symlink(decoy.join("stdout"), relinked.join("stdout"))
+        .expect("the link is made");
+    let nested = directory("nested", &["environ"]);
+    fs::hard_link(decoy.join("stdout"), nested.join("stdout")).expect("the second name is made");
+    fs::create_dir(nested.join("stderr")).expect("a directory of the case is made");
+    let aliased = directory("aliased", &["stderr"]);
+    fs::hard_link(decoy.join("stdout"), aliased.join("stdout")).expect("the second name is made");
+    std::os::unix::fs::symlink(decoy.join("environ"), aliased.join("environ"))
+        .expect("the link is made");
     let fed = directory("a\nb", &["environ", "stdout", "stderr"]);
     let marked = directory("a\u{2}b", &["environ", "stdout", "stderr"]);
     // A trailing `exit $?` keeps the outer shell the parent of the lines' shell and passes on its
@@ -1586,13 +1626,22 @@ fn the_linking_lines_ask_for_links_only_in_the_token_s_directory_their_parent_ho
         (Some(OsStr::new("/")), root.clone()),
         (Some(OsStr::new("//")), root),
         (Some(unheld.as_os_str()), unopened),
-        (Some(bare.as_os_str()), lacks(&bare, "environ")),
-        (Some(stale.as_os_str()), lacks(&stale, "environ")),
+        (Some(bare.as_os_str()), lacks(&bare, "regular environ")),
+        (Some(stale.as_os_str()), lacks(&stale, "regular environ")),
         (
             Some(standing.as_os_str()),
             format!("{} holds an exit", standing.display()),
         ),
         (Some(null.as_os_str()), lacks(&null, "regular stdout")),
+        (
+            Some(relinked.as_os_str()),
+            lacks(&relinked, "regular stdout"),
+        ),
+        (Some(nested.as_os_str()), lacks(&nested, "regular stderr")),
+        (
+            Some(aliased.as_os_str()),
+            lacks(&aliased, "regular environ"),
+        ),
         (Some(fed.as_os_str()), byte.clone()),
         (Some(marked.as_os_str()), byte.clone()),
         (Some(newline.as_os_str()), byte),

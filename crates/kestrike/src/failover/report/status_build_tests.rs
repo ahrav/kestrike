@@ -73,6 +73,7 @@ fn row(number: u32, state: ShardState, exposure_us: Option<u64>) -> ShardStatus 
         closed: None,
         exposure_us,
         overdue: false,
+        unserved: None,
     }
 }
 
@@ -87,6 +88,7 @@ fn host_view(number: u64, verdict: HostEvidence, report: Option<HostReport>) -> 
         down: verdict == HostEvidence::Lost,
         held_us: 0,
         gap_us: None,
+        over_us: 0,
     }
 }
 
@@ -1326,6 +1328,28 @@ fn a_served_shard_past_its_standby_target_takes_a_row() {
         "back within its target"
     );
     assert_eq!(tick(true, &mut memory, 20), vec![past(0)]);
+    assert_eq!(tick(true, &mut memory, 26), vec![past(6)]);
+    let mut status = row(1, ShardState::NoCandidate, Some(9));
+    status.overdue = true;
+    let refused = owner_entry(1, |entry| entry.refusal = Some(REFUSALS[0]));
+    let shards = [(status, Some(records(1, v3(), vec![refused])))];
+    let part = build(&hosts, &shards, &mut memory, &wide(), 27);
+    let recovering = ExceptionRow {
+        shard: shard(1),
+        class: Class::Recovering,
+        standby: Standby::Past,
+        age_us: 0,
+    };
+    assert_eq!(
+        part.rows,
+        vec![recovering],
+        "the row of a refusal tick is aged from that tick"
+    );
+    assert_eq!(
+        tick(true, &mut memory, 30),
+        vec![past(0)],
+        "the served row behind a refusal tick starts a new age"
+    );
     let enrolling = ShardState::Enrolling {
         need: Need::Standby,
         phase: EnrollPhase::Reserved,
@@ -2673,4 +2697,48 @@ fn a_volume_last_read_lost_counts_as_lost_through_failed_listings_and_the_first_
             );
         }
     }
+}
+
+fn begun_over(raised: impl Fn(u64) -> bool, ticks: u64) -> Vec<ZonePart> {
+    use crate::failover::report::status::Alarmed;
+    let mut memory = Memory::default();
+    let mut parts = Vec::new();
+    for tick in 1..=ticks {
+        let mut zone = zone_status(Vec::new());
+        zone.tick = tick;
+        let clock = Clock {
+            now_us: tick * 10_000_000,
+            fresh_us: 30_000_000,
+            stuck_us: 900_000_000,
+        };
+        let bounds = wide();
+        let builder = Builder::new(
+            (Zone(1), &zone),
+            [],
+            &mut memory,
+            &bounds,
+            (Alarm::Clear, &Tally::default()),
+            clock,
+        );
+        parts.push(builder.finish());
+        for _host in 0..if raised(tick) { 2 } else { 0 } {
+            memory.alarmed((Alarmed::Fence, shard(1)), (tick, clock.now_us), true);
+        }
+    }
+    parts
+}
+
+#[test]
+fn an_alarm_that_flaps_each_tick_begins_once_and_one_behind_thirty_clear_ticks_begins_anew() {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    let pages =
+        |raised: &dyn Fn(u64) -> bool| fired_on_parts("fence-overdue", &begun_over(raised, 100));
+    assert_eq!(
+        pages(&|tick| tick % 2 == 0),
+        1,
+        "raised on every other tick"
+    );
+    assert_eq!(pages(&|tick| [10, 40].contains(&tick)), 1, "29 clear ticks");
+    assert_eq!(pages(&|tick| [10, 41].contains(&tick)), 2, "30 clear ticks");
+    assert_eq!(pages(&|_| false), 0);
 }
