@@ -23,7 +23,7 @@ RequiresMountsFor=/var/lib/kestrike /etc/kestrike
 # Four starts in all. The interval exceeds four runs of TimeoutStartSec= with RestartSec= behind each.
 StartLimitIntervalSec=7500
 StartLimitBurst=4
-# A stop or a restart of this unit by hand stops every unit that requires it.
+# A stop or a restart of this unit stops each unit that names it in Requisite=, so it takes neither by hand.
 RefuseManualStop=yes
 
 [Service]

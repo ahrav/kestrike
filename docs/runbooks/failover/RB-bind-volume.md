@@ -370,13 +370,13 @@ release (step 3's Rollback), a bind behind the unit's last refused start, a bind
 changed, and each start of the unit by hand.
 
 **The install.** As root on `{bind_host}`, under `{oncall}`, on a host whose state directory holds the record
-of a bind that step 3 made:
+of a bind that an operator made, by step 3 for a volume of kind `ebs`:
 
 1. Copy the unit, as the commit that `kestrike-bind` was built from holds it, to
    `/etc/systemd/system/kestrike-bind.service`, and the tool to `/usr/local/bin/kestrike-bind`, each as a file
    root owns and alone can write.
 2. Write `/etc/kestrike/bind.env`, as a file root owns and alone can write, with these seven lines, each value
-   as the bind of step 3 gave it:
+   as that bind gave it:
 
    ```text
    KESTRIKE_BIND_STATE_DIR={bind_state_dir}
@@ -392,7 +392,7 @@ of a bind that step 3 made:
    controller reports the volume ID as its serial, and reads `--serial <text>` for an instance storage disk.
    `KESTRIKE_BIND_ENI` stays empty for a bind of the volume alone, and reads `--eni <id> --peer <ipv4>`, with one
    `--peer` for each peer, where the bind takes the ENI. `KESTRIKE_BIND_OPTIONS` holds
-   `--other-state-dir <dir>` for each other owner's state directory, and `--allow-no-iommu` where step 3's
+   `--other-state-dir <dir>` for each other owner's state directory, and `--allow-no-iommu` where that bind's
    command carried it. The service manager hands the tool each of the first four values as one word and splits
    the other three at white space, so a path in `KESTRIKE_BIND_OPTIONS` holds no space.
 3. The unit starts behind the mounts of `/var/lib/kestrike` and `/etc/kestrike` (`RequiresMountsFor=`), behind
@@ -474,8 +474,8 @@ as for step 3. The first command also returns the unit's four starts. The unit r
 `systemctl restart` (`RefuseManualStop=yes`), since a stop of it stops each unit that names it in `Requisite=`.
 
 **Taking the unit off.** `systemctl disable kestrike-bind.service`. Take the `Requisite=`, `After=` and
-`WantedBy=` lines of step 4 out of each unit that holds them, and disable and enable each such unit under the
-target it then names. Remove `/etc/systemd/system/kestrike-bind.service`, its drop-in directory and
+`WantedBy=` lines of the install's item 4 out of each unit that holds them, and disable and enable each such
+unit under the target it then names. Remove `/etc/systemd/system/kestrike-bind.service`, its drop-in directory and
 `/etc/kestrike/bind.env`, and run `systemctl daemon-reload`. Make no stop of the unit. The devices stay bound and
 the record stays. At the next boot nothing binds them, and a bind by hand then meets `AlreadyBound`, whose item
 in step 3's Deviation states the release of a record of another boot.
