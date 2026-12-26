@@ -676,7 +676,7 @@ impl Inputs {
         let hugepages = hugepages.map(|count| count.ok_or_else(|| Reader::name("HUGEPAGES")));
         let hugepages = hugepages.transpose()?;
         let admitted_serial = reader.set("ADMITTED_SERIAL")?;
-        let formed = (admitted_serial.as_deref()).is_none_or(crate::bind::is_serial);
+        let formed = (admitted_serial.as_deref()).is_none_or(serial_formed);
         Reader::held("ADMITTED_SERIAL", formed)?;
         Ok(Self {
             run,
@@ -699,6 +699,11 @@ impl Inputs {
             admitted_serial,
         })
     }
+}
+
+fn serial_formed(serial: &str) -> bool {
+    let printable = |byte: u8| (b'!'..=b'~').contains(&byte) && byte != b'=';
+    (1..=20).contains(&serial.len()) && serial.bytes().all(printable)
 }
 
 pub(crate) fn node_name(name: &str) -> bool {

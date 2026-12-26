@@ -2631,7 +2631,7 @@ fn located(path: &Path) -> io::Result<PathBuf> {
     Ok(fs::canonicalize(standing)?.join(below))
 }
 
-/// An owned top-level name reserves its entire subtree under `state`, including when the name carries a staging suffix that [`crate::bind::staged_record`] matches.
+/// An owned top-level name reserves its entire subtree under `state`, including when the name carries a staging suffix that [`binding::staged_record`] matches.
 pub(crate) fn owned(state: &Path, entry: &Path) -> bool {
     let own = [
         super::record::RECORD,
@@ -2651,7 +2651,7 @@ pub(crate) fn owned(state: &Path, entry: &Path) -> bool {
     let first = below.and_then(|below| below.components().next());
     first.is_some_and(|first| {
         let name = first.as_os_str().as_encoded_bytes();
-        let name = crate::bind::staged_record(name).unwrap_or(name);
+        let name = binding::staged_record(name).unwrap_or(name);
         let store = crate::soak::STORE_DIR.as_bytes();
         own.iter().any(|own| own.as_bytes() == name)
             || name.split(|byte| *byte == b'.').next() == Some(store)

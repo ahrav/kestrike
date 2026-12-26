@@ -1020,6 +1020,10 @@ pub(crate) fn staging_refused(_error: &io::Error) -> bool {
     false
 }
 
+pub(crate) fn staged_record(name: &[u8]) -> Option<&[u8]> {
+    name.strip_suffix(b".tmp")
+}
+
 pub(crate) fn install_refused(_error: &io::Error) -> bool {
     false
 }
