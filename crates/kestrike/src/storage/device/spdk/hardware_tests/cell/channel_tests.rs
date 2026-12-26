@@ -1886,7 +1886,8 @@ fn a_fill_whose_owner_answers_another_identity_ends_with_the_identity_error_and_
 
 /// The next `accept` on the listener bound to `path` fails with `ENOTSOCK` because its descriptor now refers to `/dev/null`.
 pub(super) fn unlistened(path: &Path) {
-    let sockets = std::fs::read_to_string("/proc/net/unix").unwrap();
+    let sockets = std::fs::read("/proc/net/unix").unwrap();
+    let sockets = String::from_utf8_lossy(&sockets);
     let inode = (sockets.lines())
         .map(|line| line.split_whitespace().collect::<Vec<_>>())
         .find(|row| row.get(3) == Some(&"00010000") && row.get(7).map(Path::new) == Some(path))
@@ -1904,11 +1905,18 @@ pub(super) fn unlistened(path: &Path) {
 
 #[test]
 fn turn_returns_every_listener_error_but_an_empty_queue() {
+    use std::os::linux::net::SocketAddrExt;
     let scratch = state_scratch();
     let mut server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
     let mut held = Held(None, Vec::new());
     let turned = server.turn(&mut held).map_err(|error| error.raw_os_error());
     assert_eq!(turned, Ok(()), "an empty queue");
+    // `unlistened` reads `/proc/net/unix`, which lists the `0xff` byte of `beside` in the same table as the
+    // server's listener.
+    let mut beside = format!("kestrike-cell-{}-", std::process::id()).into_bytes();
+    beside.push(0xff);
+    let beside = std::os::unix::net::SocketAddr::from_abstract_name(&beside).unwrap();
+    let _beside = UnixListener::bind_addr(&beside).unwrap();
     unlistened(&scratch.path().join(SOCKET));
     let turned = server.turn(&mut held).map_err(|error| error.raw_os_error());
     assert_eq!(turned, Err(Some(libc::ENOTSOCK)));
