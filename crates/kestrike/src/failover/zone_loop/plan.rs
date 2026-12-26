@@ -4592,7 +4592,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let mut plan = plan(&observation, &context);
         super::deploy::withhold(self.deploy.as_ref(), &observation, &mut plan);
-        for row in plan.shards.iter().filter(|row| row.unit == Unit::Waiting) {
+        let held_back = |row: &ShardPlan| match row.state {
+            ShardState::Enrolling {
+                phase: EnrollPhase::Reserved,
+                host,
+                ..
+            } => (withheld.get(&row.shard)).is_some_and(|&target| target != host),
+            _ => false,
+        };
+        let waiting = |row: &&ShardPlan| row.unit == Unit::Waiting || held_back(row);
+        for row in plan.shards.iter().filter(waiting) {
             memory.slots.unit_waits(row.shard);
         }
         let census = (observation.zone.as_ref().ok()).and_then(|zone| zone.census.as_ref().ok());

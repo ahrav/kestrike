@@ -753,9 +753,7 @@ fn bind_live_entries(zone: &Zone) {
     client.replace(&read, bound).unwrap();
 }
 
-#[test]
-fn under_a_hold_a_displacing_host_s_attach_record_waits_and_the_omitted_target_takes_its_attach_request()
- {
+fn attach_record_follows_a_hold_of(hold: usize) {
     use std::collections::BTreeSet;
     let mut zone = Zone::new();
     bind_live_entries(&zone);
@@ -791,9 +789,15 @@ fn under_a_hold_a_displacing_host_s_attach_record_waits_and_the_omitted_target_t
         host: displacing,
         target: crate::failover::retire::Target::of(&admitted),
     };
-    for tick in 0..8 {
+    let enrolling = ShardState::Enrolling {
+        need: crate::failover::standbys::Need::Standby,
+        phase: crate::failover::zone_loop::status::EnrollPhase::Reserved,
+        host: displacing,
+    };
+    for tick in 0..hold {
         let survey = zone.step();
         assert_eq!(held_on(&zone, &survey), BTreeSet::from([shard]), "{tick}");
+        assert_eq!(state_of(survey.plan(), 1).0, enrolling, "tick {tick}");
         assert!(
             !survey.plan().steps.contains(&record_step),
             "tick {tick}: {:?}",
@@ -835,6 +839,18 @@ fn under_a_hold_a_displacing_host_s_attach_record_waits_and_the_omitted_target_t
         [record_step],
         "the displacing host's attach record follows the hold"
     );
+    assert_eq!(reserved(&zone), Some(displacing));
+}
+
+#[test]
+fn under_a_hold_a_displacing_host_s_attach_record_waits_and_the_omitted_target_takes_its_attach_request()
+ {
+    attach_record_follows_a_hold_of(8);
+}
+
+#[test]
+fn a_hold_past_the_attach_bound_leaves_the_displacing_host_its_slot_and_its_attach_record() {
+    attach_record_follows_a_hold_of(95);
 }
 
 #[test]
