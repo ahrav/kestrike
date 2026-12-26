@@ -2,9 +2,12 @@
 //! closing line in the form of the samples file, one row for each request and fill with its stamps
 //! in order on a clock that reads 0 as the driver starts, the outcome the client decided, its
 //! place among the run's admitted calls, the client's count of requests in flight behind its
-//! admission and the engine's admission as the client reported it. The
-//! closed loops hold `concurrency` requests in flight and never more, and a saturation GET the
-//! client answers `busy` keeps its place. A row the samples file does
+//! admission and the engine's admission as the client reported it. A
+//! closed loop holds at most `concurrency` requests in flight, and that many while the client
+//! admits each request the loop has to start. The saturation sends until its span has passed and
+//! closes behind the requests it had admitted by then: a saturation GET the
+//! client answers `busy` keeps its place, and one it answers `busy` in the span's last turn is
+//! not offered again. A row the samples file does
 //! not take ends the run at that row.
 
 use std::io::{self, Write};
