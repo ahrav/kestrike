@@ -170,6 +170,8 @@ mod fallback_tests;
 #[cfg(test)]
 mod handoff_tests;
 #[cfg(test)]
+mod handoff_wave_tests;
+#[cfg(test)]
 mod held_attach_tests;
 #[cfg(test)]
 mod hold_tests;
@@ -1128,6 +1130,10 @@ impl Config {
     /// `small` under the planned handoff ([`Scenario::PlannedHandoff`]).
     pub(crate) fn planned_handoff(root: u64) -> Self {
         Self::repair(root, Scenario::PlannedHandoff)
+    }
+
+    pub(crate) fn handoff_wave(root: u64, round: u8) -> Self {
+        Self::repair(root, Scenario::HandoffWave { round })
     }
 
     /// `small` under the planned handoff with its target's attach ended inside the transfer

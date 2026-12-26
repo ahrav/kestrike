@@ -652,7 +652,9 @@ statements, and what does not:
   `curl: (28)` or `curl: (7)` line that step 1's Deviation names, and that a disabled endpoint answers `403` and
   that an answer past its hop limit is not delivered is the provider's documented behavior, with 0 runs here.
 - The grown volume (step 3's Deviation): that an attach refuses with `SpdkAttachError::Geometry` where the
-  namespace's sector size or capacity differs from the record's is the driver's code, which scripted cases of the
+  namespace's sector size or capacity differs from the record's, and ahead of its connect, with no read of the
+  namespace, where the record's own sector size and capacity are a geometry no attach accepts, is the driver's
+  code, which scripted cases of the
   storage tests hold, and the line a `kestrike-soak` run prints for it is the report's code, which its cases hold
   for other refusals. That a release compares neither of the two is a reading of the binder's code. The repository
   records 0 volumes grown behind a bind, 0 such refusals read on a host, and 0 releases or binds behind one.
@@ -2097,12 +2099,18 @@ What the read does not see:
     missing behind the move, or a second refusal, goes to `{escalation_owner}`.
   - Behind a bind that printed `bound`, a `kestrike-soak` run, or another attach of the owner, that prints
     `device kind=ebs serial=<serial> volume=<volume> verdict=refused reason=SpdkAttachError::Geometry`: the attach
+    refused the record's own `nvme.sector_size` and `nvme.capacity` lines ahead of its connect, with no read of the
+    namespace, as a geometry no attach accepts (a sector size below 512 bytes or one that does not divide 4,096
+    bytes, or a capacity below 4,096 bytes or of no whole number of its sectors), or the attach
     read from the namespace another sector size or another capacity than the bind recorded, the record's
     `nvme.sector_size` and `nvme.capacity` lines. A volume that grew behind its bind reads so: the provider enlarged
     it while its controller stood on `vfio-pci`, the record keeps the size the bind read, and each attach under that
     record refuses with this line. The refusal is the attach's, and the bind stands. A release and a new bind put
     the record right, and neither writes a byte of the namespace: the release returns the controller to `nvme`, and
-    the new bind reads the size the namespace then has and records it. Make that release as the item below makes the
+    the new bind reads the size the namespace then has and records it. Where the record's own `nvme.sector_size` and
+    `nvme.capacity` lines are a geometry no attach accepts, make no release from this item and escalate to
+    `{escalation_owner}` with the record's two lines, since a new bind puts the record right only if the namespace
+    then shows a geometry an attach accepts. In every other case, make the release as the item below makes the
     release behind a refused attach, under each of its conditions, with this line in the place of
     `ExtendedReportUnsupported`: the owner's notice of a kept controller bars it, as the last item of this list
     states, the owner's operator confirms the
