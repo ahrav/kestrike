@@ -1099,6 +1099,29 @@ fn an_acquire_its_lock_check_refuses_leaves_the_staging_files_as_they_stand() {
     assert_eq!(names, ["bind.lock", "mappings.tmp"]);
 }
 
+#[test]
+fn an_acquire_the_directory_s_lock_refuses_leaves_the_staging_files_as_they_stand() {
+    let _live = super::fixture::Live::enter();
+    let dir = scratch("unchecked-directory");
+    drop(OwnerLock::acquire(&dir).unwrap());
+    private(&dir.join("mappings.tmp"), b"");
+    let reader = fs::File::open(&dir).unwrap();
+    let alone = super::lock::alone_on(&reader, super::lock::DIRECTORY_BYTE).ok();
+    let refused = OwnerLock::acquire(&dir)
+        .map(drop)
+        .map_err(|error| error.kind());
+    drop(reader);
+    let names = listed(&dir);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        alone,
+        Some(true),
+        "premise: the reader holds the byte alone"
+    );
+    assert_eq!(refused, Err(std::io::ErrorKind::WouldBlock));
+    assert_eq!(names, ["bind.lock", "mappings.tmp"]);
+}
+
 thread_local! {
     static TAKEN: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }

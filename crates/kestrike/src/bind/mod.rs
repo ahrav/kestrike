@@ -551,7 +551,8 @@ pub(crate) use lock::{
     DEVICE_LOCKS, LOCK_NAME, OtherDirectory, OwnerLockShare, open_directory, overflow_uid,
 };
 pub use lock::{
-    DeviceLock, LockNameRefusal, LockOwnerRefusal, OverflowUserRefusal, OwnerLock, path_still_names,
+    DeviceLock, DirectoryLockRefusal, LockNameRefusal, LockOwnerRefusal, OverflowUserRefusal,
+    OwnerLock, path_still_names,
 };
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use mappings::DISPLACED_SUFFIX;

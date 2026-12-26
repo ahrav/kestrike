@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 63 |
+| Revision | 64 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -2135,7 +2135,9 @@ What the read does not see:
     and so does a hosted client of this directory, which keeps the lock until its process exits. `bind.lock`
     stays in its place while a process that may hold it runs: nobody and no cleanup removes it, moves it aside or
     replaces it then. The tool compares the name with the file it locked only while it takes the lock, so behind
-    such a change the next bind, release or client start locks the file the name then holds, beside the holder.
+    such a change the next bind, release or client start locks the file the name then holds. Each of them takes
+    the lock of `{bind_state_dir}` itself behind the file's, so that start is then refused with the line of
+    `DirectoryLockRefusal` below, while the holder keeps the directory's lock.
     A hosted client
     of `{bind_state_dir}` is a `kestrike-client` process with `serve` or `start-fail` whose state directory or
     whose mappings' directory is `{bind_state_dir}`: a start takes the lock of its mappings' directory and,
@@ -2251,6 +2253,24 @@ What the read does not see:
     each lock back, holds none, and refused ahead of the checks of the devices and of every driver write. Do not
     remove or replace `bind.lock`, run no bind and no release, and escalate to `{escalation_owner}` with the line
     and the output of `ls -lind {bind_state_dir} {bind_state_dir}/bind.lock`, read twice.
+  - `kestrike-bind: Lock(Custom { kind: WouldBlock, error: DirectoryLockRefusal })`: the tool took the lock of
+    the file at `bind.lock` and then read another holder of the lock of `{bind_state_dir}` itself, a lock that
+    a bind, a release and a client each place on the directory behind the file's. So the holder this line meets
+    holds no lock of the file that `bind.lock` names now: the lock file was removed, moved aside or replaced
+    under it, or it is a holder at its end, which gives the file's lock back a moment ahead of the
+    directory's, or it is a second start that took another lock file at the same moment, in which case both
+    gave way. The tool gave both locks back, holds none, and refused ahead of the checks of the devices and of
+    every driver write. Run the command once more. Where the line repeats, do not remove or replace
+    `bind.lock`, and read the holder by the directory's device and inode: with `dir={bind_state_dir}`,
+    `dev=$(stat -c %d "$dir")` and `key` as the item on `Lock(Kind(WouldBlock))` takes it from `dev`,
+    `grep -lE "OFDLCK +ADVISORY +READ +-1 +$key:$(stat -c %i "$dir") 1 1" /proc/[0-9]*/fdinfo/*` prints a path
+    `/proc/<pid>/fdinfo/<fd>` for each descriptor that holds the lock, and `<pid>` is a process that holds it.
+    `/proc/locks` lists the same lock with `-1` in the place of a process, since the lock belongs to an open
+    file and to no process. Where the holder is a bind or a release, wait for its return
+    within `{bind_wait}`, then run step 2 and this step again. Every other holder is left as it is:
+    escalate to `{escalation_owner}` with the line, the output of
+    `ls -lind {bind_state_dir} {bind_state_dir}/bind.lock` and, of the process, what that item lets an
+    escalation carry.
   - `kestrike-bind: Lock(Custom { kind: PermissionDenied, error: LockOwnerRefusal { owner: <n>, directory: <m> } })`:
     the file `bind.lock` of `{bind_state_dir}` belongs to user `<n>` and the directory to user `<m>`. The tool
     takes only a lock file that its directory's owner owns, whoever runs it; it took no lock, and the refusal

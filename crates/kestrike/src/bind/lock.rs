@@ -232,6 +232,8 @@ const LOCK_MODE: u32 = 0o600;
 
 pub(super) const LOCK_TRIES: u32 = 4;
 
+pub(super) const DIRECTORY_BYTE: libc::off_t = 1;
+
 /// `path_still_names` returns `true` when the entry at `path` has the same device and inode as `held`. It
 /// reads the entry without following a final symbolic link, so a link at `path` to the held file returns
 /// `false`. If `path` names a different inode, the holder's lock still applies to the inode of `held`.
@@ -317,6 +319,30 @@ fn locked(file: File) -> io::Result<File> {
     Ok(file)
 }
 
+/// `alone_on` places an open-file-description read lock on `byte` of `held`, which `held` keeps until its last
+/// copy closes. It returns `false` when `F_OFD_GETLK` for a write lock on that byte names a lock of another
+/// open file description.
+pub(super) fn alone_on(held: &File, byte: libc::off_t) -> io::Result<bool> {
+    let mut mark = libc::flock {
+        l_type: libc::F_RDLCK as libc::c_short,
+        l_whence: libc::SEEK_SET as libc::c_short,
+        l_start: byte,
+        l_len: 1,
+        l_pid: 0,
+    };
+    let fd = held.as_raw_fd();
+    // SAFETY: `F_OFD_SETLK` reads one `flock` record, and `mark` lives through the call.
+    if unsafe { libc::fcntl(fd, libc::F_OFD_SETLK, &raw const mark) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    mark.l_type = libc::F_WRLCK as libc::c_short;
+    // SAFETY: `F_OFD_GETLK` reads and writes one `flock` record, and `mark` is writable through the call.
+    if unsafe { libc::fcntl(fd, libc::F_OFD_GETLK, &raw mut mark) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(libc::c_int::from(mark.l_type) == libc::F_UNLCK)
+}
+
 /// ROUTE-STEP: takes the lock on `file` as [`locked`] does, but waits for it, up to `bound`, while another open file
 /// holds it. Ahead of the request it holds the entry to one name: a second name of the file can be the entry of a
 /// device lock this caller holds, and a request on that file would wait for the caller itself.
@@ -392,6 +418,7 @@ fn waited(file: File, bound: Duration) -> io::Result<File> {
 #[derive(Debug)]
 pub struct OwnerLock {
     _file: File,
+    _held: File,
     directory: HeldDirectory,
     state_dir: PathBuf,
     named: PathBuf,
@@ -576,6 +603,15 @@ impl OwnerLock {
                 None => {}
             }
         };
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("ownerLockDirectory");
+        let held = match Self::held(&directory) {
+            Ok(held) => held,
+            Err(error) => {
+                let _ = file.unlock();
+                return Err(error);
+            }
+        };
         let own = |_: &[u8], staged: &File| Mappings::staged_beside(&directory, owner, staged);
         let [mappings, authority] = OWNER_RECORDS;
         let kept = match make {
@@ -593,6 +629,7 @@ impl OwnerLock {
         };
         Ok(Self {
             _file: file,
+            _held: held,
             directory,
             state_dir: canonical,
             named,
@@ -707,6 +744,17 @@ impl OwnerLock {
         Ok(named.then_some(canonical))
     }
 
+    fn held(directory: &HeldDirectory) -> io::Result<File> {
+        let held = directory.readable()?;
+        match alone_on(&held, DIRECTORY_BYTE)? {
+            true => Ok(held),
+            false => Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                DirectoryLockRefusal,
+            )),
+        }
+    }
+
     /// [`acquire`](Self::acquire) saves `fs::canonicalize(state_dir)` and returns the lock when that path
     /// names the held directory by device and inode. `fs::canonicalize` of the same `state_dir` gives the
     /// same text while the directory and its ancestors keep their names and each link of the path keeps its
@@ -746,9 +794,10 @@ impl OwnerLock {
 
     /// The kernel releases the file lock when the last descriptor held by the `OwnerLock` or its shares closes.
     pub(crate) fn share(&self) -> io::Result<OwnerLockShare> {
-        self._file
-            .try_clone()
-            .map(|file| OwnerLockShare { _file: file })
+        Ok(OwnerLockShare {
+            _file: self._file.try_clone()?,
+            _held: self._held.try_clone()?,
+        })
     }
 
     /// `take_kept` returns the staging entries the acquisition sweep retained, and leaves the lock holding none.
@@ -809,7 +858,28 @@ impl OwnerLock {
 #[derive(Debug)]
 pub(crate) struct OwnerLockShare {
     _file: File,
+    _held: File,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DirectoryLockRefusal;
+
+impl DirectoryLockRefusal {
+    pub fn of(error: &io::Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref::<Self>().copied()
+    }
+}
+
+impl std::fmt::Display for DirectoryLockRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "another open of the state directory holds the owner lock's byte of the directory: \
+             a holder lives, or two acquisitions read each other and both gave way, so try again",
+        )
+    }
+}
+
+impl std::error::Error for DirectoryLockRefusal {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LockNameRefusal {
