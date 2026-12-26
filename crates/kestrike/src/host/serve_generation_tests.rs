@@ -7,6 +7,7 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::fresh::LocalRecords;
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::loss::Evidence;
+use crate::failover::loss::tests::single_reach::opened;
 use crate::failover::poll::Holder;
 use crate::failover::reconcile::Reconciler;
 use crate::failover::record::{Binding, LocalRecord};
@@ -187,7 +188,7 @@ fn lost_then<T>(
             held,
             outcome: run.outcome,
         };
-        let evidence = Evidence::opened(run.outcome, run.label, refusing).unwrap();
+        let evidence = opened(&held);
         let then = then(&lost, evidence);
         (lost, then)
     });
@@ -314,7 +315,6 @@ fn an_open_outcome_names_the_attempt_that_read_it_and_retains_a_later_attempt_of
 
 fn old_owner_behind_a_successor(renewal_read: bool) {
     use super::super::{DELTA, live_with_duties, next_view};
-    use crate::failover::loss::tests::single_reach::lost_alone;
     use crate::failover::serving::State;
     use crate::failover::takeover::tests::rewrite;
     use crate::storage::page_coverage::Fencing;
@@ -331,7 +331,7 @@ fn old_owner_behind_a_successor(renewal_read: bool) {
             "premise: the old owner renewed its window on the record of Attached reach"
         );
         let held = shard_now(&world.store);
-        let started = replace(&world.store, &lost_alone(&held), successor());
+        let started = replace(&world.store, &opened(&held), successor());
         assert!(matches!(started, Ok(Some(_))), "{started:?}");
         rewrite(&world.store, |next| ShardRecord {
             attempts: 1,
@@ -551,9 +551,8 @@ fn the_old_device_under_the_new_name_ends_other_device_before_and_after_the_labe
         let arena = arena_with(16, 9);
         let (lost, next) = lost_then(reach, &arena, |lost, evidence| {
             let next = superseded(lost, evidence);
-            let again = Evidence::opened(lost.outcome, lost.held.label, Target::of(&lost.held));
             let written = commits(&lost.store);
-            let rerun = replace(&lost.store, &again.unwrap(), successor());
+            let rerun = replace(&lost.store, &opened(&lost.held), successor());
             assert_eq!(rerun, Ok(None));
             assert_eq!(commits(&lost.store), written, "and writes no shard record");
             next
@@ -586,10 +585,8 @@ fn the_old_device_under_the_new_name_ends_other_device_before_and_after_the_labe
             (now.checkpoint, now.cut, now.ancestry.as_slice().len()),
             (None, 0, 0)
         );
-        let superseded = Target::of(&lost.held);
-        let stale = Evidence::opened(lost.outcome, lost.held.label, superseded).unwrap();
         assert_eq!(
-            replace(&lost.store, &stale, successor()),
+            replace(&lost.store, &opened(&lost.held), successor()),
             Ok(None),
             "a made value that repeats the superseded tenure's refusal retains the successor"
         );

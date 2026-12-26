@@ -3084,11 +3084,12 @@ fn write_paths(sources: &[(String, String)]) -> Vec<(String, &'static str)> {
 /// that build a candidate's report, the host agent and link that build and carry a host's entries, the standby's
 /// wait that builds its own entry, and the deploy gate and its phase, which grade admitted actions from accepted
 /// reports.
-const READERS: [&str; 17] = [
+const READERS: [&str; 18] = [
     "failover/report.rs",
     "failover/report/status/build.rs",
     "failover/standbys.rs",
     "failover/standbys/population_kani.rs",
+    "failover/loss_kani.rs",
     "failover/reconcile.rs",
     "net/owner.rs",
     "failover/zone_loop/evidence.rs",

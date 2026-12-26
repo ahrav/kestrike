@@ -323,7 +323,7 @@ use std::sync::Arc;
 
 use crate::failover::arbiter::QUORUM_MIN;
 use crate::failover::attachments::{InstanceId, Peer};
-use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
+use crate::failover::loss::{self, Decision, Evidence, Health, Phase, Receipt, Request, Rows};
 use crate::failover::reconcile::{
     self, ReconcileError, bind_listed, bindings_hold, bound, detach_ready, end_binds, end_ready,
     end_refused, exit_slot, exit_unnamed, flip_pends, foreign, relist_ready, reservable,
@@ -4152,6 +4152,29 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             silent,
             issued,
         }
+    }
+
+    pub fn evidence(&self, survey: &Survey, shard: Shard) -> Option<Evidence> {
+        let zone =
+            (survey.observation.zone.as_ref().ok()).filter(|_| self.survey.issued(survey))?;
+        let at = (zone.shards)
+            .binary_search_by_key(&shard, |held| held.shard)
+            .ok()?;
+        let records = zone.shards[at].records.as_ref().ok()?.as_ref()?;
+        let (record, now_us) = (&records.record, self.survey.last_us?);
+        let since_us = (self.survey.exposure).owned_us(shard, Target::of(record), now_us);
+        let host = (zone.hosts.iter()).find(|view| view.entry.host == record.owner);
+        let config = self.bounds.config();
+        let rows = Rows {
+            records,
+            owner: host.map(|view| view.verdict),
+            known_us: now_us.saturating_sub(since_us),
+            dwell_us: config.stopped_dwell_us,
+            terminated: &zone.terminated,
+            error_views: self.volumes.failed(record.active, self.ticks),
+            loss_ticks: config.loss_ticks,
+        };
+        Evidence::opened(&rows).or_else(|| Evidence::instance(&rows))
     }
 
     pub fn deadline(&self) -> Option<u64> {

@@ -58,7 +58,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::failover::attachments::Unlisted;
+use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::{Health, Phase, Receipt};
 use crate::failover::reconcile::unused;
 use crate::failover::records::{Host, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState};
@@ -70,7 +70,8 @@ use crate::failover::zone_loop::directory::{
 };
 use crate::failover::zone_loop::evidence::{
     HostEvidence, HostRule, LISTING_GAP_TICKS, ListedVolumeState, ViewRun, VolumeCondition,
-    VolumeJudgement, VolumeMemory, answers_no_probe, gap_origin, loss_run, tick_evidence,
+    VolumeJudgement, VolumeMemory, answers_no_probe, gap_origin, loss_run, terminated,
+    tick_evidence,
 };
 use crate::failover::zone_loop::sources::{
     InstanceSource, ListedVolume, ReportSource, Unreachable, VolumeSource,
@@ -191,6 +192,7 @@ pub struct ZoneView {
     pub directory: Directory<ReconcilerProjection>,
     /// The hosts of the directory's zone, ascending.
     pub hosts: Vec<HostView>,
+    pub terminated: Vec<InstanceId>,
     pub volumes: Result<Vec<ListedVolume>, Unlisted>,
     /// `sighted` preserves attachment entries by volume when `volumes` is `Err(Unlisted)`.
     pub sighted: Vec<(VolumeId, Vec<String>)>,
@@ -655,7 +657,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let (unanswered, refused) = self.intake(&directory, sources, now_us);
         let instances = sources.instances(zone);
-        if InstanceSource::late(sources) {
+        let overran = InstanceSource::late(sources);
+        if overran {
             let cleared = (self.instances).observe(&directory, Err(Unlisted), tick, now_us);
             debug_assert!(cleared.is_err());
         }
@@ -663,6 +666,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let instances = (self.instances)
             .observe(&directory, listed, tick, now_us)
             .is_ok();
+        let terminated = match listed {
+            Ok(rows) if instances && !overran => terminated(rows),
+            _ => Vec::new(),
+        };
         let volumes = sources.volumes(zone);
         let late = VolumeSource::late(sources);
         if late {
@@ -750,6 +757,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let zone = ZoneView {
             directory,
             hosts,
+            terminated,
             volumes,
             sighted,
             census,
@@ -985,6 +993,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let needed = read().any(|records| {
             let record = &records.record;
             self.volumes.erring(record.active, tick)
+                || (record.reach == Reach::Attached && self.volumes.failed(record.active, tick) > 0)
                 || created_generation(record, records.receipt.as_ref())
         });
         let (lookup, unnamed) = match needed {

@@ -48,22 +48,24 @@
 #[cfg(kani)]
 mod verification {
     use super::super::loss::{
-        Decision, Evidence, FenceMark, Health, JudgedTenure, Phase, Receipt, Request, decide,
+        Decision, Evidence, FenceMark, Health, JudgedTenure, Phase, Receipt, Request, Rows, decide,
         single_reach,
     };
     use super::super::reconcile::{ReconcileError, belongs, nameable};
     use super::super::records::{
-        CreationSource, Label, LabelState, Layout, Lineage, Reach, Record, ShardRecord,
-        SuccessorRule, TenureBinding, VolumeId, VolumeRecord, VolumeState,
+        AttachmentEvent, CreationSource, EventKind, Host, Label, LabelState, Layout, Lineage,
+        Reach, Record, ShardRecord, SuccessorRule, VolumeId, VolumeRecord, VolumeState,
+    };
+    use super::super::report::{
+        Ended, Metadata, Phase as OwnerPhase, RecordedRole, VolumeEntry, held_tenure,
     };
     use super::super::retire::Target;
     use super::super::symbolic_kani::values::{
-        binding_of_either_instance, generation, host, namespace, shard, shard_record, target,
-        volume,
+        binding_of_either_instance, generation, host, namespace, shard, shard_record, volume,
     };
-    use super::super::zone_loop::evidence::{InstanceState, VolumeJudgement};
+    use super::super::zone_loop::evidence::{HostEvidence, VolumeJudgement};
     use super::super::zone_loop::observe::ShardRecords;
-    use crate::net::ownership::{Shard, ShardGeneration};
+    use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
     use crate::storage::{FormatId, GateRefusal, GateStep, LoadRefusal, MetadataOutcome, Slot};
 
     fn health() -> Health {
@@ -122,46 +124,6 @@ mod verification {
             assert_eq!(request.generation.get(), record.generation.get() + 1);
             assert!(request.generation.get() < u64::from(u32::MAX));
         }
-    }
-
-    #[derive(Clone, Copy)]
-    enum Made {
-        Opened(Option<Label>, Target),
-        Instance(TenureBinding, InstanceState),
-        Volume(VolumeId, usize, Target),
-    }
-
-    fn instance_state() -> InstanceState {
-        let state = match kani::any::<u8>() % 6 {
-            0 => InstanceState::Pending,
-            1 => InstanceState::Running,
-            2 => InstanceState::Stopping,
-            3 => InstanceState::Stopped,
-            4 => InstanceState::ShuttingDown,
-            _ => InstanceState::Terminated,
-        };
-        match state {
-            InstanceState::Pending
-            | InstanceState::Running
-            | InstanceState::Stopping
-            | InstanceState::Stopped
-            | InstanceState::ShuttingDown
-            | InstanceState::Terminated => state,
-        }
-    }
-
-    #[derive(Clone, Copy)]
-    enum Absent {
-        Outcome(MetadataOutcome),
-        Volume {
-            whole: bool,
-            lost: bool,
-            complete: bool,
-            run: bool,
-            short: bool,
-            floor: bool,
-            unread: bool,
-        },
     }
 
     fn gate_refusal() -> GateRefusal {
@@ -279,291 +241,246 @@ mod verification {
         }
     }
 
-    fn observed(
-        record: &ShardRecord,
-        lost: VolumeId,
-        beside: Target,
-        judgement: VolumeJudgement,
-    ) -> ShardRecords {
+    fn label() -> Option<Label> {
+        kani::any::<bool>().then(|| Label {
+            state: if kani::any() {
+                LabelState::Committed
+            } else {
+                LabelState::Pending
+            },
+            id: FormatId(kani::any()),
+        })
+    }
+
+    fn verdict() -> Option<HostEvidence> {
+        let verdict = match kani::any::<u8>() % 4 {
+            0 => HostEvidence::Live,
+            1 => HostEvidence::Lost,
+            2 => HostEvidence::Conflict,
+            _ => HostEvidence::Unknown,
+        };
+        match verdict {
+            HostEvidence::Live
+            | HostEvidence::Lost
+            | HostEvidence::Conflict
+            | HostEvidence::Unknown => kani::any::<bool>().then_some(verdict),
+        }
+    }
+
+    fn entry(record: &ShardRecord) -> (Host, VolumeEntry) {
+        let own = held_tenure(Target::of(record)).filter(|_| kani::any());
+        let other = ActivatedEpoch::new(kani::any()).map(|epoch| (generation(), epoch));
+        let entry = VolumeEntry {
+            role: if kani::any() {
+                Some(RecordedRole::Owner)
+            } else {
+                Some(RecordedRole::Standby)
+            },
+            tenure: own.or(other.filter(|_| kani::any())),
+            metadata: kani::any::<bool>().then(|| Metadata::from(&outcome())),
+            phase: Some(match kani::any::<u8>() % 3 {
+                0 => OwnerPhase::Parked,
+                1 => OwnerPhase::Held,
+                _ => OwnerPhase::Serving,
+            }),
+            ended: match kani::any::<u8>() % 3 {
+                0 => Some(Ended::Refused),
+                1 => Some(Ended::Retire),
+                _ => None,
+            },
+            ..VolumeEntry::unobserved(
+                if kani::any() { record.active } else { volume() },
+                if kani::any() { record.shard } else { shard() },
+            )
+        };
+        let host = if kani::any() { record.owner } else { host() };
+        (host, entry)
+    }
+
+    fn records(record: &ShardRecord) -> ShardRecords {
         let layout = Layout {
             units: 0,
             slots: 0,
             slot_units: 0,
             entries: 0,
         };
-        ShardRecords {
-            record: ShardRecord {
-                active: lost,
-                generation: beside.generation,
-                owner: beside.owner,
-                attempts: beside.attempts,
-                ..*record
+        let event = AttachmentEvent {
+            seq: kani::any(),
+            kind: if kani::any() {
+                EventKind::Attach
+            } else {
+                EventKind::Ended
             },
+            host: if kani::any() { record.owner } else { host() },
+            era: kani::any(),
+            instance: kani::any::<bool>().then(|| binding_of_either_instance().instance),
+        };
+        ShardRecords {
+            record: *record,
             active: VolumeRecord {
-                volume: lost,
+                volume: record.active,
                 state: VolumeState::Active,
                 source: CreationSource::Provisioned,
                 lineage: Lineage::None,
                 modification: None,
                 layout,
-                next: 0,
+                next: 1,
                 forced: false,
                 fence: 0,
                 pairs: Vec::new(),
-                events: Vec::new(),
+                events: vec![event],
                 shard: None,
             },
             spare: None,
             receipt: None,
             replacement: None,
-            entries: Vec::new(),
+            entries: vec![entry(record)],
             held: kani::any(),
             unsent: kani::any(),
-            judgement,
+            judgement: judged(),
         }
     }
 
-    fn evidence(record: &ShardRecord) -> Result<(Made, Evidence), Absent> {
-        match kani::any::<u8>() % 3 {
-            0 => {
-                let label = match kani::any::<u8>() % 3 {
-                    0 => record.label,
-                    1 => None,
-                    _ => Some(Label {
-                        state: if kani::any() {
-                            LabelState::Committed
-                        } else {
-                            LabelState::Pending
-                        },
-                        id: FormatId(kani::any()),
-                    }),
-                };
-                let tenure = if kani::any() {
-                    Target::of(record)
-                } else {
-                    target()
-                };
-                let outcome = outcome();
-                let made = Evidence::opened(outcome, label, tenure);
-                let loss = matches!(
-                    outcome,
-                    MetadataOutcome::OtherDevice | MetadataOutcome::BlankDevice
-                );
-                assert_eq!(made.is_some(), loss);
-                made.map(|made| (Made::Opened(label, tenure), made))
-                    .ok_or(Absent::Outcome(outcome))
-            }
-            1 => {
-                let binding = match record.binding {
-                    Some(held) if kani::any() => held,
-                    _ => binding_of_either_instance(),
-                };
-                let state = instance_state();
-                Ok((
-                    Made::Instance(binding, state),
-                    Evidence::instance(binding, state),
-                ))
-            }
-            _ => {
-                let lost = if kani::any() { record.active } else { volume() };
-                let judged = judged();
-                let ticks: u32 = kani::any();
-                let unread: usize = kani::any();
-                let beside = if kani::any() {
-                    Target::of(record)
-                } else {
-                    target()
-                };
-                let row = observed(record, lost, beside, judged);
-                let made = Evidence::volume(&row, ticks, unread);
-                let run = judged.streak >= ticks && judged.streak >= 2;
-                let whole = judged.health == Some(Health::Lost) && judged.complete;
-                assert_eq!(made.is_some(), whole && run && unread == 0);
-                made.map(|made| (Made::Volume(lost, judged.others, beside), made))
-                    .ok_or(Absent::Volume {
-                        whole,
-                        lost: judged.health == Some(Health::Lost),
-                        complete: judged.complete,
-                        run,
-                        short: judged.streak >= 2 && judged.streak.checked_add(1) == Some(ticks),
-                        floor: judged.streak < 2 && judged.streak >= ticks,
-                        unread: unread != 0,
-                    })
-            }
-        }
-    }
-
+    /// The survey row holds one entry and one attach event, each any value of the fields the forms read, and one
+    /// terminated instance of the two that the bindings are drawn from. The reference restates both forms, the dwell,
+    /// the failed volume's run and the hold over the row's fields.
     #[kani::proof]
-    fn a_single_reach_generation_follows_only_its_three_evidence_forms() {
-        let record = shard_record();
-        let (made, evidence) = match evidence(&record) {
-            Ok(made) => made,
-            Err(absent) => {
-                kani::cover!(matches!(
-                    absent,
-                    Absent::Outcome(MetadataOutcome::FormatMismatch)
-                ));
-                kani::cover!(matches!(
-                    absent,
-                    Absent::Outcome(MetadataOutcome::Unfenced(GateRefusal::CommandFailed(
-                        GateStep::Report
-                    )))
-                ));
-                kani::cover!(matches!(
-                    absent,
-                    Absent::Outcome(MetadataOutcome::Unloadable(LoadRefusal::OtherEncoding))
-                ));
-                kani::cover!(matches!(
-                    absent,
-                    Absent::Volume {
-                        lost: true,
-                        complete: false,
-                        run: true,
-                        unread: false,
-                        ..
-                    }
-                ));
-                kani::cover!(matches!(
-                    absent,
-                    Absent::Volume {
-                        whole: true,
-                        floor: true,
-                        unread: false,
-                        ..
-                    }
-                ));
-                kani::cover!(matches!(
-                    absent,
-                    Absent::Volume {
-                        whole: true,
-                        run: true,
-                        unread: true,
-                        ..
-                    }
-                ));
-                kani::cover!(matches!(
-                    absent,
-                    Absent::Volume {
-                        whole: true,
-                        short: true,
-                        unread: false,
-                        ..
-                    }
-                ));
-                kani::cover!(matches!(
-                    absent,
-                    Absent::Volume {
-                        whole: false,
-                        complete: true,
-                        run: true,
-                        unread: false,
-                        ..
-                    }
-                ));
-                return;
-            }
+    fn a_single_reach_generation_follows_only_its_two_evidence_forms() {
+        let drawn = shard_record();
+        let record = ShardRecord {
+            label: label(),
+            attempts: if kani::any() { drawn.attempts } else { 0 },
+            ..drawn
         };
-        let decision = single_reach(&record, &evidence);
-        let single = record.reach != Reach::Shared;
-        let lost = match made {
-            Made::Opened(label, tenure) => {
-                single
-                    && record.label == label
-                    && label.is_some_and(|label| label.state == LabelState::Committed)
-                    && (record.generation, record.owner, record.attempts)
-                        == (tenure.generation, tenure.owner, tenure.attempts)
-            }
-            Made::Instance(binding, state) => {
-                record.reach == Reach::Instance
-                    && record.binding == Some(binding)
-                    && (state == InstanceState::Stopped || state == InstanceState::Terminated)
-            }
-            Made::Volume(lost, others, beside) => {
-                record.reach == Reach::Attached
-                    && lost == record.active
-                    && others == 0
-                    && (record.generation, record.owner, record.attempts)
-                        == (beside.generation, beside.owner, beside.attempts)
-            }
+        let held = records(&record);
+        let ended = binding_of_either_instance().instance;
+        let rows = Rows {
+            records: &held,
+            owner: verdict(),
+            known_us: kani::any(),
+            dwell_us: kani::any(),
+            terminated: &[ended],
+            error_views: kani::any(),
+            loss_ticks: kani::any(),
         };
-        let next = record.generation.get() + 1;
-        let reference = if !lost {
+        let (opened, instance) = (Evidence::opened(&rows), Evidence::instance(&rows));
+
+        let (host, own) = &held.entries[0];
+        let event = &held.active.events[0];
+        let committed = matches!(record.label, Some(label) if label.state == LabelState::Committed);
+        let run = held.judgement.streak >= rows.loss_ticks
+            && rows.error_views >= rows.loss_ticks
+            && held.judgement.streak >= 2
+            && rows.error_views >= 2;
+        let failed = record.reach == Reach::Attached && held.judgement.complete && run;
+        let at_tenure = own.tenure.is_some_and(|(generation, epoch)| {
+            record.attempts > 0
+                && generation == record.generation
+                && u64::from(epoch.get()) == 2 * u64::from(record.attempts)
+        });
+        let refused = own.phase == Some(OwnerPhase::Parked) && own.ended == Some(Ended::Refused);
+        let device = own.metadata == Some(Metadata::OtherDevice)
+            || own.metadata == Some(Metadata::BlankDevice);
+        let of_owner = *host == record.owner && own.role == Some(RecordedRole::Owner);
+        let of_shard = own.volume == record.active && own.shard == record.shard;
+        let parked = record.reach != Reach::Shared
+            && of_owner
+            && of_shard
+            && at_tenure
+            && refused
+            && device
+            && rows.owner == Some(HostEvidence::Live)
+            && (!committed || rows.known_us >= rows.dwell_us);
+        assert_eq!(opened.is_some(), parked);
+
+        let bound = match record.binding {
+            Some(binding) => Some(binding.instance),
+            None if record.attempts == 0
+                && event.seq == 0
+                && event.kind == EventKind::Attach
+                && event.host == record.owner =>
+            {
+                event.instance
+            }
+            None => None,
+        };
+        let gone = bound == Some(ended)
+            && (record.reach == Reach::Instance || (record.reach == Reach::Attached && failed));
+        assert_eq!(instance.is_some(), gone);
+
+        kani::cover!(opened.is_some() && record.reach == Reach::Instance && committed);
+        kani::cover!(opened.is_some() && record.reach == Reach::Attached && !committed);
+        kani::cover!(opened.is_none() && own.metadata == Some(Metadata::SlotUnreadable));
+        kani::cover!(opened.is_none() && committed && rows.known_us < rows.dwell_us);
+        kani::cover!(instance.is_some() && record.reach == Reach::Instance);
+        kani::cover!(instance.is_some() && record.attempts == 0 && record.binding.is_none());
+        kani::cover!(instance.is_some() && record.reach == Reach::Attached);
+        kani::cover!(instance.is_none() && bound == Some(ended) && record.reach == Reach::Attached);
+        kani::cover!(opened.is_none() && instance.is_none() && failed);
+
+        let Some(evidence) = opened.or(instance) else {
+            return;
+        };
+        let mark = JudgedTenure {
+            owner: record.owner,
+            attempts: record.attempts,
+            committed,
+        };
+        assert_eq!(evidence.mark(), mark);
+        let now = ShardRecord {
+            generation: if kani::any() {
+                record.generation
+            } else {
+                generation()
+            },
+            owner: if kani::any() {
+                record.owner
+            } else {
+                self::host()
+            },
+            attempts: if kani::any() {
+                record.attempts
+            } else {
+                drawn.attempts
+            },
+            label: if kani::any() { record.label } else { label() },
+            active: if kani::any() { record.active } else { volume() },
+            shard: if kani::any() { record.shard } else { shard() },
+            ..record
+        };
+        let recommitted = matches!(now.label, Some(label) if label.state == LabelState::Committed);
+        let stands = now.generation == record.generation
+            && now.owner == record.owner
+            && now.attempts == record.attempts
+            && recommitted == committed
+            && now.active == record.active
+            && now.shard == record.shard;
+        let next = now.generation.get() + 1;
+        let alone = !failed || held.judgement.others == 0;
+        let reference = if !stands {
             Decision::Retain
         } else if next >= u64::from(u32::MAX) {
             Decision::Hold(None)
         } else {
-            Decision::Provision(Request {
-                namespace: record.namespace,
-                shard: record.shard,
+            let request = Request {
+                namespace: now.namespace,
+                shard: now.shard,
                 generation: ShardGeneration::new(next).unwrap(),
-            })
+            };
+            if alone {
+                Decision::Provision(request)
+            } else {
+                Decision::Hold(Some(request))
+            }
         };
+        let decision = single_reach(&now, &evidence);
         assert_eq!(decision, reference);
-        let provisions = matches!(decision, Decision::Provision(_));
-        let usable = next < u64::from(u32::MAX);
-        let opened = matches!(made, Made::Opened(..));
-        kani::cover!(provisions && opened && record.reach == Reach::Instance);
-        kani::cover!(provisions && opened && record.reach == Reach::Attached);
-        kani::cover!(provisions && matches!(made, Made::Instance(..)));
-        kani::cover!(provisions && matches!(made, Made::Volume(..)));
-        kani::cover!(decision == Decision::Hold(None) && opened);
-        kani::cover!(decision == Decision::Hold(None) && matches!(made, Made::Instance(..)));
-        kani::cover!(decision == Decision::Hold(None) && matches!(made, Made::Volume(..)));
-        kani::cover!(
-            decision == Decision::Retain
-                && usable
-                && matches!(made, Made::Instance(binding, InstanceState::Stopping) if record.binding == Some(binding))
-                && record.reach == Reach::Instance
-        );
-        kani::cover!(
-            decision == Decision::Retain
-                && usable
-                && record.reach == Reach::Instance
-                && matches!(
-                    made,
-                    Made::Instance(binding, InstanceState::Stopped | InstanceState::Terminated)
-                        if record.binding.is_some_and(|held| {
-                            held.instance == binding.instance && held.execution != binding.execution
-                        })
-                )
-        );
-        kani::cover!(
-            decision == Decision::Retain
-                && usable
-                && record.reach == Reach::Shared
-                && matches!(
-                    made,
-                    Made::Opened(label, tenure)
-                        if record.label == label
-                            && label.is_some_and(|label| label.state == LabelState::Committed)
-                            && Target::of(&record) == tenure
-                )
-        );
-        kani::cover!(
-            decision == Decision::Retain
-                && usable
-                && record.reach == Reach::Attached
-                && matches!(
-                    made,
-                    Made::Volume(lost, 0, beside)
-                        if lost == record.active
-                            && (beside.generation, beside.owner) == (record.generation, record.owner)
-                            && beside.attempts != record.attempts
-                )
-        );
-        if provisions {
-            assert!(single);
-            assert!(!matches!(
-                made,
-                Made::Instance(
-                    _,
-                    InstanceState::Stopping
-                        | InstanceState::ShuttingDown
-                        | InstanceState::Running
-                        | InstanceState::Pending
-                )
-            ));
-        }
+        kani::cover!(matches!(decision, Decision::Provision(_)) && failed);
+        kani::cover!(matches!(decision, Decision::Provision(_)) && !failed);
+        kani::cover!(matches!(decision, Decision::Hold(Some(_))));
+        kani::cover!(decision == Decision::Hold(None));
+        kani::cover!(decision == Decision::Retain && now.attempts != record.attempts);
+        kani::cover!(decision == Decision::Retain && recommitted != committed);
     }
 
     fn receipt() -> Receipt {

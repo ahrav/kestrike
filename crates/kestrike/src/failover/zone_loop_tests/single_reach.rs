@@ -5,14 +5,25 @@
 
 use std::collections::BTreeMap;
 
-use crate::failover::loss::{Decision, Evidence, Health, Phase, Receipt, single_reach};
-use crate::failover::records::{Reach, Record, ShardRecord};
-use crate::failover::report::VolumeEntry;
+use crate::failover::attachments::InstanceId;
+use crate::failover::loss::tests::{Plant, with_plant};
+use crate::failover::loss::{
+    Decision, Evidence, Health, JudgedTenure, Phase, Receipt, single_reach,
+};
+use crate::failover::records::{
+    Execution, Label, LabelState, Reach, Record, ShardRecord, TenureBinding, VolumeRecord,
+};
 use crate::failover::report::status::{BLOCKERS, STANDBYS, Standby};
+use crate::failover::report::{Ended, Metadata, Phase as OwnerPhase, VolumeEntry};
+use crate::failover::sim::host;
 use crate::failover::standbys::{Attach, Census, Entry, Need, Population};
 use crate::failover::zone_loop::Tick;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
-use crate::failover::zone_loop::evidence::{VolumeJudgement, loss_run};
+use crate::failover::zone_loop::directory::DirectoryState;
+use crate::failover::zone_loop::evidence::{
+    Instance, InstanceState, ListedVolumeState, StatusCheck, VolumeCondition, VolumeJudgement,
+    VolumeStatus, loss_run,
+};
 use crate::failover::zone_loop::observe::ShardRecords;
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::replace::Replaced;
@@ -24,7 +35,8 @@ use crate::storage::store::sim::Arm;
 
 use super::actuate::{Cell, census_of, hosts_of, owner};
 use super::config::config_of;
-use super::observe::{S, ZONE, condition, error, id, in_use, owner_of, volume};
+use super::directory::instance;
+use super::observe::{S, ZONE, condition, entry, error, id, in_use, owner_of, volume};
 use super::wide_record::{NARROW_END, chain_ending_at};
 use super::world::Event;
 
@@ -94,16 +106,6 @@ fn judgement(survey: &Survey) -> VolumeJudgement {
     records(survey, 1).judgement
 }
 
-fn loss_evidence(survey: &Survey, ticks: u32) -> Option<(ShardRecord, Evidence)> {
-    let zone = survey.observation().zone.as_ref().unwrap();
-    let census = zone.census.as_ref().unwrap();
-    let unread = (zone.shards.iter())
-        .filter(|view| view.unread(census))
-        .count();
-    let records = records(survey, 1);
-    Evidence::volume(records, ticks, unread).map(|evidence| (records.record, evidence))
-}
-
 fn records(survey: &Survey, number: u32) -> &ShardRecords {
     let zone = survey.observation().zone.as_ref().unwrap();
     let view = zone.shards.iter().find(|view| view.shard == id(number));
@@ -141,103 +143,391 @@ fn view_of(survey: &Survey) -> (Option<Health>, bool, u32) {
     (judged.health, judged.complete, judged.streak)
 }
 
+const SETTLED: u64 = 300 * S;
+
+fn owner_host() -> u64 {
+    owner_of(1, HOSTS).get()
+}
+
+fn labeled(state: LabelState) -> Option<Label> {
+    let id = crate::storage::FormatId([0x5a; 16]);
+    Some(Label { state, id })
+}
+
+fn single_cell(reach: Reach, label: Option<Label>) -> Cell {
+    let mut config = config_of(8);
+    config.loss_ticks = 3;
+    let cell = Cell::with(HOSTS, 2, true, config.validate().unwrap());
+    assert_eq!(cell.bounds.config().stopped_dwell_us, SETTLED);
+    edit(&cell, |record| ShardRecord {
+        reach,
+        label,
+        binding: Some(TenureBinding {
+            instance: instance(owner_host()),
+            execution: Execution::new(*b"incarn-7"),
+        }),
+        ..record
+    });
+    cell
+}
+
+fn edit(cell: &Cell, change: impl FnOnce(ShardRecord) -> ShardRecord) {
+    rewrite::<ShardRecord>(cell.store(), Key::Shard(id(1)), change);
+}
+
+fn parked(cell: &Cell, metadata: Metadata) -> VolumeEntry {
+    let record = cell.shard(1);
+    let attempts = record.attempts;
+    VolumeEntry {
+        metadata: Some(metadata),
+        phase: Some(OwnerPhase::Parked),
+        ended: Some(Ended::Refused),
+        ..entry(record.active.as_str(), 1, record.generation.get(), attempts)
+    }
+}
+
+fn read(cell: &mut Cell, own: Option<VolumeEntry>) -> Option<Evidence> {
+    let survey = cell.survey_of(|number| {
+        let own = own.filter(|_| number == owner_host());
+        own.into_iter().collect()
+    });
+    let zone = survey.observation().zone.as_ref().expect("a read zone");
+    let unread = cell.faults.borrow().unread == Some(Key::Shard(id(1)));
+    let view = zone.shards.iter().find(|view| view.shard == id(1)).unwrap();
+    assert_eq!(
+        view.records.is_err(),
+        unread,
+        "premise: the shard's records"
+    );
+    assert!(
+        cell.zone.evidence(&survey, id(2)).is_none(),
+        "the neighbor, a shared shard, has none"
+    );
+    cell.zone.evidence(&survey, id(1))
+}
+
+fn next(cell: &mut Cell, own: Option<VolumeEntry>) -> Option<Evidence> {
+    let evidence = read(cell, own);
+    cell.now_us += 10 * S;
+    evidence
+}
+
+fn none_over(cell: &mut Cell, own: Option<VolumeEntry>, ticks: usize, row: &str) {
+    for tick in 0..ticks {
+        assert!(next(cell, own).is_none(), "{row}: tick {tick}");
+    }
+}
+
+fn lost(cell: &Cell, evidence: Option<Evidence>, row: &str) -> Decision {
+    let evidence = evidence.unwrap_or_else(|| panic!("{row}: no evidence"));
+    let record = cell.shard(1);
+    let committed = record
+        .label
+        .is_some_and(|label| label.state == LabelState::Committed);
+    assert_eq!(
+        evidence.mark(),
+        JudgedTenure {
+            owner: record.owner,
+            attempts: record.attempts,
+            committed,
+        },
+        "{row}: the mark names the record's own tenure"
+    );
+    single_reach(&record, &evidence)
+}
+
+fn provisions(cell: &Cell, evidence: Option<Evidence>, row: &str) {
+    let decision = lost(cell, evidence, row);
+    let next = cell.shard(1).generation.get() + 1;
+    assert!(
+        matches!(decision, Decision::Provision(request) if request.generation.get() == next),
+        "{row}: {decision:?}"
+    );
+}
+
+fn listed(cell: &mut Cell, number: u64, state: InstanceState) {
+    let mut rows = cell.fixture.world.instances.iter_mut();
+    let row = rows.find(|row| row.instance == instance(number)).unwrap();
+    row.state = state;
+}
+
 #[test]
-fn a_lost_volume_is_evidence_from_the_zone_s_own_row_once_its_run_completes_and_for_that_shard_alone()
+fn a_parked_entry_under_a_committed_label_is_evidence_from_the_300th_second_of_its_tenure_and_not_before()
  {
-    let ticks = 3;
-    let mut cell = attached_pair(ticks);
-    assert_eq!(cell.bounds.config().loss_ticks, ticks);
-    let lost = Some(Health::Lost);
-    let first = cell.tick().0;
-    assert!(
-        loss_evidence(&first, ticks).is_none(),
-        "one view is no complete run: {:?}",
-        judgement(&first)
-    );
-    let unread = tick_with_neighbor_unread(&mut cell);
-    assert!(!view_of(&unread).1, "an unread neighbor ends the run");
-    assert!(loss_evidence(&unread, ticks).is_none());
-    for views in [1, 2] {
-        let short = cell.tick().0;
-        assert_eq!(
-            view_of(&short),
-            (lost, true, views),
-            "the listing's error run is complete and the run of complete views is short"
-        );
-        assert!(
-            loss_evidence(&short, ticks).is_none(),
-            "{views} complete views are no run of {ticks}"
-        );
+    for reach in [Reach::Instance, Reach::Attached] {
+        for metadata in [Metadata::OtherDevice, Metadata::BlankDevice] {
+            let row = format!("{reach:?} {metadata:?}");
+            let mut cell = single_cell(reach, labeled(LabelState::Committed));
+            let own = Some(parked(&cell, metadata));
+            let seen = cell.now_us;
+            none_over(&mut cell, own, 15, &row);
+            cell.faults.borrow_mut().unread = Some(Key::Shard(id(1)));
+            assert!(next(&mut cell, own).is_none(), "{row}: an unread record");
+            cell.faults.borrow_mut().unread = None;
+            none_over(&mut cell, own, 13, &row);
+            cell.now_us = seen + SETTLED - S;
+            assert!(read(&mut cell, own).is_none(), "{row}: 299 s");
+            cell.now_us = seen + SETTLED;
+            let evidence = next(&mut cell, own);
+            provisions(&cell, evidence, &row);
+
+            cell.restart();
+            let seen = cell.now_us;
+            none_over(&mut cell, own, 30, &format!("{row}: a new loop"));
+            assert_eq!(cell.now_us, seen + SETTLED);
+            let evidence = next(&mut cell, own);
+            provisions(&cell, evidence, &format!("{row}: a new loop at 300 s"));
+
+            edit(&cell, |record| ShardRecord {
+                attempts: record.attempts + 1,
+                ..record
+            });
+            none_over(&mut cell, own, 40, &format!("{row}: the attempt ahead"));
+            let own = Some(parked(&cell, metadata));
+            let evidence = next(&mut cell, own);
+            provisions(&cell, evidence, &format!("{row}: the raised attempt"));
+            cell.clean();
+        }
     }
-    let survey = cell.tick().0;
-    assert_eq!(view_of(&survey), (lost, true, ticks));
-    let neighbor = records(&survey, 2);
-    let (neighbor, judged) = (neighbor.record, neighbor.judgement);
-    let (record, evidence) =
-        loss_evidence(&survey, ticks).expect("the view that completes the run gives evidence");
-    assert_eq!(record.active, volume(1));
-    assert_eq!(
-        (judged.health, judged.complete),
-        (Some(Health::Available), true),
-        "the second shard of the observation reads healthy on a complete view: {judged:?}"
-    );
-    assert_eq!(
-        (neighbor.shard, neighbor.active, neighbor.reach),
-        (id(2), volume(2), Reach::Attached)
-    );
-    assert_eq!(
-        single_reach(&neighbor, &evidence),
-        Decision::Retain,
-        "the healthy shard of the same observation retains"
-    );
-    assert!(matches!(
-        single_reach(&record, &evidence),
-        Decision::Provision(request) if request.generation.get() == record.generation.get() + 1
-    ));
-    let unread = tick_with_neighbor_unread(&mut cell);
-    assert_eq!(
-        (view_of(&unread).0, view_of(&unread).1),
-        (lost, false),
-        "the volume stays lost while the neighbor is unread"
-    );
-    assert!(
-        loss_evidence(&unread, ticks).is_none(),
-        "a tick with an unread shard gives no evidence"
-    );
-    let again = cell.tick().0;
-    assert_eq!(
-        (view_of(&again), judgement(&again).confirmed),
-        ((lost, true, 1), true),
-        "premise: the loop holds the loss confirmed while its run of complete views begins again"
-    );
-    assert!(
-        loss_evidence(&again, ticks).is_none(),
-        "a loss confirmed ahead of the unread shard gives no evidence until its run completes again"
-    );
-    cell.restart();
-    for view in 1..ticks {
-        let restarted = cell.tick().0;
-        assert!(
-            loss_evidence(&restarted, ticks).is_none(),
-            "a restarted loop begins its run again, view {view}: {:?}",
-            judgement(&restarted)
-        );
+}
+
+#[test]
+fn a_parked_entry_with_no_committed_label_is_evidence_on_the_first_survey_that_reads_its_host_live()
+{
+    for reach in [Reach::Instance, Reach::Attached] {
+        for label in [None, labeled(LabelState::Pending)] {
+            let row = format!("{reach:?} {label:?}");
+            let mut cell = single_cell(reach, label);
+            let own = Some(parked(&cell, Metadata::OtherDevice));
+            none_over(&mut cell, own, 1, &row);
+            let evidence = next(&mut cell, own);
+            provisions(&cell, evidence, &row);
+            cell.clean();
+        }
     }
-    let rebuilt = cell.tick().0;
-    assert_eq!(view_of(&rebuilt), (lost, true, ticks));
-    assert!(loss_evidence(&rebuilt, ticks).is_some());
-    (cell.fixture.world.volumes).retain(|listed| listed.volume != volume(2));
-    let unlisted = cell.tick().0;
-    assert_eq!(
-        (view_of(&unlisted).0, view_of(&unlisted).1),
-        (lost, false),
-        "a listing that omits the neighbor's volume leaves the view incomplete"
-    );
-    assert!(
-        loss_evidence(&unlisted, ticks).is_none(),
-        "a volume of the zone with no health value gives no evidence"
-    );
+}
+
+#[test]
+fn a_raised_attempt_starts_the_dwell_again_and_a_cut_off_host_or_a_damaged_root_never_ends_it() {
+    let mut cell = single_cell(Reach::Instance, labeled(LabelState::Committed));
+    let own = Some(parked(&cell, Metadata::BlankDevice));
+    none_over(&mut cell, own, 29, "the first attempt");
+    edit(&cell, |record| ShardRecord {
+        attempts: record.attempts + 1,
+        ..record
+    });
+    let own = Some(parked(&cell, Metadata::BlankDevice));
+    none_over(&mut cell, own, 30, "the raised attempt");
+    let evidence = next(&mut cell, own);
+    provisions(&cell, evidence, "the raised attempt at 300 s");
+
+    cell.silent.push(owner_host());
+    let fresh = usize::try_from(cell.bounds.fresh_us() / (10 * S)).unwrap();
+    for _ in 0..=fresh {
+        let _ = next(&mut cell, own);
+    }
+    none_over(&mut cell, own, 2 * TICKS, "a host that was cut off since");
+
+    let mut cell = single_cell(Reach::Instance, labeled(LabelState::Committed));
+    let own = Some(parked(&cell, Metadata::SlotUnreadable));
+    none_over(&mut cell, own, 2 * TICKS, "a damaged or an unread root");
     cell.clean();
+}
+
+#[test]
+fn only_a_terminated_row_of_the_bound_instance_on_a_whole_and_timely_listing_is_evidence() {
+    let mut cell = single_cell(Reach::Instance, labeled(LabelState::Committed));
+    let bound = owner_host();
+    for state in [
+        InstanceState::Stopping,
+        InstanceState::Stopped,
+        InstanceState::ShuttingDown,
+    ] {
+        listed(&mut cell, bound, state);
+        none_over(&mut cell, None, TICKS, &format!("{state:?}"));
+    }
+    listed(&mut cell, bound, InstanceState::Running);
+    let mut rows = cell.fixture.world.instances.iter_mut();
+    let row = rows.find(|row| row.instance == instance(bound)).unwrap();
+    (row.system_check, row.instance_check) = (StatusCheck::Impaired, StatusCheck::Impaired);
+    none_over(&mut cell, None, TICKS, "impaired checks");
+    let whole = std::mem::take(&mut cell.fixture.world.instances);
+    none_over(&mut cell, None, TICKS, "a provider that lists nothing");
+    cell.fixture.world.instances = whole;
+    let mut retired = single_cell(Reach::Instance, labeled(LabelState::Committed));
+    retired.list(host(bound), DirectoryState::Retired);
+    none_over(&mut retired, None, TICKS, "a retired directory row");
+
+    let other = InstanceId::new("i-0fedcba9876543210").unwrap();
+    let ended = |instance| Instance {
+        instance,
+        state: InstanceState::Terminated,
+        system_check: StatusCheck::NotApplicable,
+        instance_check: StatusCheck::NotApplicable,
+    };
+    cell.fixture.world.instances.push(ended(other));
+    none_over(&mut cell, None, TICKS, "another instance of the host");
+    listed(&mut cell, bound, InstanceState::Stopped);
+    none_over(&mut cell, None, TICKS, "a stopped instance");
+
+    listed(&mut cell, bound, InstanceState::Terminated);
+    cell.fixture.world.faults.instances = true;
+    none_over(&mut cell, None, 2, "a failed listing");
+    cell.fixture.world.faults.instances = false;
+    cell.fixture.world.faults.late.0 = true;
+    none_over(&mut cell, None, 2, "a late listing");
+    cell.fixture.world.faults.late.0 = false;
+    cell.fixture.world.faults.reports = (1..=HOSTS).map(host).collect();
+    let evidence = next(&mut cell, None);
+    provisions(&cell, evidence, "the first whole listing, no report read");
+    cell.fixture.world.faults.instances = true;
+    none_over(&mut cell, None, 1, "a failed listing behind a whole one");
+    cell.fixture.world.faults.instances = false;
+    cell.fixture.world.faults.late.0 = true;
+    none_over(&mut cell, None, 1, "a late listing behind a whole one");
+    cell.fixture.world.faults.late.0 = false;
+
+    edit(&cell, |record| ShardRecord {
+        binding: Some(TenureBinding {
+            instance: other,
+            ..record.binding.unwrap()
+        }),
+        ..record
+    });
+    let evidence = next(&mut cell, None);
+    provisions(&cell, evidence, "a binding the directory names for no host");
+    cell.fixture.world.instances.push(Instance {
+        state: InstanceState::Running,
+        ..ended(other)
+    });
+    none_over(&mut cell, None, 2, "two rows of one instance that differ");
+    cell.clean();
+}
+
+#[test]
+fn an_ended_instance_at_attempt_0_is_evidence_where_the_first_attach_event_names_it() {
+    for named in [true, false] {
+        let mut cell = single_cell(Reach::Instance, None);
+        edit(&cell, |record| ShardRecord {
+            attempts: 0,
+            binding: None,
+            ..record
+        });
+        let bound = instance(owner_host());
+        rewrite::<VolumeRecord>(cell.store(), Key::Volume(volume(1)), |mut held| {
+            held.events.truncate(1);
+            held.next = 1;
+            held.pairs.clear();
+            held.events[0].instance = named.then_some(bound);
+            held
+        });
+        assert!(cell.volume(1).attached_once(owner_of(1, HOSTS)), "premise");
+        none_over(&mut cell, None, 3, "a running instance");
+        listed(&mut cell, owner_host(), InstanceState::Terminated);
+        let evidence = next(&mut cell, None);
+        match named {
+            true => provisions(&cell, evidence, "the event names the instance"),
+            false => assert!(evidence.is_none(), "the event names none"),
+        }
+    }
+}
+
+fn unvalued() -> VolumeCondition {
+    condition(ListedVolumeState::Error, VolumeStatus::InsufficientData)
+}
+
+#[test]
+fn a_failed_volume_with_no_status_is_evidence_behind_its_run_and_beside_a_second_fact_alone() {
+    let committed = labeled(LabelState::Committed);
+    let mut cell = single_cell(Reach::Attached, committed);
+    let serving = VolumeEntry {
+        serving: Some(crate::failover::serving::State::Serving),
+        metadata: Some(Metadata::Open),
+        phase: Some(OwnerPhase::Serving),
+        ended: None,
+        ..parked(&cell, Metadata::Open)
+    };
+    cell.fixture.world.volume(volume(1), unvalued());
+    let row = "a failed volume beside an owner that serves";
+    none_over(&mut cell, Some(serving), 2 * TICKS, row);
+    cell.fixture.world.volume(volume(1), in_use());
+    listed(&mut cell, owner_host(), InstanceState::Terminated);
+    let row = "an ended instance beside a whole volume";
+    none_over(&mut cell, None, 2 * TICKS, row);
+
+    for ended in [true, false] {
+        let mut cell = single_cell(Reach::Attached, committed);
+        let own = (!ended).then(|| parked(&cell, Metadata::BlankDevice));
+        let row = format!("beside the ended instance: {ended}");
+        if ended {
+            listed(&mut cell, owner_host(), InstanceState::Terminated);
+        }
+        let entry = own.map(|own| VolumeEntry {
+            metadata: Some(Metadata::SlotUnreadable),
+            ..own
+        });
+        none_over(&mut cell, entry, 30, &row);
+        cell.fixture.world.volume(volume(1), unvalued());
+        cell.fixture.world.volume(volume(2), error());
+        let beside = |cell: &mut Cell| {
+            let survey = cell
+                .survey_of(|number| own.filter(|_| number == owner_host()).into_iter().collect());
+            let judged = judgement(&survey);
+            assert_eq!(judged.health, None, "{row}: the health reads unknown");
+            let evidence = cell.zone.evidence(&survey, id(1));
+            cell.now_us += 10 * S;
+            evidence
+        };
+        for view in 1..3 {
+            let early = beside(&mut cell);
+            assert_eq!(early.is_some(), !ended, "{row}: view {view}");
+        }
+        let held = beside(&mut cell);
+        let decision = lost(&cell, held, &row);
+        assert!(
+            matches!(decision, Decision::Hold(Some(_))),
+            "{row}: held beside another impaired volume: {decision:?}"
+        );
+        cell.fixture.world.volume(volume(2), in_use());
+        let released = beside(&mut cell);
+        provisions(&cell, released, &format!("{row}: released"));
+        let unread = {
+            cell.faults.borrow_mut().unread = Some(Key::Shard(id(2)));
+            let evidence = beside(&mut cell);
+            cell.faults.borrow_mut().unread = None;
+            evidence
+        };
+        assert_eq!(unread.is_some(), !ended, "{row}: a shard unread");
+        for view in 1..3 {
+            let early = beside(&mut cell);
+            assert_eq!(early.is_some(), !ended, "{row}: view {view} behind it");
+        }
+        let again = beside(&mut cell);
+        provisions(&cell, again, &format!("{row}: a whole run again"));
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_failed_volume_of_a_shared_shard_with_no_status_keeps_its_unknown_health_and_plans_nothing() {
+    let mut cell = lost_owner(Reach::Shared, false);
+    cell.fixture.world.volume(volume(1), unvalued());
+    for tick in 0..TICKS {
+        let survey = cell.tick().0;
+        assert_eq!(judgement(&survey).health, None, "tick {tick}");
+        assert!(!judgement(&survey).complete, "tick {tick}");
+        assert!(!replaces(&[survey], 1), "tick {tick}");
+    }
+}
+
+#[test]
+fn negative_control_a_listing_that_reads_a_stopped_instance_as_ended() {
+    let evidence = with_plant(Plant::ReadsStoppedAsEnded, || {
+        let mut cell = single_cell(Reach::Instance, labeled(LabelState::Committed));
+        listed(&mut cell, owner_host(), InstanceState::Stopped);
+        next(&mut cell, None)
+    });
+    assert!(evidence.is_some(), "the planted reading admits a stop");
 }
 
 fn lost_owner(reach: Reach, unlisted: bool) -> Cell {

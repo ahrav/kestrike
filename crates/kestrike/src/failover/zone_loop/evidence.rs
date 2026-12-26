@@ -832,6 +832,23 @@ impl InstanceMemory {
     }
 }
 
+pub(crate) fn terminated(rows: &[Instance]) -> Vec<InstanceId> {
+    let over = |row: &&Instance| {
+        #[cfg(test)]
+        if crate::failover::loss::tests::planted(
+            crate::failover::loss::tests::Plant::ReadsStoppedAsEnded,
+        ) && row.state == InstanceState::Stopped
+        {
+            return true;
+        }
+        row.state == InstanceState::Terminated
+    };
+    let (ended, standing): (Vec<&Instance>, Vec<&Instance>) = rows.iter().partition(over);
+    let standing: BTreeSet<InstanceId> = standing.iter().map(|row| row.instance).collect();
+    let ended: BTreeSet<InstanceId> = ended.iter().map(|row| row.instance).collect();
+    ended.difference(&standing).copied().collect()
+}
+
 fn tracked_rows<P>(
     directory: &Directory<P>,
     rows: &[Instance],
@@ -856,6 +873,7 @@ pub struct VolumeMemory {
     tick_us: u64,
     gap_us: u64,
     volumes: BTreeMap<VolumeId, (VolumeCondition, u32)>,
+    failed: BTreeMap<VolumeId, u32>,
     last: Option<Sample>,
     /// The tick of the last complete listing, which a failed listing keeps.
     counted: Option<u64>,
@@ -973,6 +991,7 @@ impl VolumeMemory {
             tick_us: bounds.config().tick_us,
             gap_us: listing_gap_us(bounds),
             volumes: BTreeMap::new(),
+            failed: BTreeMap::new(),
             last: None,
             counted: None,
         }
@@ -999,9 +1018,11 @@ impl VolumeMemory {
         let last = (self.last).filter(|last| last.continued_by(tick, now_us, tick_us, gap_us));
         let repeat = self.counted == Some(tick);
         let mut prior = std::mem::take(&mut self.volumes);
+        let mut failed = std::mem::take(&mut self.failed);
         self.last = None;
         if last.is_none() {
             prior.clear();
+            failed.clear();
         }
         let mut next: BTreeMap<VolumeId, (VolumeCondition, u32)> = BTreeMap::new();
         for &(volume, condition) in listing? {
@@ -1013,6 +1034,13 @@ impl VolumeMemory {
                 }
             }
         }
+        self.failed = (next.iter())
+            .filter(|(_, (condition, _))| condition.state == ListedVolumeState::Error)
+            .map(|(volume, _)| {
+                let before = failed.get(volume).copied().unwrap_or(0);
+                (*volume, before.saturating_add(u32::from(!repeat)))
+            })
+            .collect();
         self.volumes = next;
         self.last = Some(Sample {
             tick,
@@ -1044,6 +1072,11 @@ impl VolumeMemory {
     pub fn erring(&self, volume: VolumeId, tick: u64) -> bool {
         let entry = self.current(tick).and_then(|listed| listed.get(&volume));
         entry.is_some_and(|&(_, errors)| errors > 0)
+    }
+
+    pub(crate) fn failed(&self, volume: VolumeId, tick: u64) -> u32 {
+        let run = self.current(tick).and_then(|_| self.failed.get(&volume));
+        run.copied().unwrap_or(0)
     }
 
     /// `errored` yields IDs from the complete listing for `tick` when `state` is `ListedVolumeState::Error`, for

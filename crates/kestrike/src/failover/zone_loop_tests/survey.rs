@@ -308,6 +308,7 @@ impl Scene {
             zone: Ok(ZoneView {
                 directory,
                 hosts,
+                terminated: Vec::new(),
                 volumes: Ok(self.volumes.clone()),
                 sighted: Vec::new(),
                 census: Ok(self.census.clone()),

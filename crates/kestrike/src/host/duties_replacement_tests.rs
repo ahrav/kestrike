@@ -482,7 +482,7 @@ fn superseded_tenure(
     plan: &Plan,
     fills: &mut u64,
 ) -> Result<Late, String> {
-    use crate::failover::loss::Evidence;
+    use crate::failover::loss::tests::single_reach::{ended, opened};
     use crate::failover::zone_loop::evidence::InstanceState;
     let (store, old) = (base.store.clone(), base.old.clone());
     let stood = stored_record(&store);
@@ -595,18 +595,10 @@ fn superseded_tenure(
                     Phase::Serving => {}
                     Phase::Delayed(0) => {
                         let held = stored_record(&store);
-                        let evidence = match (held.reach, held.binding) {
-                            (Reach::Instance, Some(bound)) => {
-                                Some(Evidence::instance(bound, InstanceState::Terminated))
-                            }
-                            (Reach::Attached, _) => Evidence::opened(
-                                MetadataOutcome::BlankDevice,
-                                held.label,
-                                crate::failover::retire::Target::of(&held),
-                            ),
-                            _ => None,
+                        let evidence = match held.reach {
+                            Reach::Instance => ended(&held),
+                            _ => opened(&held),
                         };
-                        let evidence = evidence.expect("evidence of the old tenure's loss");
                         let stood = store.0.borrow().current(&Key::Shard(shard())).cloned();
                         let started = replace(&store, &evidence, plan.next);
                         if !matches!(started, Ok(Some(_))) {
