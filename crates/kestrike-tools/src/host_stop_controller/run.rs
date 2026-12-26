@@ -399,6 +399,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             return Err(Halt::refused(sentence));
         }
         let through = within(&approvals);
+        probe(files, &through).map_err(|error| probe_refusal(directory, &error))?;
         let entry = |path: &Path| {
             let name = path.file_name().expect("an approved name is one component");
             through.join(name)

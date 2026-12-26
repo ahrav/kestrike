@@ -161,6 +161,21 @@ fn an_operator_directory_on_tmpfs_or_with_an_unread_file_system_is_refused_with_
 }
 
 #[test]
+fn an_operator_directory_that_takes_no_unnamed_file_is_refused_with_no_call() {
+    let mut case = Case::new("operator-probe");
+    case.fail_once(
+        libc::EOPNOTSUPP,
+        |step| matches!(step, Step::OpenUnnamed(path) if path.starts_with("/proc/self/fd")),
+    );
+    let beside = fs::canonicalize(&case.scratch.0).expect("the directory resolves");
+    let sentence = format!(
+        "{} takes no unnamed file, so no mark can be written there: Operation not supported",
+        beside.display()
+    );
+    refused_with_no_call(&mut case, &sentence, "");
+}
+
+#[test]
 fn an_evidence_directory_on_overlayfs_or_a_disk_file_system_runs_to_the_end() {
     for kind in [OVERLAYFS, EXT4, TMPFS + 1, RAMFS - 1] {
         let mut case = Case::new("on-disk");
