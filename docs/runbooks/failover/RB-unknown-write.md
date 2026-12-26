@@ -51,8 +51,8 @@ this runbook reads exists before the change that ships one ([RB-activation](RB-a
 with check `bump`, next `hold`, store class `unknown`, and holds. Nothing in the host or the reconciler runs the
 restart again: the rerun is the supervisor's, and no supervisor ships on this tree
 ([RB-activation](RB-activation.md)). The host agent latches the held incarnation's final status
-(HELD-RESTART-LATCH in `host/agent.rs`): each host report seals one diagnostic entry for it, with `entries.phase`
-held, `entries.ended` `held` and the refused recovery part, so `unknown-recovery-write` pages on it, and while the
+(HELD-RESTART-LATCH in `host/agent.rs`), through the next incarnation's `Starting` status for at most the restart grace: each host report seals one diagnostic entry for it, with `entries.phase`
+held, `entries.ended` `held` and the refused recovery part, so `unknown-recovery-write` pages once for a fault that stands across reruns shorter than that grace, and while the
 owner reads live the reconciler shows the blocker `RestartHeld` on the shard's row (HELD-RESTART in
 `failover/zone_loop/plan.rs`), except on a row that carries a blocker the plan names ahead of the owner's hold.
 `StandbySilent` is one, on the row of a shard whose named standby the loop reads silent. For a standby with no
@@ -259,7 +259,7 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   or returns a takeover not linked to the held attempt, use the fallback below unless the evidence proves one
   of the preceding routes. Keep an unlinked entry apart and the supplied row as read. The lookup does not
   establish that the published blocker cleared. A later row could differ for several reasons:
-  the agent's latch cleared (an agent restart, or a new incarnation's start),
+  the agent's latch cleared (an agent restart, or the end of the next incarnation),
   the record names another owner, the owner no longer reads live,
   or a blocker the plan prints first hides this one. Record the current owner from the shard record.
   Name the writer only from evidence of that held attempt: the held restart's entry or the alarm's series.
@@ -513,7 +513,7 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
     tenure now read until it passes the serving check. For a third host or later generation take step 3's Deviation;
     for a different role follow step 3 on the new record. Keep the earlier takeover evidence as read.
     After a bump that held, the writer's latched entry can stand beside it until its agent's sync lists the
-    moved record (HELD-RESTART-LATCH in `host/agent.rs`); a coverage hold latches none. The writer's next
+    moved record (HELD-RESTART-LATCH in `host/agent.rs`). The writer's next
     incarnation, which the record no longer names owner, takes no tenure.
   - While watching the writer's restart in the first branch, read the shard record again on each report read: once
     it names the writer's former standby owner at a later `E`, leave the first branch for the branch above.
@@ -573,9 +573,8 @@ fresh host designated over that tenure holds on `Lineage::Full` with no retireme
 `hold-recorded-holder`
 ([RB-hold-device](RB-hold-device.md#step-f0-tell-a-table-at-the-bound-from-one-above-it)). The predecessor
 designated over that tenure while its own pair still holds refuses `unobserved` with no retirement request if its
-checks admit every row. That refusal hands the host agent no final status, so `hold-device` pages on it only where
-the owner binary, which does not ship on this tree ([RB-activation](RB-activation.md)), publishes the refused
-attempt in a status of its own ([RB-hold-device](RB-hold-device.md#a-full-registrant-table)).
+checks admit every row. That refusal hands the host agent its final status, so `hold-device` pages on it
+([RB-hold-device](RB-hold-device.md#a-full-registrant-table)).
 
 A restart asks for retirement on `Excess` at two or more registrants over the bound. At one over the bound its
 parse of Report #1 (`parse_above_bound`) refuses each of these tables, and the restart asks for retirement on

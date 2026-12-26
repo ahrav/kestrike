@@ -22,6 +22,8 @@ use crate::json::{Integer, Object, Value};
 
 #[path = "loss_replay_recipes.rs"]
 mod replay_recipes;
+#[path = "loss_succession.rs"]
+mod succession;
 #[path = "loss_unfenced.rs"]
 mod unfenced;
 
@@ -50,6 +52,7 @@ pub(super) const LOSS: Family = Family {
 fn listed() -> Result<Vec<Case>, Refusal> {
     let mut cases = generate(&roots(), &checkpoints())?;
     cases.extend(unfenced::cases()?);
+    cases.extend(succession::cases()?);
     Ok(cases)
 }
 
@@ -1582,6 +1585,11 @@ fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> {
             model_text(path, super::traces::bounded)
         });
     }
+    if succession::owns(case) {
+        return succession::inputs(case, source, |path| {
+            model_text(path, super::traces::bounded)
+        });
+    }
     let bindings = forms::bindings(CONSTANTS, case);
     forms::framed_with(case, source, "loss", &bindings, turned, |path| {
         model_text(path, super::traces::bounded)
@@ -1616,6 +1624,8 @@ fn argv(
         Command::Typecheck => {
             let model = if unfenced::owns(case) {
                 unfenced::MODEL
+            } else if succession::owns(case) {
+                succession::MODEL
             } else {
                 "loss.qnt"
             };

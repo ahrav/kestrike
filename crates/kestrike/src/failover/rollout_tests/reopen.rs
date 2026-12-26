@@ -1918,7 +1918,8 @@ fn the_first_rebuild_of_a_reopen_reads_its_log_ahead_to_one_row_past_the_bound()
     assert_eq!(both, Ok(()));
     alarmed(&mut replaced, &mut world);
 
-    let last = std::iter::repeat_n(action, 4 * MAX_HOSTS - 1).chain([row]);
+    let bound = 4 * MAX_HOSTS;
+    let last = std::iter::repeat_n(action, bound - 1).chain([row]);
     let mut gate = Gate::succeeding(bounds(), &replaced);
     let taken = gate.rebuild(last, [], None, world.now_us);
     assert_eq!(
@@ -1928,16 +1929,12 @@ fn the_first_rebuild_of_a_reopen_reads_its_log_ahead_to_one_row_past_the_bound()
     );
 
     let mut read = 0;
-    let past = std::iter::repeat_n(action, 8 * MAX_HOSTS).inspect(|_| read += 1);
+    let past = std::iter::repeat_n(action, 2 * bound).inspect(|_| read += 1);
     let mut gate = Gate::succeeding(bounds(), &replaced);
     let refused = gate.rebuild(past, [], None, world.now_us);
     assert_eq!(
         (refused, read, unreleased_rows(&gate)),
-        (
-            Err(RebuildError::Length),
-            4 * MAX_HOSTS + 1,
-            vec![action, row]
-        ),
+        (Err(RebuildError::Length), bound + 1, vec![action, row]),
         "a log past the bound is read to its first row past the bound, and the refusal ends no row"
     );
     let taken = gate.rebuild([action], [], None, world.now_us);
