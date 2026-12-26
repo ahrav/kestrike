@@ -1016,7 +1016,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         let turned = Cell::new(0_u32);
         // The last serving turn sets `over`; the next clock read consumes it to invoke `closing` once.
         let over = Cell::new(false);
-        let mut hook = as_hook(|owner, duties, now| {
+        let hook = as_hook(|owner, duties, now| {
             note("turn");
             turned.set(turned.get() + 1);
             let ran_on = turned.get() == 100_000;
@@ -1046,10 +1046,6 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
                 stop.store(true, Ordering::Release);
             }
             exit.clone()
-        });
-        let hook = as_hook(move |owner, duties, now| {
-            let _held = &held;
-            hook(owner, duties, now)
         });
         let mut ticks = turns(&control);
         let (short, drained) = (Rc::clone(&events), Cell::new(0_u32));
@@ -8817,6 +8813,27 @@ fn a_connect_whose_drop_unwinds_uncalled_ends_the_incarnation_unwound_as_a_refus
         left.is_empty(),
         "an unwind left through incarnate on {left:?}"
     );
+}
+
+/// What an incarnation that ended unwound with no custody leaves: `Rerun(Unwound)` as a refused open whose
+/// cause is that exit, with no stop and no park, the transport and the store client returned, no status
+/// unpublished and no device command issued.
+fn ended_unwound(ran: &Ran, commands: usize) -> Result<(), &'static str> {
+    let unwound = Exit::Rerun(Rerun::Unwound);
+    let ending = &ran.ending;
+    if ending.exit != unwound || ending.open != Opening::Refused(Cause::Exit(unwound)) {
+        return Err("the end is another than a refused open of the unwind's exit");
+    }
+    if (ending.stopped, &ending.left, ran.custody) != (Stopped::Nothing(()), &None, None) {
+        return Err("a stop or a park ran, or the transport did not return");
+    }
+    if ending.client.is_none() || ending.unpublished.is_some() {
+        return Err("the store client did not return, or a status came back unpublished");
+    }
+    match commands {
+        0 => Ok(()),
+        _ => Err("a device command was issued"),
+    }
 }
 
 /// Where a called vetting step unwinds.
