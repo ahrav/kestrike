@@ -651,7 +651,10 @@ fn named(text: &str) -> std::collections::BTreeSet<&str> {
 
 /// `<command> --help` alone exits 0 for each of the 17 commands, the
 /// parser's table holds exactly the keys written out above, and the usage
-/// line of a command names each key of that table with what it takes.
+/// line of a command names each key of that table with what it takes: a
+/// directory, a name, a count, and for a size or a length of time its
+/// unit. A line that writes `VALUE` for each key fails the five lines
+/// written out below.
 #[test]
 fn each_command_answers_help_and_names_each_key_of_its_table() {
     use super::super::usage::line;
@@ -681,14 +684,25 @@ fn each_command_answers_help_and_names_each_key_of_its_table() {
         }
     }
     for (command, usage) in [
-        ("collect", "usage: campaign collect --state VALUE --dry-run"),
+        ("collect", "usage: campaign collect --state DIR --dry-run"),
         (
             "configure",
-            "usage: campaign configure --state VALUE --set KEY=COUNT",
+            "usage: campaign configure --state DIR --set KEY=COUNT",
         ),
         (
             "sweep-status",
-            "usage: campaign sweep-status --root VALUE --summary",
+            "usage: campaign sweep-status --root DIR --summary",
+        ),
+        (
+            "sweep",
+            "usage: campaign sweep --root DIR --archive DIR --campaign NAME --profiles \
+             NAME[,NAME...] --workers N --batch SECONDS --wall SECONDS --for SECONDS --memory \
+             BYTES --processes N --cgroup-root DIR --scope own --verdict TOKEN --set KEY=COUNT",
+        ),
+        (
+            "dispose",
+            "usage: campaign dispose --state DIR --finding FINDING_ID --disposition NAME \
+             --evidence TEXT",
         ),
     ] {
         assert_eq!(line(command, Args::keys(command).unwrap()), usage);

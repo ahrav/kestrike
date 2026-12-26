@@ -6,15 +6,33 @@ other commands, each with its own arguments: sim, hardware, hardware-gate, gate,
 
 pub(super) const FLAGS: [&str; 3] = ["--explore", "--dry-run", "--summary"];
 
+/// What the value of `key` is, as a usage line names it: its kind and,
+/// for a size or a length of time, its unit.
+fn takes(key: &str) -> &'static str {
+    match key {
+        "--state" | "--root" | "--archive" | "--cgroup-root" => "DIR",
+        "--memory" => "BYTES",
+        "--batch" | "--wall" | "--for" | "--poll" | "--kill-wait" | "--watchdog" => "SECONDS",
+        "--workers" | "--slots" | "--processes" | "--run" | "--max-attempts" => "N",
+        "--campaign" | "--profile" | "--disposition" => "NAME",
+        "--profiles" => "NAME[,NAME...]",
+        "--finding" => "FINDING_ID",
+        "--evidence" => "TEXT",
+        "--scope" => "own",
+        "--verdict" => "TOKEN",
+        "--set" => "KEY=COUNT",
+        _ => "VALUE",
+    }
+}
+
 pub(super) fn line(command: &str, keys: &[&str]) -> String {
     let mut line = format!("usage: campaign {command}");
     for key in keys {
         line.push(' ');
         line.push_str(key);
-        if *key == "--set" {
-            line.push_str(" KEY=COUNT");
-        } else if !FLAGS.contains(key) {
-            line.push_str(" VALUE");
+        if !FLAGS.contains(key) {
+            line.push(' ');
+            line.push_str(takes(key));
         }
     }
     line

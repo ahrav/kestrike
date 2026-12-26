@@ -542,12 +542,12 @@ fn each_command_prints_its_usage_for_help_alone_at_exit_0() {
     }
     assert_eq!(
         text(&campaign(&["dispatch", "--help"]).stdout),
-        "usage: campaign dispatch --state VALUE --archive VALUE --cgroup-root VALUE --for VALUE \
-         --max-attempts VALUE --poll VALUE --kill-wait VALUE\n"
+        "usage: campaign dispatch --state DIR --archive DIR --cgroup-root DIR --for SECONDS \
+         --max-attempts N --poll SECONDS --kill-wait SECONDS\n"
     );
     assert_eq!(
         text(&campaign(&["sweep-status", "--help"]).stdout),
-        "usage: campaign sweep-status --root VALUE --summary\n"
+        "usage: campaign sweep-status --root DIR --summary\n"
     );
 }
 

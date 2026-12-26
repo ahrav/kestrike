@@ -16,8 +16,11 @@ fuzz target under libFuzzer from a corpus that stays on disk.
 
 `campaign --help` prints the command list, and `campaign <command> --help`
 prints the options of one command: a line `usage: campaign <command>`
-with each key its parser takes, or a written text for `corpus`, `admit`
-and `triage`. `campaign` with no command prints the list on standard
+with each key its parser takes and what its value is, as in
+`--memory BYTES --batch SECONDS --workers N`, or a written text for
+`corpus`, `admit` and `triage`. The line does not mark which keys a
+command requires: a command names a required key it misses, as in
+`missing --state`. `campaign` with no command prints the list on standard
 error and exits 2. A count of `sweep` or `fuzz` that parses and lies
 outside its option's range is refused with a line that names the option
 and the value, as in
