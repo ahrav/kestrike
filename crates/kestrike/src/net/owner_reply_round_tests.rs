@@ -692,6 +692,16 @@ struct BehindOwnership {
 
 /// At a batch of four, whose turn has two control credits, peer 0's CHALLENGE waits behind a link that takes no frame, and peer 1, whose link is open, holds the INVALIDATED X in its ring of one, Y with the owner, and the answer to its `question`: a WRONG OWNER bound to the serving tenure for a PROBE, a HOLDER bound to no tenure for WHO HOLDS. One batch runs, led by the ownership reply with `leads` and by the CHALLENGE without, under a clock whose first `stand` readings of the batch stand and that fails from the next.
 fn behind_an_ownership_reply(question: Kind, leads: bool, stand: usize) -> BehindOwnership {
+    behind_an_ownership_reply_at(question, leads, stand, false)
+}
+
+/// [`behind_an_ownership_reply`], with `closed` behind a serving window that the owner's deadline sample already reads as ended, so the bootstrap round is refused at its precheck.
+fn behind_an_ownership_reply_at(
+    question: Kind,
+    leads: bool,
+    stand: usize,
+    closed: bool,
+) -> BehindOwnership {
     let mut left = None;
     let config = OwnerConfig {
         batch: 4,
@@ -722,6 +732,10 @@ fn behind_an_ownership_reply(question: Kind, leads: bool, stand: usize) -> Behin
         scene.owner.reply_cursor = 0;
         // The batch gives the lead to the class that did not hold it.
         scene.owner.ownership_leads = !leads;
+        if closed {
+            use crate::failover::serving::Event;
+            let _ = scene.owner.volume.authority_event(Event::Expire { now: 0 });
+        }
         let (readings, within) = failing_clock(&mut scene);
         let before = readings.get();
         within.set(before + stand);
@@ -818,6 +832,23 @@ fn an_unbound_ownership_reply_leaves_under_a_failed_clock() {
             "the HOLDER leads: {leads}"
         );
     }
+}
+
+/// The control of the denied CHALLENGE's case: a bootstrap round that the window refuses at its precheck, ahead of any visit, still lets the turn's ownership reply be visited, so a HOLDER bound to no tenure answers where the owner does not serve. The window has ended at the owner's deadline sample and the clock stands. The batch takes three readings, the one by which it asks whether the owner serves and the two of the HOLDER's claim; the HOLDER leaves, the CHALLENGE is not visited, and the bootstrap round's start stands.
+#[test]
+fn an_unbound_ownership_reply_leaves_behind_a_bootstrap_round_refused_at_its_precheck() {
+    assert_eq!(
+        behind_an_ownership_reply_at(Kind::WhoHolds, false, 8, true),
+        BehindOwnership {
+            readings: 1 + 2,
+            refused: 0,
+            toward: vec![Kind::Holder],
+            kept: 1,
+            challenge: true,
+            answer: false,
+            start: 0,
+        }
+    );
 }
 
 /// What the batch that ended peer 1's active session at a spent send sequence left for the peer, and what the owner sent it once its link took frames again.
