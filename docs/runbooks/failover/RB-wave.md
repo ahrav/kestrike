@@ -3,20 +3,20 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 108 |
+| Revision | 109 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record, or a planned rollback's release against its own, or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the target's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or either of its lists shows a build that declares writes of shard record format 5, 6 or 7 while the target's declared row for the shard record reads below 7, or its list of the builds that attached a device of the zone shows a possible writer of recovery block version `0x8005`, an entry whose kind reads unknown among them, while `0x8005` lies outside the target's declared recovery block read range, or a retained shard record is stored in a format that lies outside the target's declared shard record read range, or in a format that lies outside its declared shard record write range while `{approver}` has accepted no park list that holds the record's shard, or a shard record's format cannot be read, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made; or the stop at a rebuild of unresolved result withholds a send and takes step 3's rebuild rule, and the procedure goes on from the step it left behind a recorded successful rebuild, or ends at that rule's escalation with the send not made; where a wave of the release is installed, or a `Start` or a `Rollback` of the release sent earlier has no decision read and can still install one, the procedure ends only once that wave is stopped: [RB-emergency-stop](RB-emergency-stop.md) step 1 stops its dispatch at the controller, the wave is escalated as not stopped at the gate, which can admit and deliver its restarts, and the block of step 2's end holds, whatever state the wave reads and behind a readback of its suspension (`TBD - BLOCKS EXECUTION`) as well, to its one exit: RB-emergency-stop's step 2 reads the end of the authorization the gate holds, with the decision of every command sent before the dispatch stop read and the dispatch stop standing, and from that reading that runbook goes on from its abandons (step 2's end); or a check ahead of a host's move outside the gate in step 3 leaves that host not moved and puts the installed wave under the same dispatch stop, escalation and end (step 3); or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Start` for a later color waits for an escalation's answer past step 3's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3). |
-| Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
+| Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. One host's crossing of a mappings format step (step 9), which no wave makes: the gate refuses a `Start` and a `Rollback` across such a step, and the host crosses with its owner stopped. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
 | Entry conditions | A release with a format set for the target and every reported digest, a matching format comparison record from RB-activation step 11 showing every listed set matched its artifact, an authorization from the controller, the zone's deploy phase open, and no emergency stop of the zone waiting at its accounts ([RB-emergency-stop](RB-emergency-stop.md) step 4). |
 | Global abort | A safety alarm pages in the zone (a page of the ownership, recovery, store or device routes), or a step would start a second wave in the zone. Where the controller's record holds no successful rebuild of the open deploy phase, a phase with no rebuild entry in the record included, or holds behind its last successful rebuild one that the gate refused or whose result the record does not hold, stop and go to the rebuild rule of step 3, but for the reads of step 5, which send nothing, move no host and go on: the controller sends no command and moves no host outside the gate until its record holds a successful rebuild, and it then enters the step it left again and checks that step's preconditions anew. |
-| Required access | `{state_dir}`; `{report_viewer}`; `{ec2_read_role}` and `{store_read_role}` (step 7's proofs); `{directory_file}`, which step 2's target proof and the verification read for each listed host's `color`. The controller's command path and its authentication, and the read of each command's decision, of the gate's unreleased actions with their targets (the controller's action log), of the gate's host moves (`Gate::host_moves`), and of its kept owners and its whole handover (`Gate::kept`, `Gate::handover`), which the lost-reply rule, step 3, step 4, step 5, step 7 and step 8 need: `TBD - BLOCKS EXECUTION` (O-12). The read of the controller's record of the loop's calls, which step 3 reads for each open, rebuild, command, `ZoneLoop::actuate` and outcome, with the entries written ahead of a call and the results behind it, and its access: `TBD - BLOCKS EXECUTION`. The command that prints a release's listed format sets, which step 1 reads, and its access: `TBD - BLOCKS EXECUTION`. A build's declared format set, which step 1 reads: `kestrike-inspect format-set`, run from that build (RB-activation step 11); the access to each build's `kestrike-inspect` file, and the read that binds a listed or reported build to the build whose `kestrike-inspect` printed a set: `TBD - BLOCKS EXECUTION`. The records that hold the list of the builds whose reconciler has run against `{store_table}` and the list of the builds that have attached a device of the zone, each with its kind (a product build, a `measure` build or a test build of the crate, a build from outside this repository with the driver it attaches through, or kind unknown), which step 1 reads, and their access: `TBD - BLOCKS EXECUTION`. The read of a stored shard record's format, which step 1's stop on a retained shard record's format needs, and its access: the item's read under `{store_read_role}` through `{store_read_profile}` and its decode by `kestrike-record 'shard#<shard>'`, whose `format:` line is the record's format ([reading a store record](README.md#reading-a-store-record)). The format comparison record and the deployment evidence from RB-activation step 11, and their access: `TBD - BLOCKS EXECUTION`. The act that suspends an installed wave's admissions and restart deliveries at the gate, with its readback, which the end of step 2 and of step 3 need for a wave they stop, and its access: `TBD - BLOCKS EXECUTION`. |
-| Decision authority | `{oncall}` starts; `{oncall}` requests and `{approver}` approves a resume, an abandon and the record of a shard's removal. |
-| Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step 7, an abandon, and step 3's rebuild behind a reopen over a latched halt that ends an action its log leaves out); IRREVERSIBLE, TWO-PERSON-REQUIRED (step 8, the record of a shard's removal); the other mutating steps REVERSIBLE, HIGH-BLAST-RADIUS, and TWO-PERSON-REQUIRED for a resume (step 6) |
-| Execution ownership | `{oncall}` executes through the controller; `{approver}` observes a resume, an abandon and the record of a shard's removal. |
+| Required access | `{state_dir}`; `{report_viewer}`; `{ec2_read_role}` and `{store_read_role}` (step 7's proofs); `{directory_file}`, which step 2's target proof and the verification read for each listed host's `color`. The controller's command path and its authentication, and the read of each command's decision, of the gate's unreleased actions with their targets (the controller's action log), of the gate's host moves (`Gate::host_moves`), and of its kept owners and its whole handover (`Gate::kept`, `Gate::handover`), which the lost-reply rule, step 3, step 4, step 5, step 7 and step 8 need: `TBD - BLOCKS EXECUTION` (O-12). The read of the controller's record of the loop's calls, which step 3 reads for each open, rebuild, command, `ZoneLoop::actuate` and outcome, with the entries written ahead of a call and the results behind it, and its access: `TBD - BLOCKS EXECUTION`. The command that prints a release's listed format sets, which step 1 reads, and its access: `TBD - BLOCKS EXECUTION`. A build's declared format set, which step 1 reads: `kestrike-inspect format-set`, run from that build (RB-activation step 11); the access to each build's `kestrike-inspect` file, and the read that binds a listed or reported build to the build whose `kestrike-inspect` printed a set: `TBD - BLOCKS EXECUTION`. The records that hold the list of the builds whose reconciler has run against `{store_table}` and the list of the builds that have attached a device of the zone, each with its kind (a product build, a `measure` build or a test build of the crate, a build from outside this repository with the driver it attaches through, or kind unknown), which step 1 reads, and their access: `TBD - BLOCKS EXECUTION`. The read of a stored shard record's format, which step 1's stop on a retained shard record's format needs, and its access: the item's read under `{store_read_role}` through `{store_read_profile}` and its decode by `kestrike-record 'shard#<shard>'`, whose `format:` line is the record's format ([reading a store record](README.md#reading-a-store-record)). The format comparison record and the deployment evidence from RB-activation step 11, and their access: `TBD - BLOCKS EXECUTION`. The act that suspends an installed wave's admissions and restart deliveries at the gate, with its readback, which the end of step 2 and of step 3 need for a wave they stop, and its access: `TBD - BLOCKS EXECUTION`. For step 9, the Required access of [RB-bind-volume](RB-bind-volume.md) on `{bind_host}`, and the installed files of both builds. |
+| Decision authority | `{oncall}` starts; `{oncall}` requests and `{approver}` approves a resume, an abandon and the record of a shard's removal; `{oncall}` decides a host's crossing (step 9), and `{escalation_owner}` each host that step withholds. |
+| Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step 7, an abandon, and step 3's rebuild behind a reopen over a latched halt that ends an action its log leaves out); IRREVERSIBLE, TWO-PERSON-REQUIRED (step 8, the record of a shard's removal); the other mutating steps REVERSIBLE, HIGH-BLAST-RADIUS, and TWO-PERSON-REQUIRED for a resume (step 6); step 9 IRREVERSIBLE where the bind of RB-bind-volume step 3 is, and otherwise REVERSIBLE |
+| Execution ownership | `{oncall}` executes through the controller; `{approver}` observes a resume, an abandon and the record of a shard's removal; `{oncall}` executes step 9 on `{bind_host}`. |
 | Verification | For the `Done` ending: `gate.state` reads `Done`, the variant name `status.json` prints (`fn document` in `crates/kestrike-reconciler/src/status.rs`), and every restarted host reports the target digest and serves, and each owner the wave restarted runs the target's executable at its new tenure: the read of that executable is `TBD - BLOCKS EXECUTION` (a host's report carries the digest of the process that seals it). Count the hosts the wave restarted. A `Done` behind which the wave restarted no host is expected in two cases, and counts for no host in either: `{directory_file}` lists a host of the wave's color for `{zone_name}` and no such host owns a shard, or the color is a planned empty wave of step 2's Target proof. In every other case the `Start` named a color the zone lacks. Behind the `Done` of a release's last color, and of no earlier one, compare each host that the file lists for the zone and that owns a shard with the hosts the release's waves restarted: a host left out proves no missing color by itself, and step 2's Deviation tells a missing color from a host that gained a shard behind its color's `Done`. A host of the color that owns no shard is outside the wave: read its digest apart. Where such a host stays on its build past step 3's timeout, the ending is confirmed only with step 3's record of the host, the digest it last reported or that none could be read, the withheld move and the escalation: the rollout is partial, and `Done` does not show the host on the target. Where a refused `HostMove` keeps such a host on its build past step 3's bound for a refused move, or at a refusal that stands for the gate's life, the ending is confirmed only with step 3's record of the host, the refusal's reason, the withheld move and the escalation: the rollout is partial. Where a later color stays unsent past step 3's bound, the ending is confirmed only with step 3's record of that color, the host, the shard and the unanswered escalation: the rollout is partial, and the hosts of that color stay on their builds. For the other ending: `gate.state` reads `Halted` or `Held` on each later tick, with the reason step 5 or step 4 diagnosed; a tick that reads either admitted no wave action and no retry (`Gate::advance` in `failover/rollout/gate.rs`). An admitted action can stand unreleased in this ending: its evidence has not arrived, and step 7 abandons it only under one of its proofs. The readback that shows each admitted action as released, on its evidence or by an `Abandon`, or as still unreleased: `TBD - BLOCKS EXECUTION` (`Gate::unreleased`, the controller's action log). Record each action that readback shows unreleased, with its id and the reason it stands. For the step 1 ending before any send: its evidence shows why the release's format comparison record, or a planned rollback's where the rollout plan names one, did not pass the check, that one of its two lists could not be read, or that a build of the first list declares writes of volume format 4 while volume format 4 lies outside the volume read range the target's set declares, or that a build of the first list declares writes of shard record format 4 while shard record format 4 lies outside the shard record read range the target's set declares, or that a shard record read in step 1 is stored in a format that lies outside that range, or that a build of either list declares writes of shard record format 5, 6 or 7 while the target's declared row for the shard record reads below 7, or that a build of the second list is a possible writer of recovery block version `0x8005`, an entry whose kind reads unknown among them, while `0x8005` lies outside the recovery block read range the target's set declares, or that a retained shard record is stored in a format that lies outside the shard record read range the target's set declares, or in a format that lies outside the shard record write range that set declares while the evidence holds no acceptance by `{approver}` of a park list that names the record's shard, or that a shard record's format could not be read, and no `Start` of the release was sent, so `gate.state` reads as it did before the step: `Idle` where no wave was installed. The current artifact stays in place. For a pending send stopped by step 2 or on its return to step 1: step 2's evidence shows which check stopped the send and that the send was not made. Where a wave of the release was installed, or a `Start` or a `Rollback` of the release sent earlier had no decision read, that evidence names the dispatch stop by RB-emergency-stop step 1, or that it could not be run or was not shown to hold, the escalation with the failed check, the `until_us` last read and each command whose decision was unread, each host that wave had restarted, and the readback of the suspension of the wave's restart admissions and of its restart deliveries or that none could be had. The wave is confirmed stopped only from RB-emergency-stop step 2's reading of the end of the authorization the gate held, with the decision of every command sent before the dispatch stop read and the dispatch stop standing. A readback of the suspension confirms no stop: the evidence says whether the wave ran to that end unsuspended or under the suspension that readback shows. Without that reading the wave is recorded as not stopped. A named dispatch stop is no such reading, and that reading accounts for no request already delivered. For a wave that step 3 takes to that end ahead of a host's move outside the gate: step 3's evidence shows which check met it and that the host was not moved, and names the same dispatch stop, escalation, hosts and readings, under the same rule. A `Done` ending is confirmed for a color in which a host gained a shard behind `Done` only with step 3's record of that host, the shard and the escalation, and with the shard's owner and its build as read at this check: where the owner read at this check runs the target, by a settled handoff of step 3 or otherwise, record it so; where it runs another build or its build cannot be read, record that, and `Done` does not show the owner on the target. |
 | Escalation | `{escalation_owner}` |
-| Entry points | A planned release; `wave-halted` (page) through the deploy guide `RB-route-deploy`. |
-| Evidence | The `gate` field of each tick, the commands sent, the authorization, the format comparison record or why it did not pass the check, a planned rollback's format comparison record where the rollout relies on one, step 1's two lists, of the builds that ran against `{store_table}` and of the builds that attached a device of the zone, with each build's declared format set and the kind of each build of the second list, the driver of a build from outside this repository, or that the kind reads unknown, each read of those lists that step 2 or step 6 made ahead of a send, each read of them that step 3 made ahead of a host's move outside the gate, the format of each shard record as step 1 and each of those reads took it, in `{evidence_store}`. |
+| Entry points | A planned release; `wave-halted` (page) through the deploy guide `RB-route-deploy`. A host's build change across a mappings format step: a planned one, or a line of `kestrike-bind`, `kestrike-soak` or `kestrike-client` that names step 9 of RB-wave, which opens step 9 alone. |
+| Evidence | The `gate` field of each tick, the commands sent, the authorization, the format comparison record or why it did not pass the check, a planned rollback's format comparison record where the rollout relies on one, step 1's two lists, of the builds that ran against `{store_table}` and of the builds that attached a device of the zone, with each build's declared format set and the kind of each build of the second list, the driver of a build from outside this repository, or that the kind reads unknown, each read of those lists that step 2 or step 6 made ahead of a send, each read of them that step 3 made ahead of a host's move outside the gate, the format of each shard record as step 1 and each of those reads took it, and step 9's Evidence for each host that crosses, in `{evidence_store}`. |
 
 ## What the code does
 
@@ -363,7 +363,10 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   `resumed-twice`.
 - A `Start` or `Rollback` with no format set or an incompatible one is refused before any restart. The refusal is
   the command's own decision (`Decision::Refused(Reason::Digest | Reason::Incompatible)`); it does not appear in
-  the published `gate` (`TBD - BLOCKS EXECUTION`: no production surface prints a command's decision).
+  the published `gate` (`TBD - BLOCKS EXECUTION`: no production surface prints a command's decision). A
+  target and a reported build that stand on the two sides of a step of the mappings format are such a pair,
+  in both orders: the family stays in the gate's comparison, no wave crosses the step, and step 9 carries a
+  host across with its owner stopped.
 - A build of this revision declares reads of shard formats 2 to 7 and writes of shard formats 2 to 4. Formats 5,
   6 and 7 are the layouts of formats 2, 3 and 4 in that order for a record whose cut or a suffix end lies past
   `2^32 - 1`. The gate admits this build beside a build that reads and writes shard formats 2 to 4 and beside a
@@ -1746,6 +1749,128 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   `Done`; a color recorded done proposes no restart for it.
 - **Evidence:** the requester and the approver, the shard, the `directory_version`, the three reads with their
   times, the command, its decision and the `gate` field of the deciding tick.
+
+### Step 9: Cross a host over a mappings format step
+
+- **Effect:** IRREVERSIBLE where the bind of [RB-bind-volume](RB-bind-volume.md) step 3 is; otherwise
+  REVERSIBLE by the return this step states, which a hosted client that ran on the build crossed to bars for
+  that boot.
+- **Precondition:** one host changes its build, and the two builds stand on the two sides of a step of the
+  mappings format that no build reads on both sides: main's history holds one, from format 3 to format 4. The
+  host's state directory `{bind_state_dir}` holds a mappings record that the build installed now wrote. A host
+  whose directory holds no record has no binding to carry and takes the install alone, under item 7's guard.
+  The deploy gate refuses a `Start` and a `Rollback` whose target and a reported build stand on the two sides
+  (`Decision::Refused(Reason::Incompatible)`, What the code does), in both orders, and this step sends the gate
+  no command: no wave carries a host across, and a wave of the target starts only where every build a host of
+  the zone reports stands on the target's side. The step assumes that no fleet runs an owner on a build of
+  format 3; where one does, each of its hosts crosses by this step, one host at a time, with its owner stopped.
+  Three hosts have no crossing by this step and are withheld, with nothing released, and escalated to
+  `{escalation_owner}`: a host whose record is of an earlier boot and of format 3, since no build of that
+  format clears such a record and its release keeps it with `Mappings(Boot)`; a host whose record holds an
+  `eni.` line, until a run has shown that such a host binds again behind a release; and a host on which a
+  `reset` may be unfinished (item 2). A record of an earlier boot and of format 4 is crossed only by a build
+  of format 4 that clears such a record, under each condition of the item on `AlreadyBound` of RB-bind-volume
+  step 3.
+- **Target proof:** the format each build holds. `kestrike-bind --version` of a build prints a line
+  `family=Mappings reads=<n>-<n> writes=<n>-<n>`; a build with no such word holds the format that the
+  `format=` line of a record it wrote names. Where the installed build is not the writer, its
+  `kestrike-bind --release` names both: `kestrike-bind: Mappings(OtherVersion { record: <n>, build: <m> })`,
+  the record's format `<n>` and its own `<m>`. `kestrike-soak` prints
+  `mappings: OtherVersion { record: <n>, build: <m> }` and `kestrike-client` a line that names both formats,
+  each with this step, and the inspector's `bind-record` prints
+  `record: unread: OtherVersion { record: <n>, build: <m> }`. `{bind_host}` and `{bind_state_dir}` are the
+  host and the directory of the binding, as the operator file names them.
+- **Action:** nine items in this order, each recorded with its time, output and exit status. "The rule" is
+  the rule of RB-bind-volume's Entry conditions on a hosted client, with its reads made afresh each time.
+  1. The rule. The bar on hosted clients runs from this read to the return of item 9's bind and covers a
+     run in the foreground and a service that hosts the client through the library, which no mask stops.
+     `{evidence_store}` holds the operator's account that no hosted client ran on this boot, with its
+     ground; an empty `ps` is no ground. Where one ran, holds `bind.lock` or cannot be ruled out: release
+     nothing, bind nothing, withhold the host and escalate.
+  2. No `reset` may be unfinished: the deployment's record of `{bind_state_dir}` shows no `reset` of a lab
+     build of `kestrike-owner` that ended with another status than 0, or whose end was not read, behind the
+     last one that exited 0. Where one may be unfinished, withhold the host: no owner starts over the
+     directory until a `reset` has exited 0 under [RB-activation](RB-activation.md).
+  3. Stop the services that open the volume's namespace, each by its own procedure and each as an item of
+     the evidence with its name: the owner process of `{bind_state_dir}` and a `kestrike-soak` run over it
+     among them. A holder that belongs to another owner stays as it is, and the step escalates.
+  4. The rule again.
+  5. Each read of the guard of RB-bind-volume's Entry conditions that writes nothing: the reads of the
+     mount of `{bind_state_dir}`, the read that prints `absolute`, and
+     `systemctl show -p UnitFileState -p ActiveState -p MainPID <unit>` for each unit of `{lock_units}`,
+     each of which reads `inactive`, or `failed` beside `MainPID=0`. A unit of a hosted client that passes
+     this read and ran in this boot still bars the release and the bind, by the rule. Where a read fails,
+     release nothing and escalate with the record and the binding as they were.
+  6. The release, by the build that wrote the record: that build's
+     `kestrike-bind --release --state-dir {bind_state_dir}`, with `--other-state-dir {other_state_dir}` for
+     each other owner as in its bind, under the conditions of RB-bind-volume step 3's Rollback. It prints
+     `released` and exits 0, and the controller stands on `nvme`.
+  7. The guard, ahead of the first process of the other build that can take the directory's owner lock, by
+     the sequence of the item on a kept staging entry of RB-bind-volume step 3: a mask on every unit of
+     `{lock_units}` or on none, each with its read-back; the masks' sync; the four listings; each move of a
+     listed entry to an unused name that ends in `.legacy`; and the directory's sync. The four listings run
+     on every crossing, since the build that wrote the record can be older than the line that names a kept
+     entry. Where the guard fails, install nothing and bind nothing: each entry and each mask stays, the
+     services stay stopped, and the step escalates.
+  8. The install of the other build.
+  9. The rule, then steps 1 and 2 of RB-bind-volume and its step 3, the bind by the installed build with
+     `{wc_manifest}`. It prints `bound` and exits 0. The masks stay past that runbook's own hand-back until
+     then; the hand-back of each unit of `{lock_units}` to its recorded state follows as an item of its
+     own, with the read-back `systemctl show` prints.
+- **Expected invariant:** a release counts on `released` and exit 0, and a bind on `bound` and exit 0, with
+  the read of the record and its devices that RB-bind-volume step 3 states. Between items 6 and 9 the
+  directory holds no mappings record, the controller stands on `nvme`, and no process of either build holds
+  the directory's lock. The step runs no `reset`, removes no store entry, no local record and no saved
+  state, and takes no other state directory: the directory's saved state stays byte for byte, and the one
+  change of a name is item 7's move to a `.legacy` name, which keeps the entry's bytes. A build never reads
+  a record of a format it does not hold: each refuses it and names the build that does.
+- **Timeout:** `{bind_wait}` for the release and for the bind, each from its start to its return, on the
+  operator's clock.
+- **Deviation:** output that is missing or cut proves no success and no refusal, and it does not prove
+  that no entry was kept. Run nothing again on it: keep the operation and its holders as they are, read the
+  controller's driver link and the directory, `readlink /sys/bus/pci/devices/<address>/driver` and
+  `LC_ALL=C ls -la {bind_state_dir}`, and escalate to `{escalation_owner}` with both. A release that prints
+  anything but `released`, or exits with another status than 0, follows RB-bind-volume step 3's Rollback
+  for its line, and the step stops there with the build that wrote the record still installed. A release by
+  that build that prints `Wc(Kernel)`, `Wc(Loaded("<name>"))` or `Wc(Interface("<symbol>"))` refused
+  before any restore: the host's kernel or modules are no longer the ones its record names, the record
+  stays, and the host is withheld and escalated. A release or a bind by the other build over the record,
+  made out of order, refuses and moves nothing: `Mappings(OtherVersion { record: <n>, build: <m> })` at a
+  release and `AlreadyBound` at a bind. Where the build that wrote the record is no longer installed, the
+  host has no crossing by this step and is escalated, and the escalation rules whether that build is
+  installed again. An interruption inside item 7, with a mask set and its sync not returned, with the masks
+  synced and no move made, or with a move made and the directory's sync not returned, stops the step as that
+  item's sequence states: move nothing further, start no process that takes the lock, keep the units masked
+  and escalate. An interruption behind item 6 and ahead of item 7, behind the directory's sync and ahead of
+  the install, or behind the install and ahead of the bind, leaves the directory with no record: make the
+  rule's reads afresh and go on at the item that follows. A bind that returned `bound` with the masks still
+  set leaves the hand-back of item 9 to make.
+- **Retry or reconcile:** an item is made once. Behind an interruption that the Deviation lets go on, an
+  item whose result stands, a release that printed `released` or a move whose sync returned 0, is read and
+  not made again.
+- **Rollback or roll-forward:** the return is this sequence run back: the build installed now wrote the
+  record and releases it, the guard precedes the install of the earlier build, and that build binds. A
+  hosted client that ran on the build crossed to bars the return for that boot, by the rule, so decide the
+  crossing with that known. An entry under a `.legacy` name stays through the return: the release, the bind
+  and the soak of each build left one byte for byte in the runs below.
+- **Evidence:** the two builds and the format each holds, each item's reads, commands, output, exit status
+  and time, the operator's account of item 1 with its ground, the unit states of items 5 and 9, and the
+  listings, moves and syncs of item 7, in `{evidence_store}`.
+
+## What has been run of step 9
+
+On one aarch64 worker with no cache device and no VFIO module, as root of a user namespace for
+`kestrike-bind` and as an unprivileged user for the other programs, the release, the bind and the soak of a
+build of format 3 and of a build of format 4 ran over hand-written records of each format, with the
+client's start and the inspector of the build of format 4: 35 runs. Each build's release over its own
+record of this boot passed its format check and refused at `Wc(Loaded("vfio_pci"))` with the record kept,
+so no release ran to its end. Each build refused the other's record and kept it, and the build of format 4
+named both formats. The build of format 3 kept its record of an earlier boot with `Mappings(Boot)`. Each
+build's soak opened the store the other left. An entry named `mappings.tmp.legacy` stood byte for byte
+under both builds, and the build of format 4 removed a whole record of format 3 that stood at
+`mappings.tmp` when it took the directory's lock, which is what item 7's move guards. No item of step 9 has
+run on a device, and no mask was set in those runs. Until a release by the build that wrote a record has
+returned a controller to `nvme` on a device, step 9 is unrehearsed at every rung.
 
 ## Rehearsal (game day GD-12)
 
