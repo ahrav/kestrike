@@ -295,6 +295,48 @@ fn a_successor_lists_the_abandon_that_the_gate_before_it_took() {
 }
 
 #[test]
+fn the_reading_lists_the_last_abandoned_rows_of_the_flight_and_counts_the_rest() {
+    let total = ABANDONED_MAX + 1;
+    let mut world = World::new();
+    for at in 0..total as u32 {
+        let number = 10 + at;
+        world.hosts.insert(host(number.into()), hosted(number, A));
+        world.put(shard_record(number, number.into(), Some(3)));
+    }
+    let mut gate = gate_with(64, 1);
+    let mut commands = vec![start(A, release(1, NEW))];
+    let mut flying: Vec<Action> = Vec::new();
+    for _ in 0..200 {
+        world.later(20);
+        let outcome = tick(&mut gate, &mut world, std::mem::take(&mut commands));
+        for action in &outcome.admitted {
+            match action.host.get() >= 10 {
+                true => flying.push(*action),
+                false => world.complete(action),
+            }
+        }
+        if flying.len() == total {
+            break;
+        }
+    }
+    assert_eq!(flying.len(), total, "one restart of each added host stands");
+    let abandons = flying
+        .iter()
+        .map(|action| Command::Abandon { id: action.id });
+    let outcome = step(&mut gate, &mut world, abandons.collect());
+    assert_eq!(outcome.decisions, vec![Decision::Accepted; total]);
+    assert_eq!(outcome.abandoned, flying);
+    let reading = read(&gate, &mut world, &outcome);
+    let listed: Vec<ExitOperation> = reading.abandoned.iter().map(|row| row.id).collect();
+    let last: Vec<ExitOperation> = flying[1..].iter().map(|action| action.id).collect();
+    assert_eq!(
+        (listed, reading.abandoned_omitted),
+        (last, 1),
+        "the earliest row is counted and the later 32 are listed in admission order"
+    );
+}
+
+#[test]
 fn the_reading_counts_an_unreleased_handoff_as_a_transfer_and_a_restart_as_none() {
     let (mut gate, mut world) = (gate(), solo_zone());
     let command = handoff(&world, 1, 7);

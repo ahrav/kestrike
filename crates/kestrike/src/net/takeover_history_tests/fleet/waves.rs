@@ -633,7 +633,7 @@ impl<'c> Fleet<'c> {
                 ended: self.behind(member, at, run.1),
             })
             .requesting(key, cap)
-            .rolling(cap)
+            .rolling(cap, 0)
     }
 
     /// Sets each live tenure's storage clock to the round's time, in a scenario whose duties take planned requests.
@@ -830,10 +830,10 @@ impl<'c> Fleet<'c> {
             return bytes;
         };
         self.waves.log.borrow_mut().resealed += 1;
-        if schema == 7 {
+        if schema == crate::failover::report::READS.1 {
             let writer = (host, &super::hosts::host_key(host), report.writer.boot);
             let slot = (report.sequence, report.sealed_at_us);
-            return crate::failover::report::form_tests::sealed_7(
+            return crate::failover::report::form_tests::sealed_9(
                 writer,
                 &report.host,
                 &report.entries,

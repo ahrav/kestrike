@@ -87,7 +87,7 @@ fn run(plan: Plan) -> Shown {
             step: if plan.replaces_fill { 4 } else { 2 },
             ..suffix_bounds()
         };
-        let opened = c.open_suffix_over(&world.records, bounds, &ends);
+        let opened = c.open_suffix_under_refused_bounds(&world.records, bounds, &ends);
         assert!(opened, "premise: C's suffix opens");
         assert!(c.fill(world, BELOW_THE_END), "premise: C publishes fill 5");
         c.capture_pass();

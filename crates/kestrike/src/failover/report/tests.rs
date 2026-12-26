@@ -21,6 +21,7 @@ const PERIOD: NonZeroU64 = NonZeroU64::new(1_000).unwrap();
 /// The fixtures' seal time in wall-clock microseconds since the Unix epoch.
 const SEALED: u64 = 1_750_000_000_000_000;
 const WRITER_HOST: u64 = 0x0102_0304_0506_0708;
+const STATED: &str = "i-0123456789abcdef0";
 const CONTRACT: &str = include_str!("contract.json");
 const EXITS: &[ExitStatus] = super::EXITS.split_at(EXITS_6).0;
 const ENDINGS: &[Ended] = super::ENDINGS.split_at(ENDINGS_6).0;
@@ -117,6 +118,7 @@ pub(crate) fn bare(name: &str, role: RecordedRole) -> VolumeEntry {
         invalidations: Gauge::Unavailable,
         read_defects: None,
         served: None,
+        absent_pairs: None,
     }
 }
 
@@ -130,6 +132,7 @@ pub(crate) fn unobserved(build: BuildIdentity, headroom: Headroom) -> HostState 
         detector: Detector::UNAVAILABLE,
         producer_missing: Members::Unavailable,
         recovery_io: Gauge::Unavailable,
+        instance: None,
     }
 }
 
@@ -156,6 +159,7 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
         },
         producer_missing: Members::Known { used: 0, limit: 1 },
         recovery_io: known(1 << 20, 128 << 20),
+        instance: InstanceId::new(STATED),
     };
     let entry = VolumeEntry {
         tenure: Some((
@@ -258,6 +262,7 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
         invalidations: known(5, 64),
         read_defects: Some(1),
         served: Some(12_345),
+        absent_pairs: Some(6),
         ..bare("vol-0a", RecordedRole::Owner)
     };
     (host, vec![entry])
@@ -633,6 +638,7 @@ fn entry_view(e: &VolumeEntry) -> Value {
         "invalidations": gauge(e.invalidations),
         "read_defects": e.read_defects,
         "served": e.served,
+        "absent_pairs": e.absent_pairs,
     });
     let mut view = authority;
     for part in [recovery, counts] {
@@ -666,6 +672,7 @@ pub(crate) fn view(report: &HostReport) -> Value {
         },
         "producer": { "missing": members(report.host.producer_missing) },
         "recovery_io": gauge(report.host.recovery_io),
+        "instance": report.host.instance.map(|id| id.as_str().to_owned()),
         "entries": report.entries.iter().map(entry_view).collect::<Vec<_>>(),
     })
 }
@@ -893,7 +900,7 @@ fn assert_labels_match(contract: &Value) {
 
 /// The count fields of the contract and the reset identity their field documentation gives each: the writer boot for
 /// the sequence, the detector's nominations and the recovery attempts, and the tenure for the other entry counts.
-const COUNTS: [(&str, &str); 13] = [
+const COUNTS: [(&str, &str); 14] = [
     ("sequence", "writer.boot"),
     ("detector.nominations", "writer.boot"),
     ("entries.recovery.attempts", "writer.boot"),
@@ -907,6 +914,7 @@ const COUNTS: [(&str, &str); 13] = [
     ("entries.store.log", "tenure"),
     ("entries.read_defects", "tenure"),
     ("entries.served", "tenure"),
+    ("entries.absent_pairs", "tenure"),
 ];
 
 /// `base` with each value of each recovery-part table in turn.
@@ -1148,6 +1156,12 @@ fn assert_wire_row(contract: &Value, row: &Value, bytes: &[u8], scope: &Value, e
             assert!(bytes[1 + len..].iter().all(|&byte| byte == 0), "{field}");
             json!(std::str::from_utf8(&bytes[1..1 + len]).unwrap())
         }
+        "instance" => {
+            let len = usize::from(bytes[0]);
+            assert!(bytes[1 + len..].iter().all(|&byte| byte == 0), "{field}");
+            let name = std::str::from_utf8(&bytes[1..1 + len]).unwrap();
+            if len == 0 { Value::Null } else { json!(name) }
+        }
         "label" => {
             let table = row["table"].as_str().unwrap();
             let first = contract["label_first_code"][table].as_u64().unwrap() as usize;
@@ -1323,6 +1337,7 @@ fn distinct() -> VolumeEntry {
             log: Some(9),
         },
         read_defects: Some(13),
+        absent_pairs: Some(17),
         ..base
     }
 }
@@ -1816,6 +1831,7 @@ fn fields_and_fixtures() {
             invalidations: known(0, 64),
             read_defects: Some(0),
             served: Some(0),
+            absent_pairs: Some(0),
             ..bare("vol-0a", RecordedRole::Owner)
         };
         assert_eq!(
@@ -2195,6 +2211,16 @@ mod field_by_field {
             nominations: take_u64(&mut r)?,
         };
         let (producer_missing, recovery_io) = (take_members(&mut r)?, take_gauge(&mut r)?);
+        let stated = r.take::<20>()?;
+        let len = usize::from(stated[0]);
+        let instance = match stated.get(1..1 + len) {
+            _ if stated == [0; 20] => None,
+            Some(name) if stated[1 + len..] == [0; 20][1 + len..] => {
+                let name = std::str::from_utf8(name).ok();
+                Some(name.and_then(InstanceId::new).ok_or(ReportError::Field)?)
+            }
+            _ => return Err(ReportError::Field),
+        };
         let mut entries: Vec<VolumeEntry> = Vec::with_capacity(count);
         for _ in 0..count {
             let entry = take_entry(&mut r)?;
@@ -2215,6 +2241,7 @@ mod field_by_field {
                 detector,
                 producer_missing,
                 recovery_io,
+                instance,
             },
             entries,
         })
@@ -2415,6 +2442,7 @@ mod field_by_field {
         };
         let invalidations = take_gauge(r)?;
         let (read_defects, served) = (take_u64(r)?, take_u64(r)?);
+        let absent_pairs = take_u64(r)?;
         Ok(VolumeEntry {
             volume,
             shard,
@@ -2463,6 +2491,7 @@ mod field_by_field {
             invalidations,
             read_defects,
             served,
+            absent_pairs,
         })
     }
     fn take_exit(r: &mut Bytes<'_>) -> Result<Option<Exit>, ReportError> {
@@ -2490,10 +2519,10 @@ const HOST: [usize; 15] = [
 /// own-record count, checkpoint, checkpoint age and capture counts, the exit code and the four gauge flags; then the
 /// twelve label bytes and the second flags byte of the recovery part, the flags of the attempt count, the age and
 /// the five times, the retention flag and its first-damage label, and the flags of the remaining gauges and counts.
-const LABELS: [usize; 55] = [
+const LABELS: [usize; 56] = [
     26, 35, 36, 37, 38, 39, 40, 41, 42, 51, 56, 77, 86, 95, 104, 121, 138, 155, 172, 189, 190, 191,
     192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 207, 216, 225, 234, 243, 252, 261, 262,
-    335, 352, 361, 378, 387, 404, 413, 422, 431, 440, 457, 474, 491, 500,
+    335, 352, 361, 378, 387, 404, 413, 422, 431, 440, 457, 474, 491, 500, 509,
 ];
 
 /// REPORT-AUTHENTICATED and REPORT-BOUNDED: a flipped bit refuses with `Magic`, `Schema` or `Length` in the header
@@ -2536,7 +2565,7 @@ fn mac_and_bounds() {
         flipped[at] ^= 1;
         let expected = match at {
             0..4 => ReportError::Magic,
-            4 => ReportError::Schema { found: 0x0106 },
+            4 => ReportError::Schema { found: 0x0108 },
             5 => ReportError::Length,
             _ if at == HEADER_LEN - 2 => ReportError::Length,
             _ => ReportError::Tag,
@@ -3374,6 +3403,78 @@ fn a_sealed_schema_4_report_refuses_by_schema() {
     assert_eq!(reader.seen.len(), 1);
 }
 
+#[test]
+fn a_sealed_schema_6_report_refuses_by_schema() {
+    let contract = contract();
+    let refusal = &contract["refusals"]["schema-6"];
+    assert_eq!(refusal["error"], "schema 6");
+    let bytes = unhex(refusal["bytes"].as_str().unwrap());
+    assert_eq!(
+        (&bytes[..6], bytes.len()),
+        (&b"HRPT\0\x06"[..], 48 + 226 + 509 + 32)
+    );
+    let (body, tag) = bytes.split_at(bytes.len() - TAG_LEN);
+    assert_eq!(hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, body]), tag);
+    let (state, entries) = owner_serving();
+    let mut reader = Reader::default();
+    reader.accept(&sealed(1, &state, &entries), key_of).unwrap();
+    let kept = boots(&reader, host(WRITER_HOST)).to_vec();
+    let calls = Cell::new(0);
+    let refused = reader.accept(&bytes, |host| {
+        calls.set(calls.get() + 1);
+        key_of(host)
+    });
+    assert_eq!(
+        (refused, calls.get()),
+        (Err(ReportError::Schema { found: 6 }), 0)
+    );
+    assert_eq!(boots(&reader, host(WRITER_HOST)), kept);
+    assert_eq!(reader.seen.len(), 1);
+}
+
+#[test]
+fn the_stated_instance_round_trips_and_a_field_that_is_no_instance_id_refuses() {
+    let (state, entries) = owner_serving();
+    let at = HEADER_LEN + HOST_LEN - 20;
+    assert_eq!(at, 48 + 226);
+    for stated in [Some(STATED), Some("i-01234567"), None] {
+        let host = HostState {
+            instance: stated.and_then(InstanceId::new),
+            ..state
+        };
+        assert_eq!(host.instance.is_some(), stated.is_some());
+        let bytes = sealed(1, &host, &entries);
+        let name = stated.unwrap_or_default().as_bytes();
+        let mut field = [0; 20];
+        field[0] = name.len() as u8;
+        field[1..1 + name.len()].copy_from_slice(name);
+        assert_eq!(bytes[at..at + 20], field, "{stated:?}");
+        let report = Reader::default().accept(&bytes, key_of).unwrap();
+        assert_eq!(report.host, host, "{stated:?}");
+    }
+    let bytes = sealed(1, &state, &entries);
+    for (offset, byte, what) in [
+        (0, 18, "a length one short of the ID"),
+        (0, 0, "a zero length ahead of the ID's bytes"),
+        (0, 20, "a length past the field"),
+        (3, b'A', "an uppercase digit"),
+        (1, b'j', "another prefix"),
+    ] {
+        let mut planted = bytes.clone();
+        planted[at + offset] = byte;
+        let refused = Reader::default().accept(&retagged(planted), key_of);
+        assert_eq!(refused, Err(ReportError::Field), "{what}");
+    }
+    let short = HostState {
+        instance: InstanceId::new("i-01234567"),
+        ..state
+    };
+    let mut padded = sealed(1, &short, &entries);
+    padded[at + 19] = 1;
+    let refused = Reader::default().accept(&retagged(padded), key_of);
+    assert_eq!(refused, Err(ReportError::Field), "a byte behind a short ID");
+}
+
 /// Setting `spent` on a serving entry changes only bit 5 of the flags byte. Without a serving state the encoder and
 /// the reader return `Flag` when bit 5 is set. For a serving entry with no load refusal, the reader returns `Field`
 /// when bit 7 is set, since the bit then names a load cause beside no refusal.
@@ -3516,6 +3617,35 @@ fn a_sealed_schema_5_report_refuses_by_schema() {
     assert_eq!(
         (refused, calls.get()),
         (Err(ReportError::Schema { found: 5 }), 0)
+    );
+    assert_eq!(boots(&reader, host(WRITER_HOST)), kept);
+    assert_eq!(reader.seen.len(), 1);
+}
+
+#[test]
+fn a_sealed_schema_7_report_refuses_by_schema() {
+    let contract = contract();
+    let refusal = &contract["refusals"]["schema-7"];
+    assert_eq!(refusal["error"], "schema 7");
+    let bytes = unhex(refusal["bytes"].as_str().unwrap());
+    assert_eq!(
+        (&bytes[..6], bytes.len()),
+        (&b"HRPT\0\x07"[..], 48 + 226 + 518 + TAG_LEN)
+    );
+    let (body, tag) = bytes.split_at(bytes.len() - TAG_LEN);
+    assert_eq!(hmac(&ReportKey::derive(&KEY).0, &[DOMAIN, body]), tag);
+    let (state, entries) = owner_serving();
+    let mut reader = Reader::default();
+    reader.accept(&sealed(1, &state, &entries), key_of).unwrap();
+    let kept = boots(&reader, host(WRITER_HOST)).to_vec();
+    let calls = Cell::new(0);
+    let refused = reader.accept(&bytes, |host| {
+        calls.set(calls.get() + 1);
+        key_of(host)
+    });
+    assert_eq!(
+        (refused, calls.get()),
+        (Err(ReportError::Schema { found: 7 }), 0)
     );
     assert_eq!(boots(&reader, host(WRITER_HOST)), kept);
     assert_eq!(reader.seen.len(), 1);
@@ -3829,6 +3959,7 @@ fn largest(at: usize) -> VolumeEntry {
         invalidations: top,
         read_defects: most,
         served: most,
+        absent_pairs: most,
     }
 }
 
@@ -3865,6 +3996,7 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
             limit: u64::MAX,
         },
         recovery_io: top,
+        instance: InstanceId::new(STATED),
     };
     let entries: Vec<VolumeEntry> = (0..MAX_ENTRIES).map(largest).collect();
     let flipped = largest(0);
@@ -5346,6 +5478,13 @@ fn a_held_unknown_bump_entry_decodes_only_in_the_held_restart_s_shape() {
             },
         ),
         (
+            "absent pairs",
+            VolumeEntry {
+                absent_pairs: Some(0),
+                ..held
+            },
+        ),
+        (
             "report age",
             VolumeEntry {
                 report_age_us: Some(0),
@@ -5510,19 +5649,35 @@ fn a_waiting_entry_carries_its_takeovers_target_as_its_tenure_and_decodes() {
         ..Recovery::UNAVAILABLE
     };
     let run = crate::host::link::tests::run(7);
-    let status = crate::host::recover::standing(
-        (&holder_of(c_host()), record.shard, run),
-        (&with_c(), &record),
-        Some((part, target)),
-    );
-    let waiting = VolumeEntry {
-        phase: Some(status.phase),
-        ..status.entry.unwrap()
+    let sealed = |refused: bool| {
+        let key = (&holder_of(c_host()), record.shard, run);
+        let attempt = Some((part, target));
+        let status = crate::host::recover::standing(key, (&with_c(), &record), attempt, refused);
+        VolumeEntry {
+            phase: Some(status.phase),
+            ..status.entry.unwrap()
+        }
     };
+    let waiting = sealed(false);
     assert_eq!(waiting.phase, Some(Phase::Standby));
     assert!(waiting.waiting_takeover(), "{waiting:?}");
     assert_eq!(waiting.tenure, held_tenure(target));
     assert_eq!(VolumeEntry::decode(&entry_bytes(&waiting)), Ok(waiting));
+    let refusing = sealed(true);
+    let local = Recovery {
+        kind: Some(RecoveryKind::Takeover),
+        outcome: Some(RecoveryOutcome::Refused),
+        check: Some(RecoveryCheck::Local),
+        next: Some(RecoveryNext::Stop),
+        ..Recovery::UNAVAILABLE
+    };
+    assert_eq!(
+        (refusing.role, refusing.named, refusing.tenure),
+        (Some(RecordedRole::Unrecorded), Some(true), None)
+    );
+    assert_eq!(refusing.recovery, local);
+    assert!(!refusing.waiting_takeover(), "{refusing:?}");
+    assert_eq!(VolumeEntry::decode(&entry_bytes(&refusing)), Ok(refusing));
     let unactivated = (waiting.tenure.unwrap().0, ActivatedEpoch::new(0).unwrap());
     let departures = [
         (
@@ -5705,6 +5860,13 @@ fn a_held_load_entry_is_one_closed_shape_the_codec_carries() {
             "a read-defect count",
             VolumeEntry {
                 read_defects: Some(0),
+                ..held
+            },
+        ),
+        (
+            "an absent-pair count",
+            VolumeEntry {
+                absent_pairs: Some(0),
                 ..held
             },
         ),

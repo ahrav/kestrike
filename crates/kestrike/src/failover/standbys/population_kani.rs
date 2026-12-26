@@ -199,6 +199,7 @@ mod verification {
                 },
                 producer_missing: Members::Unavailable,
                 recovery_io: Gauge::Unavailable,
+                instance: None,
             },
             entries: Vec::new(),
         }
@@ -773,6 +774,7 @@ mod verification {
             served: None,
             ended_exit: None,
             witness: None,
+            absent_pairs: None,
         }
     }
 

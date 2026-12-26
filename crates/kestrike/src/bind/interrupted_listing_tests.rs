@@ -1,14 +1,19 @@
-//! A listing `ip` flags as interrupted is a failed read.
+//! A listing beside which `ip` writes to its standard error is a failed
+//! read.
 //!
 //! Where the kernel flags a reply of a listing as interrupted, `ip` prints
 //! [`DUMP_INTERRUPTED`] on its standard error and ends with status 0, and
-//! the listing may lack an entry that stood throughout. The binder judges
+//! the listing may lack an entry that stood throughout; where a reply
+//! reaches it cut short it prints [`TRUNCATED`] and reads on. The binder
+//! judges
 //! no such listing: the replay of a release that read it fails at its
 //! `network` step, ahead of the commands that would rest on the listing,
 //! and a bind refuses. A release whose replay failed replays again, with
 //! listings of its own, only where the returned ENI's name changed
 //! meanwhile; in these cases it did not, and the release fails with the
-//! record kept. Any other text on standard error beside status 0 fails no run.
+//! record kept. Any other text on standard error beside status 0 fails a
+//! listing run the same way, and a run beside an empty standard error is
+//! the control.
 //!
 //! Each case runs the binder over the fake kernel, with the listing runs
 //! the case names going through the tool runner itself: a stand-in tool,
@@ -39,24 +44,34 @@ use super::eni::EniError;
 use super::fixture::{ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, spawn_quiet};
 use super::host::{Fed, Kernel, Started, SysfsKernel, run_once_finished};
 use super::replay_control::lists;
-use super::tool::{self, DUMP_INTERRUPTED, LIMITS, Stopped};
-use super::tool_tests::stop_record;
+use super::tool::{self, LIMITS, Stopped};
+use super::tool_tests::{DUMP_INTERRUPTED, stop_record};
 
 /// The kernel whose runner the stand-ins run under.
 static RUNNER: SysfsKernel = SysfsKernel;
 
 /// The stand-in for `ip`, as `sh` runs it: it prints its input on its
 /// standard output, then its first argument and a newline on its standard
-/// error, and ends with status 0.
-const STAND_IN: &str = "cat; printf '%s\\n' \"$1\" >&2";
+/// error where that argument is no empty text, and ends with status 0.
+const STAND_IN: &str = "cat; [ -z \"$1\" ] || printf '%s\\n' \"$1\" >&2";
 
 /// A line `ip` does not print, for a run whose standard error holds text
-/// and no flag.
+/// that is none of `ip`'s.
 const OTHER_TEXT: &str = "a line that flags no listing";
+
+/// The words `ip` prints on its standard error for a reply of a dump that
+/// reached it cut short: it passes over that reply, reads on, and ends
+/// with status 0 where no later reply fails. The entries of the reply are
+/// missing from the listing. The words are those of iproute2 from 6.1.0
+/// to 6.10.0.
+const TRUNCATED: &str = "Message truncated";
 
 /// A listing the binder reads, by the call it reads it through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Read {
+    /// The tool's version, ahead of a bind's first other `ip` process and
+    /// of a release's first driver write.
+    Version,
     /// A restore's link listing ahead of its first command.
     Links,
     /// A restore's route read between its addresses and its routes.
@@ -74,8 +89,8 @@ enum Read {
 enum Ended {
     /// The run returned the listing the stand-in was fed.
     Listed,
-    /// The run failed as `InvalidData` with an error that names
-    /// [`DUMP_INTERRUPTED`].
+    /// The run failed as `InvalidData` with an error that shows what the
+    /// stand-in wrote to its standard error.
     Flagged,
     /// The run's error carries the runner's [`Stopped`] record for this
     /// bound.
@@ -95,7 +110,8 @@ impl Ended {
             Err(error) => match stop_record(error) {
                 Some(Stopped { bound, .. }) => Self::Stopped(bound),
                 None if error.kind() == io::ErrorKind::InvalidData
-                    && error.to_string().contains(DUMP_INTERRUPTED) =>
+                    && (error.to_string())
+                        .starts_with("the listing run wrote to its standard error: ") =>
                 {
                     Self::Flagged
                 }
@@ -157,8 +173,9 @@ impl StoodIn {
 }
 
 /// A listing run on the fake, with the stand-in that prints what it lists.
-/// The run is told by its words once it is fed: the restore's link listing
-/// by its arguments, its route read by the bound it runs within, a
+/// The run is told by its words once it is fed: the read of the tool's
+/// version and the restore's link listing
+/// by their arguments, its route read by the bound it runs within, a
 /// capture's IPv6 program by its family, and the neighbor listing from a
 /// capture's IPv4 program by its input.
 struct Relisted<'k> {
@@ -175,7 +192,8 @@ impl Started for Relisted<'_> {
     {
         let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
         let read = match (args.as_slice(), self.stdout) {
-            (["-o", "link", "show"], _) => Read::Links,
+            (["-V"], _) => Read::Version,
+            (["-json", "-details", "link", "show"], _) => Read::Links,
             (_, Some(_)) => Read::Routes,
             (args, None) if args.contains(&"-6") => Read::Capture6,
             _ if input.starts_with("neigh ") => Read::Neighbors,
@@ -352,9 +370,14 @@ impl Released {
     /// Whether the release failed at its `network` step with an error that
     /// names `ip`'s sentence, and left the record as the bind wrote it.
     fn failed_on_the_flag(&self) -> bool {
-        let named = (self.answer.as_ref()).is_err_and(|error| {
-            error.contains("step: \"network\"") && error.contains(DUMP_INTERRUPTED)
-        });
+        self.failed_naming(DUMP_INTERRUPTED)
+    }
+
+    /// Whether the release failed at its `network` step with an error that
+    /// holds `text`, and left the record as the bind wrote it.
+    fn failed_naming(&self, text: &str) -> bool {
+        let named = (self.answer.as_ref())
+            .is_err_and(|error| error.contains("step: \"network\"") && error.contains(text));
         named && self.intact
     }
 }
@@ -413,7 +436,7 @@ fn a_release_whose_link_listing_ip_flags_as_interrupted_fails_before_any_command
             true,
             vec![],
             Some("ena"),
-            &[Read::Links][..],
+            &[Read::Version, Read::Links][..],
             &[][..],
             &[(Read::Links, Ended::Flagged)][..]
         ),
@@ -424,6 +447,36 @@ fn a_release_whose_link_listing_ip_flags_as_interrupted_fails_before_any_command
                 "(failed at the network step on `ip`'s sentence with the record as written, the \
                  commands that write, the ENI's driver, the listing runs, the stand-ins no run took, \
                  each stand-in's run) of {:?}",
+                seen.answer
+            )
+        )
+    );
+}
+
+/// A link listing in which a reply reached `ip` cut short lacks that
+/// reply's devices, one that holds the word `if<N>` among them, and `ip`
+/// says so in other words than those of an interrupted dump
+/// ([`TRUNCATED`]) and ends with status 0. The release reads no such
+/// listing: it fails at its `network` step with the record as the bind
+/// wrote it and runs no command that writes, so the device the listing
+/// left out takes no MTU, no link state and no address.
+#[test]
+fn a_release_whose_link_listing_ip_notes_as_truncated_fails_before_any_command_that_writes() {
+    let seen = released_through(&[(Read::Links, TRUNCATED)]);
+    assert_eq!(
+        (
+            seen.failed_naming(TRUNCATED),
+            seen.writes(),
+            seen.driver.as_deref(),
+            &seen.unused[..],
+        ),
+        (true, vec![], Some("ena"), &[][..]),
+        "{}",
+        failure(
+            &seen.ended,
+            &format!(
+                "(failed at the network step on `ip`'s words with the record as written, the \
+                 commands that write, the ENI's driver, the stand-ins no run took) of {:?}",
                 seen.answer
             )
         )
@@ -451,7 +504,7 @@ fn a_release_whose_route_read_ip_flags_as_interrupted_fails_ahead_of_every_route
         (
             true,
             vec!["link", "link", "addr"],
-            &[Read::Links, Read::Routes][..],
+            &[Read::Version, Read::Links, Read::Routes][..],
             &[][..],
             &[(Read::Routes, Ended::Flagged)][..]
         ),
@@ -468,14 +521,60 @@ fn a_release_whose_route_read_ip_flags_as_interrupted_fails_ahead_of_every_route
     );
 }
 
-/// The control for the two cases above: the same listings through the same
-/// stand-ins, which print another line on their standard error and end
-/// with status 0, are read as the fake's own. The release ends `Ok`,
+/// Text on a listing's standard error that is none of `ip`'s sentences
+/// fails the listing run as `ip`'s sentence does: beside the link listing
+/// the release fails at its `network` step with the record as the bind
+/// wrote it and runs no command that writes, and beside the route read it
+/// fails behind the MTU, the link state and the address and ahead of every
+/// route command.
+#[test]
+fn a_release_whose_listings_print_other_text_on_standard_error_fails_as_one_ip_flags() {
+    let links = released_through(&[(Read::Links, OTHER_TEXT)]);
+    let routes = released_through(&[(Read::Routes, OTHER_TEXT)]);
+    let kinds: Vec<&str> = (routes.writes().iter())
+        .filter_map(|run| run.split_whitespace().nth(1))
+        .collect();
+    assert_eq!(
+        (
+            links.failed_naming(OTHER_TEXT),
+            links.writes(),
+            &links.ended[..],
+            routes.failed_naming(OTHER_TEXT),
+            kinds,
+            &routes.ended[..],
+            (&links.unused[..], &routes.unused[..]),
+        ),
+        (
+            true,
+            vec![],
+            &[(Read::Links, Ended::Flagged)][..],
+            true,
+            vec!["link", "link", "addr"],
+            &[(Read::Routes, Ended::Flagged)][..],
+            (&[][..], &[][..]),
+        ),
+        "{}",
+        failure(
+            &[links.ended.clone(), routes.ended.clone()].concat(),
+            &format!(
+                "(failed at the network step on the text with the record as written, the commands \
+                 that write and the stand-in's run, beside the link listing; the same beside the \
+                 route read, with the object of each command that writes; the stand-ins no run \
+                 took) of {:?} and {:?}",
+                links.answer, routes.answer
+            )
+        )
+    );
+}
+
+/// The control for the cases above: the same listings through stand-ins
+/// that write nothing to their standard error and end
+/// with status 0 are read as the fake's own. The release ends `Ok`,
 /// removes the record and runs the command lines of a release with no
 /// stand-in.
 #[test]
-fn a_release_whose_listings_print_other_text_on_standard_error_restores_as_one_that_prints_none() {
-    let noted = released_through(&[(Read::Links, OTHER_TEXT), (Read::Routes, OTHER_TEXT)]);
+fn a_release_whose_listings_print_nothing_on_standard_error_restores_as_one_with_no_stand_in() {
+    let noted = released_through(&[(Read::Links, ""), (Read::Routes, "")]);
     let plain = released_through(&[]);
     assert_eq!(
         (
@@ -492,7 +591,7 @@ fn a_release_whose_listings_print_other_text_on_standard_error_restores_as_one_t
             false,
             false,
             &plain.runs,
-            &[Read::Links, Read::Routes][..],
+            &[Read::Version, Read::Links, Read::Routes][..],
             &[][..],
             &[(Read::Links, Ended::Listed), (Read::Routes, Ended::Listed)][..]
         ),
@@ -500,7 +599,8 @@ fn a_release_whose_listings_print_other_text_on_standard_error_restores_as_one_t
         failure(
             &noted.ended,
             "(the answer, the record as the bind wrote it, a record standing, the command lines, the \
-             listing runs, the stand-ins no run took, each stand-in's run) of the release beside text"
+             listing runs, the stand-ins no run took, each stand-in's run) of the release through \
+             quiet stand-ins"
         )
     );
     assert_eq!(
@@ -717,16 +817,49 @@ fn a_bind_whose_neighbor_listing_ip_flags_as_interrupted_is_refused_with_no_reco
     );
 }
 
-/// The control for the two cases above: the first run of each listing a
-/// bind reads goes through a stand-in that prints another line on its
+/// Text on a listing's standard error that is none of `ip`'s sentences
+/// refuses a bind as `ip`'s sentence does: beside either listing of the
+/// capture and beside the neighbor listing, before any driver write and
+/// with no record.
+#[test]
+fn a_bind_whose_listings_print_other_text_on_standard_error_is_refused_as_one_ip_flags() {
+    for read in [Read::Capture, Read::Capture6] {
+        refused_on_the_flag(read, &bound_through(&[(read, OTHER_TEXT)]));
+    }
+    let seen = bound_through(&[(Read::Neighbors, OTHER_TEXT)]);
+    assert_eq!(
+        (
+            seen.answer,
+            seen.wrote,
+            seen.recorded,
+            &seen.unused[..],
+            &seen.ended[..]
+        ),
+        (
+            unverifiable("neighbors"),
+            false,
+            false,
+            &[][..],
+            &[(Read::Neighbors, Ended::Flagged)][..]
+        ),
+        "{}",
+        failure(
+            &seen.ended,
+            "(the answer, a driver write, a record, the stand-ins no run took, each stand-in's run)"
+        )
+    );
+}
+
+/// The control for the cases above: the first run of each listing a
+/// bind reads goes through a stand-in that writes nothing to its
 /// standard error and ends with status 0, and the bind succeeds with its
 /// record written and the ENI on `vfio-pci`.
 #[test]
-fn a_bind_whose_listings_print_other_text_on_standard_error_succeeds() {
+fn a_bind_whose_listings_print_nothing_on_standard_error_succeeds() {
     let seen = bound_through(&[
-        (Read::Capture, OTHER_TEXT),
-        (Read::Capture6, OTHER_TEXT),
-        (Read::Neighbors, OTHER_TEXT),
+        (Read::Capture, ""),
+        (Read::Capture6, ""),
+        (Read::Neighbors, ""),
     ]);
     assert_eq!(
         (

@@ -653,7 +653,7 @@ fn a_refused_tick_advances_the_baseline_of_a_record_it_compared_under_the_same_o
 fn a_refused_tick_that_reads_a_displacement_halts_takeover_on_that_tick_and_once() {
     let mut world = World::new();
     for hosted in world.hosts.values_mut() {
-        hosted.schema = 7;
+        hosted.schema = 9;
     }
     let extra = crowd(&mut world);
     let mut gate = gate();

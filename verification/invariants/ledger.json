@@ -669,7 +669,7 @@
     {
       "property": "outside the test build's assumed supplies S4 of each of those three single-reach rows reads NoMechanism",
       "reason": "hypothesis",
-      "detail": "S4 hdd workspace, record single-reach-label-decides-every-open. The record and its test were rewritten after H: the record's clause now names the two hdd rows alone, since S4 of the nvme row reads the label at open in every build, and the property the row quotes speaks of three single-reach rows; at H the record names storage::device::acceptance_tests::no_mechanism_is_s4_of_each_single_reach_row_outside_the_assumed_supplies, which the tree no longer holds. The test that checks the hdd rows is storage::device::acceptance_tests::no_mechanism_is_s4_of_each_hdd_row_outside_the_assumed_supplies. By the freeze rule a row whose record's text differs from its citation leaves rows, so the cell waits for a citation and a test that agree."
+      "detail": "S4 hdd workspace, record single-reach-label-decides-every-open. The record and its test were rewritten after H: the record's clause now names the hdd row on 1d0f:cd02 alone, since S4 of the nvme row and of the hdd row on 1d0f:8061 reads the label at open in every build, and the property the row quotes speaks of three single-reach rows; at H the record names storage::device::acceptance_tests::no_mechanism_is_s4_of_each_single_reach_row_outside_the_assumed_supplies, which the tree no longer holds. The test that checks the hdd row on 1d0f:cd02 is storage::device::acceptance_tests::no_mechanism_is_s4_of_the_hdd_row_on_1d0f_cd02_outside_the_assumed_supplies. By the freeze rule a row whose record's text differs from its citation leaves rows, so the cell waits for a citation and a test that agree."
     }
   ]
 }

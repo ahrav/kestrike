@@ -47,6 +47,7 @@ mod first_reading;
 mod flat;
 mod late;
 mod matched;
+mod near_cap;
 mod owner_states;
 mod rises;
 mod status_rows;
@@ -1918,7 +1919,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 82);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 84);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -4607,27 +4608,29 @@ fn an_ended_registrant_fires_at_its_window_and_a_withdrawn_entry_ends_the_run() 
 /// watermark read `regression` fires `store-regression`, so the rows read the entry.
 #[test]
 fn a_healthy_waiting_standby_fires_no_report_row() {
-    use crate::failover::report::{RecordedRole, Watermark};
+    use crate::failover::report::{RecordedRole, RecoveryCheck as Check, Watermark};
     use crate::failover::takeover::tests::{c_host, holder_of, shard_record, with_c};
     let catalog = catalog();
     let record = shard_record();
-    let status = crate::host::recover::standing(
-        (
-            &holder_of(c_host()),
-            record.shard,
-            crate::host::link::tests::run(7),
-        ),
-        (&with_c(), &record),
-        None,
-    );
-    let entry = VolumeEntry {
-        phase: Some(status.phase),
-        ended: status.ended,
-        ..status.entry.unwrap()
+    let sealed = |refused: bool| {
+        let run = crate::host::link::tests::run(7);
+        let key = (&holder_of(c_host()), record.shard, run);
+        let status = crate::host::recover::standing(key, (&with_c(), &record), None, refused);
+        VolumeEntry {
+            phase: Some(status.phase),
+            ended: status.ended,
+            ..status.entry.unwrap()
+        }
     };
+    let entry = sealed(false);
     assert_eq!(
         (entry.role, entry.named),
         (Some(RecordedRole::Standby), Some(true))
+    );
+    let refusing = sealed(true);
+    assert_eq!(
+        (refusing.role, refusing.recovery.check),
+        (Some(RecordedRole::Unrecorded), Some(Check::Local))
     );
     let rows = catalog["rows"].as_array().unwrap();
     let report_rows: Vec<_> = rows
@@ -4644,6 +4647,7 @@ fn a_healthy_waiting_standby_fires_no_report_row() {
     };
     for row in report_rows {
         assert_eq!(fired(row, &reports(entry)), [], "{}", row["id"]);
+        assert_eq!(fired(row, &reports(refusing)), [], "{}", row["id"]);
     }
     let regressed = VolumeEntry {
         watermark: Watermark::Regression,

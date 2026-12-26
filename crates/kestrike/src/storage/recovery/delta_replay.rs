@@ -586,9 +586,9 @@ pub fn patch(
     Ok((live, report, patch, checked))
 }
 
-/// The bytes a replay of `blocks` blocks holds at most: each block's unit and parts, and per payload byte its share of
-/// the records that byte completes, at most one insert per [`PART_HEADER`] and [`INSERT_FIXED`] bytes, and of their
-/// extents, at most one per 8 bytes. A REMOVE body packs denser, but a REMOVE holds only its excluded identity in the
+/// The replay bound for `blocks` blocks counts each block's unit and parts, then charges each payload byte the larger
+/// of two rates: a record's, one insert per `PART_HEADER + INSERT_FIXED` bytes, and an extent's, one per 8 bytes.
+/// A REMOVE body packs denser, but a REMOVE holds only its excluded identity in the
 /// report, the patch and a key run, its sort words and one filter word, which a record's share over the bytes of a
 /// REMOVE's part covers with the two ends of its identity's bucket. A record holds its entry, its routed copy, its
 /// report identity, its key run's identities and key, its key and slot sort words, its fate, its slot pair, its patch
@@ -612,7 +612,9 @@ pub fn bytes(blocks: u64) -> Option<usize> {
         + size_of::<(u64, usize)>()
         + 2 * size_of::<(u64, u64)>()
         + 2 * (size_of::<u64>() + 8);
-    let per_byte = record.div_ceil(PART_HEADER + INSERT_FIXED) + extent.div_ceil(8);
+    let per_byte = record
+        .div_ceil(PART_HEADER + INSERT_FIXED)
+        .max(extent.div_ceil(8));
     let parts = size_of::<Part>().div_ceil(PART_HEADER);
     usize::try_from(blocks)
         .ok()?
