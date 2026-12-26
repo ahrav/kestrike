@@ -961,7 +961,11 @@ fn only_the_state_module_of_the_cell_names_write_kept_or_write_bytes() {
 fn outside_the_start_form(path: &str) -> bool {
     matches!(
         path,
-        "binding.rs" | "holds_tests/gone.rs" | "owner_tests/reach.rs"
+        "binding.rs"
+            | "commands_tests/replaced.rs"
+            | "holds_tests/gone.rs"
+            | "owner_tests/reach.rs"
+            | "replace_tests/act.rs"
     ) || path.starts_with("binding/")
 }
 
