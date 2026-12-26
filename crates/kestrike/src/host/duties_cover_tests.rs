@@ -1650,7 +1650,7 @@ fn paced(pages: u16, answers: Answers, load: Load, run_us: u64) -> Paced {
                 let ended = opened.is_some_and(|from| now >= from + run_us);
                 let all = matches!(load, Load::Every { most, .. } if arrivals == most);
                 let settled = all && backlog.is_empty() && held.is_empty();
-                if ended || (answers == Answers::Each && settled) {
+                if ended || settled {
                     return Some(Exit::Stopped);
                 }
                 exit
@@ -1735,6 +1735,25 @@ fn one_page_write_in_a_hundred_throttled_leaves_a_thousand_acknowledged_invalida
         acknowledged >= 1_000 * run_us / 1_000_000,
         "{acknowledged} acknowledged in 30 s over {} page write calls",
         paced.calls.len()
+    );
+}
+
+#[test]
+fn a_hundred_invalidates_a_second_with_one_page_write_in_ten_throttled_wait_under_100_ms_at_the_median()
+ {
+    let every = Load::Every {
+        us: 10_000,
+        most: 3_000,
+    };
+    let mut paced = paced(64, Answers::Throttled { share: 100 }, every, 40_000_000);
+    assert_eq!(paced.arrivals, 3_000);
+    assert_eq!(paced.waits.len(), 3_000, "every INVALIDATE is acknowledged");
+    paced.waits.sort_unstable();
+    let median = paced.waits[paced.waits.len() / 2];
+    assert!(
+        median < 100_000,
+        "the median wait is {median} us, and the largest {} us",
+        paced.waits[paced.waits.len() - 1]
     );
 }
 
