@@ -46,9 +46,7 @@ const COPIED: [&str; 9] = [
 
 const GENMC_RECORD: &str = "crates/kestrike-tools/src/tools/genmc_record/record.rs";
 
-/// The file a build of the compiled packages includes from outside them: the Kani judge refuses a
-/// top whose listing lacks it.
-const KANI_INCLUDED: &str = kestrike_tools::kani::INCLUDED[0];
+const KANI_INCLUDED: &str = "crates/kestrike-tools/src/measure/sha256.rs";
 
 const KANI_PACKAGES: [&str; 3] = kestrike_tools::kani::PACKAGES;
 
