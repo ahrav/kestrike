@@ -1514,7 +1514,7 @@ fn the_capture_feeds_both_programs_before_it_finishes_either() {
     );
 }
 
-/// A kernel that does not say how a program it starts holds a file starts
+/// A kernel that does not say how a program it starts holds a file runs
 /// none through [`Kernel::run_holding`]. `Ordered` forwards its starts to
 /// the fake kernel and keeps the trait's body for that method: asked for a
 /// route batch with an open file, it answers `Unsupported` in a line that

@@ -96,14 +96,14 @@ pub trait Kernel {
     /// replay of the host makes its route read while one of them still
     /// writes.
     ///
-    /// Each implementation says in a body of its own what its run does
-    /// with `held`. One that starts a process starts the program holding
-    /// `held`, as [`SysfsKernel`] does. One that wraps another kernel
-    /// hands the call to that kernel's `run_holding`, with `held`. One
-    /// that starts no process calls its own `run`. The provided body is
-    /// what an implementation that says nothing gets: it starts no program
-    /// and refuses the call, so no implementation starts a program without
-    /// `held` in silence.
+    /// An implementation says in a body of its own what its run does with
+    /// `held`. One that starts a process starts the program holding `held`,
+    /// as [`SysfsKernel`] does. One that starts its programs through
+    /// another kernel hands the call to that kernel's `run_holding`, with
+    /// `held`. One that starts no process calls its own `run`. The provided
+    /// body is what an implementation that says nothing gets: it starts no
+    /// program and refuses the call, so an implementation that says nothing
+    /// starts no program without `held`.
     ///
     /// # Errors
     ///
