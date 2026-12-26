@@ -2446,9 +2446,16 @@ What the read does not see:
   the state directory it was started with is `{bind_state_dir}`; the refusal's line is kept as
   printed.
 - **Action:** make the reads below from the print of the refusal, and one release only on their word; the reads of
-  the processes and the release are made as root on `{bind_host}`, in the host's PID namespace. First, the
+  the processes and the release are made as root on `{bind_host}`, in the host's PID namespace. A read that
+  was not made is no read that found nothing. A read counts only where it completed within `{bind_wait}` of
+  its first start, on the operator's clock, with an output that is whole and is this owner's: a read that was
+  not made, that has not completed by then, that printed an error or a diagnostic or printed in part, or whose
+  target is not shown to be the invocation the Target proof names, shows nothing, and the Deviation's clause on
+  such a read holds. First, the
   owner's lines: its whole error stream from its start, or its unit's journal of the present boot, read at the
-  refusal and again once `{bind_wait}` has passed behind it. A custody notice is any line of the owner that ends
+  refusal and again once `{bind_wait}` has passed behind it. Lines that were not kept from the invocation's
+  start, as of an owner run in the foreground of a session that has closed or of a journal that does not hold
+  the owner's lines, are a read that shows nothing. A custody notice is any line of the owner that ends
   `custody stays held until the host is contained`. The refused attach's own notice is one of three lines,
   `kestrike: the refused attach kept the controller attached with its stop unproven; custody stays held until the host is contained`,
   `kestrike: the refused attach kept the controller attached behind a refused detach; custody stays held until the host is contained`
@@ -2461,9 +2468,13 @@ What the read does not see:
   attempt drops that one alone: the second read of the lines holds the notice of a parked owner wherever its
   stream took one attempt ahead of that read. Second, the owner's processes, once `{bind_wait}` has passed
   behind the refusal: `ps -o pid,user,lstart,comm -p <pid>`, with the PID the owner's operator named, prints
-  that process's line while it runs and its heading alone once it has ended, and the read of the holder of the
+  its heading and that process's line and exits 0 while the process runs, and its heading alone, at status 1,
+  once it has ended; an output with no heading, as an `error:` line of `ps`, is a read that shows nothing. The
+  read of the holder of the
   lock of `{bind_state_dir}`, as step 3's Deviation gives it for `Lock(Kind(WouldBlock))`, prints a line for
-  each process that holds that lock, as an owner's process and a soak run do. Both reads are vetoes and no
+  each process that holds that lock, as an owner's process and a soak run do: its `grep` exits 0 with such a
+  line and 1 with none. That read counts only where neither `stat` of it printed an error line and its `grep`
+  exited 0 or 1, and shows nothing otherwise. Both reads are vetoes and no
   inventory: a line of `ps` behind its heading, and a line of a lock's holder, is custody, and their absence
   does not show the shard without an owner process. The named PID can have ended and its number gone to
   another process, the lock's listing holds the locks of one file, and a process that a supervisor started
@@ -2499,24 +2510,28 @@ What the read does not see:
   nothing, and neither does this step. The release names a directory and no volume, and it acts on the record
   it finds there. The release is run only where the refusal is `ExtendedReportUnsupported`, or one whose item
   of step 3's Deviation sends its release here, as the item on `SpdkAttachError::Geometry` does, where step
-  3's verified result stands, where neither
+  3's verified result stands, where each read counted, where neither
   read of the owner's lines holds a custody notice, where the second read prints the heading alone and no line
-  of a lock's holder, and where the confirmation and the account came within `{bind_wait}`, each whole and
+  of a lock's holder, each at status 1, and where the confirmation and the account came within `{bind_wait}`,
+  each whole and
   with no veto: apply the Entry
   conditions' rule
   right before it, as step 3's Rollback states, and run
   `kestrike-bind --release --state-dir {bind_state_dir}`, with the same `--other-state-dir` arguments as the
   bind.
-- **Expected invariant:** step 3's verified result stands for this binding, neither read of the owner's lines
+- **Expected invariant:** step 3's verified result stands for this binding, each read counts, neither read of
+  the owner's lines
   holds a custody notice, the second read shows no
   owner process of the shard, the owner's operator's confirmation and account come within `{bind_wait}` with
   no veto, and the release prints
   `released` and exits 0.
-- **Timeout:** `{bind_wait}`, on the operator's clock, twice: from the print of the refusal to the second read
-  and to the owner's operator's confirmation and account, each a wait of its own, and from the start of the
+- **Timeout:** `{bind_wait}`, on the operator's clock, each a wait of its own: from the print of the refusal
+  to the second read; from the first start of each read to its completion; from the print of the refusal to
+  the owner's operator's confirmation and account; and from the start of the
   release's
   command to its return.
-- **Deviation:** each output of the reads and of the release has one clause below, and none has two.
+- **Deviation:** each outcome of the reads and of the release has one clause below, and none has two. A clause
+  that names no custody notice and no owner process holds only where every read counted, as the Action states.
   - A custody notice in the owner's lines, at either read of them, or an owner process of the shard that the
     second read shows, by a line of `ps` behind its heading or by a line of a lock's holder: the attach kept
     its controller, or is not shown to have given it up. Under the first of the three lines the controller's
@@ -2527,6 +2542,12 @@ What the read does not see:
     Leave the process and the bind as they are, send the process no signal, run no release, start no new bind,
     and escalate to `{escalation_owner}` at once, whatever step 1's read had printed, with that read as
     recorded, the owner's lines and the second read's output.
+  - Neither a custody notice nor an owner process in what was read, and a read that shows nothing: a read of
+    the lines or of the processes that was not made, did not complete within `{bind_wait}` of its first start,
+    printed an error, a diagnostic or a part, or whose target is not shown, as where the owner's operator
+    cannot name the invocation's PID and start time or the lines were not kept. Nothing is shown given up.
+    Leave the bind and every process as they are, run no release, start no new bind, and escalate to
+    `{escalation_owner}` with what is in hand.
   - No custody notice and no owner process, and a refusal other than `ExtendedReportUnsupported` and those
     whose item of step 3's Deviation sends its release here: this step makes no release for it. Escalate to
     `{escalation_owner}` with the owner's lines; a line of `kestrike-soak` that names its own act is followed
@@ -2569,13 +2590,16 @@ What the read does not see:
     refused release nor one that printed `released` shows whether the owner ended: this step's reads, the
     confirmation and the account bear on that.
 - **Retry or reconcile:** the reads repeat freely, and a later read that holds a custody notice or shows an
-  owner process takes its clause. The release is run once: behind each of its outputs this step runs no second
+  owner process takes its clause. A read that shows nothing is made again only inside its bound, which runs
+  from its first start; behind that bound its clause holds, and a later read lifts it no more than it lifts a
+  veto. The release is run once: behind each of its outputs this step runs no second
   release.
 - **Rollback or roll-forward:** where no release was run, the step changed nothing. Behind a release that
   returned the controller to `nvme`, a new bind from step 1 returns it to `vfio-pci`; the release returns
   nothing that a process lost to a miss of the bind.
 - **Evidence:** the refusal's line; the owner's lines at both reads, with the time of each; the second read's
-  commands as run, with their output and time; the owner's operator's confirmation and account, each with its
+  commands as run, with their output, their exit statuses and their start and end times; the owner's
+  operator's confirmation and account, each with its
   time and who gave it, or that none came, and the report that ended the hold on new starts, with its time;
   each decision of this step with the clause it rests on; and, where a release was run,
   its command as run with its start time, its output and its exit status. Of a process of another program than
