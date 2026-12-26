@@ -15,10 +15,10 @@
 //! match arm whose pattern is `Some` of one text or of several joined by `|`, bound to a name or not, in any
 //! match of the file, one nested in an arm's body among them. A
 //! program that takes its words elsewhere lists none, so a runbook that names one of them is refused until
-//! the root lists it or [`ELSEWHERE`] names the functions of the crate's library that take them; the refusal
-//! names each file it read. The words of a program that [`ELSEWHERE`] names are the texts of those functions'
+//! the root lists it or [`ELSEWHERE`] names the function of the crate's library that takes them; the refusal
+//! names the file it read. The words of a program that [`ELSEWHERE`] names are the texts of that function's
 //! match arms on a text: an arm whose pattern is one text, several joined by `|`, or a tuple that opens
-//! with a text, outside every closure. For a function that gives a value's word they are the texts its arms give.
+//! with a text, outside every closure.
 //!
 //! [`read`] returns the commands of one runbook and one line for each whose word its program does not
 //! list, named by the runbook, its step and its line. One case applies it to the checkout's runbooks, and
@@ -142,8 +142,6 @@ fn unread_edition(manifest: &str) -> Option<String> {
     }
 }
 
-/// A program of the tree: each source that lists its command words, by its path from the top, with the form
-/// of arm that lists a word there, as a refusal names both, and the words those sources list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Program {
     places: Vec<(String, String)>,
@@ -153,24 +151,14 @@ struct Program {
 /// The form of arm that lists a word in a root source.
 const ON_SOME: &str = "arm on `Some(..)`";
 
-/// The side of a match arm that holds a word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Side {
-    /// The arm's pattern, in a function that takes a word.
     Pattern,
-    /// The arm's value, in a function that gives the word of a value.
     Value,
 }
 
-/// A function that lists command words: the path of its source file from the top, its name, with the type
-/// ahead of it for a method, and the side of its arms that holds them.
 type Place = (&'static str, &'static str, Side);
 
-/// The programs whose root source hands the command line to the crate's library: the program's name and each
-/// function there that lists its command words. [`programs`] refuses an entry by its name where a file is not
-/// read or a function of that name lists no command word there, so a function that is renamed or gone fails
-/// the checkout case. The parser of `kestrike-client` holds its first word to the word of each `Kind`, then to
-/// the words `Ask::known` takes, then to its own arms.
 const ELSEWHERE: &[(&str, &[Place])] = &[(
     "kestrike-client",
     &[
@@ -247,12 +235,9 @@ fn listed(source: &str) -> syn::Result<BTreeSet<String>> {
     Ok(arms.0)
 }
 
-/// The command words on one side of the match arms in the functions named `function` of a source file: a free
-/// function by its name alone, and a method by its type, `::` and its name.
 struct Texts<'a> {
     function: &'a str,
     side: Side,
-    /// The type of the `impl` block the visit stands in, where that type is one name.
     owner: Option<String>,
     /// Whether the visit stands inside such a function.
     inside: bool,
@@ -289,8 +274,7 @@ impl<'ast> Visit<'ast> for Texts<'_> {
     fn visit_expr_closure(&mut self, _: &'ast ExprClosure) {}
 
     /// Takes the text of an arm on a text and of an arm on a tuple that opens with one, and of each side of
-    /// an arm that joins several by `|`. On the side of the values it takes the text that is an arm's whole
-    /// value.
+    /// an arm that joins several by `|`.
     fn visit_arm(&mut self, arm: &'ast Arm) {
         let sides = match &arm.pat {
             _ if self.side == Side::Value => Vec::new(),
@@ -326,11 +310,6 @@ impl<'ast> Visit<'ast> for Texts<'_> {
     }
 }
 
-/// The command words that the functions named `function` of `source` list: each text that is a command
-/// word and is the pattern of a match arm, a side of one that joins several by `|`, or the first member of an
-/// arm's tuple, in a function of that name and outside every closure; under [`Side::Value`], each such text
-/// that is an arm's whole value. A name alone is a free function's, and a method of that name lists none; a
-/// method's name stands behind its type and `::`.
 /// The error is the parser's, for a text that is no Rust source file.
 fn listed_in(source: &str, function: &str, side: Side) -> syn::Result<BTreeSet<String>> {
     let mut texts = Texts {
@@ -344,7 +323,6 @@ fn listed_in(source: &str, function: &str, side: Side) -> syn::Result<BTreeSet<S
     Ok(texts.words)
 }
 
-/// The form of arm that lists a word in `function`, as a refusal names it.
 fn arms(function: &str, side: Side) -> String {
     match side {
         Side::Pattern => format!("arm on a text in `fn {function}`"),
@@ -352,8 +330,6 @@ fn arms(function: &str, side: Side) -> String {
     }
 }
 
-/// What a refusal says behind "names a word that": each place of `places` with the form of arm that would list
-/// `word` there.
 fn unlisted_in(places: &[(String, String)], word: &str) -> String {
     let clause = |(source, arms): &(String, String)| {
         format!("{source} does not list: no {arms} of that file holds \"{word}\"")
@@ -589,7 +565,6 @@ fn every_command_word_of_a_failover_runbook_stands_in_its_program_s_source() {
             .iter()
             .map(|(source, function, side)| ((*source).to_owned(), arms(function, *side)))
             .collect();
-        // The program is held to those sources: a misspelled word behind its name is refused by each.
         let misspelled = read("RB-fixture.md", &format!("`{program} chek`\n"), &programs);
         assert_eq!(
             misspelled.unlisted,
@@ -898,8 +873,7 @@ impl Words {
 /// A free function lists a word by a match arm on a text: of one text, of several joined by `|`, and of a
 /// tuple that opens with a text. A text that is no command word, a text behind a tuple's first member, a
 /// text inside `Some(..)`, an arm of a closure, of a function of another name and of a method of the same
-/// name or of another list none, and a text that is no Rust source file is the parser's error. A method lists
-/// its words under its type's name, and a function that gives a value's word lists the texts its arms give.
+/// name or of another list none, and a text that is no Rust source file is the parser's error.
 #[test]
 fn a_function_lists_its_arms_on_a_text() {
     let expected: BTreeSet<String> = ["check", "drain", "stop"].map(str::to_owned).into();
