@@ -41,7 +41,7 @@
 //! | a file | at most 65,536 bytes and 1,024 entries, in lines that a line feed or the file's end closes | a larger file; more entries; a line of 511 bytes or more, which `ip` reads in two pieces through its buffer of 512 bytes; a NUL byte, at which `ip` ends its line |
 //! | a line | spaces and tabs alone; a comment behind `#`; a number, white space and a name, with optional text behind white space and `#`; each behind leading spaces and tabs or none | every other line, for the safe side: `ip` takes a line once it has read the number and the name, whatever stands behind the name, and ends its read of a file at a line in which it reads no number and name |
 //! | the number | decimal digits, or `0x` and hexadecimal digits; 0 to 255, and 0 to 4,294,967,295 for a table | every other first word, a sign and a number out of range among them, for the safe side: `ip` passes over a line with a negative number and reads on, reads a `+` as part of the number, and takes 256 one place past its table of 256; this reader refuses a greater number whatever `ip` makes of it |
-//! | the name | text with no white space that spells no number (not digits alone, not `0x` with hexadecimal digits, no sign ahead of either) and, in `rt_tables`, is not `all` | a name that spells a number; a built-in name of a protocol, a scope or a table at another value than its built-in one; another name at a built-in value of a protocol or a scope, which takes the built-in name out of `ip`'s table; one name at two values among the files of its kind |
+//! | the name | text with no white space that spells no number (not digits alone, not `0x` or `0X` with hexadecimal digits, no sign ahead of either) and, in `rt_tables`, is not `all` | a name that spells a number; a built-in name of a protocol, a scope or a table at another value than its built-in one; another name at a built-in value of a protocol or a scope, which takes the built-in name out of `ip`'s table; one name at two values among the files of its kind |
 //!
 //! All three directories are judged, whichever the installed `ip` reads:
 //! that its compiled directories are among the three is a premise the check
@@ -97,13 +97,15 @@ pub struct NamesRefusal {
 }
 
 /// Judges the host's names files by the closed form of this module, each read through the binder's bounded read
-/// of a host's file ([`Host::regular`], [`Host::bytes_within`]).
+/// of a host's file ([`Host::regular`], [`Host::bytes_within`]), and returns the names the files of
+/// `rt_dsfield` give a type of service, for [`respells_number`].
 ///
 /// # Errors
 ///
 /// The first text outside the form: by kind in the order of [`KINDS`], by directory, a kind's file ahead of its
 /// drop-in files and those by name, and by line.
-pub(crate) fn check(host: &Host) -> Result<(), NamesRefusal> {
+pub(crate) fn check(host: &Host) -> Result<BTreeMap<Vec<u8>, u32>, NamesRefusal> {
+    let mut services = BTreeMap::new();
     for kind @ (file, drop_ins, ..) in KINDS {
         // Each name of the kind with its value, across the three directories.
         let mut names = BTreeMap::new();
@@ -115,8 +117,11 @@ pub(crate) fn check(host: &Host) -> Result<(), NamesRefusal> {
                 }
             }
         }
+        if file == "rt_dsfield" {
+            services = names;
+        }
     }
-    Ok(())
+    Ok(services)
 }
 
 /// Whether no entry stands at `path`, a link included: a link whose target is gone stands and cannot be read.
@@ -259,15 +264,31 @@ fn spelled(word: &[u8]) -> Option<(&str, u32)> {
     (!digits.is_empty() && digits.bytes().all(digit)).then_some((digits, radix))
 }
 
-/// Whether `word` spells a number: decimal digits, or `0x` and hexadecimal digits, with or without a sign ahead.
-fn spells_number(word: &[u8]) -> bool {
+/// The digits of `word` behind an optional sign and an optional `0x` or `0X`, and whether such a prefix stands.
+fn digits(word: &[u8]) -> (&[u8], bool) {
     let signed = word.strip_prefix(b"+").or(word.strip_prefix(b"-"));
-    spelled(signed.unwrap_or(word)).is_some()
+    let signed = signed.unwrap_or(word);
+    let hex = signed.strip_prefix(b"0x").or(signed.strip_prefix(b"0X"));
+    (hex.unwrap_or(signed), hex.is_some())
 }
 
-/// Whether `tos`, the word a recorded route holds behind `tos`, spells a number in another form than `0x` and
-/// hexadecimal digits. `ip` lists a type of service under its name or in that form, so a capture records no
-/// other, and the module's table covers no other: a release refuses the record that holds one.
-pub(crate) fn respells_number(tos: &str) -> bool {
-    spells_number(tos.as_bytes()) && !matches!(spelled(tos.as_bytes()), Some((_, 16)))
+/// Whether `word` spells a number: decimal digits, or `0x` or `0X` and hexadecimal digits, with or without a
+/// sign ahead.
+fn spells_number(word: &[u8]) -> bool {
+    let (digits, hex) = digits(word);
+    let digit = |byte: &u8| char::from(*byte).is_digit(if hex { 16 } else { 10 });
+    !digits.is_empty() && digits.iter().all(digit)
+}
+
+/// Whether `ip` reads `tos`, the word a recorded route holds behind `tos`, as a number in another form than
+/// `0x` and hexadecimal digits. `ip` looks the word up among the names of `rt_dsfield`, which are `named` as
+/// [`check`] returned them, and reads any other word as hexadecimal digits, behind a sign and `0x` or `0X` or
+/// neither. It lists a type of service under its name or as `0x` and its digits, so a capture records no other
+/// form, and the module's table covers no other: a release refuses the record that holds one.
+pub(crate) fn respells_number(tos: &str, named: &BTreeMap<Vec<u8>, u32>) -> bool {
+    let (digits, _) = digits(tos.as_bytes());
+    let number = !digits.is_empty() && digits.iter().all(u8::is_ascii_hexdigit);
+    number
+        && !named.contains_key(tos.as_bytes())
+        && !matches!(spelled(tos.as_bytes()), Some((_, 16)))
 }

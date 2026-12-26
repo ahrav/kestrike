@@ -2128,8 +2128,9 @@ impl<K: Kernel> Binder<K> {
     ) -> Result<(), BindError> {
         if let Some(eni) = &mappings.eni {
             (self.host.leader_network("network")).map_err(BindError::Eni)?;
-            names::check(&self.host).map_err(|refusal| BindError::Eni(EniError::Names(refusal)))?;
-            if eni.net.routes.iter().any(|route| respells_tos(route)) {
+            let named = names::check(&self.host)
+                .map_err(|refusal| BindError::Eni(EniError::Names(refusal)))?;
+            if (eni.net.routes.iter()).any(|route| respells_tos(route, &named)) {
                 return Err(BindError::Mappings(MappingsError::Format("eni.routes")));
             }
         }

@@ -3119,12 +3119,13 @@ pub(crate) fn replay_order(route: &str) -> u8 {
     RouteWords::read(&words, false).map_or(2, |route| route.order())
 }
 
-/// Whether the recorded route `route` holds, behind the word `tos`, a type of service that spells a number in
-/// another form than `0x` and hexadecimal digits ([`names::respells_number`]).
-pub(crate) fn respells_tos(route: &str) -> bool {
+/// Whether `ip` reads the word the recorded route `route` holds behind `tos` as a number in another form than
+/// `0x` and hexadecimal digits, on a host whose files of `rt_dsfield` name the types of service `named`
+/// ([`names::respells_number`]).
+pub(crate) fn respells_tos(route: &str, named: &std::collections::BTreeMap<Vec<u8>, u32>) -> bool {
     let words: Vec<&str> = route.split_whitespace().collect();
     (RouteWords::read(&words, false).and_then(|route| route.tos))
-        .is_some_and(names::respells_number)
+        .is_some_and(|tos| names::respells_number(tos, named))
 }
 
 /// What a release reads of the host's IPv4 routes between its replay of the
