@@ -531,6 +531,7 @@ impl State {
         let first = Started {
             entry: entry as u32,
             generation: self.generation,
+            dispatch: 0,
         };
         match &self.polled[entry] {
             Polled::Started(_, started, _) | Polled::Published(_, started) => *started,

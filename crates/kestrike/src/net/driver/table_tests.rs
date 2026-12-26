@@ -180,7 +180,7 @@ fn a_request_ends_once_and_its_entry_serves_again_only_once_released_and_retired
     assert!(!table.cancel(ticket), "a taken terminal is not cancelled");
 
     // Neither the release alone nor the retirement alone frees the entry.
-    table.retired(started);
+    assert!(table.retired(started));
     assert_eq!(get(&mut table, 3, 602, 100), Err(Refusal::Busy));
     assert_eq!(table.counters(), counters(1, 2, 0));
     table.release(read).unwrap();
@@ -254,7 +254,7 @@ fn a_take_at_the_deadline_writes_expired_once_and_a_later_result_is_dropped() {
         assert!(matches!(table.take(driven, 271), Taken::Gone));
         table.release(expired).unwrap();
         assert_eq!(table.counters(), counters(1, 0, late));
-        table.retired(started);
+        assert!(table.retired(started));
         assert_eq!(table.counters(), counters(0, 0, late));
     }
 }
@@ -279,7 +279,7 @@ fn a_cancel_ends_a_request_unread_in_each_state() {
     );
     assert_eq!(table.publish(started, terminal, 24), Ok(false));
     assert_eq!(get(&mut table, 3, 25, 100), Err(Refusal::Busy));
-    table.retired(started);
+    assert!(table.retired(started));
     assert_eq!(table.counters(), counters(0, 1, 0));
 
     let published = get(&mut table, 4, 30, 100).unwrap();
@@ -287,7 +287,7 @@ fn a_cancel_ends_a_request_unread_in_each_state() {
     assert_eq!(table.publish(started, terminal, 32), Ok(true));
     assert!(table.cancel(published), "an unread terminal is discarded");
     assert!(matches!(table.take(published, 33), Taken::Gone));
-    table.retired(started);
+    assert!(table.retired(started));
     assert_eq!(table.counters(), counters(0, 1, 0));
 }
 
@@ -299,7 +299,7 @@ fn a_cancel_left_untaken_does_not_reach_the_entry_s_next_request() {
     let (started, terminal) = start(&mut table, 11, Outcome::Complete);
     assert!(table.cancel(first));
     assert_eq!(table.publish(started, terminal, 12), Ok(false));
-    table.retired(started);
+    assert!(table.retired(started));
     assert_eq!(table.counters(), counters(0, 0, 1));
 
     let second = get(&mut table, 2, 20, 100).unwrap();
@@ -338,7 +338,7 @@ fn an_entry_leaves_the_middle_of_a_list_and_its_neighbours_stay_in_order() {
     let (started, submit) = starts.remove(1);
     let ending = Terminal::of(submit, Outcome::Cancelled, 15);
     assert_eq!(table.publish(started, ending, 15), Ok(false));
-    table.retired(started);
+    assert!(table.retired(started));
     let cancels: Vec<u32> = std::iter::from_fn(|| match table.next(16) {
         Some(Work::Cancel { started }) => Some(started.entry),
         None => None,
@@ -374,10 +374,8 @@ fn a_publication_for_an_entry_that_owes_no_terminal_changes_nothing() {
     let free = (0..table.entries())
         .find(|at| *at != started.entry && *at != 0)
         .unwrap();
-    let keys = [0, started.entry, free, table.entries(), u32::MAX].map(|entry| Started {
-        entry,
-        generation: started.generation,
-    });
+    let keys = [0, started.entry, free, table.entries(), u32::MAX]
+        .map(|entry| Started { entry, ..started });
     let other = Started {
         generation: started.generation + 1,
         ..started
@@ -518,7 +516,7 @@ fn a_request_queued_at_the_close_never_starts_and_reads_stopped_behind_the_stop(
     assert_eq!(stamps(&stopped), (Outcome::Stopped, 15, 15, None));
     table.release(stopped).unwrap();
     assert_eq!(table.publish(started, ending, 18), Ok(false));
-    table.retired(started);
+    assert!(table.retired(started));
     assert_eq!(
         table.counters(),
         counters(0, 0, 0),
@@ -560,7 +558,7 @@ fn an_admission_stays_with_its_own_request() {
     assert_eq!(table.publish(started, terminal, 12), Ok(true));
     let read = done(table.take(first, 13));
     table.release(read).unwrap();
-    table.retired(started);
+    assert!(table.retired(started));
     assert_eq!(table.counters(), counters(0, 0, 0));
 
     let second = get(&mut table, 2, 20, 10).unwrap();
@@ -785,7 +783,7 @@ fn a_refusal_and_an_unlend_leave_an_entry_at_its_last_generation_usable() {
     assert_eq!(table.publish(started, terminal, 16), Ok(true));
     let read = done(table.take(last, 17));
     table.release(read).unwrap();
-    table.retired(started);
+    assert!(table.retired(started));
     assert_eq!(table.counters(), counters(0, 0, 0));
     assert_eq!(
         table.lend(18).unwrap_err(),
@@ -810,7 +808,7 @@ fn a_cancelled_put_s_own_ending_is_not_a_late_result() {
         Ok(false),
         "the ending is dropped"
     );
-    table.retired(started);
+    assert!(table.retired(started));
     assert_eq!(table.counters(), counters(0, 0, 0));
 
     let endings = [
@@ -833,7 +831,7 @@ fn a_cancelled_put_s_own_ending_is_not_a_late_result() {
             Ok(false),
             "{outcome:?}"
         );
-        table.retired(started);
+        assert!(table.retired(started));
         assert_eq!(table.counters(), counters(0, 0, late), "{outcome:?}");
     }
 }
@@ -977,7 +975,7 @@ fn no_call_behind_the_construction_allocates() {
     assert_eq!(table.publish(started, terminal, 11), Ok(true));
     let read = done(table.take(kept, 12));
     table.release(read).unwrap();
-    table.retired(started);
+    assert!(table.retired(started));
     let expired = done(table.take(unstarted, 12));
     table.release(expired).unwrap();
     table.unlend(held).unwrap();
@@ -991,7 +989,7 @@ fn no_call_behind_the_construction_allocates() {
         "the result is late"
     );
     table.release(expired).unwrap();
-    table.retired(started);
+    assert!(table.retired(started));
 
     let queued = get(&mut table, 30, 30, 100).unwrap();
     assert!(table.cancel(queued));
@@ -1000,13 +998,13 @@ fn no_call_behind_the_construction_allocates() {
     assert!(table.cancel(driven));
     assert!(matches!(table.next(33), Some(Work::Cancel { .. })));
     assert_eq!(table.publish(started, terminal, 34), Ok(false));
-    table.retired(started);
+    assert!(table.retired(started));
     let unread = get(&mut table, 35, 35, 100).unwrap();
     let (started, terminal) = start(&mut table, 36, Outcome::Missing);
     assert_eq!(table.publish(started, terminal, 37), Ok(true));
     assert!(table.cancel(unread) && !table.cancel(unread));
     assert!(matches!(table.take(unread, 38), Taken::Gone));
-    table.retired(started);
+    assert!(table.retired(started));
 
     let lent = table.lend(40).unwrap();
     let driven = get(&mut table, 41, 41, 100).unwrap();
@@ -1027,7 +1025,7 @@ fn no_call_behind_the_construction_allocates() {
         table.release(stopped).unwrap();
     }
     assert_eq!(table.publish(started, terminal, 52), Ok(false));
-    table.retired(started);
+    assert!(table.retired(started));
 
     assert_eq!(
         crate::instrument::allocations(),
@@ -1341,8 +1339,13 @@ fn a_start_that_returns_unstarted_waits_in_its_entry_again() {
 
     let (again, submit) = begin(&mut table, 22);
     assert_eq!(
-        (again, submit.intended_us, submit.buffer.as_ptr()),
-        (started, 1, home),
+        (
+            again.entry,
+            again.generation,
+            submit.intended_us,
+            submit.buffer.as_ptr()
+        ),
+        (started.entry, started.generation, 1, home),
         "it starts ahead of the later request, with its own buffer"
     );
     assert!(table.unstarted(again, submit).is_ok());
@@ -1567,9 +1570,9 @@ fn a_start_returned_as_another_request_s_is_refused() {
     assert!(table.unstarted(a, of_a).is_ok());
     assert!(table.unstarted(b, of_b).is_ok());
     let (again, submit) = begin(&mut table, 21);
-    assert_eq!((again, submit.buffer[0]), (b, 0xB));
+    assert_eq!((again.entry, submit.buffer[0]), (b.entry, 0xB));
     let (again, submit) = begin(&mut table, 21);
-    assert_eq!((again, submit.buffer[0]), (a, 0xA));
+    assert_eq!((again.entry, submit.buffer[0]), (a.entry, 0xA));
     let mut cut = submit.buffer.into_vec();
     cut.truncate(15);
     let short = Submit {
@@ -1577,12 +1580,12 @@ fn a_start_returned_as_another_request_s_is_refused() {
         ..submit
     };
     assert!(
-        table.unstarted(a, short).is_err(),
+        table.unstarted(again, short).is_err(),
         "a buffer shorter than the one handed out"
     );
 }
 
-/// The debt alone refuses a start that is back or published, and a second publication. In a table whose buffers hold no byte every buffer stands at one address, so a second return of a start, a return behind its publication and a second terminal carry a buffer the address does not tell from the entry's own: each is refused because the entry owes no start, or no terminal.
+/// The debt alone refuses a start that is published, and a second publication; a start that is back is refused by its debt and by its cleared dispatch. In a table whose buffers hold no byte every buffer stands at one address, so a second return of a start, a return behind its publication and a second terminal carry a buffer the address does not tell from the entry's own: each is refused because the entry owes no start, or no terminal.
 #[test]
 fn the_debt_alone_refuses_a_second_return_and_a_second_publication() {
     let empty = Limits {
@@ -1600,7 +1603,10 @@ fn the_debt_alone_refuses_a_second_return_and_a_second_publication() {
     let twin = (table.unstarted(started, twin)).expect_err("the start is back already");
 
     let (again, terminal) = start(&mut table, 21, Outcome::Complete);
-    assert_eq!(again, started);
+    assert_eq!(
+        (again.entry, again.generation),
+        (started.entry, started.generation)
+    );
     assert_eq!(table.publish(again, terminal, 22), Ok(true));
     let twin = (table.unstarted(again, twin)).expect_err("the start was answered");
     let second = Terminal::of(twin, Outcome::Complete, 23);
@@ -1755,6 +1761,51 @@ fn a_report_under_an_earlier_request_s_key_reaches_no_later_request() {
     assert_eq!(get(&mut table, 3, 52, 100), Err(Refusal::Busy));
     assert!(table.retired(b));
     assert_eq!(table.counters(), counters(0, 1, 1));
+}
+
+/// A start that went back and starts again is another start of its request: it bears the request's entry and generation and another dispatch number. Each report under the key of a start that went back is refused with nothing changed: its admission stamps nothing, so the retry still goes back; its return and its terminal come back whole; its retirement frees nothing. A cancel carries the key of the start that is out, and under that key each report applies.
+#[test]
+fn a_report_for_an_earlier_dispatch_of_a_returned_start_does_not_apply_to_its_retry() {
+    let mut table = Table::new(1, LIMITS);
+    let ticket = get(&mut table, 1, 10, 100).unwrap();
+    let (first, submit) = begin(&mut table, 11);
+    table.unstarted(first, submit).expect("the start goes back");
+    let (retry, submit) = begin(&mut table, 12);
+    assert_eq!(
+        (retry.entry, retry.generation),
+        (first.entry, first.generation),
+        "the retry is a start of the same request"
+    );
+    assert_ne!(
+        retry.dispatch, first.dispatch,
+        "each start bears a dispatch number of its own"
+    );
+
+    assert!(
+        !table.admitted(first, 13),
+        "an admission under the earlier dispatch"
+    );
+    let submit = (table.unstarted(first, submit)).expect_err("a return under the earlier dispatch");
+    table
+        .unstarted(retry, submit)
+        .expect("no admission was stamped, so the retry goes back");
+    let (last, submit) = begin(&mut table, 14);
+    let terminal = Terminal::of(submit, Outcome::Complete, 15);
+    let terminal =
+        (table.publish(retry, terminal, 15)).expect_err("a terminal under an earlier dispatch");
+    assert!(
+        !table.retired(retry),
+        "a retirement under an earlier dispatch"
+    );
+
+    assert!(table.cancel(ticket));
+    assert!(
+        matches!(table.next(16), Some(Work::Cancel { started }) if started == last),
+        "the cancel carries the key of the start that is out"
+    );
+    assert_eq!(table.publish(last, terminal, 17), Ok(false));
+    assert!(table.retired(last));
+    assert_eq!(table.counters(), counters(0, 0, 1));
 }
 
 /// The ticket of entry 0 at generation 0, which no table built by `Table::new` issues.

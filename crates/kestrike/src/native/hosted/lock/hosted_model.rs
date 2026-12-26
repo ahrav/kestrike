@@ -314,7 +314,7 @@ fn publish_without_wake(shared: &Shared<Clock>, reports: &mut Vec<Report>) -> us
             Report::Admitted {
                 started,
                 admitted_us,
-            } => table.admitted(started, admitted_us),
+            } => refused += usize::from(!table.admitted(started, admitted_us)),
             Report::Ended { started, terminal } => match table.publish(started, terminal, end_us) {
                 Ok(wrote) => {
                     if wrote {

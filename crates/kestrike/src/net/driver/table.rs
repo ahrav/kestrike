@@ -11,7 +11,7 @@
 //!
 //! # What the table trusts
 //!
-//! The table checks the state of the entry a call names and no identity of the caller. A [`Ticket`], a [`Lent`] and a [`Done`] are valid with the table that issued them alone. A [`Lent`] or a [`Done`] that is dropped keeps its entry for the table's life, so the handle that wraps the table returns each one. For one [`Work::Start`] the polling side reports under its [`Started`] either the start unstarted, ahead of any admission, or at most one admission and then one publication with one retirement behind it. A report whose key names an earlier request of its entry, or an entry that owes none, is refused or ignored and changes nothing. A call that brings a buffer back is held to the buffer that left, by the buffer's address and length as the table recorded them at the lend or at the start: a put, an unlend and a release of a [`Done`] that carries the buffer refuse another buffer ahead of any change and hand their token back, a published terminal that carries another buffer is refused as a report under a stale key is, and so is a returned start, which is also held to its entry's request and instants. A buffer moves and is never copied, so while it lives its address names it among the buffers that hold a byte. The comparison does not catch a buffer its holder freed and replaced by one of the same length at the same address, and buffers that hold no byte share one address: in a table whose caps are both zero a terminal swapped between two requests that are both with the polling side is taken as the named one's, as is a start swapped between two such requests that agree in their key, their request and their three instants, and a [`Lent`] or a [`Done`] of another such table is told from this table's own by its entry's state alone. So is a [`Done`] that carries no buffer, in any table. A [`Ticket`] and a [`Started`] are plain values, which name whatever request stands at their entry and generation. Each call's time is its caller's: the table compares it with a deadline alone, so the caller reads it at or after the `attempted_us` and the admission of every request the call can end.
+//! The table checks the state of the entry a call names and no identity of the caller. A [`Ticket`], a [`Lent`] and a [`Done`] are valid with the table that issued them alone. A [`Lent`] or a [`Done`] that is dropped keeps its entry for the table's life, so the handle that wraps the table returns each one. For one [`Work::Start`] the polling side reports under its [`Started`] either the start unstarted, ahead of any admission, or at most one admission and then one publication with one retirement behind it. Each start bears the number of its dispatch, which no other start of the table bears, so a request that went back unstarted and starts again is another start: a report under the key of the start that went back names none. A report whose key names an earlier request of its entry, an earlier dispatch of its request, or an entry that does not owe that report, is refused and changes nothing. A call that brings a buffer back is held to the buffer that left, by the buffer's address and length as the table recorded them at the lend or at the start: a put, an unlend and a release of a [`Done`] that carries the buffer refuse another buffer ahead of any change and hand their token back, a published terminal that carries another buffer is refused as a report under a stale key is, and so is a returned start, which is also held to its entry's request and instants. A buffer moves and is never copied, so while it lives its address names it among the buffers that hold a byte. The comparison does not catch a buffer its holder freed and replaced by one of the same length at the same address, and buffers that hold no byte share one address: in a table whose caps are both zero a terminal swapped between two requests that are both with the polling side is taken as the named one's, as is a start swapped between two such requests that agree in their key, their request and their three instants, and a [`Lent`] or a [`Done`] of another such table is told from this table's own by its entry's state alone. So is a [`Done`] that carries no buffer, in any table. A [`Ticket`] and a [`Started`] are plain values, which name whatever request stands at their entry and generation, a `Started` under the number of its dispatch. Each call's time is its caller's: the table compares it with a deadline alone, so the caller reads it at or after the `attempted_us` and the admission of every request the call can end.
 //!
 //! # What the late count rests on
 //!
@@ -96,11 +96,12 @@ pub enum Taken {
     Gone,
 }
 
-/// Names one started request to the polling side: its entry and the entry's generation at the start, which are its ticket's. [`Table::next`] mints it, and the polling side's reports carry it back, so a report of an earlier request of the entry names none. It is valid with the table that minted it alone.
+/// Names one start of a request to the polling side: its entry and the entry's generation at the start, which are its ticket's, and the number of this dispatch, which no other start of the table bears. [`Table::next`] mints it, and the polling side's reports carry it back, so a report of an earlier request of the entry, or of an earlier dispatch of this request, names none. It is valid with the table that minted it alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Started {
     pub entry: u32,
     pub generation: u64,
+    pub dispatch: u64,
 }
 
 /// One piece of work the table hands the polling side.
@@ -176,6 +177,8 @@ struct Entry {
     /// The entries before and after this one in the list it stands in.
     before: u32,
     after: u32,
+    /// The number of the request's dispatch that is out, under which the polling side reports; zero, which no dispatch bears, once a start went back.
+    dispatch: u64,
     /// The request and its instants, from its queueing on.
     key: [u8; 32],
     request: Request,
@@ -265,6 +268,8 @@ pub struct Table {
     /// The entries whose driven request the caller cancelled, until the polling side takes the notice.
     cancels: List,
     closed: bool,
+    /// The dispatches handed out: each start bears the next number, from 1.
+    dispatched: u64,
     in_use: u32,
     busy: u64,
     late_results: u64,
@@ -292,6 +297,7 @@ impl Entry {
             cancelled: false,
             before: NONE,
             after: NONE,
+            dispatch: 0,
             key: [0; 32],
             request: Request::Get,
             intended_us: 0,
@@ -326,6 +332,7 @@ impl Table {
             inbox: List::EMPTY,
             cancels: List::EMPTY,
             closed: false,
+            dispatched: 0,
             in_use: 0,
             busy: 0,
             late_results: 0,
@@ -542,7 +549,7 @@ impl Table {
         self.closed || !self.cancels.is_empty() || !self.inbox.is_empty()
     }
 
-    /// The next piece of work for the polling side's turn at `now_us`: each cancel, then the queued requests, each one that [`unstarted`](Self::unstarted) returned ahead of the others, the last returned first, and then each other in submit order. A request queued at or after its deadline never starts and gets its terminal here, stamped `now_us`: `Expired`, or `NotStarted` for a put. Once admission is closed it hands out cancels alone and writes no terminal: a queued request starts no more and ends at a take at or after its deadline, or at the stop.
+    /// The next piece of work for the polling side's turn at `now_us`: each cancel, then the queued requests, each one that [`unstarted`](Self::unstarted) returned ahead of the others, the last returned first, and then each other in submit order. A request queued at or after its deadline never starts and gets its terminal here, stamped `now_us`: `Expired`, or `NotStarted` for a put. Once admission is closed it hands out cancels alone and writes no terminal: a queued request starts no more and ends at a take at or after its deadline, or at the stop. Each start bears the next dispatch number, by a checked addition; a table that handed out the last one starts no further request, and a queued one then ends at its deadline, here or at a take, or at the stop.
     #[must_use = "a start that is dropped keeps its entry and its buffer for the table's life"]
     pub fn next(&mut self, now_us: u64) -> Option<Work> {
         if let Some(at) = self.cancels.pop(&mut self.entries) {
@@ -551,6 +558,7 @@ impl Table {
             let started = Started {
                 entry: at,
                 generation: entry.generation,
+                dispatch: entry.dispatch,
             };
             return Some(Work::Cancel { started });
         }
@@ -568,10 +576,13 @@ impl Table {
             self.end(at, outcome, now_us);
             return Some(Work::Expired { entry: at });
         }
+        // A start bears a dispatch number that no earlier start of the table bore; behind the last one the request stays queued.
+        let dispatch = self.dispatched.checked_add(1)?;
+        self.dispatched = dispatch;
         // ONE BUFFER: a queued request's buffer stands in its entry.
         let buffer = (entry.buffer.take()).expect("a queued entry holds its buffer");
         (entry.owed, entry.phase) = (Owed::Terminal, Phase::Driven);
-        entry.out = place_of(&buffer);
+        (entry.out, entry.dispatch) = (place_of(&buffer), dispatch);
         let submit = Submit {
             key: entry.key,
             request: entry.request,
@@ -583,18 +594,19 @@ impl Table {
         let started = Started {
             entry: at,
             generation: entry.generation,
+            dispatch,
         };
         self.inbox.unlink(&mut self.entries, at);
         Some(Work::Start { started, submit })
     }
 
-    /// Records `admitted_us`, the time of the turn whose engine call admitted the request the polling side holds under `started`, while the entry owes that request's terminal: a terminal written here behind the report carries it, and the start is the driver's and goes back through [`unstarted`](Self::unstarted) no more. A take at the deadline, a cancel or the stop can come ahead of the report, which is recorded behind each of them as well; a terminal the table wrote ahead of the report stays as written. A report whose key names no request the entry holds, or one for an entry that owes no terminal, is ignored.
-    pub fn admitted(&mut self, started: Started, admitted_us: u64) {
-        if let Some(entry) = self.started(started)
-            && entry.owed == Owed::Terminal
-        {
-            entry.admitted_us = Some(admitted_us);
-        }
+    /// Records `admitted_us`, the time of the turn whose engine call admitted the request the polling side holds under `started`, while the entry owes that request's terminal: a terminal written here behind the report carries it, and the start is the driver's and goes back through [`unstarted`](Self::unstarted) no more. A take at the deadline, a cancel or the stop can come ahead of the report, which is recorded behind each of them as well; a terminal the table wrote ahead of the report stays as written. Returns whether it applied: false, with no stamp written, for a key that names no start its entry holds and for an entry that owes no terminal.
+    pub fn admitted(&mut self, started: Started, admitted_us: u64) -> bool {
+        let Some(entry) = self.started(started, Owed::Terminal) else {
+            return false;
+        };
+        entry.admitted_us = Some(admitted_us);
+        true
     }
 
     /// Publishes `terminal`, the polling side's one answer to the request it holds under `started`, with `end_us`, the clock read behind the deciding turn.
@@ -603,15 +615,15 @@ impl Table {
     ///
     /// # Errors
     ///
-    /// `terminal` itself, whole, for a key that names no request its entry holds, for an entry that owes no terminal, and for a terminal that carries another buffer than the one its request was started with: nothing changed, nothing is counted, and the buffer the terminal holds stays with the polling side.
+    /// `terminal` itself, whole, for a key that names no start its entry holds, for an entry that owes no terminal, and for a terminal that carries another buffer than the one its request was started with: nothing changed, nothing is counted, and the buffer the terminal holds stays with the polling side.
     pub fn publish(
         &mut self,
         started: Started,
         terminal: Terminal,
         end_us: u64,
     ) -> Result<bool, Terminal> {
-        let owing = (self.started(started))
-            .filter(|entry| entry.owed == Owed::Terminal && terminal.stands_at(entry.out));
+        let owing =
+            (self.started(started, Owed::Terminal)).filter(|entry| terminal.stands_at(entry.out));
         let Some(entry) = owing else {
             return Err(terminal);
         };
@@ -637,10 +649,9 @@ impl Table {
         Ok(false)
     }
 
-    /// Records that the engine's request behind the terminal published under `started` retired; the entry is free again once its terminal was taken and returned, or discarded. Returns whether it applied: false, with nothing changed, for a key that names no request its entry holds and for an entry that owes no retirement, as one whose terminal is not published or whose retirement was reported before.
+    /// Records that the engine's request behind the terminal published under `started` retired; the entry is free again once its terminal was taken and returned, or discarded. Returns whether it applied: false, with nothing changed, for a key that names no start its entry holds and for an entry that owes no retirement, as one whose terminal is not published or whose retirement was reported before.
     pub fn retired(&mut self, started: Started) -> bool {
-        let owing = (self.started(started)).filter(|entry| entry.owed == Owed::Retirement);
-        let Some(entry) = owing else {
+        let Some(entry) = self.started(started, Owed::Retirement) else {
             return false;
         };
         let at = started.entry;
@@ -653,14 +664,14 @@ impl Table {
         true
     }
 
-    /// Takes back the request [`next`](Self::next) handed out under `started`, which the polling side's driver did not take, with its buffer; the polling side owes nothing more for it. A request that is still pending waits in its entry again, first among the queued requests, also where it returns at or after its deadline. A turn of the open table ahead of its deadline starts it again. Where a terminal writer comes first, it ends as a request that never started: a take or a turn of the open table at or after its deadline writes `Expired`, the stop `Stopped`, and each `NotStarted` for a put. One that a take at the deadline, a cancel or the stop ended meanwhile stays ended.
+    /// Takes back the request [`next`](Self::next) handed out under `started`, which the polling side's driver did not take, with its buffer; the polling side owes nothing more for it, and the number of that dispatch names no start from here on. A request that is still pending waits in its entry again, first among the queued requests, also where it returns at or after its deadline. A turn of the open table ahead of its deadline starts it again, under another dispatch number. Where a terminal writer comes first, it ends as a request that never started: a take or a turn of the open table at or after its deadline writes `Expired`, the stop `Stopped`, and each `NotStarted` for a put. One that a take at the deadline, a cancel or the stop ended meanwhile stays ended.
     ///
     /// # Errors
     ///
-    /// `submit` itself, whole, with nothing changed: for a key that names no request its entry holds; for an entry whose start is not out; for a start whose admission was reported, which the driver took; and for a submit that is not the start's own by its key, its request, one of its three instants or its buffer.
+    /// `submit` itself, whole, with nothing changed: for a key that names no start its entry holds; for an entry whose start is not out; for a start whose admission was reported, which the driver took; and for a submit that is not the start's own by its key, its request, one of its three instants or its buffer.
     pub fn unstarted(&mut self, started: Started, submit: Submit) -> Result<(), Submit> {
-        let owing = (self.started(started))
-            .filter(|entry| entry.owed == Owed::Terminal && entry.admitted_us.is_none())
+        let owing = (self.started(started, Owed::Terminal))
+            .filter(|entry| entry.admitted_us.is_none())
             .filter(|entry| (entry.key, entry.request) == (submit.key, submit.request))
             .filter(|entry| {
                 (entry.intended_us, entry.attempted_us, entry.deadline_us)
@@ -673,6 +684,7 @@ impl Table {
         let at = started.entry;
         // ONE BUFFER: a start's buffer is its entry's own, and it comes home with the request.
         (entry.owed, entry.buffer) = (Owed::Nothing, Some(submit.buffer));
+        entry.dispatch = 0;
         if entry.phase == Phase::Driven {
             entry.phase = Phase::Queued;
             self.inbox.push_first(&mut self.entries, at);
@@ -739,10 +751,11 @@ impl Table {
         Ok((lent.entry, lent.attempted_us))
     }
 
-    /// The entry `started` names, while it holds the request of that start. An entry's generation rises only once the polling side owes nothing more for its request, so the key of an earlier request of the entry names none. It tells no two requests apart that are both with the polling side: a report under the key of another one is taken as that one's.
-    fn started(&mut self, started: Started) -> Option<&mut Entry> {
+    /// The entry `started` names, while it holds the request of that start, under that dispatch, and owes the polling side's report `owed`, which each report names for itself. An entry's generation rises only once the polling side owes nothing more for its request, and a dispatch number names one start, so the key of an earlier request of the entry, or of a start that went back, names none. It tells no two starts apart that are both with the polling side: a report under the key of another one is taken as that one's.
+    fn started(&mut self, started: Started, owed: Owed) -> Option<&mut Entry> {
+        let named = (started.generation, started.dispatch);
         (self.entries.get_mut(started.entry as usize))
-            .filter(|entry| entry.generation == started.generation)
+            .filter(|entry| (entry.generation, entry.dispatch) == named && entry.owed == owed)
     }
 
     /// The entry `ticket` names, while it holds that ticket's request with its terminal unread.
@@ -874,5 +887,30 @@ mod tests {
             "the entry stays lent"
         );
         assert_eq!(back.buffer.len(), 16, "the loan comes back whole");
+    }
+
+    /// A table that handed out its last dispatch number starts no further request. With one number left, a request starts under it and goes back; a turn ahead of its deadline then hands out nothing, and a turn at its deadline ends it `Expired`, which a take reads.
+    #[test]
+    fn a_table_that_spent_its_dispatch_numbers_starts_no_further_request() {
+        let limits = Limits {
+            metadata_cap: 0,
+            body_cap: 0,
+        };
+        let mut table = Table::new(1, limits);
+        table.dispatched = u64::MAX - 1;
+        let ticket = (table.submit([7; 32], Request::Get, 1, 100, 10)).unwrap();
+        let Some(Work::Start { started, submit }) = table.next(11) else {
+            panic!("the last dispatch number starts the request");
+        };
+        assert_eq!(started.dispatch, u64::MAX);
+        (table.unstarted(started, submit)).expect("the start goes back");
+
+        assert!(table.next(12).is_none(), "no number is left for a start");
+        assert!(table.waiting(), "the request stays queued");
+        assert!(matches!(table.next(100), Some(Work::Expired { entry: 0 })));
+        let Taken::Done(done) = table.take(ticket, 101) else {
+            panic!("the turn wrote the request's terminal");
+        };
+        assert_eq!(done.terminal().outcome, Outcome::Expired);
     }
 }

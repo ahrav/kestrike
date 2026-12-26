@@ -284,7 +284,7 @@ fn a_wait_under_the_production_timer_far_from_zero_returns_at_its_deadline() {
     lock.release(expired).unwrap();
 }
 
-/// A start the polling thread hands back waits in its entry again: the polling thread's sleep returns at once, and the next drain gives the request out under the same key with its own buffer. A start whose admission was reported is the driver's: the lock hands its submit back whole, and the request ends with the terminal the polling thread then publishes.
+/// A start the polling thread hands back waits in its entry again: the polling thread's sleep returns at once, and the next drain gives the request out again with its own buffer, under its entry and generation and another dispatch number, and a report under the key of the start that went back is refused. A start whose admission was reported is the driver's: the lock hands its submit back whole, and the request ends with the terminal the polling thread then publishes.
 #[test]
 fn a_start_handed_back_is_given_out_again_and_an_admitted_one_is_refused() {
     let lock = lock(1);
@@ -313,10 +313,24 @@ fn a_start_handed_back_is_given_out_again_and_an_admitted_one_is_refused() {
         panic!("the returned request starts again");
     };
     assert_eq!(
-        (again, submit.intended_us, submit.buffer.as_ptr()),
-        (started, 7, home),
-        "under the same key, with its own buffer"
+        (again.entry, again.generation),
+        (started.entry, started.generation)
     );
+    assert_eq!(
+        (submit.intended_us, submit.buffer.as_ptr()),
+        (7, home),
+        "with its own buffer"
+    );
+    let earlier = Report::Admitted {
+        started,
+        admitted_us: now_us,
+    };
+    assert_eq!(
+        lock.publish(&mut vec![earlier]),
+        1,
+        "an admission of the start that went back"
+    );
+    let started = again;
 
     let admitted = Report::Admitted {
         started,
@@ -343,7 +357,7 @@ fn a_start_handed_back_is_given_out_again_and_an_admitted_one_is_refused() {
     lock.release(read).unwrap();
 }
 
-/// A REFUSED REPORT COMES BACK WHOLE: a terminal reported under a key that names no request its entry holds, and a retirement no entry owes, stay in the reports with the refused count, the terminal with the buffer it carries, while the admission beside them is consumed. Reported again under its right key the same terminal is the request's own, its retirement frees the entry, and the entry's one buffer is lent again: nothing was lost in the refused call.
+/// A REFUSED REPORT COMES BACK WHOLE: an admission and a terminal reported under a key that names no start its entry holds, and a retirement no entry owes, stay in the reports with the refused count, the terminal with the buffer it carries, while the admission under the start's own key beside them is consumed. Reported again under its right key the same terminal is the request's own, its retirement frees the entry, and the entry's one buffer is lent again: nothing was lost in the refused call.
 #[test]
 fn a_refused_report_comes_back_whole_and_its_terminal_publishes_under_its_right_key() {
     let lock = lock(1);
@@ -363,9 +377,13 @@ fn a_refused_report_comes_back_whole_and_its_terminal_publishes_under_its_right_
         started,
         admitted_us: now_us,
     };
-    let mut reports = Vec::with_capacity(3);
+    let mut reports = Vec::with_capacity(4);
     reports.extend([
         admitted,
+        Report::Admitted {
+            started: stale,
+            admitted_us: now_us,
+        },
         Report::Ended {
             started: stale,
             terminal,
@@ -373,7 +391,7 @@ fn a_refused_report_comes_back_whole_and_its_terminal_publishes_under_its_right_
         Report::Retired { started: stale },
     ]);
     let (before, room) = (crate::instrument::allocations(), reports.capacity());
-    assert_eq!(lock.publish(&mut reports), 2, "the table refused two");
+    assert_eq!(lock.publish(&mut reports), 3, "the table refused three");
     assert_eq!(
         (crate::instrument::allocations(), reports.capacity()),
         (before, room),
@@ -385,18 +403,24 @@ fn a_refused_report_comes_back_whole_and_its_terminal_publishes_under_its_right_
     );
     let mut back = reports.drain(..);
     let (
+        Some(Report::Admitted {
+            started: unplaced, ..
+        }),
         Some(Report::Ended {
             started: key,
             terminal,
         }),
         Some(Report::Retired { started: retired }),
-    ) = (back.next(), back.next())
+    ) = (back.next(), back.next(), back.next())
     else {
-        panic!("the refused terminal and the refused retirement come back, in order");
+        panic!("the refused admission, terminal and retirement come back, in order");
     };
-    assert!(back.next().is_none(), "the admission was consumed");
+    assert!(
+        back.next().is_none(),
+        "the admission under the start's own key was consumed"
+    );
     drop(back);
-    assert_eq!((key, retired), (stale, stale));
+    assert_eq!((unplaced, key, retired), (stale, stale, stale));
     assert_eq!(
         (terminal.outcome, terminal.intended_us),
         (Outcome::Complete, 9)

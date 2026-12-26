@@ -60,6 +60,8 @@ mod verification {
         ticketed: bool,
         retired: bool,
         issued: Option<u64>,
+        /// The number of the entry's last dispatch, as its start carried it; zero while no turn started a request of the entry.
+        dispatch: u64,
         lent: Option<Lent>,
         live: Option<Live>,
         done: Option<Done>,
@@ -75,6 +77,7 @@ mod verification {
                 ticketed: false,
                 retired: false,
                 issued: None,
+                dispatch: 0,
                 lent: None,
                 live: None,
                 done: None,
@@ -355,7 +358,7 @@ mod verification {
             );
             let (at, started) = match work {
                 Work::Start { started, submit } => {
-                    (started.entry as usize, Some((started.generation, submit)))
+                    (started.entry as usize, Some((started, submit)))
                 }
                 Work::Expired { entry } => (entry as usize, None),
                 Work::Cancel { started } => (started.entry as usize, None),
@@ -369,9 +372,9 @@ mod verification {
                 "a queued request starts at or after its deadline, or expires before it"
             );
             live.stage = match &started {
-                Some((generation, submit)) => {
+                Some((started, submit)) => {
                     assert!(
-                        *generation == live.generation,
+                        started.generation == live.generation,
                         "a start's key names another generation than its request's ticket"
                     );
                     assert!(
@@ -385,15 +388,19 @@ mod verification {
                     end_us: now_us,
                 },
             };
+            if let Some((started, _)) = &started {
+                entry.dispatch = started.dispatch;
+            }
             entry.started = started.map(|(_, submit)| submit);
         }
 
-        /// The key a polling call for entry `at` carries: the entry's present generation, which is its request's while the polling side owes anything for it.
+        /// The key a polling call for entry `at` carries: the entry's present generation, which is its request's while the polling side owes anything for it, and the number its last start carried.
         fn key(&self, at: u32) -> Started {
             let held = self.entries.get(at as usize);
             Started {
                 entry: at,
                 generation: held.map_or(0, |entry| entry.generation),
+                dispatch: held.map_or(0, |entry| entry.dispatch),
             }
         }
 
@@ -525,7 +532,9 @@ mod verification {
                 7 => self.release(at),
                 8 => self.take(ticket, now_us),
                 9 => self.cancel(ticket),
-                10 => self.table.admitted(self.key(at), now_us),
+                10 => {
+                    self.table.admitted(self.key(at), now_us);
+                }
                 11 => self.retired(at),
                 _ => self.publish(at, now_us),
             }
