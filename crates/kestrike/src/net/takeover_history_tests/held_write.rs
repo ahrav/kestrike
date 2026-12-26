@@ -26,12 +26,12 @@
 //! is the one the obligation record
 //! `a-takeover-reads-the-same-checkpoint-and-journal-behind-a-write-that-failed-ahead-of-the-owners-kill` states. It
 //! holds the picked write as the held arms do and serves the held rounds, and then the device ends the write in an
-//! I/O error that moves no byte. The owner takes that status, runs until its device is quiet and is then killed,
-//! with its volume open and live on a device that is not lost. The volume writes a failed journal block again with
-//! the same bytes, inside its retry budget, and the recovery reads the block whole. A failed checkpoint unit ends
-//! its one command as failed, and the test's pass driver, which stages no failed unit again, ends there. A failed
-//! payload unit fails its fill for good. The unit of either keeps its earlier bytes, and the recovery reads what it
-//! reads behind `Completed`, save the fill.
+//! I/O error that moves no byte. The owner takes that status, runs until its device is quiet, answers a client's GET
+//! of object 1 and is then killed, with its volume open and live on a device that is not lost. The volume writes a
+//! failed journal block once more with the same bytes, inside its retry budget, and the recovery reads the block
+//! whole. A failed checkpoint unit ends its one command as failed, and the test's pass driver, which stages no failed
+//! unit again, ends there. A failed payload unit fails its fill for good. The unit of either keeps its earlier bytes,
+//! and the recovery reads what it reads behind `Completed`, save the fill.
 //!
 //! A pick says only where the hold falls ([`Pick`]): which write of the kind is the picked one, and how many rounds
 //! the owner serves ahead of it. A root draws one pick for each kind, and each of the two tables runs once each of
@@ -63,10 +63,12 @@
 use std::ops::Range;
 
 use super::*;
+use crate::storage::DeviceRange;
 use crate::storage::FillPublishError;
 use crate::storage::UnitDone;
 use crate::storage::checkpoint::{Checkpoint, PossiblyNamed, StagedCheckpoint};
 use crate::storage::device::BlockWrite;
+use crate::storage::device::sim::Captured;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::warm_sim::{PREFIX, block_unit, layout};
 
@@ -82,6 +84,8 @@ const HELD_ROUNDS: u64 = 8;
 const BLOCKS: usize = 2;
 /// The units the checkpoint history's stage holds; the picked write is the write of one of them.
 const UNITS: usize = 2;
+/// The status that ends the picked write in `Failed`: the simulated device's own I/O error, which moves no byte.
+const FAILED: DeviceStatus = DeviceStatus::Kernel(-libc::EIO);
 /// The bound below which a pick's rounds lie: a root draws its rounds under it, and each table states each count
 /// under it.
 const ROUNDS: u64 = 8;
@@ -194,9 +198,8 @@ impl Seen {
     }
 }
 
-/// Runs one arm of `kind`'s history with the hold where `pick` puts it. A premise of `Failed`: when the owner's
-/// `serve` call returns, its volume's metadata is open, its readiness is live and its device is not lost, so the
-/// kill ends an owner that the failed write left serving.
+/// Runs one arm of `kind`'s history with the hold where `pick` puts it. In `Failed` the owner's last act ahead of
+/// its kill is the GET of [`the_owner_behind_its_failed_write`].
 fn run(kind: Kind, arm: Arm, pick: Pick) -> Seen {
     assert!(
         arm != Arm::Strayed || kind == Kind::Payload,
@@ -204,7 +207,6 @@ fn run(kind: Kind, arm: Arm, pick: Pick) -> Seen {
     );
     RUNS.set(RUNS.get() + 1);
     let mut world = World::new(4, false);
-    let found = world.a.media.borrow().clone();
     let (taken, _) = world.takeover(c_host());
     let taken = taken.expect("premise: C's takeover");
     let session = taken.session().get();
@@ -228,21 +230,7 @@ fn run(kind: Kind, arm: Arm, pick: Pick) -> Seen {
             Kind::Payload => (payload(world, serving, arm), None),
         };
         if arm == Arm::Failed {
-            let stands = (
-                serving.owner.volume_metadata_outcome(),
-                serving.owner.readiness(),
-                serving.owner.lost(),
-            );
-            assert_eq!(
-                stands,
-                (
-                    MetadataOutcome::Open,
-                    crate::storage::Readiness::Live,
-                    false
-                ),
-                "premise: {kind:?} Failed under {pick:?}: at the kill the owner's volume is open and live on a \
-                 device that is not lost"
-            );
+            the_owner_behind_its_failed_write(world, serving, (kind, pick), unit);
         }
         (unit, lsn, ahead)
     };
@@ -266,7 +254,7 @@ fn run(kind: Kind, arm: Arm, pick: Pick) -> Seen {
     let at = unit as usize * IO_UNIT;
     Seen {
         unit,
-        before: found[at..at + IO_UNIT].to_vec(),
+        before: world.image[at..at + IO_UNIT].to_vec(),
         killed,
         after: world.unit(unit),
         lsn,
@@ -386,24 +374,29 @@ fn hold_to_the_kill(world: &World, serving: &mut Serving<'_>, units: Range<u32>,
     unit
 }
 
-/// The end of the picked write in `Failed`. It holds the write ([`hold_the_picked_write`]), scripts the simulated
-/// device's own I/O error on it, releases it and steps the owner once. Its premises: that round delivers the
-/// scripted status and leaves no command under the write's token on the device, the owner counts one failed write
-/// more, and no byte of the write's unit moves. Returns the write's first device unit.
-fn fail_ahead_of_the_kill(world: &World, serving: &mut Serving<'_>, units: Range<u32>) -> u32 {
+/// The end of `kind`'s picked write in `Failed`. It holds the write ([`hold_the_picked_write`]), scripts [`FAILED`]
+/// on it, releases it and steps the owner once. Its premises: that round delivers the scripted status and leaves no
+/// command under the write's token on the device, the owner counts one failed write more in the counter of the
+/// write's class and none in the other, and no byte of the write's unit moves. Returns the write's first device
+/// unit.
+fn fail_ahead_of_the_kill(
+    world: &World,
+    serving: &mut Serving<'_>,
+    kind: Kind,
+    units: Range<u32>,
+) -> u32 {
     let (token, unit) = hold_the_picked_write(serving, units);
     let counted = |serving: &Serving<'_>| {
         let report = serving.owner.volume_report();
-        report.writes_failed + report.metadata_failed
+        (report.writes_failed, report.metadata_failed)
     };
-    let (bytes, before) = (world.unit(unit), counted(serving));
-    let failed = DeviceStatus::Kernel(-libc::EIO);
-    serving.control.fault(token, Fault::Status(failed));
+    let (bytes, (payload, metadata)) = (world.unit(unit), counted(serving));
+    serving.control.fault(token, Fault::Status(FAILED));
     serving.control.release(token);
     serving.step();
     assert_eq!(
         serving.control.delivered_status(token),
-        Some(failed),
+        Some(FAILED),
         "premise: the device delivers the scripted status of the picked write ahead of the kill"
     );
     let commands = serving.control.held();
@@ -411,16 +404,104 @@ fn fail_ahead_of_the_kill(world: &World, serving: &mut Serving<'_>, units: Range
         commands.iter().all(|command| command.token != token),
         "premise: the device holds no command under the failed write's token: {commands:?}"
     );
+    let expected = match kind {
+        Kind::Journal | Kind::Checkpoint => (payload, metadata + 1),
+        Kind::Payload => (payload + 1, metadata),
+    };
     assert_eq!(
         counted(serving),
-        before + 1,
-        "premise: the owner counts the picked write as failed"
+        expected,
+        "premise: the owner counts the picked {kind:?} write as failed, a payload write apart from a metadata write"
     );
     assert!(
         world.unit(unit) == bytes,
         "premise: the failed write moves no byte of unit {unit}"
     );
     unit
+}
+
+/// The owner behind its failed write of `unit`, in its last rounds. Its premises: the owner answers a client's GET of
+/// object 1, and behind it the owner's volume is open and live on a device that is not lost and is quiet, so the kill
+/// ends an owner that the failed write left serving. From the failed write to the kill, the device accepted one more
+/// write for a journal block, of the same unit and ended written, and none for a checkpoint or a payload unit.
+fn the_owner_behind_its_failed_write(
+    world: &mut World,
+    serving: &mut Serving<'_>,
+    (kind, pick): (Kind, Pick),
+    unit: u32,
+) {
+    let answered = serving.read(world, 1, &[first(1)]);
+    let stands = (
+        serving.owner.volume_metadata_outcome(),
+        serving.owner.readiness(),
+        serving.owner.lost(),
+    );
+    assert_eq!(
+        stands,
+        (MetadataOutcome::Open, Readiness::Live, false),
+        "premise: {kind:?} Failed under {pick:?}: at the kill the owner's volume is open and live on a device that \
+         is not lost"
+    );
+    assert!(
+        answered,
+        "premise: {kind:?} Failed under {pick:?}: the owner answers a GET of object 1 behind the failed write"
+    );
+    assert_eq!(
+        serving.control.outstanding(),
+        0,
+        "premise: {kind:?} Failed under {pick:?}: the owner's device is quiet at the kill"
+    );
+    let range = DeviceRange::new(u64::from(unit) * IO_UNIT as u64, IO_UNIT as u32);
+    let range = range.expect("premise: the picked unit is a device range");
+    let mut expected = vec![(range, None), (range, Some(FAILED))];
+    if kind == Kind::Journal {
+        let written = DeviceStatus::Kernel(IO_UNIT as i32);
+        expected.extend([(range, None), (range, Some(written))]);
+    }
+    assert_eq!(
+        writes_from_the_failed_one(serving),
+        expected,
+        "premise: {kind:?} Failed under {pick:?}: the owner writes a failed journal block once more, and a failed \
+         checkpoint or payload unit never again"
+    );
+}
+
+/// The owner's writes from the first that ended in [`FAILED`] on, in the order its device captured them: each write
+/// the device accepted, as its range with `None`, and each status it delivered for one, with that write's range.
+fn writes_from_the_failed_one(serving: &Serving<'_>) -> Vec<(DeviceRange, Option<DeviceStatus>)> {
+    let capture = serving.control.capture();
+    assert!(
+        !capture.overflow,
+        "premise: the capture holds every device event"
+    );
+    let failed = capture.events.iter().find_map(|event| match *event {
+        Captured::Delivered { token, status } if status == FAILED => Some(token),
+        _ => None,
+    });
+    let failed = failed.expect("premise: the device delivered the failed status");
+    let events = (capture.events.iter()).skip_while(
+        |event| !matches!(event, Captured::Submitted { token, .. } if *token == failed),
+    );
+    let (mut writes, mut trace) = (Vec::new(), Vec::new());
+    for event in events {
+        match *event {
+            Captured::Submitted {
+                token,
+                operation: Operation::Write,
+                device,
+                ..
+            } => {
+                writes.push((token, device));
+                trace.push((device, None));
+            }
+            Captured::Submitted { .. } => {}
+            Captured::Delivered { token, status } => {
+                let write = writes.iter().find(|(of, _)| *of == token);
+                trace.extend(write.map(|(_, device)| (*device, Some(status))));
+            }
+        }
+    }
+    trace
 }
 
 /// The owner publishes [`FILLS`], each acknowledged at its publication, and a capture pass seals their records in
@@ -450,7 +531,7 @@ fn journal(
     let unit = block_unit(lsn);
     serving.capture_pass();
     if arm == Arm::Failed {
-        let failed = fail_ahead_of_the_kill(world, serving, journal_units());
+        let failed = fail_ahead_of_the_kill(world, serving, Kind::Journal, journal_units());
         assert_eq!(failed, unit, "premise: the failed write is block {lsn}'s");
     }
     if matches!(arm, Arm::Completed | Arm::Failed) {
@@ -495,9 +576,11 @@ fn slot_units() -> Range<u32> {
 /// The pass driver. The owner starts a capture pass, walks its membership and stages the cut as a checkpoint in a
 /// free slot, then writes and reads back the stage's units one command at a time, as the serving duties' pass does.
 /// The picked write is the write of the unit `pick` draws; a held arm ends at it, with no result of that write for
-/// the owner to take, `Failed` takes the result `UnitDone::Failed`, behind which the duties' pass would stage the
-/// unit again inside its retries, and ends once the device is quiet, and the sibling ends with every unit read back
-/// equal. Every arm ends ahead of the Publish. Returns the picked unit's device unit.
+/// the owner to take, and the sibling ends with every unit read back equal. `Failed` takes the result
+/// `UnitDone::Failed`, behind which the duties' pass would stage the unit again inside its retries, and then serves
+/// until the device is quiet: a write of the unit that a wrong owner issued in those rounds would land ahead of the
+/// kill, where the reading of the unit's bytes shows it. Every arm ends ahead of the Publish. Returns the picked
+/// unit's device unit.
 fn checkpoint(world: &mut World, serving: &mut Serving<'_>, arm: Arm, pick: Pick) -> u32 {
     let storage = serving.storage;
     let tenure = serving.tenure;
@@ -535,17 +618,17 @@ fn checkpoint(world: &mut World, serving: &mut Serving<'_>, arm: Arm, pick: Pick
         });
         assert_eq!(written, Ok(Ok(())), "premise: unit {at}'s write is staged");
         if at == picked && arm == Arm::Failed {
-            let failed = fail_ahead_of_the_kill(world, serving, slot_units());
+            let failed = fail_ahead_of_the_kill(world, serving, Kind::Checkpoint, slot_units());
             assert_eq!(failed, unit, "premise: the failed write is unit {at}'s");
             let ended = serving.owner.take_unit_for(&mut staged);
-            let failed = UnitDone::Failed {
+            let expected = UnitDone::Failed {
                 slot: staged.slot(),
                 unit: at,
                 count: 1,
             };
             assert_eq!(
                 ended,
-                Some(failed),
+                Some(expected),
                 "premise: the owner takes unit {at}'s write as failed"
             );
             serving.run_until_quiet();
@@ -596,9 +679,12 @@ fn unit_done(serving: &mut Serving<'_>, staged: &mut StagedCheckpoint) -> UnitDo
 /// The owner takes a fill of [`FILL`]. The sibling publishes it, seals its record and runs until the block is
 /// durable, and the fill joins the retained set. A held arm hands the owner the fill's bytes, whose one unit write
 /// then waits on the device, and holds that write: the fill is never ready, the owner refuses its publication as
-/// incomplete, so it is never published or acknowledged, and the successor is asked for a key no tenure published.
-/// `Failed` ends that write in its failed status: the fill has failed, the owner refuses it the same way, and a
-/// capture pass and a run until the device is quiet follow, as in the sibling. Returns the fill's payload unit.
+/// incomplete and its index stays as it was, so the fill is never published or acknowledged, and the successor is
+/// asked for a key no tenure published. `Failed` ends that write in its failed status: the fill has failed, the owner
+/// refuses it the same way, and a capture pass and a run until the device is quiet follow, as in the sibling: a
+/// record that a wrong owner queued for the refused fill would reach a suffix block there, and one more write of the
+/// unit the media, ahead of the kill, where the comparison with the sibling and the reading of the unit's bytes show
+/// them. Returns the fill's payload unit.
 fn payload(world: &mut World, serving: &mut Serving<'_>, arm: Arm) -> u32 {
     if arm == Arm::Completed {
         let published = serving.fill(world, FILL);
@@ -629,7 +715,7 @@ fn payload(world: &mut World, serving: &mut Serving<'_>, arm: Arm) -> u32 {
     );
     let units = PREFIX as u32..u32::MAX;
     let unit = if arm == Arm::Failed {
-        let unit = fail_ahead_of_the_kill(world, serving, units);
+        let unit = fail_ahead_of_the_kill(world, serving, Kind::Payload, units);
         let progress = serving.owner.fill_progress(&fill);
         assert!(
             progress.failed,
@@ -644,12 +730,24 @@ fn payload(world: &mut World, serving: &mut Serving<'_>, arm: Arm) -> u32 {
         !ready,
         "{arm:?}: the fill of a payload write that did not end written is never ready"
     );
+    let bindings = |serving: &Serving<'_>| {
+        let mut bindings = Vec::new();
+        let read = serving.storage.bindings_into(&mut bindings);
+        read.expect("premise: the owner's index is live");
+        bindings
+    };
+    let before = bindings(serving);
     let mut budget = WorkBudget::new(1024);
     let refused = (serving.owner.publish_fill(fill, u64::MAX, 2, &mut budget)).err();
     assert_eq!(
         refused,
         Some(FillPublishError::Incomplete),
         "{arm:?}: the fill of a payload write that did not end written is never published"
+    );
+    assert_eq!(
+        bindings(serving),
+        before,
+        "{arm:?}: the refused publication leaves the owner's index as it was"
     );
     if arm == Arm::Failed {
         serving.capture_pass();
@@ -771,8 +869,8 @@ fn judge_the_recovery(name: &str, seen: &Seen) {
 /// the journal kind, and for the other kinds the named checkpoint alone with no certified end. Last, it compares the
 /// load's `WarmReport`, the certified ends, the hits with their bytes and the misses with the sibling's. They are
 /// equal, save the fill of the payload kind: its key answers missing, the load installs one entry fewer, and the
-/// suffix holds no block to certify. Returns the picked unit and the rounds the owner served ahead of its kind's
-/// script.
+/// suffix holds no block to certify, where the sibling's load offers the one end past the block of the fill's record.
+/// Returns the picked unit and the rounds the owner served ahead of its kind's script.
 fn failed_beside_its_sibling(kind: Kind, pick: Pick) -> (u32, u64) {
     let [completed, failed] = [Arm::Completed, Arm::Failed].map(|arm| run(kind, arm, pick));
     let picked = (completed.unit, completed.ahead);
@@ -813,7 +911,12 @@ fn failed_beside_its_sibling(kind: Kind, pick: Pick) -> (u32, u64) {
     let (mut warm, mut ends, mut hits, mut missed) = read(completed);
     if kind == Kind::Payload {
         warm.installed -= 1;
-        ends.clear();
+        // A's cut is 0 and no tenure ahead of the owner recorded a suffix, so the owner's first block is LSN 0.
+        assert_eq!(
+            ends.pop(),
+            Some((failed.session, 1)),
+            "{kind:?} Completed under {pick:?}: the sibling's load offers the end past the fill's block"
+        );
         hits.retain(|(n, _)| *n != FILL);
         missed.push(FILL);
     }
