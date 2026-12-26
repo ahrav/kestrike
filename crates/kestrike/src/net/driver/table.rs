@@ -11,7 +11,7 @@
 //!
 //! # What the table trusts
 //!
-//! The table checks the state of the entry a call names and no identity of the caller. A [`Ticket`], a [`Lent`] and a [`Done`] are valid with the table that issued them alone. A [`Lent`] or a [`Done`] that is dropped keeps its entry for the table's life, so the handle that wraps the table returns each one. For one [`Work::Start`] the polling side reports under its [`Started`] either the start unstarted, ahead of any admission, or at most one admission and then one publication with one retirement behind it. Each start bears the number of its dispatch, which no other start of the table bears, so a request that went back unstarted and starts again is another start: a report under the key of the start that went back names none. A report whose key names an earlier request of its entry, an earlier dispatch of its request, or an entry that does not owe that report, is refused and changes nothing. A call that brings a buffer back is held to the buffer that left, by the buffer's address and length as the table recorded them at the lend or at the start: a put, an unlend and a release of a [`Done`] that carries the buffer refuse another buffer ahead of any change and hand their token back, a published terminal that carries another buffer is refused as a report under a stale key is, and so is a returned start, which is also held to its entry's request and instants. A buffer moves and is never copied, so while it lives its address names it among the buffers that hold a byte. The comparison does not catch a buffer its holder freed and replaced by one of the same length at the same address, and buffers that hold no byte share one address: in a table whose caps are both zero a terminal swapped between two requests that are both with the polling side is taken as the named one's, as is a start swapped between two such requests that agree in their key, their request and their three instants, and a [`Lent`] or a [`Done`] of another such table is told from this table's own by its entry's state alone. So is a [`Done`] that carries no buffer, in any table. A [`Ticket`] and a [`Started`] are plain values, which name whatever request stands at their entry and generation, a `Started` under the number of its dispatch. Each call's time is its caller's: the table compares it with a deadline alone, so the caller reads it at or after the `attempted_us` and the admission of every request the call can end.
+//! The table checks the state of the entry a call names and no identity of the caller. A [`Ticket`], a [`Lent`] and a [`Done`] are valid with the table that issued them alone. A [`Lent`] or a [`Done`] that is dropped keeps its entry for the table's life, so the handle that wraps the table returns each one. For one [`Work::Start`] the polling side reports under its [`Started`] either the start unstarted, ahead of any admission, or at most one admission and then one publication with one retirement behind it. Each start bears the number of its dispatch, which no other start of the table bears, so a request that went back unstarted and starts again is another start: a report under the key of the start that went back names none. A report whose key names an earlier request of its entry, an earlier dispatch of its request, or an entry that does not owe that report, is refused and changes nothing. A call that brings a buffer back is held to the buffer that left, by the buffer's address and length as the table recorded them at the lend or at the start: a put, an unlend and a release of a [`Done`] that carries the buffer refuse another buffer ahead of any change and hand their token back, a published terminal that carries another buffer is refused as a report under a stale key is, and so is a returned start, which is also held to its entry's request and instants. A buffer moves and is never copied, so while it lives its address names it among the buffers that hold a byte. The comparison does not catch a buffer its holder freed and replaced by one of the same length at the same address, and buffers that hold no byte share one address: in a table whose caps are both zero a terminal swapped between two requests that are both with the polling side is taken as the named one's, as is a start swapped between two such requests that agree in their key, their request and their three instants, and a [`Lent`] or a [`Done`] of another such table is told from this table's own by its entry's state alone. So is a [`Done`] that carries no buffer, in any table. A [`Ticket`] and a [`Started`] are plain values, which name whatever request stands at their entry and generation, a `Started` under the number of its dispatch. Each call's time is its caller's: the table compares it with a deadline alone, so the caller reads it at or after the `attempted_us` and the admission of every request the call can end. A build with debug assertions holds a put, a turn, an admission, a publication and each terminal the table itself writes to the first of the two: such a call at a time before the attempt of the request it names stops by that name. A take that only reads is not held so.
 //!
 //! # What the late count rests on
 //!
@@ -291,6 +291,14 @@ pub(super) enum Plant {
 }
 
 impl Entry {
+    /// Holds a call at `now_us` to the attempt of the request this entry holds, in builds with debug assertions: the table reads no clock, its callers read one that does not run back, and a request's attempt is read ahead of every call that names the request. A put, a turn, an admission, a publication and each terminal the table itself writes are held so; a take that only reads is not.
+    fn timed(&self, now_us: u64) {
+        debug_assert!(
+            now_us >= self.attempted_us,
+            "a call's time stands before its request's attempt"
+        );
+    }
+
     /// Whether the entry holds a put that waits in it, started by no polling turn: no send call was offered a frame of it, so a terminal the table writes for it reads `NotStarted`.
     fn holds_unstarted_put(&self) -> bool {
         self.phase == Phase::Queued && matches!(self.request, Request::Put { .. })
@@ -441,6 +449,7 @@ impl Table {
         (entry.key, entry.request) = (key, request);
         (entry.intended_us, entry.attempted_us) = (intended_us, attempted_us);
         (entry.deadline_us, entry.admitted_us) = (deadline_us, None);
+        entry.timed(now_us);
         entry.phase = Phase::Queued;
         entry.ticketed = true;
         let generation = entry.generation;
@@ -579,6 +588,7 @@ impl Table {
             return None;
         }
         let entry = &mut self.entries[at as usize];
+        entry.timed(now_us);
         if now_us >= entry.deadline_us {
             let outcome = match entry.holds_unstarted_put() {
                 true => Outcome::NotStarted,
@@ -622,6 +632,7 @@ impl Table {
         if driven_alone && entry.phase != Phase::Driven {
             return true;
         }
+        entry.timed(admitted_us);
         entry.admitted_us = Some(admitted_us);
         true
     }
@@ -644,6 +655,7 @@ impl Table {
         let Some(entry) = owing else {
             return Err(terminal);
         };
+        entry.timed(end_us);
         entry.owed = Owed::Retirement;
         if entry.phase == Phase::Driven {
             (entry.phase, entry.end_us, entry.carried) = (Phase::Ended, end_us, true);
@@ -825,6 +837,7 @@ impl Table {
     /// Writes `outcome` at `now_us` as the terminal of the request entry `at` holds queued or driven, with no result. A queued request leaves the inbox with its buffer where it stands, in the entry; a driven one's buffer stays with the polling side, which still owes its answer.
     fn end(&mut self, at: u32, outcome: Outcome, now_us: u64) {
         let entry = &mut self.entries[at as usize];
+        entry.timed(now_us);
         entry.terminal = Some(Terminal::without_result(
             outcome,
             entry.intended_us,
@@ -1000,5 +1013,19 @@ mod tests {
         assert!(matches!(table.next(100), Some(Work::Expired { entry: 0 })));
         table.entries[0].terminal = None;
         let _ = table.take(ticket, 101);
+    }
+
+    /// A call's time stands at or behind the attempt of the request it names, which a caller that reads one clock holds. A turn at a time before a queued request's attempt stops by that name in a build with debug assertions.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "a call's time stands before its request's attempt")]
+    fn negative_control_a_turn_at_a_time_before_a_queued_request_s_attempt_panics_by_name() {
+        let limits = Limits {
+            metadata_cap: 0,
+            body_cap: 0,
+        };
+        let mut table = Table::new(1, limits);
+        let _ticket = (table.submit([7; 32], Request::Get, 1, 100, 10)).unwrap();
+        let _ = table.next(9);
     }
 }
