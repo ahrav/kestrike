@@ -4,7 +4,7 @@ use std::rc::Rc;
 use super::plane::{ALARMS, Action, CALLER, STATUS, State};
 use super::sealing::{marks_in, window_end};
 use super::steps::{Step, errno, links, syncs};
-use super::{COPY, Case, listing};
+use super::{COPY, Case, listing, text_of};
 use crate::host_stop_support::free_lock;
 
 fn panic_in_the_sync_after(case: &Case, name: &'static str) {
@@ -179,14 +179,21 @@ fn a_stall_before_the_requests_wall_reading_moves_no_end_of_the_window() {
         stall_before_the_requests_wall_reading(&case, stall);
         assert_eq!(case.run(), 0, "{stall}: {}", case.output());
 
-        let mut case = Case::new("window-stall-early");
-        case.plane.borrow_mut().transition_offset = -7;
-        stall_before_the_requests_wall_reading(&case, stall);
-        case.assert_aborted(
-            "stop-not-shown",
-            &["roles", "stop", "abort"],
-            None,
-            Some("does not show the request"),
-        );
+        for outside in [-7, 6] {
+            let mut case = Case::new("window-stall-outside");
+            case.plane.borrow_mut().transition_offset = outside;
+            stall_before_the_requests_wall_reading(&case, stall);
+            let found = case.assert_aborted(
+                "stop-not-shown",
+                &["roles", "stop", "abort"],
+                None,
+                Some("does not show the request"),
+            );
+            assert_eq!(
+                text_of(&found["abort"], "cause"),
+                "stop-not-shown",
+                "{stall} {outside}"
+            );
+        }
     }
 }
