@@ -188,6 +188,12 @@ pub enum SuccessionRefusal {
     Rezoned(Host),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Follows {
+    Repeats,
+    Succeeds,
+}
+
 impl DerivedKey {
     fn bytes(&self) -> [u8; 32] {
         match self {
@@ -670,6 +676,13 @@ impl Directory<ReconcilerProjection> {
                 keys.same_report_key(&held.keys, entry.host)
                     && keys.same_request_key(&held.keys, entry.host)
             })
+    }
+
+    pub fn follows(&self, held: &Self) -> Result<Follows, SuccessionRefusal> {
+        if self.repeats(held) {
+            return Ok(Follows::Repeats);
+        }
+        self.succeeds(held).map(|()| Follows::Succeeds)
     }
 
     pub fn rekeyed(&self, prior: &Self) -> Vec<Host> {

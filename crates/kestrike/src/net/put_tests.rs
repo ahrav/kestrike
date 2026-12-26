@@ -670,13 +670,26 @@ mod scope {
             self,
             storage: &'s Storage<TestPlatform>,
         ) -> Device<'s, 'm> {
+            self.device_unformatted_under(storage, ServingAuthority::fixture())
+        }
+
+        /// [`device_unformatted`](Self::device_unformatted) under
+        /// `authority`: the call polls nothing, so a volume whose authority
+        /// starts ahead of the fencing boundary stays there at least until
+        /// later polls of the volume, direct or through an owner, run the
+        /// attach gate. Its control is registered.
+        pub(crate) fn device_unformatted_under<'s>(
+            self,
+            storage: &'s Storage<TestPlatform>,
+            authority: ServingAuthority,
+        ) -> Device<'s, 'm> {
             let (disk, control) = device_with(7, BUFFER);
             let volume = Volume::attach(
                 storage,
                 self.arena,
                 disk,
                 ScriptedClock::trusted(),
-                ServingAuthority::fixture(),
+                authority,
                 DEPTH,
                 TICK,
                 &mut EngineBudget::new(1 << 24),

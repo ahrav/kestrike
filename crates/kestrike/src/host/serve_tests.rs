@@ -1422,6 +1422,104 @@ fn retirement_over(foreign: MetadataOutcome) {
     );
 }
 
+#[test]
+fn only_a_standing_authority_over_another_or_a_blank_device_parks_and_publishes_that_outcome() {
+    use crate::failover::report::tests::authority;
+    use crate::failover::report::{Ended, Metadata, Phase, RecordedRole, VolumeEntry};
+    use crate::failover::serving::{Cause, State};
+    use crate::host::Refusal;
+    use crate::host::link::tests::run;
+    use crate::host::recover::device_status;
+    use crate::storage::{AuthorityReport, Basis, LoadRefusal, Slot};
+    let fixed = crate::host::recover_tests::inputs();
+    let key = (fixed.holder(), fixed.shard(), run(2));
+    let tenure = Target::of(&fresh_tests::shard_record(3));
+    let (slot, version) = (Slot::B, 0x8003);
+    let outcomes = [
+        (MetadataOutcome::OtherDevice, Some(Metadata::OtherDevice)),
+        (MetadataOutcome::BlankDevice, Some(Metadata::BlankDevice)),
+        (MetadataOutcome::Bootstrapping, None),
+        (MetadataOutcome::Unformatted, None),
+        (MetadataOutcome::Open, None),
+        (MetadataOutcome::SlotUnreadable { slot }, None),
+        (MetadataOutcome::Unsupported { slot, version }, None),
+        (MetadataOutcome::ForeignFormat { slot, version }, None),
+        (MetadataOutcome::FormatMismatch, None),
+        (MetadataOutcome::TiedRoots, None),
+        (MetadataOutcome::StaleSession, None),
+        (MetadataOutcome::EntropyUnavailable, None),
+        (MetadataOutcome::MetadataFailed, None),
+        (MetadataOutcome::Collided, None),
+        (MetadataOutcome::Unloadable(LoadRefusal::Unreadable), None),
+    ];
+    let flip = Target {
+        attempts: 4,
+        ..tenure
+    };
+    let report = |state, flip| AuthorityReport {
+        basis: Some(Basis::Record),
+        flip,
+        ..authority(state, 6, None)
+    };
+    for (outcome, read) in outcomes {
+        for state in [
+            State::PreBoundary,
+            State::Recovering,
+            State::Withdrawn,
+            State::Closed,
+        ] {
+            let stands = matches!(state, State::PreBoundary | State::Recovering);
+            let exit = short_of_live(&report(state, None), outcome, tenure);
+            let row = format!("{outcome:?} under {state:?}");
+            let Some(metadata) = read.filter(|_| stands) else {
+                assert!(!matches!(exit, Exit::Refused(_)), "{row}: {exit:?}");
+                assert_eq!(device_status(key, &exit), None, "{row}");
+                continue;
+            };
+            assert_eq!(
+                exit,
+                Exit::Refused(Refusal::Device { outcome, tenure }),
+                "{row}"
+            );
+            assert!(exit.parks(), "{row}");
+            let status = device_status(key, &exit).expect("a parked status");
+            let epoch = crate::net::ownership::ActivatedEpoch::new(6);
+            let entry = VolumeEntry {
+                role: Some(RecordedRole::Owner),
+                tenure: epoch.map(|epoch| (tenure.generation, epoch)),
+                metadata: Some(metadata),
+                phase: Some(Phase::Parked),
+                ended: Some(Ended::Refused),
+                ..VolumeEntry::unobserved(fixed.holder().volume, fixed.shard())
+            };
+            assert_eq!(status.entry, Some(entry), "{row}");
+            assert_eq!(
+                (status.phase, status.ended, status.tenure, status.target),
+                (Phase::Parked, Some(Ended::Refused), None, Some(tenure)),
+                "{row}"
+            );
+        }
+        let withdrawn = AuthorityReport {
+            withdrawal: Some(Cause::ForceDetach),
+            ..report(State::Withdrawn, Some(flip))
+        };
+        assert_eq!(
+            short_of_live(&withdrawn, outcome, tenure),
+            Exit::Retire(flip),
+            "{outcome:?}: a withdrawal's flip request ranks ahead"
+        );
+    }
+    let unbumped = Target {
+        attempts: 0,
+        ..tenure
+    };
+    let ahead = Exit::Refused(Refusal::Device {
+        outcome: MetadataOutcome::OtherDevice,
+        tenure: unbumped,
+    });
+    assert_eq!(device_status(key, &ahead), None, "E = 0 names no tenure");
+}
+
 /// A restart's bring-up over a volume an earlier build formatted, driven by `turn` under a serving clock that moves
 /// with the turns, so every owner poll sends a Report. The reservation table names C's recorded pair the holder from
 /// the Report of turn `changed` on, which withdraws the authority with no flip request. Returns each turn's end with

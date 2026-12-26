@@ -22,8 +22,8 @@ use crate::storage::store_tests::OWNER;
 
 use super::actuate::Cell;
 use super::loss::garble;
-use super::observe::{START, id, reconciler};
-use super::single_reach::{attached_pair, judgement, loss_evidence};
+use super::observe::{START, id, owner_of, reconciler};
+use super::single_reach::{attached_pair, judgement};
 use super::survey::{Scene, bounds_with, owner_entry, records};
 
 type Picks = Vec<Result<DiskEntry, NoDisk>>;
@@ -433,6 +433,7 @@ fn the_create_takes_the_disk_picked_for_an_attached_shard_and_the_next_pick_give
     let neighbors = disk(6, "vol-0f1", NEEDED);
     let ticks = 3;
     let mut cell = attached_pair(ticks);
+    cell.lose(owner_of(1, 6).get());
     list(&mut cell, &[free, neighbors]);
     let made = reconciler(cell.store()).provision_for(id(2), neighbors.volume, layout());
     made.unwrap();
@@ -440,7 +441,8 @@ fn the_create_takes_the_disk_picked_for_an_attached_shard_and_the_next_pick_give
     for _ in 1..ticks {
         survey = cell.tick().0;
     }
-    let (record, evidence) = loss_evidence(&survey, ticks).unwrap();
+    let evidence = cell.zone.evidence(&survey, id(1)).unwrap();
+    let record = cell.shard(1);
     let gate = StandbyGate::qualified();
     let claimed = cell.zone.reconciler.claim(&gate, id(1), &evidence);
     let receipt = claimed.unwrap().unwrap().into_value();

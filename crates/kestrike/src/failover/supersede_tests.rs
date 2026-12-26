@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::flip::{FlipRefusal, superseded};
-use super::loss::tests::single_reach::{committed, lost_alone, single};
+use super::loss::tests::single_reach::{self as evidence_of, committed, single};
 use super::loss::tests::{Plant, with_plant};
 use super::loss::{
     CreateError, Evidence, JudgedTenure, ListedLayout, Phase, Provider, Receipt,
@@ -265,11 +265,8 @@ fn receipt_at(store: &Shared, at: Shard) -> Option<Receipt> {
 
 fn lost(record: &ShardRecord) -> Evidence {
     match record.reach {
-        Reach::Instance => Evidence::instance(
-            record.binding.expect("premise: a bound tenure"),
-            InstanceState::Terminated,
-        ),
-        Reach::Attached | Reach::Shared => lost_alone(record),
+        Reach::Instance => evidence_of::ended(record),
+        Reach::Attached | Reach::Shared => evidence_of::opened(record),
     }
 }
 
@@ -1358,7 +1355,7 @@ fn a_caller_paused_at_each_request_changes_nothing_of_a_later_generation() {
                 finish(&zone, from);
                 started(&store, b"incarn-9");
                 let gate = StandbyGate::qualified();
-                let ended = Evidence::instance(binding(b"incarn-9"), InstanceState::Terminated);
+                let ended = evidence_of::ended(&shard_at(&store, shard()));
                 let claimed = reconciler(&store).claim(&gate, shard(), &ended);
                 assert!(matches!(claimed, Ok(Some(_))), "{claimed:?}");
                 started(&store, b"incarn-0");
@@ -1942,8 +1939,8 @@ fn over<S: Store>(store: S) -> Reconciler<S, MemLog> {
     Reconciler::new(Client::open(store, MemLog::default()).unwrap())
 }
 
-fn ended(execution: &[u8; 8]) -> Evidence {
-    Evidence::instance(binding(execution), InstanceState::Terminated)
+fn ended(store: &Shared) -> Evidence {
+    evidence_of::ended(&shard_at(store, shard()))
 }
 
 #[test]
@@ -1965,7 +1962,8 @@ fn of_two_deciders_on_one_read_version_one_commits_and_the_loser_rereads_and_ret
     assert_eq!(stored(&store).1, expected(&read, disk));
     let mut loser = reconciler(&store);
     assert_eq!(loser.supersede(&gate, shard()), Err(ReconcileError::Stale));
-    assert_eq!(loser.claim(&gate, shard(), &ended(b"incarn-7")), Ok(None));
+    let stale = evidence_of::ended(&read);
+    assert_eq!(loser.claim(&gate, shard(), &stale), Ok(None));
     assert_eq!(commits(&store), before + 1);
 }
 
@@ -1976,7 +1974,7 @@ fn a_decider_behind_the_returning_owner_s_bump_rereads_and_retains_on_the_new_bi
     let read = stored(&store).1;
     started(&store, b"incarn-8");
     let recorder = Recorder::new(&store);
-    let claimed = recorded(&recorder).claim(&gate, shard(), &ended(b"incarn-7"));
+    let claimed = recorded(&recorder).claim(&gate, shard(), &evidence_of::ended(&read));
     assert_eq!(claimed, Ok(None));
     assert_eq!(requests(&recorder), [(false, Key::Shard(shard()))]);
     let now = stored(&store).1;
@@ -2004,9 +2002,7 @@ fn a_returning_owner_s_bump_behind_the_successor_write_mints_nothing_and_issues_
         ..successor("vol-0c")
     };
     let mut script = Script::new(restart_fixture::own()).on("ready", move || {
-        let evidence =
-            Evidence::opened(MetadataOutcome::BlankDevice, held.label, Target::of(&held));
-        let won = replace(&writer, &evidence.unwrap(), next);
+        let won = replace(&writer, &evidence_of::opened(&held), next);
         assert!(matches!(won, Ok(Some(_))), "{won:?}");
     });
     let refused = restart_for(restart_fixture::restart().holder, instance())
@@ -2041,8 +2037,7 @@ fn a_returning_holder_of_the_superseded_volume_issues_no_device_command() {
         host: held.owner,
         ..successor("vol-0c")
     };
-    let evidence = Evidence::opened(MetadataOutcome::BlankDevice, held.label, Target::of(&held));
-    let won = replace(&store, &evidence.unwrap(), next);
+    let won = replace(&store, &evidence_of::opened(&held), next);
     assert!(matches!(won, Ok(Some(_))), "{won:?}");
     let written = commits(&store);
     let holder = restart_fixture::restart().holder;
@@ -2073,21 +2068,14 @@ fn a_shared_record_retains_under_every_evidence_form_and_writes_nothing() {
         })
         .unwrap();
     let record = stored(&store).1;
-    let committed = ShardRecord {
-        label: Some(committed()),
-        ..record
-    };
+    let judged = populated(Reach::Instance);
+    assert_eq!(
+        (judged.shard, judged.generation, judged.active),
+        (record.shard, record.generation, record.active),
+        "premise: the evidence names the shared record's shard, generation and volume"
+    );
     let recorder = Recorder::new(&store);
-    for evidence in [
-        Evidence::opened(
-            MetadataOutcome::BlankDevice,
-            committed.label,
-            Target::of(&record),
-        )
-        .unwrap(),
-        ended(b"incarn-7"),
-        lost_alone(&record),
-    ] {
+    for evidence in [evidence_of::opened(&judged), evidence_of::ended(&judged)] {
         let claimed = recorded(&recorder).claim(&gate, shard(), &evidence);
         assert_eq!(claimed, Ok(None));
         assert_eq!(requests(&recorder), [(false, Key::Shard(shard()))]);
@@ -2103,7 +2091,7 @@ fn a_lost_volume_starts_the_next_generation_on_attached_reach_and_a_decider_behi
     let read = stored(&store).1;
     started(&store, b"incarn-8");
     let before = all_commits(&store);
-    let stale = reconciler(&store).claim(&gate, shard(), &lost_alone(&read));
+    let stale = reconciler(&store).claim(&gate, shard(), &evidence_of::failed(&read, 0));
     assert_eq!(
         stale,
         Ok(None),
@@ -2111,9 +2099,52 @@ fn a_lost_volume_starts_the_next_generation_on_attached_reach_and_a_decider_behi
     );
     assert_eq!(all_commits(&store), before);
     let bumped = stored(&store).1;
-    let moved = replace(&store, &lost_alone(&bumped), disk);
+    let moved = replace(&store, &evidence_of::failed(&bumped, 0), disk);
     assert!(matches!(moved, Ok(Some(_))), "{moved:?}");
     assert_eq!(stored(&store).1, expected(&bumped, disk));
+}
+
+#[test]
+fn a_volume_lost_beside_another_is_claimed_held_and_goes_on_behind_the_operator_s_release() {
+    let gate = StandbyGate::qualified();
+    let disk = successor("vol-0c");
+    for claimed_ahead in [false, true] {
+        let store = world(Reach::Attached);
+        let read = stored(&store).1;
+        let mut steps = reconciler(&store);
+        if claimed_ahead {
+            let alone = steps.claim(&gate, shard(), &evidence_of::failed(&read, 0));
+            assert!(!alone.unwrap().unwrap().value().held, "premise");
+        }
+        let beside = evidence_of::failed(&read, 1);
+        for call in ["the claim", "its repeat"] {
+            let held = steps.claim(&gate, shard(), &beside).unwrap().unwrap();
+            let held = held.value();
+            assert_eq!(
+                (held.held, held.released, held.phase, held.judged),
+                (true, false, Phase::Open, Some(judged(&read))),
+                "{call}"
+            );
+        }
+        let before = all_commits(&store);
+        let created =
+            steps.create_replacement(&gate, shard(), 0, &mut Pick(&zone(&store, &[disk])));
+        assert_eq!(created.map(drop), Err(ReconcileError::Held));
+        assert_eq!(
+            all_commits(&store),
+            before,
+            "a held receipt creates nothing"
+        );
+
+        let request = receipt_at(&store, shard()).unwrap().request;
+        let release = super::reconcile::OperatorRelease::diagnosed();
+        steps.release_hold(&release, request).unwrap();
+        let again = steps.claim(&gate, shard(), &beside).unwrap().unwrap();
+        assert!(!again.value().held, "a released receipt stays released");
+        let moved = replace(&store, &beside, disk);
+        assert!(matches!(moved, Ok(Some(_))), "{moved:?}");
+        assert_eq!(stored(&store).1, expected(&read, disk));
+    }
 }
 
 #[test]
@@ -2129,7 +2160,7 @@ fn the_step_ends_exhausted_at_the_last_generation_with_no_write() {
     let store = world(Reach::Instance);
     rewrite::<ShardRecord>(&store, Key::Shard(shard()), |_| last);
     let before = all_commits(&store);
-    let claimed = reconciler(&store).claim(&gate, shard(), &ended(b"incarn-7"));
+    let claimed = reconciler(&store).claim(&gate, shard(), &ended(&store));
     assert_eq!(claimed, Err(ReconcileError::Exhausted));
     assert_eq!(all_commits(&store), before);
 }
@@ -2177,6 +2208,7 @@ fn an_unknown_successor_write_behind_the_owner_s_bump_retains_and_creates_nothin
     for arm in [Arm::Hold, Arm::Failure { commit: false }] {
         let store = world(Reach::Instance);
         raised(&store, successor("vol-0c"));
+        let earlier = ended(&store);
         let before = commits(&store);
         let owner = store.clone();
         let hook = hooked(&store, Key::Shard(shard()), Point::BeforeWrite, move || {
@@ -2191,7 +2223,7 @@ fn an_unknown_successor_write_behind_the_owner_s_bump_retains_and_creates_nothin
         };
         assert_eq!(store.release(), parked, "{arm:?}");
         assert_eq!(commits(&store), before + 1, "{arm:?}: the bump alone");
-        let claimed = reconciler(&store).claim(&gate, shard(), &ended(b"incarn-7"));
+        let claimed = reconciler(&store).claim(&gate, shard(), &earlier);
         assert_eq!(claimed, Ok(None), "{arm:?}");
         assert_eq!(stored(&store).1.binding, Some(binding(b"incarn-8")));
     }
@@ -2209,7 +2241,7 @@ fn starts_nothing(layout: Layout, refusal: LayoutRefusal) {
     sized(&store, layout);
     let before = all_commits(&store);
     let recorder = Recorder::new(&store);
-    let claimed = recorded(&recorder).claim(&gate, shard(), &ended(b"incarn-7"));
+    let claimed = recorded(&recorder).claim(&gate, shard(), &ended(&store));
     assert_eq!(claimed, Err(ReconcileError::Layout(refusal)), "{layout:?}");
     assert!(requests(&recorder).iter().all(|(writes, _)| !writes));
     assert_eq!(all_commits(&store), before, "{layout:?}");
@@ -2232,7 +2264,7 @@ fn the_step_refuses_a_layout_prefix_that_leaves_fewer_than_two_payload_units_bef
         ..layout()
     };
     sized(&store, widest);
-    let claimed = reconciler(&store).claim(&gate, shard(), &ended(b"incarn-7"));
+    let claimed = reconciler(&store).claim(&gate, shard(), &ended(&store));
     assert_eq!(claimed.unwrap().unwrap().value().layout, widest);
 }
 
@@ -2273,7 +2305,7 @@ fn the_step_starts_a_successor_whose_layout_holds_one_delta_block() {
     assert_eq!(super::records::delta_blocks(&least), 1);
     sized(&store, least);
     let gate = StandbyGate::qualified();
-    let claimed = reconciler(&store).claim(&gate, shard(), &ended(b"incarn-7"));
+    let claimed = reconciler(&store).claim(&gate, shard(), &ended(&store));
     assert_eq!(claimed.unwrap().unwrap().value().layout, least);
 }
 
@@ -2364,7 +2396,7 @@ fn a_rerun_refuses_a_provisioning_volume_record_that_a_receipt_s_create_named_fo
     created_for_another_shard(&store, disk);
     let mut steps = reconciler(&store);
     steps
-        .claim(&gate, shard(), &ended(b"incarn-7"))
+        .claim(&gate, shard(), &ended(&store))
         .unwrap()
         .unwrap();
     let held = volume_now(&store, disk.volume);
@@ -2493,7 +2525,7 @@ fn every_entry_refuses_a_format_7_shard_record_ahead_of_its_first_write() {
         let recorder = Recorder::new(&store);
         let mut steps = recorded(&recorder);
         let refused = Err(ReconcileError::Conflict);
-        let claimed = steps.claim(&gate, shard(), &ended(b"incarn-7"));
+        let claimed = steps.claim(&gate, shard(), &ended(&store));
         assert_eq!(claimed.map(drop), refused, "{phase:?}");
         let mut pick = Pick(&zone(&store, std::slice::from_ref(&disk)));
         for others in [0, 1] {

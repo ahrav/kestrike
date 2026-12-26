@@ -33,20 +33,17 @@ pub(super) struct Run {
     pub(super) requests_after: usize,
     pub(super) last_read: Option<(u64, bool)>,
     pub(super) outage_end: u64,
-    pub(super) start_held: bool,
     pub(super) moved: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy)]
 struct Stepping {
-    enroll: bool,
     write_latency: u64,
     outage: u64,
     moved: bool,
 }
 
 const STEPPED: Stepping = Stepping {
-    enroll: true,
     write_latency: 0,
     outage: 0,
     moved: false,
@@ -89,9 +86,7 @@ fn bring_up_stepped(
     tenure.authority = tenure
         .authority
         .labeled(crate::host::recover::labeled(read.value()));
-    tenure.enrolled = stepping
-        .enroll
-        .then_some(crate::host::recover::Enrollment::planted(read));
+    tenure.enrolled = Some(crate::host::recover::Enrollment::planted(read));
     let mut client = world.client();
     let mut renewal = Renewal::new(&mut client);
     world.timed.write_latency.set(stepping.write_latency);
@@ -112,30 +107,7 @@ fn bring_up_stepped(
     );
     let mut owner = match started {
         Ok(owner) => owner,
-        Err(unbrought) => {
-            let crate::host::serve::Unbrought { exit, custody, .. } = *unbrought;
-            let crate::host::serve::Custody::Owner(owner) = custody else {
-                panic!("the start ended {exit:?}")
-            };
-            return Run {
-                rising: Rising::Short(exit),
-                outcome: owner.volume_metadata_outcome(),
-                format: owner.volume_format_id(),
-                label: shard_now(&world.store).1.label,
-                writes: control.accepted(Operation::Write),
-                readiness: owner.readiness(),
-                live_on_commit: false,
-                from_commit: Vec::new(),
-                commits_after: 0,
-                unanswered_after: 0,
-                write_requests: world.timed.writes.get() - requested,
-                requests_after: 0,
-                last_read: None,
-                outage_end: 0,
-                start_held: true,
-                moved: None,
-            };
-        }
+        Err(unbrought) => panic!("the start ended {:?}", unbrought.exit),
     };
     let outage = stepping.outage;
     let moved = stepping.moved;
@@ -218,7 +190,6 @@ fn rise_moving(
                 requests_after: commits_at.map_or(0, |_| world.timed.writes.get() - requests_at),
                 last_read: world.timed.reads.borrow().last().copied(),
                 outage_end: world.timed.outage.get().1,
-                start_held: false,
                 from_commit,
                 write_requests: world.timed.writes.get(),
                 moved: moved_at.map(|(at, sent)| (commits() - at, world.timed.writes.get() - sent)),
@@ -270,12 +241,20 @@ fn other_device_refused(held: Option<Label>) {
     let other = other_device();
     let run = unchanged(&other, || bring_up_over(&other, held, &[]));
     assert_eq!(run.outcome, MetadataOutcome::OtherDevice, "{held:?}");
-    assert!(held_short(&run), "{held:?}: {run:?}");
+    assert!(device_refused(&run), "{held:?}: {run:?}");
     assert_eq!(run.label, held, "a refusal writes no label");
 }
 
 pub(super) fn held_short(run: &Run) -> bool {
     held(run) && run.readiness != Readiness::Live
+}
+
+pub(super) fn device_refused(run: &Run) -> bool {
+    let Rising::Short(Exit::Refused(crate::host::Refusal::Device { outcome, .. })) = &run.rising
+    else {
+        return false;
+    };
+    *outcome == run.outcome && run.readiness != Readiness::Live
 }
 
 #[test]
@@ -369,26 +348,6 @@ fn a_refused_or_unanswered_pending_write_holds_with_no_device_write() {
         let rerun = bring_up_after(&device, (None, 1), &[]);
         enrolled(&rerun);
     }
-}
-
-#[test]
-fn a_stepped_bring_up_with_no_enrolled_read_holds_before_any_device_write() {
-    let stepping = Stepping {
-        enroll: false,
-        ..STEPPED
-    };
-    let device = media(MEDIA);
-    let run = unchanged(&device, || {
-        bring_up_stepped(&device, (None, 0), &[], stepping)
-    });
-    assert!(held_short(&run), "{run:?}");
-    assert!(run.start_held, "the start itself holds the tenure");
-    assert_eq!(run.label, None, "no label write reaches the store");
-    assert_eq!(
-        run.outcome,
-        MetadataOutcome::Bootstrapping,
-        "premise: a caller that hands the start a store handle and no read is held before the first poll"
-    );
 }
 
 #[test]
@@ -612,82 +571,196 @@ fn a_bring_up_enrolls_no_read_of_another_tenure_and_holds_before_any_device_writ
     );
 }
 
-#[test]
-fn a_labeled_start_handed_no_store_handle_holds_before_any_device_write() {
+#[derive(Debug, PartialEq, Eq)]
+struct Unstarted {
+    exit: Exit,
+    driver: bool,
+    issued: bool,
+    commands: usize,
+    unchanged: bool,
+    requests: usize,
+    label: Option<Label>,
+    enrolled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Handle {
+    Absent,
+    Fresh,
+    Planted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Read {
+    Absent,
+    Named,
+    Misbound,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Behind {
+    Attach,
+    IssuedFacade,
+    RefusedShape,
+}
+
+fn unstarted(
+    state: Option<LabelState>,
+    (handle, read): (Handle, Read),
+    behind: Behind,
+) -> (Unstarted, Option<Label>, crate::failover::retire::Target) {
     let (own_roots, id) = formatted();
-    for state in [Some(LabelState::Pending), Some(LabelState::Committed), None] {
-        let held = state.and_then(|state| label(state, id));
-        let device = match state {
-            Some(_) => cut_with(&own_roots, None),
-            None => media(MEDIA),
-        };
-        let world = World::new();
-        crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
-            label: held,
-            attempts: 1,
-            ..record
-        });
-        let arena = arena_with(16, 9);
-        let (disk, control) = sim_attached(config_for(7), Rc::clone(&device), facts(BUFFER));
-        let mut tenure: Tenure<'_, _, _> =
-            tenure_over(&world, &arena, disk, &control, own(), false);
-        let (_, named) = shard_now(&world.store);
-        tenure.authority = tenure
-            .authority
-            .labeled(crate::host::recover::labeled(&named));
-        tenure.enrolled = Some(crate::host::recover::Enrollment::planted(
+    let held = state.and_then(|state| label(state, id));
+    let device = match state {
+        Some(_) => cut_with(&own_roots, None),
+        None => media(MEDIA),
+    };
+    let world = World::new();
+    crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
+        label: held,
+        attempts: 1,
+        ..record
+    });
+    let arena = arena_with(16, 9);
+    let (disk, control) = sim_attached(config_for(7), Rc::clone(&device), facts(BUFFER));
+    let mut tenure: Tenure<'_, _, _> = tenure_over(&world, &arena, disk, &control, own(), false);
+    let (_, named) = shard_now(&world.store);
+    tenure.authority = tenure
+        .authority
+        .labeled(crate::host::recover::labeled(&named));
+    let target = crate::failover::retire::Target {
+        generation: named.generation,
+        owner: named.owner,
+        attempts: named.attempts,
+    };
+    let named_read = || {
+        crate::host::recover::Enrollment::planted(
             crate::storage::store_tests::client(&world.store)
                 .read::<ShardRecord>(key())
                 .expect("the tenure's record"),
-        ));
-        let requests = world.timed.writes.get();
-        let mut client = world.client();
-        let mut renewal = Renewal::new(&mut client);
-        let storage = storage(1);
-        let wire = Wire::new();
-        let receive = wire.pool();
-        let mut budget = EngineBudget::new(1 << 26);
-        let gate = HostGate::qualified();
-        let before = device.borrow().clone();
-        let started = start_up(
-            &gate,
-            tenure,
-            attachment(&storage),
-            endpoint(&wire, &receive),
-            &mut budget,
-            None,
-        );
-        let start_held = started.is_err();
-        let rising = match started {
-            Err(unbrought) => Rising::Short(unbrought.exit.clone()),
-            Ok(mut owner) => {
-                inline(|| rise_to_end(&mut owner, &control, &gate, &mut renewal, &world)).rising
-            }
-        };
-        assert!(start_held, "{state:?}: the start itself holds the tenure");
+        )
+    };
+    tenure.enrolled = match read {
+        Read::Absent => None,
+        Read::Named => Some(named_read()),
+        Read::Misbound => {
+            let other = ShardRecord {
+                active: crate::failover::records::VolumeId::new("vol-0fedcba9876543210").unwrap(),
+                ..named
+            };
+            let planted = crate::storage::store_tests::planted(&other);
+            Some(crate::host::recover::Enrollment::planted(
+                crate::storage::store_tests::client(&planted)
+                    .read::<ShardRecord>(crate::storage::store::Key::Shard(other.shard))
+                    .expect("the misbound read"),
+            ))
+        }
+    };
+    let requests = world.timed.writes.get();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    if handle == Handle::Planted {
+        renewal.enroll(Some(named_read()));
+    }
+    let storage = storage(1);
+    let _facade = (behind == Behind::IssuedFacade).then(|| storage.issue_cache());
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let gate = match behind {
+        Behind::RefusedShape => HostGate::serving(),
+        Behind::Attach | Behind::IssuedFacade => HostGate::qualified(),
+    };
+    let attachment = match behind {
+        Behind::RefusedShape => crate::host::serve::Attachment {
+            depth: 1,
+            ..attachment(&storage)
+        },
+        Behind::Attach | Behind::IssuedFacade => attachment(&storage),
+    };
+    let before = device.borrow().clone();
+    let started = start_up(
+        &gate,
+        tenure,
+        attachment,
+        endpoint(&wire, &receive),
+        &mut budget,
+        (handle != Handle::Absent).then_some(&mut renewal),
+    );
+    let unbrought = started.map(drop).expect_err("the start ends the tenure");
+    let left = Unstarted {
+        exit: unbrought.exit.clone(),
+        driver: matches!(
+            unbrought.custody,
+            crate::host::serve::Custody::Driver { .. }
+        ),
+        issued: storage.is_issued(),
+        commands: control.accepted(Operation::Read) + control.accepted(Operation::Write),
+        unchanged: *device.borrow() == before,
+        requests: world.timed.writes.get() - requests,
+        label: shard_now(&world.store).1.label,
+        enrolled: renewal.enrolled().is_some(),
+    };
+    (left, held, target)
+}
+
+fn held_ahead_of(state: Option<LabelState>, handed: (Handle, Read), behind: Behind) {
+    let (left, label, recovery) = unstarted(state, handed, behind);
+    assert_eq!(
+        left,
+        Unstarted {
+            exit: Exit::Held { recovery },
+            driver: true,
+            issued: behind == Behind::IssuedFacade,
+            commands: 0,
+            unchanged: true,
+            requests: 0,
+            label,
+            enrolled: false,
+        },
+        "{state:?}, {handed:?}, {behind:?}: the start holds at the tenure's target with the driver in its custody, the facade as it stood, no device command, no store write and no read on its handle"
+    );
+}
+
+fn held_ahead_of_the_attach(state: Option<LabelState>, handed: (Handle, Read)) {
+    held_ahead_of(state, handed, Behind::Attach);
+}
+
+#[test]
+fn a_stepped_bring_up_with_no_enrolled_read_holds_before_any_device_write() {
+    for state in [None, Some(LabelState::Pending), Some(LabelState::Committed)] {
+        held_ahead_of_the_attach(state, (Handle::Fresh, Read::Absent));
+        held_ahead_of_the_attach(state, (Handle::Fresh, Read::Misbound));
+        held_ahead_of_the_attach(state, (Handle::Planted, Read::Absent));
+    }
+}
+
+#[test]
+fn a_labeled_start_handed_no_store_handle_holds_before_any_device_write() {
+    for state in [Some(LabelState::Pending), Some(LabelState::Committed), None] {
+        for read in [Read::Named, Read::Absent] {
+            held_ahead_of_the_attach(state, (Handle::Absent, read));
+        }
+    }
+}
+
+#[test]
+fn an_unenrolled_labeled_start_holds_ahead_of_an_issued_facade_and_of_a_refused_shape() {
+    let state = Some(LabelState::Committed);
+    for (behind, fault) in [
+        (
+            Behind::IssuedFacade,
+            "storage: the facade is already issued",
+        ),
+        (Behind::RefusedShape, "attach shape: "),
+    ] {
+        let (enrolled, ..) = unstarted(state, (Handle::Fresh, Read::Named), behind);
         assert!(
-            matches!(rising, Rising::Short(Exit::Held { .. })),
-            "{state:?}: {rising:?}"
+            matches!(&enrolled.exit, Exit::Fault(text) if text.starts_with(fault)),
+            "{behind:?}: control: an enrolled start is refused there: {:?}",
+            enrolled.exit
         );
-        assert_eq!(
-            control.accepted(Operation::Write),
-            0,
-            "{state:?}: no device write"
-        );
-        assert!(
-            *device.borrow() == before,
-            "{state:?}: the device is unchanged"
-        );
-        assert_eq!(
-            world.timed.writes.get(),
-            requests,
-            "{state:?}: the store receives no write request"
-        );
-        assert_eq!(
-            shard_now(&world.store).1.label,
-            held,
-            "{state:?}: the label stands"
-        );
+        held_ahead_of(state, (Handle::Fresh, Read::Absent), behind);
     }
 }
 
@@ -936,11 +1009,11 @@ fn commit_label_holds_a_pending_label_on_a_handle_with_no_enrolled_read() {
     let mut fresh = Renewal::new(&mut other);
     let unenrolled = super::super::commit_label(&mut owner, Some(&mut fresh));
     let handless = super::super::commit_label(&mut owner, None);
-    assert!(
-        matches!(unenrolled, Err(Exit::Held { .. })),
-        "{unenrolled:?}"
-    );
-    assert!(matches!(handless, Err(Exit::Held { .. })), "{handless:?}");
+    let held = Err(Exit::Held {
+        recovery: owner.tenure().target(),
+    });
+    assert_eq!(unenrolled, held, "a handle with no enrolled read");
+    assert_eq!(handless, held, "no handle");
     let named = shard_now(&world.store).1;
     let later = ShardRecord {
         attempts: named.attempts + 1,
@@ -961,9 +1034,9 @@ fn commit_label_holds_a_pending_label_on_a_handle_with_no_enrolled_read() {
         "premise: the later tenure's committed label carries the volume's own format ID"
     );
     let foreign = super::super::commit_label(&mut owner, Some(&mut elsewhere));
-    assert!(
-        matches!(foreign, Err(Exit::Held { .. })),
-        "a handle enrolled on a later tenure's committed label holds: {foreign:?}"
+    assert_eq!(
+        foreign, held,
+        "a handle enrolled on a later tenure's committed label holds at the owner's own tenure"
     );
     assert_eq!(
         world.timed.writes.get(),
@@ -1022,7 +1095,7 @@ fn each_device_at_the_cut(own: &Media, held: Option<Label>, own_ends: impl Fn(&R
                 blank.writes, 0,
                 "a blank device under a committed label is refused unwritten"
             );
-            assert!(held_short(&blank), "{blank:?}");
+            assert!(device_refused(&blank), "{blank:?}");
         }
         _ => {
             let id = enrolled(&blank);
@@ -1032,7 +1105,7 @@ fn each_device_at_the_cut(own: &Media, held: Option<Label>, own_ends: impl Fn(&R
     let other = cut_with(own, Some(other_device()));
     let run = unchanged(&other, || bring_up_after(&other, (held, 1), &[]));
     assert_eq!(run.outcome, MetadataOutcome::OtherDevice, "{held:?}");
-    assert!(held_short(&run), "{run:?}");
+    assert!(device_refused(&run), "{run:?}");
     assert_eq!(run.label, held, "a refusal writes no label");
 }
 
@@ -1240,7 +1313,9 @@ fn a_root_at_another_layout_s_position_holds_the_bring_up_short_of_live_with_no_
     ] {
         let run = unchanged(&device, || bring_up_over(&device, held, &[]));
         assert_eq!(run.outcome, ended, "{held:?}");
-        assert!(held_short(&run), "{held:?}: {run:?}");
+        let (holds, parks) = (held_short(&run), device_refused(&run));
+        let other = ended == MetadataOutcome::OtherDevice;
+        assert_eq!((holds, parks), (!other, other), "{held:?}: {run:?}");
         assert_eq!(run.label, held, "the label stays as it stood");
         assert_eq!(run.write_requests, 0, "{held:?}: no label write is issued");
     }
@@ -1631,10 +1706,8 @@ fn a_warm_open_beside_a_root_at_another_layout_s_position_is_refused_with_nothin
         clean.label, stored,
         "premise: the shard record stores the committed label"
     );
-    for (format, ended) in [
-        (FormatId([0x5c; 16]), MetadataOutcome::OtherDevice),
-        (own, MetadataOutcome::FormatMismatch),
-    ] {
+    let ended = MetadataOutcome::FormatMismatch;
+    for format in [FormatId([0x5c; 16]), own] {
         let (run, restored, kept) = warm_run_over(Labeled::Committed(own), |bytes| {
             let root = root_of_unit(16_384, format, 3, crate::storage::Slot::B);
             bytes[16_384..32_768].copy_from_slice(&root);
@@ -1673,7 +1746,7 @@ fn a_warm_open_under_a_committed_label_loads_its_entries_and_a_device_of_another
     assert_eq!(refused.outcome, MetadataOutcome::OtherDevice, "{refused:?}");
     assert_eq!(refused.writes, 0);
     assert_eq!(resident, 0, "a refused device loads nothing");
-    assert!(held_short(&refused));
+    assert!(device_refused(&refused));
     for label in [Labeled::Unlabeled, Labeled::Pending(own)] {
         let (run, resident) = warm_run(label);
         assert_eq!(
@@ -2430,7 +2503,7 @@ fn an_unanswered_label_write_is_rerun_on_the_same_store_as_its_cut_states() {
         let other = other_device();
         let run = unchanged(&other, || rerun(&store, &other));
         assert_eq!(run.outcome, MetadataOutcome::OtherDevice, "{commit}");
-        assert!(held_short(&run), "{commit}: {run:?}");
+        assert!(device_refused(&run), "{commit}: {run:?}");
     }
     for commit in [true, false] {
         let store = single_store();
@@ -2455,14 +2528,14 @@ fn an_unanswered_label_write_is_rerun_on_the_same_store_as_its_cut_states() {
         if commit {
             let run = unchanged(&blank, || rerun(&store, &blank));
             assert_eq!(run.outcome, MetadataOutcome::BlankDevice, "{run:?}");
-            assert!(held_short(&run), "{run:?}");
+            assert!(device_refused(&run), "{run:?}");
         } else {
             assert_ne!(enrolled(&rerun(&store, &blank)), label.id);
         }
         let other = other_device();
         let run = unchanged(&other, || rerun(&store, &other));
         assert_eq!(run.outcome, MetadataOutcome::OtherDevice, "{commit}");
-        assert!(held_short(&run), "{commit}: {run:?}");
+        assert!(device_refused(&run), "{commit}: {run:?}");
     }
     for write in [1, 2] {
         use crate::host::recover_reach_tests::{recovered, tenure};

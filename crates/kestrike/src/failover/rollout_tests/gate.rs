@@ -815,30 +815,29 @@ fn a_sealed_writer_is_admitted_beside_this_build_and_refused_beside_an_atomic_pe
 }
 
 #[test]
-fn a_measure_build_declares_writes_of_the_sealed_root_and_a_product_build_the_atomic_root_alone() {
+fn every_build_declares_writes_of_the_sealed_root_and_is_refused_beside_an_atomic_only_peer_in_both_orders()
+ {
     let current = FormatSet::current();
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
     let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
     let block = Family::RecoveryBlock;
-    let seals = cfg!(feature = "measure");
-    let declared = match seals {
-        true => Versions::both(atomic, sealed),
-        false => product_block(atomic, sealed),
-    };
-    assert_eq!(current.versions(block), declared);
+    assert_eq!(
+        current.versions(block),
+        Versions::both(atomic, sealed),
+        "a row that follows the feature `measure` declares the atomic root alone in a product build"
+    );
     let peer = with_row(current, block, Versions::one(atomic));
-    let beside = |refusal: fn(Family) -> FormatRefusal| match seals {
-        true => Err(refusal(block)),
-        false => Ok(()),
-    };
     assert_eq!(
         compatible(&current, &peer),
-        beside(FormatRefusal::TargetReads)
+        Err(FormatRefusal::TargetReads(block))
     );
     assert_eq!(
         compatible(&peer, &current),
-        beside(FormatRefusal::PresentReads)
+        Err(FormatRefusal::PresentReads(block))
     );
+    let landed = with_row(current, block, product_block(atomic, sealed));
+    assert_eq!(compatible(&current, &landed), Ok(()));
+    assert_eq!(compatible(&landed, &current), Ok(()));
 }
 
 fn checkpoint_builds(current: FormatSet) -> (FormatSet, FormatSet) {
@@ -1100,7 +1099,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             _ => range,
         };
         let range = match family {
-            Family::RecoveryBlock if cfg!(feature = "measure") => reads,
+            Family::RecoveryBlock => reads,
             _ => range,
         };
         assert_eq!(

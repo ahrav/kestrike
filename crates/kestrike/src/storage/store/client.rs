@@ -690,6 +690,15 @@ impl Tracked for VolumeRecord {
         matches!(key, Key::Volume(volume) if *volume == self.volume)
     }
 
+    fn observe(
+        &self,
+        _key: Key,
+        version: Version,
+        mark: &mut Watermark,
+    ) -> Result<bool, Regression> {
+        mark.observe_volume(self.volume, version).map(|()| false)
+    }
+
     /// [`Record::decode`], which a test build counts ([`probe::volume_decodes`]).
     #[cfg(test)]
     fn decoded(bytes: Vec<u8>) -> Result<Self, CodecError> {
@@ -845,7 +854,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     ///
     /// The log's reload error; a log that holds no watermark reports `NotFound`.
     pub fn open(store: S, mut log: L) -> io::Result<Self> {
-        let mark = log.reload()?;
+        let mark = log.reload()?.without_volume_marks();
         Ok(Self {
             store,
             log,
@@ -1553,7 +1562,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                 return Err(StoreError::Unknown);
             }
         };
-        let reused = self.mark.held(key).is_some_and(|held| version <= held);
+        let reused = self.mark.reuses(key, version);
         let expected = match write {
             Write::Create(_) => Some(Version::FIRST),
             Write::Exact { expect, .. } => expect.next(),
@@ -1675,5 +1684,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
 mod successor_control_tests;
 #[cfg(test)]
 pub(super) mod tally_saturation_tests;
+#[cfg(test)]
+mod volume_mark_tests;
 #[cfg(test)]
 mod volume_memo_tests;

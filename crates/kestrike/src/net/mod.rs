@@ -515,8 +515,9 @@ pub use auth::{
     boot_nonce,
 };
 pub use client::{
-    ActiveSession, AdmissionRefusals, Client, ClientConfig, ClientError, ClientMemory, GetRefused,
-    Invalidated, PollReport, PutRefused, SessionObserved, SessionState, route::ShardRoutes,
+    ActiveSession, AdmissionRefusals, Client, ClientConfig, ClientConfigField, ClientError,
+    ClientMemory, GetRefused, Invalidated, PollReport, PutRefused, SessionObserved, SessionState,
+    route::ShardRoutes,
 };
 pub use client_namespace::{
     ClientNamespace, ClientRecord, ClientRequest, ClientRequests, IdentityPressure,
@@ -551,6 +552,7 @@ pub use namespace::{
     Cached, Namespace, Operated, Operation, Refusal as NamespaceRefusal, Route, WireSlot,
 };
 pub(crate) use owner::INVALIDATIONS;
+pub(crate) use owner::events as tick_events;
 pub use owner::{
     Blockers, Bundle, DrainStage, DropReason, Handoff, Keys, Owner, OwnerCharges, OwnerConfig,
     OwnerError, OwnerRekeyError, OwnerReport, POLL_GAP_BUCKETS, Refused, RetainedCensus, Shutdown,

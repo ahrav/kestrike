@@ -331,7 +331,7 @@ use crate::failover::loss::{
 use crate::failover::poll::Holder;
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    AttachmentEvent, CoveragePage, CreationSource, Enrollment, EventKind, Host, LabelState, Layout,
+    AttachmentEvent, CoveragePage, CreationSource, Enrollment, EventKind, Host, Layout,
     LayoutRefusal, Lineage, MAX_EVENTS, Reach, ShardRecord, SuccessorRule, VolumeId, VolumeRecord,
     VolumeState, attachment_key,
 };
@@ -3399,22 +3399,27 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
         let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
         let tenure = record.value();
-        let request = match single_reach(tenure, evidence) {
-            Decision::Provision(request) => request,
-            Decision::Hold(_) => return Err(ReconcileError::Exhausted),
+        let (request, hold) = match single_reach(tenure, evidence) {
+            Decision::Provision(request) => (request, false),
+            Decision::Hold(Some(request)) => (request, true),
+            Decision::Hold(None) => return Err(ReconcileError::Exhausted),
             Decision::Retain => return Ok(None),
         };
         single(tenure)?;
-        let judged = judged_of(tenure);
+        let judged = JudgedTenure::of(tenure);
         let read = self.receipt(shard)?;
         let next = match &read {
             Some(read) if read.value().request == request => {
                 let current = read.value();
+                let latch = hold && !current.released && !current.held;
                 match current.judged {
-                    Some(mark) if mark == judged => return Ok(Some(read.clone())),
-                    Some(mark) if !past(&judged, &mark) => return Err(ReconcileError::Stale),
+                    Some(mark) if mark == judged && !latch => return Ok(Some(read.clone())),
+                    Some(mark) if mark != judged && !past(&judged, &mark) => {
+                        return Err(ReconcileError::Stale);
+                    }
                     Some(_) | None => Receipt {
                         judged: Some(judged),
+                        held: current.held || latch,
                         ..current.clone()
                     },
                 }
@@ -3437,7 +3442,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     layout,
                     attempt: 1,
                     phase: Phase::Open,
-                    held: false,
+                    held: hold,
                     released: false,
                     fence: None,
                     judged: Some(judged),
@@ -4169,18 +4174,10 @@ fn drives(receipt: &Receipt, tenure: &ShardRecord) -> Result<(), ReconcileError>
 
 fn marks(receipt: &Receipt, tenure: &ShardRecord) -> Result<(), ReconcileError> {
     single(tenure)?;
-    let judged = receipt.judged == Some(judged_of(tenure));
+    let judged = receipt.judged == Some(JudgedTenure::of(tenure));
     (judged && next_generation(tenure, receipt.request))
         .then_some(())
         .ok_or(ReconcileError::Stale)
-}
-
-fn judged_of(tenure: &ShardRecord) -> JudgedTenure {
-    JudgedTenure {
-        owner: tenure.owner,
-        attempts: tenure.attempts,
-        committed: (tenure.label).is_some_and(|label| label.state == LabelState::Committed),
-    }
 }
 
 fn past(judged: &JudgedTenure, mark: &JudgedTenure) -> bool {

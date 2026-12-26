@@ -16,10 +16,9 @@
 //!   driver, in [`Custody`], so the caller can stop the driver.
 //! - HOST-LOSS-KEEPS-VOLUME: a bring-up that ends short of `Live` requests a flip only where the tenure's authority
 //!   withdrew with one or the volume shows another build's format to a tenure of shared reach. When the bootstrap
-//!   or the replay ends short of `Live`, a withdrawal that requested a flip yields [`Exit::Retire`] at its target, a
-//!   volume of another build's format yields the exit STORED-FORMAT-RETIRES gives it, and every other outcome
-//!   yields [`Exit::Held`] at the tenure's `(g, owner, E)`. A refused setup step yields [`Exit::Fault`], and a turn
-//!   that unwinds yields [`Rerun::Unwound`].
+//!   or the replay ends short of `Live`, a withdrawal that requested a flip yields [`Exit::Retire`] at its target,
+//!   and a volume of another build's format yields the exit STORED-FORMAT-RETIRES gives it. A refused setup step
+//!   yields [`Exit::Fault`], and a turn that unwinds yields [`Rerun::Unwound`].
 //! - HELD-LOAD: a bring-up that ends [`Exit::Held`] over a warm load that ended refused returns the owner, which
 //!   holds the refusal, the retention account and the read count. [`bring_up`] reads them
 //!   ([`Unbrought::refused_load`]). For a refused warm load with `Exit::Held`, [`bring_up`] builds the final status
@@ -69,7 +68,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::agent::PROGRESS_US;
 use super::cause;
 use super::duties::STATUS_US;
-use super::exit::{Exit, Rerun};
+use super::exit::{Exit, Refusal, Rerun};
 use super::fallback::{Decided, Verdict, verdict};
 use super::gate::HostGate;
 use super::link::{Run, Status, StatusCell};
@@ -315,7 +314,6 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 ///   with [`SINGLE_REACH_FOREIGN`];
 /// - `MetadataOutcome::ForeignFormat` under any other standing authority parks as [`Exit::Retire`] at the tenure's
 ///   `(g, owner, E)` (STORED-FORMAT-RETIRES);
-/// - every other end is [`Exit::Held`] at that tenure.
 ///
 /// When `records` is `None` and `owner.window_basis()` is `Some(Basis::Record)`, `turn_up` returns
 /// `Rising::Short(Exit::Fault(NO_STORE_HANDLE.to_owned()))` before calling `owner.poll(now)`.
@@ -750,10 +748,18 @@ fn short_of_live(authority: &AuthorityReport, metadata: MetadataOutcome, target:
     let stands = !matches!(authority.state, State::Withdrawn | State::Closed);
     let single_reach = authority.basis == Some(crate::storage::Basis::Record);
     let foreign = matches!(metadata, MetadataOutcome::ForeignFormat { .. });
+    let replaced = matches!(
+        metadata,
+        MetadataOutcome::OtherDevice | MetadataOutcome::BlankDevice
+    );
     match authority.flip {
         Some(flip) if authority.state == State::Withdrawn => Exit::Retire(flip),
         _ if stands && foreign && single_reach => Exit::Fault(SINGLE_REACH_FOREIGN.to_owned()),
         _ if stands && foreign => Exit::Retire(target),
+        _ if stands && replaced => Exit::Refused(Refusal::Device {
+            outcome: metadata,
+            tenure: target,
+        }),
         _ => Exit::Held { recovery: target },
     }
 }
@@ -781,9 +787,8 @@ pub const SINGLE_REACH_FOREIGN: &str =
 /// transport's ring read or of the nonce fill inside the owner's start leaves the start-up with its own payload
 /// behind the drop of the bundle, with the volume that took the authority, inside a boundary of that start
 /// ([`Owner::start`]). On every other path the serving clock drops inside its volume's authority, under the same
-/// rule. [`Exit::Held`]
-/// at the tenure's target, with the owner unpolled, for a volume label other than `Labeled::Shared` when `records` is
-/// `None` or the tenure's enrollment supplies no read that names the tenure.
+/// rule. For a volume label other than `Labeled::Shared`, `start_up` returns `Exit::Held` at the tenure's target
+/// before any device write if `records` is `None` or the tenure's enrollment supplies no read naming the tenure.
 pub(crate) fn start_up<'s, 'a, 'm, P, D, T>(
     gate: &HostGate,
     tenure: Tenure<'a, P, D>,
@@ -858,6 +863,27 @@ where
             verdict: None,
         })
     };
+    let enrollment =
+        enrolled.filter(|enrollment| enrollment.read().names_tenure(authority.session()));
+    let unproven =
+        authority.label() != Labeled::Shared && (records.is_none() || enrollment.is_none());
+    if unproven {
+        if let Some(records) = records {
+            records.enroll(None);
+        }
+        let held = Box::new(Unbrought {
+            exit: Exit::Held {
+                recovery: authority.session().target(),
+            },
+            custody: Custody::Driver { disk, transport },
+            unpublished: None,
+            cause: None,
+            withheld: None,
+            verdict: None,
+        });
+        return Err(unattached((authority, fencing, enrollment, named), held));
+    }
+    let enrolled = enrollment;
     if storage.is_issued() {
         let refused = fault(
             "storage: the facade is already issued".to_owned(),
@@ -953,22 +979,8 @@ where
             Custody::Owner(Box::new(owner)),
         ));
     }
-    let enrollment = enrolled.filter(|enrollment| enrollment.read().names_tenure(owner.tenure()));
-    let unproven =
-        owner.volume_label() != Labeled::Shared && (records.is_none() || enrollment.is_none());
     if let Some(records) = records {
-        records.enroll(enrollment);
-    }
-    if unproven {
-        let recovery = owner.tenure().target();
-        return Err(Box::new(Unbrought {
-            exit: Exit::Held { recovery },
-            custody: Custody::Owner(Box::new(owner)),
-            unpublished: None,
-            cause: None,
-            withheld: None,
-            verdict: None,
-        }));
+        records.enroll(enrolled);
     }
     *owner.warm_read(&Keeper(())) = named;
     Ok(owner)
@@ -1359,7 +1371,7 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 ) -> String {
     let report = owner.recovery_report();
     let (generation, epoch) = owner.authority_report().tenure;
-    // One allocation holds the line: its labels take about 360 bytes, and its 36 numbers the rest.
+    // One allocation holds the line: its labels take about 370 bytes, and its 37 numbers the rest.
     let mut line = String::with_capacity(1024);
     let _ = write!(line, "recovery g {} a {}", generation.get(), epoch.get());
     let at = |tick: Option<u64>| tick.map_or_else(|| "-".to_owned(), |tick| tick.to_string());
@@ -1377,10 +1389,11 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let warm = report.warm;
     let _ = write!(
         line,
-        " installed {} omitted {} failed-units {} unread-units {} suffix-damage {} suffix-tails {} \
+        " installed {} omitted {} expired {} failed-units {} unread-units {} suffix-damage {} suffix-tails {} \
          suffix-dropped {} suffix-unread {} slot-superseded {} slot-withheld {}",
         warm.installed,
         warm.omitted,
+        warm.expired,
         warm.failed_units,
         warm.unread_units,
         warm.suffix_damage,

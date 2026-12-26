@@ -150,6 +150,102 @@ fn a_blank_device_under_a_committed_label_ends_blank_device_with_no_write() {
     }
 }
 
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod grids {
+    use super::super::super::device::BlockWrite;
+    use super::super::super::recovery::label_tests::grids::{
+        COLD_COMMITTED, COLD_PENDING, COLD_UNLABELED, Grid, Held, cell, handed_out, outcome, pairs,
+        slot,
+    };
+    use super::super::super::volume_fixture::OneBlock;
+    use super::*;
+
+    const UNIT: usize = LAYOUT.unit as usize;
+
+    fn holds(label: Labeled, grid: &Grid) {
+        for (held_a, held_b) in pairs() {
+            let store = media(MEDIA);
+            let mut fault = None;
+            for (at, held) in [(Slot::B, held_b), (Slot::A, held_a)] {
+                let start = at.block() as usize * UNIT;
+                let formats = (FORMAT, OTHER);
+                match slot(held, formats, below(), LAYOUT.metadata_units, at, UNIT) {
+                    Some(bytes) => store.borrow_mut()[start..start + UNIT].copy_from_slice(&bytes),
+                    None => fault = Some(start as u64),
+                }
+            }
+            assert_eq!(
+                fault.is_some(),
+                [held_a, held_b].contains(&Held::Unread),
+                "premise: an unread slot is a read that fails"
+            );
+            let before = store.borrow().clone();
+            let ended = outcome(cell(grid, held_a, held_b));
+            let writes = match ended {
+                MetadataOutcome::Open => 2,
+                _ => 0,
+            };
+            assert_eq!(
+                opened_at(&store, label, fault),
+                (ended, writes),
+                "{label:?}: {held_a:?} in slot A, {held_b:?} in slot B"
+            );
+            assert_eq!(
+                *store.borrow() == before,
+                writes == 0,
+                "{label:?}: {held_a:?} in slot A, {held_b:?} in slot B: the medium"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cold_attach_under_a_committed_label_ends_every_pair_of_slots_as_its_grid_states() {
+        holds(Labeled::Committed(FORMAT), &COLD_COMMITTED);
+    }
+
+    #[test]
+    fn a_cold_attach_over_a_disk_whose_first_4_or_16_kib_alone_read_zero_writes_nothing_until_its_root_area_is_zeroed()
+     {
+        let label = Labeled::Committed(FORMAT);
+        let unread_b = MetadataOutcome::SlotUnreadable { slot: Slot::B };
+        for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+            let sealed = write == BlockWrite::Sealed;
+            let _facts = sealed.then(|| OneBlock::hold(write));
+            for (zeros, ended) in [(4096, unread_b), (16_384, MetadataOutcome::BlankDevice)] {
+                let store = media(MEDIA);
+                let len = store.borrow().len();
+                let disk = handed_out(zeros, len);
+                store.borrow_mut().copy_from_slice(&disk);
+                assert_eq!(
+                    opened(&store, label),
+                    (ended, 0),
+                    "{write:?}: {zeros} bytes"
+                );
+                assert!(*store.borrow() == disk, "{write:?}: the medium unchanged");
+                store.borrow_mut()[..32_768].fill(0);
+                assert_eq!(
+                    opened(&store, label),
+                    (MetadataOutcome::BlankDevice, 0),
+                    "{write:?}: {zeros} bytes, then a zeroed root area"
+                );
+                store.borrow_mut().copy_from_slice(&disk);
+                assert_eq!(
+                    opened(&store, Labeled::Pending(FORMAT)),
+                    (MetadataOutcome::Unformatted, 0),
+                    "{write:?}: {zeros} bytes under a pending label wait for their format"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_cold_attach_under_a_pending_label_and_under_none_ends_every_pair_of_slots_as_its_grid_states()
+     {
+        holds(Labeled::Pending(FORMAT), &COLD_PENDING);
+        holds(Labeled::Unlabeled, &COLD_UNLABELED);
+    }
+}
+
 #[test]
 fn the_own_device_under_a_pending_or_committed_label_resets_over_its_roots() {
     for label in [
