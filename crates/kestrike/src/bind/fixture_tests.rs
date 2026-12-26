@@ -1,7 +1,7 @@
 //! The spawn guard of the fixture module: a child a test starts through
 //! [`status_quiet`] or [`output_quiet`] starts only once no fixture and no
-//! lock-holding test lives, and none begins until the child has executed, so
-//! the child shares no lock file that one of them has open.
+//! test that holds a membership lives, and none begins until the child has
+//! executed, so the child shares no lock file that one of them has open.
 //!
 //! The stand-in writer of the fixture module: a file that [`executable_beside`]
 //! wrote starts while a copy of this process lives that the call's step forked
@@ -711,8 +711,9 @@ fn judged(
 }
 
 fn assert_expiry(text: &str, bound: Duration) {
-    let words =
-        format!(" memberships live after {bound:?}: a fixture or a lock-holding test stays live");
+    let words = format!(
+        " memberships live after {bound:?}: a fixture or a test that holds a membership stays live"
+    );
     let count = text.strip_suffix(&words).map(str::parse::<u32>);
     assert!(
         matches!(count, Some(Ok(1..))),
@@ -774,7 +775,8 @@ fn a_wait_whose_last_membership_ends_inside_its_bound_returns_the_guard() {
         let live = Live::enter();
         let first = Live::enter();
         let early = verdict_of(|| drop(quiet_within(BRIEF, &AtomicBool::new(false))));
-        let two = "2 memberships live after 50ms: a fixture or a lock-holding test stays live";
+        let two =
+            "2 memberships live after 50ms: a fixture or a test that holds a membership stays live";
         assert_eq!(early.unwrap().text.as_deref(), Some(two));
         let (calling, called) = mpsc::channel();
         let wait = move |waiter: usize| {
