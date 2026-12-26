@@ -4870,6 +4870,43 @@ fn a_request_whose_first_get_is_due_waits_on_its_deadline_alone() {
     client.check_timers();
 }
 
+/// A START that arrives while the request's first GET is still due is ignored. The transport refuses the first offer of a request under a limit of zero resends, and a matching START arrives behind the put-back: it binds no manifest and arms no retry, so one retry interval later the request has not ended, no CANCEL is queued and its GET is still the frame it sends. The same START behind the hand-over of that GET is taken: it binds the manifest, the request's ACK leaves and its retry runs from the START.
+#[test]
+fn a_start_ahead_of_the_first_hand_over_is_ignored_and_one_behind_it_is_taken() {
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = limited(&releases, 1_000, 0);
+    let id = client
+        .fetch(SESSION, [7; 32], 16, 1 << 20, 0, 900_000)
+        .unwrap();
+    let mut offered = None;
+    client.poll(0, 4, |ask| {
+        offered = Some(ask);
+        true
+    });
+    let get = offered.expect("the first GET");
+    client.unsend(Asked::from(&get));
+    let start = start_for(&get.header, 2 * 8192);
+    client.start(SESSION, &start, 100);
+    assert_eq!(
+        client.deadline(),
+        Some(900_000),
+        "a START ahead of the first hand-over arms no retry"
+    );
+    client.tick(1_100);
+    assert_eq!(
+        (client.outcome(id), last_sent(&mut client, 1_100).kind),
+        (None, Kind::Get),
+        "one retry interval behind that START the request has not ended, and it sends its GET and no CANCEL"
+    );
+    client.start(SESSION, &start, 1_200);
+    assert_eq!(
+        (last_sent(&mut client, 1_200).kind, client.deadline()),
+        (Kind::Ack, Some(2_200)),
+        "the START behind the hand-over binds the manifest: the ACK leaves and the retry runs from the START"
+    );
+    client.check_timers();
+}
+
 /// The count of GETs handed over stops at its field's end and stays above zero. Behind the first GET and 255 resends, a further resend that the transport refuses leaves the next retry armed one capped wait behind the counted one; a count that wrapped to zero would read the request as one whose first GET is still due and leave it on its deadline alone.
 #[test]
 fn a_refused_resend_behind_256_hand_overs_keeps_its_retry_armed() {
