@@ -758,7 +758,8 @@ could not examine, whose error the cause repeats, whose path does not
 resolve, or that is no directory; a manifest
 that is absent, a symbolic link or behind more links than the kernel
 follows, a directory, a FIFO, a socket or a device, below an entry that is no
-directory or named with a trailing separator, denied permission at its
+directory or named with a trailing separator, opened with a device, an inode
+or a mount ID that the tool could not read, denied permission at its
 open, file system type read, `fstat` or read, not UTF-8, longer than
 1,048,576 bytes, owned by another
 user than root or writable by others, or whose line the parser refuses,

@@ -33,7 +33,9 @@ use super::endings;
 use super::hold::{self, Arming, Header, WRITES, Writes};
 use super::instant::{self, Instant};
 use super::instants::{self, Armed, Given};
-use super::owner::{BOUNDS, Direct, Gated, Inside, Tenured, boot_ticks, fills_held, limits};
+use super::owner::{
+    BOUNDS, Direct, Gated, Inside, TIME_CEILING_NS, Tenured, boot_ticks, fills_held, limits,
+};
 use super::reading::{self, Admission, Prebind};
 use super::sizing::{self, Pattern, Wide};
 use crate::failover::evidence::Pair;
@@ -50,14 +52,22 @@ const BYTES: &str = "BYTES";
 
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::gated::commands::owner";
 
-pub(super) fn usage(why: &str) -> i32 {
+pub(crate) fn usage(why: &str) -> i32 {
     told(format_args!("{why}\n{USAGE}"));
     2
 }
 
 /// `Cased` is the binder of the gated cases with what its start was given of the cycle's crash and of the
 /// endings record, which the start hands its owner's unit.
-pub(crate) struct Cased(pub(crate) Binder, pub(crate) Given);
+pub(crate) struct Cased<B = Binder>(pub(crate) B, pub(crate) Given);
+
+pub(crate) trait Cast: Owner {
+    const OWNER: &'static str;
+}
+
+impl Cast for Binder {
+    const OWNER: &'static str = OWNER_CASE;
+}
 
 pub(crate) fn ebs(binder: Binder, _: Option<&str>) -> Result<Box<dyn Owner>, String> {
     Ok(Box::new(Cased(binder, Given::default())))
@@ -69,8 +79,8 @@ pub(crate) fn ebs(binder: Binder, _: Option<&str>) -> Result<Box<dyn Owner>, Str
 /// the names that unit reads are the binder's with the writes record's two, and every other call passes to
 /// the binder unchanged. The owner's own command takes the binder alone and reads its words in
 /// [`owner_under`].
-pub(crate) struct Worded(
-    pub(crate) Cased,
+pub(crate) struct Worded<B = Binder>(
+    pub(crate) Cased<B>,
     pub(crate) hold::Armed,
     pub(crate) Option<Prebind>,
     pub(crate) Provider,
@@ -108,6 +118,10 @@ const NO_ROOT_SLOT_LANDED: &str = "root-slot-landed is no point of the network-d
 ///
 /// As [`named`], and [`instant::refused`] for a word of a crash's instant under the event arm.
 pub(super) fn judging(var: Var<'_>) -> Result<Option<Instant>, String> {
+    if instants::pointed(var)?.is_some() {
+        let point = Reader::name(instants::POINT);
+        return Err(format!("{point}: {CRASH_AT_CHECK}\n{}", instant::WORDS));
+    }
     match instant::worded(var)? {
         instant::Word::Crash => Err(instant::refused(CRASH_AT_CHECK)),
         instant::Word::Unset => Ok(None),
@@ -129,7 +143,36 @@ pub(super) const CRASH_AT_CHECK: &str = "a crash's instant names no state of the
 ///
 /// As [`named`], and [`instant::refused`] with the reason of [`hold::armed`].
 pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold::Armed, String> {
-    hold::armed(named(var)?, dir, scope).map_err(|why| instant::refused(&why))
+    let (point, state) = (instants::pointed(var)?, named(var)?);
+    if point.and(state).is_some() {
+        let (point, instant) = (
+            Reader::name(instants::POINT),
+            Reader::name(instant::INSTANT),
+        );
+        return Err(format!(
+            "{point}: it admits no word beside a state of {instant}"
+        ));
+    }
+    let armed = hold::armed(point.or(state), dir, scope).map_err(|why| instant::refused(&why))?;
+    let pointing = match armed {
+        hold::Armed::Later(..) => hold::pointing(dir).map_err(|why| instant::refused(&why))?,
+        _ => None,
+    };
+    if pointing.is_some_and(|pointing| pointing != point.is_some()) {
+        let (own, other) = match point {
+            None => (instants::POINT, instant::INSTANT),
+            Some(_) => (instant::INSTANT, instants::POINT),
+        };
+        let (own, other) = (Reader::name(own), Reader::name(other));
+        return Err(instant::refused(&format!(
+            "{WRITES} states a hold that {own} armed, and this command names {other}: both starts of a \
+             cycle take the same words"
+        )));
+    }
+    Ok(match armed {
+        hold::Armed::First(instant) if point.is_some() => hold::Armed::Pointed(instant),
+        armed => armed,
+    })
 }
 
 /// `worded` is [`ebs`] for a start: it refuses what [`arms`] and [`written`] refuse for the start's words and
@@ -141,7 +184,10 @@ pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold:
 /// words in which it observed the count of bytes once ([`start_under`]), so the cap read here is the count
 /// the cell's start admits. `cased` is the binder with what the
 /// start was given of the cycle's crash.
-pub(crate) fn worded(var: Var<'_>, cased: Cased) -> Result<Box<dyn Owner>, String> {
+pub(crate) fn worded<B: Cast + 'static>(
+    var: Var<'_>,
+    cased: Cased<B>,
+) -> Result<Box<dyn Owner>, String> {
     let reader = Reader(var);
     let base = Base {
         run: reader.text("RUN")?,
@@ -165,7 +211,7 @@ pub(crate) fn worded(var: Var<'_>, cased: Cased) -> Result<Box<dyn Owner>, Strin
                 wait: Arc::new(reading::timed),
             })
         }
-        hold::Armed::Nothing | hold::Armed::First(_) => None,
+        hold::Armed::Nothing | hold::Armed::First(_) | hold::Armed::Pointed(_) => None,
     };
     Ok(Box::new(Worded(cased, armed, ahead, clock)))
 }
@@ -180,7 +226,7 @@ pub(crate) fn demanded() -> Pair {
     crate::storage::gate_fixture::own()
 }
 
-impl Reads for Cased {
+impl<B: Cast> Reads for Cased<B> {
     fn host(&self) -> &Host {
         Reads::host(&self.0)
     }
@@ -202,7 +248,7 @@ impl Reads for Cased {
     }
 }
 
-impl Cased {
+impl<B: Cast> Cased<B> {
     /// `admission` takes the admission of the binder's state directory to the kernel's node and to the
     /// driver bind ([`Admission::taken`]): every bind step of a gated start takes it first, with or
     /// without a reading, and holds it through the binder's own bind.
@@ -232,7 +278,7 @@ impl Cased {
     }
 }
 
-impl Steps for Cased {
+impl<B: Cast> Steps for Cased<B> {
     fn attached(&self, kind: &str) -> Result<(), String> {
         Steps::attached(&self.0, kind)
     }
@@ -273,7 +319,7 @@ impl Steps for Cased {
     }
 }
 
-impl Owner for Cased {
+impl<B: Cast> Owner for Cased<B> {
     fn admitted(
         &self,
         lock: &OwnerLock,
@@ -285,7 +331,7 @@ impl Owner for Cased {
     }
 
     fn case(&self) -> &'static str {
-        OWNER_CASE
+        B::OWNER
     }
 
     fn passed(&self) -> Vec<(String, String)> {
@@ -299,6 +345,11 @@ impl Owner for Cased {
         names.extend(Given::names());
         names.push(Reader::name(instants::ENDINGS));
         names
+    }
+
+    #[cfg(test)]
+    fn stated_volume(&self) -> Option<String> {
+        Owner::stated_volume(&self.0)
     }
 
     fn recorded_serial(&self) -> Result<Option<String>, String> {
@@ -321,7 +372,7 @@ impl Owner for Cased {
     }
 }
 
-impl Reads for Worded {
+impl<B: Cast> Reads for Worded<B> {
     fn host(&self) -> &Host {
         Reads::host(&self.0)
     }
@@ -343,7 +394,7 @@ impl Reads for Worded {
     }
 }
 
-impl Steps for Worded {
+impl<B: Cast> Steps for Worded<B> {
     fn attached(&self, kind: &str) -> Result<(), String> {
         Steps::attached(&self.0, kind)
     }
@@ -409,7 +460,7 @@ impl Steps for Worded {
     }
 }
 
-impl Owner for Worded {
+impl<B: Cast> Owner for Worded<B> {
     fn admitted(
         &self,
         lock: &OwnerLock,
@@ -428,7 +479,10 @@ impl Owner for Worded {
     /// carries one word, the crash's or the write path's, so at most one of the two readers hands it on.
     fn passed(&self) -> Vec<(String, String)> {
         let mut passed = Owner::passed(&self.0);
-        passed.extend(self.1.instant().into_iter().flat_map(Instant::passed));
+        let pointed = (self.0.1.instant).is_some_and(|instant| instant.point().is_some());
+        if !pointed {
+            passed.extend(self.1.instant().into_iter().flat_map(Instant::passed));
+        }
         passed.extend(self.3.passed());
         passed
     }
@@ -444,6 +498,11 @@ impl Owner for Worded {
             .collect();
         names.extend(own);
         names
+    }
+
+    #[cfg(test)]
+    fn stated_volume(&self) -> Option<String> {
+        Owner::stated_volume(&self.0)
     }
 
     fn recorded_serial(&self) -> Result<Option<String>, String> {
@@ -653,6 +712,7 @@ pub(crate) fn owner_under(
         Ok(crash) => crash,
         Err(why) => return usage(&why),
     };
+    let var: Var<'_> = &instants::pointing(var, &crash);
     // The cell's reader of the exercise and the writes record's reader each read the arm's word: both
     // take the one value observed here, behind the crash's read, which knows no arm.
     let var: Var<'_> = &instant::once(var, Reader::name(instant::ARM));
@@ -749,7 +809,9 @@ fn unread(ordinal: u64, why: &str) -> String {
 pub(super) fn written(armed: hold::Armed, base: &Base) -> Result<hold::Armed, String> {
     let writer = match armed {
         hold::Armed::Later(_, writer) => writer,
-        hold::Armed::First(_) => return unpreceded(armed, base, u64::MAX),
+        hold::Armed::First(_) | hold::Armed::Pointed(_) => {
+            return unpreceded(armed, base, u64::MAX);
+        }
         hold::Armed::Nothing => return Ok(armed),
     };
     let dir = base.state.as_path();
@@ -784,9 +846,9 @@ fn unwritten(writer: u64, why: &str) -> String {
 /// [`instant::refused`] with the earlier start that entered a tenure, or with the tenure record below
 /// `ordinal` that does not read or is not the run's and cycle's.
 fn unpreceded(armed: hold::Armed, base: &Base, ordinal: u64) -> Result<hold::Armed, String> {
-    let hold::Armed::First(_) = armed else {
+    if !matches!(armed, hold::Armed::First(_) | hold::Armed::Pointed(_)) {
         return Ok(armed);
-    };
+    }
     let quiet = super::authority::QUIET;
     let rule = match hold::preceded(&base.state, base, ordinal) {
         Ok(None) => return Ok(armed),
@@ -819,7 +881,7 @@ pub(super) fn earlier(
     base: &Base,
     ordinal: u64,
 ) -> Result<hold::Armed, String> {
-    if let hold::Armed::First(_) = armed {
+    if let hold::Armed::First(_) | hold::Armed::Pointed(_) = armed {
         return unpreceded(armed, base, ordinal);
     }
     match written(armed, base)? {
@@ -973,7 +1035,7 @@ impl Road for Owned {
 /// refused open of that code.
 pub(super) fn recorded(base: &Base, ordinal: u64, armed: hold::Armed) -> Result<Arming, Refused> {
     let instant = match armed {
-        hold::Armed::First(instant) => instant,
+        hold::Armed::First(instant) | hold::Armed::Pointed(instant) => instant,
         hold::Armed::Later(..) => {
             told(format_args!("{WRITES} stands: this tenure is unrecorded"));
             let by = reading::Start {
@@ -1010,12 +1072,16 @@ pub(super) fn recorded(base: &Base, ordinal: u64, armed: hold::Armed) -> Result<
         started,
         instant,
     };
-    Writes::begin(&base.state, &header)
-        .map(Arming::Recorded)
-        .map_err(|error| {
-            told(format_args!("{WRITES}: {:?}", error.kind()));
-            Refused::new("writes")
-        })
+    let begun = Writes::begin(&base.state, &header).map(|mut writes| {
+        if let hold::Armed::Pointed(_) = armed {
+            writes.pointed();
+        }
+        Arming::Recorded(writes)
+    });
+    begun.map_err(|error| {
+        told(format_args!("{WRITES}: {:?}", error.kind()));
+        Refused::new("writes")
+    })
 }
 
 /// `holding` arms the hold of a tenure that begins the writes record: the first write the record's instant
@@ -1050,6 +1116,15 @@ pub(super) fn holding(
 /// read the width from the wide shape, and the shape's own concurrency stays the exercise's.
 pub(super) fn handed(shape: &Shape, (pattern, width): (Pattern, u32)) -> (Wide<'_>, Pattern) {
     (Wide { shape, width }, pattern)
+}
+
+pub(super) fn ceiling(armed: hold::Armed, limit_s: u64) -> u64 {
+    match armed {
+        hold::Armed::Pointed(Instant::CheckpointWrite | Instant::CheckpointLanded) => {
+            limit_s.saturating_mul(1_000_000_000 / 16)
+        }
+        _ => TIME_CEILING_NS,
+    }
 }
 
 fn tenure(
@@ -1193,6 +1268,7 @@ fn tenure(
         stop_asked: &Serving::requested,
         limit_s: base.limit_s,
         patience_us: u64::try_from(super::super::PATIENCE.as_micros()).unwrap_or(u64::MAX),
+        ceiling_ns: ceiling(armed, base.limit_s),
         opened: &opened,
         intake: &intake,
         ticks_ns: &ticks,
@@ -1477,8 +1553,39 @@ pub(crate) fn tenure_served(
 
 /// The gated start's command: [`start_under`] over [`hosted`]'s caller and launch and the host's service manager.
 fn start_command(var: Var<'_>) -> i32 {
+    start_with(var, &networked)
+}
+
+fn networked(
+    var: Var<'_>,
+    binder: Binder,
+    _: Option<&str>,
+    crash: Given,
+) -> Result<Box<dyn Owner>, String> {
+    worded(var, Cased(binder, crash))
+}
+
+pub(crate) type Crashed<'k> =
+    &'k dyn Fn(Var<'_>, Binder, Option<&str>, Given) -> Result<Box<dyn Owner>, String>;
+
+pub(crate) fn crash_alone(var: Var<'_>) -> Result<(), String> {
+    match instant::worded(var)? {
+        instant::Word::State(_) => Err(instant::refused(STATE_ON_ONE_HOST)),
+        instant::Word::Unset | instant::Word::Crash => Ok(()),
+    }
+}
+
+const STATE_ON_ONE_HOST: &str = "a state of the write path is read on the network-disk kind alone";
+
+pub(crate) fn start_with(var: Var<'_>, kinded: Crashed<'_>) -> i32 {
     hosted(var, |var, caller, launch| {
-        start_under(var, caller, |base| Systemd::new(base.limit_s), launch)
+        start_kinded(
+            var,
+            caller,
+            kinded,
+            |base| Systemd::new(base.limit_s),
+            launch,
+        )
     })
 }
 
@@ -1540,6 +1647,16 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
     units: impl FnOnce(&super::super::cell::inputs::Base) -> U,
     launch: impl FnOnce(&Exercise, &std::fs::File, &Manifest, &mut U, &dyn Owner, &str) -> i32,
 ) -> i32 {
+    start_kinded(var, caller, &networked, units, launch)
+}
+
+pub(crate) fn start_kinded<U: super::super::cell::units::Units>(
+    var: Var<'_>,
+    caller: (u32, (u32, &Host)),
+    kinded: Crashed<'_>,
+    units: impl FnOnce(&super::super::cell::inputs::Base) -> U,
+    launch: impl FnOnce(&Exercise, &std::fs::File, &Manifest, &mut U, &dyn Owner, &str) -> i32,
+) -> i32 {
     let var: Var<'_> = &instant::observed(var);
     let crash = match Given::read(&instant::crash_words(var)) {
         Ok(crash) => crash,
@@ -1549,6 +1666,7 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
         Ok(crash) => crash,
         Err(why) => return usage(&why),
     };
+    let var: Var<'_> = &instants::pointing(var, &crash);
     let var: Var<'_> = &instant::once(var, Reader::name(BYTES));
     let var: Var<'_> = &instant::once(var, Reader::name(instant::ARM));
     let var: Var<'_> = &instant::once(var, Reader::name(clock::CLOCK));
@@ -1556,7 +1674,7 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
         Ok(clock) => clock,
         Err(why) => return usage(&why),
     };
-    let kind = |binder: Binder, _: Option<&str>| worded(var, Cased(binder, crash));
+    let kind = |binder: Binder, word: Option<&str>| kinded(var, binder, word, crash);
     commands::start_by(
         var,
         caller,

@@ -993,25 +993,32 @@ fn provisioned_at(fx: &Fixture, name: &str) -> (std::path::PathBuf, String) {
     (provisioned, reference)
 }
 
-/// `evidence/pins.txt` is both the reference path and a file the lane removes at its start.
-/// Removing `evidence/pins.txt` before the reference check makes the lane report the reference
-/// as missing.
+/// Each `name` is both the reference path and a path the lane removes at its start, by itself or
+/// with the directory `evidence/guest`. Removing it before the reference check makes the lane
+/// report the reference as missing.
 #[test]
 fn a_reference_at_a_file_the_lane_removes_is_refused_and_stays_in_place() {
-    let fx = Fixture::new();
-    let (env, _, _) = setup(&fx, Case::Pass);
-    let (provisioned, reference) = provisioned_at(&fx, "evidence/pins.txt");
-    let (lane, _) = attempt(&fx, &env, 1);
-    assert_eq!(lane.code, Some(1), "{lane:?}");
-    assert_eq!(
-        fx.lane.read("evidence/failure.txt"),
-        format!(
-            "the artifact reference {0} is at {0}, a file the lane removes at its start; provision it under another name\n",
-            provisioned.display()
-        )
-    );
-    assert_eq!(fx.lane.read("evidence/pins.txt"), reference);
-    assert_eq!(private_copies(&fx), [] as [&str; 0]);
+    for (name, removed) in [
+        ("evidence/pins.txt", "evidence/pins.txt"),
+        ("evidence/guest.txt", "evidence/guest.txt"),
+        ("evidence/guest/artifact-reference.json", "evidence/guest"),
+    ] {
+        let fx = Fixture::new();
+        let (env, _, _) = setup(&fx, Case::Pass);
+        let (provisioned, reference) = provisioned_at(&fx, name);
+        let (lane, _) = attempt(&fx, &env, 1);
+        assert_eq!(lane.code, Some(1), "{name}: {lane:?}");
+        assert_eq!(
+            fx.lane.read("evidence/failure.txt"),
+            format!(
+                "the artifact reference {} is at or below {}, which the lane removes at its start; provision it elsewhere\n",
+                provisioned.display(),
+                fx.lane.path(removed).display()
+            )
+        );
+        assert_eq!(fx.lane.read(name), reference, "{name}");
+        assert_eq!(private_copies(&fx), [] as [&str; 0], "{name}");
+    }
 }
 
 /// `evidence/pins.txt` is both the inputs file and a file the lane removes at its start. If the
@@ -1034,7 +1041,7 @@ fn an_inputs_file_at_a_file_the_lane_removes_is_refused_and_stays_in_place() {
     assert_eq!(
         fx.lane.read("evidence/failure.txt"),
         format!(
-            "the guest inputs file {0} is at {0}, a file the lane removes at its start; provision it under another name\n",
+            "the guest inputs file {0} is at or below {0}, which the lane removes at its start; provision it elsewhere\n",
             provisioned.display()
         )
     );

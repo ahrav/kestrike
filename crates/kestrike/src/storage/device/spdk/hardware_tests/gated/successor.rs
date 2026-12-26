@@ -641,6 +641,7 @@ impl Taking {
                 connect,
                 arena,
                 clock,
+                single: None,
             },
             Box::new(BootClock::default()),
             &mut recovery,

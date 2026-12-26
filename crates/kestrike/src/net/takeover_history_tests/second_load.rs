@@ -447,7 +447,7 @@ fn first_successor(world: &mut World, arm: Arm) -> Ended {
         ..suffix_bounds()
     };
     assert!(
-        serving.open_suffix_under_refused_bounds(&world.records, bounds, &[]),
+        serving.open_suffix_under_refused_bounds(&world.records, bounds),
         "premise: C's suffix opens"
     );
     let asked = if let Arm::NoFill(asked) = arm {
@@ -913,7 +913,7 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
              withheld and no refusal's cause"
         );
         assert_eq!(
-            serving.owner.certified().unwrap_or_default(),
+            serving.raised(),
             certified,
             "{arm:?}: D's load raises the arm's certified ends, in `Removed` and in `Kept` C's suffix through the \
              block of the removal and in the other arms none"

@@ -141,6 +141,8 @@ impl std::error::Error for WcError {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ManifestStep {
     Open,
+    /// `Identity` identifies a failed identity read during the pin check.
+    Identity,
     Fstatfs,
     Fstat,
     Read,
@@ -150,6 +152,7 @@ impl fmt::Display for ManifestStep {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Open => "open",
+            Self::Identity => "identity read",
             Self::Fstatfs => "fstatfs",
             Self::Fstat => "fstat",
             Self::Read => "read",
@@ -299,7 +302,7 @@ impl WcManifest {
     /// # Errors
     ///
     /// `ManifestFile` with the step and the error kind for a failed open,
-    /// `fstat` or read, including an open failure on a final-component
+    /// `fstatfs`, `fstat` or read, including an open failure on a final-component
     /// symbolic link; `Manifest` naming `file system` for a file system type
     /// that `local_fs::local` rejects, `mode` for group or other write
     /// permission, `owner` for an owner other than root; else as
@@ -316,7 +319,7 @@ impl WcManifest {
             }
         };
         let file = super::held_directory::HeldDirectory::regular_at(path, false)
-            .map_err(failed(ManifestStep::Open))?;
+            .map_err(Self::unopened)?;
         let kind =
             super::binder::file_system_type(file.as_fd()).map_err(failed(ManifestStep::Fstatfs))?;
         if !super::local_fs::local(kind) {
@@ -342,6 +345,22 @@ impl WcManifest {
             Ok(Some(text)) => Ok(text),
             Ok(None) => Err(unread(io::ErrorKind::FileTooLarge, None)),
             Err(error) => Err(unread(error.kind(), error.raw_os_error())),
+        }
+    }
+
+    pub(super) fn unopened(error: io::Error) -> WcError {
+        let (step, kind, os_error) = match super::held_directory::Misplaced::of(&error) {
+            Some(super::held_directory::Misplaced::Unread(_, read))
+                if read.kind() != io::ErrorKind::Other =>
+            {
+                (ManifestStep::Identity, read.kind(), read.raw_os_error())
+            }
+            _ => (ManifestStep::Open, error.kind(), error.raw_os_error()),
+        };
+        WcError::ManifestFile {
+            step,
+            kind,
+            os_error,
         }
     }
 }

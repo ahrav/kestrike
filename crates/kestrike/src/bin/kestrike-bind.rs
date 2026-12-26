@@ -382,6 +382,14 @@ fn manifest_file_slip(
     let file = path.display();
     let named = "give --wc-manifest the path of the manifest's own regular file";
     match (step, kind) {
+        (ManifestStep::Identity, _) => Slip::of(
+            format!(
+                "the tool opened {file} and could not read the device, the inode or the mount ID of \
+                 the opened file or of its pin, so it could not hold the two to one file"
+            ),
+            "run the bind again; where the line stays, escalate with this output to the owner of \
+             the host's bindings",
+        ),
         (_, io::ErrorKind::NotFound) => Slip::of(format!("no file stands at {file}"), named),
         (ManifestStep::Open, kind) if kind == link_loop() => Slip::of(
             format!(
@@ -3016,7 +3024,7 @@ mod tests {
         };
         let link = io::Error::from_raw_os_error(libc::ELOOP).kind();
         let named = "give --wc-manifest the path";
-        let cases: [(WcError, &str, &[&str], &[&str]); 12] = [
+        let cases: [(WcError, &str, &[&str], &[&str]); 13] = [
             (
                 file(ManifestStep::Read, io::ErrorKind::FileTooLarge),
                 "file",
@@ -3059,6 +3067,15 @@ mod tests {
                 &[named],
             ),
             (
+                file(ManifestStep::Identity, io::ErrorKind::NotFound),
+                "file",
+                &[
+                    "the tool opened /etc/kestrike/wc.manifest and could not read the device, the \
+                     inode or the mount ID of the opened file or of its pin",
+                ],
+                &["run the bind again"],
+            ),
+            (
                 file(ManifestStep::Open, link),
                 "file",
                 &[
@@ -3070,7 +3087,10 @@ mod tests {
             (
                 WcManifest::read(Path::new("/")).expect_err("premise: / is a directory"),
                 "file",
-                &["/etc/kestrike/wc.manifest is no regular file, as a directory, a FIFO"],
+                &[
+                    "/etc/kestrike/wc.manifest is no regular file, as a directory, a FIFO",
+                    "or the reopen of its pin through /proc/thread-self/fd reached another file",
+                ],
                 &[named],
             ),
             (
@@ -3102,6 +3122,18 @@ mod tests {
             let first =
                 format!("kestrike-bind: write-combining manifest {MANIFEST}: Manifest(\"{code}\")");
             assert_slip(&manifest_lines(&error), &first, cause, remedy);
+        }
+        let unread = manifest_lines(&file(ManifestStep::Identity, link)).join("\n");
+        for other in [
+            "no regular file",
+            "another file",
+            "symbolic link",
+            "give --wc-manifest",
+        ] {
+            assert!(
+                !unread.contains(other),
+                "a failed identity read names {other:?}: {unread}"
+            );
         }
         let parsed = |text: &str| WcManifest::parse(text).expect_err("premise: a refused manifest");
         let fields = "kernel=k\nconfig_sha256=c\npatch=p\n";

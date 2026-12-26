@@ -207,6 +207,7 @@ fn paced(
             connect,
             arena: &arena,
             clock: &steps,
+            single: None,
         },
         Box::new(ZeroClock),
         (&mut status, || 0),
