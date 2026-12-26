@@ -47,8 +47,8 @@ use kestrike::failover::zone_loop::directory::{Directory, ReconcilerProjection};
 use kestrike::failover::zone_loop::evidence::{LISTING_GAP_TICKS, gap_origin};
 use kestrike::failover::zone_loop::observe::RefusedReports;
 use kestrike::failover::zone_loop::sources::{InstanceSource, Unreachable, VolumeSource};
+use kestrike::storage::store::Client;
 use kestrike::storage::store::dynamo::{Dynamo, Exchange};
-use kestrike::storage::store::{Client, WatermarkLog};
 use kestrike_aws::CallFaults;
 
 use crate::change::{self, Keyed};
@@ -227,10 +227,7 @@ where
         Ok(log) => log,
         Err(error) => return Exit::State(error),
     };
-    if let Err(error) = log.load() {
-        return Exit::State(StateError::log(error));
-    }
-    if let Err(error) = log.unshared() {
+    if let Err(error) = log.looked() {
         return Exit::State(error);
     }
     let (exchange, faults) = match table() {

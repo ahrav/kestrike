@@ -94,15 +94,21 @@ version word is answered ahead of the parse.
   take that step, behind its read of the evidence of step R1 of
   RB-store-degraded, ahead of either act, and take neither where that read
   shows a hold on the unit or cannot be made.
-  A crash inside the conversion of a `watermark` of the third format, or a
-  file another party put at `watermark` while the conversion ran, can leave
-  an entry at `watermark.displaced`. No open reads or removes it, and an open
-  whose conversion finds it refuses with a line that names it. With the
+  A crash inside a start's reload of the `watermark`, or a file another party
+  put at `watermark` while the reload ran, can leave an entry at
+  `watermark.displaced`. The next start removes the entry where it is a
+  watermark of the service's user with one link, holds no mark ahead of the
+  `watermark`'s and none that conflicts with them. Over any other entry there
+  the start refuses with exit 4 and a line that names it, whichever format the
+  `watermark` has. The entry can be the newer of the two: a watermark restored
+  while a start ran ends there. Where the operator's own restore put it there,
+  the operator keeps the service stopped, moves `watermark` out of the
+  directory and renames the entry to `watermark`. For any other entry, with the
   service stopped, the operator compares it with `watermark` and moves it
   aside by hand only where `watermark` is the file the service last wrote
   and holds every mark the service raised. Where that is not shown, since a
   file another party put at `watermark` can stand there with the
-  conversion's file beside it, the operator keeps both files, leaves the
+  reload's file beside it, the operator keeps both files, leaves the
   service stopped and escalates. Step W1 of
   [RB-store-degraded](../runbooks/failover/RB-store-degraded.md), under
   "A lost watermark file", applies only where it is established apart from
@@ -1964,8 +1970,8 @@ The mount is one of two premises under the bytes a crash leaves, and the
 disk under the mount is the other. A raise rewrites the 64-byte slots of its
 marks in place and syncs the file's data once, or replaces the file whole
 where it brings two or more new marks or finds no free slot, and each
-start's reload writes a format 2 file back over itself and replaces a
-format 3 file whole,
+start's reload replaces the file whole, with a synced copy of a format 2 file
+and with the conversion of a format 3 file,
 so the disk must write a 512-byte sector
 whole or not at all (the row SECTOR-ATOMIC of `docs/storage-assumptions.md`)
 and must hold what a returned sync wrote.
@@ -2014,10 +2020,11 @@ the first, the next publish of a tick whose seal succeeded removes the
 second, and the next open of the directory, by `init` or by `run`, removes
 the third or refuses the directory with exit 4, as [Commands](#commands)
 states for every open. A start reads neither of the first two.
-A run that ends inside the conversion of a `watermark` of the third format
-can leave `watermark.displaced`: no open reads or removes it, the conversion
-of a later open refuses over it with exit 4, and the paragraph under
-[Commands](#commands) states when the operator may move it aside.
+A run that ends inside the reload of the `watermark` can leave
+`watermark.displaced`. The next start removes that entry where the `watermark`
+meets its every mark, and refuses with exit 4 over any other entry there. The
+paragraph under [Commands](#commands) states when the operator may move it
+aside.
 
 The service writes `watermark` in place, and a write in place changes the
 bytes under every hard link of the file. `run` therefore refuses a
