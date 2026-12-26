@@ -6941,7 +6941,13 @@ fn a_listed_item_macro_the_crate_defines_elsewhere_or_renames_to_is_a_problem() 
     ];
     const STALE: &str = "client/stale.rs";
     const CLIENT: &str = "net/client.rs";
-    let rows: [(&str, Written, &str, Option<(&str, &str)>); 11] = [
+    type Row = (
+        &'static str,
+        Written,
+        &'static str,
+        Option<(&'static str, &'static str)>,
+    );
+    let rows: [Row; 11] = [
         (
             "macro_rules! labels { () => { mod stale; }; }\nlabels! {}\n",
             &[],
