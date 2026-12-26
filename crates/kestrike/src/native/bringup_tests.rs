@@ -134,6 +134,8 @@ pub(super) enum Plant {
     Late(ReleaseStage),
     /// The teardown watchdog cannot start.
     NoWatchdog,
+    /// The recovery watch's worker cannot start: the burst stage hands its real check a watch whose start failed.
+    NoRecoveryWorker,
     /// The calling thread's core is unreadable.
     Coreless,
     /// The scratch host's boot ID is unreadable where the inventory is checked against the host.
@@ -845,6 +847,12 @@ impl Stages<TestPlatform> for Scripted {
             config().recovery,
             "the recovery's deadline"
         );
+        // Under the plant the stage's real check gets a watch whose worker's start failed, in place of the bring-up's own.
+        let watch = if self.script.plants(Plant::NoRecoveryWorker) {
+            mock::unarmed_watch()
+        } else {
+            watch
+        };
         Burst::over(port, wire, pools, registration, watch, batch, budget)
     }
 
@@ -1610,16 +1618,27 @@ fn planted(stage: Stage) -> StartError<Refused> {
     }
 }
 
-/// A start whose `stage` fails, under `plant`: the error is that stage's
-/// variant with the planted error, and names the stage, which is the last
+/// A start whose `stage` the script fails, under `plant`: [`refused_start`]
+/// with the error the script plants at that stage.
+fn failed_start(stage: Stage, plant: Option<Plant>) {
+    refused_start(stage, Some(stage), plant, planted(stage));
+}
+
+/// A start that ends at `stage` with `refused`, where the script fails
+/// `fail` under `plant`: the error names the stage, which is the last
 /// one called; the release then runs to its end over exactly what the start
 /// acquired, in order, so the arena is released, with its one unmap, and
 /// the environment finished; and nothing asks for containment.
-fn failed_start(stage: Stage, plant: Option<Plant>) {
+fn refused_start(
+    stage: Stage,
+    fail: Option<Stage>,
+    plant: Option<Plant>,
+    refused: StartError<Refused>,
+) {
     let mut process = Process::new();
-    let (ended, log) = process.served(Some(stage), plant);
+    let (ended, log) = process.served(fail, plant);
     let error = ended.body.expect_err("the start failed");
-    assert_eq!(error, planted(stage));
+    assert_eq!(error, refused);
     assert_eq!(error.stage(), Some(stage), "{error:?}");
     let at = UP.iter().position(|up| *up == stage).unwrap();
     assert_eq!(ups(&log), UP[..=at], "no stage behind {stage:?} ran");
@@ -1678,6 +1697,25 @@ fn each_failed_stage_ends_with_its_error_the_arena_released_and_the_environment_
 #[should_panic(expected = "the release held at ArenaRelease: ReleaseBlocked")]
 fn negative_control_a_release_that_keeps_a_pool_fails_the_failed_start_at_the_arena() {
     failed_start(Stage::Burst, Some(Plant::KeptPool));
+}
+
+/// A start whose recovery worker cannot start is refused at its burst stage
+/// by the stage's own check, with no stage failed by the script: the start
+/// returns [`BurstError::Watch`] ahead of its body, and its release is a
+/// failed start's, over every stage it acquired, in order, with no
+/// containment asked.
+///
+/// The case rejects a burst stage that takes a watch with no worker: that
+/// start reaches its body.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_recovery_worker_cannot_start_is_refused_at_its_burst_stage_ahead_of_its_body() {
+    let unwatched = StartError::Burst(BurstError::Watch);
+    let plant = Some(Plant::NoRecoveryWorker);
+    refused_start(Stage::Burst, None, plant, unwatched);
 }
 
 /// The bring-up cases' configuration under a policy that admits a host with
