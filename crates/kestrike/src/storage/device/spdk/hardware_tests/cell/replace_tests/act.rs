@@ -41,6 +41,18 @@ pub(in super::super) const REACHES: [Reached; 2] = [
     },
 ];
 
+impl Reached {
+    pub(in super::super) fn serials(&self, a: &'static str, b: &'static str) -> Self {
+        Self {
+            reach: self.reach,
+            kind: self.kind,
+            pci: self.pci,
+            a: (a, self.a.1),
+            b: (b, self.b.1),
+        }
+    }
+}
+
 pub(in super::super) fn handed_back(setup: &Setup) {
     let path = setup.lock.directory().anchored().join("mappings");
     std::fs::remove_file(path).unwrap();
@@ -136,14 +148,14 @@ pub(in super::super) fn served(setup: &mut Setup, reach: Reach) -> Served {
     }
 }
 
-fn cycle_of(setup: &Setup, serial: &str, first: &OpenRecord) -> Base {
+pub(in super::super) fn cycle_of(setup: &Setup, serial: &str, first: &OpenRecord) -> Base {
     let base = base(&setup.state);
     publish(&setup.state, IDENTITY, &identity(&base, serial, NODE));
     started(&setup.state, &base, 1, first, Some(Ended::Clean));
     base
 }
 
-fn shard(setup: &Setup) -> ShardRecord {
+pub(in super::super) fn shard(setup: &Setup) -> ShardRecord {
     let (mut client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
     *client.read::<ShardRecord>(Key::Shard(shard)).unwrap().value()
 }
@@ -162,7 +174,7 @@ fn stored(setup: &Setup) -> Vec<(String, Vec<u8>)> {
 
 type Lock = crate::bind::OwnerLock;
 
-const STORE: Store<'static, Lock> = Store {
+pub(in super::super) const STORE: Store<'static, Lock> = Store {
     held: &super::super::binding::shard_held,
     superseded: &super::super::binding::superseded,
 };
@@ -378,7 +390,7 @@ fn the_former_device_behind_the_change_is_refused_by_the_stores_record_and_takes
     }
 }
 
-fn admitted_on(setup: &mut Setup, reached: &Reached) -> (Base, Served, Intent) {
+pub(in super::super) fn admitted_on(setup: &mut Setup, reached: &Reached) -> (Base, Served, Intent) {
     mapped(setup, reached, reached.a);
     let a = served(setup, reached.reach);
     let base = cycle_of(setup, reached.a.0, &a.open);
@@ -391,7 +403,7 @@ fn admitted_on(setup: &mut Setup, reached: &Reached) -> (Base, Served, Intent) {
     (base, a, admitted)
 }
 
-fn first_open(setup: &mut Setup, reached: &Reached, base: &Base, medium: Medium) -> OpenRecord {
+pub(in super::super) fn first_open(setup: &mut Setup, reached: &Reached, base: &Base, medium: Medium) -> OpenRecord {
     mapped(setup, reached, (reached.b.0, reached.a.1));
     let open = unopened(setup, reached.reach, medium);
     started(&setup.state, base, 2, &open, Some(Ended::Failed));

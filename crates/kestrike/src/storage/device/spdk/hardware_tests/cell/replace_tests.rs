@@ -1055,7 +1055,7 @@ fn a_generation_record_reads_back_by_its_nine_members_and_lets_further_members_s
     }
 }
 
-fn exercise(base: &Base, event: Event, arm: Arm) -> Exercise {
+pub(super) fn exercise(base: &Base, event: Event, arm: Arm) -> Exercise {
     Exercise {
         base: base.clone(),
         workload: "/etc/kestrike/workload.json".into(),
@@ -1068,7 +1068,7 @@ fn exercise(base: &Base, event: Event, arm: Arm) -> Exercise {
     }
 }
 
-fn opening(open: Opened, generation: u64, attempts: u32) -> Opening {
+pub(super) fn opening(open: Opened, generation: u64, attempts: u32) -> Opening {
     Opening {
         open,
         reason_code: "Open".to_owned(),

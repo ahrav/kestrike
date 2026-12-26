@@ -962,6 +962,7 @@ fn outside_the_start_form(path: &str) -> bool {
     matches!(
         path,
         "binding.rs"
+            | "commands_tests/replaced.rs"
             | "holds_tests/gone.rs"
             | "owner_tests/reach.rs"
             | "replace_tests/act.rs"

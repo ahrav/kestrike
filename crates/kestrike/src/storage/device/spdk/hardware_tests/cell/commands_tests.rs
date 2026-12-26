@@ -17291,6 +17291,7 @@ struct Seams<'h> {
     bind: Option<&'h dyn Fn() -> Result<Option<Recorded>, super::binding::Unbound>>,
     resolved: Option<&'h dyn Fn() -> Option<String>>,
     release: Option<&'h dyn Fn()>,
+    stated: Option<&'h str>,
 }
 
 impl super::measure::Reads for Told<'_> {
@@ -17396,6 +17397,10 @@ impl super::commands::Owner for Told<'_> {
         let mut reads = super::commands::Owner::read_names(&self.0);
         reads.extend(self.3.reads.iter().map(|name| (*name).to_owned()));
         reads
+    }
+
+    fn stated_volume(&self) -> Option<String> {
+        self.3.stated.map(str::to_owned)
     }
 
     fn recorded_serial(&self) -> Result<Option<String>, String> {
@@ -22285,6 +22290,7 @@ fn judged_under_refuses_a_gated_scene_with_the_event_successor_or_a_peer_ahead_o
 }
 
 mod refused;
+mod replaced;
 mod takeover;
 
 /// The three lines are written out here by hand, for the run `made-run-1` and cycle 4 of the base.
