@@ -416,19 +416,23 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
 }
 
 fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) -> Outcome {
+    let Class { metadata, body } = reading.class;
+    let length = reading.class.staged();
+    if !reading.matched || reading.seen > length {
+        return Outcome::Mismatched;
+    }
     let Some(info) = info.filter(|_| status == ReadStatus::Complete) else {
         return Outcome::Error;
     };
     let identity = info.identity();
     let version =
         (reading.pattern.as_ref()).is_none_or(|(version, _)| *version == identity.version);
-    let Class { metadata, body } = reading.class;
     let split = (info.metadata_len() as usize, info.body_len() as usize) == (metadata, body);
-    let whole = reading.matched && split && reading.seen == metadata + body;
+    let whole = split && reading.seen == length;
     if identity.key == key_bytes(reading.key) && version && whole {
         Outcome::Hit
     } else {
-        Outcome::Error
+        Outcome::Mismatched
     }
 }
 
