@@ -7984,6 +7984,35 @@ fn viewed_through_another_mount() -> Result<(), String> {
         absent(&held),
         "the fixture that holds the view's mount point, behind the panic"
     );
+    let (source, other) = (BuildScratch::new(), BuildScratch::new());
+    let (under, aside) = (other.path().join("under"), other.path().join("aside"));
+    let over = under.join("view");
+    std::fs::create_dir_all(&over).unwrap();
+    let mounted = || {
+        let over = BuildScratch::directory(&over);
+        let mounted = over.and_then(|over| super::owner::mount_root(&over));
+        mounted.map_err(|error| error.kind())
+    };
+    let view = View::at(&over);
+    view.bind(source.path()).unwrap();
+    let twice = view.bind(source.path()).map_err(|error| error.to_string());
+    let holds = Err("the view holds a bind mount".to_owned());
+    assert_eq!(twice, holds, "a second bind of a bound view");
+    std::fs::rename(&under, &aside).unwrap();
+    let unnamed = view.unbind().map_err(|error| error.kind());
+    std::fs::rename(&aside, &under).unwrap();
+    let lost = Err(std::io::ErrorKind::NotFound);
+    assert_eq!(
+        (unnamed, mounted()),
+        (lost, Ok(true)),
+        "premise: an unmount fails while the view's path names no entry, and the mount stands"
+    );
+    let again = view.unbind().map_err(|error| error.kind());
+    assert_eq!(
+        (again, mounted()),
+        (Ok(()), Ok(false)),
+        "the unmount behind the failed one, and the mounts left at the view's path"
+    );
     Ok(())
 }
 
