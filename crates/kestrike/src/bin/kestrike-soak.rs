@@ -11,7 +11,7 @@ use kestrike::failover::rollout::Family;
 use kestrike::soak::{
     BoundConfig, Given, InForce, SMOKE, SMOKE_BOUND, Selected, SoakConfig, complain,
     device_acceptance, environment_refusal, exit_status, helped, names_mappings, no_iommu,
-    selected, soak_bound, soak_status, startup_notice,
+    owner_clock_reading, selected, soak_bound, soak_status, startup_notice,
 };
 use kestrike::version::{self, Access, Format};
 
@@ -81,6 +81,19 @@ fn named(run: impl FnOnce() -> u8) -> u8 {
     }
 }
 
+fn clock_reading() -> u8 {
+    match owner_clock_reading() {
+        Ok((status, line)) => match helped(&line) {
+            (0, None) => status,
+            (code, _) => code,
+        },
+        Err(error) => {
+            complain(format_args!("kestrike-soak: {error}"));
+            2
+        }
+    }
+}
+
 fn status() -> u8 {
     let selector = std::env::var_os("KESTRIKE_DEVICE_ACCEPTANCE");
     let words = std::env::args_os().skip(1);
@@ -90,9 +103,10 @@ fn status() -> u8 {
         Ok(Selected::Ran(status)) => status,
         Ok(Selected::Version) => version::answer("kestrike-soak", REVISION, &FORMATS),
         Ok(Selected::Help) => ended(helped(HELP.trim_end_matches('\n'))),
+        Ok(Selected::Clock) => named(clock_reading),
         Ok(Selected::Refused(word)) => {
             complain(format_args!(
-                "kestrike-soak: the command line holds {word:?}, and it takes --help or -h alone, or --version or -V; the program reads its inputs from the environment, which kestrike-soak --help lists"
+                "kestrike-soak: the command line holds {word:?}, and it takes --help or -h alone, or --version or -V, or clock-reading alone; the program reads its inputs from the environment, which kestrike-soak --help lists"
             ));
             2
         }

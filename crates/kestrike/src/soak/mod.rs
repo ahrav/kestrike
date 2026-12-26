@@ -73,7 +73,8 @@ pub use acceptance::{
 pub(crate) use bound::complain_within;
 pub(crate) use bound::current_cpu;
 pub use bound::{
-    BoundConfig, SMOKE_BOUND, complain, names_mappings, soak_bound, soak_status, startup_notice,
+    BoundConfig, SMOKE_BOUND, complain, names_mappings, owner_clock_reading, soak_bound,
+    soak_status, startup_notice,
 };
 pub use failure::{FillCause, ReceiptError};
 pub use inputs::{Given, InForce, environment_refusal, no_iommu};

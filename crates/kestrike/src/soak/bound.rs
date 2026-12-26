@@ -1685,6 +1685,30 @@ pub(super) fn attach<'s, 'a, P: Platform, D: Disk>(
     )
 }
 
+pub fn owner_clock_reading() -> Result<(u8, String), String> {
+    let _serving = Serving::try_installed().map_err(|error| format!("SIGTERM: {error}"))?;
+    let mut clock = SegmentV2::open_waiting(
+        Path::new(DEFAULT_SEGMENT),
+        Path::new(DEFAULT_MARKER),
+        CLOCK.scale,
+        CLOCK_READ_ATTEMPTS,
+        CLOCK_BRACKET_NS,
+        START_WAIT,
+        Serving::requested,
+        CLOCK.max_uncertainty_ns,
+    )
+    .map_err(|error| format!("clock: {error:?}"))?;
+    let sample = LinuxPlatform.now_ticks();
+    let reading = clock.read();
+    let digest = clock.writer_digest();
+    Ok(crate::storage::portable::owner_clock::line(
+        &CLOCK,
+        sample,
+        &reading,
+        digest.as_ref(),
+    ))
+}
+
 /// On a reader-registration or volume-attach failure the driver comes back,
 /// so the caller can stop the controller.
 ///

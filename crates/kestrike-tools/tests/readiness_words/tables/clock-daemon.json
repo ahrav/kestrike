@@ -43,7 +43,7 @@
     "    clock_wait: START_WAIT,\n",
     "        clock_wait,\n        Serving::requested,\n        CLOCK.max_uncertainty_ns,\n    ) {"
    ],
-   "count": {"SegmentV2::open_waiting(": 1}
+   "count": {"SegmentV2::open_waiting(": 2}
   },
   {
    "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",

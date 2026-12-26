@@ -765,6 +765,15 @@ impl SegmentV2 {
         .expect("a reader on an admitted target with attempts and a limit above zero")
     }
 
+    /// The `sha256` field of the writer record the reader's last admission parsed.
+    pub fn writer_digest(&self) -> Option<[u8; 64]> {
+        self.0
+            .host
+            .recorded
+            .as_ref()
+            .and_then(|recorded| recorded.writer.seen())
+    }
+
     /// Regardless of the last reading's verdict, `inputs` reports whether the reader holds both files open, whether a snapshot exists, and whether the device marker matches the snapshot's marker. A reading names only the first check that fails, and the marker's check stands behind the status, age and support checks; this call answers for the two inputs whatever that verdict was. It reads the marker device once, writes nothing and leaves every later reading as the reader takes it without the call.
     pub fn inputs(&mut self) -> SegmentV2Inputs {
         let opened = self.0.host.opened();

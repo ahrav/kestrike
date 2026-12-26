@@ -6,12 +6,25 @@ Runs the bound soak of the volume the state directory's mappings record, or,
 with KESTRIKE_DEVICE_ACCEPTANCE set, the device acceptance mode. The program
 reads its inputs from the environment. Its command line takes one word,
 --help or -h, which prints this text, or --version or -V at any place among
-its words, which answers ahead of the help and of every refusal. On a
-command line with neither --version nor -V, any other word, and a second
-word, ends the program with exit status 2 and one line on standard error
-that names the first word it refuses. The program reads its command line
-ahead of either mode: ahead of the mappings, the receipt, the state
-directory's lock and any device step.
+its words, which answers ahead of the help and of every refusal, or
+`clock-reading` alone, which prints one reading of the owner reader's clock
+and ends. On a command line with neither --version nor -V, any other word,
+and a second word, ends the program with exit status 2 and one line on
+standard error that names the first word it refuses. The program reads its
+command line ahead of either mode and ahead of `clock-reading`: ahead of the
+mappings, the receipt, the state directory's lock and any device step.
+
+`clock-reading` constructs the reader the soak's start constructs, from the
+same paths, scale, read attempts, suspend-bracket limit and clock contract,
+and waits up to the start's `START_WAIT` (30 s) under the same stop. It then
+takes one monotonic sample and one reading and judges them by
+`Recovery::verdict`, the warm load's own check. The line on standard output
+names the trust and the reason, the earliest and latest bounds, the
+contract's maximum uncertainty, whether the monotonic sample stood ahead,
+and the daemon digest the reader parsed. Exit status 0 is a reading a warm
+load takes. Exit status 1 is a reading it withholds. The word opens no cache
+device, sends no store request and changes no record. A reading it prints
+ahead of a start is no reading at the start: the start judges its own again.
 
 --version or -V prints `kestrike-soak <revision>` on standard output, then
 one line for each format the program reads or writes,
@@ -407,7 +420,8 @@ Exit status, each with what stands behind it:
      record accepts every supply, and the record stands on standard
      output. For --help or -h, this text stands on standard output. For
      --version or -V, the answer of a build that recorded a revision stands
-     on standard output.
+     on standard output. For `clock-reading`, the reading's line stands on
+     standard output and a warm load would take that reading.
   1  The soak run recorded a failure, a failed receipt write included, or
      ended inconclusive. Standard error holds three lines: the failure,
      `kestrike-soak: cause:` with the sentence that states why the run
@@ -433,7 +447,9 @@ Exit status, each with what stands behind it:
      line of this run. In the device
      acceptance mode the attach or a supply is refused, and the refusal or
      the record stands on standard output. For --version or -V, the build
-     recorded no revision or standard output refused the answer.
+     recorded no revision or standard output refused the answer. For
+     `clock-reading`, the reading's line stands on standard output and a
+     warm load would withhold that reading.
   2  The program ended on an error: a word of the command line it does not
      take, a usage error, a receipt the run cannot open or create, a
      composition error, a stop, unregistration or detach error, or a
@@ -465,7 +481,8 @@ Exit status, each with what stands behind it:
      and for --help or -h the write of this text, returned an error or
      outlasted its bound of 30 seconds, or the stream could not be
      prepared for the write. The record, the refusal or the text is not
-     known to stand whole on standard output.
+     known to stand whole on standard output. For `clock-reading`, the same
+     holds for the write of the reading's line.
 
 A stop that stays unproven keeps the process parked with its mappings and
 outstanding commands held, so the run returns no exit status. A proven stop

@@ -4740,3 +4740,36 @@ fn each_run_starts_with_sigxfsz_ignored_by_the_process() {
         },
     );
 }
+
+#[test]
+fn the_clock_word_starts_neither_the_soak_nor_the_device_acceptance() {
+    let mut soak = false;
+    let mut acceptance = false;
+    let clock = selected(
+        std::iter::once(std::ffi::OsString::from("clock-reading")),
+        None,
+        || {
+            soak = true;
+            0
+        },
+        |_| {
+            acceptance = true;
+            0
+        },
+    )
+    .expect("SIGXFSZ");
+    assert!(!soak, "the word started the soak");
+    assert!(!acceptance, "the word started the device acceptance");
+    assert_eq!(clock, Selected::Clock);
+    let refused = selected(
+        [
+            std::ffi::OsString::from("clock-reading"),
+            std::ffi::OsString::from("again"),
+        ],
+        None,
+        || panic!("the soak started"),
+        |_| panic!("the acceptance started"),
+    )
+    .expect("SIGXFSZ");
+    assert_eq!(refused, Selected::Refused("again".to_owned()));
+}

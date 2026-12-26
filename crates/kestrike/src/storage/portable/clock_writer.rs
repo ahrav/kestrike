@@ -285,6 +285,8 @@ pub(crate) struct Writer {
     admitted: Option<Admitted>,
     standing: ClockWriter,
     read_at: Option<u64>,
+    /// `seen` holds the `sha256` value from the parsed writer record. `admit` sets it as soon as parsing succeeds.
+    seen: Option<[u8; DIGEST_LEN]>,
 }
 
 fn living(facts: &mut impl Facts) -> Option<u64> {
@@ -301,7 +303,13 @@ impl Writer {
             admitted: None,
             standing: ClockWriter::NoRecord,
             read_at: None,
+            seen: None,
         }
+    }
+
+    /// `seen()` returns the `sha256` value that `admit` stores as soon as parsing succeeds.
+    pub(crate) fn seen(&self) -> Option<[u8; DIGEST_LEN]> {
+        self.seen
     }
 
     pub(crate) fn production() -> Self {
@@ -326,6 +334,7 @@ impl Writer {
             };
             facts.close();
             self.admitted = None;
+            self.seen = None;
             self.standing = standing;
             self.read_at = facts.monotonic().or(self.read_at);
             return false;
@@ -368,17 +377,24 @@ impl Writer {
         }
     }
 
-    fn admit(&self, facts: &mut impl Facts) -> Result<Admitted, ClockWriter> {
+    fn admit(&mut self, facts: &mut impl Facts) -> Result<Admitted, ClockWriter> {
         let refused = ClockWriter::RecordRefused;
         let mut bytes = [0; RECORD_MAX];
-        let (owner, file, len) = facts.record(&mut bytes).ok_or(ClockWriter::NoRecord)?;
+        let Some((owner, file, len)) = facts.record(&mut bytes) else {
+            self.seen = None;
+            return Err(ClockWriter::NoRecord);
+        };
         if !owner.sole_writer(self.owner) {
             return Err(refused(RecordRefusal::Owner));
         }
-        let record = len
+        let Some(record) = len
             .filter(|len| *len < RECORD_MAX)
             .and_then(|len| WriterRecord::parse(&bytes[..len]))
-            .ok_or(refused(RecordRefusal::Malformed))?;
+        else {
+            self.seen = None;
+            return Err(refused(RecordRefusal::Malformed));
+        };
+        self.seen = Some(record.sha256);
         let mut boot = [0; BOOT_LEN + 1];
         if facts.boot(&mut boot) != Some(BOOT_LEN + 1)
             || boot[..BOOT_LEN] != record.boot
