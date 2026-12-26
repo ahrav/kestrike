@@ -215,7 +215,7 @@ impl std::fmt::Display for SetRefusal {
             Self::Missing(family) => write!(out, "the family {family:?} is missing"),
             Self::Rows(FormatRefusal::Range(family)) => write!(
                 out,
-                "the row of the family {family:?} is no format row: its writes run high to low or hold a version outside its reads"
+                "the row of the family {family:?} is no format row: one of its ranges runs high to low or its writes hold a version outside its reads"
             ),
             Self::Rows(refusal) => write!(out, "the rows are no format set: {refusal:?}"),
         }

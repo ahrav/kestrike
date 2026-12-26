@@ -2345,6 +2345,7 @@ fn bind_record_reads_a_directory_with_no_record_and_refuses_an_argument_outside_
 mod format_words {
     use std::ffi::OsStr;
     use std::fs;
+    use std::io::Write as _;
     use std::path::Path;
     use std::process::{Command, Stdio};
 
@@ -2518,7 +2519,7 @@ mod format_words {
             ),
             (
                 census("family=Census reads=1-1 writes=1-2\n"),
-                "the row of the family Census is no format row: its writes run high to low or hold a version outside its reads",
+                "the row of the family Census is no format row: one of its ranges runs high to low or its writes hold a version outside its reads",
             ),
         ] {
             let (present, target) = (dir.join("present.set"), dir.join("target.set"));
@@ -2638,6 +2639,10 @@ mod format_words {
                 .write(true)
                 .open("/dev/full")
                 .expect("premise: /dev/full opens for writing");
+            assert!(
+                (&full).write_all(b"line\n").is_err(),
+                "premise: /dev/full refuses a write"
+            );
             let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
                 .env_clear()
                 .args(words(&whole, target))
