@@ -42,14 +42,8 @@ unsafe extern "C" {
     fn funlockfile(stream: *mut c_void);
     fn atexit(handler: extern "C" fn()) -> c_int;
     fn _exit(status: c_int) -> !;
-    fn getrlimit(resource: c_int, limit: *mut Limit) -> c_int;
-    fn setrlimit(resource: c_int, limit: *const Limit) -> c_int;
-}
-
-#[repr(C)]
-struct Limit {
-    soft: u64,
-    hard: u64,
+    fn getrlimit(resource: c_int, limit: *mut [u64; 2]) -> c_int;
+    fn setrlimit(resource: c_int, limit: *const [u64; 2]) -> c_int;
 }
 
 /// `ERROR`, `NOTICE`, and `DEBUG` correspond to `SPDK_LOG_ERROR`, `SPDK_LOG_NOTICE`, and `SPDK_LOG_DEBUG` in `spdk/log.h`.
@@ -949,11 +943,11 @@ fn returns(log: impl FnOnce() + Send + 'static) -> bool {
 }
 
 fn limited<T>(resource: c_int, soft: u64, body: impl FnOnce() -> T) -> T {
-    let mut entered = Limit { soft: 0, hard: 0 };
+    let mut entered = [0u64; 2];
     // SAFETY: `getrlimit` writes `entered`, and both `setrlimit` calls read a live limit.
     assert_eq!(unsafe { getrlimit(resource, &raw mut entered) }, 0);
-    let hard = entered.hard;
-    assert_eq!(unsafe { setrlimit(resource, &Limit { soft, hard }) }, 0);
+    let [_, hard] = entered;
+    assert_eq!(unsafe { setrlimit(resource, &[soft, hard]) }, 0);
     let value = body();
     assert_eq!(unsafe { setrlimit(resource, &raw const entered) }, 0);
     value
