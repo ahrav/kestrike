@@ -24,7 +24,7 @@ for that one call in `<directory>`, as [A fresh build](#a-fresh-build) states.
 Two callers start the binary by its path in place of the launcher: the `workspace` lane names
 `target/tools/<host>/debug/kestrike-tools . peak-rss run` as Cargo's runner, as
 [The tool peak-rss](#the-tool-peak-rss) states, and the generated-traces tests for binder, capture, creation,
-detect, detect-witness, keyops, loss, route, standbys and tenure start the binary that
+detect, detect-witness, keyops, loss, preserve, route, standbys and tenure start the binary that
 `KESTRIKE_REPLAY_TOOLS` names as
 `<binary> <top> <tool> <arguments>`, which in the `quint` lane is the lane's own
 [fresh build](#a-fresh-build).

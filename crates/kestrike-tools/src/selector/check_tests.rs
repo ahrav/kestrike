@@ -3206,6 +3206,14 @@ fn with_net(scratch: &Top) -> PathBuf {
             fs::copy(entry.path(), net.join(entry.file_name())).expect("the file is copied");
         }
     }
+    // The catalog cites tests that this module below a directory of `net` keeps.
+    let kept = "takeover_history_tests/preserve_replay.rs";
+    fs::create_dir(net.join("takeover_history_tests")).expect("the directory is made");
+    fs::copy(
+        top().join("crates/kestrike/src/net").join(kept),
+        net.join(kept),
+    )
+    .expect("the file is copied");
     write_plants(
         scratch,
         &[
@@ -4076,9 +4084,19 @@ fn a_path_the_check_cannot_resolve_beside_the_keepers_of_net_refuses_them() {
         );
         let loaded = scratch.loaded();
         found.push((line, net_rules(&loaded)));
+        let kept = [
+            "net::client::",
+            "net::owner::",
+            "net::takeover_history_tests::preserve_replay::",
+        ];
         let cited = [
-            vec![unread("client"), unread("owner"), LEFT_OUT.to_owned()],
-            moved(&loaded, &["net::client::", "net::owner::"], &[]),
+            vec![
+                unread("client"),
+                unread("owner"),
+                unread("takeover_history_tests"),
+                LEFT_OUT.to_owned(),
+            ],
+            moved(&loaded, &kept, &[]),
         ]
         .concat();
         expected.push((line, (cited, vec![CLIENT_PLANT.to_owned()])));

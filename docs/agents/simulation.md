@@ -641,8 +641,9 @@ their own (a module declared above such a module's `unit_test!`, as
 `cell::binding::kinds::tests` and `cell::measure::recovery_tests` are,
 builds in `cell_unit`),
 and those of `net` in `net_unit`, but for the modules
-`net/mod.rs` declares above its `unit_test!` and those of `client` and
-`owner`, which define their own and keep their tests in the library's
+`net/mod.rs` declares above its `unit_test!` and those of `client`,
+`owner` and `takeover_history_tests::preserve_replay`, which define
+their own and keep their tests in the library's
 target. The library's executable does
 not list such a test, and the tool rejects an ID its target does not list
 (exit 2), which leaves the plant with no verdict;

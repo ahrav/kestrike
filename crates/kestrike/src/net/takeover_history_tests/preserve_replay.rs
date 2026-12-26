@@ -1,0 +1,1065 @@
+//! Replays the preservation model's committed traces against the first tenure of a takeover history.
+//!
+//! Each trace under `preserve_replay_fixtures` is one run of the preservation family, its recipe as the unchanged
+//! `quint/preserve.qnt` takes it: nine traces of 89 steps. The replay drives each trace from its initial state up to
+//! its first step of a kind the table below leaves out, 49 steps together, and compares the tenure, its store and its
+//! media with the trace's state at the initial state and after each of those steps. [`RUNS`] names, for each trace, the
+//! steps driven and the action it stops at. `slotsExhausted` is driven to its last state.
+//!
+//! # The driver
+//!
+//! | Model step | Calls |
+//! | --- | --- |
+//! | `fill(k)` | a reservation for the key's object, its record streamed through the volume, and its publication |
+//! | `capture` | the pass's start and walk, the stage, each unit's write and read-back, and `checkpoint::publish`, whose store request the store double parks with an unknown reply |
+//! | `applyId(p)` | the store double's release of the parked write |
+//! | `ackId(p)` | a read of the shard record and the retry of that Publish, whose acknowledged write settles the set |
+//! | `drop(k, "evict")` | `Storage::evict_step`, which must take the key's entry, then slot service |
+//! | `tombDone(t)` | volume ticks until the log's durable prefix passes the removal record's block, then slot service |
+//!
+//! The tenure attaches cold over fresh media and publishes through a store double whose shard record names it owner and
+//! names no checkpoint, the model's start. A minted publication proof makes the tenure's suffix required, so behind the
+//! acknowledged Publish the driver opens the log through `checkpoint::open_suffix`, one store write with no model step,
+//! and the retry that acknowledges a Publish is a second one.
+//!
+//! # What is compared
+//!
+//! - The resident slots, each by the slot facts read behind its fill.
+//! - The stored record: the slot it names, its tenure under an offset of three attempts, its cut, and its version as an
+//!   order: it rises at a step where the model's rises or where the driver makes the two writes above, and at no other.
+//!   The read the tenure holds stands to that version as the model's known version does.
+//! - The possible slots, and the Publishes the set holds pending, by their count.
+//! - The parked writes, each by the capture whose Publish it is, its slot and its expected version against the stored
+//!   one, and the captures the store's versions name, which are the committed Publishes.
+//! - The free and the quarantined row slots, and the free and the quarantined payload units as one set: the units no
+//!   slot holds, with the allocator's free count.
+//! - Each unit's bytes. A payload unit reads as its fill's record, and each payload unit of the volume that no fill took
+//!   holds the zero bytes of fresh media. A slot's units hold the bytes its capture staged, which decode to one entry
+//!   for each of the model's two rows that names a payload. A journal block reads as the removal of its entry. A slot
+//!   and a journal block the model never wrote hold zero bytes.
+//! - Each removal record as durable or pending, by its block's LSN against the log's durable prefix, and the journal's
+//!   next position. A pending record's slot stays retired under slot service.
+//! - The coverage pages, which hold an entry exactly where the model holds an acknowledged invalidation.
+//! - A refused capture, by the start's refusal for want of a free slot.
+//!
+//! A model payload unit stands for the extent its fill took, and a model row unit for the row its key has in the slot's
+//! one data unit: the code packs the rows of a cut, where the model gives each a unit of its own. The model's
+//! `phase`, `srv`, `att`, `own`, its ghosts and the store's restoration are compared nowhere, and `nextW` names the
+//! write a step issues. No driven step refuses a fill or an eviction, removes an entry by an invalidation or an
+//! expiry, drops a slot from the possible set or moves the tenure.
+
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::Value;
+
+use super::{BODY, METADATA, content, first, suffix_bounds};
+use crate::failover::records::{
+    CoveragePage, FIRST_SLOT_UNIT, NamedCheckpoint, Record, ShardRecord,
+};
+use crate::failover::retire::Target;
+use crate::index::ShardIndex;
+use crate::replay_trace::{self, Trace};
+use crate::storage::checkpoint::tests::open_suffix;
+use crate::storage::checkpoint::{
+    Checkpoint, CutIntact, PLANT, Plant, StagedCheckpoint, SuffixBounds, SuffixLimits,
+    WriteRefused, publish,
+};
+use crate::storage::lenses::SlotFact;
+use crate::storage::owner_fixture::{Commit, TestPlatform, reserve_at};
+use crate::storage::record::Crc32c;
+use crate::storage::store::sim::Arm;
+use crate::storage::store::{Key, Outcome, StoreError, Write};
+use crate::storage::store_tests::shard;
+use crate::storage::volume_fixture::arena_with;
+use crate::storage::warm_sim::{
+    block_unit, checkpoint_entries, layout, object_key, payload_unit, prefix, removal_of,
+    storage as tenure_storage, whole_block_records,
+};
+use crate::storage::{
+    AllocationId, CacheVersion, CaptureEntry, CaptureError, EngineBudget, IO_UNIT, Storage,
+    UnitDone, finish_test_capture,
+};
+
+use tenure_tests::{Tenure, budget};
+
+mod tenure_tests;
+
+/// One run of the model, its committed trace and how far the replay drives it.
+struct Run {
+    name: &'static str,
+    json: &'static str,
+    /// The steps the trace records.
+    steps: usize,
+    /// The leading steps the replay drives.
+    driven: usize,
+    /// The action behind them, which the replay does not drive; `None` where the trace ends there.
+    stop: Option<&'static str>,
+}
+
+macro_rules! runs {
+    ($($name:literal: $driven:literal of $steps:literal, $stop:expr;)*) => {
+        [$(Run {
+            name: $name,
+            json: include_str!(concat!("preserve_replay_fixtures/", $name, ".itf.json")),
+            steps: $steps,
+            driven: $driven,
+            stop: $stop,
+        }),*]
+    };
+}
+
+static RUNS: [Run; 9] = runs![
+    "slotsExhausted": 5 of 5, None;
+    "warmTakeover": 5 of 9, Some("lose");
+    "chainABC": 5 of 10, Some("lose");
+    "fencedCrash": 5 of 12, Some("lose");
+    "tombCompleted": 7 of 11, Some("lose");
+    "tombLanded": 6 of 11, Some("landId");
+    "tombLost": 6 of 10, Some("lose");
+    "faultLocal": 5 of 10, Some("corrupt");
+    "faultRepaired": 5 of 11, Some("corrupt");
+];
+/// The steps of the committed traces that take each action the replay drives.
+const TAKEN: [(&str, usize); 6] = [
+    ("ackId", 8),
+    ("applyId", 8),
+    ("capture", 12),
+    ("drop", 3),
+    ("fill", 17),
+    ("tombDone", 1),
+];
+const MODEL: &[u8] = include_bytes!("../../../../../quint/preserve.qnt");
+/// The model's `PU`, `SLOTS` and `J`.
+const PAYLOADS: i64 = 3;
+const SLOTS: u32 = 3;
+const BLOCKS: u64 = 2;
+/// The attempts of the store's record at the model's tenure 0.
+const ATTEMPTS: i64 = 3;
+
+/// How the replay drives the tenure: as the table of the module doc says, or with the one step a control drops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Driver {
+    Faithful,
+    /// An `ackId` step makes no call.
+    AckDropped,
+    /// A `capture` step reads no written unit back.
+    ReadBackDropped,
+}
+
+/// The model's `M`: a write of a payload, a row or a tombstone.
+#[derive(Debug, Clone, serde::Deserialize)]
+struct Meta {
+    key: i64,
+    unit: i64,
+    #[serde(rename = "ref")]
+    of: i64,
+    lsn: i64,
+}
+
+/// The model's `Cut`, whose rows the row units name.
+#[derive(Debug, Clone, serde::Deserialize)]
+struct Cut {
+    lsn: i64,
+}
+
+/// The model's `Pub`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
+struct Pub {
+    id: i64,
+    slot: i64,
+    at: i64,
+}
+
+/// The members of the model's `st` that the replay reads.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct State {
+    img: BTreeMap<i64, i64>,
+    free: BTreeSet<i64>,
+    quar: BTreeSet<i64>,
+    meta: BTreeMap<i64, Meta>,
+    next_w: i64,
+    live: BTreeMap<i64, i64>,
+    cuts: BTreeMap<i64, Cut>,
+    poss: BTreeSet<i64>,
+    pend: BTreeSet<Pub>,
+    inflight: BTreeSet<Pub>,
+    committed: BTreeSet<i64>,
+    named: i64,
+    ver: i64,
+    known: i64,
+    ten: i64,
+    lsn: i64,
+    tombs: BTreeSet<i64>,
+    pend_tomb: BTreeSet<i64>,
+    acked: BTreeSet<i64>,
+    /// The step that made the state is a capture the model refuses.
+    #[serde(skip)]
+    refused: bool,
+}
+
+impl State {
+    /// State `state` of a trace, or the member that is missing or outside its type.
+    fn read(state: &Value) -> Result<Self, String> {
+        let st = itf::from_value(state["preserveCase::preserve::st"].clone());
+        let st: Self = st.map_err(|error| format!("model state: {error}"))?;
+        let refused = state["preserveCase::preserve::ev"] == "refusedSlot";
+        Ok(Self { refused, ..st })
+    }
+}
+
+/// One step of a trace that the replay drives.
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    Fill(i64),
+    Capture,
+    Apply(i64),
+    Ack(i64),
+    Evict(i64),
+    TombDone(i64),
+}
+
+impl Step {
+    /// The step of recipe entry `entry`; `None` for an action the replay does not drive and for arguments that do not
+    /// read.
+    fn parse(entry: &str) -> Option<Self> {
+        let (action, rest) = entry.split_once('(').unwrap_or((entry, ")"));
+        let arguments = rest.strip_suffix(')')?;
+        let number = || arguments.parse().ok();
+        Some(match action {
+            "fill" => Self::Fill(number()?),
+            "capture" => Self::Capture,
+            "applyId" => Self::Apply(number()?),
+            "ackId" => Self::Ack(number()?),
+            "drop" => Self::Evict(arguments.strip_suffix(", \"evict\"")?.parse().ok()?),
+            "tombDone" => Self::TombDone(number()?),
+            _ => return None,
+        })
+    }
+}
+
+/// The object that stands for model key `k`. The eviction hand takes key 0's object ahead of key 1's.
+fn object(k: i64) -> u8 {
+    k as u8 + 1
+}
+
+/// The model's two row units of slot `slot`.
+fn rows(slot: u32) -> [i64; 2] {
+    let first = PAYLOADS + 2 * i64::from(slot);
+    [first, first + 1]
+}
+
+/// Each slot's facts, in slot order.
+fn facts(storage: &Storage<TestPlatform>) -> Vec<SlotFact> {
+    let mut facts = Vec::new();
+    storage.slot_facts_into(&mut facts).expect("a live pool");
+    facts
+}
+
+/// `component`, which differs unless `agrees`.
+fn holds(component: &str, agrees: bool) -> Result<(), String> {
+    agrees.then_some(()).ok_or_else(|| component.into())
+}
+
+/// A fill of the model: its key, the payload unit the model gave it, and the slot that holds its object.
+struct Filled {
+    key: i64,
+    unit: i64,
+    id: AllocationId,
+    fact: SlotFact,
+}
+
+/// A capture of the model: its stage, the bytes of the stage's units and the proof its Publish carries.
+struct Captured {
+    stage: StagedCheckpoint,
+    units: Vec<Box<[u8; IO_UNIT]>>,
+    proof: CutIntact,
+}
+
+/// What the driver holds of the tenure it drives, by the write ids the model gave.
+struct Replay {
+    driver: Driver,
+    fills: BTreeMap<i64, Filled>,
+    /// Each capture under its Publish's id. Its two rows hold the two ids below.
+    captures: BTreeMap<i64, Captured>,
+    /// The LSN of each removal record's block.
+    removals: BTreeMap<i64, u64>,
+    /// The model's and the stored record's version at the last compared state.
+    versions: (i64, u64),
+    /// The step made an own write of the shard record that is no step of the model.
+    wrote: bool,
+}
+
+impl Replay {
+    fn new(driver: Driver, tenure: &Tenure<'_, '_>) -> Self {
+        Self {
+            driver,
+            fills: BTreeMap::new(),
+            captures: BTreeMap::new(),
+            removals: BTreeMap::new(),
+            versions: (0, tenure.stored().1),
+            wrote: false,
+        }
+    }
+
+    /// Runs `step`, which takes `tenure` from the model state `before` to `after`.
+    fn act(
+        &mut self,
+        tenure: &mut Tenure<'_, '_>,
+        step: Step,
+        (before, after): (&State, &State),
+    ) -> Result<(), String> {
+        let id = before.next_w;
+        match step {
+            Step::Fill(k) => {
+                let unit = after.meta.get(&id).ok_or("fill of no write")?.unit;
+                self.fill(tenure, k, (id, unit))
+            }
+            Step::Capture => self.capture(tenure, id, after.refused),
+            Step::Apply(p) => {
+                if self.parked(tenure)?.keys().ne([&p]) {
+                    return Err("apply of a Publish that is not parked".into());
+                }
+                match tenure.records.release()[..] {
+                    [Outcome::Committed(_)] => Ok(()),
+                    ref released => Err(format!("apply {released:?}")),
+                }
+            }
+            Step::Ack(_) if self.driver == Driver::AckDropped => Ok(()),
+            Step::Ack(p) => self.acknowledge(tenure, p),
+            Step::Evict(k) => {
+                let live = before.live.get(&k).and_then(|w| self.fills.get(w));
+                let live = live.ok_or("eviction of no live entry")?.id;
+                self.evict(tenure, live, id)
+            }
+            Step::TombDone(t) => {
+                let lsn = *self.removals.get(&t).ok_or("no removal is recorded")?;
+                let storage = tenure.storage;
+                let durable = |_: &mut _| {
+                    let durable = storage.with_suffix(|log| log.durable()).ok()?;
+                    (durable > lsn).then_some(())
+                };
+                (tenure.ticked(durable)).ok_or("the removal record's block stays pending")?;
+                tenure.serve();
+                Ok(())
+            }
+        }
+    }
+
+    /// Fills the object of model key `k` under the tenure and binds model write `id` on payload unit `unit` to its slot.
+    fn fill(
+        &mut self,
+        tenure: &mut Tenure<'_, '_>,
+        k: i64,
+        (id, unit): (i64, i64),
+    ) -> Result<(), String> {
+        let (storage, n) = (tenure.storage, object(k));
+        let (key, version) = (object_key(n), CacheVersion(0));
+        let reserved = reserve_at(storage, &key, version, METADATA as usize, BODY as usize);
+        let mut fill = reserved.map_err(|error| format!("fill {error:?}"))?;
+        tenure.dev.fill(&mut fill, &content(n, first(n)));
+        let published = fill.publish(&mut tenure.dev.volume, u64::MAX, 2, &mut budget());
+        let slot = published.map_err(|error| format!("fill {error:?}"))?.id();
+        for shard in 0..2 {
+            let serviced = storage.service_fills(ShardIndex(shard), 8, &mut budget());
+            serviced.map_err(|error| format!("fill service {error:?}"))?;
+        }
+        let filled = Filled {
+            key: k,
+            unit,
+            id: slot,
+            fact: facts(storage)[slot.slot_index()],
+        };
+        self.fills.insert(id, filled);
+        Ok(())
+    }
+
+    /// A capture pass, its stage and its Publish, which the store parks. `id` is the capture's first row. A start that
+    /// finds no free slot is the model's refused capture.
+    fn capture(
+        &mut self,
+        tenure: &mut Tenure<'_, '_>,
+        id: i64,
+        refused: bool,
+    ) -> Result<(), String> {
+        let storage = tenure.storage;
+        let free = tenure.possible.free_slot().is_some();
+        let counter = match storage.start_capture(1024, free, 1024) {
+            Err(CaptureError::NoFreeCheckpointSlot) if refused => return Ok(()),
+            Ok(counter) if !refused => counter,
+            started => return Err(format!("capture {started:?}")),
+        };
+        let failed = |error: CaptureError| format!("capture {error:?}");
+        let mut entries = Vec::new();
+        let mut walk = |entry: &CaptureEntry| entries.push(entry.clone());
+        while (storage.capture_visit(counter, 64, &mut walk)).map_err(failed)? > 0 {}
+        entries.extend(storage.capture_saved(counter).map_err(failed)?);
+        let (shard, session) = tenure.dev.pair();
+        let proof = (storage.cut_intact((shard, session), counter)).map_err(failed)?;
+        let checkpoint = Checkpoint {
+            shard,
+            session,
+            capture: counter,
+        };
+        let seal = (Crc32c::detect(), storage.block_write().ok_or("no verdict")?);
+        let cut = (checkpoint, &entries[..]);
+        let memory = EngineBudget::unlimited();
+        let staged = StagedCheckpoint::new(seal, &mut tenure.possible, cut, &memory);
+        let mut stage = staged.map_err(|error| format!("stage {error:?}"))?;
+        for unit in 0..stage.units().len() as u32 {
+            self.stage_unit(tenure, &mut stage, unit)?;
+        }
+        let units = stage.units().to_vec();
+        let record = tenure.read.value();
+        let known = (Target::of(record), record.checkpoint);
+        tenure.records.schedule(Arm::Hold);
+        let published = publish(
+            &mut tenure.host,
+            &mut tenure.possible,
+            &tenure.read,
+            known,
+            (&proof, storage.capture_epoch()),
+            &mut stage,
+        );
+        if published != Err(WriteRefused::Store(StoreError::Unknown)) {
+            return Err(format!("publish {published:?}"));
+        }
+        finish_test_capture(storage, counter).map_err(failed)?;
+        let captured = Captured {
+            stage,
+            units,
+            proof,
+        };
+        self.captures.insert(id + 2, captured);
+        Ok(())
+    }
+
+    /// Writes unit `unit` of `stage` and reads it back.
+    fn stage_unit(
+        &self,
+        tenure: &mut Tenure<'_, '_>,
+        stage: &mut StagedCheckpoint,
+        unit: u32,
+    ) -> Result<(), String> {
+        let slot = stage.slot();
+        let staged = (tenure.dev.volume).stage_unit_write(&tenure.possible, stage, unit);
+        staged.map_err(|error| format!("unit write {error:?}"))?;
+        let done = tenure.ticked(|dev| dev.volume.take_unit());
+        let count = 1;
+        if done != Some(UnitDone::Written { slot, unit, count }) {
+            return Err(format!("unit write {done:?}"));
+        }
+        if self.driver == Driver::ReadBackDropped {
+            return Ok(());
+        }
+        let staged = (tenure.dev.volume).stage_unit_read(&tenure.possible, (slot, unit));
+        staged.map_err(|error| format!("unit read {error:?}"))?;
+        let done = tenure.ticked(|dev| dev.volume.take_unit_for(stage));
+        if done != Some(UnitDone::Read { slot, unit }) {
+            return Err(format!("unit read {done:?}"));
+        }
+        Ok(())
+    }
+
+    /// Reads the record that names the capture of Publish `p` and retries that Publish over it, then opens the tenure's
+    /// suffix log over the settled record.
+    fn acknowledge(&mut self, tenure: &mut Tenure<'_, '_>, p: i64) -> Result<(), String> {
+        let captured = self.captures.get_mut(&p).ok_or("ack of no capture")?;
+        let read = tenure.host.read::<ShardRecord>(Key::Shard(shard()));
+        let read = read.map_err(|error| format!("ack {error:?}"))?;
+        let known = (Target::of(read.value()), tenure.read.value().checkpoint);
+        let read = publish(
+            &mut tenure.host,
+            &mut tenure.possible,
+            &read,
+            known,
+            (&captured.proof, tenure.storage.capture_epoch()),
+            &mut captured.stage,
+        );
+        let read = read.map_err(|error| format!("ack {error:?}"))?;
+        let bounds = SuffixBounds {
+            limits: SuffixLimits {
+                flush_ns: 0,
+                ..suffix_bounds().limits
+            },
+            ..suffix_bounds()
+        };
+        let opened = open_suffix(
+            &mut tenure.host,
+            &mut tenure.possible,
+            (read, known.0),
+            (tenure.storage, &[]),
+            bounds,
+        );
+        let (read, opened) = opened.0.map_err(|error| format!("suffix {error:?}"))?;
+        if !opened {
+            return Err("the suffix log stays closed".into());
+        }
+        tenure.read = read;
+        self.wrote = true;
+        Ok(())
+    }
+
+    /// Evicts one entry, which must be `live`, and binds model tombstone `id` to its removal record's block. Slot
+    /// service then runs, and keeps the slot while that block waits.
+    fn evict(
+        &mut self,
+        tenure: &Tenure<'_, '_>,
+        live: AllocationId,
+        id: i64,
+    ) -> Result<(), String> {
+        let lsn = tenure.storage.with_suffix(|log| log.head());
+        let lsn = lsn.map_err(|error| format!("evict {error:?}"))?;
+        match tenure.evict()? {
+            Some(Commit::Evicted { victim, .. }) if victim == live => {
+                self.removals.insert(id, lsn);
+                let visited = tenure.serve() > 0;
+                holds("evict: slot service visits no retired slot", visited)
+            }
+            commit => Err(format!("evict {commit:?}")),
+        }
+    }
+
+    /// The Publishes the store holds parked, each under the id of its capture, with the slot it names and its expected
+    /// version against the stored one.
+    fn parked(&self, tenure: &Tenure<'_, '_>) -> Result<BTreeMap<i64, (i64, Ordering)>, String> {
+        let stored = tenure.stored().1;
+        let store = tenure.records.0.borrow();
+        let publish = |(_, write): &(Key, Write)| {
+            let Write::Exact { expect, value } = write else {
+                return None;
+            };
+            let named = ShardRecord::decode(value).ok()?.checkpoint?;
+            let id = self.capture_of(&named)?;
+            Some((id, (i64::from(named.slot), expect.get().cmp(&stored))))
+        };
+        let parked: Option<_> = store.parked().iter().map(publish).collect();
+        parked.ok_or_else(|| "a parked write is no capture's Publish".into())
+    }
+
+    /// The Publish id of the capture whose checkpoint `named` is.
+    fn capture_of(&self, named: &NamedCheckpoint) -> Option<i64> {
+        let mut captures = self.captures.iter();
+        captures.find_map(|(id, captured)| (captured.stage.named() == *named).then_some(*id))
+    }
+
+    /// Compares `tenure` with the model state `st` and names the first component that differs.
+    fn agree(&mut self, tenure: &Tenure<'_, '_>, st: &State) -> Result<(), String> {
+        let mut resident: Vec<SlotFact> = (facts(tenure.storage).into_iter())
+            .filter(|fact| fact.resident)
+            .collect();
+        resident.sort_by_key(|fact| fact.device_unit);
+        let live = st.live.iter().filter(|(_, w)| **w != 0);
+        let live = live.map(|(k, w)| self.fills.get(w).filter(|filled| filled.key == *k));
+        let live: Option<Vec<SlotFact>> = live.map(|filled| Some(filled?.fact)).collect();
+        let live = live.map(|mut live| {
+            live.sort_by_key(|fact| fact.device_unit);
+            live
+        });
+        holds("resident slots", live == Some(resident))?;
+        self.publishes_agree(tenure, st)?;
+        row_slots_agree(tenure, st)?;
+        self.record_agrees(tenure, st)?;
+        self.units_agree(tenure, st)?;
+        self.removals_agree(tenure, st)?;
+        let record = tenure.stored().0;
+        let store = tenure.records.0.borrow();
+        let covered = (0..record.pages.get()).any(|page| {
+            let page = store.current(&Key::Page(record.shard, page));
+            let page = page.expect("a seeded coverage page");
+            let page = CoveragePage::decode(&page.value).expect("a coverage page");
+            page.saturated || !page.entries.is_empty()
+        });
+        holds("coverage pages", covered != st.acked.is_empty())
+    }
+
+    /// The stored shard record against the model's.
+    fn record_agrees(&mut self, tenure: &Tenure<'_, '_>, st: &State) -> Result<(), String> {
+        let (record, version) = tenure.stored();
+        let slot = record.checkpoint.map_or(-1, |named| i64::from(named.slot));
+        let cut = st.cuts.get(&st.named).map(|cut| cut.lsn);
+        let held = tenure.read.version().get().cmp(&version);
+        let (ver, before) = self.versions;
+        let (rises, wrote) = (st.ver > ver, std::mem::take(&mut self.wrote));
+        self.versions = (st.ver, version);
+        holds("named slot", slot == st.named)?;
+        holds("tenure", i64::from(record.attempts) == st.ten + ATTEMPTS)?;
+        holds("cut", cut == i64::try_from(record.cut).ok())?;
+        holds("record version", (version > before) == (rises || wrote))?;
+        holds("known version", held == st.known.cmp(&st.ver))
+    }
+
+    /// The possibly named set and the store's parked and committed Publishes against the model's.
+    fn publishes_agree(&self, tenure: &Tenure<'_, '_>, st: &State) -> Result<(), String> {
+        let possible = tenure.possible.slots().into_iter().map(i64::from);
+        let inflight = st.inflight.iter();
+        let inflight = inflight.map(|p| (p.id, (p.slot, p.at.cmp(&st.ver))));
+        let store = tenure.records.0.borrow();
+        let committed = (store.versions(&Key::Shard(shard())).iter()).filter_map(|item| {
+            let record = ShardRecord::decode(&item.value).expect("a shard record");
+            self.capture_of(&record.checkpoint?)
+        });
+        let committed: BTreeSet<i64> = committed.collect();
+        drop(store);
+        holds(
+            "possible slots",
+            possible.collect::<BTreeSet<_>>() == st.poss,
+        )?;
+        let pending = tenure.possible.pending_count();
+        holds("pending Publishes", pending == st.pend.len())?;
+        holds(
+            "parked Publishes",
+            self.parked(tenure)? == inflight.collect(),
+        )?;
+        holds("committed Publishes", committed == st.committed)
+    }
+
+    /// The payload units no slot holds against the model's free and quarantined ones, and each unit's bytes against the
+    /// write the model says it holds.
+    fn units_agree(&self, tenure: &Tenure<'_, '_>, st: &State) -> Result<(), String> {
+        let mut extents = Vec::new();
+        let unlisted = tenure.storage.held_extents_into(&mut extents);
+        let held = extents.iter().map(|held| held.bytes.start / IO_UNIT as u64);
+        let held: BTreeSet<u64> = held.collect();
+        let owned = (self.fills.values()).filter(|filled| held.contains(&filled.fact.device_unit));
+        let owned: BTreeSet<i64> = owned.map(|filled| filled.unit).collect();
+        let returned = st.free.union(&st.quar).copied();
+        let returned: BTreeSet<i64> = returned.filter(|unit| *unit < PAYLOADS).collect();
+        let unowned = (0..PAYLOADS).filter(|unit| !owned.contains(unit));
+        let [units, free] = tenure.payload_units();
+        let agrees = unlisted == Ok(0)
+            && [units - free, held.len()] == [owned.len(); 2]
+            && returned == unowned.collect();
+        holds("free payload units", agrees)?;
+        let took = |unit: u64| self.fills.values().any(|f| f.fact.device_unit == unit);
+        let mut payload = prefix()..prefix() + units as u64;
+        let blank = payload.all(|unit| took(unit) || tenure.blank(unit as u32));
+        holds("unwritten payload units", blank)?;
+        let write = |unit: i64| st.img.get(&unit).copied().unwrap_or(-1);
+        let journal = rows(SLOTS)[0];
+        let payloads =
+            (0..PAYLOADS).map(|unit| (unit, self.payload_reads(tenure, (unit, write(unit)))));
+        let slots = (0..SLOTS).map(|slot| {
+            let units = rows(slot);
+            (
+                units[0],
+                self.rows_read(tenure, st, (slot, units.map(write))),
+            )
+        });
+        let blocks = (0..BLOCKS).map(|block| {
+            let unit = journal + block as i64;
+            (unit, self.block_reads(tenure, st, (block, write(unit))))
+        });
+        let differs = payloads
+            .chain(slots)
+            .chain(blocks)
+            .find(|(_, reads)| !reads);
+        differs.map_or(Ok(()), |(unit, _)| Err(format!("unit {unit}")))
+    }
+
+    /// Whether payload unit `unit` reads as the record of the model's write `w`, or no fill took it where `w` is 0.
+    fn payload_reads(&self, tenure: &Tenure<'_, '_>, (unit, w): (i64, i64)) -> bool {
+        let Some(filled) = self.fills.get(&w) else {
+            return w == 0 && self.fills.values().all(|filled| filled.unit != unit);
+        };
+        let (n, tag) = (object(filled.key), filled.id.record_tag());
+        let bytes = tenure.unit(filled.fact.device_unit as u32);
+        let session = tenure.dev.pair().1;
+        let record = (tenure.storage).record_payload(&bytes, tag, &filled.fact, session);
+        filled.unit == unit && record == Some((object_key(n), METADATA, &content(n, first(n))[..]))
+    }
+
+    /// Whether slot `slot` holds the units of the capture that wrote the model's rows `ids`, with one entry for each row
+    /// that names a payload, or reads as fresh media where both are 0.
+    fn rows_read(&self, tenure: &Tenure<'_, '_>, st: &State, (slot, ids): (u32, [i64; 2])) -> bool {
+        let width = layout().slot_units;
+        let first = FIRST_SLOT_UNIT as u32 + slot * width;
+        if ids == [0, 0] {
+            return (first..first + width).all(|unit| tenure.blank(unit));
+        }
+        let captured = self.captures.get(&(ids[0] + 2));
+        let captured = captured.filter(|captured| captured.stage.slot() == slot);
+        let Some(captured) = captured.filter(|_| ids[1] == ids[0] + 1) else {
+            return false;
+        };
+        let mut staged = (first..).zip(&captured.units);
+        if !staged.all(|(unit, bytes)| tenure.unit(unit) == bytes[..]) {
+            return false;
+        }
+        let media = tenure.dev.control.shared_media();
+        let checkpoint = (shard(), captured.stage.named());
+        let entries = checkpoint_entries(tenure.storage, &media, checkpoint);
+        let entry =
+            |entry: &CaptureEntry| (entry.key, u64::from(payload_unit(entry)), entry.allocation);
+        let mut named = BTreeSet::new();
+        for (k, id) in (0..).zip(ids) {
+            let Some(row) = st.meta.get(&id).filter(|row| row.key == k) else {
+                return false;
+            };
+            match self.fills.get(&row.of) {
+                Some(filled) if filled.key == k => {
+                    let key = object_key(object(k));
+                    named.insert((key, filled.fact.device_unit, filled.id.record_tag()));
+                }
+                None if row.of == 0 => {}
+                _ => return false,
+            }
+        }
+        entries.iter().map(entry).collect::<BTreeSet<_>>() == named
+    }
+
+    /// Whether journal block `block` reads as the removal record that the model's tombstone `w` stands for, or as fresh
+    /// media where `w` is 0.
+    fn block_reads(&self, tenure: &Tenure<'_, '_>, st: &State, (block, w): (u64, i64)) -> bool {
+        let Some(&lsn) = self.removals.get(&w) else {
+            return w == 0 && tenure.blank(block_unit(block));
+        };
+        let filled = st.meta.get(&w).and_then(|tomb| self.fills.get(&tomb.of));
+        filled.is_some_and(|filled| {
+            let removed = CaptureEntry {
+                key: object_key(object(filled.key)),
+                allocation: filled.id.record_tag(),
+                session: filled.fact.session,
+                version: filled.fact.version,
+                ..CaptureEntry::default()
+            };
+            let bytes = tenure.unit(block_unit(lsn));
+            let records = whole_block_records(&bytes, tenure.dev.pair().1, lsn);
+            lsn % BLOCKS == block && records == Some(vec![removal_of(&removed)])
+        })
+    }
+
+    /// The tenure's suffix log against the model's journal: the next LSN, and each removal record as durable or pending
+    /// at its LSN.
+    fn removals_agree(&self, tenure: &Tenure<'_, '_>, st: &State) -> Result<(), String> {
+        let read = tenure.storage.with_suffix(|log| {
+            let open = log.queued().1 > 0;
+            (log.head() + u64::from(open), log.durable())
+        });
+        let (next, durable) = read.map_err(|error| format!("suffix {error:?}"))?;
+        holds("journal position", i64::try_from(next) == Ok(st.lsn))?;
+        let recorded = self.removals.keys().eq(st.tombs.union(&st.pend_tomb));
+        holds("removal records", recorded)?;
+        for (t, lsn) in &self.removals {
+            let named = st.meta.get(t).and_then(|tomb| u64::try_from(tomb.lsn).ok());
+            let agrees = named == Some(*lsn) && (*lsn < durable) == st.tombs.contains(t);
+            holds(&format!("removal record {t}"), agrees)?;
+        }
+        Ok(())
+    }
+}
+
+/// The row slots the possibly named set holds quarantined, and those it holds in no way, against the model's row units.
+fn row_slots_agree(tenure: &Tenure<'_, '_>, st: &State) -> Result<(), String> {
+    let slots = |of: &dyn Fn(u32) -> bool| (0..SLOTS).filter(|slot| of(*slot)).collect();
+    let free: BTreeSet<u32> = slots(&|slot| rows(slot).iter().all(|u| st.free.contains(u)));
+    let quar: BTreeSet<u32> = slots(&|slot| rows(slot).iter().any(|u| st.quar.contains(u)));
+    let quarantined: BTreeSet<u32> = tenure.possible.quarantined().iter().copied().collect();
+    let held = tenure.possible.slots();
+    let unheld = slots(&|slot| !held.contains(&slot) && !quarantined.contains(&slot));
+    holds("quarantined row slots", quarantined == quar)?;
+    holds("free row slots", unheld == free)
+}
+
+/// The action a recipe entry names.
+fn action(entry: &str) -> &str {
+    entry.split('(').next().unwrap_or(entry)
+}
+
+/// Replays the first `run.driven` steps of `json`, the trace of `run` or an altered copy of it, under `driver`, and
+/// returns their actions, or the first disagreement with the index of its state. It first holds the recipe to the
+/// trace's length and each entry to the action Quint recorded for its state.
+fn replay(run: &Run, json: &str, driver: Driver) -> Result<Vec<String>, String> {
+    let Trace { states, meta } = replay_trace::opened::<i64>(json, MODEL, "preserve")?;
+    let recipe = meta["recipe"].as_array().ok_or("fixture recipe")?;
+    let recipe: Vec<&str> = recipe.iter().filter_map(Value::as_str).collect();
+    holds("fixture recipe", states.len() == recipe.len() + 1)?;
+    let at = |i: usize| move |error: String| format!("state {i}: {error}");
+    for (i, entry) in (1..).zip(&recipe) {
+        holds("recipe", states[i]["mbt::actionTaken"] == action(entry)).map_err(at(i))?;
+    }
+    let (storage, buffers) = (tenure_storage(1), arena_with(4, 9));
+    let mut tenure = Tenure::new(&storage, &buffers);
+    let mut replay = Replay::new(driver, &tenure);
+    let mut before = State::read(&states[0]).map_err(at(0))?;
+    replay.agree(&tenure, &before).map_err(at(0))?;
+    let driven = &recipe[..run.driven];
+    for (i, entry) in (1..).zip(driven) {
+        let step = Step::parse(entry).ok_or_else(|| at(i)("recipe".into()))?;
+        let after = State::read(&states[i]).map_err(at(i))?;
+        (replay.act(&mut tenure, step, (&before, &after))).map_err(at(i))?;
+        replay.agree(&tenure, &after).map_err(at(i))?;
+        before = after;
+    }
+    Ok(driven.iter().map(|entry| action(entry).into()).collect())
+}
+
+/// Each committed trace agrees with the tenure at its initial state and after each step the replay drives, as
+/// [`TAKEN`] counts them, and the replay stops at the trace's first action of another kind or at its end. The last
+/// capture of `slotsExhausted` is refused.
+#[test]
+fn committed_preserve_traces_replay() {
+    let mut counts = BTreeMap::new();
+    for run in &RUNS {
+        let taken = replay(run, run.json, Driver::Faithful)
+            .unwrap_or_else(|error| panic!("{}: {error}", run.name));
+        for action in taken {
+            *counts.entry(action).or_insert(0) += 1;
+        }
+        let states = replay_trace::opened::<i64>(run.json, MODEL, "preserve");
+        let states = states.unwrap().states;
+        assert_eq!(states.len(), run.steps + 1, "{}", run.name);
+        let stop = states.get(run.driven + 1);
+        let stop = stop.map(|state| state["mbt::actionTaken"].as_str().unwrap());
+        assert_eq!(stop, run.stop, "{}", run.name);
+    }
+    let counts: Vec<(&str, usize)> = counts.iter().map(|(a, n)| (a.as_str(), *n)).collect();
+    assert_eq!(counts, TAKEN);
+}
+
+fn run(name: &str) -> &'static Run {
+    RUNS.iter().find(|run| run.name == name).unwrap()
+}
+
+/// The disagreement of the trace of run `name` with `edit` applied to it.
+fn failure(name: &str, edit: impl FnOnce(&mut Value)) -> String {
+    let run = run(name);
+    let json = replay_trace::edited(run.json, edit);
+    replay(run, &json, Driver::Faithful).unwrap_err()
+}
+
+/// The member `name` of the model's `st` in state `i` of a trace as Quint wrote it.
+fn st<'v>(trace: &'v mut Value, i: usize, name: &str) -> &'v mut Value {
+    &mut trace["states"][i]["preserveCase::preserve::st"][name]
+}
+
+/// The value the map `name` of state `i` holds under the number `key`.
+fn at<'v>(trace: &'v mut Value, i: usize, (name, key): (&str, i64)) -> &'v mut Value {
+    let rows = st(trace, i, name)["#map"].as_array_mut().unwrap();
+    let row = rows.iter_mut().find(|row| row[0] == int(key)).unwrap();
+    &mut row[1]
+}
+
+fn int(value: i64) -> Value {
+    serde_json::json!({ "#bigint": value.to_string() })
+}
+
+fn set(members: &[i64]) -> Value {
+    let members: Vec<Value> = members.iter().copied().map(int).collect();
+    serde_json::json!({ "#set": members })
+}
+
+/// A driver that never retries a Publish whose reply was lost leaves it pending behind the store's commit, and one that
+/// reads no written unit back has its Publish refused ahead of the store's request.
+#[test]
+fn a_driver_that_drops_an_acknowledgment_or_a_read_back_fails_at_that_state() {
+    let run = run("warmTakeover");
+    for (driver, error) in [
+        (Driver::AckDropped, "state 5: pending Publishes"),
+        (Driver::ReadBackDropped, "state 3: publish Err(Unverified)"),
+    ] {
+        assert_eq!(replay(run, run.json, driver).unwrap_err(), error);
+    }
+}
+
+/// Under the standing defect that takes a write of unknown outcome out of the possibly named set, the set lacks the slot
+/// a parked Publish names.
+#[test]
+fn a_publish_that_abandons_its_unknown_write_fails_at_the_possible_slots() {
+    let run = run("slotsExhausted");
+    PLANT.set(Some(Plant::AbandonUnknown));
+    let replayed = replay(run, run.json, Driver::Faithful);
+    PLANT.set(None);
+    assert_eq!(replayed.unwrap_err(), "state 2: possible slots");
+}
+
+/// Each edit to one compared member of a recorded state, made alone, fails its trace at that state on the component the
+/// row names.
+#[test]
+fn an_altered_preserve_trace_fails_at_the_state_it_changes() {
+    type Edit = fn(&mut Value);
+    let rows: [(&str, &str, Edit); 31] = [
+        ("warmTakeover", "state 1: resident slots", |trace| {
+            *at(trace, 1, ("live", 0)) = int(0);
+        }),
+        ("tombLost", "state 6: resident slots", |trace| {
+            *at(trace, 6, ("live", 0)) = int(1);
+        }),
+        ("warmTakeover", "state 3: possible slots", |trace| {
+            *st(trace, 3, "poss") = set(&[]);
+        }),
+        ("warmTakeover", "state 4: pending Publishes", |trace| {
+            *st(trace, 4, "pend") = set(&[]);
+        }),
+        ("warmTakeover", "state 3: parked Publishes", |trace| {
+            *st(trace, 3, "inflight") = set(&[]);
+        }),
+        ("slotsExhausted", "state 2: parked Publishes", |trace| {
+            st(trace, 2, "inflight")["#set"][0]["slot"] = int(1);
+        }),
+        ("slotsExhausted", "state 2: parked Publishes", |trace| {
+            st(trace, 2, "inflight")["#set"][0]["at"] = int(-1);
+        }),
+        ("warmTakeover", "state 4: committed Publishes", |trace| {
+            *st(trace, 4, "committed") = set(&[]);
+        }),
+        ("warmTakeover", "state 3: quarantined row slots", |trace| {
+            *st(trace, 3, "quar") = set(&[5]);
+        }),
+        ("warmTakeover", "state 1: free row slots", |trace| {
+            *st(trace, 1, "free") = set(&[1, 2, 3, 4, 6, 7, 8, 9, 10]);
+        }),
+        ("warmTakeover", "state 4: named slot", |trace| {
+            *st(trace, 4, "named") = int(-1);
+        }),
+        ("warmTakeover", "state 1: tenure", |trace| {
+            *st(trace, 1, "ten") = int(2);
+        }),
+        ("warmTakeover", "state 4: cut", |trace| {
+            at(trace, 4, ("cuts", 0))["lsn"] = int(1);
+        }),
+        ("warmTakeover", "state 1: record version", |trace| {
+            *st(trace, 1, "ver") = int(1);
+        }),
+        ("warmTakeover", "state 5: known version", |trace| {
+            *st(trace, 5, "known") = int(0);
+        }),
+        ("warmTakeover", "state 1: free payload units", |trace| {
+            *st(trace, 1, "free") = set(&[1, 3, 4, 5, 6, 7, 8, 9, 10]);
+        }),
+        ("tombLost", "state 6: free payload units", |trace| {
+            *st(trace, 6, "quar") = set(&[0]);
+        }),
+        ("tombCompleted", "state 7: free payload units", |trace| {
+            *st(trace, 7, "quar") = set(&[]);
+        }),
+        ("warmTakeover", "state 1: unit 0", |trace| {
+            *at(trace, 1, ("img", 0)) = int(0);
+        }),
+        ("warmTakeover", "state 3: unit 3", |trace| {
+            *at(trace, 3, ("img", 4)) = int(0);
+        }),
+        ("warmTakeover", "state 3: unit 3", |trace| {
+            *at(trace, 3, ("img", 3)) = int(0);
+            *at(trace, 3, ("img", 4)) = int(0);
+        }),
+        ("warmTakeover", "state 3: unit 3", |trace| {
+            at(trace, 3, ("meta", 3))["key"] = int(1);
+        }),
+        ("warmTakeover", "state 3: unit 3", |trace| {
+            at(trace, 3, ("meta", 4))["ref"] = int(0);
+        }),
+        ("tombCompleted", "state 7: unit 9", |trace| {
+            *at(trace, 7, ("img", 9)) = int(0);
+        }),
+        ("tombCompleted", "state 7: unit 9", |trace| {
+            at(trace, 7, ("meta", 6))["ref"] = int(2);
+        }),
+        ("tombLost", "state 6: removal record 6", |trace| {
+            at(trace, 6, ("meta", 6))["lsn"] = int(1);
+        }),
+        ("tombLost", "state 6: journal position", |trace| {
+            *st(trace, 6, "lsn") = int(0);
+        }),
+        ("tombLost", "state 6: removal records", |trace| {
+            *st(trace, 6, "pendTomb") = set(&[]);
+        }),
+        ("tombCompleted", "state 7: removal record 6", |trace| {
+            *st(trace, 7, "tombs") = set(&[]);
+            *st(trace, 7, "pendTomb") = set(&[6]);
+        }),
+        ("warmTakeover", "state 1: coverage pages", |trace| {
+            *st(trace, 1, "acked") = set(&[1]);
+        }),
+        (
+            "slotsExhausted",
+            "state 5: capture Err(NoFreeCheckpointSlot)",
+            |trace| {
+                trace["states"][5]["preserveCase::preserve::ev"] = "capture".into();
+            },
+        ),
+    ];
+    for (name, error, edit) in rows {
+        assert_eq!(failure(name, edit), error, "{name}");
+    }
+}
+
+/// A trace of another model text, one whose states are not one more than its recorded steps or its recipe's entries, and
+/// one that records another action than its recipe's, also behind the driven steps, are refused by name, as is a driven
+/// entry whose arguments do not read. A recipe entry that names its recorded action with another key, Publish or
+/// tombstone reaches the driver and fails at that step.
+#[test]
+fn a_preserve_trace_of_another_model_text_step_count_or_recipe_is_refused() {
+    fn recipe(trace: &mut Value, at: usize) -> &mut Value {
+        &mut trace["#meta"]["preserve"]["recipe"][at]
+    }
+    type Edit = fn(&mut Value);
+    let rows: [(&str, Edit); 10] = [
+        ("fixture model digest", |trace| {
+            trace["#meta"]["preserve"]["model_sha256"] = "stale".into();
+        }),
+        ("fixture length", |trace| {
+            trace["states"].as_array_mut().unwrap().pop();
+        }),
+        ("fixture length", |trace| {
+            trace["#meta"]["preserve"]["steps"] = 10.into();
+        }),
+        ("fixture recipe", |trace| {
+            let recipe = &mut trace["#meta"]["preserve"]["recipe"];
+            recipe.as_array_mut().unwrap().pop();
+        }),
+        ("state 3: recipe", |trace| {
+            *recipe(trace, 2) = "barrier".into();
+        }),
+        ("state 8: recipe", |trace| {
+            trace["states"][8]["mbt::actionTaken"] = "takeover".into();
+        }),
+        ("state 6: recipe", |trace| {
+            *recipe(trace, 5) = "drop(0, \"expire\")".into();
+        }),
+        ("state 1: resident slots", |trace| {
+            *recipe(trace, 0) = "fill(1)".into();
+        }),
+        ("state 4: apply of a Publish that is not parked", |trace| {
+            *recipe(trace, 3) = "applyId(4)".into();
+        }),
+        ("state 7: no removal is recorded", |trace| {
+            *recipe(trace, 6) = "tombDone(5)".into();
+        }),
+    ];
+    for (error, edit) in rows {
+        assert_eq!(failure("tombCompleted", edit), error);
+    }
+}
+
+/// Quint makes each recipe's trace again; the committed fixture must equal it byte for byte, so the workspace replay of
+/// the committed fixtures replays the model's traces. The run reports the steps the replay drives.
+#[test]
+#[ignore = "generated preserve traces; the quint lane runs it with Quint on PATH"]
+fn generated_preserve_traces_replay() {
+    use crate::bind::fixture::ReplayScratch;
+
+    let traces = ReplayScratch::tool("preserve", "preserve_fixtures", &[]);
+    let mut steps = 0;
+    for run in &RUNS {
+        let generated = traces.trace(run.name);
+        assert!(
+            generated == run.json,
+            "{}: the committed trace differs from the model's",
+            run.name
+        );
+        let taken = replay(run, &generated, Driver::Faithful);
+        steps += taken
+            .unwrap_or_else(|error| panic!("{}: {error}", run.name))
+            .len();
+    }
+    println!(
+        "core replay: traces={} actions={steps} agreement=all",
+        RUNS.len()
+    );
+}

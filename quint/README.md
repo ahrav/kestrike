@@ -256,7 +256,7 @@ The trace writers `binder_fixtures`, `burst_fixtures`, `capture_fixtures`,
 `creation_fixtures`, `detect_route_fixtures`, `detect_witness_fixtures`,
 `escrow_fixtures`, `extent_fixtures`, `fill_fixtures`, `gate_fixtures`,
 `grace_fixtures`, `keyops_fixtures`, `lookup_fixtures`, `marklog_fixtures`,
-`pool_fixtures`, `put_fixtures`, `read_fixtures`, `reclaim_fixtures`,
+`pool_fixtures`, `preserve_fixtures`, `put_fixtures`, `read_fixtures`, `reclaim_fixtures`,
 `register_fixtures`, `settle_fixtures`, `starting_fixtures`,
 `visit_fixtures` and `watchdog_fixtures` share the
 sequential writer of `crates/kestrike-tools/src/fixtures/write.rs`. For each
@@ -3113,7 +3113,7 @@ stopped. It is not a registered case, and the native
 
 ### Cases and bounds
 
-[The preserve family](../crates/kestrike-tools/src/quint_check/preserve.rs) declares 95 cases. `preserve-safety`
+[The preserve family](../crates/kestrike-tools/src/quint_check/preserve.rs) declares 96 cases. `preserve-safety`
 checks `safety` under the free scheduler at `BOUND = 9` steps: 2,566,049
 distinct states, 5,318,276 generated, depth 10, 46 seconds at eight workers.
 `preserve-safety-damage` steps under `damageStep`, which adds `corrupt` to the
@@ -3416,8 +3416,9 @@ table entry states.
 `a_deposed_tenures_refused_publish_keeps_the_named_checkpoint_and_slot`
 in `crates/kestrike/src/net/takeover_history_tests/deposed_commands.rs`. The
 history is written by hand and carries no trace-replay credit: no ITF trace,
-model digest or registry entry binds it to the run, and a trace replay of the
-preservation model, which the repository does not hold, would. A takeover's
+model digest or registry entry binds it to the run. The repository holds a
+trace replay of the preservation model, [the one below](#replay-against-the-first-tenure),
+and none of its nine traces is of this run. A takeover's
 device runs the deposed tenure between the successor's takeover write and its
 preempt. There the deposed tenure takes an INVALIDATE of one object, which
 its serving duties acknowledge; its duties run a capture pass of their own,
@@ -3549,7 +3550,7 @@ These preservation runs have no witness:
 |---|---|
 | `invisibleAttempt`, `bothCopiesHit` | Each rests on attempts the in-tenure barrier ended, END-self, which the run checks mid-run after payload or slot reuse behind that barrier, and ends on a recovery; no tenure on this base releases a quarantined unit. |
 | `takeoverBeforePreempt`, `chainABCevict` | Each ends on an attempt a successor's fence ended, END-foreign, after reuse of the deposed tenure's unit. |
-| `replaceRefused`, `releaseReuse`, `journalWrap`, `slotsExhausted`, `logFull`, `payloadFull`, `exhaustedTakeover` | The refusals and releases belong to the owner's suffix and capture writer, which the owner does not run; the saturation tests check the refusals at the library seams. |
+| `replaceRefused`, `releaseReuse`, `journalWrap`, `logFull`, `payloadFull`, `exhaustedTakeover` | The refusals and releases belong to the owner's suffix and capture writer, which the owner does not run; the saturation tests check the refusals at the library seams. |
 | `damageRepairedByCapture` | Needs the successor's capture writer. |
 | `damageRepairedByFill` | Tried: the allocator placed the refill on another free unit, and no seam directs it to the damaged one. |
 | `storeRollback`, `rollbackPastReuse` | Need the store restoration gate. |
@@ -3582,6 +3583,73 @@ gaps wait on an owner turn that runs the capture, the checkpoint and the suffix
 writer: the suffix-writer change, which is on this base, gives `open_suffix` and
 `suffix_step` no production caller and adds no owner turn that starts a
 capture or stages a checkpoint.
+
+### Replay against the first tenure
+
+`crates/kestrike/src/net/takeover_history_tests/preserve_replay_fixtures`
+holds nine directed traces of the unchanged model, 89 steps together, each
+the recipe of the run of its name: `slotsExhausted` (5 steps),
+`warmTakeover` (9), `chainABC` (10), `fencedCrash` (12), `tombCompleted`
+(11), `tombLanded` (11), `tombLost` (10), `faultLocal` (10) and
+`faultRepaired` (11). Each carries its recipe, its step count and the
+model's SHA-256, and `preserve_fixtures` writes them. The other 22 runs and
+the seven `-no-end` twins have no trace.
+
+`crates/kestrike/src/net/takeover_history_tests/preserve_replay.rs` drives
+each trace against the first tenure of a takeover history up to its first
+`lose`, `landId` or `corrupt`, and compares 49 of the 89 steps. Of the nine,
+`slotsExhausted` alone reaches its last state. The tenure attaches cold and
+publishes through a store double whose shard record names no checkpoint. A
+`fill` streams a record through the volume and publishes it. A `capture` is
+a whole pass: its walk, its stage, each unit's write and read-back, and
+`checkpoint::publish`, whose request the store double parks with an unknown
+reply. `applyId` releases the parked write. `ackId` reads the record and
+retries that Publish, and the retry's acknowledged write settles the
+possibly named set, so no driven Publish gets its own first reply. `drop`
+is `Storage::evict_step`, which commits its own candidate, and the driver's
+objects are such that the candidate is the step's key. `tombDone` ticks the
+volume until the log's durable prefix passes the removal record's block and
+runs slot service. Behind the acknowledged Publish the driver opens the
+tenure's suffix log, which a removal needs, by one more store write. No owner
+turn starts these captures: the driver starts each by the test's
+`start_capture`, which skips the pass policy.
+
+At the initial state and after each driven step the replay compares the
+resident slots; the stored record's named slot, tenure, cut and version; the
+possibly named slots and the count of pending Publishes; the parked and the
+committed Publishes; the free and the quarantined row slots; the free and
+the quarantined payload units as one set; the bytes of the units, among them
+the zero bytes of each payload unit no fill took; each
+removal record as durable or pending with the journal's next position; and
+whether a coverage page holds an entry. The version is compared as an order,
+since the retry and the log's opening move it with no step of the model. The
+units are one set because the model quarantines a released payload unit
+until a barrier or a recovery and `reusable` returns it once the removal's
+block is durable and the slot holds no right: at state 7 of `tombCompleted`
+the model holds unit 0 quarantined and the allocator holds it free. No other
+compared value differs.
+
+The steps take `fill` 17 times, `capture` 12, `applyId` and `ackId` 8 each,
+`drop` 3 and `tombDone` once, and 11 of the 49 are distinct: the driven part
+of every other trace is a prefix of `tombCompleted`'s but for the captures of
+`slotsExhausted`, the last of which is refused. Not reached are a Publish that
+loses its version race, an acknowledgment that drops a slot from the set, a
+capture behind a removal, a fill or a removal between a capture and the log's
+opening, which the model admits and the code refuses, an invalidation, an
+expiry, a refused fill or eviction, and every step behind a trace's stop. So
+each compared cut and removal's LSN is 0, the tenure is 1 and no row slot is
+quarantined. A driver that drops an acknowledgment fails `warmTakeover` at
+state 5 on the pending Publishes, one that drops the read-backs fails it at
+state 3, where the Publish is refused `Unverified`, a planted defect that
+takes a Publish of unknown outcome out of the set fails `slotsExhausted` at
+state 2, and each of thirty-one edits to a
+recorded state, one or more for each compared variable, fails its trace at
+that state. The `preserve-replay` case makes the traces again with
+`preserve_fixtures`, requires each to equal its committed fixture byte for
+byte and replays them, and the runner holds its report to the 49 steps the
+family declares as driven. The replay is a simulation result: it shows
+agreement on these schedules and is exhaustive over no bound of the model or
+of the code. It lifts no run that the registry blocks.
 
 ### Handoff
 

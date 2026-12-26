@@ -7,7 +7,8 @@ use super::super::coverage::tests::{
     Recorded, command_failure, command_row, holds_recording, probes, recorded,
     recorded_commands_give_the_scripts_argv_or_refuse, source, with_result,
 };
-use super::super::{CaseFields, DISPATCH};
+use super::super::keyops::tests::bound;
+use super::super::{CaseFields, DISPATCH, Refused, SessionModel, judge, names_tests};
 use super::*;
 use crate::json::Value;
 use crate::python::hexdigest as hex;
@@ -33,7 +34,8 @@ fn refusals(op: &str) -> Vec<&crate::json::Object> {
 #[test]
 fn every_case_gives_the_recorded_fields_argv_and_instance_and_its_model_copy_while_the_model_is_recorded()
  {
-    let cases = (FAMILY.module.cases)(None).unwrap();
+    let mut cases = (FAMILY.module.cases)(None).unwrap();
+    cases.retain(|case| !names_tests::added(&case.fields().name));
     assert_eq!(cases.len(), 95);
     holds_recording(&FAMILY, &cases, &RECORDED, |name| {
         name == "case.qnt" || RECORDED.held.contains(name)
@@ -58,6 +60,116 @@ fn a_recorded_refusal_of_the_step_the_preserve_argv_keeps_fails_the_command_comp
         message.contains("a refusal row declares a tlc case"),
         "{message}"
     );
+}
+
+/// The family's last case, its one replay, with the fields a replay has.
+fn replay() -> Case {
+    let listed = cases(None).unwrap();
+    let replays = |case: &&Case| case.fields().command == Command::Replay;
+    assert_eq!(listed.iter().filter(replays).count(), 1);
+    let replay = listed.last().unwrap().clone();
+    let fields = CaseFields {
+        command: Command::Replay,
+        family: "preserve".into(),
+        ..CaseFields::new("preserve-replay")
+    };
+    assert_eq!(replay.fields(), &fields);
+    replay
+}
+
+#[test]
+fn the_replay_s_argv_names_its_test_and_its_case_text_binds_the_default() {
+    let replay = replay();
+    let argv = argv(&replay, OsStr::new("q"), Path::new("/e"), None, None);
+    let test = "net::takeover_history_tests::preserve_replay::generated_preserve_traces_replay";
+    assert_eq!(argv, Ok(forms::replay_argv(test)));
+    let texts = DISPATCH.inputs(&replay, &source()).unwrap();
+    let case = "module preserveCase {\n  import preserve(BOUND = 9).* from \"./preserve\"\n}\n";
+    assert_eq!(texts[1], ("case.qnt".into(), case.into()));
+}
+
+/// The declaration names the nine committed traces, each with the recipe of the run of its name, its count of steps
+/// and the family's model, 89 steps together.
+#[test]
+fn the_replay_declares_a_trace_for_each_replayed_run_with_its_recipe_steps_and_model() {
+    let declared = DISPATCH.replay_traces(&replay()).unwrap().unwrap();
+    let key = (declared.directory(), declared.key());
+    assert_eq!(key, (FIXTURES, "preserve"));
+    let runs = runs();
+    let mut steps = Vec::new();
+    for trace in declared.traces() {
+        let run = runs.iter().find(|run| run.name == trace.name()).unwrap();
+        let actions = run
+            .recipe
+            .iter()
+            .map(|action| Value::String(action.as_str().into()));
+        let mut metadata = Object::new();
+        metadata.insert("recipe", Value::Array(actions.collect()));
+        metadata.insert("steps", Value::Integer(Integer::from(run.recipe.len())));
+        assert_eq!(trace.model(), "preserve.qnt");
+        assert_eq!(trace.metadata(), &metadata, "{}", run.name);
+        steps.push((run.name, run.recipe.len()));
+    }
+    let nine = [
+        ("slotsExhausted", 5),
+        ("warmTakeover", 9),
+        ("chainABC", 10),
+        ("fencedCrash", 12),
+        ("tombCompleted", 11),
+        ("tombLanded", 11),
+        ("tombLost", 10),
+        ("faultLocal", 10),
+        ("faultRepaired", 11),
+    ];
+    assert_eq!(steps, nine);
+}
+
+#[test]
+fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration() {
+    bound(&replay(), ("slotsExhausted", "preserve", "preserve.qnt"));
+}
+
+/// The actions of the committed trace `name`, as Quint recorded them behind the initial state.
+fn taken(name: &str) -> Vec<String> {
+    let file = source().join("..").join(FIXTURES);
+    let written = std::fs::read_to_string(file.join(format!("{name}.itf.json"))).unwrap();
+    let trace = crate::json::parse(&written).unwrap();
+    let states = array(object(&trace).get("states").unwrap());
+    let action = |state: &Value| text(object(state).get("mbt::actionTaken").unwrap()).to_owned();
+    states[1..].iter().map(action).collect()
+}
+
+/// Each declared count of driven steps is the count of actions its committed trace records ahead of the first that the
+/// replay leaves out, 49 of the 89 steps together. A declaration that drives a trace's `lose`, `landId` or `corrupt`,
+/// or stops ahead of an action the replay drives, fails. The judge takes the replay's report of those 49 steps and
+/// refuses a report of 50 or of every recorded step.
+#[test]
+fn the_replay_s_driven_steps_are_those_the_committed_traces_give_and_the_judge_holds_its_report_to_them()
+ {
+    let replay = replay();
+    let declared = DISPATCH.replay_traces(&replay).unwrap().unwrap();
+    let steps = DISPATCH.replay_steps(&replay).unwrap().unwrap();
+    assert_eq!(steps.len(), declared.traces().len());
+    let own = ["ackId", "applyId", "capture", "drop", "fill", "tombDone"];
+    for (trace, driven) in declared.traces().iter().zip(&steps) {
+        let taken = taken(trace.name());
+        let leading = (taken.iter()).take_while(|action| own.contains(&action.as_str()));
+        assert_eq!(*driven, Integer::from(leading.count()), "{}", trace.name());
+    }
+    assert_eq!(Integer::sum(&steps), Some(Integer::from(49usize)));
+    let session = SessionModel::no_session();
+    let zero = Value::Integer(Integer::from(0u64));
+    for (actions, held) in [(49, true), (50, false), (89, false)] {
+        let log = format!(
+            "core replay: traces=9 actions={actions} agreement=all\ntest result: ok. 1 passed;\n"
+        );
+        let judged = judge(&DISPATCH, &replay, &log, &zero, &session);
+        let refused = "preserve-replay: core replay failed or reported no agreement";
+        match held {
+            true => assert!(judged.is_ok(), "{judged:?}"),
+            false => assert_eq!(judged, Err(Refused::Mismatch(refused.into()))),
+        }
+    }
 }
 
 fn stray(at: i64) -> Vec<Run> {

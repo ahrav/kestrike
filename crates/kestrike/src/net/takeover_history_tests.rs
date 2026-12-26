@@ -162,6 +162,7 @@ pub(crate) mod held_write;
 mod hold_order;
 mod live_only;
 mod pair_histories;
+mod preserve_replay;
 mod readmitted;
 mod report_match;
 mod second_load;
