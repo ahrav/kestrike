@@ -9,7 +9,8 @@ use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened, Prepared, SoakClient};
 use super::{Closed, Ended, Receipt, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    Host, Mappings, MappingsError, NvmeBinding, OwnerLock, held_authority_directory, shell_word,
+    CROSSING, Host, Mappings, MappingsError, NvmeBinding, OwnerLock, held_authority_directory,
+    shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
@@ -402,12 +403,22 @@ pub fn startup_notice(line: impl std::fmt::Display) {
 pub(super) fn started(
     initialize: impl FnOnce(&mut String) -> Result<Environment, EnvError>,
 ) -> Result<Environment, EnvError> {
+    use std::os::fd::AsFd;
+    started_within(std::io::stderr().as_fd(), STARTUP_PATIENCE, initialize)
+}
+
+pub(super) fn started_within<T, E>(
+    stream: std::os::fd::BorrowedFd<'_>,
+    patience: Duration,
+    initialize: impl FnOnce(&mut String) -> Result<T, E>,
+) -> Result<T, E> {
     let mut log = String::new();
-    let env = initialize(&mut log);
+    let initialized = initialize(&mut log);
     if !log.is_empty() {
-        startup_notice(log.trim_end_matches('\n'));
+        let lines = log.strip_suffix('\n').unwrap_or(&log);
+        let _ = said(stream, &lines, patience);
     }
-    env
+    initialized
 }
 
 /// Writes `line` and its newline to `stream` as [`complain`] writes a line to standard error, within `patience`.
@@ -569,10 +580,14 @@ pub(super) fn storage_config(
             .map_err(|error| format!("storage config: {error:?}"))
     };
     let unwatched = validate(&storage_config)?;
+    let largest = unwatched.largest_geometry().total_units();
     let marks = VolumeWatermarks {
         low_units: unwatched.placeable_ceiling(),
         min_free_slots: 1,
-        retired_units: 2 * unwatched.largest_geometry().total_units() + 1,
+        retired_units: 2 * largest + 1,
+        apart_units: 2 * largest + 1,
+        read_units: largest,
+        spare_rights: 0,
     };
     storage_config.volume.maintenance = Some(marks);
     let marks = VolumeWatermarks {
@@ -1465,23 +1480,23 @@ fn unread_record(lock: &OwnerLock, error: &MappingsError) -> String {
             "{first}\nkestrike-soak: cause: the state directory {state} holds no record named \
              mappings\nkestrike-soak: remedy: {BIND_FIRST}"
         ),
-        MappingsError::Version => match lock.other_format() {
-            Some(format) => format!(
-                "{first}\nkestrike-soak: remedy: the first line of the record {state}/mappings \
-                 states format {format}, and this build reads format {}; a kestrike-bind \
-                 that writes format {format} and answers --version prints family=Mappings with \
-                 writes={format}-{format}, and a build from before that answer refuses --version \
-                 with a usage line and exit status 2; leave the record in place: a binding that another \
-                 kestrike-bind build made is released with that build, once its dataplane has \
-                 stopped and where no hosted client ran on this boot, as the entry conditions \
-                 of RB-bind-volume state, and this build's bind and soak follow that release; \
-                 where what wrote the record or its dataplane's stop cannot be confirmed, \
-                 release nothing and escalate with this output to the owner of the host's \
-                 bindings",
-                crate::bind::MAPPINGS_VERSION
-            ),
-            None => first,
-        },
+        MappingsError::OtherVersion { record, build } => {
+            let formats = MappingsError::formats(*record, *build);
+            format!(
+                "{first}\nkestrike-soak: remedy: the record {formats}; this line clears \
+                 no release and no bind: run no reset and take no other state directory to get past \
+                 it; {CROSSING} states when a host crosses and when it is withheld, a host on which a hosted client ran on this boot and a host whose record \
+                 names a network interface among them; this build did not write the record, and that \
+                 step withholds a host whose installed build is not the writer: release nothing, \
+                 install nothing and escalate with this output and a listing of the state directory \
+                 to the owner of the host's bindings; within that step the release is the act of the \
+                 build that wrote the record, and the escalation rules whether that build is \
+                 installed again; the record is {state}/mappings, and a kestrike-bind that writes format \
+                 {record} and answers --version prints family=Mappings with writes={record}-{record}, \
+                 and a build from before that answer refuses --version with a usage line and exit \
+                 status 2"
+            )
+        }
         _ => first,
     }
 }

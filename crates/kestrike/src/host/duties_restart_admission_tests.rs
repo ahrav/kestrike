@@ -681,11 +681,9 @@ fn narrow_clock() -> Composition {
 
 fn raised_caps() -> Composition {
     hosted().changed(|composition| {
-        crate::storage::next_start_fixture::capped(
-            &mut composition.storage,
-            16,
-            3 * crate::storage::IO_UNIT,
-        );
+        composition.storage = crate::storage::warm_sim::config_changed(|config| {
+            crate::storage::next_start_fixture::capped(config, 16, 3 * crate::storage::IO_UNIT);
+        });
     })
 }
 

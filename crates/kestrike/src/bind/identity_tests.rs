@@ -37,7 +37,7 @@ use crate::exact_child;
 #[test]
 fn the_check_s_result_is_no_wider_for_the_claimed_node_s_path() {
     type Asked = RefCell<Vec<&'static str>>;
-    type Pause<'p> = &'p dyn Fn(Duration);
+    type Pause<'p> = &'p dyn Fn(Duration) -> bool;
     fn width_of<T>(_: fn(&Host, &str, bool, &Asked, Pause<'_>) -> T) -> usize {
         size_of::<T>()
     }
@@ -1058,7 +1058,7 @@ fn a_caller_the_walk_would_refuse_reads_the_capability_label_ahead_of_the_first_
     // caller the same way.
     assert_eq!(
         (capability.host)
-            .check_unused_through("nvme1n1", false, &RefCell::default(), &|_| ())
+            .check_unused_through("nvme1n1", false, &RefCell::default(), &|_| true)
             .map(drop),
         Err(IdentityError::Unverifiable("processes-capability")),
         "a caller without the capability, in the check without closing passes"
@@ -5695,7 +5695,12 @@ fn checked_with_paused_backend(
                 // then a second open would add its answer to the same read.
                 // The next read waits in its open with no descriptor, so
                 // this wait does not open the FIFO and end that read empty.
+                // `done` signals that `check_unused` has completed its FIFO
+                // reads.
                 while held_open(pause) {
+                    if done.load(Ordering::SeqCst) {
+                        return;
+                    }
                     thread::sleep(Duration::from_millis(1));
                 }
             }
@@ -6352,7 +6357,7 @@ fn a_namespace_handed_to_a_loop_device_and_back_during_the_check_is_in_use() {
     };
     let asked = RefCell::default();
     let checked = (fixture.host)
-        .check_unused_through("nvme1n1", true, &asked, &|_| ())
+        .check_unused_through("nvme1n1", true, &asked, &|_| true)
         .map(drop);
     // A check that never read a FIFO releases the writer here.
     while !writer.is_finished() {

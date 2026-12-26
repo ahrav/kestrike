@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 43 |
+| Revision | 46 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -435,7 +435,9 @@
   - `failed at Credentials`: the read of the instance role's credentials failed ahead of any request to EC2,
     and the kind names the metadata service's answer
     ([the reconciler guide](../../agents/reconciler.md#credential-read)). Escalate to `{escalation_owner}` with
-    the line.
+    the line and, where its kind reads `invalid data`, with the time `date -u` prints on `{reconciler_host}`
+    beside a reference clock's: a host clock that runs ahead of the credentials' `Expiration` reads a sound
+    answer so.
   - `answered HTTP 403 with the code UnauthorizedOperation`: a denial for the role the listing signed as; the
     principal lost an action. Escalate to `{escalation_owner}` with the line and the principal.
   - `with the code RequestLimitExceeded`: a throttle of that role's calls. `AuthFailure` or `RequestExpired`:
@@ -537,15 +539,16 @@
   time zone: `%Z` prints a change so, and `--timestamp=unix` prints the start as
   `ExecMainStartTimestamp=@<seconds>`. The
   run can have read another configuration than
-  the unit's, or the documents can be of two runs of the unit, in each of six cases: the later change is at
+  the unit's, or the documents can be of two runs of the unit, in each of seven cases: the later change is at
   or after the start, which prints in whole seconds, so that a change inside the start's second counts as
   after it, and so does a change inside the second before it, since the kernel stamps a file's change from
   a coarser clock than the start is read from and a change just behind the start can print the second
   before it: on counts that is a later change that reads at or above the start's seconds less 1; two
   readings of the start differ; a reading fails; a step of the wall clock between the
   times cannot be ruled out, since each of these times is that clock's; a document this comparison uses
-  names another invocation than the replies', or none; or at a reading the unit does not read `active`, or its `InvocationID` at a
-  later reading differs from the first reading's. Equal readings of the start, with one `InvocationID` and the
+  names another invocation than the replies', or none; at a reading the unit does not read `active`, or its `InvocationID` at a
+  later reading differs from the first reading's; or the resolution of the path of `{config}` is not shown
+  unchanged since the start, by the rule above. Equal readings of the start, with one `InvocationID` and the
   state `active` at each reading, show that one invocation of the unit ran from the first reading to the
   last,
   and not that the running process published the first document: a document counts as that process's only
@@ -557,7 +560,8 @@
   a change that a file server stamped is no such reading and shows no order. Record
   each count, a change's and the start's, with its time in UTC
   ([the recipe](README.md#reading-the-reconciler-status)). In
-  each of the first four cases escalate on the unit's documents and record the run apart. In the
+  each of the first four cases escalate on the unit's documents and record the run apart. The seventh takes
+  the same route. In the
   fifth, for the closing document, wait inside this step's timeout for the unit's next document and compare
   with that one, or escalate
   on the unit's documents and record the run apart; take step 1's directory branch on no document that
@@ -876,7 +880,8 @@
     A `DescribeTable call failed` line with `stage: Credentials`: the read of the instance role's
     credentials failed ahead of any request to the store
     ([the reconciler guide](../../agents/reconciler.md#credential-read)); escalate to `{escalation_owner}` with
-    the line, issue no start and stop nothing. A unit that reads `inactive` has no restart of its own: once the
+    the line and, for `kind: InvalidData`, with the time `date -u` prints on `{reconciler_host}` beside a
+    reference clock's, issue no start and stop nothing. A unit that reads `inactive` has no restart of its own: once the
     line's party reports the cause ended, take the read ahead of a start below. Where the journal already holds two runs in a row that ended by
     exit 1, issue no start either. In every other case read the unit
     again directly ahead of the start, in one reply:
@@ -955,15 +960,22 @@
     of `{config}`, as step 2 states. The report that a line on a readable key file owes is owed for the path
     the line names, also where `{config}` names another file now.
     - `configuration file: ...`, `configuration field ...` or `zone configuration refused: ...`, a refused
-      `{config}`: keep a copy of the file as found, change only the field, owner or mode the error names, and
-      start; the copy put back undoes the repair, and the service reads the file only at a start. A refused
+      `{config}`: keep a copy of the file as found in a directory that is no parent directory of `{config}`,
+      change only the field, owner or mode the error names, and
+      start once `date -u +%s` on `{reconciler_host}` reads 2 or more above the changes of `{config}` and of each
+      parent directory of its path (`sudo stat -c '%Z' --` on each), as
+      [RB-census step 3](RB-census.md#step-3-raise-the-cap) does: an earlier start leaves step 2's comparison
+      unmet until the unit's next start. Where the clock does not read so behind `sleep 10`, keep the unit
+      stopped and escalate to `{escalation_owner}`. The copy put back undoes the repair, takes the same wait
+      ahead of a start, and the service reads the file only
+      at a start. A refused
       field takes its value from the last configuration the service admitted, as the deployment's record or
       the copy kept at an earlier repair holds it; with no such record the change has no target proof: keep
       the unit stopped and escalate to `{escalation_owner}`. A
       `configuration file: ...` line that names none of the three has no repair in this step: a `{config}` that
       is absent (`No such file or directory`), is no regular file (`not a regular file`) or is larger than the
       service reads (`larger than 65536 bytes`), and a parse error that names a line and column and no field.
-      A file of another format has none either: `format N, expected 1`, or a parse error that names a missing
+      A file of another format has none either: `format N, expected 2`, or a parse error that names a missing
       `format`. Such a file was written for another build, and a changed `format` leads to errors that each
       name one more field to add or take out. Keep the unit stopped and escalate to `{escalation_owner}` with
       the line. A `configuration file: ...` line whose text is the parser's is held apart: a line that names
@@ -984,15 +996,15 @@
       on `{reconciler_host}` can read it (`systemd-journal`, or `adm` where the host grants it): no record,
       ticket or journal excerpt copies it, and `{escalation_security}` is told that the journal holds it.
       The fixed texts quote no file text and go as they stand: `No such file or directory`,
-      `not a regular file`, `larger than 65536 bytes`, `format N, expected 1`, the lines on the file's owner
+      `not a regular file`, `larger than 65536 bytes`, `format N, expected 2`, the lines on the file's owner
       and write permission, the lines `... stands in the state directory ...` and
       `the path passes a symbolic link of procfs, which can name an object and no path`, a path that `init`
       and `run` refuse for each of the three files and that has no repair in this step. A
       `zone configuration refused: ...` line carries the name of the first check of the zone's values that
       failed (`ConfigRefusal`), which is not always a field of `{config}`, and behind the name the requirement
       of that check, with each field between backquotes and each fixed bound by its value, as
-      ``zone configuration refused: TickFloor: `tick_us` must be at least 1000``; behind `Bounds(...)` or
-      `Layout(...)` it holds the nested refusal, behind `owner` or `replacement`. `Zero(<field>)`, `FreshPeriods`,
+      ``zone configuration refused: TickFloor: `tick_us` must be at least 1000``; behind `Bounds(...)`
+      it holds the nested refusal, behind `owner`. `Zero(<field>)`, `FreshPeriods`,
       `LossTicks`, `TickFloor`, `CreateAttempts`, `HostHold`, `PopulationCap` and `PairCap` each name one
       field; `PairCap` is the owners' `registrant_max` below 3, and `TickFloor` is a `tick_us` below 1000, a
       period written in another unit than microseconds. Its repair writes the approved period in
@@ -1008,7 +1020,7 @@
       the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`; a
       `window` that an earlier executable admitted can read so),
       `Calls`, `Backoff`, `Silence`, `SilentPeriods`, `AttachStuck`, `Dwell(...)`,
-      `Overflow`, every other `Bounds(...)` and `Layout(...)`. The line states the relation, or the nested
+      `Overflow` and every other `Bounds(...)`. The line states the relation, or the nested
       refusal, and neither it nor this host
       says which
       of the values is the wrong one. A line of that kind, and a `Zero(PopulationCap)` beside a `{config}` with
@@ -1081,7 +1093,7 @@
         field `host_roles_max`), and is none of the five of the key case below. Repair it under
         [the directory-file edit rules](README.md#editing-the-directory-file): hold `{directory_lock}`, change
         only what the error names, raise `version` by one, write the new file, and check and install it as
-        those rules state; the previous content at a higher version undoes it. The rules' status proof needs a running
+        those rules state; the previous content at a higher version undoes it. The rules' target proof needs a running
         tick, which a unit stopped on exit 2 does not give, so the approver's check stands in its place. The
         rules' `check` exits 2 there with `uncompared`, since the configured file fails its check: the rules'
         part 4 then prints `exit 2 candidate lines 1` and keeps the line in `$refusal`, a file of the
@@ -1201,30 +1213,31 @@
     another zone: leave the unit running and escalate as that case says. For a key error the one repair here is
     the restore of the last admitted content named below, its keys included; this step writes no new key value
     (the key case above).
-    The rules' status proof cannot hold here
-    either: a refused or unread document reads no `admitted`, which that proof asks, and the last admitted status
-    can be older than the bad file. In its place `{approver}` checks the change against the document's
-    `directory_read` and the last content the loop admitted, which is the previous file where an edit broke it
-    (the rules' words: restore the previous content at a version above both the admitted version and the
-    refused version, by their repair with `--prior` and the kept copy). The refusal counts only as those rules
-    hold it, read afresh under the lock: with `{directory_lock}` held, read the unit's reply and the `tick` and
-    the `run.invocation` of the document in place as the baseline, and wait for a document that counts, whose
-    `run.directory` reads `{directory_file}` and whose `tick` reads two or more above the baseline. Act on its
-    `directory_read` alone. `admitted`: repair nothing. `refused`: the approved restore. `unread`: no restore
-    and no rewrite on a running unit, whatever its `kind` reads, so change nothing and escalate to
-    `{escalation_owner}`. The journal's line of that `tick` is evidence of the cause, and the cause it names
-    decides nothing. The line's path is the file the unit rereads, the `directory` of the `{config}` it loaded at
-    its start: repair only where that path equals `{directory_file}` and the path the repair names, and where it
-    differs repair nothing, leave the unit running and escalate to `{escalation_owner}` and
-    `{escalation_security}` with the line and both paths. This branch runs
-    no part 5, so its wait starts at the read of the baseline and ends three tick periods behind it: with no
-    such document then, repair nothing, release `{directory_lock}`, leave the unit running and escalate to
-    `{escalation_owner}` with the baseline and the last document. The lock is held through the restore.
+    The rules' target proof cannot hold here: a refused or unread document reads no `admitted`, which that proof
+    asks, and the last admitted status can be older than the bad file. In its place `{approver}` checks the change
+    against the document's `directory_read` and the last content the loop admitted, which is the previous file where
+    an edit broke it (the rules' words: restore the previous content at a version above both the admitted version
+    and the refused version, by their repair with `--prior` and the kept copy). The refusal counts only as those
+    rules hold it, read afresh under the lock: with `{directory_lock}` held, take their reading, whose baseline is
+    the first document that carries the `InvocationID` of the `active` reply as its `run.invocation`, and whose
+    deadline is three tick periods behind the read of that baseline. Read `run.directory` of the baseline and of each
+    later document of the running unit first: it is the path that the unit rereads. Where it reads another path than
+    `{directory_file}`, or `null`, wait for no further document and repair nothing: release `{directory_lock}`,
+    leave the unit running and escalate to `{escalation_owner}` and `{escalation_security}` with the document and
+    both paths. Where it reads `{directory_file}`, act on the `directory_read` of a document whose `tick` reads two
+    or more above the baseline, and on nothing else. `admitted`: repair nothing and release `{directory_lock}`.
+    `refused`: the approved restore. `unread`: no restore and no rewrite on a running unit, whatever its `kind`
+    reads, so change nothing, release `{directory_lock}` and escalate to `{escalation_owner}`. The
+    journal's line of that `tick` is evidence of the cause: it decides nothing, and the repair waits for none. With
+    no such document at the deadline, repair nothing, release `{directory_lock}`, leave the unit running
+    and escalate to `{escalation_owner}` with the baseline and the last document. The lock is held through the
+    restore and until it ends as the rules' edit does.
     With no copy of an admitted content the repair has no
-    target proof: stop and escalate to `{escalation_owner}`. The loop rereads the file at its next tick; the next
-    document reads the new `directory_version`, and `complete.instances`, `complete.volumes` and
-    `complete.store` read true again where no listing or store read fails. `complete.reports` stays false
-    while the admitted directory lists a host in the zone: the report source answers `Unreachable` for every host
+    target proof: release `{directory_lock}`, leave the unit running and escalate to `{escalation_owner}`. The
+    loop rereads the file at its next tick; the next document reads the new `directory_version`, and
+    `complete.instances`, `complete.volumes` and `complete.store` read true again where no listing or store
+    read fails. `complete.reports` stays false while the admitted directory lists a host in the zone: the report
+    source answers `Unreachable` for every host
     on this tree ([the reconciler guide](../../agents/reconciler.md#status-output)), so a false
     `complete.reports` does not show that the repair failed.
   - A running unit that prints no line (step 1): the silence by itself shows no stall. The run prints a tick's
@@ -1638,6 +1651,8 @@ evaluator all read so. Four lines of the unit's journal tell an overrun, a slow 
 - `tick started <n> us after the previous one, more than 2 tick periods (<g> us)`, then the words on a previous
   tick that ran over and on the restart: a gap. The tick started past the bound behind the one before, whatever
   held the loop between the two, and the zone's dwells, absence counts and error runs started again at that tick.
+  The unit's `StandardOutput=journal` and `StandardError=inherit` keep this line and the status lines in the one
+  order by which the next paragraph reads its tick.
 
 Read the lines of one tick together. One tick can print all four: the gap line at its start and, behind its
 status line, the overrun line, the line on a slow publish and the line on no progress, in that order

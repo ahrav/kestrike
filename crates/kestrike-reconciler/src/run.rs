@@ -32,13 +32,13 @@
 //! [`RefusedChange`](kestrike::failover::zone_loop::observe::RefusedChange) of the tick's observation.
 
 use std::fmt;
-use std::fs::File;
 use std::io::{self, Write};
 use std::num::NonZeroU64;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use kestrike::bind::HeldDirectory;
 use kestrike::failover::reconcile::Reconciler;
 use kestrike::failover::report::status::{StatusWriter, StoreAlarm};
 use kestrike::failover::standbys::Zone;
@@ -265,7 +265,7 @@ where
 /// reports one line for each source in it (READ-FAULT).
 fn run<X, F, I, V, C>(
     service: &Service,
-    state: &File,
+    state: &HeldDirectory,
     log: Watermarks,
     (exchange, mut faults): (X, F),
     sources: &mut Sources<NoReports, I, V, C>,
@@ -367,6 +367,16 @@ where
                 cli::report(format_args!("tick {number}: {lost}"));
             }
         };
+        let report_refused = || {
+            if let DirectoryRead::Succession(refusal) = &directory_read {
+                cli::report(format_args!(
+                    "tick {}: directory file {}: refused by succession ({refusal:?}) over the directory last admitted, \
+                     so the tick read no store record; {SUCCESSION}",
+                    tick.survey.status().tick,
+                    directory_path.display()
+                ));
+            }
+        };
         let fault = (failed.iter().find(|failed| failed.source == STORE))
             .and_then(|failed| failed.fault.as_deref());
         let stamp_us = wall_us.max(floor_us);
@@ -379,10 +389,12 @@ where
             Ok(ended_us) => ended_us,
             Err(exit) if tick.part.store.alarm == StoreAlarm::Clear => {
                 report_failed();
+                report_refused();
                 return exit;
             }
             Err(exit) => {
                 report_failed();
+                report_refused();
                 cli::report(format_args!("the tick's status did not publish: {exit}"));
                 return Exit::Withdrawn(tick.part.store.alarm);
             }
@@ -432,9 +444,13 @@ where
                 }
                 let _ = writeln!(std::io::stdout(), "{}", status::line(status, &context));
             }
-            Err(error) if alarm == StoreAlarm::Clear => return Exit::State(StateError::Io(error)),
+            Err(error) if alarm == StoreAlarm::Clear => {
+                report_refused();
+                return Exit::State(StateError::Io(error));
+            }
             Err(error) => cli::report(format_args!("the tick's status did not publish: {error}")),
         }
+        report_refused();
         if let (Ok(view), Some(keys)) = (&tick.survey.observation().zone, keys) {
             name_admitted(&mut admitted, &view.directory, keys, &directory_path);
         }
@@ -443,14 +459,6 @@ where
         }
         if alarm != StoreAlarm::Clear {
             return Exit::Withdrawn(alarm);
-        }
-        if let DirectoryRead::Succession(refusal) = &directory_read {
-            cli::report(format_args!(
-                "tick {}: directory file {}: refused by succession ({refusal:?}) over the directory last admitted, \
-                 so the tick read no store record; {SUCCESSION}",
-                tick.survey.status().tick,
-                directory_path.display()
-            ));
         }
         if context.overran() {
             cli::report(format_args!(

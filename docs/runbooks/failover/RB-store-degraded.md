@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 37 |
+| Revision | 38 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would write a store record, delete or reset a watermark, start the reconciler over a watermark older than its last raise, start a host owner's client over a watermark log that was deleted, reset or replaced by an older copy, or bind `{store_table}` to another table while a process that opened it runs. |
-| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; for the journal lines step 1 routes by, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it); a shell on `{reconciler_host}` (steps 1 and H1); `{store_read_role}`; control of the unit `kestrike-reconciler` on each `{reconciler_host}` whose configuration names the table, for the restore section, with a shell on that host for step R1's `sync`, which takes no further right, and with write access to `{hold_file}` there, the lock and the record of step R1's holds; for the running-file record that step R1's rollback takes behind a start, the access of the status reader entry of [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares), as that entry states; control of the owner and standby processes for step R2 (`TBD - BLOCKS EXECUTION`); access to the host's watermark log for step L2 (`TBD - BLOCKS EXECUTION`). |
+| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; for the journal lines step 1 routes by, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it); a shell on `{reconciler_host}` (steps 1 and H1); `{store_read_role}`; control of the unit `kestrike-reconciler` on each `{reconciler_host}` whose configuration names the table, for the restore section, with a shell on that host for step R1's `sync`, which takes no further right, and with write access to `{hold_file}` there, the lock and the record of step R1's holds; for the running-file record that step R1's rollback takes behind a start, the access of the status reader entry of [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares), as that entry states; control of the owner and standby processes for step R2 (`TBD - BLOCKS EXECUTION`); access to the host's watermark log for step L2 (`TBD - BLOCKS EXECUTION`). The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
 | Decision authority | `{oncall}` for the outage and for step H1; `{oncall}` and `{escalation_store}` for the restore; `{oncall}` and `{approver}` for steps R2 and W1; `{oncall}` for step L1, and `{oncall}` and `{escalation_store}` for step L2. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step R2, the stop of every owner and standby process that opened the table name, `TBD - BLOCKS EXECUTION`); IRREVERSIBLE, TWO-PERSON-REQUIRED (step W1, a watermark restore, `TBD - BLOCKS EXECUTION`); READ-ONLY for the outage; REVERSIBLE for the reconciler stop; the effect of step L2, the repair of a host's watermark log, reads `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes. |
@@ -134,7 +134,8 @@
     beside a reference clock's. The line's lost call goes by its own rule, under `Unsent` and under a
     leading code alike: where it reads `stage: Credentials`
     ([the reconciler guide](../../agents/reconciler.md#credential-read)), escalate to `{escalation_owner}`
-    with the line, beside the leading fault's own escalation; the line names one call of its tick, so
+    with the line and, for `kind: InvalidData`, the time `date -u` prints on `{reconciler_host}` beside a
+    reference clock's, beside the leading fault's own escalation; the line names one call of its tick, so
     another `stage` rules no credential failure out. In both cases go on to step 2 for an outage that the
     hosts' entries or the provider's check show.
   - The reconciler's: `client` reads `ClientWithdrawn`, or the unit stopped on exit 3. Read its alarm in the last
@@ -151,7 +152,9 @@
   - No client withdrew and the unit does not run: it reads `failed` after exit 2, 4 or 126, `inactive` after a
     stop, or `activating (auto-restart)` between two runs, since it starts again every 75 s after exit 1,
     another exit status or a signal (`Restart=always`,
-    `RestartSec=75`, `RestartPreventExitStatus=2 3 4 126`). `status.json` is then the last run's document and shows
+    `RestartSec=75`, `RestartPreventExitStatus=2 3 4 126`). The unit sends both streams of a run to one journal
+    stream (`StandardOutput=journal`, `StandardError=inherit`), so its lines stand there in the order the run
+    wrote them. `status.json` is then the last run's document and shows
     nothing of this outage: read the outage from the hosts' entries and the provider's check. The unit's exit
     status and `InvocationID` stand in `systemctl status` and `systemctl show` while the service manager keeps
     the unit loaded: on a unit that ended `failed`, and on a stopped unit that another loaded unit refers to,
@@ -214,7 +217,8 @@
     - Exit 1 with `stage: Credentials` in a `DescribeTable call failed` line: the service's read of its
       instance role's credentials failed before any request to the store, which no store outage gives
       ([the reconciler guide](../../agents/reconciler.md#credential-read)). Escalate to `{escalation_owner}`
-      with the line, issue no start and stop nothing: the unit starts again by itself every 75 s. Go on to
+      with the line and, for `kind: InvalidData`, the time `date -u` prints on `{reconciler_host}` beside a
+      reference clock's, issue no start and stop nothing: the unit starts again by itself every 75 s. Go on to
       step 2 only where the hosts' entries or the provider's check show an outage.
     - Every other stopped state has a cause of its own. Exit 126 with the line
       `kestrike-reconciler: refused: this host's CPU lacks ...` is one: the executable was built for a CPU
@@ -975,7 +979,9 @@ store, so it is no ground for the steps of [a store restore](#store-restore).
   - `lookup`: read which name servers the host asks, `cat /etc/resolv.conf`.
   - `expired` or `not-valid-yet`: read the host's clock, `date -u`, against a trusted source. The service
     holds a certificate's dates to the host's wall clock, so a host whose clock is wrong reads a sound
-    certificate so.
+    certificate so: `not-valid-yet` under a clock that runs behind. A clock that runs ahead of the
+    credentials' `Expiration` ends the call at its credential read, with `stage: Credentials` and
+    `kind: InvalidData`, and this step is not reached.
   - Every cause of the handshake: read the dates and the names of the certificate the peer presents, with
     `-dates -ext subjectAltName` added to the `openssl x509` of step 1's second read, run under
     `timeout 10`. `not-valid-for-name`: the certificate names another host than the endpoint.

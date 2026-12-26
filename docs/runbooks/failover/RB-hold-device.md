@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 53 |
+| Revision | 56 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would create, attach or detach a volume, or re-enable I/O, before the decision step names its command and approver. |
-| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; a read of the journal of the unit `kestrike-reconciler` on `{reconciler_host}` (step V1's reread); `{directory_file}` on `{reconciler_host}` (the owner host's instance, step D1); `{ec2_read_role}` in `{region}`; `{store_read_role}`. The access of the device registrant read (steps F0 and F1), of the registrant removal (step F2), of the enable-I/O act (step V4) and of step D1's boot ID read on the owner's host: `TBD - BLOCKS EXECUTION`. |
+| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; a read of the journal of the unit `kestrike-reconciler` on `{reconciler_host}` (step V1's reread); `{directory_file}` on `{reconciler_host}` (the owner host's instance, step D1); `{ec2_read_role}` in `{region}`; `{store_read_role}`. The access of the device registrant read (steps F0 and F1), of the registrant removal (step F2), of the enable-I/O act (step V4) and of step D1's boot ID read on the owner's host: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
 | Decision authority | `{oncall}` for observations. The registrant removal (step F2) needs `{oncall}` and `{approver}`, and its issuer is a serving owner's poll, which no production binary runs: `TBD - BLOCKS EXECUTION`. The enable-I/O decision and its approver (step V4): `TBD - BLOCKS EXECUTION`, since no owner ruling names either. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED among the classified steps (step F2, the registrant removal); every other classified step READ-ONLY; the effect of step V4 reads `TBD - BLOCKS EXECUTION`; the actions of steps F0, F1, F2 and V4 read `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. Step V4 has no executor or observer until an owner ruling names its decision. |
@@ -207,8 +207,10 @@ the device acceptance record, so no hold stands on that record's refusal.
 - **Evidence:** the owner's entry and host part; for the blocker also the row and each holding host's entry; for
   each acceptance mode output this step read, its whole standard output and the redirection that captured it,
   the run's command, exit status and standard error, the instance ID and the two boot ID reads of the session
-  it ran in, the `instance` the directory gave for the owner's host, and the instance ID and the boot ID this
-  step read on the owner's host.
+  it ran in, the `instance` the directory gave for the owner's host with the file's `version` and the status
+  document's `directory_version`, what `findmnt` printed for each ID path in each session, and the instance ID
+  this step read on the owner's host with the boot ID where the step read one; for a read that a branch of the
+  Action forbids or that could not be made, that it was not made and why.
 
 ### Step D2: Watch the hold end
 
@@ -670,23 +672,35 @@ The mode's standard output is one report of that attach (`OpenReport` in `storag
 The rules from here to that escalation say what an output meets once that read exists.
 Use an output only with the exit status of the run that printed it (`exit_status` in `soak/acceptance.rs`), and only where that status is 0 or 1: the output of a run that exited with another status, that a signal ended or that has not exited routes nothing in this step.
 The run exits 0 or 1 only behind a report whose write and flush returned no error: the output then ends with the device line and its line feed, and that line reads `verdict=accepted` under status 0 and `verdict=refused` under status 1.
-Status 3 is a failed print: its standard output can hold a part of a report, or a whole one where the write outlasted its bound.
+Status 3 is a failed print: its standard output can hold a part of a report, or a whole one where the write outlasted its bound (`delivered` in `soak/output.rs`).
 Status 2 is an error: the run printed no report, or a stop or teardown error followed a report printed whole.
 The run writes that error's line to standard error and waits at most 30 seconds for the write, so status 2 stands with no line where standard error refused the line or took no byte of it inside that bound.
 The line goes out through a duplicate of descriptor 2 and a thread of its own, so a status 3 behind a descriptor 1 that could not be duplicated or an output thread that could not start, and a status 2 under the same limit, can stand with no line as well.
 Those 30 seconds bound the run's wait for the write and not its exit: a run whose output thread waits inside a write or a close that does not return shows no exit status until that wait ends, and it routes nothing and holds its device as any run that has not exited.
-A SIGTERM sent while the mode's native startup waits on standard error's reader does not end the mode until that wait returns, and neither does a SIGINT or a SIGHUP that the mode was not started with ignored.
-A SIGQUIT or a kill ends the mode inside that wait, where it holds the owner lock and the device's claim and has attached no controller.
+The mode keeps the lines that SPDK and DPDK log during its native startup in memory and writes them to standard error as one record under the same 30 seconds (`started_within` in `soak/bound.rs`).
+A SIGTERM sent while the mode's native startup runs or while the mode writes that record does not end the mode until the startup has returned and the write has ended or met its bound, and neither does a SIGINT or a SIGHUP that the mode was not started with ignored.
+A SIGQUIT or a kill ends the mode there, where it holds the owner lock and the device's claim and has attached no controller.
 An output whose last line is not a device line that ends with a line feed, an output that lacks a line its device line stands below or holds a line beside them, and a verdict that disagrees with the status route nothing in this step.
 Take an output only as the bytes of a file that the run's standard output was redirected to: a copy from a terminal, a pager or a log view can clip a line and keep its line feed, a clipped device line reads as a whole one there, and such a copy routes nothing.
-Take it only where that file did not exist before the run, no other run wrote it, and its bytes were kept with the run's record as soon as the run exited: neither form of the report names its run, so an output whose file another run could have written routes nothing.
+Take it only where that file did not exist before the run, nothing but the run wrote it, and its bytes were kept with the run's record as soon as the run exited: neither form of the report names its run, so an output whose file another writer could have written routes nothing. The run's record shows the first of the
+  three where its redirection wrote to a directory that was made for that run alone and ran in a shell with
+  `noclobber` set (`set -C`), under which `>` refuses an existing regular file; an output whose record does not
+  show both routes nothing. A redirection that the shell refuses starts no run: its status 1 is the shell's and
+  not the mode's, and it routes nothing.
 An output is evidence of one run on one host in one boot.
 Record with it the command, its exit status, its standard error, the redirection that captured its standard output, and the instance ID and boot ID of the host it ran on, read on that host from `/sys/devices/virtual/dmi/id/board_asset_tag` and `/proc/sys/kernel/random/boot_id` in the shell session that ran the mode: both ahead of the run, and the boot ID again behind the run's exit.
 The exit status is the one the shell reported right behind the run, saved ahead of the boot ID read behind its exit: the status of that read, of a pipeline or of a wrapper is not the run's, and an output whose status cannot be shown to be the run's routes nothing.
 The mode holds the `instance` and `boot` of the mappings file to those two before it attaches, and a printed record's first line names them as `instance=<id> boot=<id>`; an output that holds the device line alone names neither, and the two boot ID reads of the run's session are what ties it to its boot.
-An output recorded without one of those two reads, or with two reads that differ, routes nothing.
+An output recorded without one of those two reads, or with two reads that differ, routes nothing. Each read of the two paths, in the run's
+  session and in this step's, counts only where `findmnt -n -o TARGET,FSTYPE -T <path>`, run in that session,
+  prints one line, which holds the target `/sys` with the type `sysfs` for the tag's path and the target `/proc`
+  with the type `proc` for the boot ID's. A mount that covers either path prints its own target, and a mount
+  that stands on `/sys` or `/proc` itself prints a second line. A read behind no line, another line or more than
+  one line is not shown to be the kernel's: it counts as a read that was not made.
 Hold the instance to the `instance` that the `hosts` row of `{directory_file}` on `{reconciler_host}` gives for the host the shard record's owner names, and both IDs to the record's first line where one was printed.
 Where the directory gives no such row or the file cannot be read, the output routes nothing.
+Take that row only where the latest `status.json` reads a `directory_version` that is not null and equals the file's `version`, and no shard row of that document reads `Unobserved` with source `Directory` or `Succession` ([reading the reconciler status](README.md#reading-the-reconciler-status)).
+Where one of them fails, the file on disk is not shown to be the directory the loop admitted, and the output routes nothing.
 
 Read the device line first.
 Its `kind`, `serial` and `volume` name the mapped device as the mappings file of the host the mode ran on records it.

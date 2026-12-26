@@ -324,7 +324,7 @@ pub use read::{
     ControlRefusal, Grant, KeyReadError, MAX_READ_AHEAD, ReadEvent, ReadOp, ReadRefusal,
     ReadRefused, ReadStatus, ValidatedChunk, VerifiedReadInfo,
 };
-pub(crate) use read::{JoinedRefusal, KeyRead};
+pub(crate) use read::{Holder, JoinedRefusal, KeyRead};
 pub use report::{
     PhaseReport, RECOVERY_PHASES, RECOVERY_TRANSITIONS, RecoveryPhase, RecoveryReport, Transition,
 };

@@ -65,6 +65,7 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
     get_reserve: 1,
     peer_get_reserve: 1,
     maintain_work: 1 << 12,
+    caller_maintains: false,
     put: PutConfig {
         puts: 2,
         peer_puts: 1,
@@ -93,6 +94,18 @@ pub(super) const ONE_REPLY_RING: OwnerConfig = OwnerConfig {
     follow: FollowConfig::OFF,
     ..OWNER
 };
+
+pub(crate) fn composed_owner() -> OwnerConfig {
+    if crate::storage::warm_sim::never_maintained() {
+        OwnerConfig {
+            maintain_work: 0,
+            caller_maintains: true,
+            ..OWNER
+        }
+    } else {
+        OWNER
+    }
+}
 
 /// [`OWNER`] at the width of 32 PUTs in flight from one principal: a table of 40 request slots, all of them the peer's share, of which each GET reserve keeps 8 from PUTs, under session and serve slots of the table's width.
 pub(crate) const WIDE_OWNER: OwnerConfig = OwnerConfig {
@@ -499,6 +512,36 @@ pub(crate) fn configured_client<'m>(
         1,
         &mut EngineBudget::new(1 << 24),
         nonce,
+    )
+    .unwrap()
+}
+
+pub(crate) fn keyed_client<'m>(
+    peer: usize,
+    key: &[u8; 32],
+    pool: &'m PacketPool<'m>,
+    releases: &'m Releases,
+    end: LinkEnd<'m>,
+) -> Client<'m, LinkEnd<'m>> {
+    let config = client_config(peer);
+    let memory = ClientMemory {
+        receive: pool,
+        releases,
+        requests: RequestTable::new(config.caps.slots, 1, config.caps.slots),
+        sources: Box::default(),
+        routes: super::client_tests::routes(),
+    };
+    let entry = [KeyEntry {
+        principal: PRINCIPALS[peer],
+        key,
+    }];
+    Client::initialize(
+        config,
+        memory,
+        end,
+        &entry,
+        1,
+        &mut EngineBudget::new(1 << 24),
     )
     .unwrap()
 }
@@ -6127,6 +6170,7 @@ fn the_turn_runs_funded_maintenance_and_rests_when_the_storage_is_done() {
             } else {
                 0
             },
+            caller_maintains: !funded,
             ..OWNER
         };
         let mut owner = Owner::start(

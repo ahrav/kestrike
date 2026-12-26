@@ -186,17 +186,13 @@
 //!   beside one retired object of the largest charge is published under the cap's count. Outside that window
 //!   no case of this module shows a running owner's gain from the cap's count over one charge; the sizing
 //!   cases hold the allowance's value through the structural floor.
-//! - The retired allowance counts the units of every retired version until they return, whatever still holds
-//!   them: two retired objects of the largest charge stand at the allowance, and every claim beside them is
-//!   refused as storage pressure until the units of one return. An eviction's victim must fit the allowance
+//! - An eviction's victim must fit the allowance
 //!   beside the units already retired and one unit more while any unit is retired, and one that does not keeps
 //!   the eviction's hand until they return: a victim of the largest charge fits while fewer units than that
 //!   charge are retired, and so not beside one retired object of that charge.
 //! - The low-unit mark is the structural floor itself, with no margin above it for the two raw terms of the
 //!   headroom's read that the watermark's own text names.
-//! - [`Plan::owner`] holds the plan's own starts alone. The endpoint's start admits PUT slots over a storage
-//!   without watermarks and beside a maintenance work of zero, so a composition that takes its caps elsewhere
-//!   than [`Plan::owner`] is not turned back.
+//! - [`Plan::owner`] governs starts initiated by the plan.
 //! - No run on a device has shown the terms.
 
 use std::fmt;
@@ -508,6 +504,7 @@ fn owner(endpoint: u32) -> OwnerConfig {
         get_reserve: 1,
         peer_get_reserve: 1,
         maintain_work: 0,
+        caller_maintains: false,
         put: PutConfig {
             puts: 2,
             peer_puts: 1,
@@ -530,7 +527,7 @@ fn owner(endpoint: u32) -> OwnerConfig {
 }
 
 /// `config` with the maintenance watermarks of an owner whose PUT cap is `puts`, over `keys` keys, validated.
-/// The two terms the storage leaves to its deployer are sized from the cap:
+/// The deployer sizes two storage terms from the PUT cap `puts`:
 ///
 /// - The retired allowance is `puts` charges of the largest object. The storage refuses every claim while the
 ///   retired units stand at the allowance or above, so a claim passes beside one retired victim of the largest
@@ -564,16 +561,22 @@ fn watermarked(
 ) -> Result<ValidatedConfig, String> {
     let refused = |error| format!("storage config: {error:?}");
     let bare = config.validate().map_err(refused)?;
-    let retired = u64::from(puts).checked_mul(bare.largest_geometry().total_units());
+    let largest = bare.largest_geometry().total_units();
+    let retired = u64::from(puts).checked_mul(largest);
+    let apart = (u64::from(REQUESTS) + 1).checked_mul(largest);
     let spare = config.volume.slot_count.checked_sub(keys);
     let free = spare.and_then(|spare| spare.checked_add(puts as usize));
-    let (Some(retired_units), Some(min_free_slots)) = (retired, free) else {
+    let (Some(retired_units), Some(apart_units), Some(min_free_slots)) = (retired, apart, free)
+    else {
         return Err("a maintenance term passes its type".to_owned());
     };
     let marks = |low_units| VolumeWatermarks {
         low_units,
         min_free_slots,
         retired_units,
+        apart_units,
+        read_units: largest,
+        spare_rights: 1,
     };
     config.volume.maintenance = Some(marks(bare.placeable_ceiling()));
     let floor = (config.validate().map_err(refused)?)

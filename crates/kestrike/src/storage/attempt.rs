@@ -217,6 +217,9 @@ pub(super) struct AttemptRecord<'s> {
     /// The key's route fingerprint from the grant, so publication rederives
     /// the route without a second hash pass.
     pub(super) fingerprint: u64,
+    /// `KeyHasher::installed` as `begin_fill` read it ahead of the route's
+    /// hash pass.
+    pub(super) installed: bool,
 }
 
 /// The position of `state` in `states`, the table's state words.
@@ -382,6 +385,7 @@ impl<P: Platform> Storage<P> {
         if self.closed().load(Ordering::Relaxed) {
             return Err(BeginError::Closed);
         }
+        let installed = index.hasher.installed();
         let route = index.hasher.route(key, &index.geometry, budget)?;
         let shard = route.shard();
         let Some(table) = self.fill_table(shard) else {
@@ -423,6 +427,7 @@ impl<P: Platform> Storage<P> {
                         key: *key,
                         version,
                         fingerprint: route.fingerprint(),
+                        installed,
                     },
                 })
             }

@@ -19,7 +19,7 @@ use crate::host::recover_tests::{fresh_own, own_holds, recovered, tenure};
 use crate::host::time_namespace::{PROC_TIME_INIT_INO, Refused, Source};
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::link::{Faults, LinkEnd, network};
-use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, entries, packet_arena};
+use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, composed_owner, entries, packet_arena};
 use crate::net::{Keys, Owner, OwnerConfig, PacketPool};
 use crate::storage::device::sim::{Captured, Media, SimControl, sim_attached};
 use crate::storage::gate_fixture::Ticking;
@@ -82,7 +82,19 @@ pub(crate) fn warm_volume_holding(
     } else {
         suffix_block
     };
-    warm_volume_encoded(region(), (certified, end), records, &[encode])
+    warm_volume_encoded(4, region(), (certified, end), records, &[encode])
+}
+
+/// [`warm_volume`] whose named checkpoint covers objects `1..=48`.
+pub(crate) fn warm_volume_wide() -> (Shared, Media) {
+    let (store, media, _) = warm_volume_encoded(
+        48,
+        region(),
+        (1, 1),
+        |replace, _| vec![replace],
+        &[suffix_block],
+    );
+    (store, media)
 }
 
 /// Encodes a suffix block from its session, its LSN and the records it stores.
@@ -96,6 +108,7 @@ pub(crate) fn warm_volume_from(certified: u64, blocks: &[SuffixEncoder]) -> (Sha
     );
     assert!(certified <= end, "the certified end lies within the suffix");
     warm_volume_encoded(
+        4,
         region(),
         (certified, end),
         |replace, _| vec![replace],
@@ -134,10 +147,11 @@ pub(crate) fn warm_volume_at(
     (certified, end): (u64, u64),
     records: impl FnOnce(SuffixRecord, &[CaptureEntry]) -> Vec<SuffixRecord>,
 ) -> (Shared, Media, u32) {
-    warm_volume_encoded(start, (certified, end), records, &[suffix_block])
+    warm_volume_encoded(4, start, (certified, end), records, &[suffix_block])
 }
 
 fn warm_volume_encoded(
+    count: u8,
     start: u64,
     (certified, end): (u64, u64),
     records: impl FnOnce(SuffixRecord, &[CaptureEntry]) -> Vec<SuffixRecord>,
@@ -145,8 +159,12 @@ fn warm_volume_encoded(
 ) -> (Shared, Media, u32) {
     let capturing = crate::storage::session_at(3, 0);
     let before = capturing.get();
-    let (a, replace) =
-        tenure_replacing(capturing, 4, |n| content(n, n), Some((2, content(2, 0xee))));
+    let (a, replace) = tenure_replacing(
+        capturing,
+        count,
+        |n| content(n, n),
+        Some((2, content(2, 0xee))),
+    );
     let replace = replace.expect("the replacement's record");
     let new_unit = replacement_unit(&replace);
     let recorded = [Suffix {
@@ -220,7 +238,7 @@ pub(crate) fn endpoint_on<'w, 'm>(
     owner_end: LinkEnd<'w>,
 ) -> Endpoint<'w, 'm, 'w, Mux<'w>> {
     Endpoint {
-        config: OWNER,
+        config: composed_owner(),
         keys: Keys {
             principals: &PRINCIPALS[..1],
             entries: &wire.entries[..1],
@@ -760,7 +778,7 @@ pub(crate) fn restart_short_of_live(
     let (exit, _, outcome) = unbrought_reading(
         acquired,
         &volume_storage,
-        (OWNER, DEPTH),
+        (composed_owner(), DEPTH),
         (&control, turns(&control)),
     );
     (exit, outcome)
@@ -1110,7 +1128,7 @@ fn restart_observed(
     let (exit, _, outcome) = unbrought_reading(
         acquired,
         &volume_storage,
-        (OWNER, DEPTH),
+        (composed_owner(), DEPTH),
         (&control, turns(&control)),
     );
     (exit, target, outcome, control)

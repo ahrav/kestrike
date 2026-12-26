@@ -2641,7 +2641,7 @@ fn a_warm_open_starts_its_replay_in_the_turn_whose_poll_saw_the_load_complete() 
 }
 
 super::binding::head_form! {
-    const DEEP_STEPS: usize = 199;
+    const DEEP_STEPS: usize = 200;
 
     /// The checkpoint supplies enough read windows to reach `shape.values().warm_reads()` concurrent reads.
     fn deep_shape() -> Shape {

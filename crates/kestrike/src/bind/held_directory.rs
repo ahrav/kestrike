@@ -16,9 +16,16 @@ use super::behind_open::Opened;
 use super::walk::{Directory, RECORDS};
 
 /// [`open`](Self::open) opens the directory with `O_PATH | O_DIRECTORY`, requiring only search permission on
-/// ancestor directories.
+/// ancestor directories. [`duplicate`](Self::duplicate) holds a directory the caller opened, through a second
+/// descriptor of the caller's open file description.
 #[derive(Debug)]
-pub(crate) struct HeldDirectory(File);
+pub struct HeldDirectory(File);
+
+impl AsFd for HeldDirectory {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
 
 /// A directory's mount ID, device and inode, read by one `statx`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,12 +215,19 @@ impl HeldDirectory {
     }
 
     /// `try_clone` returns a second descriptor of the held directory, which keeps the directory open after `self` closes.
-    pub(crate) fn try_clone(&self) -> io::Result<Self> {
+    pub fn try_clone(&self) -> io::Result<Self> {
         self.0.try_clone().map(Self)
     }
 
+    /// # Errors
+    ///
+    /// `sync` returns `EBADF` for a directory held through `O_PATH` and propagates every other `fsync` error.
+    pub fn sync(&self) -> io::Result<()> {
+        self.0.sync_all()
+    }
+
     /// The returned `Self` keeps the directory open after the caller closes `directory`.
-    pub(crate) fn duplicate(directory: std::os::fd::BorrowedFd<'_>) -> io::Result<Self> {
+    pub fn duplicate(directory: std::os::fd::BorrowedFd<'_>) -> io::Result<Self> {
         let held = Self(File::from(directory.try_clone_to_owned()?));
         match held.metadata()?.is_dir() {
             true => Ok(held),
@@ -293,12 +307,7 @@ impl HeldDirectory {
     /// `entry` returns `InvalidInput` if `name` is empty, equals `.` or `..`, or contains `/` or a NUL byte. It
     /// propagates errors from `openat`.
     /// `entry` returns `Interrupted` when `EINTR` ends the first `openat` call and each of its [`OPEN_RETRIES`] retries.
-    pub(crate) fn entry(
-        &self,
-        name: &OsStr,
-        flags: libc::c_int,
-        mode: libc::mode_t,
-    ) -> io::Result<File> {
+    pub fn entry(&self, name: &OsStr, flags: libc::c_int, mode: libc::mode_t) -> io::Result<File> {
         self.openat(&component(name)?, flags, mode)
     }
 
@@ -433,7 +442,7 @@ impl HeldDirectory {
     ///
     /// `link_metadata` propagates lookup errors from [`entry`](Self::entry), including `NotFound` for an absent
     /// entry and `PermissionDenied` when the held directory denies search.
-    pub(crate) fn link_metadata(&self, name: &OsStr) -> io::Result<Metadata> {
+    pub fn link_metadata(&self, name: &OsStr) -> io::Result<Metadata> {
         let entry = self.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
         Opened::Named(name).read("fstat", || entry.metadata())
     }
@@ -444,7 +453,7 @@ impl HeldDirectory {
     ///
     /// `target_metadata` propagates [`entry`](Self::entry)'s errors, including `NotFound` for an absent entry
     /// and for a dangling link.
-    pub(crate) fn target_metadata(&self, name: &OsStr) -> io::Result<Metadata> {
+    pub fn target_metadata(&self, name: &OsStr) -> io::Result<Metadata> {
         let entry = self.entry(name, libc::O_PATH, 0)?;
         Opened::Named(name).read("fstat", || entry.metadata())
     }
@@ -533,7 +542,7 @@ impl HeldDirectory {
     ///
     /// `unlink` returns `InvalidInput` if `name` is empty, equals `.` or `..`, or contains `/` or a NUL byte. It
     /// propagates `unlinkat` errors, including `EISDIR` when `name` identifies a directory.
-    pub(crate) fn unlink(&self, name: &OsStr) -> io::Result<()> {
+    pub fn unlink(&self, name: &OsStr) -> io::Result<()> {
         let name = component(name)?;
         // SAFETY: `name` is NUL-terminated and outlives the call, and the borrow of `self` keeps the directory's
         // descriptor open through it.
@@ -549,7 +558,7 @@ impl HeldDirectory {
     ///
     /// `rename` returns `InvalidInput` if either name is empty, equals `.` or `..`, or contains `/` or a NUL byte.
     /// It propagates `renameat` errors.
-    pub(crate) fn rename(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+    pub fn rename(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
         let (from, to) = (component(from)?, component(to)?);
         let directory = self.0.as_raw_fd();
         // SAFETY: both names are NUL-terminated and outlive the call, and the borrow of `self` keeps the
@@ -659,7 +668,7 @@ impl HeldDirectory {
     /// # Errors
     ///
     /// `names_where` propagates errors from [`readable`](Self::readable) and [`Directory::rest`].
-    pub(crate) fn names_where(&self, keep: impl FnMut(&[u8]) -> bool) -> io::Result<Vec<OsString>> {
+    pub fn names_where(&self, keep: impl FnMut(&[u8]) -> bool) -> io::Result<Vec<OsString>> {
         self.names_within(usize::MAX, keep)
     }
 
