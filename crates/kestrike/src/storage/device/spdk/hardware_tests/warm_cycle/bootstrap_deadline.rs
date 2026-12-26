@@ -152,6 +152,7 @@ struct Timing<'a, D> {
     now: fn() -> Instant,
     drain: Patience,
     asked: Option<(Instant, usize)>,
+    stopped: bool,
     fails_write: bool,
     timed: Vec<(CommandToken, Operation, u32, Instant)>,
     picked: Vec<Completion>,
@@ -180,6 +181,7 @@ impl<'a, D: Disk> Timing<'a, D> {
             now: Instant::now,
             drain,
             asked: None,
+            stopped: false,
             fails_write: false,
             timed: Vec::new(),
             picked: Vec::with_capacity(usize::from(QUEUE)),
@@ -278,11 +280,18 @@ impl<'a, D: Disk> Timing<'a, D> {
             load.flying.fill(false);
         }
     }
-}
 
-fn callers(token: CommandToken) {
-    let load = token.raw() & LOAD_TOKEN != 0;
-    assert!(!load, "a caller's token carries the load's bit");
+    fn callers(&self, token: CommandToken) -> Result<(), SubmitRefusal> {
+        let load = token.raw() & LOAD_TOKEN != 0;
+        if load && self.stopped {
+            return Err(SubmitRefusal {
+                reason: RefusalReason::DeviceGone,
+                code: None,
+            });
+        }
+        assert!(!load, "a caller's token carries the load's bit");
+        Ok(())
+    }
 }
 
 // SAFETY: `callers` rejects caller tokens carrying `LOAD_TOKEN` before inner submission. The caller must satisfy the inner driver's preconditions for the unchanged `token`, `device`, and `memory`. `Load` holds the buffers for reads submitted by `refill`, and `quiesce` clears their flags only after the inner driver returns `Stopped`. `pick_completions` hands on the completions of an unwinding inner pick; a panic in its own routing loop drops the batch. `ended` changes a write's status only after the inner driver returns its completion.
@@ -297,7 +306,7 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        callers(token);
+        self.callers(token)?;
         let (len, at) = (device.byte_len(), (self.now)());
         // SAFETY: The caller must satisfy the inner driver's `submit_read` preconditions for the unchanged `token`, `device`, and `memory`.
         let sent = unsafe { self.disk.submit_read(token, device, memory) };
@@ -310,7 +319,7 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        callers(token);
+        self.callers(token)?;
         let (len, at) = (device.byte_len(), (self.now)());
         // SAFETY: The caller must satisfy the inner driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
         let sent = unsafe { self.disk.submit_write(token, device, memory) };
@@ -333,7 +342,7 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
         command: ReservationCommand,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        callers(token);
+        self.callers(token)?;
         // SAFETY: The caller must satisfy the inner driver's `submit_reservation` preconditions for the unchanged `token`, `command`, and `memory`.
         unsafe { self.disk.submit_reservation(token, command, memory) }
     }
@@ -390,6 +399,7 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
         }
         let status = self.disk.quiesce();
         if status == QuiesceStatus::Stopped {
+            self.stopped = true;
             self.discard();
         }
         status

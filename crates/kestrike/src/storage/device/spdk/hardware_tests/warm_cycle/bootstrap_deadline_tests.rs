@@ -12,7 +12,7 @@ use crate::bind::authority_tests::Setup;
 use crate::storage::device::identify_fixture::{EBS, Fields, facts_sized};
 use crate::storage::device::loss_pairing::{Subject, reports};
 use crate::storage::device::sim::{
-    Fault, Origin, QuiesceMode, SimConfig, SimControl, SimDisk, Unwind, sim,
+    Fault, Injection, Origin, QuiesceMode, SimConfig, SimControl, SimDisk, Unwind, sim,
 };
 use crate::storage::gate_fixture::{self, own};
 use crate::storage::volume_fixture::{self, OneBlock, Unit, config_for};
@@ -249,15 +249,34 @@ fn the_figure_is_the_longest_wait_from_an_accepted_submit_to_its_pick() {
 }
 
 #[test]
-fn a_slow_wait_in_a_driven_run_reaches_the_verdict() {
-    simulated((DeviceKind::Hdd, 16_384), |rig, (held, shape)| {
-        prepared(rig, held, shape).unwrap();
-        STEP.set(Duration::from_secs(8));
-        let (spans, verdict) = run(rig, DeviceKind::Hdd, (held, shape));
-        let slow = |why: &String| why.starts_with("cold: the longest wait passes");
-        assert!(verdict.as_ref().is_err_and(slow), "{verdict:?}");
-        assert_eq!(spans.len(), 4);
-    });
+fn a_driven_run_s_slow_wait_and_stray_completion_reach_its_verdict() {
+    type Fault = fn(&mut TimingRig<Sim<'_>>);
+    let slow: Fault = |_| STEP.set(Duration::from_secs(8));
+    let stray: Fault = |rig| {
+        rig.rig.watch = Some(Box::new(|control| {
+            if let Some(control) = control {
+                let completion = Completion {
+                    token: CommandToken::from_raw(1 << 40),
+                    status: DeviceStatus::Nvme(0),
+                };
+                control.inject(completion, Injection::Foreign);
+            }
+        }));
+    };
+    let faults = [
+        (slow, "cold: the longest wait passes"),
+        (stray, "cold: a completion of no command"),
+    ];
+    for (fault, why) in faults {
+        simulated((DeviceKind::Hdd, 16_384), |rig, (held, shape)| {
+            prepared(rig, held, shape).unwrap();
+            fault(rig);
+            let (spans, verdict) = run(rig, DeviceKind::Hdd, (held, shape));
+            let refused = |verdict: &String| verdict.starts_with(why);
+            assert!(verdict.as_ref().is_err_and(refused), "{why}: {verdict:?}");
+            assert_eq!(spans.len(), 4);
+        });
+    }
 }
 
 #[test]
@@ -319,31 +338,34 @@ unsafe fn sent<D: Disk>(
 }
 
 #[test]
-fn a_caller_s_token_with_the_load_s_bit_never_reaches_the_driver() {
+fn a_caller_s_token_with_the_load_s_bit_panics_ahead_of_a_stop_and_is_refused_behind_it() {
     let arena = volume_fixture::arena();
     let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
     let (disk, control) = sim(config_for(7));
+    let (disk, registry) = gate_fixture::reserving(disk);
     let mut timing = Timing::over(disk, None, DRAIN);
-    for op in [Operation::Read, Operation::Write] {
-        let command = (LOAD_TOKEN | 500, Some(op));
+    let submit = |timing: &mut Timing<'_, _>, token, op| {
         // SAFETY: `buffer` outlives `timing`, and the test leaves its bytes untouched.
-        let refused = catch_unwind(AssertUnwindSafe(|| unsafe {
-            sent(&mut timing, command, &buffer)
-        }));
+        catch_unwind(AssertUnwindSafe(|| unsafe {
+            sent(timing, (token, op), &buffer)
+        }))
+    };
+    let ops = [Some(Operation::Read), Some(Operation::Write), None];
+    for op in ops {
+        let refused = submit(&mut timing, LOAD_TOKEN | 500, op);
         assert!(refused.is_err(), "{op:?}: {refused:?}");
-        assert_eq!(
-            (control.driver_calls(), timing.span.borrow().commands),
-            (0, 0)
-        );
+        assert_eq!(control.driver_calls(), 0, "{op:?}");
+        assert!(registry.borrow().log.is_empty(), "{op:?}");
     }
-    let (disk, registry) = gate_fixture::reserving(sim(config_for(7)).0);
-    let mut timing = Timing::over(disk, None, DRAIN);
-    // SAFETY: `buffer` outlives `timing`, and the test leaves its bytes untouched.
-    let refused = catch_unwind(AssertUnwindSafe(|| unsafe {
-        sent(&mut timing, (LOAD_TOKEN | 500, None), &buffer)
-    }));
-    assert!(refused.is_err(), "{refused:?}");
-    assert!(registry.borrow().log.is_empty(), "the driver took a Report");
+    control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(timing.quiesce(), QuiesceStatus::Stopped);
+    for (token, op) in [500, LOAD_TOKEN | 500]
+        .into_iter()
+        .flat_map(|token| ops.map(|op| (token, op)))
+    {
+        let refusal = submit(&mut timing, token, op).unwrap().unwrap_err();
+        assert_eq!(refusal.reason, RefusalReason::DeviceGone, "{token} {op:?}");
+    }
 }
 
 #[test]
