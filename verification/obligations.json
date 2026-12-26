@@ -1937,7 +1937,13 @@
         "net::takeover_history_tests::closed_end::a_later_start_holds_on_a_block_below_the_end_another_session_closed",
         "net::takeover_history_tests::closed_end::a_start_holds_on_an_unreadable_block_at_an_end_no_other_session_closed",
         "net::takeover_history_tests::closed_end::a_start_over_the_last_suffix_takes_an_unwritten_block_for_the_tail_and_holds_on_a_disputed_one",
-        "net::takeover_history_tests::closed_end::a_later_start_applies_no_block_a_deposed_owner_wrote_at_the_end_its_successor_closed"
+        "net::takeover_history_tests::closed_end::a_later_start_applies_no_block_a_deposed_owner_wrote_at_the_end_its_successor_closed",
+        "storage::volume::warm::suffix_sim_tests::a_predecessors_block_that_lands_after_its_successors_load_is_not_applied_by_the_next_load",
+        "host::duties::capture_tests::a_cold_tenures_retry_view_of_a_higher_capture_in_its_own_slot_stops_the_open",
+        "host::duties::capture_tests::a_cold_tenures_view_of_the_name_of_its_unsent_first_publish_stops_the_open",
+        "host::duties::capture_tests::a_cold_tenures_view_behind_a_failed_step_of_a_checkpoint_it_never_published_stops_the_open",
+        "host::duties::capture_tests::a_cold_tenures_retry_view_of_a_predecessors_suffix_behind_its_own_checkpoint_stops_the_open",
+        "host::duties::capture_tests::a_cold_tenures_view_of_a_publish_its_settling_confirm_fenced_out_stops_the_open"
       ],
       "controls": [
         {
@@ -1995,9 +2001,13 @@
         {
           "test": "storage::volume::warm::suffix_sim_tests::entry_cap::control_with_the_closed_suffix_read_the_eviction_and_the_fill_behind_it_apply",
           "violation": "the eviction's REMOVE and the fill's INSERT apply (Plant::OpenTail fails here)"
+        },
+        {
+          "test": "storage::volume::warm::suffix_sim_tests::control_with_the_closed_suffix_read_the_next_load_applies_the_inserts_of_the_late_block",
+          "violation": "the third tenure applies no INSERT of the late block"
         }
       ],
-      "reference": "storage/recovery/delta_replay.rs, CLOSED-TAIL in the module's rules and the stop in records; storage/recovery/delta.rs, BlockHole::Closed; storage/recovery/checkpoint.rs, the selection of the second read in ReplayJob::judged; storage/volume/report.rs, WarmReport::suffix_closed; row suffix-closed of the corruption table in storage::recovery; the histories' own account of what D served, against which each later tenure's GETs are compared, and the takeover history's rules over every tenure (World::judged); the controls: the unit case run with the replay's planted OpenTail, under which the records above the certified end apply; the two-block history run with the same plant, under which a later start serves the first publication of a fill whose acknowledged REPLACE stands in the block that keeps failing; and the failed-last-block history with the INVALIDATE's coverage page cleared ahead of D's takeover, which plants no defect of the cache and shows the page as the fence the history rests on; the readmitted, late-landing and failed-last-block histories stand in net/takeover_history_tests/readmitted.rs, held_write/late_landing.rs and failed_tail.rs, and the decode's cases in storage/recovery/tail_confirm_tests/closed_end.rs"
+      "reference": "storage/recovery/delta_replay.rs, CLOSED-TAIL in the module's rules and the stop in records; storage/recovery/delta.rs, BlockHole::Closed; storage/recovery/checkpoint.rs, the selection of the second read in ReplayJob::judged; storage/volume/report.rs, WarmReport::suffix_closed; row suffix-closed of the corruption table in storage::recovery; the histories' own account of what D served, against which each later tenure's GETs are compared, and the takeover history's rules over every tenure (World::judged); the controls: the unit case run with the replay's planted OpenTail, under which the records above the certified end apply; the two-block history run with the same plant, under which a later start serves the first publication of a fill whose acknowledged REPLACE stands in the block that keeps failing; and the failed-last-block history with the INVALIDATE's coverage page cleared ahead of D's takeover, which plants no defect of the cache and shows the page as the fence the history rests on; the readmitted, late-landing and failed-last-block histories stand in net/takeover_history_tests/readmitted.rs, held_write/late_landing.rs and failed_tail.rs, and the decode's cases in storage/recovery/tail_confirm_tests/closed_end.rs; the cases of host::duties::capture_tests listed last stand in host/duties_capture_tests.rs and hold the invariant's premise on a tenure that attaches cold, under LOAD-BEFORE-CHAIN in host/duties.rs: each runs a tenure that attached cold and none replays a suffix behind it, and one-line changes of that guard were run by hand against them, so the invariant's limits that no history runs a successor that attached cold and that no mutant of production code was run beyond the planted OpenTail are limits of the replay's histories and of their controls"
     },
     {
       "id": "a-restart-inside-the-grace",
