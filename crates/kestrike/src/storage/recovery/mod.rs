@@ -126,6 +126,8 @@ mod root;
 #[cfg(test)]
 mod root_tests;
 #[cfg(test)]
+mod row_page;
+#[cfg(test)]
 pub(crate) mod sealed_tests;
 mod sector;
 #[cfg(kani)]
