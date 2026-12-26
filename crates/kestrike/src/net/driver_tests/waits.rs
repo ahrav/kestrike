@@ -1,4 +1,4 @@
-//! The waits for local buffer capacity that no datagram brings back, held through the driver over the simulated link: what a turn returns while an INVALIDATE stays unsent and while a put waits for a source slot, the turn that offers each again, and what a get that waits for receive room leaves as it was.
+//! The waits for local buffer capacity that no datagram brings back, held through the driver over the simulated link: what a turn returns while an INVALIDATE stays unsent and while a put waits for a source slot, the turn that offers each again, what a get that waits for receive room leaves as it was, and what bounds an offer taken behind a poll whose send took nothing.
 //!
 //! Every case turns one driver beside one owner, as the scenes of the parent module do, and asserts its premise ahead of its claim: that the transport took no frame, that a device reference holds every source slot, that no datagram stands toward the driver. The interval is the lesser of the client's fetch and upload retry intervals, which the fixtures set to 3,000 microseconds each and three cases set apart.
 
@@ -299,6 +299,48 @@ fn a_get_refused_for_receive_room_adds_no_wake_and_is_admitted_in_the_turn_that_
             admitted.1.admitted_us, first,
             "the fifth get is admitted in the turn that ends the first holder"
         );
+        scene.drain();
+    });
+}
+
+/// An offer taken behind a poll whose send took nothing is bounded by the engine's retry time. Every send call toward the owner would block. A turn admits a first get, whose GET the next turn's poll offers and the port refuses; that turn's offers admit a second get behind the refused send. No turn at once follows: the turn returns a later time, within the engine's retry interval of the refused send. The port then takes sends, and the turn at the returned time sends both GETs. A driver whose turn leaves out the engine's own deadline names the gets' deadline, 400 milliseconds out.
+#[test]
+fn an_offer_taken_behind_a_poll_whose_send_took_nothing_waits_within_the_engines_retry() {
+    scene(0x1DA, |mut scene| {
+        scene.open(1);
+        scene.silent = true;
+        scene.net.borrow_mut().set_faults(1, no_send(false));
+        let taken = |scene: &Scene<'_, '_>| {
+            let fetch = scene.driver.counters().fetch;
+            fetch.first_sends.iter().sum::<u64>()
+        };
+        let before = taken(&scene);
+        let first = scene.submit(key(1), Request::Get, &[], 400_000);
+        scene.round();
+        let second = scene.submit(key(2), Request::Get, &[], 400_000);
+        let now = scene.now();
+        let next = scene.round();
+        assert_eq!(
+            (scene.driver.admitted_us(second), taken(&scene) - before),
+            (Some(now), 0),
+            "premise: the turn admitted the second get behind a poll whose send took nothing"
+        );
+        assert!(
+            next.is_some_and(|at| now < at && at <= now + INTERVAL_US),
+            "the turn behind that offer returned {next:?} at {now}"
+        );
+        scene.net.borrow_mut().set_faults(1, Faults::default());
+        scene.turn = next.expect("a time").div_ceil(ROUND_US);
+        scene.round();
+        assert_eq!(
+            taken(&scene) - before,
+            2,
+            "the turn at that time sends both GETs"
+        );
+        scene.silent = false;
+        for id in [first, second] {
+            assert_eq!(scene.end(id, 2_000).outcome, Outcome::Missing);
+        }
         scene.drain();
     });
 }

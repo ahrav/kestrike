@@ -211,7 +211,7 @@ fn an_operation_of_an_unserved_slot_ends_in_its_turn_behind_a_get_refused_for_ro
     });
 }
 
-/// A session that ends inside the pass is read by the offers behind it: an INVALIDATE the engine leaves unsent lifts the stops. Four gets in flight hold the engine's room, and the session's send sequence stands at its end. A get, an invalidate and a second get are submitted in that order. The turn behind them has the engine refuse the first get for receive room; the invalidate's send finds no sequence, which ends the session inside the engine and leaves the invalidate unsent; and the second get, offered behind it, is refused for no session and ends `OwnerUnavailable` in that turn, as the four gets in flight end `Failed` in it. The first get and the invalidate end `OwnerUnavailable` in the next turn. A stop that outlived the unsent INVALIDATE keeps the second get from the engine, and it waits a turn longer.
+/// A session that ends inside the pass is read by the offers behind it: an INVALIDATE the engine leaves unsent lifts the stops. Four gets in flight hold the engine's room, and the session's send sequence stands at its end. A get, an invalidate and a second get are submitted in that order. The turn behind them has the engine refuse the first get for receive room; the invalidate's send finds no sequence, which ends the session inside the engine and leaves the invalidate unsent; and the second get, offered behind it, is refused for no session and ends `OwnerUnavailable` in that turn, as the four gets in flight end `Failed` in it, behind its offers, where their receive boxes return. That turn returns a time no later than the interval of the engine's client behind it, and the turn that follows offers the first get again: it and the invalidate end `OwnerUnavailable` there. A stop that outlived the unsent INVALIDATE keeps the second get from the engine, and it waits a turn longer.
 #[test]
 fn a_get_behind_an_unsent_invalidate_that_ended_the_session_is_refused_in_that_turn() {
     let sizes = Sizes {
@@ -227,7 +227,11 @@ fn a_get_behind_an_unsent_invalidate_that_ended_the_session_is_refused_in_that_t
         let invalidate = scene.submit(key(1), asked, &[], WAIT_US);
         let second = scene.submit(key(1), Request::Get, &[], WAIT_US);
         let (now, before) = (scene.now(), gets_refused(&scene));
-        scene.round();
+        let next = scene.round();
+        assert!(
+            next.is_some_and(|at| at <= now + 3_000),
+            "the turn that retired gets behind its offers returned {next:?} at {now}"
+        );
         let Taken::Done(ended) = scene.take(second) else {
             panic!("the get behind the unsent INVALIDATE has no terminal behind that turn");
         };

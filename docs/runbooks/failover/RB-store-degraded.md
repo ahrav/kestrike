@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 27 |
+| Revision | 28 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -250,7 +250,8 @@
   `Invalidated` carries; each client counts its request fields from zero, so a field settles a call of the
   client that returned it alone. A caller of the hosted client reads each invalidate's completion and takes no
   acknowledgment itself: the driver ends an invalidate `Acknowledged` where the client of its own endpoint
-  received an INVALIDATED whose request field, key and both bounds equal that invalidate's (`acknowledge` in
+  received an INVALIDATED whose request field, key and both bounds equal that invalidate's and that the client
+  admitted under the session that sent it (`acknowledge` in
   `net/driver/mod.rs`), and every other ending of a sent invalidate, `Failed`, `Expired` at the caller's
   `deadline_us`, a cancel or the stop, reads as one that may have applied
   ([the hosted client guide](../../agents/hosted-client.md#invalidates)). An acknowledgment
