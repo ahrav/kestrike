@@ -510,7 +510,9 @@ reaches the function that was resolved or fails with
 `override failed`. Behind a device's `bind` step, and once more ahead
 of its return, the bind refuses with `Changed` unless the device's
 address still names that directory. The rollback of a bind writes to a
-device only while its address names that directory. Where the address
+device only while its address names that directory: it compares ahead
+of each write, and its `unbind` and `bind` writes behind a comparison
+that held go by the address. Where the address
 names another function or none, the rollback writes nothing there, the
 bind answers `Unrestored` with `Changed` as its second code, and the
 record stays for a release. One limit stands. A driver's `unbind` and
@@ -991,9 +993,13 @@ these codes:
   the bind refuses and leaves in place. `Limit("<what>")`: the metadata
   lists more interfaces than the bind reads (`listing`), or its requests
   ended past their bound (`deadline`).
-- `Changed`: at a bind, as the second code of `Unrestored`, a
-  device's address names another function than the one the bind
-  held, or none, and the rollback wrote nothing there. At a bind, the
+- `Changed`: at a bind, as the second code of `Unrestored`, the
+  rollback left a device where it stood. Its address names another
+  function than the one the bind held, or none, and the rollback wrote
+  nothing there; or the device stands on a third driver, its driver
+  could not be read, or another hand bound it behind the rollback's
+  unbind, and there the rollback first writes the recorded override
+  back where the device still carries the bind's. At a bind, the
   request named another controller, or the same controller with another
   block size or size of its namespace, once a
   check of the volume's use had passed, in either of the bind's two
