@@ -2854,8 +2854,22 @@ of other keys than the five it takes. Like `check`, it needs the
 pinned Rust toolchain. It reads the record, the pinned files and the committed
 evidence from the tree it runs in, so it runs in
 a git checkout of the inputs' `revision` and refuses a checkout at another
-commit or with a tracked file that differs from that commit. Untracked files,
-such as the inputs, the evidence and the receipt, are admitted. It runs by
+commit or with a tracked file that differs from that commit. It also holds
+the bytes it reads to the revision's stored objects, whatever Git reports of
+the checkout. For each file that its own readers and the registry check's
+reader read below the checkout's top, it takes Git's blob ID of the bytes
+that read returned and compares it with the ID the revision's tree names at
+that path, listed with replace refs off. It refuses, with exit 2, a path
+whose ID differs, a path the revision stores as a link or a submodule, and a
+path the index holds and the revision does not; the line names the path, the
+ID read and what the revision stores. A replace ref, a filter of the clone's
+`.git/info/attributes`, a file monitor (`core.fsmonitor`) that reports no
+change, a line-end conversion of the clone and a file that holds other bytes
+only while it is read each end the run so. Untracked files,
+such as the inputs, the evidence and the receipt, are admitted. The programs
+`judge` starts read their files themselves, outside this comparison: Git, the
+source lister, `verify-receipts` and the rerun of the game-day judge with its
+build. It runs by
 hand in the readiness review, outside CI,
 because its inputs are the release's receipts, which the review collects and
 the repository does not hold. The receipt is a recommendation, and its reader

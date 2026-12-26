@@ -1,7 +1,7 @@
-//! `git::drained` reads both output streams of each `git` child of [`modified_files`] until the child
-//! exits.
+//! `git::drained` reads both output streams of each `git` child of [`modified_files`] and of
+//! [`stored_bytes`] until the child exits.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write;
 use std::io;
@@ -13,9 +13,10 @@ use std::process::{Child, ExitStatus, Stdio};
 use crate::environ::{self, Environ};
 use crate::git::{self, drained};
 use crate::hardware_host::{RevisionError, git_revision};
-use crate::hit_gate::Refusal;
+use crate::hit_gate::{Refusal, Seen};
 use crate::paths::pure_bytes;
 use crate::python;
+use crate::red_green::tree::{EXECUTABLE, FILE, named_entries};
 use crate::text::{Text, strip_str, text};
 
 /// The look [`drained`] calls for a child's status while none is known.
@@ -107,6 +108,87 @@ fn listed(root: &Path, environ: &Environ, look: Look<'_>) -> Result<Vec<Text>, R
 
 fn named(bytes: &[u8]) -> Text {
     Text::from_os(OsStr::from_bytes(bytes))
+}
+
+/// `stored_bytes` checks the blob IDs in `reads` against the entries at the corresponding paths
+/// in `revision`. It lists the commit's tree with `git ls-tree -r -z --full-tree <revision>`
+/// under `GIT_NO_REPLACE_OBJECTS=1`, which gives the commit's own entries under a replace ref. A
+/// path the tree lacks passes where `git ls-files -z` lists no index entry for it.
+/// `stored_bytes` returns `Ok(())` before starting Git when `reads` is empty.
+///
+/// # Errors
+///
+/// `stored_bytes` reports the first failing path in [`Text`] order and appends `: judge reads the
+/// revision's own bytes` to the refusal.
+pub fn stored_bytes(
+    root: &Path,
+    environ: &Environ,
+    revision: &str,
+    reads: &[Seen],
+) -> Result<(), Refusal> {
+    const OWN: &str = ": judge reads the revision's own bytes";
+    let mut read: BTreeMap<Text, BTreeSet<&str>> = BTreeMap::new();
+    for (path, blob) in reads {
+        let path = Text::from_os(path.as_os_str());
+        read.entry(path).or_default().insert(blob.as_str());
+    }
+    if read.is_empty() {
+        return Ok(());
+    }
+    environ::check(environ).map_err(|error| Refusal::fault(text!(error.to_string())))?;
+    let root = pure(root);
+    let mut apart = environ.clone();
+    environ::set(&mut apart, "GIT_NO_REPLACE_OBJECTS", "1".into());
+    let look: Look<'_> = &mut Child::try_wait;
+    let tree = ["ls-tree", "-r", "-z", "--full-tree", revision];
+    let listed = printed(&root, &apart, look, &tree)?;
+    let stored = named_entries(&listed).map_err(|record| {
+        Refusal::fault(text!(
+            "git ls-tree printed a record of another form: ",
+            escaped(&record.0)
+        ))
+    })?;
+    let mut tracked: Option<BTreeSet<Text>> = None;
+    for (path, blobs) in &read {
+        let Some(entry) = stored.get(path) else {
+            if tracked.is_none() {
+                let names = printed(&root, environ, look, &["ls-files", "-z"])?;
+                tracked = Some(names.split(|&byte| byte == 0).map(named).collect());
+            }
+            if tracked.as_ref().is_some_and(|names| names.contains(path)) {
+                return Err(Refusal::refused(text!(
+                    "judge read ",
+                    path.repr(),
+                    ", which the index tracks and commit ",
+                    revision,
+                    " does not hold",
+                    OWN
+                )));
+            }
+            continue;
+        };
+        let regular = entry.mode == FILE || entry.mode == EXECUTABLE;
+        let Some(blob) = blobs.iter().find(|blob| !regular || entry.id != **blob) else {
+            continue;
+        };
+        let held = match regular {
+            true => text!("blob ", entry.id),
+            false => text!("an entry of mode ", entry.mode),
+        };
+        return Err(Refusal::refused(text!(
+            "judge read ",
+            path.repr(),
+            " as blob ",
+            *blob,
+            " and commit ",
+            revision,
+            " stores ",
+            held,
+            " at that path",
+            OWN
+        )));
+    }
+    Ok(())
 }
 
 fn pure(path: &Path) -> PathBuf {

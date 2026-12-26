@@ -19,8 +19,8 @@ use std::sync::{LazyLock, mpsc};
 use std::time::Duration;
 
 use super::{
-    Form, ReadStep, Status, Steps, block_of, read_at_most, read_file, read_in_blocks, read_open,
-    read_open_with, status_of,
+    Form, ReadStep, Status, Steps, Watch, block_of, read_at_most, read_file, read_in_blocks,
+    read_open, read_open_with, status_of,
 };
 use crate::fixtures::close;
 use crate::genmc::case::tests::socket_at;
@@ -1231,4 +1231,39 @@ fn a_surrogate_spelling_of_utf8_is_named_by_its_decoded_text() {
             ))))
         );
     }
+}
+
+#[test]
+fn a_watch_records_the_blob_id_of_each_read_that_returns_bytes_from_below_its_directory() {
+    const HELLO: &str = "ce013625030ba8dba906f756967f9e9ca394464a";
+    let scratch = Scratch::new("hit-gate-watch");
+    let (top, beside) = (scratch.0.join("top"), scratch.0.join("beside"));
+    for directory in [&top.join("below"), &beside] {
+        fs::create_dir_all(directory).expect("the directory is made");
+    }
+    let inside = top.join("below/a");
+    for path in [&inside, &beside.join("a")] {
+        fs::write(path, b"hello\n").expect("the file is written");
+    }
+    let read = |path: &Path, form| read_file(path, form, &file(), None);
+    assert_eq!(read(&inside, Form::Path), Ok(b"hello\n".to_vec()));
+    let watch = Watch::over(&top);
+    assert_eq!(watch.seen(), []);
+    assert!(read(&inside, Form::Path).is_ok());
+    assert!(read(&beside.join("a"), Form::Path).is_ok());
+    assert!(read(&top.join("absent"), Form::Path).is_err());
+    let once = [(PathBuf::from("below/a"), HELLO.to_owned())];
+    assert_eq!(watch.seen(), once);
+    fs::write(&inside, b"other\n").expect("the file is written again");
+    assert_eq!(watch.seen(), once);
+    assert!(read(&top.join("below/./a"), Form::Text).is_ok());
+    assert!(std::thread::scope(|scope| scope.spawn(|| read(&inside, Form::Path)).join()).is_ok());
+    assert!(crate::selector::read(&inside).is_ok());
+    let seen = watch.seen();
+    assert_eq!(seen.len(), 4);
+    assert!(seen.iter().all(|(path, _)| path == Path::new("below/a")));
+    assert!(seen[1..].iter().all(|(_, blob)| blob != HELLO));
+    assert_eq!(seen[1].1, seen[3].1);
+    drop(watch);
+    assert_eq!(Watch::over(&top).seen(), []);
 }

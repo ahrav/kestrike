@@ -14,7 +14,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use super::{checkout_commit, listed, modified_files};
+use super::{checkout_commit, listed, modified_files, stored_bytes};
 use crate::environ::{Environ, set};
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
@@ -1392,4 +1392,78 @@ fn a_commit_git_refuses_is_refused_and_one_it_cannot_give_is_a_fault() {
             "git rev-parse HEAD cannot start: No such file or directory (os error 2)".to_owned()
         )
     );
+}
+
+const OWN: &str = ": judge reads the revision's own bytes";
+
+fn answered(root: &Path, args: &[&str]) -> String {
+    let printed = String::from_utf8(git(root, args).stdout).expect("git answers in UTF-8");
+    printed.trim().to_owned()
+}
+
+fn seen(path: &str, blob: &str) -> Vec<(PathBuf, String)> {
+    vec![(PathBuf::from(path), blob.to_owned())]
+}
+
+#[test]
+fn a_read_passes_where_the_commit_stores_its_blob_or_git_tracks_no_entry_at_its_path() {
+    let scratch = tree("stored-bytes", &[b"a.txt", b"b.txt"]);
+    let root = &scratch.0;
+    let head = answered(root, &["rev-parse", "HEAD"]);
+    let stored = answered(root, &["rev-parse", "HEAD:a.txt"]);
+    write(root, b"other", b"other bytes\n");
+    let other = answered(root, &["hash-object", "--no-filters", "other"]);
+    let held = |reads: &[(PathBuf, String)]| stored_bytes(root, &environ(), &head, reads);
+    assert_eq!(held(&seen("a.txt", &stored)), Ok(()));
+    assert_eq!(held(&seen("other", &other)), Ok(()));
+    assert_eq!(held(&[]), Ok(()));
+    let differs = format!(
+        "judge read 'a.txt' as blob {other} and commit {head} stores blob {stored} at that path{OWN}"
+    );
+    let refusal = (Kind::Refused, differs);
+    assert_eq!(refused(held(&seen("a.txt", &other))), refusal);
+    let twice = [seen("a.txt", &stored), seen("a.txt", &other)].concat();
+    assert_eq!(refused(held(&twice)), refusal);
+    git(root, &["add", "other"]);
+    let unheld =
+        format!("judge read 'other', which the index tracks and commit {head} does not hold{OWN}");
+    assert_eq!(
+        refused(held(&seen("other", &other))),
+        (Kind::Refused, unheld)
+    );
+}
+
+#[test]
+fn a_read_at_a_path_the_commit_stores_as_a_link_is_refused_with_the_entry_s_mode() {
+    let scratch = tree("stored-link", &[b"a.txt"]);
+    let root = &scratch.0;
+    std::os::unix::fs::symlink("a.txt", root.join("link")).expect("the link is made");
+    let head = commit(root, "a link to the file");
+    let stored = answered(root, &["rev-parse", "HEAD:a.txt"]);
+    let sentence = format!(
+        "judge read 'link' as blob {stored} and commit {head} stores an entry of mode 120000 at that path{OWN}"
+    );
+    let outcome = stored_bytes(root, &environ(), &head, &seen("link", &stored));
+    assert_eq!(refused(outcome), (Kind::Refused, sentence));
+}
+
+#[test]
+fn the_stored_entries_are_the_commit_s_own_under_a_replace_ref() {
+    let scratch = tree("stored-replaced", &[b"a.txt"]);
+    let root = &scratch.0;
+    let head = answered(root, &["rev-parse", "HEAD"]);
+    let stored = answered(root, &["rev-parse", "HEAD:a.txt"]);
+    write(root, b"a.txt", b"replaced\n");
+    let other = commit(root, "the file with other bytes");
+    let replaced = answered(root, &["rev-parse", "HEAD:a.txt"]);
+    git(root, &["reset", "--quiet", "--hard", &head]);
+    git(root, &["replace", &head, &other]);
+    let named = format!("{head}:a.txt");
+    assert_eq!(answered(root, &["rev-parse", &named]), replaced);
+    let held = |blob: &str| stored_bytes(root, &environ(), &head, &seen("a.txt", blob));
+    assert_eq!(held(&stored), Ok(()));
+    let differs = format!(
+        "judge read 'a.txt' as blob {replaced} and commit {head} stores blob {stored} at that path{OWN}"
+    );
+    assert_eq!(refused(held(&replaced)), (Kind::Refused, differs));
 }
