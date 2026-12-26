@@ -542,10 +542,11 @@ pub(super) fn chosen(
 /// hold `killed` records, through that record's head: the last suffix, whose certified end it is, and the byte of the
 /// first block.
 ///
-/// It refuses a last suffix of another session; a stated end that is not below the record's persisted prefix, above
-/// which the owner wrote no block; a checkpoint whose cut lies above it, below which no replay reads; a region that
-/// does not hold these blocks beside each that a replay reads; and a region, to whose start the blocks can wrap, that
-/// ends past `cap`.
+/// The killed owner's journal must satisfy `suffix.certified < journal.persisted <= journal.head`: a written block
+/// lies at or above `suffix.certified`, and the range `suffix.certified..=journal.head` holds every block that the
+/// owner wrote at or above `suffix.certified`. A replay reads from the cut, so the cut must lie at or below
+/// `suffix.certified`. The blocks can wrap to the region's start, so the region must hold them beside each block
+/// that a replay reads and end at or below `cap`.
 pub(super) fn tail(
     (record, layout): (&ShardRecord, &Layout),
     killed: &Record,
@@ -560,6 +561,12 @@ pub(super) fn tail(
         return Err(format!(
             "the stated end {stated} is not below the persisted prefix {} of the killed owner",
             journal.persisted
+        ));
+    }
+    if journal.persisted > journal.head {
+        return Err(format!(
+            "the persisted prefix {} of the killed owner lies above its head {}",
+            journal.persisted, journal.head
         ));
     }
     let (start, head) = (suffixes[0].start.max(record.cut), journal.head);
@@ -792,7 +799,8 @@ fn block_rewritten(
 
 /// `tail_damaged` writes `kind`'s damage over each block of `suffix` from its certified end through `head`, and
 /// returns the verdict of the first one's reader behind its write. Each of them below `written` passes the reader
-/// ahead of the first write.
+/// ahead of the first write. [`tail`] guarantees that `head` lies at or above that certified end, so
+/// `tail_damaged` writes at least one block.
 pub(super) fn tail_damaged(
     volume: &mut Volume,
     kind: Kind,
@@ -1144,12 +1152,13 @@ impl Behind {
         }))
     }
 
-    /// `excused` names the keys with a row of the `killed` session above the stated end whose miss passes: the
-    /// damage record names the key, and `ledger` holds no row of it from a session behind that one.
+    /// `excused` permits a miss for a key in `killed` only if the key's last ledger row is a fill and the damage
+    /// record names both the key and that row's session. If the last row is an acknowledged invalidation, the key
+    /// remains absent after the warm load.
     pub(super) fn excused(&self, killed: &Killed, ledger: &Ledger) -> BTreeSet<u64> {
         let named = |key: &&u64| {
             let row = ledger.last(**key);
-            row.is_some_and(|row| self.names(**key, row.session))
+            row.is_some_and(|row| row.op == Op::Fill && self.names(**key, row.session))
         };
         killed.above.iter().filter(named).copied().collect()
     }

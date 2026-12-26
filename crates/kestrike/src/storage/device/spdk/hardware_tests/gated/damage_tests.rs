@@ -477,6 +477,11 @@ fn each_kind_takes_the_unit_at_its_place_and_inside_the_exercise_s_bytes() {
         (9, (4, 12, 12), (13, 23), 33, first),
         (9, (4, 13, 12), (14, 15), 33, None),
         (8, (4, 8, 12), (13, 23), 33, None),
+        // `tail` accepts an idle owner's record, whose head stands at the persisted prefix. It refuses a head one
+        // block below that prefix and a head below the first block that a replay reads.
+        (9, (4, 8, 12), (13, 13), 33, first),
+        (9, (4, 8, 12), (13, 12), 33, None),
+        (9, (4, 8, 12), (13, 7), 33, None),
     ];
     for (session, suffix, journal, cap, offset) in tails {
         let (record, hold) = (record(suffix, None), hold(session, journal));
@@ -1000,14 +1005,15 @@ fn damage_behind_a_kill_zeroes_the_blocks_above_the_store_s_end_and_names_the_ke
     let volume = cut.laid.volume(&marker(MARKER));
     let ahead = cut.laid.bytes(&volume);
     let instant = cut.laid.cycle.dir().join(record_name("instant", 1));
-    // An end at the record's persisted prefix, a last block that no owner wrote, and a row past the ends.
-    let changes: [&dyn Fn(&mut Record); 3] = [
+    let changes: [&dyn Fn(&mut Record); 5] = [
         &|hold| (hold.journal.certified, hold.journal.persisted) = (stated - 1, stated),
         &|hold| hold.journal.persisted = head + 1,
         &|hold| {
             hold.acked -= 1;
             hold.ends.as_mut().unwrap().pop();
         },
+        &|hold| hold.journal.head = stated - 1,
+        &|hold| hold.journal.head = hold.journal.persisted - 1,
     ];
     for (at, change) in changes.into_iter().enumerate() {
         let mut hold = cut.hold.clone();
@@ -1139,12 +1145,14 @@ fn a_check_behind_the_zeroed_tail_passes_a_miss_and_an_error_of_a_named_key_and_
         recorded_as(&|record| record.keys.retain(|key| *key != named));
         judged(named, miss, false, UNACCOUNTED, &["unnamed"]);
         unjudged(named);
-        // Every row lies above an end of 0, so the invalidated key is named and has a row above it.
+        // A certified end of 0 puts every row above the end. Only a final fill qualifies for the error exception.
+        // After invalidation, a hit fails `check:2`; a read error yields no result.
         recorded_as(&|record| {
             record.keys = (0..acts.keys).collect();
             record.suffix.as_mut().unwrap().certified = 0;
         });
         ruled(intact(), (false, "warm"), "check:2");
+        unjudged(gone);
         // A fill that the recovered owner acknowledged is one it must serve.
         recorded_as(&|_| ());
         let (_, opening) = last_open(&exercise, &exercise.snapshot().unwrap()).unwrap();
@@ -1292,6 +1300,13 @@ fn a_key_is_owed_by_rows_at_or_below_the_stated_end_and_excused_by_one_above_it_
     let missed = (&rows_of(&refilled), &BTreeSet::from([2]));
     behind_tail.ruled(&cold, missed, Some((&killed, &excused)), &mut result);
     assert_eq!(result["ok"], true, "{result}");
+    // Both keys have a row above the end. Key 0's acknowledged invalidation survives the damage, so the warm load
+    // leaves key 0 absent, and the excuse covers key 1 alone.
+    let lifted = [row(fill, 1), row(fill, 0), row(gone, 0), row(fill, 1)];
+    let (ledger, both) = (rows_of(&lifted), behind(tail, &[0, 1]));
+    let killed = both.killed(&[start(Some(hold(&[1, 2, 3, 3])))], &ledger);
+    let excused = both.excused(&killed.unwrap().unwrap(), &ledger);
+    assert_eq!(excused, BTreeSet::from([1]), "the key left invalidated");
     let mut twice = behind(tail, &[2]);
     twice.damages.extend(behind(tail, &[2]).damages);
     let killed = twice.killed(&[whole()], &rows_of(&three));

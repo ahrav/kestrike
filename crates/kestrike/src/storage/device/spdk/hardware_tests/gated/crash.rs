@@ -26,6 +26,7 @@
 //!   key that the record names, that has a ledger row above its stated end and that no later session filled
 //!   ([`overwritten`]). An error answer serves no byte. One for any other key, one behind the check's own refill and
 //!   any in another cycle ends the standing check with no result.
+//!   The exception covers a key whose last ledger row is a fill, as defined by [`Behind::excused`].
 //! - ROW-BEHIND-ACK: the stream of `fill` and the refills of `reuse` append a ledger row only behind the owner's
 //!   acknowledgment under the open record's session. `reuse` and `check`, whose cell's check refills a key
 //!   that missed, each exit 2 ahead of their connection where the session of the last start's open wrote an
