@@ -619,7 +619,9 @@ thread_local! {
 /// How long a park of the storage side waits between two attempts at its notice: a working value.
 const NOTICE_PERIOD: Duration = Duration::from_secs(60);
 
-/// The park of the storage side: the connects, the stops, their watchdogs and the soak. It parks the calling
+/// The park of the storage side: the connects, the stops, their watchdogs and the soak, and in a test build the
+/// network hardware runner (`stopped_or_held` in `crates/kestrike/src/net/ena_hardware_tests.rs`), the cases of
+/// the fence premise (`hardware_tests/fence_premise`) and the cases that read a park. It parks the calling
 /// thread for good and attempts its notice on standard error at once and again behind each [`NOTICE_PERIOD`], for
 /// as long as the process lives, so an attempt that standard error refused is followed by another. [`parked`]
 /// states what every park does.

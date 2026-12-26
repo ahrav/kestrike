@@ -421,7 +421,8 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   controller whose stop stays unproven or gives no proof, a refused attach that keeps its controller, and a
   teardown that outlasts its watchdog, where a run that ended on an error names that error in the failure's
   place. The notice is two lines, `kestrike: <reason>; custody stays held until the host is contained`
-  and `kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained`.
+  and `kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained`;
+  the notice is attempted again 60 seconds behind the return of each attempt.
   A parked soak ignores SIGINT, SIGHUP and SIGQUIT as well, so the terminal's interrupt, hangup and quit do not
   end it. SIGKILL, another fatal signal or a unit's stop timeout ends its
   custody, and none of them proves the device contained, so no timeout fences a park. A proven stop can end in a
