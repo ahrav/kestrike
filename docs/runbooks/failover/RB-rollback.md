@@ -747,7 +747,7 @@ free of a `0x8005` root.
   a hold that outlasts its bound. A hold on a zone
   input clears by itself, `operator-hold` excepted, and a wave that the gate installed then admits restarts with no further command where the authorization the gate holds still stands, so watch an installed rollback
   from this tick on. An `Accepted` that installed nothing (below) leaves the wave and the authorization the gate
-  held, and where that authorization ended under the hold the wave reads `authorization` once the input clears. Those admissions read neither list of step 1 again: the hold of this step's action stands
+  held, and where that authorization ended under the hold the wave admits no further restart once the input clears, and reads `authorization` where its tick reaches that check. Those admissions read neither list of step 1 again: the hold of this step's action stands
   through them. Under `operator-hold` the rollback restarts nothing: the operator's zone hold is cleared first, by
   [RB-zone-hold](RB-zone-hold.md) step 1 under its rules for a hold that another run set, and a hold whose reason
   is unresolved, or on which another run relies, is no step to pass by. That clear raises the

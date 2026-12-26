@@ -39,7 +39,7 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 - **Action:** read the field in the table's "Read first" column
   ([reading the reconciler status](README.md#reading-the-reconciler-status)).
 - **Expected invariant:** the guide's reads move no ownership. A shard that lacks only a standby keeps its owner
-  and serves, with one exception: the row of a named standby that a whole listing of the active volume omits
+  and serves, with one exception: the row of a named standby, live with its pair enrolled, that a whole listing of the active volume omits
   (`enrolling-past-stuck-bound`) reads need `Standby` whatever its owner reads, so read that owner apart. A fresh need shows that the reconciler's evidence reads the owner lost (a retired host, host evidence,
   or an ended attach of the active volume). That evidence fences nothing: the record names that owner until a
   takeover commits its compare-and-swap, and a silent owner whose instance reads impaired can still serve. Read the

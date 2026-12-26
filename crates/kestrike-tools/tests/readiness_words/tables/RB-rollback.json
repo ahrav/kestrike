@@ -552,7 +552,7 @@
   {"case": "a_committed_rollback_reads_its_two_lists_again_ahead_of_each_send",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"step": "2", "field": "Deviation"}],
-   "in": ["A hold on a zone input clears by itself, `operator-hold` excepted, and a wave that the gate installed then admits restarts with no further command where the authorization the gate holds still stands, so watch an installed rollback from this tick on. An `Accepted` that installed nothing (below) leaves the wave and the authorization the gate held, and where that authorization ended under the hold the wave reads `authorization` once the input clears.", "Those admissions read neither list of step 1 again: the hold of this step's action stands through them"]},
+   "in": ["A hold on a zone input clears by itself, `operator-hold` excepted, and a wave that the gate installed then admits restarts with no further command where the authorization the gate holds still stands, so watch an installed rollback from this tick on. An `Accepted` that installed nothing (below) leaves the wave and the authorization the gate held, and where that authorization ended under the hold the wave admits no further restart once the input clears, and reads `authorization` where its tick reaches that check.", "Those admissions read neither list of step 1 again: the hold of this step's action stands through them"]},
   {"case": "a_committed_rollback_reads_its_two_lists_again_ahead_of_each_send",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"step": "3", "field": "Action"}],
