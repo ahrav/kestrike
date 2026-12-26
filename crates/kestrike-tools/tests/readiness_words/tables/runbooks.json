@@ -3817,7 +3817,7 @@
           "On a mount and disk that meet both premises",
           "so there a crash alone calls for no restored copy",
           "it assumes that the file size limit of the running process is not lowered below the file's length during the run",
-          "each start's reload writes a format 2 file back over itself and replaces a format 3 file whole",
+          "each start's reload replaces the file whole, with a synced copy of a format 2 file and with the conversion of a format 3 file",
           "the next start exits 4 with the line `state directory <path>: ...`, which names the file `watermark` with the condition `does not decode as a watermark`, and changes no byte of the file",
           "A synced write or a rename that the disk lost whole leaves earlier bytes that decode: the next start runs on that lower floor with no exit and no line.",
           "A run that ends inside a publish can leave `.status.json.staged` and `.status.sealed.staged` in the directory, and a run that ends inside a whole replace of the watermark can leave `watermark.tmp`.",
