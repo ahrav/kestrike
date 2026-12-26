@@ -113,6 +113,8 @@ struct Walk {
     owner: Looping,
     load_us: u64,
     serves: bool,
+    progresses: bool,
+    lost: Option<Host>,
     sealed: Vec<Vec<VolumeEntry>>,
     waits: Option<(Host, u32)>,
     refused: Option<(Host, u64)>,
@@ -163,6 +165,8 @@ impl Walk {
             },
             load_us,
             serves: false,
+            progresses: false,
+            lost: None,
             sealed: vec![Vec::new(); HOSTS as usize],
             waits: None,
             refused: None,
@@ -197,6 +201,19 @@ impl Walk {
                     ..idle(first_pid, Phase::Serving)
                 });
             }
+        } else if self.progresses && !self.moves.is_empty() && now < since {
+            if now.is_multiple_of(S) {
+                let entry = VolumeEntry {
+                    serving: Some(crate::failover::serving::State::Recovering),
+                    phase: Some(Phase::Recovering),
+                    ..super::deposed::serving(&record)
+                };
+                statuses[index(owner)].push(Status {
+                    tenure: entry.tenure,
+                    entry: Some(entry),
+                    ..idle(first_pid, Phase::Recovering)
+                });
+            }
         } else if now == start {
             let pid = first_pid + number - 1;
             self.pids[index(owner)] = pid;
@@ -210,7 +227,15 @@ impl Walk {
         if let Some((standby, pid)) = waiting.filter(|_| now.is_multiple_of(S)) {
             statuses[index(standby)].push(idle(pid, Phase::Standby));
         }
+        if let Some(lost) = self.lost {
+            statuses[index(lost)].clear();
+        }
         statuses
+    }
+
+    fn lose(&mut self, lost: Host) {
+        self.cell.lose(lost.get());
+        self.lost = Some(lost);
     }
 
     fn turn(&mut self) {
@@ -221,6 +246,10 @@ impl Walk {
         let mut nominations: Vec<(Host, VolumeId, Revalidated, bool)> = Vec::new();
         for (at, agent) in self.agents.iter_mut().enumerate() {
             let own = host(at as u64 + 1);
+            if self.lost == Some(own) {
+                self.mail[at] = Mail::default();
+                continue;
+            }
             let Mail {
                 beats,
                 senders,
@@ -300,6 +329,9 @@ impl Walk {
         assert_eq!(at, now, "the loop's clock and the agents' clock");
         let record = self.cell.shard(1);
         for number in 1..=HOSTS {
+            if self.lost.is_some_and(|lost| lost.get() == number) {
+                continue;
+            }
             let health = match self.agents[number as usize - 1].healthy(now) {
                 true => Health::Healthy,
                 false => Health::Unhealthy,
@@ -470,6 +502,60 @@ fn a_successor_whose_first_load_outlasts_the_loop_s_ticks_keeps_the_shard_beside
     }
     assert_eq!(walk.moves, [one]);
     assert_eq!(walk.fell[index(second)], None);
+    assert_eq!(fired_on_parts("moved-unserved", &walk.parts), 1);
+}
+
+const LONG_LOAD: u64 = 600 * S;
+
+#[test]
+fn a_successor_lost_behind_a_first_load_of_ten_minutes_is_taken_over_by_the_standby_named_in_the_load()
+ {
+    let mut walk = Walk::new(LONG_LOAD);
+    walk.progresses = true;
+    let Moved1 {
+        mut walk,
+        first,
+        second,
+        one,
+        ..
+    } = one_move_of(walk);
+    while walk.now < one.at + TURN + LONG_LOAD {
+        walk.tick();
+    }
+    let third = walk.cell.shard(1).standby.expect("the load's standby");
+    assert_eq!(walk.named, [third]);
+    assert!(third != first && third != second);
+    assert_eq!(walk.moves, [one]);
+    assert_eq!(walk.fell[index(second)], None);
+    for read in walk.reads.iter().filter(|read| read.at > one.at) {
+        assert_eq!(read.row.1, None, "at {}", read.at);
+    }
+    assert_eq!(fired_on_parts("moved-unserved", &walk.parts), 0);
+
+    let lost = walk.now;
+    walk.lose(second);
+    while walk.moves.len() < 2 {
+        assert!(walk.now < lost + MOVE_WINDOW_US, "no takeover in an hour");
+        walk.tick();
+    }
+    let two = walk.moves[1];
+    assert_eq!((two.from, two.to), (second, third));
+    let behind = walk.nominated.iter().find(|(at, ..)| *at >= lost);
+    let (nominated, by, _) = *behind.expect("a nomination behind the loss");
+    assert_eq!(by, third);
+    let windows = lost + 3 * WINDOW..=lost + 10 * WINDOW;
+    assert!(windows.contains(&nominated), "nominated at {nominated}");
+    let last_us = (two.at / TICK + 1) * TICK;
+    for _ in 0..6 {
+        walk.tick();
+    }
+    let moved = Some(Moved { count: 2, last_us });
+    for read in walk.reads.iter().filter(|read| read.at >= last_us) {
+        let at = read.at;
+        assert_eq!((read.row, read.moved), (BOUND, moved), "at {at}");
+        assert_eq!((read.owner, read.standby), (third, None), "at {at}");
+    }
+    assert_eq!(walk.moves, [one, two]);
     assert_eq!(fired_on_parts("moved-unserved", &walk.parts), 1);
 }
 

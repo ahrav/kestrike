@@ -30298,6 +30298,7 @@
         "failover::zone_loop::tests::survey::a_former_owner_with_no_entry_is_reserved_beside_a_held_successor",
         "failover::zone_loop::tests::walk::a_shard_whose_owner_exits_behind_every_start_moves_once_and_keeps_its_second_owner",
         "failover::zone_loop::tests::walk::a_successor_whose_first_load_outlasts_the_loop_s_ticks_keeps_the_shard_beside_its_named_standby",
+        "failover::zone_loop::tests::walk::a_successor_lost_behind_a_first_load_of_ten_minutes_is_taken_over_by_the_standby_named_in_the_load",
         "failover::zone_loop::tests::walk::a_shard_whose_successor_serves_moves_once_and_gets_its_standby_with_no_alarm"
       ],
       "controls": [
