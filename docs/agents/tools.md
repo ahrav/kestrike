@@ -731,7 +731,8 @@ The same change adds a case to the family's test file for the new case's
 fields, argv and input texts. The mint family's case takes them from the recorded rows of the two
 cases whose search and whose mutation the added case shares. The join family's case takes its
 fields, argv and source digests from the recorded row of a mutant of the same projection, and
-the digest of its `case.qnt` from the frozen `quint/join_check.py` over the recorded `joins.qnt`.
+the digest of its `case.qnt` from the join family's program of the frozen Python runner, run over the
+recorded `joins.qnt`.
 The preserve family's case takes its
 fields, its argv and the digest of its model copy from the recorded rows of the mutant whose model
 copy it shares and of the run whose recipe it follows, with each text of its replacement behind the
