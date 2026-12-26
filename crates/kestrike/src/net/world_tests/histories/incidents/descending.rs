@@ -47,9 +47,6 @@ use std::cell::Cell;
 /// The rule every history of the family judges.
 const ADMITTED: &str = "a settled GET's row held an admitted request";
 
-/// Link turns the first successor's frames are withheld for: past any run.
-const WITHHELD: u64 = 1 << 40;
-
 thread_local! {
     /// The owner's busy refusals and its stale and duplicate session drops
     /// when the history delivered the withheld GET.
@@ -77,24 +74,6 @@ fn row_of(
         .owner
         .request_slot(PeerId(1), wire.slot())
         .unwrap_or_default()
-}
-
-/// The GET frames of `wire` in flight toward the owner.
-fn in_flight(world: &Mixed<'_, '_, '_>, wire: RequestId) -> usize {
-    let crc = crate::storage::Crc32c::detect();
-    let mut found = 0;
-    world.scene.nets[1]
-        .borrow_mut()
-        .retain(OWNER_SIDE, |bytes| {
-            if let Ok(frame) = crate::net::frame::parse(crc, bytes, false)
-                && frame.header().kind == Kind::Get
-                && frame.header().request == wire.wire()
-            {
-                found += 1;
-            }
-            true
-        });
-    found
 }
 
 /// The owner's stale and duplicate session drops.
@@ -175,7 +154,7 @@ fn first_ended(world: &mut Mixed<'_, '_, '_>, refused: bool, witness: &'static s
     let seen = if refused {
         row.refused == Some(first.generation())
     } else {
-        row.refused.is_none() && in_flight(world, first) >= 1
+        row.refused.is_none() && in_flight(world, Kind::Get, first) >= 1
     };
     if outcome != Some(Outcome::Failed(Status::TimedOut)) || !bound || !seen {
         world.first.record(Failure::Unsuccessful(witness));
@@ -225,30 +204,12 @@ fn second_successor(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// of its GETs toward the owner, due now.
 fn deliver_first(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let (first, _) = successors(world);
-    let crc = crate::storage::Crc32c::detect();
-    let mut taken = None;
-    let mut net = world.scene.nets[1].borrow_mut();
-    net.retain(OWNER_SIDE, |bytes| {
-        let Ok(frame) = crate::net::frame::parse(crc, bytes, false) else {
-            return true;
-        };
-        if frame.header().request != first.wire() {
-            return true;
-        }
-        if frame.header().kind == Kind::Get && taken.is_none() {
-            taken = Some(bytes.to_vec());
-        }
-        false
-    });
-    let Some(bytes) = taken else {
-        drop(net);
+    if !redeliver(world, Kind::Get, first) {
         world.first.record(Failure::Unsuccessful(
             "the first successor's withheld GET delivered after the second's refusal",
         ));
         return 0;
-    };
-    net.inject(OWNER_SIDE, &bytes);
-    drop(net);
+    }
     DELIVERED.set((busy(world), session_drops(world)));
     mark(
         world,
@@ -260,7 +221,7 @@ fn deliver_first(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 /// since its delivery.
 fn first_taken(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
     let (first, _) = successors(world);
-    in_flight(world, first) == 0 && busy(world) > DELIVERED.get().0
+    in_flight(world, Kind::Get, first) == 0 && busy(world) > DELIVERED.get().0
 }
 
 /// The owner's session layer took the delivered GET, counting no stale or
@@ -331,18 +292,20 @@ fn rows(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     )
 }
 
-const I24_DESCENDING: [Step; 17] = [
+const I24_DESCENDING: [Step; 19] = [
     step("hold-reads", i9_refresh_ended, i7_hold_reads),
     step("old-get", active_get, old_get),
     step("old-read-held", read_held, mark_read_held),
-    step("cancel", always, cancel_old),
-    step("cancel-kept", cancel_received, cancel_kept),
+    step("cancel", always, i9_cancel),
+    step("cancel-withheld", i9_cancel_in_flight, i9_cancel_withheld),
     step("first-successor", active_get, first_withheld),
     step("first-ended", successor_decided, first_ended_withheld),
     step("second-successor", active_get, second_successor),
     step("refused", i9_refusal_lost, i9_mark_lost),
     step("late-first", always, deliver_first),
     step("late-refused", first_taken, first_refused_late),
+    step("deliver-cancel", always, i9_deliver_cancel),
+    step("cancel-freed", i9_cancel_landed, i9_cancel_freed),
     step("release-old-read", always, release_reads),
     step("drained", drained, mark_drained),
     step("freed", always, freed_unanswered),
@@ -353,7 +316,7 @@ const I24_DESCENDING: [Step; 17] = [
 
 /// I24 in ascending order: nothing is withheld, so the first successor's
 /// GETs reach the owner before the second's.
-const I24_ASCENDING: [Step; 17] = replaced(
+const I24_ASCENDING: [Step; 19] = replaced(
     replaced(
         replaced(
             replaced(
@@ -371,7 +334,7 @@ const I24_ASCENDING: [Step; 17] = replaced(
     step("late-refused-removed", always, removed_step),
 );
 
-const I24_PLANTED: [Step; 17] = replaced(
+const I24_PLANTED: [Step; 19] = replaced(
     I24_DESCENDING,
     "successor-decided",
     step("successor-planted", successor_decided, judge_planted),
@@ -380,8 +343,7 @@ const I24_PLANTED: [Step; 17] = replaced(
 const DESCENDING_WITNESSES: &[&str] = &[
     "old read held",
     "held read cancelled",
-    "the owner ended the cancelled request",
-    "cancel kept custody",
+    CANCEL_WITHHELD,
     "successor reused the slot at a higher generation",
     "the cancelled GET kept its wire slot bound",
     "the first successor ended with its GET withheld",
@@ -390,6 +352,8 @@ const DESCENDING_WITNESSES: &[&str] = &[
     "the bound slot refused the successor's generation",
     "the first successor's withheld GET delivered after the second's refusal",
     "the bound slot answered the first successor after the second",
+    CANCEL_DELIVERED,
+    CANCEL_FREED,
     "the cancelled request drained after its terminal",
     "the successor was unanswered when its slot freed",
     "the successor's retransmissions reached the owner",
@@ -401,14 +365,15 @@ const DESCENDING_WITNESSES: &[&str] = &[
 const ASCENDING_WITNESSES: &[&str] = &[
     "old read held",
     "held read cancelled",
-    "the owner ended the cancelled request",
-    "cancel kept custody",
+    CANCEL_WITHHELD,
     "successor reused the slot at a higher generation",
     "the cancelled GET kept its wire slot bound",
     "the bound slot refused the first successor's generation",
     "the second successor took the slot at a later generation",
     "the link lost the successor's first ERROR",
     "the bound slot refused the successor's generation",
+    CANCEL_DELIVERED,
+    CANCEL_FREED,
     "the cancelled request drained after its terminal",
     "the successor was unanswered when its slot freed",
     "the successor's retransmissions reached the owner",

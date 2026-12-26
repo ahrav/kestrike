@@ -164,16 +164,16 @@ fn first_case(whole: &mut Object) -> &mut Object {
 
 /// A release case that prints no line leaves a null end digest, an entry with no event and a log
 /// with no observation of a record, and the judge refuses its receipt by the pass's own sentence.
-/// The receipt alone is first given the recorded digest as its end digest, with no event: the pass
-/// finds the two digests equal, and the judge refuses, by the log, in words that name the case a
-/// release by its declared inputs, since the manifest declares it one whatever end digest its
-/// receipt records. The receipt as the lane left it
-/// is then given the release's two events, each an observation of the receipt's
+/// The receipt alone is then given the release's two events, each an observation of the receipt's
 /// role, profile and episode for the case, under an ordinal the log does not hold, with the
 /// recorded digest as its detail: the pass over the receipt's own values now finds the release, and
 /// the judge still refuses, by the log, which holds neither observation and stands as the run left
-/// it. A judge that holds a release to the log only where its end digest is null credits the first
-/// edited receipt, and one that takes the two events from the receipt credits the second.
+/// it. The receipt as the lane left it is then given the recorded digest as its end digest, with
+/// no event: the pass finds the two digests equal, and the judge refuses, by the log, in words
+/// that name the case a release by its declared inputs, since the manifest declares it one
+/// whatever end digest its receipt records. A judge that takes the two events from the receipt, or
+/// holds no release to the log, credits the first edited receipt, and one that holds a release to
+/// the log only where its end digest is null credits the second.
 #[test]
 fn a_release_s_two_events_written_into_the_receipt_alone_earn_no_credit() {
     let mut state = release_state("");
@@ -196,20 +196,6 @@ fn a_release_s_two_events_written_into_the_receipt_alone_earn_no_credit() {
         "the log holds no observation of a record: {events}"
     );
     let recorded = fs::read_to_string(&receipt).expect("the receipt reads");
-    let mut ended = parsed(&recorded);
-    first_case(&mut ended).insert("mappings_after", text(RECORD_SHA256));
-    fs::write(&receipt, json::text(&Value::Object(ended))).expect("the receipt is written");
-    let declared = unreleased(&log, RELEASED[0]).replacen(
-        "names a mappings file that has another digest at the case's end than before it, or none",
-        "is a release by its declared inputs",
-        1,
-    );
-    assert_ne!(declared, unreleased(&log, RELEASED[0]));
-    assert_eq!(
-        state.judge(RELEASE, &[&receipt]),
-        (1, declared),
-        "the end digest is the recorded one in the receipt alone"
-    );
     let mut whole = parsed(&recorded);
     let case = first_case(&mut whole);
     assert_eq!(case.get("mappings_after"), Some(&Value::Null));
@@ -237,6 +223,20 @@ fn a_release_s_two_events_written_into_the_receipt_alone_earn_no_credit() {
         state.judge(RELEASE, &[&receipt]),
         (1, unreleased(&log, RELEASED[0])),
         "the two events stand in the receipt alone"
+    );
+    let mut ended = parsed(&recorded);
+    first_case(&mut ended).insert("mappings_after", text(RECORD_SHA256));
+    fs::write(&receipt, json::text(&Value::Object(ended))).expect("the receipt is written");
+    let declared = unreleased(&log, RELEASED[0]).replacen(
+        "names a mappings file that has another digest at the case's end than before it, or none",
+        "is a release by its declared inputs",
+        1,
+    );
+    assert_ne!(declared, unreleased(&log, RELEASED[0]));
+    assert_eq!(
+        state.judge(RELEASE, &[&receipt]),
+        (1, declared),
+        "the end digest is the recorded one in the receipt alone"
     );
 }
 

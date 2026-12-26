@@ -302,7 +302,7 @@ mod on_files {
     use crate::tools::measure_raw_pair::derive::tests::{lost, printed};
     use crate::tools::measure_raw_pair::raw::tests::{
         COMMIT, PATCHES, WORKLOAD, armed, bound, held_open, overdue, plan_text, samples,
-        samples_at, silent, silent_from, tape_sha256, unstated, workload,
+        samples_at, serial, silent, silent_from, tape_sha256, unstated, workload,
     };
     use crate::tools::measure_raw_pair::raw::{
         Opened, QUEUE, QUEUE_PER_OBJECT, SPAN_GIB_MAX, Which,
@@ -1644,7 +1644,11 @@ mod on_files {
     /// of 4,096 bytes and the 59 commands its longest object then takes, is refused: 4 objects of 59 commands
     /// take 236 where the case asks for 64. At a concurrency of 16, where the case asks for 64 as well, a
     /// matching pair whose header states 5 commands at a transfer of 49,152 bytes is refused, 80 commands,
-    /// and one that states 4 at 65,536 bytes, 64 commands, gives the seven lines and the record. The usage
+    /// and one that states 4 at 65,536 bytes, 64 commands, gives the seven lines and the record. At depth 16
+    /// the volume's 400 writes are 25 batches that start 40,000 microseconds apart, so the ten tenths of the
+    /// part's second hold two and three batches in turn, where the fixture pair's hold 40 rows each: the
+    /// line `fill-throughput` keeps its value, and its least tenth is 17,183,060 bytes a second and its
+    /// greatest 44,482,580. The six other lines are the fixture pair's. The usage
     /// states the queue.
     #[test]
     fn lines_ends_at_a_volume_s_file_of_more_commands_than_the_case_s_queue_holds() {
@@ -1689,9 +1693,14 @@ mod on_files {
              its driver to hold",
         );
         let (status, out, _) = recorded_run(&deep, &record);
+        let (shallow, tenths) = (
+            "\"low\": 22721330, \"high\": 41351490",
+            "\"low\": 17183060, \"high\": 44482580",
+        );
+        assert_eq!(printed().matches(shallow).count(), 1, "the writes' tenths");
         assert_eq!(
             (status, out),
-            (0, printed()),
+            (0, printed().replacen(shallow, tenths, 1)),
             "16 objects of 4 commands fill the queue of 64"
         );
         assert!(record.exists(), "the record of the pair that is taken");
@@ -1789,6 +1798,36 @@ mod on_files {
         let count =
             "than the commands of that queue on the volume, where a row takes a command or more";
         assert!(usage().contains(count), "the usage states the count");
+    }
+
+    /// `lines` ends at status 1 at a volume's rate part whose first rows, the part's depth of them, do not
+    /// all start at or ahead of the first end among them, with the file's path, the row's line and the sentence on
+    /// standard error, standard output unwritten and no record made. The volume's fixture file with the rows
+    /// of its part `read`, at depth 4, one behind another is refused at the part's fourth row, at line 3,260.
+    /// The fixture pair, whose volume starts the rows of that part in batches of four, gives the seven lines
+    /// and the record. The usage states the rule.
+    #[test]
+    fn lines_ends_at_a_volume_s_rate_part_whose_rows_run_one_behind_another() {
+        let (scratch, paths) = planted("raw-pair-batch");
+        let record = scratch.0.join("record.json");
+        let mut alone = paths.clone();
+        alone[1] = scratch.0.join("serial-volume.samples");
+        fs::write(&alone[1], serial("read")).unwrap();
+        let (status, out, err) = recorded_run(&alone, &record);
+        assert_eq!((status, out.as_str()), (1, ""));
+        let reason = "starts behind the end of a row of the part read as one of its first 4 rows, which the \
+                      raw volume case starts ahead of the part's first pick of completions";
+        assert_eq!(
+            err,
+            format!("measure-raw-pair: {:?}: line 3260: {reason}\n", alone[1])
+        );
+        assert!(absent(&record), "no record for a refused file");
+        let (status, out, _) = recorded_run(&paths, &record);
+        assert_eq!((status, out), (0, printed()), "batches of four rows");
+        assert!(record.exists(), "the record of the pair that is taken");
+        let rule = "none of them ended ahead of the start of the depth-th, since the raw volume case starts \
+                    the depth's rows ahead of the part's first pick of completions";
+        assert!(usage().contains(rule), "the usage states the first batch");
     }
 
     /// `lines` ends at status 1 at a volume's file whose header and opening line state the open part and that

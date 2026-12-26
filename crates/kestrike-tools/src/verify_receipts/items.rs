@@ -11,22 +11,22 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::classes::{SPACE, compiled};
-use crate::control_text::{listed_name, name_of};
+use crate::control_text::{listed_name, name_of, nested, outermost};
 use crate::production_text::closing;
 use crate::text::is_space;
 
-/// One attribute, whose bracket nests brackets two deep.
-pub(super) const ATTRIBUTE: &str = r"#\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\]";
+pub(super) use crate::control_text::ATTRIBUTE;
 
 /// `NAME_CHARACTER` matches ASCII letters, digits, `_`, and characters outside ASCII other than
 /// white space, U+200E and U+200F.
-const NAME_CHARACTER: &str = r"[^\x00-\x2f\x3a-\x40\x5b-\x5e\x60\x7b-\x7f\s\x{200e}\x{200f}]";
+pub(super) const NAME_CHARACTER: &str =
+    r"[^\x00-\x2f\x3a-\x40\x5b-\x5e\x60\x7b-\x7f\s\x{200e}\x{200f}]";
 
 /// Group 1 holds the attribute lines, among which blank lines may stand; group 2 or 3 the
 /// keyword, group 4 the name as written, and group 5 the `;` or `{` behind it, or the empty text.
 static ITEM: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"(?m)^((?:[ \t]*(?:{ATTRIBUTE}[ \t]*)*\n)*)[ \t]*(?:pub(?:\([^)]*\))?{SPACE}+)?(?:(?:async{SPACE}+)?(fn)|(mod)){SPACE}+((?:r#)?{NAME_CHARACTER}+){SPACE}*([;{{]?)"
+        r"(?m)^((?:[ \t]*(?:{ATTRIBUTE}[ \t]*)*\n)*(?:[ \t]*(?:{ATTRIBUTE}[ \t]*)+)?)[ \t]*(?:pub(?:\([^)]*\))?{SPACE}+)?(?:(?:async{SPACE}+)?(fn)|(mod)){SPACE}+((?:r#)?{NAME_CHARACTER}+){SPACE}*([;{{]?)"
     ))
 });
 
@@ -37,6 +37,18 @@ pub(super) static UNBUILT: LazyLock<Regex> = LazyLock::new(|| {
         r"#\[{SPACE}*cfg{SPACE}*\({SPACE}*(?:any{SPACE}*\({SPACE}*\)|false){SPACE}*\){SPACE}*\]"
     ))
 });
+
+/// Whether `lines`, an item's attribute lines in masked code, hold `#[cfg(any())]` or
+/// `#[cfg(false)]` as a direct attribute: a match of [`UNBUILT`] outside every delimiter group
+/// of the lines. A match inside another attribute's arguments is argument text.
+pub(super) fn unbuilt(lines: &str) -> bool {
+    let mut found = UNBUILT.find_iter(lines).peekable();
+    if found.peek().is_none() {
+        return false;
+    }
+    let groups = nested(lines);
+    found.any(|attribute| outermost(&groups, attribute.start()))
+}
 
 /// One inner attribute at the start of the text, with the blank ahead of it; group 1 is its
 /// bracket.
@@ -81,7 +93,8 @@ impl Item {
         self.span.clone()
     }
 
-    /// The attribute lines, which start where the header starts.
+    /// The item's attribute lines and the attributes on its header line. The range starts at
+    /// the first byte of the `ITEM` match.
     pub fn attributes(&self) -> Range<usize> {
         self.attributes.clone()
     }
@@ -96,7 +109,8 @@ impl Item {
         self.ending.clone()
     }
 
-    /// Whether the attribute lines hold `#[cfg(any())]` or `#[cfg(false)]`.
+    /// Whether the attribute lines hold `#[cfg(any())]` or `#[cfg(false)]` as a direct
+    /// attribute.
     pub fn unbuilt(&self) -> bool {
         self.unbuilt
     }
@@ -153,7 +167,7 @@ impl Items {
             let item = Item {
                 kind,
                 span: found.get_match().range(),
-                unbuilt: UNBUILT.is_match(&masked[attributes.clone()]),
+                unbuilt: unbuilt(&masked[attributes.clone()]),
                 attributes,
                 ending: group(5).expect("the ending always takes part"),
                 name: name.clone(),

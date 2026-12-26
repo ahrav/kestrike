@@ -578,24 +578,6 @@
       "state": "open"
     },
     {
-      "id": "decide-drops-before-fencing-boundary",
-      "text": "decide is given an Account whose load ended Unloadable with the cause Saved, nothing unread, the identity, the coverage and the cold root standing, and an authority in State::PreBoundary, a machine that has not crossed its fencing boundary; the authority row holds only for Withdrawn and Closed, so decide returns Verdict::Drop for a tenure that never fenced.",
-      "evidence": [
-        {
-          "path": "crates/kestrike/src/host/fallback.rs",
-          "line": 63,
-          "quote": "matches!(account.authority, State::Withdrawn | State::Closed),"
-        },
-        {
-          "path": "crates/kestrike/src/host/fallback.rs",
-          "line": 312,
-          "quote": "let withdrawn = matches!(owner.authority_state(), State::Withdrawn | State::Closed);"
-        }
-      ],
-      "confidence": "low",
-      "state": "open"
-    },
-    {
       "id": "encode-accepts-entry-the-load-guard-refuses",
       "text": "A capture entry that owns more than EXTENT_LIMIT and at most u16::MAX extents, or whose tail is a whole unit or more, reaches the encode, which refuses only an entry with no extent or more than u16::MAX, the slot is published, and at recovery that entry's opening row fails the per-entry shape rule, so the verdict is Bounds and every entry of the slot loads cold.",
       "evidence": [
@@ -1732,10 +1714,6 @@
     {
       "item": "d-standing-reuse-needs-no-refs-and-a-durable-retire-verified",
       "why": "Held by the repository's verus lane, class proven, every input of durable::reusable, and every input of durable::position with an LSN at or below LSN_LIMIT, which its requires clause admits; the proof judges the contracts alone, and the call of reusable in Walk::visit stays with the workspace reuse tests. `reusable` admits a retired slot only at zero rights. With admission open it admits `NO_RECORD` at any prefix; otherwise the position must not be `UNSTAGED` and its block LSN must be below the loaded prefix. With admission closed it admits any position at zero rights. Admission by this predicate does not itself return the slot. The case of the hypothesis d-closed-release-then-claim-then-crash starts from a return under closed admission. Verus is verify-only in the formal binary. Record reuse-needs-no-refs-and-a-durable-retire-verified, cited under excluded of verification/checkpoint-recovery/ledger.json."
-    },
-    {
-      "item": "decide-drops-before-fencing-boundary-question",
-      "why": "A question for the owner on the hypothesis decide-drops-before-fencing-boundary. decide returns Drop for an Account whose authority is PreBoundary and whose every other condition holds, and the test the_decision_drops_exactly_when_every_condition_holds (crates/kestrike/src/host/fallback_tests.rs:120) asserts that verdict for the three standing authority states, PreBoundary among them. The selection also gave the target an inferred property that such an Account holds; it contradicts the test-backed property of the same target, so it is left out, and the hypothesis stays open here until the owner says which rule holds."
     },
     {
       "item": "driver-unwind-ends-incarnation-without-exit",

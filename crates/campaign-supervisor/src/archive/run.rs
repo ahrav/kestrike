@@ -1,6 +1,5 @@
 use std::io::{self, Read};
 use std::process::{Child, ExitStatus, Stdio};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::sys;
@@ -63,11 +62,11 @@ impl std::fmt::Display for Failure {
 /// wait is left unreaped.
 #[cfg(test)]
 pub(super) fn run(
-    command: std::process::Command,
+    command: sys::Passed,
     stderr: Stderr,
     deadline: Option<Duration>,
 ) -> Result<Ran, Failure> {
-    execute(command.into(), stderr, deadline, None)
+    execute(command, stderr, deadline, None)
 }
 
 #[derive(Debug)]
@@ -93,8 +92,7 @@ impl std::fmt::Display for Unsuccessful {
 /// the wall time until the child and both streams end; a child that
 /// outlives it is killed with every process in its group. The kernel
 /// kills the child, and no other process of its group, when the calling
-/// thread exits. The call returns once the child has ended, so that kill
-/// reaches a child only when the process dies during the call.
+/// thread exits.
 /// The child starts in `directory` where one is given.
 ///
 /// # Errors
@@ -103,13 +101,13 @@ impl std::fmt::Display for Unsuccessful {
 /// when [`ExitStatus::success`] returns `false`, regardless of captured
 /// stdout.
 pub(crate) fn output(
-    command: impl Into<sys::Passed>,
+    command: sys::Passed,
     directory: Option<&std::path::Path>,
     deadline: Duration,
 ) -> Result<Vec<u8>, Unsuccessful> {
     let ran = execute_by(
         |command| sys::spawn_leader(command, directory),
-        command.into(),
+        command,
         Stderr::Capture,
         Some(deadline),
         None,
@@ -206,7 +204,6 @@ fn capture(
     }
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
-    let mut status = None;
     let mut pause = FIRST_POLL;
     loop {
         check(context)?;
@@ -216,16 +213,9 @@ fn capture(
         }
         // The child is reaped once both streams have ended, so until then
         // its ID names it, and the group it may lead, for a kill.
-        if status.is_none()
-            && out.is_none()
+        if out.is_none()
             && err.is_none()
-            && sys::exited(child.id()).map_err(Failure::Io)?
-        {
-            status = Some(child.wait().map_err(Failure::Io)?);
-        }
-        if let Some(status) = status
-            && out.is_none()
-            && err.is_none()
+            && let Some(status) = sys::polled(child).map_err(Failure::Io)?
         {
             return Ok(Ran {
                 status,
@@ -238,7 +228,8 @@ fn capture(
         } else {
             let remaining =
                 deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
-            thread::sleep(remaining.map_or(pause, |remaining| pause.min(remaining)));
+            sys::pause(remaining.map_or(pause, |remaining| pause.min(remaining)))
+                .map_err(Failure::Io)?;
             pause = (pause * 2).min(LAST_POLL);
         }
     }
@@ -286,8 +277,11 @@ fn stop(mut child: Child) {
 fn stop_archiving(mut child: Child) {
     let _ = sys::terminate_child(&mut child);
     let deadline = Instant::now() + Duration::from_secs(1);
-    while sys::exited(child.id()).is_ok_and(|exited| !exited) && Instant::now() < deadline {
-        thread::sleep(FIRST_POLL);
+    while sys::exited(child.id()).is_ok_and(|exited| !exited) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || sys::pause(FIRST_POLL.min(left)).is_err() {
+            break;
+        }
     }
     let _ = sys::kill_group(child.id());
     stop(child);

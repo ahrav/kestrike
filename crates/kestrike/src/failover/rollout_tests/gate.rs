@@ -119,7 +119,7 @@ fn a_wave_with_caps_of_one_admits_hosts_and_their_shards_one_at_a_time_and_color
 fn exclusion_failures() -> (Vec<&'static str>, Vec<(u64, u32)>) {
     let mut world = World::new();
     world.entry(3).exit = exit(operation(9), ExitStatus::Draining);
-    let mut gate = Gate::new(Bounds::new(2, 1, 10, 10_000, 5_000, 100, 0).unwrap());
+    let mut gate = Gate::new(Bounds::new(2, 1, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
     gate.rebuild([], [], None, 0).unwrap();
     let mut failures = Vec::new();
     let mut order = Vec::new();
@@ -331,6 +331,21 @@ fn the_build_check_answers_for_the_first_failing_host_under_every_assignment_of_
         let outcome = tick(&mut gate(), &mut world, vec![start(A, listed())]);
         let decision = declared.map_or(Decision::Accepted, Decision::Refused);
         assert_eq!(outcome.decisions, [decision], "{assigned:x?}");
+        let first = (1..)
+            .zip(assigned)
+            .find(|&(_, build)| refusal(build).is_some());
+        let detail = first.map(|(number, digest)| match digest {
+            AHEAD => Detail::Incompatible {
+                host: host(number),
+                digest,
+                refusal: FormatRefusal::TargetReads(Family::VolumeRecord),
+            },
+            _ => Detail::Digest {
+                host: Some(host(number)),
+                digest,
+            },
+        });
+        assert_eq!(outcome.details, [detail], "{assigned:x?}");
         let mut world = World::new();
         let mut gate = gate();
         let outcome = tick(&mut gate, &mut world, vec![start(A, listed())]);
@@ -800,30 +815,29 @@ fn a_sealed_writer_is_admitted_beside_this_build_and_refused_beside_an_atomic_pe
 }
 
 #[test]
-fn a_measure_build_declares_writes_of_the_sealed_root_and_a_product_build_the_atomic_root_alone() {
+fn every_build_declares_writes_of_the_sealed_root_and_is_refused_beside_an_atomic_only_peer_in_both_orders()
+ {
     let current = FormatSet::current();
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
     let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
     let block = Family::RecoveryBlock;
-    let seals = cfg!(feature = "measure");
-    let declared = match seals {
-        true => Versions::both(atomic, sealed),
-        false => product_block(atomic, sealed),
-    };
-    assert_eq!(current.versions(block), declared);
+    assert_eq!(
+        current.versions(block),
+        Versions::both(atomic, sealed),
+        "a row that follows the feature `measure` declares the atomic root alone in a product build"
+    );
     let peer = with_row(current, block, Versions::one(atomic));
-    let beside = |refusal: fn(Family) -> FormatRefusal| match seals {
-        true => Err(refusal(block)),
-        false => Ok(()),
-    };
     assert_eq!(
         compatible(&current, &peer),
-        beside(FormatRefusal::TargetReads)
+        Err(FormatRefusal::TargetReads(block))
     );
     assert_eq!(
         compatible(&peer, &current),
-        beside(FormatRefusal::PresentReads)
+        Err(FormatRefusal::PresentReads(block))
     );
+    let landed = with_row(current, block, product_block(atomic, sealed));
+    assert_eq!(compatible(&current, &landed), Ok(()));
+    assert_eq!(compatible(&landed, &current), Ok(()));
 }
 
 fn checkpoint_builds(current: FormatSet) -> (FormatSet, FormatSet) {
@@ -1082,7 +1096,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             _ => range,
         };
         let range = match family {
-            Family::RecoveryBlock if cfg!(feature = "measure") => reads,
+            Family::RecoveryBlock => reads,
             _ => range,
         };
         assert_eq!(
@@ -1568,7 +1582,7 @@ fn an_expired_authorization_holds_and_a_hold_past_its_bound_raises_the_alarm() {
 #[test]
 fn the_spacing_bound_delays_a_host_s_next_shard() {
     let mut world = solo();
-    let mut gate = Gate::new(Bounds::new(1, 1, 10, 10_000, 5_000, 100, 1_000).unwrap());
+    let mut gate = Gate::new(Bounds::new(1, 1, 10, 10_000, 5_000, 100, 1_000, u64::MAX).unwrap());
     gate.rebuild([], [], None, 0).unwrap();
     let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     world.later(20);
@@ -2092,8 +2106,7 @@ fn the_standby_of_an_omitted_shard_that_the_listing_shows_detached_is_admitted()
 /// volume.
 #[test]
 fn an_unreadable_listing_of_an_omitted_shard_s_volume_counts_as_the_standby_s_attachment() {
-    let cases: [(&str, Relist); 4] = [
-        ("the listing failed", |_| None),
+    let cases: [(&str, Relist); 3] = [
         ("the listing holds no row of the volume", rowless),
         ("two rows of the volume differ", |rows| {
             let mut rows = owner_alone(rows)?;
@@ -2114,6 +2127,16 @@ fn an_unreadable_listing_of_an_omitted_shard_s_volume_counts_as_the_standby_s_at
     for (case, relist) in cases {
         assert_refused_inventory(&standby_outcomes(None, relist, |_| {}), case);
     }
+    let (restart, transfer) = standby_outcomes(None, |_| None, |_| {});
+    assert_eq!(
+        (restart.state, restart.reason, &restart.admitted),
+        (State::Held, Some(Reason::ControlPlane), &Vec::new()),
+        "a listing that failed shows no standby of the host's own shards"
+    );
+    assert_eq!(
+        transfer.decisions,
+        [Decision::Refused(Reason::ControlPlane)]
+    );
 }
 
 /// Host 2's report is stale and still lists shard 6's volume. The wave holds `Stale` on host 2's unknown build,
@@ -2139,7 +2162,7 @@ fn a_retired_volume_of_an_omitted_shard_is_read_in_no_listing() {
         |world| world.entry(6).volume_state = Some(Deleted),
     ];
     for (at, spoil) in cases.into_iter().enumerate() {
-        let outcomes = standby_outcomes(None, |_| None, spoil);
+        let outcomes = standby_outcomes(None, rowless, spoil);
         assert_admitted(&outcomes, &format!("case {at}"));
     }
 }
@@ -2764,7 +2787,7 @@ fn a_rebuild_refuses_a_retry_row_on_another_volume_than_its_action_of_an_omitted
         ..retry
     };
     for log in [[canary, restart, rebound], [canary, rebound, restart]] {
-        let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
+        let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
         let refused = gate.rebuild(log, [], None, world.now_us);
         assert_eq!(refused, Err(RebuildError::Volume(rebound.id)));
         let command = handoff(&world, 5, 2);
@@ -2788,7 +2811,7 @@ fn a_rebuild_refuses_a_retry_row_on_another_volume_than_its_action_of_an_omitted
 }
 
 fn rebuilt(log: Vec<Action>, now_us: u64) -> Gate {
-    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
+    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
     gate.rebuild(log, [], None, now_us).unwrap();
     gate
 }
@@ -3212,16 +3235,33 @@ fn an_abandoned_action_frees_its_slot() {
 
 #[test]
 fn the_bounds_refuse_a_zero_cap_or_time_and_a_progress_bound_within_the_window() {
-    assert_eq!(Bounds::new(0, 1, 1, 2, 1, 1, 0), Err(BoundsError::Hosts));
-    assert_eq!(Bounds::new(1, 0, 1, 2, 1, 1, 0), Err(BoundsError::Handoffs));
-    assert_eq!(Bounds::new(1, 1, 0, 2, 1, 1, 0), Err(BoundsError::Window));
-    assert_eq!(Bounds::new(1, 1, 2, 2, 1, 1, 0), Err(BoundsError::Progress));
     assert_eq!(
-        Bounds::new(1, 1, 1, 2, 0, 1, 0),
+        Bounds::new(0, 1, 1, 2, 1, 1, 0, u64::MAX),
+        Err(BoundsError::Hosts)
+    );
+    assert_eq!(
+        Bounds::new(1, 0, 1, 2, 1, 1, 0, u64::MAX),
+        Err(BoundsError::Handoffs)
+    );
+    assert_eq!(
+        Bounds::new(1, 1, 0, 2, 1, 1, 0, u64::MAX),
+        Err(BoundsError::Window)
+    );
+    assert_eq!(
+        Bounds::new(1, 1, 2, 2, 1, 1, 0, u64::MAX),
+        Err(BoundsError::Progress)
+    );
+    assert_eq!(
+        Bounds::new(1, 1, 1, 2, 0, 1, 0, u64::MAX),
         Err(BoundsError::HoldAlarm)
     );
-    assert_eq!(Bounds::new(1, 1, 1, 2, 1, 0, 0), Err(BoundsError::Retry));
-    assert!(Bounds::new(1, 1, 1, 2, 1, 1, 0).is_ok());
+    assert_eq!(Bounds::new(1, 1, 1, 2, 1, 0, 0, 0), Err(BoundsError::Retry));
+    assert_eq!(
+        Bounds::new(1, 1, 1, 2, 1, 1, 0, 0),
+        Err(BoundsError::Authorization)
+    );
+    assert!(Bounds::new(1, 1, 1, 2, 1, 1, 0, 1).is_ok());
+    assert!(Bounds::new(1, 1, 1, 2, 1, 1, 0, u64::MAX).is_ok());
 }
 
 #[test]

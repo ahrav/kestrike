@@ -16,6 +16,7 @@
 //! - A GET completes its lookup before starting its read, and the read takes over the lookup's right through the volume's key read, which reserves no lease credit, so lookup protection ends before any wait or send. A lookup that proves the key missing joins the key's fill in progress within the follower caps, and the GET parks as the [`parked`](super::parked) module states until the turn's wake pass starts its read of the published version or ends it. Each read is bound to the request that started it; the read takes a further command only when the transfer core asks for one, a request that ends cancels its read, and a request's slot and peer share are released only once [`Volume::read_drained`] proves its read drained, every device reference to its chunks returned, and its ERROR, if any, was sent or cleared. Each turn drops the chunks whose last device reference returned before it releases drained requests and grants read commands, so a device's return alone lets a read continue and a request drain. A turn reaps only when the read-response pool counted a last-reference return since the previous reap, because a retained chunk a device reads becomes droppable only through such a return. The pass that cancels ended requests' reads runs only when a request ended since its last pass, the grant pass runs only on the first turn and after a read start that wants a command, an ACK, a chunk's delivery, a reap or a refused or merged grant, and the wake and detach pass runs only while a GET is parked and a parked GET is owed a visit, a check of its fill is under way or due, the read admission changed, or a PUT's fill departed; on any other turn each of the four passes costs a few counter or flag checks, whatever the number of live reads and parked GETs.
 //! - Lookup errors, read refusals and read statuses map to one fixed wire status each; a refusal that a correct owner never sees counts as a defect and answers `OwnerUnavailable`, and a lost volume closes admission for later GETs and PUT BEGINs; a turn that unwound refuses later GETs and PUT BEGINs `OwnerUnavailable` while every read keeps its custody, and the next turn, re-key or close first returns the receive leases it left unhandled and empties the lookahead.
 //! - After device loss, a CONFIRM leaves session state unchanged, the owner drops its READY, bootstrap and ownership replies, and a send round sends only ERROR and PUT ERROR frames.
+//! - An observed change of the serving authority's state or token retires every peer's buffered work, and one reply outlasts one such change: on the step from `Recovering` to `Serving` under one token, equal in every field, a waiting CHALLENGE that names its peer's pending handshake's epoch, nonces and caps stays in the peer's reply slot with its echo, and the waiting count equals the occupied slots behind the step. The reply round treats it as any waiting reply. It sends it only at a visit that a control credit pays for, behind its admission under that serving token. A spent control budget, a closed window, and a send of which the transport takes no frame each leave it in its slot for a later poll. A send that the transport ends with an error counts as a failed send and frees the slot unsent, and an admitted visit that finds the device lost drops it unsent. Under a closed window the round visits no slot, so the reply stays there unsent, behind a lost device too, until a retirement frees it or an admitted visit reaches it.
 //! - A turn runs in order: the PUT core's per-turn command and copy budgets; the transport's device returns, closed or not; receive, authenticate and control; GET then PUT deadlines; cancels of ended requests' reads; the wake and detach pass over parked GETs; device-returned chunks; read grants; one storage tick; its verified events; PUT progress, then the flush of the payload runs that wait, then PUT ACKs; replies, then a data round across requests that stages each visited request's frames in a bounded burst, and behind that send the offer of each kept INVALIDATED to its asker's reply ring, or the volume's close once the owner closed; drains; the egress control step when due; a released PUT or a PUT admitted as a run waiter under the cap ending the maintenance rest and a lost volume seen by the PUT core closing admission; then maintenance. Taking the returns first lets this turn's ACKs, reap, drains and grants see every return this turn's reclaim collected.
 //! - Local fills, publishes and invalidations reach the volume and storage only through the owner's forwarding methods, and [`shutdown`](Owner::shutdown) releases the volume only after the owner closed, every request was released and the volume quiesced.
 //! - `NoAckBeforeAuthoritative`: [`Owner::cover_end`], which [`Owner::cover_pending`] runs, queues an INVALIDATE's INVALIDATED only once it applies the acknowledged success of a page write that carried the INVALIDATE's entry. An INVALIDATED the owner keeps for a full reply ring is one that call offered.
@@ -67,11 +68,11 @@ use super::namespace::{Operation, Route};
 use super::packet::{PacketLease, PacketPool};
 use super::parked::{Entry, FollowConfig, Parked, ParkedReport, joined_status};
 use super::permit::PutPermits;
-use super::put::{Departed, Put, PutConfig, PutCore, PutLimits, Retag, Verdict};
+use super::put::{Departed, Put, PutConfig, PutCore, PutLimits};
 use super::requests::{RequestId, RequestTable};
 use super::serve::{
-    Asker, ChunkInput, FragmentDigest, GetOutcome, Manifest, Out, ReadEnd, ServeConfig, ServeCore,
-    header,
+    Asker, ChunkInput, FragmentDigest, GetOutcome, Manifest, Out, READ_ANSWER_US, ReadEnd,
+    ServeConfig, ServeCore, header,
 };
 use super::served::{Request, Requests};
 use super::session::{Admitted, Bootstrap, Caps, RekeyError, Role, SessionReject, Sessions};
@@ -126,6 +127,10 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "owner_loss_grant_tests.rs"]
 mod loss_grant_tests;
+
+#[cfg(test)]
+#[path = "owner_kept_reply_tests.rs"]
+mod kept_reply_tests;
 
 #[cfg(kani)]
 mod verification {
@@ -227,6 +232,11 @@ pub enum OwnerError {
     Batch,
     /// The peers number zero or more than `u16::MAX`, the request slots are zero or above the table's maximum, the per-peer share is zero, the peers' shares exceed the slots, the serve slots fall below the caps' slot count, or `config.serve.replies` is zero, above `2^31`, or above `u32::MAX` entries over the peers, the bounds of the reply rings' arithmetic.
     Requests,
+    /// `config.serve.replies` specifies fewer than the required `floor` reply-ring entries.
+    ReplyRing {
+        replies: u32,
+        floor: u32,
+    },
     /// One of these PUT limits is out of range:
     /// - the peers' PUT shares exceed `put.puts`;
     /// - `put.puts` exceeds the request slots;
@@ -268,6 +278,19 @@ pub enum OwnerError {
     Budget(EngineBudgetExceeded),
 }
 
+impl std::fmt::Display for OwnerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ReplyRing { replies, floor } => write!(
+                f,
+                "serve.replies is {replies}, below {floor}: a peer's reply ring holds one PARKED answer for each GET the peer can hold parked behind fills and one for each {} further GETs it can have waiting on reads at once, counted over the least of peer_requests, caps.slots and the read-backed count",
+                super::serve::READ_ROUNDS
+            ),
+            other => write!(f, "{other:?}"),
+        }
+    }
+}
+
 /// The bytes [`Owner::start`] charges, by part, in charge order: the key ring and PUT grants, the request table and the turn's scratch (receive slots, send headers, reply slots, bound reads, parked GETs, events, the receive window, the INVALIDATE queue and the INVALIDATED answers kept for a full reply ring), the session table, the namespace's wire slots, the GET scheduler's timers, pacing, reply rings and window checksums, and the PUT core's lanes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OwnerCharges {
@@ -306,6 +329,8 @@ pub enum DropReason {
     Vacant,
     /// It carries the transport's truncation flag, which the frame parse refuses first.
     Truncated,
+    /// The parser returns `FrameError::Version` when the frame's version field differs from [`VERSION`](super::VERSION).
+    Version,
     /// It fails another frame parse check, or its ownership body does not decode.
     Malformed,
     /// The key ring refuses the datagram under its peer's key at one of the checks [`AuthError`] names: principal,
@@ -338,7 +363,8 @@ impl DropReason {
     pub const COUNT: usize = Self::Declined as usize + 1;
 }
 
-/// Counters over the owner's life, beside `capture_lost`, which reads a count of the storage's pool.
+/// Counters over the owner's life, beside `capture_lost`, which reads a count of the storage's pool, and
+/// `maintenance_evicted` and `maintenance_expired`, which read the storage's totals of evictions and of expiries.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OwnerReport {
     /// Datagrams the transport reported received, each counted once in `handled` or `dropped` while no turn has
@@ -366,7 +392,7 @@ pub struct OwnerReport {
     /// datagram out of this count.
     pub get_datagrams: u64,
     /// Refused frames of packed datagrams by the reason of the first check each failed, indexed by [`DropReason`]:
-    /// `Malformed`, `Unauthenticated` or `Session`. Receive refusals by reason are
+    /// `Version`, `Malformed`, `Unauthenticated` or `Session`. Receive refusals by reason are
     /// `dropped_by[r] + packed_dropped_by[r]`.
     pub packed_dropped_by: [u64; DropReason::COUNT],
     /// Session-admitted frames whose wire generation names another operation's
@@ -410,6 +436,17 @@ pub struct OwnerReport {
     pub poll_gaps: [u64; POLL_GAP_BUCKETS],
     /// What the owner held at the report.
     pub retained: RetainedCensus,
+    /// `maintenance_evicted` is the storage's saturating total of evictions at the report
+    /// ([`MaintainTotals::evicted`](crate::storage::MaintainTotals::evicted)), a total since the owner's start
+    /// where no call maintained its storage ahead of that start: one count is one object that a maintenance
+    /// call's headroom stage removed as its victim, an object and not its units, with no key named.
+    pub maintenance_evicted: u64,
+    /// `maintenance_expired` is the storage's saturating total of expiries at the report
+    /// ([`MaintainTotals::expired`](crate::storage::MaintainTotals::expired)), a total since the owner's start
+    /// where no call maintained its storage ahead of that start: one count is one object that a maintenance
+    /// call's sweep removed as expired, counted at the call that removed it and not where its lifetime ended or
+    /// where a GET found it expired.
+    pub maintenance_expired: u64,
 }
 
 /// Entries of [`OwnerReport::poll_gaps`]. The last entry starts at `2^23` microseconds, about 8.4 s, so every
@@ -1363,8 +1400,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// Starts an owner over `bundle`, serving the peers `keys` names through `transport`, receiving into `receive`.
     ///
     /// Volume ticks advance bootstrap while serving authority permits metadata.
-    /// Replies and recovered reads require Serving and Live; fills also require
-    /// AllocationReady. A Recovering or Unformatted volume keeps replies withheld.
+    /// Recovered reads require Serving and Live; fills also require
+    /// AllocationReady. A bootstrap reply, a CHALLENGE or a READY, leaves only
+    /// behind the authority's reply admission, which a Serving authority grants
+    /// under its held token inside its window, so a Recovering or Unformatted
+    /// volume keeps bootstrap replies withheld. An ownership reply bound to no
+    /// session tenure, the HOLDER that answers a WHO HOLDS, needs the serving
+    /// token and no reply admission, so an owner that holds its token while
+    /// its volume recovers sends it.
     /// An unformatted volume requires an explicit [`format`](Self::format)
     /// before replay can reach Live; see [`begin_replay`](Self::begin_replay).
     ///
@@ -1404,7 +1447,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         transport: T,
         receive: &'m PacketPool<'a>,
         budget: &mut EngineBudget,
-        nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), EntropyError>,
+        mut nonce: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
     ) -> Result<Self, Box<Refused<'s, 'a, P, D, T>>> {
         let refuse = |error, bundle, transport| {
             Err(Box::new(Refused {
@@ -1509,6 +1552,29 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             };
             return refuse(error, bundle, transport);
         }
+        let gets = share.min(config.caps.slots).min(read_backed);
+        let follow = config.follow;
+        let parked = if follow.followers == 0 {
+            0
+        } else {
+            follow.peer_followers.min(follow.followers).min(gets)
+        };
+        let reading = if config.serve.max_wait_us > READ_ANSWER_US {
+            ServeConfig::read_answers(gets - parked)
+        } else {
+            0
+        };
+        let floor = parked + reading;
+        #[cfg(test)]
+        let floor = if super::parked::planted(super::parked::Plant::RingUnchecked) {
+            0
+        } else {
+            floor
+        };
+        if config.serve.replies < floor {
+            let replies = config.serve.replies;
+            return refuse(OwnerError::ReplyRing { replies, floor }, bundle, transport);
+        }
         // A read the volume was handed over with holds a read operation record after its buffers returned, so the count of live reads is checked beside the buffers, and no read admitted ahead of the start holds a read operation record that `read_backed` counts.
         if shape.response_free != shape.response_buffers || shape.read_live != 0 {
             return refuse(OwnerError::Borrowed, bundle, transport);
@@ -1532,10 +1598,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             {
                 return Err(OwnerError::Batch);
             }
-            nonce_from(nonce).map_err(OwnerError::Entropy)
+            let boot = nonce_from(&mut nonce).map_err(OwnerError::Entropy)?;
+            let key = nonce_from(&mut nonce).map_err(OwnerError::Entropy)?;
+            if key == boot {
+                return Err(OwnerError::Entropy(EntropyError::Repeated));
+            }
+            Ok((boot, key))
         }));
-        let nonce = match filled {
-            Ok(Ok(nonce)) => nonce,
+        let (nonce, resend_key) = match filled {
+            Ok(Ok(drawn)) => drawn,
             Ok(Err(error)) => return refuse(error, bundle, transport),
             Err(payload) => {
                 let _ = contain(move || drop(bundle));
@@ -1581,7 +1652,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 fragments,
                 write_cap,
             };
-            let put = PutCore::new(config.put, &limits, &requests, &mut staged)?;
+            let put = PutCore::new(config.put, &limits, resend_key, &requests, &mut staged)?;
             Ok((sessions, requests, serve, put))
         });
         let (sessions, requests, serve, put) = match built {
@@ -1734,9 +1805,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .saturating_add(size_of::<Preparation<'s, P>>())
     }
 
-    /// The owner's counters, with the retained census taken at the call.
+    /// The owner's counters, with the retained census and the storage's totals of evictions and of expiries taken
+    /// at the call.
     pub fn report(&self) -> OwnerReport {
         let table = self.volume.table_report();
+        let totals = self.volume.storage().maintain_totals();
         OwnerReport {
             wrong_operation: self.requests.wrong_operation(),
             parked: self.parked.report(),
@@ -1746,6 +1819,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 reservations: table.reservations,
                 packets: self.receive.not_free(),
             },
+            maintenance_evicted: totals.evicted,
+            maintenance_expired: totals.expired,
             capture_lost: self.storage().capture_lost() as u64,
             ..self.report
         }
@@ -1996,7 +2071,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// The lifetime count includes each admitted GET once when a send round retires its COMPLETE or ERROR frame,
-    /// and the PUTs that reached their published or failed terminal, which queues the PUT's result or error for
+    /// and each admitted PUT that reached its published or failed terminal, which queues the PUT's result or error for
     /// its peer. A request counts once, at that point, so the count holds still while requests wait on the device
     /// or on a fill, and a datagram that ends no request adds nothing.
     pub fn answered(&self) -> u64 {
@@ -2205,7 +2280,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.armed = false;
     }
 
-    /// State or token changes retire buffered work before a new incarnation can send it. The first observation of a withdrawal cause ends every session and starts the readiness withdrawal, whatever state the machine reached since; each call makes one nonblocking pool gate attempt until the withdrawal completes, so the owner's turn never waits on another thread's hold.
+    /// State or token changes retire buffered work before a new incarnation can send it, but for one reply. On the step from `Recovering` to `Serving` under one token, equal in every field, a peer's waiting CHALLENGE that still names its pending handshake's epoch, nonces and caps stays queued with the bootstrap sequence it echoes: the owner took its HELLO in the custody of the token that now serves and sent no bootstrap reply under it, and the send admits the reply under that serving token alone. The first observation of a withdrawal cause ends every session and starts the readiness withdrawal, whatever state the machine reached since; each call makes one nonblocking pool gate attempt until the withdrawal completes, so the owner's turn never waits on another thread's hold.
     fn observe_authority(&mut self, now_us: u64) {
         let seen = (self.volume.authority_state(), self.volume.serving_token());
         if seen != self.authority_seen {
@@ -2218,8 +2293,26 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             if tenure != self.authority_seen.1.map(super::owner_view::tenure_of) || withdrawn {
                 self.sessions.end_sessions();
             }
+            let kept_edge = self.authority_seen.0 == crate::failover::serving::State::Recovering
+                && seen.0 == crate::failover::serving::State::Serving
+                && seen.1.is_some()
+                && seen.1 == self.authority_seen.1;
             for peer in 0..self.peers {
+                let challenge = self.replies[usize::from(peer)].filter(|reply| {
+                    let named = (
+                        reply.epoch,
+                        reply.owner_nonce,
+                        reply.client_nonce,
+                        reply.caps,
+                    );
+                    kept_edge
+                        && reply.kind == Kind::Challenge
+                        && self.sessions.pending(PeerId(peer)) == Some(named)
+                });
                 self.retire_peer(PeerId(peer), now_us, Some(FillFailure::Closed));
+                if let Some(challenge) = challenge {
+                    self.reply(challenge);
+                }
             }
             // The first observation past a `Basis::Record` crossing anchors a bound view to the session's active
             // volume, so a status or an ownership reply built before the next view names that volume alone.
@@ -3190,7 +3283,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         })
     }
 
-    /// The outcome of each present datagram of `group`, `None` for an absent one. `accept_data` completes authentication attempts for parsed frames before calling `compare_resends` or `take_data`.
+    /// The outcome of each present datagram of `group`, `None` for an absent one. `accept_data` completes the group's authentication attempts before it calls `take_data` for any admitted frame.
     #[inline(never)]
     fn accept_data(
         &mut self,
@@ -3263,42 +3356,20 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 checked[i] = Some(self.admit_put_data(verified));
             }
         }
-        let verdicts = self.compare_resends(&group, &checked);
         let mut outcomes = [None; DATA_GROUP];
         for (at, entry) in group.into_iter().enumerate() {
             if let (Some((lease, _)), Some(checked)) = (entry, checked[at]) {
                 outcomes[at] =
-                    Some(checked.and_then(|admitted| {
-                        self.take_data(admitted, lease, verdicts[at], now_us)
-                    }));
+                    Some(checked.and_then(|admitted| self.take_data(admitted, lease, now_us)));
             }
         }
         outcomes
     }
 
-    fn compare_resends(
-        &mut self,
-        group: &[Option<(PacketLease<'m>, Received)>; DATA_GROUP],
-        checked: &[Option<Result<AdmittedData, DropReason>>; DATA_GROUP],
-    ) -> [Option<Verdict>; DATA_GROUP] {
-        let frames = std::array::from_fn(|at| {
-            let (session, header, crc) = checked[at].as_ref()?.as_ref().ok()?;
-            let (lease, _) = group[at].as_ref()?;
-            Some((*session, header, &lease.bytes()[HEADER_LEN..], *crc))
-        });
-        let retag = Retag {
-            ring: &self.ring,
-            endpoint: self.config.endpoint,
-            crc: self.crc,
-        };
-        self.put.compare_resends(&self.requests, &retag, frames)
-    }
-
     fn take_data(
         &mut self,
-        (session, header, _): AdmittedData,
+        (session, header): AdmittedData,
         lease: PacketLease<'m>,
-        verdict: Option<Verdict>,
         now_us: u64,
     ) -> Result<(), DropReason> {
         declined(self.put.data(
@@ -3306,7 +3377,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             &mut self.serve,
             (session, &header),
             lease,
-            verdict,
             now_us,
         ))
     }
@@ -3428,12 +3498,24 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                                 header.key,
                             );
                             self.parked.count_answer(answer);
+                        } else if outcome == GetOutcome::Duplicate {
+                            let wire = RequestId::from_wire(header.request);
+                            if let Route::Same {
+                                active: Some(id), ..
+                            } = self.requests.lookup(session.peer, wire, Operation::Get)
+                            {
+                                self.answer_read(id, now_us);
+                            }
                         }
                     }
                     Kind::Ack => {
-                        self.serve
-                            .ack(&mut self.requests, *session, &header, now_us);
+                        let repeated =
+                            self.serve
+                                .ack(&mut self.requests, *session, &header, now_us);
                         self.regrant = true;
+                        if let Some(id) = repeated {
+                            self.answer_read(id, now_us);
+                        }
                     }
                     _ => self
                         .serve
@@ -3491,7 +3573,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
     }
 
-    /// Whether the GET frame `header` of `session`, which the serve core took at `now_us` with `outcome`, names a request the owner holds parked ahead of its deadline, so the frame draws its one PARKED answer: a fresh request whose read found the key missing and joined a fill of it, or a duplicate of a live request in the parked table. A frame of a request bound to a read, of an ended one or of a refused one draws none, and neither does a frame taken at or past the request's deadline, which the same turn ends `TimedOut`. With no GET parked the answer is `false` before any table is read.
+    /// Whether the GET frame `header` of `session`, which the serve core took at `now_us` with `outcome`, names a request the owner holds parked ahead of its deadline, so the frame draws its one PARKED answer: a fresh request whose read found the key missing and joined a fill of it, or a duplicate of a live request in the parked table. A frame of an ended one or of a refused one draws none, and neither does a frame taken at or past the request's deadline, which the same turn ends `TimedOut`. With no GET parked the answer is `false` before any table is read.
     #[inline]
     fn holds_parked(
         &self,
@@ -3531,6 +3613,22 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         })
     }
 
+    #[inline]
+    fn answer_read(&mut self, id: RequestId, now_us: u64) {
+        #[cfg(test)]
+        if super::parked::planted(super::parked::Plant::NoAnswer) {
+            return;
+        }
+        let bound = (self.bound.get(usize::from(id.slot())))
+            .is_some_and(|read| read.is_some_and(|read| read.request == id));
+        if bound
+            && self.read_admission().is_ok()
+            && let Some(answer) = self.serve.answer_read(&mut self.requests, id, now_us)
+        {
+            self.parked.count_answer(answer);
+        }
+    }
+
     /// Answers `question`, an authenticated WHO HOLDS or PROBE: queues the HOLDER, or for a PROBE the WRONG OWNER, for its peer, or returns the reason of the first check the question failed.
     #[inline]
     fn take_question(&mut self, question: &Authenticated<'_, '_>) -> Result<(), DropReason> {
@@ -3568,7 +3666,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         Ok(())
     }
 
-    /// Admits one authenticated PUT DATA frame to its session and checks its body crc, returning the session, the header and that crc, or the reason of the first step that refuses.
     fn admit_put_data(
         &mut self,
         verified: Result<Authenticated<'_, '_>, AuthError>,
@@ -3582,7 +3679,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .frame()
             .check_body(self.crc)
             .map_err(|_| DropReason::Body)?;
-        Ok((session, frame.header(), frame.frame().body_crc()))
+        Ok((session, frame.header()))
     }
 
     fn reply(&mut self, step: Bootstrap) -> bool {
@@ -4992,6 +5089,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return Err(OwnerRekeyError::Rekey(RekeyError::Busy { census }));
         }
         let nonce = nonce_from(nonce).map_err(OwnerRekeyError::Entropy)?;
+        if self.put.keyed_by(&nonce) {
+            return Err(OwnerRekeyError::Entropy(EntropyError::Repeated));
+        }
         self.sessions
             .rekey(&mut self.ring, entries, epoch, nonce, census)
             .map_err(OwnerRekeyError::Rekey)?;
@@ -5605,16 +5705,15 @@ fn parsed_put_data<'l>(
         .ok_or(DropReason::Kind)
 }
 
-/// The drop reason of a frame parse refusal: the truncation flag, which the parse checks first, or any other check.
 fn parse_reason(error: super::frame::FrameError) -> DropReason {
     match error {
         super::frame::FrameError::Truncated => DropReason::Truncated,
+        super::frame::FrameError::Version { .. } => DropReason::Version,
         _ => DropReason::Malformed,
     }
 }
 
-/// A PUT DATA fragment the session table admitted: its session, header and body crc.
-type AdmittedData = (Admitted, Header, u32);
+type AdmittedData = (Admitted, Header);
 
 /// A handler's or the PUT core's acceptance, or [`DropReason::Declined`].
 fn declined(accepted: bool) -> Result<(), DropReason> {
@@ -5629,7 +5728,7 @@ fn request_of(by_op: &[Option<u16>], bound: &[Option<Bound>], op: ReadOp) -> Opt
 }
 
 /// Events one storage tick may push: a chunk and an outcome per read operation, plus the two spare slots a tick needs before it works.
-fn events(shape: &ReadShape) -> usize {
+pub(crate) fn events(shape: &ReadShape) -> usize {
     2 * shape.read_ops as usize + 2
 }
 

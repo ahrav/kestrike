@@ -14,6 +14,7 @@ use crate::failover::retire::Target;
 use crate::failover::serving::State as Serving;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict, records};
 use crate::failover::zone_loop::config::ZoneConfig;
+use crate::failover::zone_loop::deploy::Predecessor;
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
 use crate::failover::zone_loop::plan::{Step, Survey, hold_due};
@@ -1635,6 +1636,74 @@ fn a_restarted_loop_confirms_an_empty_read_by_two_reads_of_its_own() {
     assert_eq!((calls(&cell), settling_reads(&cell)), (0, 3));
 }
 
+/// Rebuilding the loop after an empty settling read preserves the issued receipt at attempt 1. Each run's status
+/// counts that receipt as issued.
+#[test]
+fn a_loop_rebuilt_after_each_empty_read_keeps_the_receipt_issued_and_counts_it_in_each_status() {
+    let (mut cell, lost) = lost_zone();
+    let held = cell.bounds.config().replacement;
+    let issued = issued_with(&mut cell, &lost, held);
+    cell.fixture.world.provider.volume_units = Some(held.units + 1);
+    let waits = (Verdict::Wait(Reason::Settling), Ok(None));
+    for run in 1..=5 {
+        assert_eq!(next_settling_read(&mut cell), waits, "run {run}");
+        assert_eq!(receipt(&cell, 1), Some(issued.clone()), "run {run}");
+        assert_eq!(part_of(&mut cell).receipts, [0, 1, 0, 0], "run {run}");
+        cell.restart();
+    }
+    assert_eq!((calls(&cell), settling_reads(&cell)), (0, 5));
+}
+
+#[test]
+fn a_loop_rebuilt_inside_each_settle_time_fires_replacement_issued_and_one_run_keeps_it_silent() {
+    use crate::failover::report::alarm_tests::controls::{self, Twin};
+    use crate::failover::report::alarm_tests::{fired_on_parts, window_of};
+    let window = window_of("replacement-issued");
+    let history = |rebuilt: bool| {
+        let (mut cell, lost) = lost_zone();
+        let held = cell.bounds.config().replacement;
+        let issued = issued_with(&mut cell, &lost, held);
+        cell.fixture.world.provider.volume_units = Some(held.units + 1);
+        let config = cell.bounds.config();
+        let settle_ticks = usize::try_from(config.create_settle_us / config.tick_us).unwrap();
+        let mut parts = Vec::new();
+        for tick in 0..window + 2 * settle_ticks {
+            if rebuilt && tick > 0 && tick % (settle_ticks / 2) == 0 {
+                cell.restart();
+            }
+            cell.tick();
+            parts.push(part_of(&mut cell));
+        }
+        (parts, receipt(&cell, 1), issued, settling_reads(&cell))
+    };
+    let (rebuilt, kept, issued, reads) = history(true);
+    assert_eq!(kept, Some(issued));
+    assert!(reads >= 4, "{reads}");
+    let (once, kept, issued, reads) = history(false);
+    let reopened = Receipt {
+        attempt: 2,
+        phase: Phase::Open,
+        ..issued
+    };
+    assert_eq!((kept, reads), (Some(reopened), 2));
+    for (at, (fault, clean)) in rebuilt.iter().zip(&once).enumerate() {
+        assert_eq!(fault.receipts, [0, 1, 0, 0], "status {at}");
+        assert!(fault.flags.store && clean.flags.store, "status {at}");
+    }
+    let twin = Twin {
+        fault: rebuilt[window - 1].receipts[1],
+        clean: once[window - 1].receipts[1],
+    };
+    assert_eq!(twin, controls::replacement_issued());
+    assert_eq!(
+        fired_on_parts("replacement-issued", &rebuilt[..window - 1]),
+        0
+    );
+    assert_eq!(fired_on_parts("replacement-issued", &rebuilt[..window]), 1);
+    assert_eq!(fired_on_parts("replacement-issued", &rebuilt), 1);
+    assert_eq!(fired_on_parts("replacement-issued", &once), 0);
+}
+
 /// The confirming read's raise write leaves the receipt unchanged. The next settling read commits the raise. The
 /// provider then admits the layout, and attempt 2's create follows that read by `create_backoff_us`, the wait
 /// after one failure.
@@ -2918,7 +2987,7 @@ fn a_replacement_flips_onto_its_attaching_host_only_after_that_host_s_move_ends(
     let owns = |host| (1..=cell.fixture.shards).any(|number| cell.shard(number).owner == host);
     assert!(!owns(attacher));
     let gate = StandbyGate::qualified();
-    let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
     assert_eq!(cell.zone.open_served(&gate, bounds, deadline, 100), Ok(()));
     let id = MoveId::new([7; 16]);
@@ -2990,9 +3059,13 @@ fn a_served_successor_defers_a_flip_onto_a_moved_host_until_its_rebuild_and_the_
     assert_eq!(waited(&mut cell, 12), waits);
     assert!(cell.zone.gate().is_none());
     let gate = StandbyGate::qualified();
-    let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
-    assert_eq!(cell.zone.open_deploy(&gate, bounds, deadline, 100), Ok(()));
+    assert_eq!(
+        cell.zone
+            .open_deploy(&gate, bounds, deadline, 100, Predecessor::Read),
+        Ok(())
+    );
     assert_eq!(waited(&mut cell, 2), waits);
     let id = MoveId::new([7; 16]);
     let restored = cell
@@ -3031,9 +3104,11 @@ fn a_loop_no_controller_serves_flips_no_replacement_from_the_open_it_refused() {
 
     let (mut cell, _, _, _) = spared();
     let gate = StandbyGate::qualified();
-    let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
-    let opened = cell.zone.open_deploy(&gate, bounds, deadline, 100);
+    let opened = cell
+        .zone
+        .open_deploy(&gate, bounds, deadline, 100, Predecessor::Read);
     assert_eq!(opened, Err(OpenRefusal::Unserved));
     assert!(cell.zone.gate().is_none());
     let named = cell.shard(1);
@@ -3860,7 +3935,8 @@ fn attachers(cell: &Cell, volume: VolumeId) -> Vec<Host> {
 fn clear_spare(cell: &Cell, other: VolumeId) {
     use crate::failover::retire::{Retirement, Role, Target, Trigger};
     let target = Target::of(&cell.shard(1));
-    let request = Retirement::new(other, Role::Spare, target, Trigger::VolumeState).unwrap();
+    let request =
+        Retirement::new(shard(1), other, Role::Spare, target, Trigger::VolumeState).unwrap();
     let cleared = peer(cell).retire_spare(shard(1), &request);
     assert!(cleared.is_ok(), "{cleared:?}");
     assert_eq!(cell.shard(1).spare, None);
@@ -6220,7 +6296,8 @@ fn a_failed_attach_record_write_keeps_no_replacement_on_a_host_the_plan_refuses(
             "draining" => cell.drain(first),
             _ => {
                 let gate = StandbyGate::qualified();
-                let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+                let bounds =
+                    Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
                 let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
                 assert_eq!(cell.zone.open_served(&gate, bounds, deadline, 100), Ok(()));
                 let moves = vec![(first, MoveId::new([7; 16]))];
@@ -6279,7 +6356,7 @@ pub(super) fn queue_handoff(cell: &mut Cell) {
     use crate::failover::report::ExitOperation;
     use crate::failover::rollout::{Bounds, Command};
     let gate = StandbyGate::qualified();
-    let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
     let opened = cell.zone.open_served(&gate, bounds, deadline, 100);
     assert_eq!(opened, Ok(()));
@@ -6853,6 +6930,51 @@ fn a_foreign_attachment_in_the_survey_s_listing_rejects_the_replacement() {
         assert_eq!(cell.shard(1).spare, None, "{case}");
         assert_eq!(cell.shard(1).generation, lost.generation, "{case}");
     }
+}
+
+#[test]
+fn a_foreign_attachment_retires_a_replacement_whose_attaching_host_reads_lost() {
+    let foreign = crate::failover::attachments::InstanceId::new("i-0000beef").unwrap();
+    let waits = Some(Verdict::Wait(Reason::Attacher));
+    let lose_attacher = |cell: &mut Cell| {
+        let replacement = attached(cell);
+        let attacher = record_of(cell, replacement).events[0].host;
+        cell.lose(attacher.get());
+        replacement
+    };
+    let (mut cell, _) = lost_zone();
+    let replacement = lose_attacher(&mut cell);
+    let mut waited = 0;
+    let abandoned = loop {
+        let (_, outcomes) = cell.tick();
+        if replace_verdict(&outcomes) != waits {
+            break outcomes;
+        }
+        waited += 1;
+        assert!(waited < 40, "{outcomes:?}");
+    };
+    assert_eq!(replaced(&abandoned), [Replaced::Abandoned], "{abandoned:?}");
+    assert_eq!(record_of(&cell, replacement).state, VolumeState::Retired);
+    let (mut cell, lost) = lost_zone();
+    let replacement = lose_attacher(&mut cell);
+    for tick in 0..waited {
+        let (_, outcomes) = cell.tick();
+        assert_eq!(replace_verdict(&outcomes), waits, "tick {tick}");
+    }
+    assert!(record_of(&cell, replacement).state < VolumeState::Retired);
+    let rows = cell.fixture.world.volumes.iter_mut();
+    for row in rows.filter(|row| row.volume == replacement) {
+        row.attachments.push(foreign.as_str().to_owned());
+    }
+    let (_, outcomes) = cell.tick();
+    assert_eq!(
+        replace_verdict(&outcomes),
+        Some(Verdict::Alarm(Reason::Foreign)),
+        "{outcomes:?}"
+    );
+    assert_eq!(replaced(&outcomes), [Replaced::Rejected], "{outcomes:?}");
+    assert_eq!(record_of(&cell, replacement).state, VolumeState::Retired);
+    assert_eq!(cell.shard(1).generation, lost.generation);
 }
 
 /// FLIP-ENTRY reports a flip only when this step committed it: the loop surveys its named, verified spare, another
@@ -8293,6 +8415,95 @@ fn without_the_request_the_impairment_latches_the_created_receipt_until_the_rele
     cell.run_until(FLIP_TICKS, |cell| flipped(cell, &lost));
     replaced_once(&cell, &lost, false).unwrap();
     cell.clean();
+}
+
+fn stop_between_the_create_s_writes(cell: &mut Cell) -> VolumeId {
+    let key = Key::Replacement(shard(1));
+    let mut armed = false;
+    for _ in 0..FLIP_TICKS {
+        let open = receipt(cell, 1).is_some_and(|held| held.phase == Phase::Open);
+        if open && !armed {
+            fail_next_write_to(cell, key, Some(key));
+            armed = true;
+        }
+        cell.tick();
+        if receipt(cell, 1).is_some_and(|held| held.phase != Phase::Open) {
+            break;
+        }
+    }
+    let held = receipt(cell, 1).unwrap();
+    assert_eq!((held.phase, held.held), (Phase::Issued, false));
+    let made = made(cell);
+    assert_eq!(made.len(), 1);
+    let record = record_of(cell, made[0].1);
+    assert_eq!(
+        (record.shard, record.state),
+        (Some(shard(1)), VolumeState::Provisioning)
+    );
+    let row = condition(ListedVolumeState::Creating, VolumeStatus::Ok);
+    cell.fixture.world.volume(made[0].1, row);
+    made[0].1
+}
+
+#[test]
+fn a_create_stopped_between_its_volume_record_and_its_receipt_settles_on_the_retry_of_its_token() {
+    for restart in [false, true] {
+        let (mut cell, lost) = lost_zone();
+        let made = stop_between_the_create_s_writes(&mut cell);
+        if restart {
+            cell.restart();
+        }
+        let mut slow = 6;
+        for tick in 0..FLIP_TICKS {
+            cell.tick();
+            let held = receipt(&cell, 1);
+            assert!(
+                held.as_ref().is_none_or(|held| !held.held),
+                "restart {restart}, tick {tick}: {held:?}"
+            );
+            let created = held.is_some_and(|held| held.phase == Phase::Created(made));
+            slow -= usize::from(created && slow > 0);
+            if slow == 0 {
+                let row = condition(ListedVolumeState::Available, VolumeStatus::Ok);
+                cell.fixture.world.volume(made, row);
+            }
+            if flipped(&cell, &lost) {
+                break;
+            }
+        }
+        assert_eq!(cell.shard(1).active, made, "restart {restart}");
+        for _ in 0..4 {
+            cell.tick();
+        }
+        replaced_once(&cell, &lost, false).unwrap();
+    }
+}
+
+#[test]
+fn a_create_stopped_between_its_two_writes_still_holds_beside_another_shard_s_impaired_volume() {
+    let (mut cell, lost) = lost_zone();
+    let made = stop_between_the_create_s_writes(&mut cell);
+    let impaired = condition(ListedVolumeState::InUse, VolumeStatus::Impaired);
+    cell.fixture.world.volume(lost.other.active, impaired);
+    let calls = calls(&cell);
+    let (_, outcomes) = cell.tick();
+    assert_eq!(
+        replaced(&outcomes),
+        [Replaced::Latched],
+        "the step latches the hold"
+    );
+    for tick in 0..20 {
+        let held = receipt(&cell, 1).unwrap();
+        assert_eq!(
+            (held.phase, held.held),
+            (Phase::Issued, true),
+            "tick {tick}"
+        );
+        cell.tick();
+    }
+    assert!(!flipped(&cell, &lost));
+    assert_eq!(self::calls(&cell), calls, "the held create sends no token");
+    assert_eq!(record_of(&cell, made).state, VolumeState::Provisioning);
 }
 
 #[path = "replace_attach_host.rs"]
