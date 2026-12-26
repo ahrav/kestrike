@@ -85,6 +85,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
@@ -1286,9 +1287,24 @@ pub(crate) fn own_view(root: &Path, own: u32) -> io::Result<()> {
 
 /// `viewed` is [`own_view`] with the raw OS error code of a failed read of `<root>/self/status`
 /// kept beside the error.
+///
+/// `O_NONBLOCK` lets `viewed` open a FIFO at `<root>/self/status` even when the FIFO has no writer.
 fn viewed(root: &Path, own: u32) -> Result<(), Unread> {
     let path = root.join("self/status");
-    let status = fs::read(&path).map_err(|error| at(&path, &error))?;
+    let read = || {
+        let mut file = fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(&path)?;
+        if !file.metadata()?.is_file() {
+            let text = "it is no regular file";
+            return Err(io::Error::new(io::ErrorKind::InvalidData, text));
+        }
+        let mut status = Vec::new();
+        file.read_to_end(&mut status)?;
+        Ok(status)
+    };
+    let status = read().map_err(|error| at(&path, &error))?;
     let single = status
         .split(|&byte| byte == b'\n')
         .find_map(|line| line.strip_prefix(b"NStgid:"))
@@ -1692,6 +1708,11 @@ pub(crate) fn pidfd(pid: u32) -> io::Result<OwnedFd> {
         return Err(io::Error::last_os_error());
     }
     let opened = RawFd::try_from(opened).expect("a descriptor fits an int");
+    if opened == 0 {
+        // A returned 0 may refer to an existing descriptor, so `pidfd` leaves it open.
+        let text = "pidfd_open returned the descriptor 0";
+        return Err(io::Error::other(text));
+    }
     // SAFETY: `opened` is the descriptor `pidfd_open` just returned, and the result alone owns it.
     Ok(unsafe { OwnedFd::from_raw_fd(opened) })
 }
@@ -1837,7 +1858,7 @@ pub(crate) fn sent_own(socket: RawFd) -> io::Result<()> {
         let id = Word::from(libc::getpid());
         libc::syscall(libc::SYS_pidfd_open, id, ZERO, ZERO, ZERO, ZERO, ZERO)
     };
-    let own = RawFd::try_from(own).ok().filter(|own| *own >= 0);
+    let own = RawFd::try_from(own).ok().filter(|own| *own > 0);
     let mut room = [0_u64; RIGHTS_ROOM];
     let mut byte = [0_u8; 1];
     let mut part = libc::iovec {

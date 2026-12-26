@@ -298,7 +298,7 @@ fn paired(
 
 /// `above_streams` keeps the descriptor available to child hooks across standard-stream setup.
 #[cfg(target_os = "linux")]
-fn above_streams(end: std::os::fd::OwnedFd) -> io::Result<std::os::fd::OwnedFd> {
+pub(super) fn above_streams(end: std::os::fd::OwnedFd) -> io::Result<std::os::fd::OwnedFd> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
     if end.as_raw_fd() > libc::STDERR_FILENO {
@@ -417,9 +417,16 @@ pub(super) fn launched(
     let returned = || match taken.try_recv() {
         Ok(started) => Some(started),
         Err(mpsc::TryRecvError::Empty) => None,
-        Err(mpsc::TryRecvError::Disconnected) => Some(Err(io::Error::other(
-            "the thread that starts Quint ended with no answer",
-        ))),
+        Err(mpsc::TryRecvError::Disconnected) => {
+            let killed = |child| process::killed_through(&child);
+            let child = match process::received(&report).map(killed) {
+                Some(Ok(())) => "a child that reported itself was sent SIGKILL",
+                Some(Err(_)) => "a child that reported itself could not be sent SIGKILL",
+                None => "no child reported itself",
+            };
+            let text = format!("the thread that starts Quint ended with no answer; {child}");
+            Some(Err(io::Error::other(text)))
+        }
     };
     let signalled = || recorded().is_some();
     let waited = polled(limit, POLL, &signalled, || Ok(returned()));

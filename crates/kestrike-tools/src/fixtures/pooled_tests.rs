@@ -1349,6 +1349,96 @@ fn a_failed_read_of_a_running_leader_stops_its_group() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_leader_that_another_waiter_reaped_ends_the_wait_and_opens_no_stop() {
+    use super::super::quint::{Failure, led_by};
+
+    let mut child = std::process::Command::new("true")
+        .spawn()
+        .expect("true starts");
+    let mut opens = 0;
+    let mut open = |id: u32| {
+        opens += 1;
+        crate::process::pidfd(id)
+    };
+    let mut gone = |_: u32| Ok(crate::process::Held::Gone);
+    let long = Duration::from_secs(60);
+    let outcome = led_by(&mut child, long, &|| None, &mut open, &mut gone);
+    let _ = child.wait();
+    let Err(Failure::Wait(error)) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(error.raw_os_error(), Some(libc::ECHILD), "{error}");
+    assert_eq!(opens, 0, "a stop opened the id of a reaped leader");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_starter_thread_that_ends_with_no_answer_is_reported_with_what_holds_of_a_child() {
+    use super::super::quint::{Failure, launched};
+
+    let set = |_: &mut std::process::Command| panic!("the settings fail");
+    let program = std::ffi::OsStr::new("true");
+    let outcome = launched(program, set, Duration::from_secs(30), &|| None);
+    let Err(Failure::Start(error)) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(
+        error.to_string(),
+        "the thread that starts Quint ended with no answer; no child reported itself"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_report_end_at_a_standard_stream_s_number_moves_above_the_three() {
+    use super::super::quint::above_streams;
+    use crate::restart::{case_id, rerun, started_alone};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    const NAME: &str = "a_report_end_at_a_standard_stream_s_number_moves_above_the_three";
+    const START: &str = "KESTRIKE_POOL_ABOVE_STREAMS";
+    if started_alone(START, &case_id(module_path!(), NAME)).is_none() {
+        let command =
+            std::process::Command::new(std::env::current_exe().expect("the test executable"));
+        return rerun(command, module_path!(), NAME, START);
+    }
+    let mut ends = [-1; 2];
+    // SAFETY: the role runs this case alone on one test thread, so no other thread uses the
+    // numbers 0 and 1 while they are closed. `ends` outlives `pipe`.
+    let (saved, piped) = unsafe {
+        let saved = libc::dup(libc::STDOUT_FILENO);
+        libc::close(libc::STDIN_FILENO);
+        libc::close(libc::STDOUT_FILENO);
+        (saved, libc::pipe(ends.as_mut_ptr()))
+    };
+    assert_eq!((piped, ends), (0, [0, 1]), "the pipe took 0 and 1");
+    // SAFETY: `pipe` returned 0, so `ends[1]` is an open descriptor that the case owns.
+    let moved = above_streams(unsafe { OwnedFd::from_raw_fd(ends[1]) });
+    let mut byte = [7_u8];
+    // SAFETY: `byte` provides one readable byte for `write` and one writable byte for `read`.
+    let (first, restored, carried) = unsafe {
+        let first = libc::fcntl(ends[1], libc::F_GETFD);
+        let restored = libc::dup2(saved, libc::STDOUT_FILENO);
+        let copy = moved.as_ref().map_or(-1, AsRawFd::as_raw_fd);
+        let wrote = libc::write(copy, byte.as_ptr().cast(), 1);
+        (
+            first,
+            restored,
+            wrote + libc::read(ends[0], byte.as_mut_ptr().cast(), 1),
+        )
+    };
+    assert_eq!(restored, 1, "standard output is restored");
+    let moved = moved.expect("the copy is made");
+    assert!(moved.as_raw_fd() > libc::STDERR_FILENO, "{moved:?}");
+    assert_eq!(first, -1, "the end kept its first number");
+    assert_eq!(
+        carried, 2,
+        "the copy writes to the pipe that number 0 reads"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_started_leader_that_reaches_no_worker_is_stopped_with_its_group() {
     use super::super::quint::Handed;
     use crate::process::{self, Held};

@@ -5574,7 +5574,8 @@ fn an_error_of_a_read_names_its_file_and_keeps_the_kind_of_the_failed_call() {
             Row::NoView => (failed(&status, libc::ENOENT), true),
             Row::ViewIsADirectory => {
                 std::fs::create_dir(&status).expect("made");
-                (failed(&status, libc::EISDIR), true)
+                let words = format!("{}: it is no regular file", status.display());
+                (refused(words), true)
             }
             Row::ViewOfAnotherId => {
                 view(own + 1);
@@ -7824,4 +7825,32 @@ fn the_skip_lists_the_candidates_of_the_entries_below_path_max_bytes_in_order() 
     assert_eq!(list("a/t", &long), Ok(vec!["a/t".to_owned()]));
     let name = "n".repeat(libc::NAME_MAX as usize + 1);
     assert_eq!(list(&name, "/x"), Err(Some(libc::ENAMETOOLONG)));
+}
+
+#[test]
+fn a_fifo_at_the_view_s_name_ends_the_read_with_no_wait_for_a_writer() {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let scratch = crate::paths::tests::Scratch::new("view-fifo");
+    let status = scratch.0.join("self/status");
+    std::fs::create_dir(scratch.0.join("self")).expect("made");
+    let name = std::ffi::CString::new(status.as_os_str().as_encoded_bytes()).expect("no NUL");
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "the FIFO is made");
+    let (root, own) = (scratch.0.clone(), std::process::id());
+    let (told, read) = std::sync::mpsc::channel();
+    std::thread::spawn(move || told.send(super::own_view(&root, own)));
+    let seen = read.recv_timeout(Duration::from_secs(5));
+    let writer = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&status);
+    let error = seen
+        .expect("the read waited for a writer")
+        .expect_err("a FIFO is no view");
+    drop(writer);
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData, "{error}");
+    let words = format!("{}: it is no regular file", status.display());
+    assert_eq!(error.to_string(), words);
 }

@@ -3708,9 +3708,9 @@ no regular file, so a FIFO at a record's name fails the scan where a blocking op
 Two things stay outside the check. The listing and each record reach `/proc` by its path, and
 the records are read behind the listing. A mount over `/proc` so passes from the open of the
 scan's descriptor to the read of the last record, and an unmount or a change of the options at
-`/proc` from the table's read to that read. The scan's check that `/proc` shows the tool's own PID namespace reads
-`self/status` with a blocking open, in `own_view` of `crates/kestrike-tools/src/process.rs`, a
-file that the chaos contract freezes, so a FIFO at that name holds the scan and the drain with it.
+`/proc` from the table's read to that read. The scan's check that `/proc` shows the tool's own PID namespace opens
+`self/status` with `O_NONBLOCK` and `O_NOCTTY` too and refuses an opened entry that is no regular
+file (`viewed` of `crates/kestrike-tools/src/process.rs`), so a FIFO at that name fails the scan.
 The case of a procfs mounted with `hidepid=1` runs a tool that may read every
 record of its namespace, and no case runs a member whose record such a mount refuses. The two paths where the tool cannot
 hold the child by a process descriptor, or its wait on that descriptor fails, wait for the leader's
