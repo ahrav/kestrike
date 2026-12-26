@@ -18,7 +18,7 @@ RestartSec=1
 RestartPreventExitStatus=2 9
 # A stop reaches the supervisor and the owner it started; the supervisor forwards it, reaps the owner and exits 0.
 # The supervisor sends no SIGKILL: an owner that outlasts the stop timeout is ended by it. The timeout stands above
-# the owner's teardown, whose drain is bounded at 30 s, and with one status period of 1 s inside the 42 s the
+# the 30 s drain of the owner's teardown, and with one status period of 1 s inside the 42 s the
 # supervisor's policy states for an incarnation's run behind its last status.
 KillMode=control-group
 KillSignal=SIGTERM

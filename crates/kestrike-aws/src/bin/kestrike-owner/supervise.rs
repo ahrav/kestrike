@@ -8,8 +8,9 @@
 //!   state directory private to its user, reads the volume the state directory's mappings record, makes
 //!   the handoff in front of standard error, installs the stop guard and runs the shell over this
 //!   executable's word `run`, under the shell's policy. The shell starts each incarnation as
-//!   `run --config FILE --incarnation N --ended LABEL`, with the label of the volume's last end by the one
-//!   table of the labels' words, and reads each end against the table of the statuses of `run`
+//!   `run --config FILE --incarnation N --ended LABEL`, with the label of the last end this supervision
+//!   read, `none` for its first child, by the one table of the labels' words, and reads each end against
+//!   the table of the statuses of `run`
 //!   (`run::exited`). Every end is followed by the next start, behind the policy's backoff, but two: a
 //!   refusal of the child's command line, configuration, key file or a value of its start, and the end of
 //!   its store cycle. Behind either the supervision ends with the child's status, and the next start is an
@@ -25,8 +26,8 @@
 //! them; [`REFUSED`] for a command line or a configuration that is refused, ahead of the supervisor's lock,
 //! and behind a child that ended with the status of a refusal; and [`CYCLE`] behind a child whose store
 //! cycle ended. The unit restarts the supervisor behind every status but [`REFUSED`] and [`CYCLE`]. `status`
-//! ends with [`STOPPED`] behind its lines, with [`FAILED`] where the record cannot be read, and with
-//! [`REFUSED`] as `supervise` does.
+//! ends with [`STOPPED`] where it read the record, whether or not its standard output took the two lines,
+//! with [`FAILED`] where the record cannot be read, and with [`REFUSED`] as `supervise` does.
 //!
 //! What the calling process owes the shell (the text of the shell's `supervise`), and how this word holds
 //! each:
@@ -69,7 +70,8 @@ use kestrike::native::Handoff;
 
 use crate::run::{Words, exited};
 
-/// A stop request was carried out and no child is left; for `status`, the lines were printed.
+/// A stop request was carried out and no child is left; for `status`, the record was read and its two lines
+/// were handed to standard output.
 pub(crate) const STOPPED: u8 = 0;
 /// The command ended short behind a configuration it accepted.
 pub(crate) const FAILED: u8 = 1;
@@ -264,7 +266,7 @@ pub(crate) fn ended_as(ended: &Result<Stopped, Failed>) -> (u8, Option<String>) 
 }
 
 /// The word `status`: the newest start and the newest end of the record in the configuration's state
-/// directory, on `out`.
+/// directory, on `out`. A write that `out` refuses changes no status.
 pub(crate) fn status(words: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let (_, config) = match configured("status", words, err) {
         Ok(configured) => configured,

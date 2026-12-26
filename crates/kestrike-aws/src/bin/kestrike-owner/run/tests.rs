@@ -437,7 +437,7 @@ const UNSTARTED: &str = "kestrike-owner: run: the assignment: ";
 /// whose `put` line grants a principal that is no client of it, a configuration that stands under a record's
 /// staging name in its own state directory, and a configuration whose port the wire's constructor refuses
 /// each end the run with status 2 and one line, the refusal. The grant and the place are refused by the
-/// admission the lab's other two words pass (`lab_provision`), in its words. Each refused run stands with no
+/// admission the lab's other words pass (`lab_provision`), in its words. Each refused run stands with no
 /// owner lock held and no lock file in the state directory and leaves every entry of the two directories as
 /// it stood, so a run that takes the lock ahead of a refusal, the plan's among them, leaves the lock's file
 /// and fails the case; a run that takes it over the configuration at the staging name also has the lock's
@@ -2143,7 +2143,7 @@ fn a_stop_request_inside_the_run_s_end_ends_no_process_and_the_run_returns_its_s
 
 /// A lab word answered in a process that set no signal's action, with its standard error a regular file at
 /// its soft size limit, ends with the word's own status and on no signal: the binary sets the write signals
-/// ignored ahead of its lab line and of all three lab words, so the write of the lab line and the write of
+/// ignored ahead of its lab line and of all five lab words, so the write of the lab line and the write of
 /// each word's usage fail as writes ([`unprotected`]). A child the signal ended is credited with nothing and
 /// fails the case, and so ends a child whose answer writes the lab line ahead of the signals' setting. The
 /// child answers `run` and `reset` through the binary's entry and fails on the status it requires of each:
