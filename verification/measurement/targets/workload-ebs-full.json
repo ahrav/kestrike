@@ -223,7 +223,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/measure.rs",
-   "sha256": "9a60e50ee7024f2a1fb8b507e922b6abac3e56f17c2a33650355eccec5bd698b"
+   "sha256": "c923fc3bed3acb68aaf903d23d680f513c196c75789b4ff103247d0b5aed3686"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/mod.rs",

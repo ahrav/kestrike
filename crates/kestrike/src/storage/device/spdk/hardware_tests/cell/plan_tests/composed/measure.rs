@@ -74,10 +74,13 @@ member's share of its word is above 0. The owner starts a replace as a fill at i
 held whole while it is read under the run's clock, and the rows of its open section are held twice for the
 five phases.
 Behind each turn's settle the run owes one maintenance call of the storage, made between two readings of the
-run's clock ahead of the next start or the next poll; behind a phase's last settle neither follows, and that
-call is not made. A reading of that clock that fails or reaches the phase's cut ends the calls, the restarts
+run's clock ahead of the next start's preparation or the next poll. Behind a phase's last settle that call is
+made only where the loop prepares a further start: saturation and restart can prepare one, make the call and
+then read the end of their span, and that start is not made. A reading of that clock that fails or reaches the
+phase's cut ends the calls, the restarts
 and the forwarded prepare and poll. A fill of load that is refused starts again behind the next call until it
-ends otherwise or a cut ends the loop, and gives one row that spans every attempt; a fill of load that ends in
+ends otherwise or a cut ends the loop, and gives one row that spans every attempt, or no row where a cut ends
+the loop ahead of its end; a fill of load that ends in
 error cuts the run.
 The run counts each refusal by its cause. For a refusal at a start the storage is asked once more and the
 cause is the call and its error: lookup, or read where the lookup passes; begin, admission or reserve for a
@@ -85,8 +88,10 @@ fill or a replace, or unrepeated where the second call passes. A refused invalid
 history where the storage's suffix is required and closed, as behind a warm open, and as invalidate or
 publication otherwise. A fill or a replace that ends in error behind an accepted invalidation of its key counts
 as refused with the cause revoked; a failed write of such a fill reads the same. An invalidation counts as
-accepted where its start stays in flight or is acknowledged; one whose start ends in error revokes nothing.
-An invalidation's absence lookup is taken at its preparation, outside its row's span, and the row of a refused
+accepted where its start stays in flight or is acknowledged; one whose start ends in error is not counted as
+accepted.
+An invalidation's absence lookup is taken at its preparation, behind its row's intended time and ahead of its
+start: outside the span from start to end and inside the span from intended time to end. The row of a refused
 start includes the second ask.
 cell-samples and cell-record hold what the cell's measure command writes. The samples hold gets and fills
 alone; the record's counts of payload writes count every write of a phase's storage, a replace's among them.
@@ -100,8 +105,8 @@ poll of the phase's loop applied as failed, which counts no write refused at its
 publication; maintained, the calls and their microseconds by
 result; and elapsed_us, the phase's span in the samples, null where the phase's loop was cut. A restart's and a
 refill's span begins ahead of their open and the counts beside it begin behind it, and a phase whose open is
-refused has no line. The BUSY line counts the maintenance calls and the second calls behind a refusal in its
-busy_ns, since both run inside a turn. cell-composed holds at most 1073741824 bytes: a
+refused has no line. The BUSY line counts in its busy_ns the maintenance calls and the second calls behind a
+refusal that are made in a busy turn. cell-composed holds at most 1073741824 bytes: a
 line that would pass them cuts the run, and the file of such a run can end in rows with no line for their
 phase. The last line of a published cell-composed states the SHA-256 of the bytes ahead of it and of the
 published cell-samples, as composed_sha256 and samples_sha256, and measure-composed judge holds both files to
