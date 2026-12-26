@@ -265,7 +265,9 @@ impl Store for Dropping {
 /// `host`'s takeover of the record as it stands, as [`World::takeover`] runs it, with `window` run between the
 /// takeover's compare-and-swap and its preempt. Its store drops the suffix of the session `dropped` from the
 /// takeover's write, where one is given ([`Dropping`]). The takeover must succeed; its tenure's `Fenced` step is
-/// emitted.
+/// emitted. Over a store that drops a suffix the takeover's refusal is first held to its place and its hint: its
+/// device log ends with the preempt and Report #2, so the refusal is its last shard read's and not the tenure
+/// read's ahead of the preempt, and it names the takeover's own tenure, so the next step is the same-host restart.
 fn takeover_around(
     world: &mut World,
     (host, dropped): (Host, Option<u64>),
@@ -274,20 +276,42 @@ fn takeover_around(
     let (card, local) = world.host(host);
     super::fence_ahead(&world.records, world.shard, host);
     let path = takeover_of(&world.records, host);
+    let read = {
+        let store = world.records.0.borrow();
+        let item = (store.current(&Key::Shard(world.shard))).expect("a stored shard record");
+        ShardRecord::decode(&item.value).expect("a shard record that decodes")
+    };
     let store = Dropping {
         store: world.records.clone(),
         session: dropped,
     };
     let mut client =
         StoreClient::open(store, MemLog::default()).expect("the takeover's store client");
-    let taken = {
+    let (taken, log) = {
         let mut window = || window(world);
         let mut device = Windowed {
             card,
             window: &mut window,
         };
-        path.run(&mut client, &local, &mut device)
+        let taken = path.run(&mut client, &local, &mut device);
+        (taken, device.card.log)
     };
+    if let (Some(_), Err(refused)) = (dropped, &taken) {
+        assert!(
+            log.ends_with(&["preempt", "report"]),
+            "the refusal follows the takeover's preempt and Report #2: {log:?}"
+        );
+        let own = crate::failover::retire::Target {
+            owner: host,
+            attempts: read.attempts + 1,
+            ..crate::failover::retire::Target::of(&read)
+        };
+        assert_eq!(
+            refused.recovery,
+            Some(own),
+            "the refusal names the takeover's own tenure"
+        );
+    }
     let taken = taken.expect("the takeover around the window");
     world.fence(&taken);
     taken
@@ -919,7 +943,9 @@ fn control_a_held_write_that_lands_behind_the_fence_fails_one_owner_at_a_time() 
 /// record the read returns holds suffixes that do not extend the ones the takeover's write committed, so the
 /// takeover returns `Records(Successor(Ancestry))` with its own tenure as the recovery hint (LAST-READ-JUDGED in
 /// `failover::takeover`), ahead of D's attach and ahead of [`run`]'s reading of C's suffix in the record D takes
-/// over.
+/// over. [`takeover_around`] holds the refusal to its place and its hint before the panic this control expects:
+/// the device log ends with the preempt and Report #2, and the hint is D's own tenure. A takeover that applied the
+/// rule at its tenure read ahead of the preempt, or that refused with no hint, fails there with another message.
 #[test]
 #[should_panic(
     expected = "the takeover around the window: Refused { check: Records(Successor(Ancestry))"
