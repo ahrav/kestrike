@@ -4,6 +4,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::{Launch, execute, stop};
+use crate::measurement_frame::test_support::shell_word;
 use crate::orderings::verdicts::{Verdict, loom_result};
 use crate::paths::tests::Scratch;
 use crate::process::tests::{
@@ -478,7 +479,11 @@ fn an_output_name_already_taken_is_refused_before_the_child_starts() {
     let interrupt = Interrupt::new();
     let ran = execute(
         &Launch::new(&interrupt),
-        &words(&["sh", "-c", &format!("touch {}/ran", scratch.0.display())]),
+        &words(&[
+            "sh",
+            "-c",
+            &format!("touch {}", shell_word(scratch.0.join("ran"))),
+        ]),
         Path::new("."),
         None,
         Duration::from_secs(10),

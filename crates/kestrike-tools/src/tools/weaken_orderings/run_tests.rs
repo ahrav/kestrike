@@ -12,6 +12,7 @@ use super::{
     report_through, rows, selected_from, settled,
 };
 use crate::json::{self, Text, Value};
+use crate::measurement_frame::test_support::shell_word;
 use crate::orderings::check::{CATALOG, Models};
 use crate::paths::Outside;
 use crate::paths::tests::{Scratch, names_in};
@@ -143,10 +144,11 @@ fn restore(
         }
     });
     let script = format!(
-        "echo '{test}' >> '{}'; trap 'touch {}; exit 143' TERM; touch {}; sleep 60 & wait",
-        log.display(),
-        at.join("stopped").display(),
-        at.join("sleeping").display()
+        "echo '{test}' >> {}; stopped={}; trap 'touch \"$stopped\"; exit 143' TERM; touch {}; \
+         sleep 60 & wait",
+        shell_word(&log),
+        shell_word(at.join("stopped")),
+        shell_word(at.join("sleeping"))
     );
     let ran = execute(
         launch,

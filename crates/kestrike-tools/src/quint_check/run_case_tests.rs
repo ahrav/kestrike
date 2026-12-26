@@ -11,6 +11,7 @@ use super::super::*;
 use super::gone;
 use crate::fixtures::tests::script;
 use crate::json::{self, Integer, Value};
+use crate::measurement_frame::test_support::shell_word;
 use crate::paths::tests::Scratch;
 use crate::quint_check::case_tests::{array, object, text};
 use crate::quint_check::{CaseFields, DISPATCH, Settings, recorded_tests};
@@ -825,7 +826,7 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
     // end the case at them with the signal's code.
     let quint = format!(
         "#!/bin/sh\necho \"$*\" > {0}.new\nmv {0}.new {0}\nsleep 3600 &\nwait\n",
-        args.display()
+        shell_word(&args)
     );
     let case = listed("progress");
     let (ran, returned, (marked, recorded)) = std::thread::scope(|scope| {

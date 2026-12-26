@@ -10,6 +10,7 @@ use super::fixture::{
 };
 use super::standins::TRACES;
 use crate::pre_push_checks::file_size::started;
+use crate::restart::shell_word;
 use crate::scratch_support::{
     FILE_SIZE, MARK, delegating, executable_on, ignored_masks, ignoring_file_size, mask_record,
 };
@@ -258,8 +259,8 @@ fn a_signal_during_the_worktree_add_lets_the_add_finish_and_removes_the_worktree
     let (started, finished) = (fx.scratch.join("started"), fx.scratch.join("finished"));
     let add = format!(
         "touch {}; pause_for_signal; sleep 0.5; \"$real\" \"$@\"; code=$?; touch {}; exit $code",
-        started.display(),
-        finished.display()
+        shell_word(&started),
+        shell_word(&finished)
     );
     let (name, path) = fx.git_shim("add", &add);
     let mut runner = fx.spawn_with(&["p-miss"], &[], false, |command| {
@@ -573,8 +574,8 @@ fn a_signal_during_a_git_step_kills_git_and_ends_the_run() {
             word,
             &format!(
                 "trap '' TERM; echo $$ > {}; touch {}; exec sleep 30",
-                pid.display(),
-                ready.display()
+                shell_word(&pid),
+                shell_word(&ready)
             ),
         );
         let real = fx.env.clone();
