@@ -1022,6 +1022,10 @@ type Building<'b, 'l, S, L, P> = (
     &'b mut Option<Duties<'l, S, L, P>>,
 );
 
+fn handed_label(role: Role, ended: Option<Label>) -> Option<Label> {
+    ended.filter(|_| !matches!(role, Role::Standby { .. }))
+}
+
 fn unserved(
     serving: &Serving,
     bounds: &Bounds,
@@ -1746,6 +1750,7 @@ where
             holder,
             shard,
             run,
+            ended: handed_label(role, announce.ended),
             status: cell,
             recovery: *recovery,
             tries,

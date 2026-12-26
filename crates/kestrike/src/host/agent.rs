@@ -18,7 +18,7 @@
 //!   table for longer than the restart grace since the first sync in the role's current run of consecutive mentions.
 //!   A status of the role's volume that the table holds from before that run ends the last check, and the hold and
 //!   silence rules judge it by its phase and its receipt time.
-//!   The bit is host-wide, so every shard this host owns whose record names a standby on another host moves with it.
+//!   The bit is host-wide.
 //!   Peers read a false bit in the detector's onset count of windows as a declared failure (DECLARED-FRESH in
 //!   `failover::detect::host`), which the arbiter nominates on the ordinary quorum while every counted vote reads
 //!   silent or declared and the declarations of fewer than [`SELF_SUSPECT`] hosts stand at the standby's detector
@@ -110,12 +110,14 @@ use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, VolumeState}
 
 /// The restart grace, 60 s.
 pub const RESTART_GRACE_US: u64 = 60_000_000;
+pub const PROGRESS_US: u64 = 10 * RESTART_GRACE_US;
 /// The status staleness bound, three status periods.
 pub const STALE_US: u64 = 3 * STATUS_US;
 // The zone loop reads a named standby silent only past the time a restarted wait takes to seal its entry again
 // (SILENT-STANDBY in `failover::zone_loop::silent`), which it holds as one constant beside its own timers.
 const _: () =
     assert!(crate::failover::zone_loop::config::STANDBY_WAIT_US == RESTART_GRACE_US + STALE_US);
+const _: () = assert!(crate::failover::zone_loop::config::OWNER_REPORT_US == RESTART_GRACE_US);
 /// The detector's self-suspicion threshold, 3.
 pub const SELF_SUSPECT: usize = 3;
 /// The observer class of every indirect prober's vote. The directory names no class per host, so every host
@@ -1205,9 +1207,11 @@ impl Agent {
         };
         let fresh =
             || (self.statuses.iter()).filter(|received| received.fresh_at(now, self.stale_us));
+        let grace = self.grace();
         let entries: Vec<_> = (fresh().filter(listed))
             .chain(fresh().filter(|received| !listed(received)))
             .filter_map(|received| self.entry(received, now))
+            .filter(|entry| healthy || entry.report_age_us <= grace)
             .take(beat::MAX_ENTRIES)
             .collect();
         let pending =

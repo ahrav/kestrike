@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-operator-viewers-read-and-write-nothing",
+  "kind": "contract-change",
+  "changed": "The invariant of a-operator-viewers-read-and-write-nothing gains the image scan of kestrike-inspect: the scan ends 2 where its report cannot be written at its first line, on a full device, on a descriptor opened for reading and at the file size limit, where no signal ends the run, and where it cannot be written behind its first line, at the file size limit, and where the diagnostic of a command line it refuses cannot be written, a command line that only nears the word clock-probe among them, with each image's bytes equal behind the runs of each case. The record's transition gains those runs and its tests the scan's three cases of inspect_cli. The program already ends so; of the image scan the record named one refusal alone, the word clock-probe behind one of the scan's options.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-operator-viewers-read-and-write-nothing",
+    "reason": "The record's invariant states the image scan's status for a report and for a diagnostic that cannot be written, and its tests name the three cases that start the built program on a standard output opened for reading alone, on a device that takes no byte and at the file size limit, and that run the command lines nearing the word clock-probe beside a standard error that takes no byte or stands at that limit."
+  }
+}
