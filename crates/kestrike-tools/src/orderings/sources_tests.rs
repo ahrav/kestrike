@@ -10388,11 +10388,15 @@ fn a_reached_file_the_kernel_package_includes_keeps_the_binary_root_s_stop() {
 
 /// A path attribute of a reached file whose target leaves the checkout ends the classification
 /// with the refusal that a crate source's attribute gets, named by the reached file and its line.
-/// In the control the target stands at the checkout's top and the leaf is excluded.
+/// In the control the target stands at the checkout's top and the leaf is excluded. The escape is
+/// the error also where the same file holds, ahead of it, a load that keeps the root's stop: an
+/// `include!`, or a path attribute that names no file. A walk that tests a file for such a load
+/// before it has placed each of the file's path attributes reads the root's stop there. With the
+/// target inside the checkout each of those files keeps the stop.
 #[test]
 fn a_reached_file_s_path_attribute_out_of_the_checkout_ends_the_classification() {
-    let scope = |target: &str| {
-        let text = format!("#[path = \"{target}\"]\nmod far;\n");
+    let scope = |lead: &str, target: &str| {
+        let text = format!("{lead}#[path = \"{target}\"]\nmod far;\n");
         let changes = [(GRANDCHILD, text.as_str()), ("../../../far.rs", "")];
         let (_scratch, root) = program_checkout(&PROGRAM_TREE, &changes, &[]);
         let kernel = format!("#[path = \"../../{LEAF}\"]\nmod held;\n");
@@ -10401,14 +10405,32 @@ fn a_reached_file_s_path_attribute_out_of_the_checkout_ends_the_classification()
         scope_files(&root.join("package"), &root, &read, &root, &package_sources)
             .map(|scope| (scope.excluded().to_vec(), scope.stop().map(str::to_owned)))
     };
-    let error = scope("../../../../../far.rs").expect_err("the target leaves the checkout");
+    let error = scope("", "../../../../../far.rs").expect_err("the target leaves the checkout");
     assert!(crate::paths::Outside::of(&error).is_some(), "{error}");
     let place = "crates/kestrike/program/adapter/grandchild.rs:1: the target ";
     assert!(error.to_string().starts_with(place), "{error}");
     assert_eq!(
-        scope("../../../../far.rs").expect("the target stands in the checkout"),
+        scope("", "../../../../far.rs").expect("the target stands in the checkout"),
         (vec![LEAF.to_owned()], None)
     );
+    let stop = line_of_stop(SHIM_PLACE, super::BINARY);
+    let leads = [
+        ("include!(\"local.rs\");\n", 2),
+        ("#[path = \"absent/../gone.rs\"]\nmod gone;\n", 3),
+    ];
+    for (lead, _) in leads {
+        assert_eq!(
+            scope(lead, "../../../../far.rs").expect("the target stands in the checkout"),
+            (vec![], Some(stop.clone())),
+            "{lead}"
+        );
+    }
+    for (lead, line) in leads {
+        let error = scope(lead, "../../../../../far.rs").expect_err(lead);
+        assert!(crate::paths::Outside::of(&error).is_some(), "{error}");
+        let place = format!("crates/kestrike/program/adapter/grandchild.rs:{line}: the target ");
+        assert!(error.to_string().starts_with(&place), "{error}");
+    }
 }
 
 /// One root: its label, the files written into the program's tree without its root, the stop's
