@@ -1348,8 +1348,12 @@ fn drive_gated<'m>(
         {
             let mut advance = || net.borrow_mut().advance(turn);
             let mut poll = || {
-                let custody = buffers.report(crate::storage::PoolKind::ReadResponse);
-                if !gated || (custody.storage == 0 && custody.quarantined == 0) {
+                // An ungated round reads no pool.
+                let unowned = || {
+                    let custody = buffers.report(crate::storage::PoolKind::ReadResponse);
+                    custody.storage == 0 && custody.quarantined == 0
+                };
+                if !gated || unowned() {
                     let _ = client.poll(now);
                 }
             };
