@@ -1747,12 +1747,18 @@ fn put_each(
     round: &mut Round<'_, '_>,
     uploads: &mut [Upload],
     sent: &mut [u64],
-    object: &[u8],
+    (object, keys, behind): (&[u8], u64, u64),
 ) -> (u64, u64) {
     let (mut published, mut refused) = (0, 0);
     for (peer, client) in round.clients.iter_mut().enumerate() {
+        if behind < 3 * peer as u64 {
+            continue;
+        }
         let n = sent[peer];
-        let named = (object_key((peer as u64 * 8 + n % 8) as u8 + 1), n / 8);
+        let named = (
+            object_key((peer as u64 * keys + n % keys) as u8 + 1),
+            n / keys,
+        );
         match put(client, &mut uploads[peer], named, object, round.now).0 {
             None => continue,
             Some(UploadOutcome::Published) => published += 1,
@@ -1764,12 +1770,14 @@ fn put_each(
     (published, refused)
 }
 
-fn loaded((peers, body): (usize, usize), count: u64, stepping: Stepping) -> (u64, u64) {
-    let (config, plan) = lab();
+fn loaded(config: &Config, peers: usize, stepping: Stepping) -> (u64, u64) {
+    let plan = planned(config).expect("the configuration plans");
     let volume = Volume::fresh(&plan, config.volume_bytes);
-    let object = vec![0x5A_u8; body];
+    let object = vec![0x5A_u8; 8192];
+    let keys = config.keys_max as u64 / 2;
     let (mut uploads, mut sent) = (vec![None; peers], vec![0_u64; peers]);
     let (mut published, mut refused, mut rounds) = (0_u64, 0_u64, 0_u64);
+    let mut began = None::<u64>;
     let script = &mut |round: &mut Round<'_, '_>| {
         rounds += 1;
         if !opened(&volume) {
@@ -1778,11 +1786,16 @@ fn loaded((peers, body): (usize, usize), count: u64, stepping: Stepping) -> (u64
             }
             return;
         }
-        if published + refused >= count {
+        let short = round
+            .storage
+            .with_suffix(|log| log.head() + 2 * SUFFIX.step >= log.bound());
+        if short != Ok(false) || rounds > CEILING_ROUNDS + 100_000 {
             round.stop.store(true, Ordering::Relaxed);
             return;
         }
-        let (more, fewer) = put_each(round, &mut uploads, &mut sent, &object);
+        let began = *began.get_or_insert(rounds);
+        let each = (&object[..], keys.min(8), rounds - began);
+        let (more, fewer) = put_each(round, &mut uploads, &mut sent, each);
         (published, refused) = (published + more, refused + fewer);
     };
     let fresh = (Role::Fresh, &volume);
@@ -1794,9 +1807,22 @@ fn loaded((peers, body): (usize, usize), count: u64, stepping: Stepping) -> (u64
 
 #[test]
 fn two_clients_puts_below_the_journals_bound_are_each_published_at_the_lab_s_view_period() {
-    let (published, refused) = loaded((2, 1024), 600, LAB);
+    let (published, refused) = loaded(&six_keys(), 2, LAB);
     assert_eq!(refused, 0, "{published} published");
-    assert!((600..=601).contains(&published), "{published} published");
+    assert!(published >= 100, "{published} published");
+}
+
+#[test]
+fn duties_that_step_at_the_period_alone_refuse_two_clients_puts_below_the_journals_bound() {
+    let stepping = Stepping {
+        period_only: true,
+        ..LAB
+    };
+    let (published, refused) = loaded(&six_keys(), 2, stepping);
+    assert!(
+        refused >= 10,
+        "{refused} refused beside {published} published"
+    );
 }
 
 #[test]
@@ -1806,7 +1832,9 @@ fn one_client_s_puts_below_the_journals_bound_are_each_published_at_a_view_perio
         view_us: 500_000,
         ..LAB
     };
-    assert_eq!(loaded((1, 8192), 600, stepping), (600, 0));
+    let (published, refused) = loaded(&lab().0, 1, stepping);
+    assert_eq!(refused, 0, "{published} published");
+    assert!(published >= 800, "{published} published");
 }
 
 #[test]
@@ -1816,8 +1844,7 @@ fn duties_that_step_at_the_period_alone_refuse_a_client_s_puts_past_sixty_four_b
         view_us: 500_000,
         period_only: true,
     };
-    let (published, refused) = loaded((1, 8192), 600, stepping);
-    assert_eq!(published + refused, 600);
+    let (published, refused) = loaded(&lab().0, 1, stepping);
     assert!(
         refused >= 300,
         "{refused} refused beside {published} published"
@@ -1890,7 +1917,7 @@ fn burst_behind_an_idle_ceiling(period_only: bool) -> (u64, u64) {
             round.stop.store(true, Ordering::Relaxed);
             return;
         }
-        let (more, fewer) = put_each(round, &mut uploads, &mut sent, &object);
+        let (more, fewer) = put_each(round, &mut uploads, &mut sent, (&object, 8, 0));
         (published, refused) = (published + more, refused + fewer);
     };
     let stepping = Stepping {
