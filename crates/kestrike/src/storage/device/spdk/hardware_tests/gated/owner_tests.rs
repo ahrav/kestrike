@@ -777,13 +777,15 @@ fn other_namespace(inode: u64) -> String {
 }
 
 /// Each tenure start rereads the tenure's time source. A tree source passes while its `thread-self/ns` lists
-/// `mnt` alone and refuses once a hook adds a `time` file: behind `PREPARED` the incarnation's first phase
-/// refuses ahead of the vetting step, and behind `VETTING` the recovery refuses ahead of the connect.
+/// `mnt` alone and refuses once a hook creates `thread-self/ns/time`. If `PREPARED` creates the file, the
+/// incarnation's first phase refuses ahead of the vetting step. If `VETTING` creates it, the recovery refuses
+/// before the rig connects. If the rig creates the file during connect, bring-up refuses and the rig stops the
+/// connected driver.
 #[test]
 fn a_time_namespace_that_changes_between_a_tenure_s_starts_refuses_the_next_start() {
     use crate::host::time_namespace::Source;
     use std::os::unix::fs::MetadataExt;
-    for at_vetting in [false, true] {
+    for row in 0..3_u32 {
         let scratch = crate::host::config::tests::Scratch::new("gated-time");
         let root = scratch.path("proc");
         let ns = root.join("thread-self/ns");
@@ -800,11 +802,20 @@ fn a_time_namespace_that_changes_between_a_tenure_s_starts_refuses_the_next_star
                 }
             })
         };
-        super::owner::PREPARED.with(|at| *at.borrow_mut() = Some(hook(&prepared, !at_vetting)));
-        super::owner::VETTING.with(|at| *at.borrow_mut() = Some(hook(&vetted, at_vetting)));
+        super::owner::PREPARED.with(|at| *at.borrow_mut() = Some(hook(&prepared, row == 0)));
+        super::owner::VETTING.with(|at| *at.borrow_mut() = Some(hook(&vetted, row == 1)));
         let setup = owner_setup();
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, drivers) = rig(&arena);
+        if row == 2 {
+            let (counted, time) = (Rc::clone(&drivers), time.clone());
+            rig.watch = Some(Box::new(move |control| {
+                if control.is_some() {
+                    counted.set(counted.get() + 1);
+                    std::fs::write(&time, "").unwrap();
+                }
+            }));
+        }
         let run = Run {
             time: Source::tree(&root),
             ..Run::of(1)
@@ -814,21 +825,28 @@ fn a_time_namespace_that_changes_between_a_tenure_s_starts_refuses_the_next_star
         super::owner::VETTING.with(|at| drop(at.borrow_mut().take()));
         assert_eq!(
             (prepared.get(), vetted.get()),
-            (1, u32::from(at_vetting)),
-            "premise: the starts ahead of the changed reading passed, and none behind it ran"
+            (1, u32::from(row > 0)),
+            "{row}: premise: the starts ahead of the changed reading passed, and none behind it ran"
         );
         let code = other_namespace(std::fs::metadata(&time).unwrap().ino());
         assert_eq!(
             (tenured.open, tenured.code.as_str(), &tenured.stopped),
             (Opened::Refused, code.as_str(), &Stopped::Clean),
-            "{tenured:?}"
+            "{row}: {tenured:?}"
         );
         assert_eq!(
             tenured.reason.as_deref(),
-            Some("Exit::Rerun(TimeNamespace)")
+            Some("Exit::Rerun(TimeNamespace)"),
+            "{row}"
         );
-        assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
-        assert_eq!(shard_record(&setup).attempts, 0, "no sequence ran");
+        let connected = u32::from(row == 2);
+        assert_eq!(
+            (drivers.get(), rig.stops, rig.contained),
+            (connected, connected, 0),
+            "{row}: the drivers connected and stopped"
+        );
+        let attempts = shard_record(&setup).attempts;
+        assert_eq!(attempts, connected, "{row}: the sequences that ran");
     }
 }
 
@@ -842,7 +860,7 @@ fn a_tenure_outside_the_initial_time_namespace_ends_ahead_of_its_preflight_its_c
         (Source::reading(other), other_namespace(4_026_531_835)),
         (
             Source::unreadable(unread),
-            "time_namespace::Refused::Unverified kind=PermissionDenied rule=ONE-TIME-NAMESPACE"
+            "time_namespace::Refused::Unverified kind=PermissionDenied path=/proc/thread-self/ns rule=ONE-TIME-NAMESPACE"
                 .to_owned(),
         ),
     ];

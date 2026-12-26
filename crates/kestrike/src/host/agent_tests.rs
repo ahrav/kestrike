@@ -5871,6 +5871,31 @@ fn an_agent_whose_time_namespace_is_unread_is_refused_ahead_of_its_key_checks() 
     }
 }
 
+#[test]
+fn an_agent_that_is_not_built_prints_the_line_of_its_refusal() {
+    let line = |time: &Source<'_>, keys: Keys| {
+        let refused = built_under(time, keys).err();
+        refused.map(|refused| refused.to_string())
+    };
+    let own = || keys(host(OWN), &[host(11), host(12)]);
+    assert_eq!(
+        line(&Source::reading(4_026_532_916), own()).as_deref(),
+        Some(
+            "time_namespace::Refused::Other inode=4026532916 initial=4026531834 rule=ONE-TIME-NAMESPACE"
+        )
+    );
+    assert_eq!(
+        line(&Source::unreadable(std::io::ErrorKind::NotFound), own()).as_deref(),
+        Some(
+            "time_namespace::Refused::Unverified kind=NotFound path=/proc/thread-self/ns rule=ONE-TIME-NAMESPACE"
+        )
+    );
+    assert_eq!(
+        line(&Source::INITIAL, twice()).as_deref(),
+        Some("WatchRefusal::Duplicate")
+    );
+}
+
 const ATTEMPT_US: u64 = 1_000;
 
 fn waiting(target: Target, outcome: RecoveryOutcome, sampled_us: Option<u64>) -> Status {

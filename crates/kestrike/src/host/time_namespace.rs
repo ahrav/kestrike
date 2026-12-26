@@ -6,10 +6,7 @@
 //! Invariants:
 //!
 //! - ONE-TIME-NAMESPACE: the four roles read one `CLOCK_BOOTTIME`, so a clock reading keeps its meaning in
-//!   another role's process. Three clock-derived values pass between roles. Receivers compare two with their own
-//!   clock: the nomination's `until_us` and the withhold's peer read time. The third is the incarnation number:
-//!   the supervisor takes it from its clock ([`Incarnation::next`](super::link::Incarnation::next)) and the
-//!   agent compares it with the greatest number it kept for the volume (`Agent::receive`).
+//!   another role's process.
 //! - CHECK-FIRST: each role calls [`check`] ahead of every clock reading, publication, store request and device
 //!   command. The two cores return a refusal as [`Refused`]. The owner's and the standby's phases end
 //!   [`Rerun::TimeNamespace`](super::exit::Rerun::TimeNamespace) with the refusal as their cause.
@@ -101,7 +98,7 @@ impl fmt::Display for Refused {
             ),
             Self::Unverified { kind } => write!(
                 f,
-                "time_namespace::Refused::Unverified kind={kind:?} rule=ONE-TIME-NAMESPACE"
+                "time_namespace::Refused::Unverified kind={kind:?} path=/proc/thread-self/ns rule=ONE-TIME-NAMESPACE"
             ),
         }
     }
@@ -128,25 +125,17 @@ pub fn check(source: &Source<'_>) -> Result<(), Refused> {
 #[cfg(not(kani))]
 fn identity(root: &Path, procfs: bool) -> io::Result<Identity> {
     use std::io::ErrorKind;
-    use std::os::fd::AsFd;
-    use std::os::unix::fs::OpenOptionsExt;
-    // `O_PATH` opens a path-only descriptor even when the caller lacks read permission on the directory.
-    // `read(true)` supplies the access mode `OpenOptions` requires; the kernel ignores the access mode under
-    // `O_PATH`.
-    let ns = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC)
-        .open(root.join("thread-self/ns"))?;
-    if procfs && crate::bind::local_fs::type_of(ns.as_fd())? != libc::PROC_SUPER_MAGIC {
+    let ns = crate::bind::HeldDirectory::open(&root.join("thread-self/ns"))?;
+    if procfs && ns.file_system_type()? != libc::PROC_SUPER_MAGIC {
         return Err(ErrorKind::Unsupported.into());
     }
-    match entry(&ns, c"time") {
+    match entry(&ns, "time") {
         Ok(inode) => return Ok(Identity::Inode(inode)),
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
     // A `time` lookup can return `NotFound` even when the directory lists `time`.
-    let listed = crate::bind::HeldDirectory::duplicate(ns.as_fd())?.names()?;
+    let listed = ns.names()?;
     let lists = |name: &str| listed.iter().any(|entry| entry == name);
     if lists("time") || lists("time_for_children") {
         return Err(ErrorKind::InvalidData.into());
@@ -164,20 +153,13 @@ thread_local! {
 }
 
 #[cfg(not(kani))]
-fn entry(ns: &std::fs::File, name: &std::ffi::CStr) -> io::Result<u64> {
-    use std::os::fd::AsRawFd;
+fn entry(ns: &crate::bind::HeldDirectory, name: &str) -> io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
     #[cfg(test)]
     if UNFOUND.get() {
         return Err(io::Error::from_raw_os_error(libc::ENOENT));
     }
-    let mut found = std::mem::MaybeUninit::<libc::stat>::zeroed();
-    // SAFETY: the borrow keeps `ns` open through the call, `name` ends in a NUL byte, and `found` is writable for
-    // one `stat` record.
-    if unsafe { libc::fstatat(ns.as_raw_fd(), name.as_ptr(), found.as_mut_ptr(), 0) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `fstatat` returned zero, so `found` contains an initialized `stat` record.
-    Ok(unsafe { found.assume_init() }.st_ino)
+    Ok(ns.target_metadata(std::ffi::OsStr::new(name))?.ino())
 }
 
 #[cfg(test)]

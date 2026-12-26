@@ -60,7 +60,7 @@ fn an_incarnation_its_time_namespace_check_refused_is_coded_by_the_refusal_s_tex
         let cause = Cause::TimeNamespace(refusal);
         refused((&exit, cause, None), (None, Ok(())), (None, None, None))
     };
-    let text = "time_namespace::Refused::Unverified kind=PermissionDenied rule=ONE-TIME-NAMESPACE";
+    let text = "time_namespace::Refused::Unverified kind=PermissionDenied path=/proc/thread-self/ns rule=ONE-TIME-NAMESPACE";
     let ending = ended(Exit::Rerun(Rerun::TimeNamespace));
     assert_eq!(
         (ending.code.as_str(), ending.reason.as_deref()),

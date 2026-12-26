@@ -380,6 +380,15 @@ pub enum Unbuilt {
     Watch(WatchRefusal),
 }
 
+impl std::fmt::Display for Unbuilt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TimeNamespace(refused) => write!(f, "{refused}"),
+            Self::Watch(refused) => write!(f, "WatchRefusal::{refused:?}"),
+        }
+    }
+}
+
 impl Agent {
     /// `new` builds the detector with the self-suspicion threshold [`SELF_SUSPECT`] in place of `watch`'s. `boot` is a
     /// nonce drawn fresh at each agent start, and `booted_at_us` the host's wall clock at that start in microseconds

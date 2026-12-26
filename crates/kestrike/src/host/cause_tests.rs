@@ -69,7 +69,7 @@ fn one_code(print: impl Fn(&Cause) -> String) -> Result<(), &'static str> {
             Cause::TimeNamespace(time_namespace::Refused::Unverified {
                 kind: std::io::ErrorKind::NotFound,
             }),
-            "time_namespace::Refused::Unverified kind=NotFound rule=ONE-TIME-NAMESPACE",
+            "time_namespace::Refused::Unverified kind=NotFound path=/proc/thread-self/ns rule=ONE-TIME-NAMESPACE",
         ),
         (Cause::Exit(Exit::Retired), "Exit::Retired"),
         (Cause::Exit(Exit::Stopped), "Exit::Stopped"),
