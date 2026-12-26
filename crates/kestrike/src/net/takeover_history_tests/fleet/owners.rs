@@ -34,7 +34,7 @@ use crate::failover::single_reach::{HoldRecords, HoldSource};
 use crate::host::fencer::{Admitted, Connect};
 use crate::host::incarnation::{Begun, Single};
 use crate::host::link::Run;
-use crate::host::recover_reach_tests::{compared, mapped_at};
+use crate::host::recover_reach_tests::{admission_of, compared, mapped_at};
 use crate::host::{self, Exit, HostGate, Role};
 use crate::oracle::Tenure;
 use crate::storage::SpdkAttachError;
@@ -93,7 +93,9 @@ impl ServingClock for FencerClock {
     }
 }
 
-pub(super) struct OwnerLocal(pub(super) Stored);
+pub(super) type Hold = Rc<Slot<bool>>;
+
+pub(super) struct OwnerLocal(pub(super) Stored, pub(super) Hold);
 
 impl LocalSource for OwnerLocal {
     fn local(&self) -> Result<LocalRecord, Local> {
@@ -118,13 +120,12 @@ impl LocalRecords for OwnerLocal {
 
 impl HoldSource for OwnerLocal {
     fn held(&self, _: &LocalRecord) -> Result<bool, Local> {
-        Ok(false)
+        Ok(self.1.get())
     }
 
     fn release_held(&self, _: &LocalRecord) -> Result<(), AdmissionError> {
-        unreachable!(
-            "no hold stands in an owner's local record, and a restart releases a standing hold alone"
-        )
+        self.1.set(false);
+        Ok(())
     }
 }
 
@@ -315,11 +316,10 @@ where
         ..mapped_at(cell.reach)
     };
     let _supplied = crate::storage::device::assume_supplies(mapped.kind);
+    let entry = mapped.clone();
     let single = Single {
         mapped,
-        admit: Box::new(|_| {
-            unreachable!("an owner of single reach restarts, and only a fresh sequence admits")
-        }),
+        admit: Box::new(move |_| Ok(admission_of(entry.clone()))),
     };
     let connect = Admitted(move |_| connect().map(|(disk, pair)| (disk, pair, compared())));
     let device = (connect, Some(single), control);

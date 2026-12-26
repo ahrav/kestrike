@@ -490,7 +490,7 @@ fn a_request_count_past_one_peers_allowance_is_refused_before_any_draw() {
 }
 
 #[test]
-fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_39_41_to_74_80_to_90_95_to_108_110_and_118_to_120()
+fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_39_41_to_74_80_to_90_95_to_108_110_and_118_to_121()
  {
     let codes: Vec<u8> = Plant::ALL.iter().map(|plant| plant.code()).collect();
     assert_eq!(
@@ -500,14 +500,14 @@ fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_39_41_to_74_80_to_9
             72, 51, 52, 53, 54, 55, 56, 57, 58, 59, 41, 42, 43, 44, 96, 119, 118, 97, 98, 99, 100,
             101, 102, 103, 104, 110, 105, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 46, 47, 48, 49,
             60, 61, 62, 63, 64, 65, 66, 67, 73, 74, 27, 28, 29, 80, 81, 82, 83, 84, 85, 86, 87, 88,
-            89, 106, 90, 107, 108, 120
+            89, 106, 90, 107, 108, 120, 121
         ]
     );
     let identities: BTreeSet<String> = (Plant::ALL.iter())
         .map(|plant| Config::six(1).hostile(*plant, 0).identity())
         .chain([Config::six(1).identity()])
         .collect();
-    assert_eq!(identities.len(), 92);
+    assert_eq!(identities.len(), 93);
 }
 
 #[test]
@@ -3030,7 +3030,7 @@ fn a_restart_that_unwinds_inside_recover_fails_the_incarnation() {
     let log = crate::storage::store::sim::MemLog::default();
     let mut client =
         crate::storage::store::Client::open(store, log).expect("a host's store client");
-    let mut local = owners::OwnerLocal(Stored(cell.local.0.clone()));
+    let mut local = owners::OwnerLocal(Stored(cell.local.0.clone()), cell.hold.clone());
     let mut plane = crate::failover::fresh::tests::plane();
     let mut refusals = crate::failover::fresh::Refusals::default();
     let _ = owners::incarnate(

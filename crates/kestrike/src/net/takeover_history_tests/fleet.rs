@@ -144,6 +144,7 @@ pub(crate) mod handoff;
 pub(crate) mod handoff_faults;
 pub(crate) mod held_attach;
 pub(crate) mod hosts;
+pub(crate) mod lost;
 pub(crate) mod oracles;
 pub(crate) mod owners;
 pub(crate) mod plane;
@@ -179,6 +180,8 @@ mod held_attach_tests;
 mod hold_tests;
 #[cfg(test)]
 mod host_tests;
+#[cfg(test)]
+mod lost_tests;
 #[cfg(test)]
 mod owner_tests;
 #[cfg(test)]
@@ -559,10 +562,11 @@ pub(crate) enum Plant {
     ReusedIncarnation,
     /// `Fleet::rise` withholds the renewal handle at the start of each tenure of the single-reach shard at the index.
     RenewalWithheld,
+    UnprovedMove,
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 91] = [
+    pub(crate) const ALL: [Self; 92] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -654,6 +658,7 @@ impl Plant {
         Self::EarlyStart,
         Self::ReusedIncarnation,
         Self::RenewalWithheld,
+        Self::UnprovedMove,
     ];
 
     /// `Config::identity` encodes the hostile profile with the plant code.
@@ -750,6 +755,7 @@ impl Plant {
             Self::EarlyStart => 107,
             Self::ReusedIncarnation => 108,
             Self::RenewalWithheld => 120,
+            Self::UnprovedMove => 121,
         }
     }
 }
@@ -1008,6 +1014,10 @@ impl Config {
         };
         config.shape.reconcilers = 1;
         config
+    }
+
+    pub(crate) fn single_loss(root: u64, case: lost::Case) -> Self {
+        Self::repair(root, Scenario::SingleLoss(case))
     }
 
     pub(crate) fn settle(root: u64) -> Self {
@@ -3018,6 +3028,9 @@ struct Cell {
     /// whose process ran no sequence holds none.
     recovery: std::cell::RefCell<Vec<(Host, crate::failover::report::RecoveryStatus)>>,
     unheld: std::cell::RefCell<Vec<(Host, crate::host::link::Status)>>,
+    hold: owners::Hold,
+    displaced: Option<crate::storage::device::sim::Media>,
+    recorded: Option<crate::storage::device::sim::Media>,
 }
 
 /// How a scenario seeds one shard: with or without its named standby, and with a third attached host.
@@ -3182,6 +3195,8 @@ impl Cell {
                 *record = rekey(&mut volume, *member);
             }
         }
+        volume.shard =
+            (seed.keyed && seed.reach != records::Reach::Shared).then_some(placement.shard);
         restart_tests::seed(store, record, volume);
         fence_page_zero_of(store, placement.shard, record.generation.get());
         let reservation = holds_registered(own.pair(), &[]);
@@ -3255,6 +3270,9 @@ impl Cell {
             attempts: Vec::new(),
             recovery: std::cell::RefCell::default(),
             unheld: std::cell::RefCell::default(),
+            hold: owners::Hold::default(),
+            displaced: None,
+            recorded: None,
         }
     }
 
@@ -4343,6 +4361,7 @@ struct Fleet<'c> {
     waves: waves::Waves,
     alarms: alarms::AlarmLog,
     sealers: alarms::Sealers,
+    disks: Vec<lost::Disk>,
 }
 
 /// Each tenure's grounds and pools, by the member whose load takes them.
@@ -4569,6 +4588,7 @@ impl<'c> Fleet<'c> {
             down_detached: false,
             alarms: Default::default(),
             sealers: Default::default(),
+            disks: config.scenario.disks(),
         };
         if config.scenario == Scenario::Cycles {
             let roster = roster::Roster::of(config);
@@ -4919,9 +4939,7 @@ impl<'c> Fleet<'c> {
         let lost = &self.volumes.lost;
         let kept = |shard: &crate::net::ownership::Shard| !lost.contains(&shard.get());
         let lost_shards: BTreeSet<u32> = lost.iter().copied().collect();
-        let made = (self.volumes.created.iter())
-            .filter(|(shard, _)| lost_shards.contains(shard))
-            .count();
+        let made: usize = lost_shards.iter().map(|&shard| self.made_for(shard)).sum();
         // The store's flip log counts commits, so a lost shard is excused one flip for each commit of its record
         // that changed the generation.
         let flipped: usize = (lost_shards.iter())
@@ -4958,8 +4976,7 @@ impl<'c> Fleet<'c> {
             let generation =
                 |record: Option<&ShardRecord>| record.map_or(0, |r| r.generation.get());
             let rise = generation(history.last()) - generation(history.first());
-            let created = self.volumes.created.iter();
-            (rise, created.filter(|(of, _)| *of == shard).count())
+            (rise, self.made_for(shard))
         })
         .collect()
     }
@@ -5699,7 +5716,7 @@ impl<'c> Fleet<'c> {
             return Ok(None);
         }
         let (member, pair) = (cell.placement.owner, cell.pair);
-        let mut local = owners::OwnerLocal(Stored(cell.local.0.clone()));
+        let mut local = owners::OwnerLocal(Stored(cell.local.0.clone()), cell.hold.clone());
         let mut client = crate::storage::store_tests::client(&self.store);
         let mut plane = crate::failover::fresh::tests::plane();
         let mut refusals = crate::failover::fresh::Refusals::default();

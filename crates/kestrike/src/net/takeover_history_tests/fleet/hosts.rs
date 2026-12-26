@@ -315,6 +315,7 @@ pub(crate) enum Scenario {
     SupervisedKill,
     /// The `HeldRing` witness requires another host to take over each shard in [`RING`] by round [`RING_ROUNDS`].
     HeldRing,
+    SingleLoss(super::lost::Case),
 }
 
 /// The rounds H0 of [`Scenario::ZonePaused`] runs after its pause heals before its zone stops.
@@ -524,6 +525,7 @@ impl Scenario {
             Self::SupervisedKill => 53,
             Self::ImpairedReread => 54,
             Self::HeldRing => 55,
+            Self::SingleLoss(_) => 68,
         };
         let cell = match self {
             Self::Crash(cell) => cell.code(),
@@ -538,6 +540,7 @@ impl Scenario {
             Self::Successive(cell) => cell.code(),
             Self::EarlierFormat { warm } => u8::from(warm),
             Self::ColdFallback(cell) => cell as u8,
+            Self::SingleLoss(case) => case.code(),
             _ => 0,
         };
         [code, cell]
@@ -758,7 +761,15 @@ impl Scenario {
         match (self, at) {
             (Self::Reaches, 0) => Reach::Instance,
             (Self::Reaches, 1) => Reach::Attached,
+            (Self::SingleLoss(case), at) => case.reach(at),
             _ => Reach::Shared,
+        }
+    }
+
+    pub(super) fn disks(self) -> Vec<super::lost::Disk> {
+        match self {
+            Self::SingleLoss(case) => case.disks(),
+            _ => Vec::new(),
         }
     }
 
@@ -1084,6 +1095,7 @@ impl Scenario {
                 script
             }
             Self::SlotMoved => vec![crash(vec![0], Trigger::When(booted))],
+            Self::SingleLoss(case) => case.script(),
             Self::StandbyLoss => {
                 let mut script = vec![crash(vec![5], Trigger::When(booted))];
                 if let Some(member) = super::held_attach::second() {
@@ -3010,7 +3022,9 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     if stall_only && let Some((shard, _)) = unrowed {
         return Err(Verdict::Fail(HEALTHY_MOVED, moves(shard.get(), None)));
     }
-    let attempts: usize = (volumes.lost.iter())
+    let shared = |shard: &&u32| scenario.reach(**shard as usize - 1) == Reach::Shared;
+    let provided_for = volumes.lost.iter().filter(shared).count();
+    let attempts: usize = (volumes.lost.iter().filter(shared))
         .filter_map(|&shard| {
             let at = (shard as usize).checked_sub(1)?;
             report.evidence.receipts.get(at)?.as_ref()
@@ -3018,7 +3032,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         .map(|receipt| receipt.attempt as usize)
         .sum();
     let tokens: BTreeSet<&String> = volumes.provided.iter().map(|(token, _)| token).collect();
-    if volumes.made > volumes.lost.len().max(attempts) || tokens.len() < volumes.provided.len() {
+    if volumes.made > provided_for.max(attempts) || tokens.len() < volumes.provided.len() {
         let at = format!("{} volumes for {} lost", volumes.made, volumes.lost.len());
         return Err(Verdict::Fail(SECOND_VOLUME, at));
     }
@@ -3026,7 +3040,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         let Phase::Created(volume) = receipt.phase else {
             return false;
         };
-        !volumes.provided.contains(&(receipt.token(), volume))
+        receipt.judged.is_none() && !volumes.provided.contains(&(receipt.token(), volume))
     });
     if let Some(receipt) = unprovided {
         let at = format!("shard {}", receipt.request.shard.get());
@@ -3412,6 +3426,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             ),
         ],
         Scenario::LostAlone => replaced,
+        Scenario::SingleLoss(case) => super::lost::witnesses(report, case),
         Scenario::Correlated => {
             let mut witnesses = replaced;
             witnesses.push((volumes.latched == 1, HOLD_LATCHED));
@@ -4604,13 +4619,13 @@ impl<'c> Fleet<'c> {
             // not reach the loop, which keeps the host's earlier report.
             let forged = (self.forging.iter()).position(|&of| of == member);
             let mut bytes = bytes;
-            let mut delivered = true;
+            let mut delivered = !self.cut_off(member);
             if let Some(index) = forged {
                 self.forging.swap_remove(index);
                 // The plant changes the run only where a zone double would take the altered report.
                 let undelivered = self.config.planted_at(Plant::ForgeUndelivered, member);
                 self.planted |= undelivered && self.double(zone).is_some();
-                delivered = !undelivered;
+                delivered &= !undelivered;
                 if let Some(last) = bytes.last_mut() {
                     *last ^= 1;
                 }
@@ -5205,6 +5220,7 @@ impl<'c> Fleet<'c> {
                 | Effect::Crash(member)
                 | Effect::Return(member)
                 | Effect::Resume(member)
+                | Effect::EndInstance(member, _)
                     if member >= members =>
                 {
                     unreachable!("`Scenario::episodes` scopes every crash and pause to hosts")
@@ -5268,11 +5284,19 @@ impl<'c> Fleet<'c> {
                 Effect::Crash(member) if self.hosts[member].up == Up::Down => {}
                 Effect::Crash(member) => {
                     crashed = true;
+                    self.sweep_instance(live, member)?;
                     // The drawn cycles count each host crash here and read its window where the tenures drop.
                     self.cycles.crashes += u32::from(self.config.scenario == Scenario::Cycles);
                     lost.extend(self.lose_host(live, member, Up::Down)?);
                     self.ended_boot(member);
                 }
+                Effect::EndInstance(member, true) => {
+                    crashed |= self.hosts[member].up != Up::Down;
+                    lost.extend(self.end_instance(live, member)?);
+                }
+                Effect::EndInstance(member, false) => self.unlist_instance(member),
+                Effect::ListDisk(disk) => self.disks[disk].listed = true,
+                Effect::SwapDisk(at, on) => self.swap_disk(live, at, on)?,
                 Effect::Return(member) => {
                     returned = true;
                     self.boot_host(member);
@@ -6516,7 +6540,7 @@ impl<'c> Fleet<'c> {
                 self.takeover_blockers
                     .push((self.log.takeovers.len(), blocker.clone()));
                 self.log.takeovers.push(attempt(Some(blocker)));
-                let mut local = super::owners::OwnerLocal(local);
+                let mut local = super::owners::OwnerLocal(local, self.cells[at].hold.clone());
                 let mut plane = crate::failover::fresh::tests::plane();
                 let mut refusals = crate::failover::fresh::Refusals::default();
                 let sources = (&mut local, &mut plane, &mut refusals);

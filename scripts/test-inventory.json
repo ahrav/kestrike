@@ -5603,7 +5603,7 @@
             "net::takeover_history_tests::fleet::tests::each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun",
             "net::takeover_history_tests::fleet::tests::each_placement_takes_a_least_loaded_owner_and_a_standby_outside_its_partition",
             "net::takeover_history_tests::fleet::tests::each_sweep_refuses_a_run_that_stops_before_it_runs",
-            "net::takeover_history_tests::fleet::tests::fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_39_41_to_74_80_to_90_95_to_108_110_and_118_to_120",
+            "net::takeover_history_tests::fleet::tests::fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_39_41_to_74_80_to_90_95_to_108_110_and_118_to_121",
             "net::takeover_history_tests::fleet::tests::hosts_that_own_several_shards_in_two_zones_restart_them_warm",
             "net::takeover_history_tests::fleet::tests::one_identity_and_its_recorded_choices_replay_to_an_equal_report",
             "net::takeover_history_tests::fleet::tests::six_hosts_restart_six_shards_warm_with_no_takeover",

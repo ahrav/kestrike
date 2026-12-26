@@ -18,7 +18,7 @@ use crate::failover::planned::REQUEST_LEN;
 use crate::failover::planned::RequestKey;
 use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::records::{
-    Host, Layout, Namespace, Record, ShardRecord, VolumeId, VolumeRecord,
+    Host, Layout, Namespace, Reach, Record, ShardRecord, VolumeId, VolumeRecord,
 };
 use crate::failover::report::ReportKey;
 use crate::failover::standbys::{Census, Need, Refusal, Zone, need};
@@ -1369,7 +1369,7 @@ pub(super) fn zone_double(fleet: &Fleet<'_>, zone: Zone) -> ZoneDouble {
     for cell in fleet
         .cells
         .iter()
-        .filter(|cell| cell.placement.zone == zone)
+        .filter(|cell| cell.placement.zone == zone && cell.reach != Reach::Instance)
     {
         let condition = VolumeCondition {
             state: ListedVolumeState::InUse,
@@ -1821,7 +1821,7 @@ impl Fleet<'_> {
                 && volume.enrolled(standby).is_some()
                 && listed.is_some_and(|entry| entry.host == standby)
         });
-        serving && standby
+        serving && (standby || self.cells[at].reach != Reach::Shared)
     }
 
     pub(crate) fn settled_at(&self, live: &super::Live<'_>, at: usize) -> super::oracles::Settled {
@@ -1882,6 +1882,7 @@ impl Fleet<'_> {
         }
         order.extend(ready);
         self.plant_loss();
+        self.plant_move();
         self.plant_settled_write();
         self.plant_settled_call();
         let mut surveyed = Vec::new();
