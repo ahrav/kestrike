@@ -62,6 +62,7 @@ mod tests;
 
 const LOAD: usize = 120;
 const QUEUE: u16 = TABLE_DEPTH + LOAD as u16;
+const LEAST_QUEUE: u32 = 64;
 const LOAD_TOKEN: u64 = 1 << 63;
 const SHARE: HostShare = HostShare {
     bytes: 64 << 20,
@@ -99,12 +100,21 @@ struct Load<'a> {
     admitted: bool,
 }
 
+fn load_under(queue: u32) -> usize {
+    (queue.saturating_sub(u32::from(TABLE_DEPTH)) as usize).min(LOAD)
+}
+
 impl<'a> Load<'a> {
-    fn new(arena: &'a BufferArena<TestPlatform>, bytes: &Range<u64>) -> Result<Self, Refused> {
-        let buffers = (0..LOAD).map(|_| arena.acquire(PoolKind::ReceiveWrite));
+    fn new(
+        arena: &'a BufferArena<TestPlatform>,
+        bytes: &Range<u64>,
+        queue: u32,
+    ) -> Result<Self, Refused> {
+        let reads = load_under(queue);
+        let buffers = (0..reads).map(|_| arena.acquire(PoolKind::ReceiveWrite));
         Ok(Self {
             buffers: (buffers.collect::<Result<_, _>>()).map_err(|_| Refused::new("load"))?,
-            flying: vec![false; LOAD],
+            flying: vec![false; reads],
             blocks: bytes.start / IO_UNIT as u64..bytes.end / IO_UNIT as u64,
             draw: SplitMix64::new(0xB007),
             admitted: false,
@@ -202,7 +212,7 @@ impl<'a, D: Disk> Timing<'a, D> {
         if self.span.borrow().rested {
             return;
         }
-        for at in 0..LOAD {
+        for at in 0..load.flying.len() {
             if load.flying[at] {
                 continue;
             }
@@ -379,8 +389,8 @@ impl<'a> Start<'a> for Spdk<'a, '_> {
 
 fn granted<'a, R: Start<'a>>(rig: &mut R, disk: R::Disk) -> Result<R::Disk, Refused> {
     let depth = disk.geometry().queue_depth;
-    if depth < u32::from(QUEUE) {
-        let short = Refused::new(format!("queue {depth} of {QUEUE}"));
+    if depth < LEAST_QUEUE {
+        let short = Refused::new(format!("queue {depth} under {LEAST_QUEUE}"));
         return Err(short.behind(rig.stop_driver(disk)));
     }
     Ok(disk)
@@ -506,9 +516,13 @@ impl<'a, R: Start<'a>> CellRig<'a> for TimingRig<R> {
         storage: &'s Storage<TestPlatform>,
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
-        let load = Load::new(self.arena(), &self.load)?;
         let disk = self.rig.started(&authority)?;
-        let mut disk = Timing::over(granted(&mut self.rig, disk)?, Some(load), R::DRAIN);
+        let disk = granted(&mut self.rig, disk)?;
+        let load = match Load::new(self.arena(), &self.load, disk.geometry().queue_depth) {
+            Ok(load) => load,
+            Err(refused) => return Err(refused.behind(self.rig.stop_driver(disk))),
+        };
+        let mut disk = Timing::over(disk, Some(load), R::DRAIN);
         disk.fails_write = std::mem::take(&mut self.fails_write);
         self.spans.push(Rc::clone(&disk.span));
         let buffer = self.arena().config().pool(PoolKind::Maintenance).buffer_len;
@@ -872,7 +886,7 @@ fn judged(kind: DeviceKind, spans: &[Span]) -> Result<(), String> {
             ),
             (span.failed > 0, "the device failed a timed command"),
             (
-                span.least_load != Some(LOAD),
+                span.least_load != Some(load_under(span.queue)),
                 "a submit met fewer load reads",
             ),
             (span.failed_loads > 0, "a load read failed"),
@@ -994,6 +1008,7 @@ impl Given {
                 "length_ns": span.length.as_nanos() as u64,
                 "throttled_windows": span.throttled,
                 "queue_granted": span.queue,
+                "load": load_under(span.queue),
                 "least_load": span.least_load,
                 "load_reads": span.loads,
                 "failed_loads": span.failed_loads,
@@ -1009,7 +1024,7 @@ impl Given {
             "buffer_bytes": shape.values().buffer_bytes,
             "burst_percent": self.burst,
             "queue_asked": QUEUE,
-            "load": LOAD,
+            "load_asked": LOAD,
             "share_bytes": SHARE.bytes,
             "share_interval_us": SHARE.interval,
             "bound_ns": BOOTSTRAP_COMMAND_BOUND_NS,

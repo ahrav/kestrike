@@ -138,7 +138,7 @@ fn wide(queue_depth: u16) -> (SimDisk, SimControl) {
 }
 
 fn loaded<'a>(disk: SimDisk, arena: &'a BufferArena<TestPlatform>) -> Timing<'a, SimDisk> {
-    let load = Load::new(arena, &(0..1 << 20)).unwrap();
+    let load = Load::new(arena, &(0..1 << 20), u32::from(QUEUE)).unwrap();
     let mut timing = Timing::over(disk, Some(load), DRAIN);
     timing.load.as_mut().unwrap().admitted = true;
     timing
@@ -356,7 +356,7 @@ fn a_lost_or_stalled_device_reaches_the_driver_s_stop_and_keeps_its_buffers_unti
     let free = || arena.report(PoolKind::ReceiveWrite).free;
     let authority = ServingAuthority::fixture();
     let started = |rig: &mut TimingRig<Sim<'_>>| {
-        let load = Load::new(&arena, &(0..1 << 20)).unwrap();
+        let load = Load::new(&arena, &(0..1 << 20), u32::from(QUEUE)).unwrap();
         let mut disk = Timing::over(rig.rig.started(&authority).unwrap(), Some(load), DRAIN);
         disk.load.as_mut().unwrap().admitted = true;
         disk.refill();
@@ -393,31 +393,33 @@ fn a_lost_or_stalled_device_reaches_the_driver_s_stop_and_keeps_its_buffers_unti
 }
 
 #[test]
-fn a_short_queue_grant_is_refused_ahead_of_the_load_and_of_the_first_write() {
+fn the_load_follows_a_short_queue_grant_and_one_under_64_is_refused() {
+    let loads = [63, 64, 96, 127, 128, 256].map(load_under);
+    assert_eq!(loads, [55, 56, 88, 119, 120, 120]);
     simulated((DeviceKind::Nvme, 4096), |rig, (held, shape)| {
         let before = rig.rig.media.borrow().clone();
-        for depth in [120, 127] {
-            rig.rig.grant = Some(depth);
-            let stops = rig.rig.stops;
-            let cut = prepared(rig, held, shape).unwrap_err();
-            assert!(
-                cut.what.contains(&format!("queue {depth} of 128")),
-                "{cut:?}"
-            );
-            assert_eq!(rig.rig.stops, stops + 1);
-        }
+        rig.rig.grant = Some(63);
+        let cut = prepared(rig, held, shape).unwrap_err();
+        assert!(cut.what.contains("queue 63 under 64"), "{cut:?}");
         assert!(*rig.rig.media.borrow() == before);
-        rig.rig.grant = Some(128);
+        rig.rig.grant = Some(96);
         prepared(rig, held, shape).unwrap();
-        rig.rig.grant = Some(127);
+        rig.rig.grant = Some(63);
+        let stops = rig.rig.stops;
         let (spans, verdict) = run(rig, DeviceKind::Nvme, (held, shape));
-        assert!(
-            verdict
-                .as_ref()
-                .is_err_and(|why| why.contains("queue 127 of 128")),
-            "{verdict:?}"
-        );
-        assert_eq!((spans.len(), rig.rig.attached()), (0, false));
+        let short = |why: &String| why.contains("queue 63 under 64");
+        assert!(verdict.as_ref().is_err_and(short), "{verdict:?}");
+        assert_eq!((spans.len(), rig.rig.stops), (0, stops + 1));
+        rig.rig.grant = Some(96);
+        let (spans, verdict) = run(rig, DeviceKind::Nvme, (held, shape));
+        assert_eq!(verdict, Ok(()));
+        let loads: Vec<_> = spans
+            .iter()
+            .map(|span| (span.queue, span.least_load))
+            .collect();
+        assert_eq!(loads, [(96, Some(88)); 4]);
+        let counts: Vec<u64> = spans.iter().map(|span| span.commands).collect();
+        assert_eq!(counts, [8, 28, 66, 13]);
     });
 }
 
@@ -531,6 +533,7 @@ fn passing() -> [Span; 4] {
         commands,
         returned: commands,
         submitted: commands,
+        queue: 128,
         least_load: Some(LOAD),
         area: Some((BlockWrite::Sealed, 512)),
         throttled: 1,
@@ -549,7 +552,7 @@ fn the_verdict_refuses_each_run_outside_the_gate() {
     };
     let none: Fault = |span| (span.commands, span.submitted, span.returned) = (0, 0, 0);
     let (each, ends) = ([0, 1, 2, 3].as_slice(), [0, 3].as_slice());
-    let faults: [(&str, &[usize], Fault); 14] = [
+    let faults: [(&str, &[usize], Fault); 15] = [
         ("another count", ends, counted),
         ("another count", each, none),
         ("differs", each, |span| span.submitted += 1),
@@ -559,6 +562,9 @@ fn the_verdict_refuses_each_run_outside_the_gate() {
             span.least_load = Some(LOAD - 1)
         }),
         ("fewer load reads", each, |span| span.least_load = None),
+        ("fewer load reads", each, |span| {
+            (span.queue, span.least_load) = (96, Some(87))
+        }),
         ("a load read failed", each, |span| span.failed_loads = 1),
         ("no command", each, |span| span.stale = 1),
         ("throttled", &[1, 2], |span| span.throttled = 0),
@@ -676,6 +682,7 @@ fn a_run_s_record_states_the_run_and_each_attach_s_own_figure() {
             "length_ns": 20 + at,
             "throttled_windows": 30 + at,
             "queue_granted": 40 + at,
+            "load": 32 + at,
             "least_load": 50 + at,
             "load_reads": 60 + at,
             "failed_loads": 70 + at,
@@ -695,7 +702,7 @@ fn a_run_s_record_states_the_run_and_each_attach_s_own_figure() {
         "buffer_bytes": 262_144,
         "burst_percent": 95.5,
         "queue_asked": 128,
-        "load": 120,
+        "load_asked": 120,
         "share_bytes": 67_108_864,
         "share_interval_us": 1_000_000,
         "bound_ns": 30_000_000_000_u64,
