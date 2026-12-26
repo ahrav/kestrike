@@ -11504,29 +11504,40 @@ fn a_fill_whose_watcher_first_sees_the_record_behind_the_limit_of_its_wait_print
 }
 
 /// The watcher takes the fill's word for a record that it relays and for nothing else: a turn that finds no record
-/// leaves the word open, so an error of a call can still close it ahead of a record that comes later.
+/// leaves the word open, so an error of a call can still close it ahead of a record that comes later. A fill that
+/// ended with its word open closed it, so the watcher's last turn prints no line for a record that stands by then.
 #[test]
-fn a_watcher_that_finds_no_record_leaves_the_fill_s_word_open_and_one_that_relays_a_record_takes_it()
+fn a_watcher_takes_the_fill_s_word_for_a_record_it_relays_alone_and_relays_none_behind_the_fill_s_end()
  {
-    let cycle = Cycle::new();
-    let (instant, dir) = (Instant::PayloadWrite, cycle.dir());
-    let (asked, sent, done) = (
-        AtomicU64::new(0),
-        AtomicBool::new(true),
-        AtomicBool::new(true),
-    );
-    let (word, limit) = (std::sync::OnceLock::new(), std::sync::OnceLock::new());
-    let last_turn = || {
-        let mut out = Vec::new();
-        let (asks, ends) = ((&asked, &sent), (&done, &word, &limit));
-        let of = (instant, Some(SESSION));
-        let relayed = watched((dir, cycle.base(), 1), of, asks, ends, &mut out);
-        (relayed, out.is_empty(), word.get().is_none())
-    };
-    assert_eq!(last_turn(), (Ok(false), true, true), "no record stands");
-    let record = held_record(instant.word(), (1, 0), &[]);
-    state::publish(dir, &record_name("instant", 1), line(&record).as_bytes()).unwrap();
-    assert_eq!(last_turn(), (Ok(true), false, false), "the record stands");
+    for ended in [false, true] {
+        let cycle = Cycle::new();
+        let (instant, dir) = (Instant::PayloadWrite, cycle.dir());
+        let (asked, sent, done) = (
+            AtomicU64::new(0),
+            AtomicBool::new(true),
+            AtomicBool::new(true),
+        );
+        let (word, limit) = (std::sync::OnceLock::new(), std::sync::OnceLock::new());
+        let last_turn = || {
+            let mut out = Vec::new();
+            let (asks, ends) = ((&asked, &sent), (&done, &word, &limit));
+            let of = (instant, Some(SESSION));
+            let relayed = watched((dir, cycle.base(), 1), of, asks, ends, &mut out);
+            (relayed, out.is_empty(), word.get().is_none())
+        };
+        assert_eq!(last_turn(), (Ok(false), true, true), "no record stands");
+        let record = held_record(instant.word(), (1, 0), &[]);
+        let name = record_name("instant", 1);
+        state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+        if ended {
+            drop(super::crash::Ended(&done, &word));
+        }
+        assert_eq!(
+            last_turn(),
+            (Ok(!ended), ended, false),
+            "the record stands, and the fill ended ahead of it: {ended}"
+        );
+    }
 }
 
 /// A connection that runs `ahead` before its first call and notes how that call went in `first`: whether the

@@ -23,9 +23,10 @@
 //!   unchanged, in the order they were asked.
 //! - INSTANT-IN-FLIGHT: the watcher of `fill` prints the instant only where it took [`Noted::word`]. It takes the
 //!   word only behind a request of an act that the fill wrote whole, for a record that it read inside the limit of
-//!   the fill's wait for the relay. The first error that the fill reads from a call and the end of that wait each
-//!   close the word where it is open, and it is set once. A connection vouches for the whole write where it runs
-//!   the hook of [`Call::called`] behind that write alone, as the cell's does.
+//!   the fill's wait for the relay. The first error that the fill reads from a call and the fill's own end, at
+//!   the end of that wait or ahead of it, each close the word where it is open, and it is set once. A connection
+//!   vouches for the whole write where it runs the hook of [`Call::called`] behind that write alone, as the
+//!   cell's does.
 //! - ROW-BEHIND-ACK: the stream of `fill` and the refills of `reuse` append a ledger row only behind the owner's
 //!   acknowledgment under the open record's session. `reuse` and `check`, whose cell's check refills a key
 //!   that missed, each exit 2 ahead of their connection where the session of the last start's open wrote an
@@ -255,7 +256,7 @@ fn answer(
 pub(super) enum Word {
     /// The watcher took the word ahead of its first line: a call's error that finds it taken can be the cut.
     Taken,
-    /// A call ended in an error, or the fill's wait for the relay ended: the watcher prints no line.
+    /// A call ended in an error, or the fill ended: the watcher prints no line.
     Closed,
 }
 
@@ -265,8 +266,8 @@ pub(super) enum Word {
 /// connection runs the hook of a call. The cell's connection runs it behind a request that it wrote whole and
 /// ahead of the wait for that request's reply, so there `sent` says that the first request of an act was written.
 /// `word` is set once: the fill's watcher takes it ahead of its first write of a line, [`Relay`] closes it where
-/// a call ends in an error, and the fill closes it where its wait for the relay ends. The fill raises `lost` on
-/// the watcher's thread where the watcher ended with an error, behind which no relay can follow.
+/// a call ends in an error, and [`Ended`] closes it where the fill ends. The fill raises `lost` on the watcher's
+/// thread where the watcher ended with an error, behind which no relay can follow.
 pub(super) struct Noted<C> {
     call: RefCell<Option<C>>,
     under: RefCell<Option<(Pattern, Option<u64>)>>,
@@ -362,11 +363,13 @@ fn unanswered(error: &str) -> bool {
     texts.contains(&error) || error.starts_with("the channel: ")
 }
 
-/// `Ended` raises its flag at its drop, so the watcher of a fill ends also where the fill's scope unwinds.
-struct Ended<'f>(&'f AtomicBool);
+/// `Ended` ends the watcher of a fill at its drop, also where the fill's scope unwinds: it closes the fill's word
+/// where that is open and then raises its flag, so the watcher's last read relays nothing.
+pub(super) struct Ended<'f>(pub(super) &'f AtomicBool, pub(super) &'f OnceLock<Word>);
 
 impl Drop for Ended<'_> {
     fn drop(&mut self) {
+        let _ = self.1.set(Word::Closed);
         self.0.store(true, Ordering::Release);
     }
 }
@@ -383,7 +386,7 @@ impl Drop for Ended<'_> {
 /// It returns `Ok(false)` with no line written when `done` is raised while `sent` is unset: the fill wrote no
 /// request of an act whole, whatever record stands for its start. It returns `Ok(false)` with no line written as
 /// well where it read a matching record behind the limit, and where that record finds `word` closed: by a call's
-/// error, or by the end of the fill's wait.
+/// error, or by the fill's end.
 ///
 /// # Errors
 ///
@@ -584,10 +587,12 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// otherwise: also behind a relayed instant for another error of a call, such as a reply under another session
 /// or a clock that cannot be read, and where the owner's record is refused or stands under another session, the
 /// streaming ask could not be published, the relay's line cannot be written or the watcher ended in a panic.
-/// Where a call's error, or the end of the wait for the relay at its limit, closes the word ahead of the watcher's
-/// take, it exits 1 and neither line follows, whatever record the watcher sees afterwards. That limit bounds the
-/// watcher's read of the record as well, and it bounds no write of the two lines: a standard output that takes no
-/// byte holds the fill at its join of the watcher.
+/// Where a call's error or the fill's own end closes the word ahead of the watcher's take, it exits 1 and neither
+/// line follows, whatever record the watcher sees afterwards. The fill ends where its wait for the relay reaches
+/// its limit, and at an act that failed though its call returned a reply, such as a refused act or an
+/// acknowledged one whose row cannot be written. That limit bounds the watcher's read of the record as well, and
+/// it bounds no write of the two lines: a standard output that takes no byte holds the fill at its join of the
+/// watcher.
 /// It exits 1 as well where the system gives the watcher no thread: the fill then ends ahead of the standing
 /// fill, connects to no owner and sends no act of the pattern.
 /// The call's error is told on the error stream in the channel's own words, so a reader of the fill's output
@@ -740,7 +745,7 @@ pub(super) fn filling_with<C: Call>(
         Ok(Relay { noted: &noted, ask })
     };
     let (standing, behind, relayed) = std::thread::scope(|threads| {
-        let ended = Ended(done);
+        let ended = Ended(done, word);
         let watcher = (given.instant).map(|instant| {
             let (asks, ends) = ((asking, sent), (done, word, limit));
             Box::new(move || {
@@ -778,7 +783,6 @@ pub(super) fn filling_with<C: Call>(
             while !watcher.is_finished() && inside(clock(), limit_us) {
                 std::thread::sleep(WATCH);
             }
-            let _ = noted.word.set(Word::Closed);
         }
         drop(ended);
         let relayed = watcher.map_or(Ok(false), |watcher| {
