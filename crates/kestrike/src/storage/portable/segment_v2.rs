@@ -920,10 +920,6 @@ pub struct StartClock {
 }
 
 impl StartClock {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the start's reader takes the five inputs of `SegmentV2::open` with its wait's bound and width"
-    )]
     pub fn new(
         segment: &Path,
         marker: &Path,
