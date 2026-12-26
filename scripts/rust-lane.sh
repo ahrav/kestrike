@@ -169,13 +169,16 @@ esac
 # The `kani` and `kani-compare` lanes and their provisioning child `kani-toolchain` enable `noclobber` before the
 # script installs the stop handler's trap.
 # With `noclobber`, Bash rejects `>` when the destination is a regular file or a symlink to one.
-# Each of the two lanes owns `$EVIDENCE/summary.md` when `GITHUB_STEP_SUMMARY` defaults to that path or names it
-# explicitly. `fail` replaces an owned summary; child processes inherit `GITHUB_STEP_SUMMARY=/dev/null`.
+# The `kani`, `kani-compare` and `rc11` lanes own `$EVIDENCE/summary.md` when `GITHUB_STEP_SUMMARY` defaults to
+# that path or names it explicitly. `fail` replaces an owned summary; child processes inherit
+# `GITHUB_STEP_SUMMARY=/dev/null`.
 OWN_SUMMARY=
 case ${1:-} in
-  kani | kani-compare | kani-toolchain)
-    set -o noclobber
-    if [ "$1" != kani-toolchain ] && [ "${GITHUB_STEP_SUMMARY:-$EVIDENCE/summary.md}" = "$EVIDENCE/summary.md" ]; then
+  kani | kani-compare | kani-toolchain) set -o noclobber ;;
+esac
+case ${1:-} in
+  kani | kani-compare | rc11)
+    if [ "${GITHUB_STEP_SUMMARY:-$EVIDENCE/summary.md}" = "$EVIDENCE/summary.md" ]; then
       OWN_SUMMARY=$EVIDENCE/summary.md
       export GITHUB_STEP_SUMMARY=/dev/null
     fi
@@ -189,6 +192,7 @@ esac
 REGISTRY_TESTS=4
 # The simulation worker's protocol contract case, which the workspace lane runs under cfg(protocol_contract).
 CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
+readonly CONTRACT_CASE
 # The owner binary's lab cases, which the workspace lane runs in its lab step, under the lab cfg: the cases of
 # its lab module and, behind them, the cases of its word `run`.
 LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment
@@ -213,7 +217,29 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::the_usage_text_and_the_statuses_are_one_table
   run::tests::the_one_command_line_reads_into_its_words_and_every_other_reads_as_none
   run::tests::a_command_line_of_another_form_ends_with_the_usage_and_status_2
-  run::tests::a_refused_configuration_or_key_file_ends_with_status_2_and_an_accepted_one_ends_the_word_with_status_1
+  run::tests::a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owner_lock
+  run::tests::a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted
+  run::tests::a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up
+  run::tests::the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_mark_it_cannot_judge
+  run::tests::the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_the_boot_s_next_start
+  run::tests::a_start_leaves_a_device_in_reach_unless_it_ended_ahead_of_the_environment_or_its_stops_are_proven
+  run::tests::the_bring_up_s_end_or_its_unwind_is_read_into_a_kept_or_a_released_custody
+  run::tests::a_start_takes_an_assignment_that_permits_a_format_and_refuses_one_that_expects_content
+  run::tests::the_lab_configuration_s_largest_object_rests_in_one_extent
+  run::tests::an_exit_ends_the_run_by_its_label_and_a_park_by_its_own_end
+  run::tests::an_incarnation_ends_by_its_exit_by_a_store_cycle_s_end_or_as_a_waiting_role
+  run::tests::a_run_reads_its_cycle_as_whole_only_behind_a_returned_client_and_exits_that_did_not_unwind
+  run::tests::a_park_ahead_of_every_stop_ends_a_standby_s_wait_and_one_behind_the_stop_waits_its_period
+  run::tests::the_turn_clock_goes_on_behind_a_suspend_and_a_failed_clock_steps_on_and_owns_the_stop_it_raised
+  run::tests::no_lane_starts_behind_a_client_whose_own_tally_names_an_end_of_the_cycle
+  run::tests::a_run_s_end_returns_behind_the_write_of_each_line_its_handoffs_took
+  run::tests::a_line_that_fails_in_its_drain_behind_the_run_s_last_line_is_named_on_standard_error
+  run::tests::an_unwritten_line_takes_the_status_of_every_end_but_a_short_start_a_mark_and_a_cycle_s_end
+  run::tests::a_run_whose_standard_output_is_an_unread_pipe_ends_on_its_stop_request_with_its_status
+  run::tests::a_run_whose_standard_output_is_a_file_at_its_size_limit_ends_with_the_unwritten_status
+  run::tests::a_panic_s_place_and_message_are_kept_as_one_line
+  run::tests::a_kept_process_s_line_and_a_run_s_end_each_name_the_panic_the_process_kept
+  run::tests::a_stop_request_inside_the_run_s_end_ends_no_process_and_the_run_returns_its_status
   run::tests::a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal)
 # The kernel crate's documentation cases under the lab cfg, which the workspace lane runs in its lab step: the
 # `compile_fail` blocks of the lab client, of the stop guard and of the lab door. Each entry is the head of a
@@ -228,6 +254,7 @@ LIBRARY_TREE_PEAK_MIB=7168
 # The workspace lane requires a separate receipt row for each matched process to verify its peak resident memory
 # against `LIBRARY_PEAK_MIB`.
 UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+' 'failover_unit-[0-9a-f]+' 'storage_unit-[0-9a-f]+' 'cell_unit-[0-9a-f]+')
+readonly LIBRARY_PEAK_MIB LIBRARY_TREE_PEAK_MIB UNIT_TEST_PROCESSES
 # The bound on the peak resident memory of the largest process of one of the workspace lane's build steps, in MiB,
 # where the lane builds on two Cargo jobs, the count the workflow gives the lane's step. That process is the
 # compiler of a test target that holds Kestrike's whole module tree or of the tools crate's library test target,
@@ -291,6 +318,7 @@ MOUNT_CASE=(
   bind::authority_mounts_tests::both_checks_refuse_a_locked_disk_state_directory_that_a_tmpfs_is_mounted_over
   bind::authority_mounts_tests::a_mount_during_a_fresh_activation_or_a_refusal_s_handling_changes_no_verdict_and_no_record
 )
+readonly MOUNT_CASE
 # QUINT_UNCHECKED is nonempty from the start of a Quint lane until `quint` has checked EVIDENCE. A nonempty
 # QUINT_UNCHECKED keeps EVIDENCE read-only for the lane, including its failure and signal handlers.
 # QUINT_PHYSICAL is the physical path of EVIDENCE for a Quint lane: the deepest existing entry, resolved, and
@@ -501,6 +529,7 @@ case ${1:-} in
   quint) ;;
   rc11)
     EARLIER=("$RECORD" receipt.json credit.json failure.txt exit.txt)
+    [ -z "$OWN_SUMMARY" ] || EARLIER+=(summary.md)
     for set in "${RC11_SETS[@]:1}"; do
       if [ -L "$EVIDENCE/$set" ]; then
         LINKED_SET=$set
@@ -642,6 +671,9 @@ step() {
     else
       tail -n 40 "/proc/self/fd/$log" || echo "$name: the lane could not read the log it opened"
     fi
+    case " $* " in
+      *" PEAK_RSS_RECORD=$EVIDENCE/$name-peak.txt "*) compiler_bound --failed "$name" ;;
+    esac
     fail "$name failed; see $name.txt in the evidence"
   }
   exec {log}>&-
@@ -951,6 +983,7 @@ unheld_kept() {
 
 peak_bound() {
   local process verdict
+  [ "${#UNIT_TEST_PROCESSES[@]}" -gt 0 ] || fail "scripts/rust-lane.sh lists no test process in UNIT_TEST_PROCESSES"
   for process in "${UNIT_TEST_PROCESSES[@]}"; do
     verdict=$(bash scripts/tool.sh peak-rss own "$EVIDENCE/peak-rss.txt" "$process" "$LIBRARY_PEAK_MIB" \
       "$LIBRARY_TREE_PEAK_MIB") || fail "$verdict"
@@ -966,19 +999,22 @@ peak_bound() {
 # jobs, so the lane states the figure beside the count and goes on. A step that found its units built compiled
 # nothing, and its figure is Cargo's own.
 compiler_bound() {
-  local name verdict
+  local name verdict failed= limited=()
+  [ "${1-}" != --failed ] || { failed=1 && shift && limited=(timeout 30s); }
   for name in "$@"; do
-    if verdict=$(bash scripts/tool.sh peak-rss check "$EVIDENCE/$name-peak.txt" cargo "$COMPILER_PEAK_MIB" \
+    if verdict=$("${limited[@]}" bash scripts/tool.sh peak-rss check "$EVIDENCE/$name-peak.txt" cargo "$COMPILER_PEAK_MIB" \
       "the largest process of the $name step,"); then
       :
+    elif [ -n "$failed" ] && [ -z "$verdict" ]; then
+      verdict="the peak record of the $name step gave no verdict inside 30 s"
     elif [ "${CARGO_BUILD_JOBS:-}" = 2 ]; then
       [[ $verdict != *' above its bound of '* ]] || verdict="$verdict; $COMPILER_REMEDY"
-      fail "$verdict"
+      [ -n "$failed" ] || fail "$verdict"
     else
       verdict="$verdict; the bound is judged on two Cargo jobs, and this build ran on ${CARGO_BUILD_JOBS:-a count Cargo chose}"
     fi
     echo "$verdict"
-    summary "- $verdict"
+    [ -n "$failed" ] || summary "- $verdict"
   done
 }
 
@@ -2077,8 +2113,8 @@ rc11() {
     done
   done
   cd "$root"
-  lock_check
-  for set in "${RC11_SETS[@]}"; do
+  for set in "${RC11_SETS[@]:1}" "${RC11_SETS[0]}"; do
+    lock_check
     held=$EVIDENCE name=RC11 chosen=()
     [ "$set" = "${RC11_SETS[0]}" ] || held=$EVIDENCE/$set name=$set chosen=(--set "$set")
     code=0

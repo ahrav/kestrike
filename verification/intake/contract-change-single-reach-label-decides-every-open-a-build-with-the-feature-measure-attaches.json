@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-single-reach-label-decides-every-open-a-build-with-the-feature-measure-attaches",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of single-reach-label-decides-every-open in verification/obligations.json; no code, test, rule text, model or linked item changes. The clause said that no build outside tests attaches a single-reach kind. assume_label of crates/kestrike/src/storage/device/acceptance.rs and the predicate assumed compile in their selecting form under any(test, feature = \"measure\"), and the kinds subcommands of the measure binary select a kind's label through assume_label (crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding/kinds.rs), so a build with the feature measure and without test reads S4 of a selected single-reach kind as the label at open and attaches it. The clause now reads that no build outside tests and without the feature measure attaches a single-reach kind. The entry of 2026-12-22 on assume_label in docs/DECISIONS.md states the same of the two predicates. The clause ahead of it, on S4 outside the test build's assumed supplies, keeps its words. It leaves a build with the feature measure out: there a kind that assume_label selects reads S4 as the label at open. Rows of verification/invariants/ledger.json quote it.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-label-decides-every-open",
+    "reason": "The record's invariant states which builds can attach a single-reach kind as the cfg predicates of acceptance.rs give it: the selecting forms of assume_label and assumed stand under any(test, feature = \"measure\"), a build with neither compiles assumed as constant false, and a constant assertion of that file holds the constant form to false for each kind. The clause rests on a reading of those predicates and of the one call of assume_label in kinds.rs, which the case of kinds_tests.rs that counts the call holds at one. No case of the record builds with the feature measure and without test, so no case attaches a single-reach kind in such a build."
+  }
+}

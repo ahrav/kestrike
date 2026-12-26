@@ -18,6 +18,11 @@ const FIELDS: [&str; 8] = [
 
 const NEEDS_FIELDS: &str = "needs the fields ['id', 'property', 'transition', 'invariant', 'job', 'tests', 'controls', 'reference']";
 
+/// A record `id` may contain at most `ID_CHARS` characters.
+pub const ID_CHARS: usize = 256;
+
+const LONG_ID: &str = "id must hold at most 256 characters";
+
 const RECEIPT_SHAPES: [(&str, &[&str]); 8] = [
     ("job", &["str"]),
     ("module", &["str", "NoneType"]),
@@ -47,8 +52,9 @@ fn list_of(value: &Value, each: impl Fn(&Value) -> bool) -> Option<&[Value]> {
     }
 }
 
-/// `check_shape` returns the sentence of the first rule `record` fails. `fuzz` names the lanes
-/// whose records may name no test and no control.
+/// `check_shape` returns the sentence of the first rule `record` fails. A record of a lane in
+/// `fuzz` may hold empty `tests` and `controls` lists. An `id` holds at most [`ID_CHARS`] code
+/// points, and the rule reads at most one code point past that count.
 #[must_use]
 pub fn check_shape(record: &Value, fuzz: &[Text]) -> Option<&'static str> {
     let Value::Object(record) = record else {
@@ -67,11 +73,14 @@ pub fn check_shape(record: &Value, fuzz: &[Text]) -> Option<&'static str> {
     else {
         return Some(NEEDS_FIELDS);
     };
-    let [Some(_), Some(_), Some(_), Some(_), Some(job)] =
+    let [Some(id), Some(_), Some(_), Some(_), Some(job)] =
         [id, property, transition, invariant, job].map(nonempty_text)
     else {
         return Some("id, property, transition, invariant and job need text");
     };
+    if id.code_points().nth(ID_CHARS).is_some() {
+        return Some(LONG_ID);
+    }
     let Some(tests) = list_of(tests, is_text) else {
         return Some("tests must be a list of names");
     };
