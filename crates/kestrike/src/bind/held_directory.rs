@@ -397,6 +397,21 @@ impl HeldDirectory {
         Ok(())
     }
 
+    /// # Errors
+    ///
+    /// `remove_directory` propagates the name-validation errors of [`component`] and the errors of `unlinkat`,
+    /// including `DirectoryNotEmpty` when the directory at `name` holds an entry.
+    pub(crate) fn remove_directory(&self, name: &OsStr) -> io::Result<()> {
+        let name = component(name)?;
+        let flags = libc::AT_REMOVEDIR;
+        // SAFETY: `name` is NUL-terminated and outlives the call, and the borrow of `self` keeps the directory's
+        // descriptor open through it.
+        if unsafe { libc::unlinkat(self.0.as_raw_fd(), name.as_ptr(), flags) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     /// `link_metadata` returns the metadata of the entry itself: for a symbolic link, the link's own.
     ///
     /// # Errors

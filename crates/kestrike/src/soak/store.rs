@@ -1129,17 +1129,43 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
     }
     // The emptiness check rejects a nonempty replacement that acquired the store name between `create` and
     // `HeldDir::open` and passed the earlier checks.
-    if made {
-        let listed = dir.held().and_then(|held| held.names()).map_err(failed)?;
-        if !listed.is_empty() {
-            return Err(format!(
-                "soak store: {} holds an entry at the open behind its create",
-                lock.state_dir().join(STORE_DIR).display()
-            ));
-        }
+    let empty = (dir.held().and_then(|held| held.names()))
+        .map_err(failed)?
+        .is_empty();
+    if made && !empty {
+        return Err(format!(
+            "soak store: {} holds an entry at the open behind its create",
+            lock.state_dir().join(STORE_DIR).display()
+        ));
+    }
+    if !made && empty && unmade(lock, &dir).map_err(failed)? {
+        return held_dir(lock, Hold(Ok(None)));
     }
     Mappings::sync_in(lock.directory()).map_err(failed)?;
     Ok((dir, owner))
+}
+
+/// A run that ends at a failed sync of the state directory leaves an empty store directory. The next sync of the
+/// state directory can succeed while the store directory's entry is still off the device. `unmade` removes an empty
+/// store directory so `held_dir` creates a fresh entry before syncing the state directory. `rmdir` removes only
+/// empty directories.
+///
+/// `unmade` returns `false` and leaves the directory in place when another store value holds the directory's lock,
+/// or when [`STORE_DIR`] links another directory or no entry.
+fn unmade(lock: &OwnerLock, dir: &HeldDir) -> io::Result<bool> {
+    let (state, name) = (lock.directory(), OsStr::new(STORE_DIR));
+    let _locked = match DirectoryLock::of(dir, &dir.held()?) {
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+        locked => locked?,
+    };
+    let named = match state.links(name, &dir.0) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        named => named?,
+    };
+    if named {
+        state.remove_directory(name)?;
+    }
+    Ok(named)
 }
 
 /// The caller holds the owner lock. Store creation, store opening, and state directory sync use the lock's state

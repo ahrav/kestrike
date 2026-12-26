@@ -3906,6 +3906,72 @@ fn a_store_whose_staging_name_another_file_takes_at_the_renewal_s_exchange_keeps
 }
 
 #[test]
+fn a_run_over_the_empty_store_directory_of_a_failed_state_sync_syncs_a_new_entry_of_it() {
+    let state = state("sync-store-directory");
+    let store = state.join(STORE_DIR);
+    let mut lock = lock(&state);
+    let fault = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let (failed, _) = scripted_run(
+        &fault,
+        |_| {},
+        || volume_session(&mut lock, "vol-0a").map(|session| session.epoch().get()),
+    );
+    let first = File::open(&store).unwrap();
+    let left = names(&store);
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let (synced, name) = (std::rc::Rc::clone(&seen), store.clone());
+    let observe = move |step| {
+        if step == RecordStep::DirectorySync {
+            let held = first.metadata().unwrap();
+            let entry = fs::symlink_metadata(&name).ok();
+            let changed = entry.is_some_and(|entry| entry.ino() != held.ino());
+            synced.borrow_mut().get_or_insert((held.nlink(), changed));
+        }
+    };
+    let mut run = || volume_session(&mut lock, "vol-0a").map(|session| session.epoch().get());
+    let (next, _) = scripted_run(&[], observe, &mut run);
+    let stands = identity(&store);
+    let later = (run(), identity(&store) == stands);
+    drop(lock);
+    remove(&state);
+    assert_eq!(
+        (failed, left),
+        (
+            Err("soak store: Input/output error (os error 5)".to_owned()),
+            Vec::<String>::new()
+        ),
+        "premise: the first run's sync of the state directory failed and left an empty store directory"
+    );
+    assert_eq!(
+        (seen.take(), next, later),
+        (Some((0, true)), Ok(2), (Ok(4), true)),
+        "(at the next run's first directory sync, the links of the directory the first run made and whether \
+         another directory stands at the store's name; that run's session; a later run's session, and whether \
+         the store directory it finds with records stays)"
+    );
+}
+
+#[test]
+fn an_empty_store_directory_that_a_live_store_value_holds_is_not_made_again() {
+    let state = state("empty-held");
+    let lock = lock(&state);
+    let store = state.join(STORE_DIR);
+    let (dir, own) = store_dir(&lock).unwrap();
+    let live = LocalStore::over(dir, own).unwrap();
+    let stands = identity(&store);
+    let found = store_dir(&lock).map(drop);
+    let kept = identity(&store) == stands;
+    drop(live);
+    drop(lock);
+    remove(&state);
+    assert_eq!(
+        (found, kept),
+        (Ok(()), true),
+        "(a second admission of the directory; whether the live store value's directory stands at its name)"
+    );
+}
+
+#[test]
 fn a_store_that_publishes_a_record_again_leaves_a_file_that_took_its_name_and_no_file_of_its_own() {
     let state = state("renewal-taken");
     let key = |shard| Key::Shard(Shard::new(shard).unwrap());
