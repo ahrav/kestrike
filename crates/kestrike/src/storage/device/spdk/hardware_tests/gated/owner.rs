@@ -1521,7 +1521,7 @@ where
     let mut client = client;
     if let Some(taking) = gated.successor {
         let held = (&mut client, &gated.local);
-        let waited = taking.enrolled((lock, pair), &inputs, held, (arena, &turns));
+        let waited = taking.enrolled((lock, pair), &inputs, held, (arena, &turns, gated.time));
         waited.map_err(|(code, why)| clocked(Ending::named(code)(why)))?;
     }
     let mut status = RecoveryStatus::NO_ATTEMPT;
