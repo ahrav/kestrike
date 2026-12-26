@@ -665,3 +665,39 @@ fn a_put_alone_at_the_holder_opens_one_silence_floor_behind_its_admission() {
         );
     });
 }
+
+fn a_get_cancelled_past_the_floor_at_a_session_dropped_by_its_live_owner() {
+    scene_of(0x0A67, slot_zero, &[], SHIPPED, 0, |mut scene| {
+        scene.open(1);
+        scene.observe();
+        serve(&mut scene, 1, false);
+        scene.drop_session();
+        let waits = get(&mut scene);
+        let floor = SHIPPED.policy.silence_floor_us / ROUND_US;
+        rounds(&mut scene, floor + 1);
+        let asked = scene.driver.questions();
+        assert!(scene.cancel(waits));
+        assert_eq!(scene.end(waits, 2).outcome, Outcome::Cancelled);
+        super::sessions::rounds_until(&mut scene, 20, |scene| {
+            scene.driver.session_generation(0) == 2
+        });
+        assert_eq!(
+            asked,
+            1 + (floor - ask_after()) / ask_every(),
+            "the get asked once an interval up to the floor"
+        );
+        serve(&mut scene, 2, false);
+    });
+}
+
+#[test]
+fn a_get_cancelled_past_the_floor_behind_the_holders_of_its_questions_shows_silence_and_opens() {
+    a_get_cancelled_past_the_floor_at_a_session_dropped_by_its_live_owner();
+}
+
+#[test]
+#[should_panic(expected = "the scene reaches its mark within 20 rounds")]
+fn negative_control_a_holder_counted_as_the_owner_s_voice_hides_the_silence_of_a_cancelled_get() {
+    let _planted = plant(Plant::HolderHeard);
+    a_get_cancelled_past_the_floor_at_a_session_dropped_by_its_live_owner();
+}
