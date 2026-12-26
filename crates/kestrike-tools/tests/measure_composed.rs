@@ -196,3 +196,32 @@ fn both_words_read_a_workload_file_named_by_a_descriptor_of_the_process_that_sta
     assert_eq!(judge(&by_descriptor), by_path);
     drop(held);
 }
+
+#[test]
+fn both_words_exit_3_where_standard_output_is_open_for_reading_alone_and_keep_its_file() {
+    let (workload, samples) = (golden("workload.json"), golden("samples.jsonl"));
+    let composed = golden("composed-sealed.jsonl");
+    let before = text(&workload);
+    let files = ["--samples", named(&samples), "--composed", named(&composed)];
+    let judge: Vec<&str> = (["judge", "--workload", named(&workload)].into_iter())
+        .chain(files)
+        .collect();
+    let tape = ["tape", "--workload", named(&workload), "--seed", "34"];
+    let unwritten = std::io::Error::from_raw_os_error(libc::EBADF);
+    for words in [&tape[..], &judge[..]] {
+        let output = Command::new("timeout")
+            .args(["-k", "5", "300", BINARY])
+            .arg(top())
+            .arg("measure-composed")
+            .args(words)
+            .stdin(Stdio::null())
+            .stdout(fs::File::open(&workload).expect("the fixture opens"))
+            .output()
+            .expect("the tools binary starts");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(3), "{}: {said}", words[0]);
+        let ending = format!("is not written whole: {unwritten}\n");
+        assert!(said.ends_with(&ending), "{}: {said}", words[0]);
+        assert_eq!(text(&workload), before, "{}", words[0]);
+    }
+}
