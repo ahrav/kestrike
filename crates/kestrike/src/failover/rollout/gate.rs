@@ -3296,6 +3296,9 @@ impl Gate {
         if let Some(reason) = self.hold(observation) {
             return Err(reason);
         }
+        if self.foreign(observation) {
+            return Err(Reason::Authorization);
+        }
         self.standing_halt(observation).map_or(Ok(()), Err)
     }
 

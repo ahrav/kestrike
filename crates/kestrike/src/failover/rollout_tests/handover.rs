@@ -1307,24 +1307,39 @@ fn a_gate_that_took_the_record_of_another_zone_installs_no_wave_of_its_own() {
 fn a_gate_whose_held_wave_names_another_zone_than_its_view_delivers_no_handoff_of_the_record_it_took()
  {
     let mut world = World::new();
-    let mut earlier = gate();
+    world.records.remove(&shard(5));
+    let mut earlier = gate_with(2, 2);
     run_color_a(&mut earlier, &mut world, Vec::new());
     world.later(20);
     let command = handoff(&world, 1, 9);
     let moved = tick(&mut earlier, &mut world, vec![command]);
     assert_eq!(admitted_pairs(&moved), [(1, 1)]);
     let row = moved.admitted[0];
-    let mut gate = Gate::new(bounds());
+    let wide = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap();
+    let mut gate = Gate::new(wide);
     let rebuilt = gate.rebuild(earlier.logged(), [], earlier.handover(), world.now_us);
     assert_eq!(rebuilt, Ok(()));
     world.later(20);
+    let second = handoff(&world, 4, 11);
     let mut observation = world.observation();
     let own = gate.tick(&observation, Vec::new());
     assert_ne!(read(&own), (State::Held, Some(Reason::Authorization)));
     assert_eq!(gate.deliverable(row.id, &observation), Ok(()));
+    let mut admitting = gate.clone();
+    let admitted = admitting.tick(&observation, vec![second.clone()]);
+    assert_eq!(
+        admitted_pairs(&admitted),
+        [(4, 4)],
+        "the zone of the held wave"
+    );
     observation.zone = Zone(ZONE.0 + 1);
-    let other = gate.tick(&observation, Vec::new());
+    let other = gate.tick(&observation, vec![second]);
     assert_eq!(read(&other), (State::Held, Some(Reason::Authorization)));
+    assert_eq!(
+        (other.decisions, other.admitted),
+        (vec![Decision::Refused(Reason::Authorization)], vec![]),
+        "a handoff sent under the hold is admitted no more than a held one is delivered"
+    );
     assert_eq!(
         gate.deliverable(row.id, &observation),
         Err(Reason::Authorization),
