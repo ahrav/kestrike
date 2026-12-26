@@ -6830,10 +6830,15 @@ fn ran_under(
     bash.envs(set.iter().copied());
     let output = output_quiet(&mut bash).expect("bash starts");
     let text = [output.stdout, output.stderr].concat();
-    (
-        output.status.code(),
-        String::from_utf8_lossy(&text).into_owned(),
-    )
+    let text = String::from_utf8_lossy(&text);
+    let kept = text.split_inclusive('\n').filter(|line| !unlocalized(line));
+    (output.status.code(), kept.collect())
+}
+
+/// `ran_under` filters bash's `setlocale` warnings when the requested locale is unavailable on the host.
+fn unlocalized(line: &str) -> bool {
+    let warned = line.contains("warning: setlocale: ") && line.contains(": cannot change locale (");
+    line.starts_with("bash: ") && warned
 }
 
 fn os(text: &str) -> &std::ffi::OsStr {
@@ -7012,6 +7017,12 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
     let scratch = Scratch::new();
     let dir = scratch.path();
     let strict = "set -e -o pipefail\n";
+    let nested = "LC_ALL=other bash -c 'echo passed'\n";
+    assert_eq!(
+        ran(dir, nested, &[]),
+        (Some(0), "passed\n".to_owned()),
+        "a shell under a locale that the host lacks: its warning is no line of the output"
+    );
     assert_ne!(
         function(first, "units"),
         function(later, "units"),
