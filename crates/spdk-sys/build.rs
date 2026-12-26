@@ -2,6 +2,11 @@
 //! the C shims, the registry tests' probe program and the ENA probe tests'
 //! program against the same headers and flags.
 //!
+//! For an AArch64 Linux target the build also compiles `native/cpu.c` with
+//! `-mcpu=generic` after the install's flags, archives that object alone as
+//! `libspdk_sys_cpu.a` and links the archive with `+whole-archive`, so every
+//! executable and shared library that links this crate holds the CPU check.
+//!
 //! Discovery reads only the install's static pkg-config metadata, from
 //! `SPDK_PKG_CONFIG_PATH` (default `/usr/local/lib/pkgconfig`). Every SPDK and
 //! DPDK archive links with a scoped `+whole-archive` modifier, in the order the
@@ -13,8 +18,10 @@
 //! and reruns when the metadata, a linked archive or an installed header
 //! changes.
 //!
-//! The build checks the installed NVMe and environment archives for
-//! patch-specific symbols.
+//! The build checks the install for three patches of `native/patches`: the
+//! NVMe archive's symbols for `0001`, the ENA driver's code for the
+//! null-queue release branch of `0002`, and the environment archive's
+//! symbols for `0003`.
 //!
 //! The build reads the symbols of the ENA driver's archive for the two marks
 //! that patches of `native/patches` define: one beside the driver's two reads
@@ -29,9 +36,8 @@
 //! port of the main crate reads no allowance counter, and a start of the main
 //! crate that attaches a port over a driver without either mark says so in
 //! one line. A
-//! listing that `nm` cannot give fails the build, as the listings of the two
-//! archives above do, and a link plan that names no ENA driver archive hands
-//! each mark on as absent.
+//! listing that `nm` cannot give fails the build, as each listing of the
+//! three checks above does.
 //!
 //! The build hands the crate two digests of a patch set, which the library
 //! holds as `INSTALL_PATCHES` and `COMMIT_PATCHES`. The install's is the
@@ -111,6 +117,9 @@
 //! or holds a carriage return, in a bindings-only build as well. The build
 //! compares the two digests with nothing and refuses no install for them.
 //!
+//! When the build receives `SPDK_SYS_ARCHIVE_ROWS`, it requires each linked
+//! archive copy's SHA-256 digest to match the digest in its row.
+//!
 //! Each supported install has a record in `src/generated/installs`, named
 //! `<target triple>-<core>`, or `<target triple>-<core>-asan` for an install
 //! built with `--enable-asan`, where the core is the one the install's
@@ -188,6 +197,7 @@ fn main() {
     println!("cargo::rerun-if-env-changed=SPDK_PKG_CONFIG_PATH");
     println!("cargo::rerun-if-env-changed=SPDK_SYS_BINDINGS_ONLY");
     println!("cargo::rerun-if-env-changed=SPDK_SYS_ARCHIVES");
+    println!("cargo::rerun-if-env-changed=SPDK_SYS_ARCHIVE_ROWS");
     // With only search permission on `native`, Cargo reads the time of that directory alone.
     // A patch rewritten in place then reruns the script through the input `PATCHES`.
     for path in ["build.rs", "native", PATCHES, "regenerate.sh", GENERATED] {
@@ -385,11 +395,7 @@ fn main() {
     // plan's copies are. The copy's link name carries the SHA-256 of the copy's bytes, so a file
     // of another build under that name holds the same bytes. Where the record holds `Archive: ` lines, each copy in that directory, the plan's and the
     // bare names', is held to the record's one row of its archive by the SHA-256 of the copy, whatever
-    // the lane states, and a bare name whose archive the record states a row for has a copy. A
-    // bare name's copy that fails, a copy that the record states no such row for or that is not
-    // read, such a row with no copy, and two rows of one name, whatever archive the name is, give
-    // no digest and fail no build: the link then takes the plan's own directory, which holds no
-    // file of that attempt. The digest comes with
+    // the lane states, and each record row for a bare-name archive requires a copy. The digest comes with
     // the bare names whose copies the link then takes, each with its copy's SHA-256.
     let (staged, copies) = staged_archives(&libdir, &plan, sources, &out);
     let attempt = out.join(ATTEMPT);
@@ -424,6 +430,14 @@ fn main() {
     };
     let _ = fs::remove_dir_all(other);
     let (patches, copied) = installed.unwrap_or_default();
+    // When `SPDK_SYS_ARCHIVE_ROWS` is set and the digest is withheld, each linked archive copy
+    // must match the SHA-256 digest in its row.
+    let rows = lane_rows(measured.as_deref()).unwrap_or_else(|reason| fail(&reason));
+    if let Some(rows) = rows.filter(|_| withheld) {
+        let digest = |copy: &Path| fs::read(copy).map(|archive| sha256::hex(&archive));
+        select::each_measured(&rows, &libdir, &copies, digest)
+            .unwrap_or_else(|reason| fail(&reason));
+    }
     println!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={patches}");
     let archive = |name: &str| Archive {
         copy: staged.join(copy_file(name)),
@@ -434,22 +448,17 @@ fn main() {
     archive_symbols(&env_archive)
         .and_then(|symbols| metadata::check_env_init_log(&env_archive.installed, &symbols))
         .unwrap_or_else(|reason| fail(&reason));
+    let ena_archive = archive(metadata::ENA_ARCHIVE);
+    let disassembly = ["--disassemble", "--no-show-raw-insn"];
+    listing("objdump", "code", &ena_archive, &disassembly)
+        .and_then(|code| metadata::check_ena_queue_release(&ena_archive.installed, &code))
+        .unwrap_or_else(|reason| fail(&reason));
     // The marks are read in the copy of the driver's archive that the link takes. An archive that
     // lacks one is an older install's and fails nothing here.
-    let listing = plan
-        .archives
-        .iter()
-        .any(|name| name == metadata::ENA_ARCHIVE)
-        .then(|| {
-            archive_symbols(&archive(metadata::ENA_ARCHIVE)).unwrap_or_else(|reason| fail(&reason))
-        });
-    let marked = |mark: &str| {
-        let listing = listing.as_deref();
-        listing.is_some_and(|symbols| metadata::ena_marked(symbols, mark))
-    };
+    let symbols = archive_symbols(&ena_archive).unwrap_or_else(|reason| fail(&reason));
     emit_ena_marks(
-        marked(metadata::ENA_STATISTICS_MARK),
-        marked(metadata::ENA_PROBE_MARK),
+        metadata::ena_marked(&symbols, metadata::ENA_STATISTICS_MARK),
+        metadata::ena_marked(&symbols, metadata::ENA_PROBE_MARK),
     );
     let linked = out.join(COPIES);
     println!("cargo::rustc-link-search=native={}", linked.display());
@@ -495,12 +504,14 @@ fn main() {
         );
     }
 
+    let cpu = checks_cpu(&target);
     let compiled = compile_shim(
         &out,
         &generated,
         &cflags,
         &archive("rte_bus_pci"),
         sanitizer,
+        cpu,
     );
     // A header mismatch can also break the shim compile, so the
     // generation-input check reports before the compile error, naming the
@@ -513,6 +524,9 @@ fn main() {
     publish(&staged, &linked, &out.join("link-plan.txt"), &recorded);
     println!("cargo::rustc-link-search=native={}", out.display());
     println!("cargo::rustc-link-lib=static=spdk_sys_shim");
+    if cpu {
+        println!("cargo::rustc-link-lib=static:+whole-archive,-bundle=spdk_sys_cpu");
+    }
     // With no digest handed on, a system library of the plan that stands in the library directory
     // links from there, behind the copies and the shim. Under a digest the script names no path of
     // that directory: a link then takes from it no archive that this run did not read, but for a
@@ -525,6 +539,25 @@ fn main() {
     // the rustc that builds this crate.
     let rustc = env::var("RUSTC").unwrap_or_else(|_| fail("RUSTC is unset"));
     println!("cargo::rustc-env=SPDK_SYS_RUSTC={rustc}");
+}
+
+/// `lane_rows` returns `Some(rows)` for validated `SPDK_SYS_ARCHIVE_ROWS` and `None` when the
+/// variable is unset or contains invalid UTF-8. `measured` is the value of
+/// `SPDK_SYS_ARCHIVES`, which must be the SHA-256 of the rows.
+fn lane_rows(measured: Option<&std::ffi::OsStr>) -> Result<Option<String>, String> {
+    let stated = env::var_os("SPDK_SYS_ARCHIVE_ROWS");
+    let Some(rows) = stated.and_then(|rows| rows.into_string().ok()) else {
+        return Ok(None);
+    };
+    let digest = sha256::hex(rows.as_bytes());
+    match measured.and_then(std::ffi::OsStr::to_str) {
+        Some(stated) if stated == digest => Ok(Some(rows)),
+        stated => Err(format!(
+            "SPDK_SYS_ARCHIVE_ROWS holds rows with the SHA-256 {digest}, and SPDK_SYS_ARCHIVES \
+             states {}; a lane exports both from one measure",
+            stated.unwrap_or("none")
+        )),
+    }
 }
 
 fn copy_file(archive: &str) -> String {
@@ -572,6 +605,9 @@ fn commit_patches() -> String {
             Err(error) => unread(&file, &error),
         };
         read.unwrap_or_else(|error| unread(&file, &error));
+        if !name.contains('\n') {
+            println!("cargo::rerun-if-changed={}", file.display());
+        }
         let digest = sha256::hex(&patch);
         let _ = match name.contains(['\\', '\n']) {
             true => {
@@ -840,11 +876,27 @@ const PROBE_SOURCE: &str = "probe.c";
 /// the shim archive. It reads the PCI bus object as the registry query does
 /// and compiles with the same size.
 const ENA_PROBE_SOURCE: &str = "ena_probe.c";
+/// The build archives [`CPU_SOURCE`]'s object alone so `+whole-archive` applies specifically to
+/// the CPU check.
+const CPU_SOURCE: &str = "cpu.c";
+/// A compile's last `-mcpu` selects its core, so this option after the install's flags compiles
+/// [`CPU_SOURCE`] for the base architecture.
+const BASE_CORE: &str = "-mcpu=generic";
 
-/// Starts every source that reads no size of the PCI bus object, reads that
+/// `native/cpu.c` holds code for Linux on AArch64, so the build compiles and links the CPU check
+/// for that target.
+fn checks_cpu(target: &str) -> bool {
+    let mut parts = target.split('-');
+    parts.next() == Some("aarch64") && parts.any(|part| part == "linux")
+}
+
+/// Starts the shim sources and the probe, reads the PCI bus object's
 /// size while they compile, then starts [`REGISTRY_SOURCE`] and
-/// [`ENA_PROBE_SOURCE`] with it and archives every object but the two test
-/// programs'. Per-function and per-object sections let
+/// [`ENA_PROBE_SOURCE`] with it and archives the shim and registry objects
+/// in `libspdk_sys_shim.a`; the objects of the two test programs stay out of
+/// it. With `cpu` it also compiles [`CPU_SOURCE`] and archives that object in
+/// `libspdk_sys_cpu.a`.
+/// Per-function and per-object sections let
 /// the final link drop unused shims, and `-pipe` overlaps each source's
 /// assembly with its compilation. Compiler stderr becomes cargo warnings
 /// only when every source compiles.
@@ -854,9 +906,10 @@ fn compile_shim(
     cflags: &[String],
     bus: &Archive,
     sanitizer: Option<&str>,
+    cpu: bool,
 ) -> Result<(), String> {
     let debug = env::var("DEBUG").as_deref() == Ok("true");
-    let compile = |source: &'static str, define: Option<String>| {
+    let compile = |source: &'static str, last: Option<String>| {
         let object = out.join(source).with_extension("o");
         let mut cc = Command::new("cc");
         cc.env_clear()
@@ -867,7 +920,7 @@ fn compile_shim(
             .arg(format!("-I{}", generated.display()))
             .args(["-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra"])
             .args(cflags)
-            .args(define)
+            .args(last)
             .arg("-o")
             .arg(&object)
             .stdout(Stdio::piped())
@@ -888,6 +941,9 @@ fn compile_shim(
         .chain([PROBE_SOURCE])
         .map(|source| compile(source, None))
         .collect();
+    if cpu {
+        compiles.push(compile(CPU_SOURCE, Some(BASE_CORE.into())));
+    }
     let mut failure = None;
     match pci_bus_size(bus) {
         Ok(size) => {
@@ -900,6 +956,7 @@ fn compile_shim(
         Err(reason) => failure = Some(reason),
     }
     let mut objects = Vec::new();
+    let mut check = Vec::new();
     let mut warnings = String::new();
     for (source, object, child) in compiles {
         match child.and_then(Child::wait_with_output) {
@@ -914,8 +971,10 @@ fn compile_shim(
                 failure.get_or_insert_with(|| format!("running cc on native/{source}: {e}"));
             }
         }
-        if source != PROBE_SOURCE && source != ENA_PROBE_SOURCE {
-            objects.push(object);
+        match source {
+            PROBE_SOURCE | ENA_PROBE_SOURCE => {}
+            CPU_SOURCE => check.push(object),
+            _ => objects.push(object),
         }
     }
     if let Some(failure) = failure {
@@ -924,13 +983,21 @@ fn compile_shim(
     for line in warnings.lines() {
         println!("cargo::warning={line}");
     }
-    let archive = out.join("libspdk_sys_shim.a");
-    let _ = fs::remove_file(&archive);
+    archived(&out.join("libspdk_sys_shim.a"), &objects)?;
+    if cpu {
+        archived(&out.join("libspdk_sys_cpu.a"), &check)?;
+    }
+    Ok(())
+}
+
+/// `ar r` retains unlisted members, so `archived` removes `archive` before writing `objects`.
+fn archived(archive: &Path, objects: &[PathBuf]) -> Result<(), String> {
+    let _ = fs::remove_file(archive);
     let archived = Command::new("ar")
         .arg(bfd_target())
         .arg("crsD")
-        .arg(&archive)
-        .args(&objects)
+        .arg(archive)
+        .args(objects)
         .output()
         .map_err(|e| format!("running ar: {e}"))?;
     if !archived.status.success() {
@@ -1144,34 +1211,44 @@ fn check_nvme_listener(archive: &Archive) -> Result<(), String> {
 /// `archive` on success. A failed run, nonempty stderr and a listing that is
 /// not UTF-8 are errors.
 fn archive_symbols(archive: &Archive) -> Result<String, String> {
-    nm_listing(archive, &["--format=posix"])
+    listing("nm", "symbols", archive, &["--format=posix"])
 }
 
-fn nm_listing(archive: &Archive, options: &[&str]) -> Result<String, String> {
+/// `listing` returns the UTF-8 stdout of GNU `nm` or `objdump` run on the
+/// copy of `archive`. A failed run, nonempty stderr and non-UTF-8 output are
+/// errors. Each error names the installed archive, and `read` names what
+/// `program` lists.
+fn listing(
+    program: &str,
+    read: &str,
+    archive: &Archive,
+    options: &[&str],
+) -> Result<String, String> {
     let installed = archive.installed.display().to_string();
-    let output = Command::new("nm")
+    let output = Command::new(program)
+        .env("LC_ALL", "C")
         .arg(bfd_target())
         .args(options)
         .arg(&archive.copy)
         .output()
-        .map_err(|e| format!("running nm on {installed}: {e}"))?;
+        .map_err(|e| format!("running {program} on {installed}: {e}"))?;
     if !output.status.success() || !output.stderr.is_empty() {
         let said = String::from_utf8_lossy(&output.stderr)
             .replace(&archive.copy.display().to_string(), &installed);
         return Err(format!(
-            "reading symbols of {installed}: {}: {}",
+            "reading {read} of {installed}: {}: {}",
             output.status,
             said.trim(),
         ));
     }
-    String::from_utf8(output.stdout).map_err(|e| format!("reading symbols of {installed}: {e}"))
+    String::from_utf8(output.stdout).map_err(|e| format!("reading {read} of {installed}: {e}"))
 }
 
 /// The size of the exported `rte_pci_bus` object, which the registry
 /// query's view of the PCI bus must match.
 fn pci_bus_size(archive: &Archive) -> Result<String, String> {
     let installed = archive.installed.display();
-    let listing = nm_listing(archive, &["-S", "--defined-only"])?;
+    let listing = listing("nm", "symbols", archive, &["-S", "--defined-only"])?;
     let size = listing
         .lines()
         .find_map(|line| {
@@ -1189,8 +1266,8 @@ fn pci_bus_size(archive: &Archive) -> Result<String, String> {
     }
 }
 
-/// The `--target` option naming the target's object format for `ar` and
-/// `nm`; the build fails for an architecture other than `aarch64` and
+/// The `--target` option naming the target's object format for `ar`, `nm`
+/// and `objdump`; the build fails for an architecture other than `aarch64` and
 /// `x86_64`. With the format named, binutils reads each input as that format
 /// directly and skips the installed linker plugins, of which the LLVM plugin
 /// loads all of LLVM.
@@ -1233,7 +1310,9 @@ impl PkgConfig {
             .map_err(|e| format!("running pkg-config: {e}"))?;
         if !out.status.success() {
             return Err(format!(
-                "no usable pkg-config metadata in {} (pkg-config {}: {})",
+                "no usable pkg-config metadata in {}, the value of SPDK_PKG_CONFIG_PATH or its \
+                 default (pkg-config {}: {}); crates/spdk-sys/native/install.sh build PREFIX makes \
+                 the install, and SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig names it",
                 self.path,
                 args.join(" "),
                 String::from_utf8_lossy(&out.stderr).trim()

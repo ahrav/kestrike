@@ -419,6 +419,7 @@ fn seed_receipt(cell: &Cell, phase: Phase) -> crate::failover::loss::Receipt {
         phase,
         held: false,
         released: false,
+        fence: None,
     };
     let mut client = super::actuate::reconciler_client(cell.store());
     client
@@ -692,6 +693,7 @@ fn a_replacement_attach_planned_before_the_record_reads_single_reach_waits_moved
 
 #[test]
 fn a_standby_attach_planned_before_the_record_turns_wide_sends_no_request() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     for end in [NARROW_END, NARROW_END + 1] {
         let mut cell = Cell::new(HOSTS, 1);
         let survey = cell.planned(attaching);
@@ -716,6 +718,7 @@ fn a_standby_attach_planned_before_the_record_turns_wide_sends_no_request() {
 
 #[test]
 fn a_replacement_attach_planned_before_the_record_turns_wide_waits_moved() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     let recorded: Wanted = |replaced| *replaced == Replaced::Recorded;
     let requested: Wanted = |replaced| matches!(replaced, Replaced::Requested(_));
     for (stage, wanted) in [("record", recorded), ("request", requested)] {

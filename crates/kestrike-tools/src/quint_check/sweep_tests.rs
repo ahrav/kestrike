@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -256,8 +256,6 @@ fn held<T>(
     Ok(read(bytes))
 }
 
-/// The FIFO reads share one monotonic deadline: `FIFO_READS` after the worker starts. If the
-/// deadline expires before the worker reports every result, the panic message names the test.
 const FIFO_READS: Duration = Duration::from_secs(10);
 
 const FIFO_START: Duration = Duration::from_secs(10);
@@ -308,6 +306,22 @@ fn a_source_that_is_a_fifo_fails_before_its_read() {
         unfollowed(&top, OsStr::new("fifo.qnt")).map(|_| ())
     });
     assert_eq!(late, Err("fifo.qnt is no regular file".into()));
+    // A reader that reads ahead of its kind test takes the queued byte.
+    let mut queue = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&path)
+        .unwrap();
+    queue.write_all(b"q").unwrap();
+    let top = scratch.0.clone();
+    let queued = answered_within(&path, case, move || {
+        unfollowed(&top, OsStr::new("fifo.qnt")).map(|_| ())
+    });
+    assert_eq!(queued, Err("fifo.qnt is no regular file".into()));
+    let mut kept = [0; 2];
+    let read = queue.read(&mut kept).map(|count| kept[..count].to_vec());
+    assert_eq!(read.map_err(|error| error.kind()), Ok(b"q".to_vec()));
 }
 
 /// After the `FIFO_READS` timeout, `FIFO_RELEASE` sets the deadline for release attempts.
@@ -509,9 +523,10 @@ fn a_staged_copy_holds_the_source_bytes_and_refuses_a_link() {
     assert_eq!(fs::read(into.join(raw)).unwrap(), b"module raw {}\n");
     let missing = staged(&scratch.0, "missing.qnt", &into).unwrap_err();
     assert!(missing.starts_with("missing.qnt: "), "{missing}");
+    let taken = io::Error::from_raw_os_error(libc::EEXIST);
     assert_eq!(
-        staged(&scratch.0, "model.qnt", &into).map_err(|refusal| refusal.contains("exists")),
-        Err(true)
+        staged(&scratch.0, "model.qnt", &into),
+        Err(format!("{}: {taken}", into.join("model.qnt").display()))
     );
 }
 
@@ -621,17 +636,21 @@ fn a_refused_source_leaves_the_earlier_copy_as_it_stood() {
     );
     let taken = into.join("model.qnt.restaging");
     fs::write(&taken, b"taken").unwrap();
-    let refusal = restaged(&from, "model.qnt", &into).unwrap_err();
-    assert!(refusal.contains("exists"), "{refusal}");
+    let exists = io::Error::from_raw_os_error(libc::EEXIST);
+    assert_eq!(
+        restaged(&from, "model.qnt", &into),
+        Err(format!("{}: {exists}", taken.display()))
+    );
     assert_eq!(fs::read(&taken).unwrap(), b"taken");
     assert_eq!(fs::read(&copy).unwrap(), b"module later {}\n");
     fs::remove_file(&taken).unwrap();
     fs::remove_file(&copy).unwrap();
     fs::create_dir(&copy).unwrap();
-    let refusal = restaged(&from, "model.qnt", &into).unwrap_err();
-    let named = format!("{}: ", copy.display());
-    assert!(refusal.starts_with(&named), "{refusal}");
-    assert!(!refusal.contains("restaging"), "{refusal}");
+    let directory = io::Error::from_raw_os_error(libc::EISDIR);
+    assert_eq!(
+        restaged(&from, "model.qnt", &into),
+        Err(format!("{}: {directory}", copy.display()))
+    );
     assert_eq!(names(&into), ["model.qnt", "target.qnt"]);
 }
 
@@ -692,7 +711,7 @@ fn identity(row: &Value) -> (&str, &str) {
 #[test]
 fn the_supplement_follows_the_frozen_order_and_replays_each_native_case() {
     let rows = recorded_tests::rows(DOCUMENT, "cases").unwrap();
-    assert_eq!(rows.len(), 1534);
+    assert_eq!(rows.len(), 1541);
     let ids: BTreeSet<_> = rows.iter().map(identity).collect();
     assert_eq!(ids.len(), rows.len());
     let names = names_tests::rows("names");

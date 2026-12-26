@@ -14,7 +14,7 @@ use crate::storage::recovery::delta::{Packer, UNIT_LEN as BLOCK_LEN};
 use crate::storage::recovery::io_share::{HostShare, IoShare, RESERVE};
 use crate::storage::recovery::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
 use crate::storage::recovery::suffix_tests::take;
-use crate::storage::recovery::{CaptureError, LSN_SHIFT, reusable};
+use crate::storage::recovery::{CaptureError, LSN_SHIFT, SideMark, Unvisited, reusable};
 use crate::storage::volume::PlacementRefusal;
 
 /// The message `run` panics with, or `None` when it returns.
@@ -143,6 +143,23 @@ fn loaded_from(
     .unwrap();
     drive(&mut reader, bytes, |_| 0);
     reader.load()
+}
+
+/// The guard's load of a slot whose journal report is installable and which withheld no slot entry and no journal
+/// entry. The journal's report decides whether a load installs; `whole` reads the slot's damage, the verdict and
+/// the entries alone.
+fn installable(slot: SlotLoad) -> GuardedLoad {
+    assert!(
+        slot.installable(),
+        "the journal's replay is installable: {:?}",
+        slot.suffix
+    );
+    assert_eq!(
+        (slot.slot_withheld, slot.suffix.withheld.len()),
+        (0, 0),
+        "the load withholds no slot entry and no journal entry"
+    );
+    whole(slot)
 }
 
 /// A store that answers nothing for 64 rounds while the device keeps writing: every read returns no value, each
@@ -556,21 +573,6 @@ fn a_late_named_checkpoint_loads_whole_with_the_journal_above_its_own_cut() {
             "the bump activates the session of the tenure's next attempt, two above the tenure's own"
         );
 
-        // The journal's report decides whether a load installs; `whole` reads the slot's damage, the verdict and the
-        // entries alone.
-        let installable = |slot: SlotLoad| {
-            assert!(
-                slot.installable(),
-                "the journal's replay is installable: {:?}",
-                slot.suffix
-            );
-            assert_eq!(
-                (slot.slot_withheld, slot.suffix.withheld.len()),
-                (0, 0),
-                "the load withholds no slot entry and no journal entry"
-            );
-            whole(slot)
-        };
         let from_late_cut: Vec<_> = entries.into_iter().chain([insert_at_cut]).collect();
         let load = recovered_with_suffix(&store, &layout, &bytes, successor_session);
         assert!(
@@ -685,8 +687,11 @@ fn a_side_list_at_its_cap_abandons_the_pass_and_keeps_the_named_checkpoint_case(
     assert_eq!(s.capture_side_len(counter), Ok(1), "the side list is full");
     s.remove(&key(2), members[1], TRIES, &mut budget()).unwrap();
     assert_eq!(
-        s.capture_visit(counter, 4, |_| {}),
-        Err(CaptureError::Abandoned),
+        s.capture_visit_marked(counter, 4, |_| {}),
+        Err(Unvisited {
+            error: CaptureError::Abandoned,
+            side_list: SideMark::Overflowed,
+        }),
         "a removal past the side-list cap abandons the pass"
     );
     assert_eq!(s.capture_saved(counter), Err(CaptureError::Abandoned));
@@ -860,12 +865,18 @@ fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write
     assert_eq!(published, Ok(()));
     // The same image with the first tenure's first suffix block lost, for the recovery's control.
     let mut lost = bytes.clone();
-    let mut chain = Vec::new();
+    let mut chain: Vec<Suffix> = Vec::new();
+    let mut landed = 0;
     for attempts in 1..=MAX_CHAIN as u32 {
         let mut host = client(&store);
         let mut possible = PossiblyNamed::new((shard(), session(attempts)), layout, None);
         let own = Target { attempts, ..own() };
-        let current = read(&mut host);
+        let mut current = read(&mut host);
+        if let Some(last) = chain.last_mut() {
+            last.certified = landed;
+            let end = (last.session, landed);
+            current = certify(&mut host, &mut possible, (&current, own), end).unwrap();
+        }
         let start = suffix_start(current.value());
         let own_suffix = suffix(session(attempts), start, start, start + 3);
         reserve_unbound(&mut host, &mut possible, (&current, own), own_suffix).unwrap();
@@ -895,6 +906,7 @@ fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write
                 land_block(&layout, &mut lost, lsn, &block);
             }
             log.written(lsn);
+            landed = lsn + 1;
         }
         // The tenure fails; its successor's bump consumes the next attempt and keeps the chain.
         let current = read(&mut host);
@@ -911,7 +923,7 @@ fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write
     let whole = GuardedLoad::Warm(canonical(expected.clone()));
     let load = recovered_with_suffix(&store, &layout, &bytes, session(5));
     assert!(
-        load.load() == whole,
+        installable(load) == whole,
         "the history at the cap recovers whole"
     );
     let lost_differs = recovered_with_suffix(&store, &layout, &lost, session(5)).load() != whole;

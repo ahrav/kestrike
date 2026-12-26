@@ -150,6 +150,41 @@ fn two_creates_that_fail_ahead_of_the_provider_leave_a_third_its_create_on_the_t
     cell.clean();
 }
 
+#[test]
+fn a_tick_whose_clock_refuses_every_spend_keeps_the_marks_of_two_failing_creates() {
+    let mut config = config_of(8);
+    config.writes_per_tick = 1;
+    config.replacements_inflight_max = 3;
+    let tick_us = config.tick_us;
+    let mut cell = Cell::with(6, 3, true, config.validate().unwrap().with_calls(1));
+    cell.run_until(400, Cell::designated);
+    for record in [cell.shard(1), cell.shard(2), cell.shard(3)] {
+        lose_volume(&mut cell, &record);
+    }
+    let unissued = [1, 2].map(|number| Key::Replacement(shard(number)));
+    cell.faults.borrow_mut().unwritten.extend(unissued);
+    let (turns, created) = failing_turns(&mut cell, 2, |cell| made(cell, 3).is_some());
+    assert_eq!((turns, created), (vec![vec![1], vec![2]], None));
+    assert!(replace_marked(&cell, 1) && replace_marked(&cell, 2));
+    cell.stall_us = Some(tick_us);
+    let (_, outcomes) = cell.tick();
+    cell.stall_us = Some(0);
+    let late = Some(Verdict::Wait(Reason::Overrun));
+    let verdicts = [1, 2, 3].map(|number| replace_of(&outcomes, number).map(|step| step.verdict));
+    assert_eq!(verdicts, [late; 3]);
+    assert_eq!(made(&cell, 3), None);
+    assert!(replace_marked(&cell, 1) && replace_marked(&cell, 2));
+    cell.tick();
+    assert!(
+        made(&cell, 3).is_some(),
+        "shard 3 takes the next usable write"
+    );
+    for number in [1, 2] {
+        assert_eq!(receipt(&cell, number).unwrap().phase, Phase::Open);
+    }
+    cell.clean();
+}
+
 fn ending(step: &Step) -> bool {
     matches!(step, Step::End { .. })
 }
@@ -501,6 +536,79 @@ fn two_attach_requests_on_every_tick_leave_a_replacement_s_create_a_call() {
     assert!(cell.volume(1).enrolled(standby).is_none());
 }
 
+#[test]
+fn two_attach_requests_on_every_tick_leave_a_confirming_settling_read_its_call() {
+    let (mut cell, before, _) = two_attaches_requesting();
+    let layout = cell.bounds.config().replacement;
+    cell.fixture.world.volume(before.active, error());
+    let issued = issued_at(&mut cell, &before, layout, true);
+    cell.fixture.world.provider.volume_units = Some(layout.units + 1);
+    let settle_ticks = cell.bounds.config().create_settle_us / cell.bounds.config().tick_us;
+    let (mut reads, mut waits) = (Vec::new(), 0);
+    let mut turns = [0_usize; 2];
+    for tick in 1..=settle_ticks + 6 {
+        let (outcomes, listings) = listed_tick(&mut cell);
+        for number in [1, 2] {
+            turns[number as usize - 1] += sent(&outcomes, number);
+        }
+        let step = replace_of(&outcomes, 3);
+        let verdict = step.map(|step| step.verdict);
+        waits += usize::from(verdict == Some(Verdict::Wait(Reason::Budget)));
+        if let Some(Replaced::Settled(answer)) = step.and_then(|step| step.replaced) {
+            reads.push((tick, answer));
+            let budget = Verdict::Wait(Reason::Budget);
+            let held = |outcome: &&Outcome| attaching(&&outcome.step) && outcome.verdict == budget;
+            let competed = (
+                listings,
+                sent(&outcomes, 1) + sent(&outcomes, 2),
+                outcomes.iter().filter(held).count(),
+            );
+            assert_eq!(competed, ([1, 1], 1, 1), "tick {tick}");
+        }
+    }
+    assert_eq!(waits, 0, "{reads:?} {turns:?}");
+    let ticks: Vec<u64> = reads.iter().map(|(tick, _)| *tick).collect();
+    assert_eq!(ticks.len(), 2, "{reads:?}");
+    assert!(
+        reads.iter().all(|(_, answer)| *answer == Ok(None)),
+        "{reads:?}"
+    );
+    assert!(ticks[1] - ticks[0] <= settle_ticks + 1, "{reads:?}");
+    assert_eq!(cell.fixture.world.provider.reads, 2);
+    let reopened = Receipt {
+        attempt: 2,
+        phase: Phase::Open,
+        ..issued
+    };
+    assert_eq!(receipt(&cell, 3), Some(reopened));
+    assert!(turns[0] >= 4 && turns[1] >= 4, "{turns:?}");
+}
+
+#[test]
+fn a_replace_step_the_clock_refused_behind_the_attach_steps_takes_the_next_tick_s_first_call() {
+    let (mut cell, before, _) = two_attaches_requesting();
+    lose_volume(&mut cell, &before);
+    cell.call_us = cell.bounds.config().tick_us / 3 + 1;
+    let (mut created, mut refused) = (None, Vec::new());
+    let mut requests = 0;
+    for tick in 1..=10 {
+        let (_, outcomes) = cell.tick();
+        requests += sent(&outcomes, 1) + sent(&outcomes, 2);
+        let step = replace_of(&outcomes, 3);
+        if step.map(|step| step.verdict) == Some(Verdict::Wait(Reason::Overrun)) {
+            refused.push(tick);
+        }
+        let made = step.and_then(|step| step.replaced) == Some(Replaced::Created(Ok(())));
+        if created.is_none() && made {
+            created = Some(tick);
+        }
+    }
+    assert_eq!(created, Some(refused[0] + 1), "{refused:?}");
+    let alternates = refused.windows(2).all(|pair| pair[1] - pair[0] >= 2);
+    assert!(alternates, "{refused:?}");
+    assert!(requests >= 5, "{requests}");
+}
+
 /// A ranked `Replace` step that cannot send a call keeps none. Shard 3 holds a released open receipt while its
 /// active volume reads in use, so its step waits `Unconfirmed` on every tick, and both attach steps of the
 /// fixture send their requests on each of six ticks.
@@ -551,6 +659,28 @@ fn an_issued_receipt_of_an_admitted_layout_over_a_volume_that_reads_in_use_keeps
     }
     assert_eq!(cell.fixture.world.provider.calls, 0);
     assert_eq!(cell.fixture.world.provider.reads, 0);
+}
+
+/// When `complete_loss` admits the loss, the issued receipt reserves one call for `Replace` to repeat the create.
+#[test]
+fn two_attach_requests_on_every_tick_leave_an_issued_receipt_s_repeated_create_a_call() {
+    let (mut cell, before, _) = two_attaches_requesting();
+    let layout = cell.bounds.config().replacement;
+    issued_at(&mut cell, &before, layout, true);
+    cell.fixture.world.volume(before.active, error());
+    let (mut created, mut waits) = (None, 0);
+    for _ in 0..10 {
+        let (_, outcomes) = cell.tick();
+        let step = replace_of(&outcomes, 3);
+        let verdict = step.map(|step| step.verdict);
+        waits += usize::from(verdict == Some(Verdict::Wait(Reason::Budget)));
+        let made = step.and_then(|step| step.replaced) == Some(Replaced::Created(Ok(())));
+        if created.is_none() && made {
+            created = Some(sent(&outcomes, 1) + sent(&outcomes, 2));
+        }
+    }
+    assert_eq!((created, waits), (Some(1), 0));
+    assert_eq!(cell.fixture.world.provider.calls, 1);
 }
 
 pub(super) fn recorded_third(cell: &mut Cell) -> VolumeId {
@@ -609,10 +739,14 @@ fn a_replace_step_the_survey_reads_short_of_a_call_keeps_none_from_the_attach_st
                 phase: Phase::Issued,
                 held: false,
                 released: true,
+                fence: None,
             };
             client.create(Key::Replacement(shard(3)), ahead).unwrap();
         } else {
             open_with(&mut cell, &before, layout, true);
+            if short == Short::Attacher {
+                cell.drain(before.owner);
+            }
             let replacement = recorded_third(&mut cell);
             let read = client.read::<VolumeRecord>(Key::Volume(replacement));
             let read = read.unwrap();
@@ -634,13 +768,8 @@ fn a_replace_step_the_survey_reads_short_of_a_call_keeps_none_from_the_attach_st
                     client.replace(&read, used).unwrap();
                 }
                 Short::Attacher => {
-                    cell.ends = false;
-                    cell.lose(event.host.get());
-                    let alarmed = |outcomes: &[Outcome]| {
-                        replace_of(outcomes, 3).map(|step| step.verdict) == Some(wanted)
-                    };
-                    let lost = (0..40).any(|_| alarmed(&cell.tick().1));
-                    assert!(lost, "the attaching host reads lost");
+                    assert_ne!(event.host, before.owner);
+                    cell.drain(event.host);
                 }
                 Short::Rejected => {
                     let foreign = InstanceId::new("i-0000beef").unwrap();
@@ -909,9 +1038,14 @@ fn three_detaches_that_stay_listed_take_the_tick_s_one_call_in_turn() {
     let bounds = config.validate_under_settle_floor(0).unwrap();
     let mut cell = Cell::with(12, 3, true, bounds.with_calls(1));
     spread_partitions(&mut cell);
+    let owners = [1, 2, 3].map(|number| cell.shard(number).owner);
+    for owner in owners {
+        cell.drain(owner);
+    }
     cell.run_until(400, Cell::designated);
     let standbys = [1, 2, 3].map(|number| cell.shard(number).standby.unwrap());
     assert!(standbys[0] != standbys[1] && standbys[1] != standbys[2] && standbys[0] != standbys[2]);
+    assert!(standbys.iter().all(|standby| !owners.contains(standby)));
     cell.drops = false;
     for standby in standbys {
         cell.lose(standby.get());
@@ -921,6 +1055,8 @@ fn three_detaches_that_stay_listed_take_the_tick_s_one_call_in_turn() {
     });
     (cell.fixture.world.faults.detach).extend([DetachFault::Lingers; 64]);
     cell.drops = true;
+    let held = cell.fixture.listing.as_mut().unwrap();
+    (held.version, held.zone_hold) = (held.version + 1, true);
     let mut turns: Vec<Vec<u32>> = Vec::new();
     for _ in 0..60 {
         let from = cell.fixture.world.events().len();
@@ -954,8 +1090,36 @@ fn three_detaches_that_stay_listed_take_the_tick_s_one_call_in_turn() {
 /// the release of the same call waits `Moved`, and the entry stays ended.
 #[test]
 fn an_attach_step_that_waits_on_the_kept_call_still_shows_its_listing_to_the_release() {
+    let (read, cell, first) = attach_and_release_in_one_call(|cell, first| {
+        cell.fixture.world.attach(volume(1), instance(first.get()));
+    });
+    let budget = Some(Verdict::Wait(Reason::Budget));
+    let moved = Some(Verdict::Wait(Reason::Moved));
+    assert_eq!(read, Some((budget, moved, false, 0)));
+    let latest = cell.volume(1).latest(first).map(|(_, event)| event.kind);
+    assert_eq!(latest, Some(EventKind::Ended));
+}
+
+#[test]
+fn an_attach_step_whose_listing_fails_leaves_the_release_of_the_same_call_unlisted() {
+    let (read, cell, first) = attach_and_release_in_one_call(|cell, _| {
+        let unread = Err(crate::failover::attachments::Unlisted);
+        let answers = std::collections::VecDeque::from([unread]);
+        cell.fixture.world.faults.answers.insert(volume(1), answers);
+    });
+    assert!(cell.fixture.world.faults.answers[&volume(1)].is_empty());
+    let unlisted = Some(Verdict::Wait(Reason::Unlisted));
+    assert_eq!(read, Some((unlisted, unlisted, false, 0)));
+    let latest = cell.volume(1).latest(first).map(|(_, event)| event.kind);
+    assert_eq!(latest, Some(EventKind::Ended));
+}
+
+type Read = (Option<Verdict>, Option<Verdict>, bool, usize);
+
+fn attach_and_release_in_one_call(behind: impl Fn(&mut Cell, Host)) -> (Option<Read>, Cell, Host) {
     let bounds = config_of(8).validate().unwrap().with_calls(1);
     let mut cell = Cell::with(10, 2, true, bounds);
+    cell.fixture.waiting = true;
     cell.run_until(400, Cell::designated);
     let first = cell.shard(1).standby.unwrap();
     cell.lose(first.get());
@@ -972,7 +1136,6 @@ fn an_attach_step_that_waits_on_the_kept_call_still_shows_its_listing_to_the_rel
     cell.fixture.world.provider.refuses = Some(SettleError::Ambiguous);
     let token = cell.shard(2);
     issued_at(&mut cell, &token, wide, true);
-    let shown = instance(first.get());
     let (seq, _) = cell.volume(1).latest(first).unwrap();
     let attaches = |step: &Step| matches!(step, Step::Attach { shard: of, .. } if *of == shard(1));
     let releases = |step: &Step| matches!(step, Step::ReleaseAttach { host, .. } if *host == first);
@@ -983,8 +1146,8 @@ fn an_attach_step_that_waits_on_the_kept_call_still_shows_its_listing_to_the_rel
         let fresh = steps.iter().any(attaches) && steps.iter().any(releases);
         let requests = cell.attach_calls().len();
         if fresh {
-            assert!(cell.zone.clean.contains_key(&(volume(1), seq)));
-            cell.fixture.world.attach(volume(1), shown);
+            assert!(cell.zone.clean.contains_key(&(shard(1), volume(1), seq)));
+            behind(&mut cell, first);
         }
         let outcomes = cell.actuate(&survey);
         if fresh {
@@ -992,23 +1155,19 @@ fn an_attach_step_that_waits_on_the_kept_call_still_shows_its_listing_to_the_rel
                 let found = outcomes.iter().find(|outcome| wanted(&outcome.step));
                 found.map(|outcome| outcome.verdict)
             };
-            let kept = cell.zone.clean.contains_key(&(volume(1), seq));
+            let kept = cell.zone.clean.contains_key(&(shard(1), volume(1), seq));
             let sent = cell.attach_calls().len() - requests;
             read = Some((verdict(&attaches), verdict(&releases), kept, sent));
             break;
         }
         cell.after_actuate();
     }
-    let budget = Some(Verdict::Wait(Reason::Budget));
-    let moved = Some(Verdict::Wait(Reason::Moved));
-    assert_eq!(read, Some((budget, moved, false, 0)));
-    let latest = cell.volume(1).latest(first).map(|(_, event)| event.kind);
-    assert_eq!(latest, Some(EventKind::Ended));
+    (read, cell, first)
 }
 
 /// The shards among 1 to 5 whose active volume a detach request named, and the count of attach requests, among
 /// the world's events from `from` on.
-fn calls_since(cell: &Cell, from: usize) -> (Vec<u32>, usize) {
+pub(super) fn calls_since(cell: &Cell, from: usize) -> (Vec<u32>, usize) {
     let events = cell.fixture.world.events();
     let detached = |event: &Event| match event {
         Event::Detach(of, _) => (1..=5).find(|number| volume(*number) == *of),
@@ -1117,6 +1276,49 @@ fn five_detaches_that_stay_listed_leave_a_standby_need_s_attach_its_turn_at_two_
 #[test]
 fn five_detaches_that_stay_listed_leave_a_standby_need_s_attach_its_turn_at_one_call_a_tick() {
     attach_beside_five_listed_detaches(1);
+}
+
+/// A ranked `Replace` step reserves one of the tick's two calls, leaving one for `Detach` requests.
+/// Shard 5 holds an issued receipt whose layout the provider refuses, so its `Replace` step keeps a call.
+/// Each tick sends one detach request; the four remaining `Detach` steps wait `Budget`.
+/// Each five-tick round sends one detach request per shard.
+#[test]
+fn a_replacement_s_kept_call_leaves_five_listed_detaches_one_request_a_tick() {
+    let mut cell = five_detaches_listed(2);
+    let held = cell.bounds.config().replacement;
+    let wide = Layout {
+        units: held.units + 1,
+        ..held
+    };
+    cell.fixture.world.provider.volume_units = Some(held.units + 2);
+    cell.fixture.world.provider.refuses = Some(SettleError::Ambiguous);
+    let token = cell.shard(5);
+    issued_at(&mut cell, &token, wide, true);
+    let reads = cell.fixture.world.provider.reads;
+    let mut turns: Vec<Vec<u32>> = Vec::new();
+    for tick in 1..=10 {
+        let from = cell.fixture.world.events().len();
+        let (_, outcomes) = cell.tick();
+        let (detaches, attaches) = calls_since(&cell, from);
+        assert_eq!(attaches, 0, "tick {tick}");
+        let waits = |outcome: &&Outcome| {
+            let detach = matches!(outcome.step, Step::Detach { .. });
+            detach && outcome.verdict == Verdict::Wait(Reason::Budget)
+        };
+        let waiting = outcomes.iter().filter(waits).count();
+        assert_eq!(waiting, 4, "tick {tick}: {outcomes:?}");
+        let replace = replace_of(&outcomes, 5).map(|step| step.verdict);
+        assert!(replace.is_some(), "tick {tick}: {outcomes:?}");
+        assert_ne!(replace, Some(Verdict::Wait(Reason::Budget)), "tick {tick}");
+        turns.push(detaches);
+    }
+    assert!(turns.iter().all(|sent| sent.len() == 1), "{turns:?}");
+    for round in turns.chunks(5) {
+        let mut sent: Vec<u32> = round.iter().flatten().copied().collect();
+        sent.sort_unstable();
+        assert_eq!(sent, [1, 2, 3, 4, 5], "{turns:?}");
+    }
+    assert!(cell.fixture.world.provider.reads > reads);
 }
 
 /// CALL-ROTATION's place for a detach never requested, at one call a tick. Shard 2's first standby was lost and
@@ -1617,7 +1819,7 @@ fn a_release_reads_the_listing_its_volume_s_attach_step_left_unread_at_a_spent_c
             }
             continue;
         }
-        assert!(cell.zone.clean.contains_key(&(volume(1), seq)));
+        assert!(cell.zone.clean.contains_key(&(shard(1), volume(1), seq)));
         cell.fixture.world.attach(volume(1), shown);
         let from = cell.fixture.world.events().len();
         let outcomes = cell.actuate(&survey);
@@ -1625,7 +1827,7 @@ fn a_release_reads_the_listing_its_volume_s_attach_step_left_unread_at_a_spent_c
             let found = outcomes.iter().find(|outcome| wanted(&outcome.step));
             found.map(|outcome| outcome.verdict)
         };
-        let kept = cell.zone.clean.contains_key(&(volume(1), seq));
+        let kept = cell.zone.clean.contains_key(&(shard(1), volume(1), seq));
         let sent = calls_since(&cell, from);
         read = Some((sent, verdict(&attaches), verdict(&releases), kept));
         break;
@@ -2134,6 +2336,7 @@ fn a_fresh_need_s_retry_that_runs_behind_its_shard_s_failing_end_still_sends_its
     let end = Step::End {
         shard: shard(2),
         host: third,
+        fenced: false,
     };
     let detaches = |step: &Step| matches!(step, Step::Detach { shard: of, .. } if *of == shard(3));
     let list = |cell: &mut Cell, shown: bool| {
@@ -2208,6 +2411,7 @@ fn a_detach_that_returns_unknown_ahead_of_its_shard_s_end_leaves_the_end_its_wri
     let end = Step::End {
         shard: shard(1),
         host: third,
+        fenced: false,
     };
     let mut read = None;
     for _ in 0..60 {

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-recorded-holder-hold-retains-volume-third",
+  "kind": "contract-change",
+  "changed": "The invariant of recorded-holder-hold-retains-volume states which pair the restart's lineage arm takes: the one that pins its host's live attach, or its host's ended entry behind the takeover fence's mark, and no pair that pins another entry of that host.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "recorded-holder-hold-retains-volume",
+    "reason": "failover::restart::tests::a_holder_whose_pair_pins_an_entry_ahead_of_its_host_s_marked_one_holds_the_lineage_arm fails where the arm takes any pair of a host whose entry the fence marked, and failover::restart::tests::a_holder_whose_pair_pins_an_ended_entry_beside_its_host_s_live_attach_holds_the_lineage_arm fails where it takes any pair of a host with a live attach."
+  }
+}

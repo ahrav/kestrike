@@ -37,9 +37,11 @@ module watchdog {
         rearmedExpired: st.rearmedExpired or st.expired, ev: event("rearm", "Armed", 0)})
   }
   /// The disarm's reading under the lock, ahead of its clear: a running deadline that passed on the clock
-  /// expires, and the worker that reading wakes asks to contain before the disarm returns.
+  /// expires, and the worker that reading wakes asks to contain before the disarm returns. `latched` holds
+  /// behind the disarm whose own reading expired the deadline, and every other disarm clears it.
   pure def read(s: State): State =
-    if (s.armed != IDLE and not(s.expired) and s.now - s.armed >= DEADLINE) {...woken(s), latched: true} else s
+    if (s.armed != IDLE and not(s.expired) and s.now - s.armed >= DEADLINE) {...woken(s), latched: true}
+    else {...s, latched: false}
   action disarm = {
     val after = read(st)
     all {tick,

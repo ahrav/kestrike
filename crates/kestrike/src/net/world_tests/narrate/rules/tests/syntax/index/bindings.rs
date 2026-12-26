@@ -48,6 +48,19 @@ pub(super) fn borrows_mut(pat: &Pat) -> bool {
 
 type Slot = (usize, Option<usize>);
 
+fn binder(
+    ident: &Ident,
+    function: Option<usize>,
+    words: Option<Arc<BTreeSet<String>>>,
+    constants: &BTreeSet<String>,
+) -> Value {
+    if constants.contains(&name(ident)) {
+        Value::Unknown("a pattern can match a constant of the name")
+    } else {
+        Value::Unbound(name(ident), function, words)
+    }
+}
+
 struct Names<'a, F> {
     bind: &'a mut F,
     projection: Option<Vec<Slot>>,
@@ -211,23 +224,63 @@ impl Index {
         }
         let words = Arc::new(words);
         let function = self.function;
+        let constants = self.matched(pat);
         self.bind_pattern(pat, |ident, _| {
-            Value::Unbound(name(ident), function, Some(Arc::clone(&words)))
+            binder(ident, function, Some(Arc::clone(&words)), &constants)
         });
     }
 
     pub(super) fn mask(&mut self, pat: &Pat) {
-        let function = self.function;
-        self.bind_pattern(pat, |ident, _| Value::Unbound(name(ident), function, None));
+        self.masked(pat, &BTreeSet::new());
     }
 
-    pub(super) fn bind_expr(&mut self, pat: &Pat, expr: &Expr, conditional: bool) {
+    pub(super) fn mask_refutable(&mut self, pat: &Pat) {
+        let constants = self.matched(pat);
+        self.masked(pat, &constants);
+    }
+
+    fn masked(&mut self, pat: &Pat, constants: &BTreeSet<String>) {
+        let function = self.function;
+        self.bind_pattern(pat, |ident, _| binder(ident, function, None, constants));
+    }
+
+    /// A plain pattern identifier in `self.values` or a scope's `items` can
+    /// denote a constant.
+    fn matched(&self, pat: &Pat) -> BTreeSet<String> {
+        struct Plain(Vec<String>);
+        impl<'ast> Visit<'ast> for Plain {
+            fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+                if pat.by_ref.is_none() && pat.mutability.is_none() && pat.subpat.is_none() {
+                    self.0.push(name(&pat.ident));
+                }
+                visit::visit_pat_ident(self, pat);
+            }
+        }
+        let mut plain = Plain(Vec::new());
+        plain.visit_pat(pat);
+        let item = |key: &String| {
+            self.scopes
+                .iter()
+                .any(|scope| scope.items.contains_key(key))
+        };
+        let known = plain.0.into_iter();
+        known
+            .filter(|key| self.values.contains(key) || item(key))
+            .collect()
+    }
+
+    /// `refutable` marks a `let`-`else` pattern, where a plain name is a
+    /// constant pattern when a constant of that name is in scope.
+    pub(super) fn bind_expr(&mut self, pat: &Pat, expr: &Expr, conditional: bool, refutable: bool) {
         let mut found = Vec::new();
         let mut borrowed = false;
         let mut collect = |pat: &syn::PatIdent, path: Option<&[Slot]>| {
             borrowed |= pat.by_ref.is_some() && pat.mutability.is_some();
+            let plain = pat.by_ref.is_none() && pat.mutability.is_none() && pat.subpat.is_none();
             let value = if conditional {
                 Value::Unknown(CONDITIONAL)
+            } else if refutable && plain {
+                Value::Unknown("a let-else pattern can match a constant of the name")
             } else {
                 path.map_or(Value::Unknown("unsupported binding pattern"), |path| {
                     self.value(expr, path)
@@ -409,6 +462,10 @@ impl Index {
                 }
                 if rule_name(name) {
                     Value::Constant(parts, expr.path.span().into())
+                } else if parts.len() == 1
+                    && self.scopes.iter().any(|scope| scope.handed.contains(name))
+                {
+                    Value::Unknown(MACRO_CONSTANT)
                 } else {
                     Value::Unbound(name.clone(), self.function, None)
                 }
@@ -453,7 +510,7 @@ impl Index {
                 if init.diverge.is_some() || !self.pure_operand(&init.expr) {
                     return false;
                 }
-                self.bind_expr(&local.pat, &init.expr, attrs.conditional);
+                self.bind_expr(&local.pat, &init.expr, attrs.conditional, false);
                 true
             }
             Stmt::Expr(expr, _) if !self.active(expr_attrs(expr)) => true,
@@ -486,7 +543,7 @@ impl Index {
 
     fn mask_condition(&mut self, expr: &Expr) {
         match expr {
-            Expr::Let(expr) => self.mask(&expr.pat),
+            Expr::Let(expr) => self.mask_refutable(&expr.pat),
             Expr::Binary(expr) if matches!(expr.op, syn::BinOp::And(_)) => {
                 self.mask_condition(&expr.left);
                 self.mask_condition(&expr.right);

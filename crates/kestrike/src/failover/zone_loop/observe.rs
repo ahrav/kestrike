@@ -27,7 +27,8 @@
 //!   admitted change of the host's report key end the run; any other duplicate leaves it standing.
 //! - ANSWERED-SILENCE: an unanswered report read, a report that marks a recorded earlier boot as returning, and a
 //!   tick that ends at the directory restart the silent window a loss from silence needs ([`tick_evidence`]).
-//!   A call more than `LISTING_GAP_TICKS` tick periods of loop time after the previous call marks every zone host's
+//!   A call more than `LISTING_GAP_TICKS` tick periods of loop time after the previous call restarts every zone
+//!   host's window. A call that also exceeds the REPORT-GAP bound marks every zone host's
 //!   read unanswered. `admit` forgets the report stamps of each host `Directory::rekeyed` names, which restarts that
 //!   host's window, and the tag of its last accepted report and its refused digests.
 //! - DIRECTORY-SUCCESSION: a loop admits its first snapshot of the bounds' zone, then a snapshot that repeats the
@@ -65,11 +66,11 @@ use crate::failover::report::{HostReport, ReportError, TAG_LEN, VolumeEntry};
 use crate::failover::standbys::{ActiveVolume, Census};
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::directory::{
-    Directory, HostEntry, ReconcilerProjection, ShardEntry, SuccessionRefusal,
+    Directory, Follows, HostEntry, ReconcilerProjection, ShardEntry, SuccessionRefusal,
 };
 use crate::failover::zone_loop::evidence::{
-    HostEvidence, HostRule, LISTING_GAP_TICKS, ViewRun, VolumeCondition, VolumeJudgement,
-    VolumeMemory, answers_no_probe, loss_run, tick_evidence,
+    HostEvidence, HostRule, LISTING_GAP_TICKS, ListedVolumeState, ViewRun, VolumeCondition,
+    VolumeJudgement, VolumeMemory, answers_no_probe, gap_origin, loss_run, tick_evidence,
 };
 use crate::failover::zone_loop::sources::{
     InstanceSource, ListedVolume, ReportSource, Unreachable, VolumeSource,
@@ -127,6 +128,8 @@ pub struct HostView {
     pub down: bool,
     pub held_us: u64,
     pub gap_us: Option<u64>,
+    /// `over_us` records the tick overrun from the advance that recorded `gap_us`.
+    pub over_us: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -189,6 +192,8 @@ pub struct ZoneView {
     /// The hosts of the directory's zone, ascending.
     pub hosts: Vec<HostView>,
     pub volumes: Result<Vec<ListedVolume>, Unlisted>,
+    /// `sighted` preserves attachment entries by volume when `volumes` is `Err(Unlisted)`.
+    pub sighted: Vec<(VolumeId, Vec<String>)>,
     /// An absent census reads as the zone's empty census.
     pub census: Result<Census, Source>,
     /// One view per shard of the directory, ascending.
@@ -234,6 +239,8 @@ pub struct Observation {
     pub answered: bool,
     pub zone: Result<ZoneView, Source>,
     pub dropped: usize,
+    /// `refused` records the host and `ReportError` for each report `dropped` counts.
+    pub refused: Vec<(Host, ReportError)>,
 }
 
 impl Observation {
@@ -243,6 +250,71 @@ impl Observation {
             Err(source) => Some(*source),
             Ok(zone) => zone.census.as_ref().err().copied(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusedChange {
+    Refused(Host, ReportError),
+    Ended(Host),
+}
+
+impl std::fmt::Display for RefusedChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Self::Refused(host, error) => {
+                let verified = matches!(
+                    error,
+                    ReportError::Flag | ReportError::Field | ReportError::Duplicate
+                );
+                let host = host.get();
+                let key = match verified {
+                    true => "verified",
+                    false => "not verified",
+                };
+                write!(
+                    f,
+                    "report of host {host}: refused ({error:?}), {key} under the report key the directory holds \
+                     for that host; the loop keeps the last report it accepted from the host"
+                )
+            }
+            Self::Ended(host) => write!(
+                f,
+                "report of host {}: this tick's read of it refused none",
+                host.get()
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RefusedReports(BTreeMap<Host, ReportError>);
+
+impl RefusedReports {
+    pub fn changes(&mut self, observation: &Observation) -> Vec<RefusedChange> {
+        let Ok(zone) = &observation.zone else {
+            return Vec::new();
+        };
+        let mut refused = observation.refused.iter().peekable();
+        let (mut held, mut changes) = (BTreeMap::new(), Vec::new());
+        for view in &zone.hosts {
+            let host = view.entry.host;
+            let before = self.0.get(&host).copied();
+            let now = refused.next_if(|(named, _)| *named == host);
+            match (now, before) {
+                (Some(&(_, error)), _) => {
+                    if before != Some(error) {
+                        changes.push(RefusedChange::Refused(host, error));
+                    }
+                    held.insert(host, error);
+                }
+                (None, Some(_)) if view.answered => changes.push(RefusedChange::Ended(host)),
+                (None, Some(error)) => drop(held.insert(host, error)),
+                (None, None) => {}
+            }
+        }
+        self.0 = held;
+        changes
     }
 }
 
@@ -274,6 +346,7 @@ struct Lookup {
     /// The `Shared` shards whose receipt reads `Issued`, among the call's read shards and the loop's remembered
     /// issuers.
     issuers: BTreeSet<Shard>,
+    provisioning: Vec<(Shard, VolumeId)>,
     read: bool,
 }
 
@@ -314,7 +387,20 @@ impl Lookup {
             recordless: false,
             undecoded: false,
             issuers: BTreeSet::new(),
+            provisioning: Vec::new(),
             read: true,
+        }
+    }
+
+    fn unrecorded(&self, records: &ShardRecords) -> Option<VolumeId> {
+        let shard = records.record.shard;
+        let receipt = records.receipt.as_ref();
+        let issued = created_generation(&records.record, receipt)
+            && receipt.is_some_and(|receipt| receipt.phase == Phase::Issued);
+        let mut own = (self.provisioning.iter()).filter(|(named, _)| issued && *named == shard);
+        match (own.next(), own.next()) {
+            (Some(&(_, volume)), None) => Some(volume),
+            _ => None,
         }
     }
 
@@ -408,6 +494,17 @@ fn at_read(record: &ShardRecord, entry: &VolumeEntry, below: bool) -> bool {
     })
 }
 
+fn entries(listed: &[ListedVolume]) -> Vec<(VolumeId, Vec<String>)> {
+    let entry = |row: &ListedVolume| {
+        let unread = row.condition.state == ListedVolumeState::InUse && row.attachments.is_empty();
+        match unread {
+            true => vec![String::new()],
+            false => row.attachments.clone(),
+        }
+    };
+    listed.iter().map(|row| (row.volume, entry(row))).collect()
+}
+
 /// Whether `listed` names each volume in one form: every row of a volume holds the condition, the attachment
 /// entries in any order, the capacity and the stated layout of the volume's first row. A listing that names a
 /// volume in two forms counts as no listing: [`volume_read`] reads it as `Unlisted`. The zone loop's modules
@@ -445,13 +542,35 @@ pub fn volume_read(
     tick: u64,
     now_us: u64,
 ) -> Result<Vec<ListedVolume>, Unlisted> {
-    let listed = listed.and_then(|rows| one_form(&rows).then_some(rows).ok_or(Unlisted));
-    let conditions: Result<Vec<(VolumeId, VolumeCondition)>, Unlisted> = (listed.as_ref())
-        .map(|rows| rows.iter().map(|v| (v.volume, v.condition)).collect())
-        .map_err(|&unlisted| unlisted);
-    let conditions = conditions.as_deref().map_err(|&unlisted| unlisted);
-    memory.observe(conditions, tick, now_us)?;
-    listed
+    rows_read(memory, listed, tick, now_us).map_err(|(unlisted, _)| unlisted)
+}
+
+/// [`volume_read`], whose refusal also returns the rows the listing returned: those of a listing that names a
+/// volume in two forms or whose conditions `VolumeMemory::observe` refuses, and none for a failed listing. The
+/// loop keeps such rows as the survey's sightings ([`ZoneView::sighted`]).
+fn rows_read(
+    memory: &mut VolumeMemory,
+    listed: Result<Vec<ListedVolume>, Unlisted>,
+    tick: u64,
+    now_us: u64,
+) -> Result<Vec<ListedVolume>, (Unlisted, Vec<ListedVolume>)> {
+    let (rows, refused) = match listed {
+        Ok(rows) if one_form(&rows) => (rows, None),
+        Ok(rows) => (rows, Some(Unlisted)),
+        Err(unlisted) => (Vec::new(), Some(unlisted)),
+    };
+    let observed = match refused {
+        None => {
+            let conditions: Vec<(VolumeId, VolumeCondition)> =
+                rows.iter().map(|v| (v.volume, v.condition)).collect();
+            memory.observe(Ok(&conditions), tick, now_us)
+        }
+        Some(unlisted) => memory.observe(Err(unlisted), tick, now_us),
+    };
+    match (refused, observed) {
+        (None, Ok(())) => Ok(rows),
+        (Some(unlisted), _) | (None, Err(unlisted)) => Err((unlisted, rows)),
+    }
 }
 
 fn first_read(tick: u64, shards: usize) -> usize {
@@ -473,6 +592,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         now_us: u64,
     ) -> Observation {
         self.survey.revoke();
+        self.surveyed = None;
+        self.unread_now.clear();
         let floor_us = self.bounds.config().tick_us.div_ceil(2);
         let advanced = (self.counted_us)
             .is_none_or(|counted_us| now_us.saturating_sub(counted_us) >= floor_us);
@@ -481,10 +602,21 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             self.counted_us = Some(now_us);
         }
         let tick = self.ticks;
+        let tick_us = self.bounds.config().tick_us;
+        let gap_us = tick_us.saturating_mul(LISTING_GAP_TICKS);
+        let ended_us = self.ended_us.take().filter(|&ended_us| ended_us <= now_us);
+        let read_us = self.observed_us.replace(now_us);
+        let origin_us =
+            read_us.map(|read_us| gap_origin(read_us, ended_us.unwrap_or(read_us), tick_us));
+        let past = |from_us: Option<u64>| {
+            from_us.is_some_and(|from_us| now_us.saturating_sub(from_us) > gap_us)
+        };
+        let (gapped, stood) = (past(read_us), past(origin_us));
+        let over_us = (origin_us.zip(read_us))
+            .map_or(0, |(origin_us, read_us)| origin_us.saturating_sub(read_us));
         let directory = match self.admit(directory) {
             Ok(directory) => directory,
             Err(source) => {
-                self.observed_us = Some(now_us);
                 if let Some(held) = &self.directory {
                     for entry in held.zone_hosts() {
                         self.reports.unanswered(entry.host, now_us);
@@ -494,6 +626,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
                 let cleared = self.volumes.observe(Err(Unlisted), tick, now_us);
                 debug_assert!(cleared.is_err());
+                self.none_listed();
                 for run in self.runs.values_mut() {
                     *run = ViewRun::unjudged(tick);
                 }
@@ -502,6 +635,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     answered: false,
                     zone: Err(source),
                     dropped: 0,
+                    refused: Vec::new(),
                 };
             }
         };
@@ -509,20 +643,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let named: BTreeSet<_> = directory.shards().iter().map(|entry| entry.shard).collect();
         // A shard the directory omits keeps no fence and no first clean listing of reclaim's: each pair of
         // listings that ends a fence or releases an ended entry starts behind the shard's return.
-        self.fences.retain(|shard, _| named.contains(shard));
-        self.clean.retain(|_, kept| named.contains(&kept.shard));
-        let gap_us = (self.bounds.config().tick_us).saturating_mul(LISTING_GAP_TICKS);
-        let gapped = (self.observed_us)
-            .is_some_and(|observed_us| now_us.saturating_sub(observed_us) > gap_us);
-        self.observed_us = Some(now_us);
+        self.unnamed(&named);
         let zone = directory.zone();
         self.reports.track(&directory, now_us);
-        if gapped {
-            for entry in directory.zone_hosts() {
-                self.reports.unanswered(entry.host, now_us);
+        self.reports.ran_over(over_us);
+        for entry in directory.zone_hosts().filter(|_| gapped) {
+            match stood {
+                true => self.reports.unanswered(entry.host, now_us),
+                false => self.reports.restart(entry.host, now_us),
             }
         }
-        let (unanswered, dropped) = self.intake(&directory, sources, now_us);
+        let (unanswered, refused) = self.intake(&directory, sources, now_us);
         let instances = sources.instances(zone);
         if InstanceSource::late(sources) {
             let cleared = (self.instances).observe(&directory, Err(Unlisted), tick, now_us);
@@ -533,22 +664,40 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .observe(&directory, listed, tick, now_us)
             .is_ok();
         let volumes = sources.volumes(zone);
-        if VolumeSource::late(sources) {
+        let late = VolumeSource::late(sources);
+        if late {
             let cleared = self.volumes.observe(Err(Unlisted), tick, now_us);
             debug_assert!(cleared.is_err());
         }
-        match &volumes {
-            Ok(listed) => self.forget_sighted(listed),
+        let mut sighted = match &volumes {
+            Ok(listed) => {
+                self.forget_sighted(listed);
+                Vec::new()
+            }
             Err(Unlisted) => {
                 let sighted = sources.sighted();
                 let seen = sighted.iter().map(|(volume, ids)| (*volume, &ids[..]));
                 self.forget_seen(seen);
+                sighted
             }
-        }
-        let volumes = volume_read(&mut self.volumes, volumes, tick, now_us);
-        if volumes.is_ok() {
-            let unavailable: BTreeSet<VolumeId> = self.volumes.unavailable(tick).collect();
-            self.uncounted.retain(|volume| unavailable.contains(volume));
+        };
+        let volumes = match rows_read(&mut self.volumes, volumes, tick, now_us) {
+            Ok(listed) => {
+                let unavailable: BTreeSet<VolumeId> = self.volumes.unavailable(tick).collect();
+                self.uncounted.retain(|volume| unavailable.contains(volume));
+                Ok(listed)
+            }
+            Err((unlisted, refused)) => {
+                if !refused.is_empty() {
+                    sighted = entries(&refused);
+                }
+                Err(unlisted)
+            }
+        };
+        match &volumes {
+            Ok(listed) if late => listed.iter().for_each(|row| self.unread(row.volume)),
+            Ok(_) => {}
+            Err(_) => self.none_listed(),
         }
         let hosts = self.verdicts(&directory, &unanswered, tick, now_us);
         let census = present(self.reconciler.read_census(zone))
@@ -598,25 +747,33 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             volumes: volumes.is_ok(),
             store: store && looked_up && counted,
         };
-        let zone = Ok(ZoneView {
+        let zone = ZoneView {
             directory,
             hosts,
             volumes,
+            sighted,
             census,
             shards,
             unnamed,
-        });
+        };
+        let rows = zone.volumes.iter().flatten();
+        self.forget_relisted(&zone, rows.map(|row| (row.volume, &row.attachments[..])));
         Observation {
             complete,
             answered: answered && looked_up,
-            zone,
-            dropped,
+            zone: Ok(zone),
+            dropped: refused.len(),
+            refused,
         }
     }
 
     pub fn ended(&mut self, tick: u64, ended_us: u64) {
-        self.instances.ended(tick, ended_us);
-        self.volumes.ended(tick, ended_us);
+        if self.surveyed != Some(tick) || self.ended_us.is_some() {
+            return;
+        }
+        self.ended_us = Some(ended_us);
+        self.instances.ended(self.ticks, ended_us);
+        self.volumes.ended(self.ticks, ended_us);
     }
 
     fn admit(
@@ -628,10 +785,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return Err(Source::Directory);
         }
         if let Some(held) = &self.directory {
-            if next.repeats(held) {
+            if next.follows(held).map_err(Source::Succession)? == Follows::Repeats {
                 return Ok(next);
             }
-            next.succeeds(held).map_err(Source::Succession)?;
             for host in next.rekeyed(held) {
                 self.reports.forget(host);
                 self.forget_runs(host);
@@ -649,11 +805,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         directory: &Directory<ReconcilerProjection>,
         sources: &mut impl ReportSource,
         now_us: u64,
-    ) -> (BTreeSet<Host>, usize) {
+    ) -> (BTreeSet<Host>, Vec<(Host, ReportError)>) {
         let keys = directory.keys();
         let zone: Vec<Host> = directory.zone_hosts().map(|entry| entry.host).collect();
         self.telemetry.track(&zone);
-        let (mut unanswered, mut dropped) = (BTreeSet::new(), 0);
+        let (mut unanswered, mut refused) = (BTreeSet::new(), Vec::new());
         for entry in directory.zone_hosts() {
             let host = entry.host;
             let standing = self.refused.remove(&host);
@@ -661,6 +817,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Ok(Some(bytes)) => bytes,
                 Ok(None) => {
                     self.reports.answered(host, now_us);
+                    self.reports.unmeasured(host);
                     continue;
                 }
                 Err(Unreachable) => {
@@ -683,7 +840,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     self.reports.answered(host, now_us);
                 }
                 Err(ReportError::Duplicate) => {
-                    dropped += 1;
+                    refused.push((host, ReportError::Duplicate));
                     if tag.is_none() || standing != tag {
                         unanswered.insert(host);
                     }
@@ -693,14 +850,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
                 Err(error) => {
                     self.telemetry.refused(host, &bytes, error);
-                    dropped += 1;
+                    refused.push((host, error));
+                    self.reports.unmeasured(host);
                 }
             }
         }
         for &host in &unanswered {
             self.reports.unanswered(host, now_us);
         }
-        (unanswered, dropped)
+        (unanswered, refused)
     }
 
     fn verdicts(
@@ -726,6 +884,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 down: answers_no_probe(&rule, silence, answered_us, instance),
                 held_us: silence.silent_us,
                 gap_us: self.reports.gap_us(host),
+                over_us: self.reports.over_us(host),
             }
         };
         directory.zone_hosts().map(view).collect()
@@ -746,6 +905,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return Ok(None);
         };
         let active = self.volume(record.active)?;
+        self.owe_mark(&record, &active);
         let spare = record.spare.map(|(id, _)| self.volume(id)).transpose()?;
         let receipt = present(self.reconciler.read::<Receipt>(Key::Replacement(shard)))?;
         let named = |id: &VolumeId| {
@@ -798,9 +958,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// impaired volumes covers every cache volume of the tick's listing that reads impaired or lost
     /// (CORRELATED-HOLD): the volumes the read records name active, spare or as a later-generation receipt's created
     /// replacement, and the volumes [`Self::look_up`] finds.
-    /// Each shard's own volumes, its active volume and its receipt's created replacement, stay out of its own
-    /// count; the volume records name no shard, so a volume the shard's own create made before its receipt recorded
-    /// it counts for that shard as for every other.
     ///
     /// [`Self::look_up`] runs only on a call where a read shard's active volume has an error run on the tick
     /// (`VolumeMemory::erring`), or a read `Shared` shard holds a receipt of a later generation: the calls whose
@@ -853,8 +1010,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .map(|records| {
                 let record = &records.record;
                 let repair = created(record, records.receipt.as_ref());
-                let own = [Some(record.active), repair].into_iter().flatten();
-                (record.active, own.collect())
+                let own = [Some(record.active), repair, lookup.unrecorded(records)];
+                (record.active, own.into_iter().flatten().collect())
             })
             .collect();
         let judged = self.volumes.judge_each(&subjects, &lookup.named, tick);
@@ -970,6 +1127,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .filter(|volume| !named.contains(volume) && !settled.contains(volume))
             .collect();
         let (mut recordless, mut undecoded, mut answered) = (false, false, true);
+        let mut provisioning = Vec::new();
         let mut orphans = 0u32;
         let unseen: Vec<Shard> = self.issuers.difference(listed).copied().collect();
         for shard in unseen {
@@ -990,6 +1148,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Ok(Some(record)) if live(&record) => {
                     named.insert(volume);
                     orphans = orphans.saturating_add(u32::from(self.unsound(volume, tick)));
+                    let creator = record
+                        .shard
+                        .filter(|_| record.state == VolumeState::Provisioning);
+                    provisioning.extend(creator.map(|shard| (shard, volume)));
                 }
                 Ok(Some(_)) => {
                     self.uncounted.insert(volume);
@@ -1005,6 +1167,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             recordless,
             undecoded,
             issuers,
+            provisioning,
             read: answered,
         }
     }

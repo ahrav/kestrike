@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::{Error, device, identity, lifecycle, recovery};
+use super::{Error, device, identity, lifecycle, loss_fence, recovery};
 use crate::classes;
 use crate::python;
 use crate::text::Text;
@@ -109,6 +109,12 @@ impl Case {
         }
         Ok(self)
     }
+}
+
+/// Whether the runner and the judge credit `case` only behind TLC's back-to-state line
+/// ([`super::ends_in_lasso`]): the loss fence's temporal controls, each of whose counterexamples is a lasso.
+pub fn needs_lasso(case: &Case) -> bool {
+    case.target == loss_fence::TARGET && case.expected.starts_with("Error: Temporal property ")
 }
 
 static ACTION: LazyLock<Regex> =
@@ -219,13 +225,13 @@ pub fn killing(case: &Case) -> Result<Option<String>, Error> {
     Ok(None)
 }
 
-/// Every case of the lifecycle, identity, recovery and device families, in that order and each family in
-/// its declared order; each name stands once in the list.
+/// Each case name stands once in the list, and each family keeps its declared order.
 pub fn cases() -> Vec<Case> {
     let mut all = lifecycle::cases();
     all.extend(identity::cases());
     all.extend(recovery::cases());
     all.extend(device::cases());
+    all.extend(loss_fence::cases());
     all
 }
 

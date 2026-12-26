@@ -1521,7 +1521,8 @@ fn the_bind_runbook_s_blob_read_holds_the_script_to_the_stored_commit_of_the_rev
     ];
     let git = |words: &str| {
         let author = "-c user.name=case -c user.email=case@example.invalid";
-        let ran = shell(&format!("git {author} {words}"), &[], &variables);
+        let quiet = crate::git_support::UNMAINTAINED.join(" ");
+        let ran = shell(&format!("git {quiet} {author} {words}"), &[], &variables);
         assert_eq!(ran.code, Some(0), "git {words}: {}", ran.err);
         ran.out.trim().to_owned()
     };

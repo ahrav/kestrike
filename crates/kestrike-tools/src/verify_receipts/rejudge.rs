@@ -25,9 +25,6 @@ const QUINT_SHARDS: &str = "shards";
 
 /// The judgments a lane's second judgment calls outside this module.
 pub trait LaneJudges {
-    /// `malformed_records` returns one `malformed-record` refusal for each item of the
-    /// checkout's catalog that the catalog's shape rule fails, in the catalog's order.
-    ///
     /// # Errors
     ///
     /// `malformed_records` returns a fault where the checkout's committed inputs or the

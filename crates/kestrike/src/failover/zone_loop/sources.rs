@@ -1,11 +1,13 @@
 //! The zone loop reads sealed host reports, the zone's instance listing and its volume listing through these
-//! traits, requests attachments through [`Attacher`] and hands planned requests to owner hosts through
-//! [`RequestSink`]. The instance and volume sources return `Unlisted` when any page of a listing fails, so a listing
-//! is whole or absent.
+//! traits, requests attachments through [`Attacher`], hands planned requests to owner hosts through
+//! [`RequestSink`] and reads its clock through [`Elapsed`]. The instance and volume sources return `Unlisted` when
+//! any page of a listing fails, so a listing is whole or absent.
 
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::planned::REQUEST_LEN;
-use crate::failover::reconcile::{DeposedInstance, Detachable, DisplacedInstance, Relisted};
+use crate::failover::reconcile::{
+    DeposedInstance, Detachable, DisplacedInstance, Leftover, Relisted,
+};
 use crate::failover::records::{Host, Layout, VolumeId};
 use crate::failover::standbys::Zone;
 use crate::failover::zone_loop::evidence::{Instance, ListedVolumeState, VolumeCondition};
@@ -131,6 +133,10 @@ pub enum AttachReply {
     Unknown,
 }
 
+pub trait LoopClock {
+    fn read_us(&mut self) -> Option<u64>;
+}
+
 /// The loop relies on the provider to create at most one attachment per volume and instance pair across repeated or
 /// concurrent requests. For an attached pair, the provider returns `AlreadyListed` or `Accepted`. The client reports
 /// `Unknown` when the outcome is uncertain, including after a timeout.
@@ -145,13 +151,14 @@ pub trait Attacher {
 
 /// The witness a detach request takes: an ended entry the record leaves unpaired ([`Detachable`]), a gone entry whose
 /// instance falls outside the volume record's attach and ended bindings ([`Relisted`]), a displaced instance
-/// ([`DisplacedInstance`]), or the owner's ended entry under the takeover fence ([`DeposedInstance`]).
+/// ([`DisplacedInstance`]), [`DeposedInstance`], or an instance that [`Leftover`] identifies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Witness<'a> {
     Ended(&'a Detachable),
     Relisted(&'a Relisted),
     Displaced(DisplacedInstance<'a>),
     Deposed(DeposedInstance<'a>),
+    Leftover(&'a Leftover),
 }
 
 impl Witness<'_> {
@@ -161,6 +168,7 @@ impl Witness<'_> {
             Self::Relisted(witness) => witness.volume(),
             Self::Displaced(witness) => witness.volume(),
             Self::Deposed(witness) => witness.volume(),
+            Self::Leftover(witness) => witness.volume(),
         }
     }
 
@@ -170,6 +178,7 @@ impl Witness<'_> {
             Self::Relisted(witness) => witness.instance(),
             Self::Displaced(witness) => witness.instance(),
             Self::Deposed(witness) => witness.instance(),
+            Self::Leftover(witness) => witness.instance(),
         }
     }
 }
@@ -194,4 +203,25 @@ pub enum Delivery {
 /// `deliver` returns `Delivery::Unknown` on a transport error or timeout.
 pub trait RequestSink {
     fn deliver(&mut self, host: Host, request: &[u8; REQUEST_LEN]) -> Delivery;
+}
+
+/// `ZoneLoop::actuate` reads the clock on entry and before each provider call.
+pub trait Elapsed {
+    /// Microseconds on the clock that supplies each survey's `now_us`. The clock belongs to one run of the
+    /// process, never steps back and counts suspended time, as `CLOCK_BOOTTIME` does. A failed read returns `None`.
+    fn elapsed_us(&mut self) -> Option<u64>;
+}
+
+impl<C: Elapsed + ?Sized> Elapsed for &mut C {
+    fn elapsed_us(&mut self) -> Option<u64> {
+        (**self).elapsed_us()
+    }
+}
+
+/// A test world's clock stands at one reading through an actuation.
+#[cfg(test)]
+impl Elapsed for u64 {
+    fn elapsed_us(&mut self) -> Option<u64> {
+        Some(*self)
+    }
 }

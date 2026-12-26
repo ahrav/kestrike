@@ -31,7 +31,7 @@ use crate::json::{self, Object, Value};
 use crate::judges;
 use crate::measurement_frame::frame_support::{Tree, written};
 use crate::measurement_frame::test_support::{Opens, shell_word};
-use crate::measurement_frame::tracked_tree::{commit, starts};
+use crate::measurement_frame::tracked_tree::{commit, git, starts};
 use crate::measurement_frame::{RECORDS_PATH, Sources, checkout_sources};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
@@ -748,16 +748,16 @@ fn recorded_document(path: &str) -> Option<&'static str> {
 }
 
 /// `ANCHORS` pairs each campaign anchor of the recorded frame on a Python source with the anchor
-/// the twin's frame holds in its place: a declaration of a Rust source that the recorded frame
-/// anchors as well, so the twin's tree holds no further file for it.
+/// the twin's frame holds in its place: a declaration of a Rust source that no other source of the
+/// frame anchors, so the reply of that source's file is read by the one field's lookup alone.
 const ANCHORS: [(&str, &str); 2] = [
     (
         r#""path": "scripts/hit-gate.py", "symbol": "def latency_us""#,
-        r#""path": "crates/kestrike/src/storage/volume/report.rs", "symbol": "FillReadiness""#,
+        r#""path": "crates/kestrike-tools/src/hit_gate/statistics.rs", "symbol": "pub fn latency_us""#,
     ),
     (
         r#""path": "scripts/hit-gate.py", "symbol": "def judge""#,
-        r#""path": "crates/kestrike/src/storage/volume/report.rs", "symbol": "FirstSafeHit""#,
+        r#""path": "crates/kestrike-tools/src/hit_gate/judgment.rs", "symbol": "pub fn judge""#,
     ),
 ];
 
@@ -1103,12 +1103,28 @@ fn check_prints_the_open_gates_and_the_verdict_as_one_document() {
 
 /// `check` refuses a repeated key or an unreadable record before it builds the context, so the
 /// replaying stand-ins keep every reply unread. Where the record parses, `check` builds the context
-/// and the frame check reads replies.
+/// and the frame check reads replies. The twin's frame anchors `request_tail` and `hit_latency`
+/// each on a file that no other source of it anchors, so the two files' replies stand unread ahead
+/// of that check and neither stands unread behind it: a check that resolves neither field's source
+/// leaves both unread.
 #[test]
 fn check_refuses_a_repeated_key_or_an_unreadable_record_before_it_builds_the_context() {
     let mut twin = twin();
     let unread = twin.tree.unread();
     assert!(!unread.is_empty());
+    let frame = fs::read_to_string(twin.tree.root().join(FRAME)).expect("the twin's frame reads");
+    let replies = [
+        "crates/kestrike-tools/src/hit_gate/statistics.rs",
+        "crates/kestrike-tools/src/hit_gate/judgment.rs",
+    ]
+    .map(|path| {
+        assert_eq!(frame.matches(path).count(), 1, "{path} has one anchor");
+        hexdigest(&fs::read(twin.tree.root().join(path)).expect("the anchor's file reads"))
+    });
+    assert!(
+        replies.iter().all(|reply| unread.contains(reply)),
+        "{replies:?}"
+    );
     let record = json::parse(std::str::from_utf8(&twin.record).expect("UTF-8")).expect("JSON");
     let text = json::indented_in_order_by(&record, 1);
     let repeated = [
@@ -1146,7 +1162,12 @@ fn check_refuses_a_repeated_key_or_an_unreadable_record_before_it_builds_the_con
     let given = parsed.to_str().expect("UTF-8");
     let (code, _, err) = ran(&["check", "--record", given], &mut twin.sources);
     assert_eq!(code, 2, "{err}");
-    assert_ne!(twin.tree.unread(), unread);
+    let behind = twin.tree.unread();
+    assert_ne!(behind, unread);
+    assert!(
+        !replies.iter().any(|reply| behind.contains(reply)),
+        "a check that resolves neither field's source leaves {replies:?} among {behind:?}"
+    );
 }
 
 #[test]
@@ -2281,6 +2302,10 @@ fn registry_files(root: &Path, rows: Rows) {
 }
 
 fn judging(rows: Rows) -> Judging {
+    judging_with(rows, &[])
+}
+
+fn judging_with(rows: Rows, files: &[(&str, &[u8])]) -> Judging {
     let twin = twin();
     let root = twin.tree.root().to_path_buf();
     for name in TWIN_SCRIPTS {
@@ -2292,6 +2317,9 @@ fn judging(rows: Rows) -> Judging {
     registry_files(&root, rows);
     written(&root.join(TOUCHED), b"# writing\n");
     written(&root.join("scripts/judge-kani.py"), b"# judge-kani\n");
+    for (path, bytes) in files {
+        written(&root.join(path), bytes);
+    }
     let head = commit(&root, "twin");
     let scratch = Scratch::new("readiness-judging");
     let bin = scratch.0.join("bin");
@@ -3278,22 +3306,15 @@ fn admits(limit: usize, longest: usize) {
     }
 }
 
-/// The limit of the case of a report whose text finds no room: the report holds the waiver's reason
-/// twice and writes each `é` of it as six bytes, so a reason of `é` alone that keeps the twin's
-/// record under [`RECORD_LIMIT`] of `1 << 20` bytes gives a report of 5,848,670 bytes at the most,
-/// measured with the twin as it stands, and that is under `UNFIT_LIMIT`. The case's twin holds the
-/// committed catalog, so this value bounds that catalog's length as well: [`admits`] panics where
-/// the catalog no longer fits under it, and since a limit above the case's longest report loses
-/// the refusal, the remedy is then a longer report or a twin with a catalog of its own.
-const REPORT_UNFIT_LIMIT: usize = 5 << 20;
-
-/// The report writes each `é` (U+00E9) as the six-byte escape `\u00e9`, so a waiver's reason of
-/// 460,000 of them gives a report longer than the limit from a record under it, where the same
-/// 920,000 bytes in ASCII give a report that fits.
+/// The report holds the waived item's id five times and writes each U+007F of it as the six-byte
+/// escape `\u007f`, so 600,000 of them behind the id give a report longer than the limit from a
+/// record under [`RECORD_LIMIT`], where 600,000 `e` in the same place give a report that fits. The
+/// case runs under `UNFIT_LIMIT`, and its twin holds a copy of the committed catalog, so [`admits`]
+/// panics where that catalog is not under the limit.
 #[test]
 fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
-    const WAIVED: &str = "no shard recovers in this scenario, so it has no retained set to keep";
-    let limit = REPORT_UNFIT_LIMIT;
+    const WAIVED: &str = "rollback-refusal-retention";
+    let limit = crate::hit_gate::test_support::UNFIT_LIMIT;
     admits(
         limit,
         usize::try_from(RECORD_LIMIT).expect("the limit fits"),
@@ -3301,10 +3322,10 @@ fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     let mut twin = twin();
     let scratch = Scratch::new("readiness-report-unfit");
     let record = String::from_utf8(twin.record.clone()).expect("the twin's record is UTF-8");
-    assert_eq!(record.matches(WAIVED).count(), 1, "one waiver's reason");
-    let (plain, wide) = ("e".repeat(920_000), "\u{e9}".repeat(460_000));
-    let at = |name: &str, reason: &str| {
-        let text = record.replace(WAIVED, reason);
+    assert_eq!(record.matches(WAIVED).count(), 1, "one waived item's id");
+    let [plain, wide] = ["e", "\u{7f}"].map(|pad| format!("{WAIVED}{}", pad.repeat(600_000)));
+    let at = |name: &str, id: &str| {
+        let text = record.replace(WAIVED, id);
         assert!(u64::try_from(text.len()).expect("a length") < RECORD_LIMIT);
         let path = scratch.0.join(name);
         written(&path, text.as_bytes());
@@ -3322,7 +3343,7 @@ fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     let whole = ran(&wide_path, &mut twin.sources);
     assert_eq!(fitting, (0, library(&mut twin), String::new()));
     assert_eq!((narrow.0, narrow.2.as_str()), (0, ""));
-    assert!(narrow.1.contains(&plain), "the report holds the reason");
+    assert!(narrow.1.contains(&plain), "the report holds the id");
     assert!(narrow.1.len() < limit, "{} bytes", narrow.1.len());
     assert_eq!(refused, (2, String::new(), refusal("")));
     assert_eq!((whole.0, whole.2.as_str()), (0, ""));
@@ -3460,4 +3481,277 @@ fn a_receipt_of_several_numbers_that_are_no_finite_values_names_the_first_by_key
     let named = "Out of range float values are not JSON compliant: nan";
     assert_eq!(float, Err((false, named.to_owned())));
     assert!(sentence(&fitting).is_ok_and(|length| length > limit));
+}
+
+const CATALOG: &str = "crates/kestrike/src/failover/report/alarms.json";
+const ROWLESS: &[u8] = b"{\"rows\": []}\n";
+const REGISTRY: &str = "scripts/test-registry.json";
+
+fn stood(judging: &Judging, args: &[&str]) -> String {
+    let answered = git(&judging.root(), args).stdout;
+    let answered = String::from_utf8(answered).expect("git answers in UTF-8");
+    answered.trim().to_owned()
+}
+
+fn respelled(judging: &Judging, path: &str) -> Vec<u8> {
+    let kept = fs::read(judging.root().join(path)).expect("the tracked file reads");
+    [b" ".as_slice(), &kept].concat()
+}
+
+fn hidden(judging: &Judging, path: &str) -> [String; 2] {
+    let read = stood(judging, &["hash-object", "--no-filters", path]);
+    let named = format!("{}:{path}", judging.head);
+    let stored = stood(judging, &["--no-replace-objects", "rev-parse", &named]);
+    assert_ne!(read, stored, "{path} holds other bytes than its commit");
+    assert_eq!(stood(judging, &["rev-parse", "HEAD"]), judging.head);
+    let status = ["status", "--porcelain", "--untracked-files=no"];
+    assert_eq!(stood(judging, &status), "", "{path}: a clean status");
+    let entries = stood(judging, &["ls-files", "-v"]);
+    let shown = entries.lines().all(|entry| entry.starts_with("H "));
+    assert!(shown, "{path}: each entry is shown to the comparison");
+    [read, stored]
+}
+
+fn shown_clean(judging: &Judging, path: &str) {
+    assert_eq!(stood(judging, &["rev-parse", "HEAD"]), judging.head);
+    let status = ["status", "--porcelain", "--untracked-files=no"];
+    assert_eq!(stood(judging, &status), "", "{path}: a clean status");
+    let entries = stood(judging, &["ls-files", "-v"]);
+    let shown = entries.lines().all(|entry| entry.starts_with("H "));
+    assert!(shown, "{path}: each entry is shown to the comparison");
+}
+
+fn monitored(judging: &Judging) {
+    let root = judging.root();
+    let hook = judging.bin.join("monitor");
+    script(&hook, "#!/bin/sh\nprintf 'token\\0'\n");
+    git(
+        &root,
+        &["config", "core.fsmonitor", hook.to_str().expect("UTF-8")],
+    );
+    git(&root, &["config", "core.fsmonitorHookVersion", "2"]);
+    git(&root, &["update-index", "--fsmonitor"]);
+    git(&root, &["status", "--porcelain"]);
+}
+
+fn listed_as_differing(judging: &mut Judging, case: &Case, path: &str) {
+    let inputs = case.inputs(&judging.head.clone(), true);
+    let output = case.path("refused.json");
+    let ran = judging.judge(&["judge", "--inputs", &inputs, "--output", &output]);
+    let sentence = format!(
+        "tracked files of this checkout differ from commit {} or are hidden from git's \
+         comparison: ['{path}']: judge reads the revision's own bytes",
+        judging.head
+    );
+    assert_eq!(ran, (2, String::new(), refusal(&sentence)), "{path}");
+    assert!(
+        !Path::new(&output).exists(),
+        "{path}: a refused run leaves the receipt unwritten"
+    );
+}
+
+fn unstored(judging: &mut Judging, case: &Case, path: &str, [read, stored]: &[String; 2]) {
+    let inputs = case.inputs(&judging.head.clone(), true);
+    let output = case.path("refused.json");
+    let ran = judging.judge(&["judge", "--inputs", &inputs, "--output", &output]);
+    let sentence = format!(
+        "judge read '{path}' as blob {read} and commit {} stores blob {stored} at that path: \
+         judge reads the revision's own bytes",
+        judging.head
+    );
+    assert_eq!(ran, (2, String::new(), refusal(&sentence)), "{path}");
+    assert!(
+        !Path::new(&output).exists(),
+        "{path}: a refused run leaves the receipt unwritten"
+    );
+}
+
+fn admitted(judging: &mut Judging) {
+    let case = Case::new();
+    let inputs = case.inputs(&judging.head.clone(), true);
+    let output = case.path("honest.json");
+    let ran = judging.judge(&["judge", "--inputs", &inputs, "--output", &output]);
+    assert_eq!(ran, (1, String::new(), String::new()));
+    assert!(
+        Path::new(&output).exists(),
+        "the receipt of the twin as committed"
+    );
+}
+
+/// Under a replace ref for the twin's commit, Git reports a clean checkout while the alarm
+/// catalog holds the replacement's bytes. `judge` lists the catalog as differing from the
+/// commit.
+#[test]
+fn judge_refuses_a_file_that_a_replace_ref_of_the_commit_changes() {
+    let mut judging = judging_with(Rows::Agree, &[(CATALOG, ROWLESS)]);
+    let case = Case::new();
+    admitted(&mut judging);
+    let root = judging.root();
+    fs::write(root.join(CATALOG), respelled(&judging, CATALOG)).expect("the catalog is written");
+    let other = commit(&root, "the catalog in another spelling");
+    git(&root, &["reset", "--quiet", "--hard", &judging.head]);
+    git(&root, &["replace", &judging.head, &other]);
+    git(&root, &["reset", "--quiet", "--hard"]);
+    hidden(&judging, CATALOG);
+    listed_as_differing(&mut judging, &case, CATALOG);
+}
+
+#[test]
+fn judge_refuses_a_file_that_a_replace_ref_of_the_commit_removes() {
+    let mut judging = judging_with(Rows::Agree, &[(CATALOG, ROWLESS)]);
+    let case = Case::new();
+    let root = judging.root();
+    git(&root, &["rm", "--quiet", CATALOG]);
+    let other = commit(&root, "the tree without the catalog");
+    git(&root, &["reset", "--quiet", "--hard", &judging.head]);
+    git(&root, &["replace", &judging.head, &other]);
+    git(&root, &["reset", "--quiet", "--hard"]);
+    assert!(!root.join(CATALOG).exists(), "the catalog is gone");
+    shown_clean(&judging, CATALOG);
+    listed_as_differing(&mut judging, &case, CATALOG);
+}
+
+/// A clean filter named in the clone's `.git/info/attributes` turns the record's working bytes
+/// into the committed ones, so Git reports a clean checkout. `judge` refuses the record by the
+/// blob ID it read.
+#[test]
+fn judge_refuses_a_file_that_a_filter_of_the_clone_converts() {
+    let mut judging = judging(Rows::Agree);
+    let case = Case::new();
+    let root = judging.root();
+    let attributes = format!("{RECORD} filter=kept\n");
+    fs::create_dir_all(root.join(".git/info")).expect("the directory of the attributes is made");
+    fs::write(root.join(".git/info/attributes"), attributes).expect("the attributes are written");
+    git(&root, &["config", "filter.kept.clean", "sed -e '1s/^ //'"]);
+    fs::write(root.join(RECORD), respelled(&judging, RECORD)).expect("the record is written");
+    git(&root, &["add", RECORD]);
+    let ids = hidden(&judging, RECORD);
+    unstored(&mut judging, &case, RECORD, &ids);
+}
+
+/// A file monitor hook that lists no changed path leaves Git's status clean while the test
+/// registry's bytes differ from the committed bytes. `judge` lists the registry as differing
+/// from the commit.
+#[test]
+fn judge_refuses_a_file_that_a_file_monitor_reports_unchanged() {
+    let mut judging = judging(Rows::Agree);
+    let case = Case::new();
+    let root = judging.root();
+    monitored(&judging);
+    fs::write(root.join(REGISTRY), respelled(&judging, REGISTRY)).expect("the registry is written");
+    hidden(&judging, REGISTRY);
+    listed_as_differing(&mut judging, &case, REGISTRY);
+}
+
+#[test]
+fn judge_refuses_a_file_removed_under_a_file_monitor_that_reports_no_change() {
+    let mut judging = judging_with(Rows::Agree, &[(CATALOG, ROWLESS)]);
+    let case = Case::new();
+    monitored(&judging);
+    fs::remove_file(judging.root().join(CATALOG)).expect("the catalog is removed");
+    shown_clean(&judging, CATALOG);
+    listed_as_differing(&mut judging, &case, CATALOG);
+}
+
+#[test]
+fn judge_refuses_a_file_replaced_by_a_link_under_a_file_monitor_that_reports_no_change() {
+    let mut judging = judging(Rows::Agree);
+    let case = Case::new();
+    monitored(&judging);
+    let registry = judging.root().join(REGISTRY);
+    fs::remove_file(&registry).expect("the registry is removed");
+    symlink("test-inventory.json", &registry).expect("the link is made");
+    shown_clean(&judging, REGISTRY);
+    listed_as_differing(&mut judging, &case, REGISTRY);
+}
+
+/// With `core.autocrlf` set, Git reports a clean checkout while the alarm catalog ends its line
+/// with a carriage return and a line feed. `judge` refuses the catalog by the blob ID it read.
+#[test]
+fn judge_refuses_a_file_whose_line_ends_the_clone_converts() {
+    let mut judging = judging_with(Rows::Agree, &[(CATALOG, ROWLESS)]);
+    let case = Case::new();
+    let root = judging.root();
+    git(&root, &["config", "core.autocrlf", "true"]);
+    fs::write(root.join(CATALOG), b"{\"rows\": []}\r\n").expect("the catalog is written");
+    git(&root, &["add", CATALOG]);
+    let ids = hidden(&judging, CATALOG);
+    unstored(&mut judging, &case, CATALOG, &ids);
+}
+
+#[test]
+fn judge_refuses_bytes_that_a_file_holds_only_while_it_is_read() {
+    let mut judging = judging_with(Rows::Agree, &[(CATALOG, ROWLESS)]);
+    let case = Case::new();
+    let catalog = judging.root().join(CATALOG);
+    let kept = case.path("catalog.json");
+    fs::copy(&catalog, &kept).expect("the committed catalog is kept");
+    let stored = stood(&judging, &["hash-object", "--no-filters", CATALOG]);
+    fs::write(&catalog, respelled(&judging, CATALOG)).expect("the catalog is written");
+    let read = stood(&judging, &["hash-object", "--no-filters", CATALOG]);
+    let restore = format!("cp {} {}", shell_word(&kept), shell_word(&catalog));
+    git_stand_in(&judging.bin, &restore);
+    unstored(&mut judging, &case, CATALOG, &[read, stored]);
+    assert_eq!(fs::read(&catalog).expect("the catalog reads"), ROWLESS);
+    for tag in [COMMIT_PROBE, STATUS_PROBE, HIDDEN_PROBE] {
+        assert!(
+            judging.probed(tag),
+            "{tag}: Git answered for a clean checkout"
+        );
+    }
+}
+
+#[test]
+fn judge_refuses_a_file_that_is_absent_only_while_it_is_read() {
+    let mut judging = judging_with(Rows::Agree, &[(CATALOG, ROWLESS)]);
+    let case = Case::new();
+    let catalog = judging.root().join(CATALOG);
+    let kept = case.path("catalog.json");
+    let stored = stood(&judging, &["hash-object", "--no-filters", CATALOG]);
+    fs::copy(&catalog, &kept).expect("the committed catalog is kept");
+    fs::remove_file(&catalog).expect("the catalog is removed");
+    let restore = format!("cp {} {}", shell_word(&kept), shell_word(&catalog));
+    git_stand_in(&judging.bin, &restore);
+    let inputs = case.inputs(&judging.head.clone(), true);
+    let output = case.path("refused.json");
+    let ran = judging.judge(&["judge", "--inputs", &inputs, "--output", &output]);
+    let sentence = format!(
+        "judge found no file at '{CATALOG}' and commit {} stores blob {stored} at that path: \
+         judge reads the revision's own bytes",
+        judging.head
+    );
+    assert_eq!(ran, (2, String::new(), refusal(&sentence)));
+    assert!(!Path::new(&output).exists(), "no receipt is written");
+    assert_eq!(fs::read(&catalog).expect("the catalog reads"), ROWLESS);
+    assert!(judging.probed(STATUS_PROBE), "Git answered for the status");
+}
+
+#[test]
+fn judge_refuses_a_file_that_changes_behind_the_checkout_s_check() {
+    let mut judging = judging(Rows::Agree);
+    let case = Case::new();
+    let registry = judging.root().join(REGISTRY);
+    let other = case.path("registry.json");
+    fs::write(&other, respelled(&judging, REGISTRY)).expect("the other registry is written");
+    let stored = stood(&judging, &["hash-object", "--no-filters", REGISTRY]);
+    let read = stood(&judging, &["hash-object", "--no-filters", &other]);
+    let change = format!("cp {} {}", shell_word(&other), shell_word(&registry));
+    git_hooked(&judging.bin, HIDDEN_PROBE, &change);
+    unstored(&mut judging, &case, REGISTRY, &[read, stored]);
+}
+
+#[test]
+fn judge_admits_untracked_inputs_and_a_receipt_below_the_checkout_s_top() {
+    let mut judging = judging(Rows::Agree);
+    let case = Case::new();
+    let root = judging.root();
+    let inputs = root.join("inputs.json");
+    fs::copy(case.inputs(&judging.head.clone(), true), &inputs).expect("the inputs are copied");
+    let output = root.join("receipt.json");
+    let given = [inputs.to_str(), output.to_str()].map(|path| path.expect("UTF-8"));
+    let ran = judging.judge(&["judge", "--inputs", given[0], "--output", given[1]]);
+    assert_eq!(ran, (1, String::new(), String::new()));
+    let text = fs::read_to_string(&output).expect("the receipt reads");
+    let digest = hexdigest(&fs::read(&inputs).expect("the inputs read"));
+    assert_eq!(word(member(&receipt(&text), "inputs_sha256")), digest);
 }

@@ -186,7 +186,6 @@ pub(crate) fn settle(decode: &mut SlotDecode, job: Option<Work>) {
     }
 }
 
-/// A decode of capture 5 over four destinations whose units each land as a one-unit window, recording the units fed.
 pub(crate) struct Fed {
     pub(crate) decode: SlotDecode,
     fed: Vec<bool>,
@@ -1427,7 +1426,7 @@ fn a_decode_refuses_the_terminals_of_another_decode() {
     overlapping[1].extents = overlapping[0].extents.clone();
     let ours = encode(Crc32c::detect(), checkpoint(5), &overlapping, u32::MAX).unwrap();
     let theirs = encode(Crc32c::detect(), checkpoint(5), &entries(60), u32::MAX).unwrap();
-    let other = Fed::new(theirs.len(), 4);
+    let mut other = Fed::new(theirs.len(), 4);
     let mut stray = Vec::new();
     for (at, unit) in theirs.iter().enumerate() {
         stray.push(run(other.decode.window(at as u32, 1, unit.to_vec())));
@@ -1969,7 +1968,7 @@ fn a_window_opening_an_oversized_entry_reserves_at_most_the_extent_limit() {
         .map(|at| ExtentLocator::new(8 * at, 1).unwrap().bits())
         .collect();
     let units = encode(Crc32c::detect(), checkpoint(5), &[long], u32::MAX).unwrap();
-    let fed = Fed::new(units.len(), 1);
+    let mut fed = Fed::new(units.len(), 1);
     let live = crate::instrument::live_bytes();
     let done = run(fed.decode.window(1, 1, units[1].to_vec()));
     let held = crate::instrument::live_bytes().wrapping_sub(live);
@@ -2001,7 +2000,7 @@ fn the_destination_furthest_behind_runs_first() {
 #[test]
 fn a_window_job_keeps_no_spare_capacity_of_its_buffer() {
     let units = encode(Crc32c::detect(), checkpoint(5), &entries(60), u32::MAX).unwrap();
-    let fed = Fed::new(units.len(), 4);
+    let mut fed = Fed::new(units.len(), 4);
     let live = crate::instrument::live_bytes();
     let mut bytes = Vec::with_capacity(1 << 20);
     bytes.extend_from_slice(&units[1][..]);
@@ -2215,17 +2214,17 @@ fn the_first_damage_is_the_lowest_failed_unit_in_any_arrival_order() {
 }
 
 /// The verdict's precedence: the stale-write refusal of a slot whose intact unit 0 names another unit count outranks a
-/// refusal of the checkpoint's own entries, which outranks a refusal of the final set, whose Entries outranks its Units.
+/// refusal of the checkpoint's own entries, which outranks the final set's `Entries`.
 /// A suffix insert past the slot
 /// count is a damage hole of its suffix, so the load keeps the checkpoint's entries and does not install.
 #[test]
 fn stale_write_outranks_a_base_refusal_which_outranks_a_union_refusal() {
-    use super::LoadRefusal::{Entries, Overlap, StaleWrite, Units};
+    use super::LoadRefusal::{Entries, Overlap, StaleWrite};
     let crc = Crc32c::detect();
     let ours = encode(crc, checkpoint(5), &entries(60), u32::MAX).unwrap();
     let longer = encode(crc, checkpoint(5), &entries(100), u32::MAX).unwrap();
     // Entry 1's first extent overlaps entry 0's and its second stays its own, so the checkpoint's entries still cover
-    // 120 units and the final set's 122 pass the capacity: Overlap leads the final set's Units.
+    // 120 of the 121 available units. Only `Overlap` rejects the checkpoint's entries.
     let mut overlapping = entries(60);
     overlapping[1].extents[0] = overlapping[0].extents[0];
     let overlapped = encode(crc, checkpoint(5), &overlapping, u32::MAX).unwrap();
@@ -2261,7 +2260,7 @@ fn stale_write_outranks_a_base_refusal_which_outranks_a_union_refusal() {
     assert_eq!(
         load_under(full, &ours, false, 500).verdict,
         Err(Entries),
-        "Entries before Units"
+        "the final set's Entries"
     );
     assert_eq!(
         load(&overlapped, true, 500).verdict,
@@ -2269,9 +2268,9 @@ fn stale_write_outranks_a_base_refusal_which_outranks_a_union_refusal() {
         "an inconsistent slot is stale whatever the guard decides"
     );
     assert_eq!(
-        load(&overlapped, false, 500).verdict,
+        load_under(full, &overlapped, false, 500).verdict,
         Err(Overlap),
-        "the checkpoint's refusal leads the final set's"
+        "the checkpoint's refusal leads the final set's Entries"
     );
     assert_eq!(
         load(&ours, true, 500).verdict,
@@ -2280,8 +2279,8 @@ fn stale_write_outranks_a_base_refusal_which_outranks_a_union_refusal() {
     );
     assert_eq!(
         load(&ours, false, 500).verdict,
-        Err(Units),
-        "the suffix's units pass the capacity"
+        Ok(()),
+        "the decode holds the final set to the entry cap alone"
     );
     let past = load(&ours, false, 1 << 11);
     assert_eq!(past.verdict, Ok(()), "the misfit insert is a hole");
@@ -2520,9 +2519,9 @@ fn crossing_at(unit: usize) -> CaptureEntry {
 }
 
 /// A torn unit cuts an entry whose later rows decode on the next unit; the suffix removes that entry and reuses its
-/// unit for a new entry. The final set, the intact whole entries and the new one, fits a capacity that holds exactly
-/// the decoded rows, so the load is warm: the cut entry's decoded rows count in the slot's own rules and not in the
-/// final set's units.
+/// unit for a new entry. The capacity holds exactly the decoded rows, so the load is warm: the cut entry's decoded
+/// rows count toward the slot's unit total. The intact entries and the new entry form the final set and fit the same
+/// capacity.
 #[test]
 fn a_cut_entry_whose_unit_the_suffix_reuses_leaves_the_final_set_within_the_capacity() {
     let crc = Crc32c::detect();
@@ -2609,6 +2608,57 @@ fn a_stitched_entry_is_classified_at_its_seal() {
         held(&skipped, &checkpoint_entries[foreign]),
         "control: a seal that keeps unclassified chunks loads the unadmitted entry"
     );
+}
+
+#[test]
+fn a_slot_entry_the_suffix_removed_reads_paired_from_its_chunk_whichever_entry_it_is() {
+    use super::delta::{Cause, Record, identity_of};
+    let inserted = entry(500, 4, 64 * 500);
+    let load = |present: Option<(usize, (u64, u32))>| {
+        let mut checkpoint_entries = entries(60);
+        if let Some((at, pair)) = present {
+            let entry = &mut checkpoint_entries[at];
+            (entry.deadline_ns, entry.lifetime_ms) = pair;
+        }
+        let crc = Crc32c::detect();
+        let units = encode(crc, checkpoint(5), &checkpoint_entries, u32::MAX).unwrap();
+        let removal = |entry: &CaptureEntry| Record::Remove {
+            identity: identity_of(entry),
+            cause: Cause::Evict,
+        };
+        let mut records: Vec<Record> = checkpoint_entries.iter().map(removal).collect();
+        records.push(Record::Insert(inserted.clone()));
+        let mut fed = Fed::with_suffix(units.len(), &records, limits());
+        for (at, unit) in units.iter().enumerate() {
+            fed.land(at, &unit[..]);
+        }
+        let load = fed.finish();
+        assert_eq!((load.verdict, load.slot_found), (Ok(()), 60));
+        let kept = load.shards.iter().flatten().flat_map(Chunk::captured);
+        let kept: Vec<CaptureEntry> = kept.map(|(entry, _)| entry).collect();
+        assert_eq!(
+            kept,
+            std::slice::from_ref(&inserted),
+            "the suffix's insert is the one kept entry"
+        );
+        load
+    };
+    let paired = |load: &SlotLoad| {
+        let chunks = load.shards.iter().flatten();
+        chunks.filter(|chunk| chunk.paired()).count()
+    };
+    assert_eq!(paired(&load(None)), 0, "every saved pair is absent");
+    for at in 0..60 {
+        let present = Some((at, (5_000_000_000, 1_000)));
+        assert_eq!(paired(&load(present)), 1, "the present pair of entry {at}");
+    }
+    for pair in [(5_000_000_000, 0), (0, 1_000)] {
+        assert_eq!(
+            paired(&load(Some((7, pair)))),
+            1,
+            "the half-zero pair {pair:?}"
+        );
+    }
 }
 
 /// A replay terminal of another decode changes nothing here, even after this decode's own replay landed: a foreign
@@ -2953,6 +3003,9 @@ fn a_unit_with_a_malformed_row_behind_a_full_unit_in_one_window_adds_no_row() {
     adds_no_row(window(&units), "both units in one window");
 }
 
+/// Setting the reserved byte of unit 1's last row to 1 fails unit 1's content check. When units 1 and 2 land in
+/// one window, the load keeps only unit 2's entries warm. With both units intact the guard refuses the load
+/// because each entry of unit 2 names the slot and the extents of an entry of unit 1.
 #[test]
 fn a_unit_with_a_malformed_row_ahead_of_a_full_unit_in_one_window_adds_no_row() {
     let mut entries = two_full_units();
