@@ -2610,6 +2610,48 @@ mod format_words {
     }
 
     #[test]
+    fn a_line_that_standard_error_refuses_leaves_the_answer_and_its_status() {
+        let dir = scratch("format-unsaid");
+        let (whole, same, ahead) = (
+            dir.join("whole.set"),
+            dir.join("same.set"),
+            dir.join("ahead.set"),
+        );
+        fs::write(&whole, plain()).unwrap();
+        fs::write(&same, plain()).unwrap();
+        fs::write(
+            &ahead,
+            plain().replace(CENSUS, "family=Census reads=2-2 writes=2-2\n"),
+        )
+        .unwrap();
+        for (target, code, answer) in [
+            (&same, 0, "compatible\n"),
+            (&ahead, 1, "incompatible refusal=PresentReads(Census)\n"),
+        ] {
+            let said = inspect(&words(&whole, target));
+            assert_eq!(
+                String::from_utf8_lossy(&said.stderr),
+                ONE,
+                "premise: the pair names one executable-sha256"
+            );
+            let full = fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .expect("premise: /dev/full opens for writing");
+            let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+                .env_clear()
+                .args(words(&whole, target))
+                .stdin(Stdio::null())
+                .stderr(full)
+                .output()
+                .unwrap();
+            assert_eq!(status(&output), Some(code), "{target:?}");
+            assert_eq!(String::from_utf8_lossy(&output.stdout), answer);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn an_answer_that_standard_output_refuses_ends_2_and_names_the_write() {
         let dir = scratch("format-full");
         let whole = dir.join("whole.set");
