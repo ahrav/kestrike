@@ -50,7 +50,7 @@ enum Unstopped {
 }
 
 pub(super) struct Doubled {
-    registry: Control,
+    pub(super) registry: Control,
     limits: ReservationLimits,
     pinned: Option<Pair>,
     unstopped: Unstopped,
@@ -62,6 +62,10 @@ pub(super) struct Doubled {
 }
 
 impl Doubled {
+    pub(super) fn registry(&self) -> &Control {
+        &self.registry
+    }
+
     pub(super) fn new() -> Self {
         Self {
             registry: registry(),
@@ -242,9 +246,11 @@ pub(super) struct Run<'r> {
     pub(super) local: Option<FreshRecords<'r>>,
     pub(super) stops_at_open: bool,
     pub(super) launch: Option<String>,
+    pub(super) clock: super::clock::Source<'r>,
     pub(super) intake: &'r dyn Fn() -> bool,
     /// The creator of the endings record's file that the tenure's `Gated` carries; `None` arms no record.
     pub(super) endings: Option<&'r super::endings::Create<'r>>,
+    pub(super) successor: Option<&'r super::successor::Taking>,
 }
 
 pub(super) const SEED: u64 = 0x6761_7465_6400_0001;
@@ -274,8 +280,10 @@ impl Run<'_> {
             local: None,
             stops_at_open: true,
             launch: None,
+            clock: super::clock::Provider::Scripted.source(),
             intake: &|| true,
             endings: None,
+            successor: None,
         }
     }
 }
@@ -346,6 +354,8 @@ where
                 publish: run.publish,
                 launch: run.launch.clone(),
                 endings: run.endings,
+                successor: run.successor,
+                clock: run.clock,
             },
         )
     });
@@ -993,10 +1003,10 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let connect = body(owner, "\n    let connect = || {\n", "\n    };\n");
     let handed = "letstarted=inside.borrow_mut().gated(&mut**rig.borrow_mut());matchstarted{\
                   Ok(capped)=>{letcapped=inside.borrow_mut().wrap(capped,pair);\
-                  Ok((Relayed::over(capped),pair))}";
+                  Ok((Relayed::tapped(capped,tap),pair))}";
     assert_eq!(connect.matches(handed).count(), 1, "{connect}");
     assert_eq!(connect.matches("rig.borrow_mut()").count(), 1, "{connect}");
-    assert_eq!(connect.matches("Relayed::over(").count(), 1, "{connect}");
+    assert_eq!(connect.matches("Relayed::tapped(").count(), 1, "{connect}");
     // The tenure's one fencer is the incarnation's: the gated owner hands its connect to the incarnation's device
     // and builds no fencer of its own. The incarnation's file builds a fencer at two places, the sequence's in
     // `begin` and a standby's in the branch `begin` dispatches to, each in this one form over that device's
@@ -1036,9 +1046,9 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     }
     assert_eq!(
         (starts, forwards),
-        (4, 2),
-        "the trait's method, the device adapter's, and the recording and the reading adapters', which \
-         hand on their inner adapter's"
+        (5, 3),
+        "the trait's method, the device adapter's, and the recording, the reading and the returned owner's \
+         adapters', which hand on their inner adapter's"
     );
     let direct = body(
         owner,

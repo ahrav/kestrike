@@ -1258,8 +1258,11 @@ fn a_single_reach_restart_over_a_chain_past_the_last_lsn_parks_with_no_write_and
 {
     use crate::failover::records::{Label, LabelState, Reach};
     use crate::failover::restart::tests::{past_limit, writes};
-    use crate::storage::store_tests::{ending_at, plant_chain};
-    use crate::storage::{FormatId, LSN_LIMIT};
+    use crate::storage::FormatId;
+    use crate::storage::store_tests::{
+        NARROW_LIMIT as LSN_LIMIT, ending_at, narrow_writer, plant_chain,
+    };
+    let narrow = narrow_writer();
     let committed = Label {
         state: LabelState::Committed,
         id: FormatId([0x5a; 16]),
@@ -1304,6 +1307,23 @@ fn a_single_reach_restart_over_a_chain_past_the_last_lsn_parks_with_no_write_and
         ),
         (4, 4),
         "a chain that ends at the last LSN's successor bumps and acquires its tenure"
+    );
+
+    drop(narrow);
+    let store = restart_store(record);
+    plant_chain(&store, &past);
+    let (recovery, _control) = recovered(&store, (&device, true), &arena);
+    let taken = tenure(recovery);
+    let bumped = shard_now(&store);
+    assert_eq!(
+        (taken.authority.session().target().attempts, bumped.attempts),
+        (4, 4),
+        "this build bumps the same chain and acquires its tenure"
+    );
+    assert_eq!(
+        (bumped.version(), bumped.cut, bumped.ancestry),
+        (7, past.cut, past.ancestry),
+        "the bump stores the chain in the wide version of its length"
     );
 }
 

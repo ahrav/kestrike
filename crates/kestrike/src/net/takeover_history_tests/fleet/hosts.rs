@@ -4101,6 +4101,12 @@ impl<'c> Fleet<'c> {
         self.round * H
     }
 
+    fn witness_read(&self, member: usize, received: u64) -> u64 {
+        (self.detector_now() + self.agent_phase(member))
+            .saturating_sub(H)
+            .max(received)
+    }
+
     /// Reads the shard record of every cell of host `member`'s zone into the host's record views. A host reads them
     /// at its boot, at its resume and, in a scenario that states a reread period ([`Scenario::reread`]), at each
     /// round the period names, and at no other time. The reads model the host agent's sync of its zone's records,
@@ -5425,6 +5431,7 @@ impl<'c> Fleet<'c> {
             // the hold with it, which stalls the run's first witness alone.
             if (self.held_witness).is_some_and(|((of, ..), _)| of == member) {
                 (self.held_witness, self.witness_hold) = (None, None);
+                self.held_read = None;
             }
             self.list_instance(member, InstanceState::Stopped);
         }
@@ -5618,6 +5625,7 @@ impl<'c> Fleet<'c> {
                 let (member, volume, witness, at) = held;
                 let taken = self.take_over(live, slots, member, (volume, witness, at));
                 (self.held_witness, self.witness_hold) = (None, None);
+                self.held_read = None;
                 taken?;
                 continue;
             }
@@ -5630,6 +5638,12 @@ impl<'c> Fleet<'c> {
                 .position(|&(member, volume, ..)| Some((member, volume)) != stalled);
             if let Some(entry) = next.and_then(|next| self.nominated.remove(next)) {
                 if self.witness_hold.is_some() && self.held_witness.is_none() {
+                    self.held_witness = Some((entry, self.round));
+                    continue;
+                }
+                if let Some(rounds) = self.outage_holds(entry.0, entry.2.shard) {
+                    self.held_read = Some(self.witness_read(entry.0, entry.3));
+                    self.witness_hold = Some((rounds, false));
                     self.held_witness = Some((entry, self.round));
                     continue;
                 }
@@ -5701,6 +5715,7 @@ impl<'c> Fleet<'c> {
                 && fresh.is_empty()
                 && !self.double_win_due()
                 && !self.stall_open()
+                && !self.ring_open()
                 && !self.ended_open()
             {
                 // The GETs in flight settle first. A tenure whose exit waited for its GET is torn down in the turn
@@ -5760,7 +5775,12 @@ impl<'c> Fleet<'c> {
         });
         let crashed =
             !matches!(self.config.scenario, Scenario::Crash(_)) || !self.recon.crashed.is_empty();
-        healed && running && crashed && self.returns_done() && self.booted_all()
+        healed
+            && running
+            && crashed
+            && self.returns_done()
+            && self.booted_all()
+            && !self.ring_open()
     }
 
     /// Whether the returns of the drawn cycles are over: no return of a shard is queued, no refused return waits for
@@ -6199,6 +6219,18 @@ impl<'c> Fleet<'c> {
         members.any(|&member| self.hosts[member].up == Up::Running)
     }
 
+    pub(super) fn ring_open(&self) -> bool {
+        let since = self.round - self.host_start;
+        let moved = |(shard, holder): (u32, u64)| {
+            (self.log.takeovers.iter()).any(|attempt| {
+                attempt.shard == shard && attempt.host != holder && attempt.refused.is_none()
+            })
+        };
+        matches!(self.config.scenario, Scenario::HeldRing)
+            && since <= RING_ROUNDS
+            && !RING.into_iter().all(moved)
+    }
+
     /// Whether a first refusal still waits for its next incarnation's turn: an entry of [`Fleet::refused`] outside
     /// [`Fleet::recurred`] whose host is not paused. The host loop runs that turn before it ends; a refusal that
     /// recurred holds no run open.
@@ -6315,9 +6347,13 @@ impl<'c> Fleet<'c> {
         // host loop takes a witness from the inbox once the round that delivered it has ended, so the clock credits
         // that one round: a witness taken at once reads in the round it arrived, and one that waited behind other
         // work reads a round later for each round it waited.
-        let consumed = (self.detector_now() + self.agent_phase(member))
-            .saturating_sub(H)
-            .max(received);
+        let held =
+            (self.held_witness).is_some_and(|((of, on, ..), _)| (of, on) == (member, volume));
+        let held_read = match held {
+            true => self.held_read.take(),
+            false => None,
+        };
+        let consumed = held_read.unwrap_or_else(|| self.witness_read(member, received));
         // The lapse reads the witness's own deadline at the consumption time, apart from the takeover's acceptance.
         let queued = self.retries.remove(&(member, at));
         let retry = queued || self.retry_at_mark(at, member).is_some();
@@ -6327,8 +6363,6 @@ impl<'c> Fleet<'c> {
             return Ok(());
         }
         // The planted defect of the lapsed-witness case: the held witness's period reads it at its send time.
-        let held =
-            (self.held_witness).is_some_and(|((of, on, ..), _)| (of, on) == (member, volume));
         let sent_clock = self.witness_hold.is_some_and(|(_, sent)| sent) && held;
         let read_at = if sent_clock { received } else { consumed };
         // The tenure the takeover deposes keeps serving the GETs in flight to it until each has its outcome, as

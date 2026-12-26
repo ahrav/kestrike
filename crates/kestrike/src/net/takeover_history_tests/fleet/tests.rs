@@ -324,10 +324,16 @@ fn a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies(
         b"fleet-v110-a-takeover-waits-for-the-fence-mark-and-a-successor-of-a-hold-carries-the-held-label",
         b"fleet-v110-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail",
         b"fleet-v111-a-takeover-waits-for-the-fence-mark-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail",
+        b"fleet-v111-no-nomination-of-a-silent-suspect-heard-again-and-a-returning-cell-s-witness-held-by-its-store-outage",
+        b"fleet-v112-a-takeover-waits-for-the-fence-mark-and-no-silent-suspect-heard-again-is-nominated-with-a-returning-cell-s-witness-held-by-its-store-outage",
         b"fleet-v112-a-tenure-s-suffix-step-of-six-blocks-and-a-recovery-read-of-four-blocks-where-the-host-share-admits-it",
+        b"fleet-v113-a-takeover-waits-for-the-fence-mark-no-silent-suspect-heard-again-is-nominated-a-returning-cell-s-witness-is-held-by-its-store-outage-and-a-tenure-s-suffix-step-is-six-blocks",
         b"fleet-v113-an-end-of-a-paired-attach-waits-for-the-owner-s-service-and-a-standby-takes-over-at-the-mark-with-no-attempt-of-its-own",
         b"fleet-v114-each-activation-names-how-its-bring-up-ended-and-the-shard-row-holds-the-history-s-judgment",
         b"fleet-v114-a-nomination-starts-the-fence-only-where-the-standby-s-detector-stands-behind-it-at-the-seal",
+        b"fleet-v115-a-nomination-starts-the-fence-only-where-the-standby-s-detector-stands-behind-it-at-the-seal-and-each-activation-names-how-its-bring-up-ended",
+        b"fleet-v116-each-hold-publishes-the-status-the-product-builds-and-a-held-restart-on-an-impaired-volume-runs-again-with-its-owner-in-place",
+        b"fleet-v116-a-nomination-starts-the-fence-only-where-the-standby-s-detector-stands-behind-it-at-the-seal-each-activation-names-how-its-bring-up-ended-no-silent-suspect-heard-again-is-nominated-and-a-returning-cell-s-witness-is-held-by-its-store-outage",
     ] {
         let fenceless = Recording {
             identity: config.identity_tagged(tag),
@@ -5201,15 +5207,12 @@ fn a_first_fresh_activation_ends_each_recovery_status_of_the_displaced_volume() 
             ),
             "the activation's own attempt"
         );
-        let mut stands = aged;
-        let enrolled = fleet.volume_now(0).enrolled(waiter);
-        let enrolled = enrolled.expect("H1's pair on s0");
-        stands.settle(enrolled, crate::failover::report::Barrier::Settled);
         assert_eq!(
-            fleet.cells[0].marked(waiter),
-            stands,
-            "another cell's volume"
+            fleet.volume_now(0).enrolled(waiter),
+            None,
+            "H3 keeps its standby role of s0 behind its hold, so the loop enrolls no pair of H1 there"
         );
+        assert_eq!(fleet.cells[0].marked(waiter), aged, "another cell's volume");
         Ok(())
     });
     ran.expect("a run inside the limits");
@@ -5398,9 +5401,9 @@ fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_ro
     assert_eq!(due, Some(expected));
     assert_eq!(
         beside,
-        Some((vec![0, 1], vec![])),
-        "H3 holds s3 on the lost volume and reads unhealthy, so the loop named other hosts standby of shards 1 \
-         and 2: H3's live attaches of their volumes stand outside those records' roles, and their end is due \
+        Some((vec![], vec![])),
+        "H3 holds s3 on the lost volume and reads healthy, so the records of shards 1 and 2 keep it standby: \
+         its live attaches of their volumes stand inside those records' roles, and no end of them is due \
          while H3 is down"
     );
 }

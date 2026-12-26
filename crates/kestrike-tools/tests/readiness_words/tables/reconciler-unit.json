@@ -37,7 +37,7 @@
    "in": [
     "(the unit restarts by itself after 75 s)",
     "The unit restarts by itself after 75 s; when it is stopped, start it once.",
-    "so that it does not restart every 75 s"
+    "this step's Deviation judges the two runs, with both runs' journal lines."
    ]
   },
   {

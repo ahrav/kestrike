@@ -3645,6 +3645,27 @@ fn silent_runs(report: &Report) -> Vec<(u32, u64, Option<u64>)> {
         .collect()
 }
 
+/// `MARK_ROUNDS` bounds the delay from the fence's mark of the deposed owner to the standby's takeover.
+const MARK_ROUNDS: u64 = 200;
+
+fn retaken(report: &Report) -> Vec<(u32, u64, u64)> {
+    // The test treats the last advanced `ReleaseAttach` for the shard and deposed owner at or before takeover as
+    // the fence's mark.
+    (report.hosts.takeovers.iter())
+        .filter(|attempt| attempt.refused.is_none())
+        .filter_map(|attempt| {
+            let owner = attempt.consumed?.nomination.3.owner;
+            let mut marks = (report.recon.outcomes.iter()).filter(|row| {
+                row.advanced()
+                    && row.round <= attempt.round
+                    && matches!(row.step, Step::ReleaseAttach { shard, host }
+                        if shard.get() == attempt.shard && host == owner)
+            });
+            Some((attempt.shard, marks.next_back()?.round, attempt.round))
+        })
+        .collect()
+}
+
 #[test]
 fn two_hosts_that_stand_for_each_other_and_each_hold_a_shard_yield_their_roles_and_both_shards_are_taken_over()
  {
@@ -3689,6 +3710,15 @@ fn two_hosts_that_stand_for_each_other_and_each_hold_a_shard_yield_their_roles_a
              in round {taken}"
         );
     }
+    let retaken = retaken(&report);
+    let mut marked: Vec<u32> = retaken.iter().map(|&(shard, ..)| shard).collect();
+    marked.sort_unstable();
+    assert!(
+        marked == [first, second]
+            && (retaken.iter()).all(|&(_, marked, taken)| taken - marked <= MARK_ROUNDS),
+        "a standby retries its takeover at the fence's mark and takes the shard within {MARK_ROUNDS} rounds of \
+         it, as (shard, mark, takeover): {retaken:?}"
+    );
     assert_eq!(standby_silent_counts(&report), [0, 3, 0]);
 }
 
@@ -3867,8 +3897,18 @@ fn control_without_the_unhealthy_count_two_holding_hosts_keep_their_roles_and_ne
     UNCOUNTED.set(false);
     let report = report.expect("a run inside the limits");
     assert_eq!(hosts::expected(&report), Verdict::Unrun(hosts::RING_MOVED));
-    assert_eq!(report.credit().rule(), Some(oracles::UNSETTLED));
     let [(first, h0), (second, h3)] = hosts::RING;
+    let held_restart = Some(Blocker::RestartHeld);
+    assert_eq!(
+        (blocked(&report, first), blocked(&report, second)),
+        (held_restart, held_restart),
+        "each held restart is its shard's named blocker, so the settle rule passes"
+    );
+    assert_eq!(
+        report.credit(),
+        Verdict::Unrun(hosts::RING_MOVED),
+        "the credit reads the ring's witness missing"
+    );
     let held: Vec<(u64, u32)> = (report.hosts.held.iter())
         .map(|&(_, host, shard)| (host, shard))
         .collect();
@@ -3882,7 +3922,7 @@ fn control_without_the_unhealthy_count_two_holding_hosts_keep_their_roles_and_ne
     );
     assert_eq!(silent_runs(&report), []);
     assert_eq!(standby_silent_counts(&report), [0]);
-    let missing = "missing [\"standby-silent\"] extra []";
+    let missing = "missing [\"owner-attach-ended\", \"shard-silent\", \"standby-silent\"] extra []";
     assert_eq!(
         report.alarms(),
         Verdict::Fail(alarms::ALARM_SET, missing.to_owned())

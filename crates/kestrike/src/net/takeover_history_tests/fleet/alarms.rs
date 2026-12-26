@@ -587,6 +587,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         HeldRing => &[
             "owner-attach-ended",
             "producer-missing",
+            "shard-blocked",
             "shard-silent",
             CAUSED,
             "unknown-recovery-write",

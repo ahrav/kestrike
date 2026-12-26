@@ -2,11 +2,11 @@
  "record": "failover-readiness",
  "version": 1,
  "pins": {
-  "acceptance_sha256": "a5937e64c35df6aced4f0b3c0456420e914cefba47e8ff1782839f93dc08748a",
+  "acceptance_sha256": "b926d171393ea94416f1a2e86b1fcea449bf225db6b584d3b0d9be205bb44c15",
   "hardware_profiles_sha256": "735990d42d5d3fc9e3161917234455b3c938502ef1f7fe362d91d999daba26ae",
   "fis_profiles_sha256": "2c6a56d58a6a87f9721fe355ed74e0ed34162dafc7164ba3668e9d14243eb08d",
   "gamedays_sha256": "147d6f585dad4e14790c6372d74811d777dd1c39340d340c5e67865622357cf0",
-  "runbooks_sha256": "6f5e8041e686e670a0dbc180fbf63a255dcbc3651c93d1c34f54b4e22bd9a4e5",
+  "runbooks_sha256": "988eabf5463c08fe3fecd40625d58d51ae279975cae7fc6437ea90fed8f74756",
   "alarms_sha256": null
  },
  "kinds": [
@@ -499,7 +499,7 @@
    "kind": "simulation", "source": null, "applicability": "applicable",
    "invalidators": ["revision", "catalog", "format"], "max_age_days": null, "floor": null, "gap_owner": "deploy-waves"},
   {"id": "report-schema", "domain": "change-and-compatibility", "class": null, "requirement": "R9",
-   "criterion": "host report schema 7 round-trips its fixtures and its reader refuses every other schema",
+   "criterion": "host report schema 8 round-trips its fixtures and its reader refuses every other schema",
    "kind": "simulation", "source": null, "applicability": "applicable",
    "invalidators": ["revision", "catalog", "format"], "max_age_days": null, "floor": null, "gap_owner": "host-report-schema"},
   {"id": "end-contract", "domain": "dependencies", "class": null, "requirement": "R3",

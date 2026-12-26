@@ -550,10 +550,19 @@ fn the_lane_s_settings_are_read_where_each_stands_on_one_line() {
     let returned = format!("{LANE}# a comment\rLIBRARY_PEAK_MIB=1\n");
     let bounds = declared("bounds-returned-peak", &returned).expect("a comment assigns nothing");
     assert_eq!(bounds.peak_mib, 64u64.into());
-    let ended = LANE.replace("LIBRARY_PEAK_MIB=64\n", "LIBRARY_PEAK_MIB=64\r\n");
+    assert_eq!(crate::args::integer(&"64\r".into()), Ok(64u64.into()));
+    for ended in ["\nLIBRARY_PEAK_MIB=64", "\nLIBRARY_TREE_PEAK_MIB=128"] {
+        assert_eq!(LANE.matches(ended).count(), 1, "{ended}");
+        let returned = LANE.replace(ended, &format!("{ended}\r"));
+        let bounds = declared("bounds-returned-end", &returned)
+            .unwrap_or_else(|fault| panic!("{ended}: {fault}"));
+        let read = (bounds.peak_mib, bounds.tree_mib);
+        assert_eq!(read, (64u64.into(), Some(128u64.into())), "{ended}");
+    }
+    let returned = LANE.replace("unit::one\n", "unit::one\r\n");
     assert_eq!(
-        declared("bounds-returned-end", &ended).map(|_| ()),
-        Err("AttributeError: scripts/rust-lane.sh declares no LIBRARY_PEAK_MIB".to_owned())
+        declared("bounds-returned-case", &returned).map(|_| ()),
+        Err("AttributeError: scripts/rust-lane.sh declares no CONTRACT_CASE".to_owned())
     );
     let listed = "('replay-[0-9a-f]+' 'other-[0-9a-f]+')";
     assert_eq!(LANE.matches(listed).count(), 1);
@@ -562,6 +571,30 @@ fn the_lane_s_settings_are_read_where_each_stands_on_one_line() {
             .unwrap_or_else(|fault| panic!("{empty:?}: {fault}"));
         assert!(bounds.processes.is_empty(), "{empty:?}");
     }
+}
+
+#[test]
+fn a_mount_case_behind_a_carriage_return_in_a_comment_is_no_case_that_credit_asks_for() {
+    let script = format!(
+        "{LANE}# a comment\rMOUNT_CASE=other::case\nMOUNT_CASE=(\n  unit::one\n  unit::two\n)\n"
+    );
+    let bounds = declared("bounds-returned-mount", &script).expect("a comment assigns nothing");
+    let gap = |name: &str, unheld: &str| {
+        let scratch = Scratch::new(name);
+        fs::write(scratch.0.join("unheld.txt"), unheld).expect("the output is written");
+        let digest = python::hexdigest(unheld.as_bytes());
+        let inputs = json::parse(&format!(r#"{{"unheld.txt": "{digest}"}}"#)).unwrap();
+        super::unheld_gap(&bounds.script, &scratch.0, &inputs)
+            .expect("the inputs are an object")
+            .map(|gap| gap.to_string())
+    };
+    let listed = "test unit::one ... ok\ntest unit::two ... ok\n";
+    assert_eq!(gap("unheld-listed", listed), None);
+    let other = gap("unheld-other", "test other::case ... ok\n").expect("a gap");
+    assert!(
+        other.ends_with("not the one passing run of unit::one and of unit::two outside the hold"),
+        "{other}"
+    );
 }
 
 #[test]
@@ -656,6 +689,10 @@ fn a_setting_assigned_on_two_lines_is_a_fault_in_either_order() {
             "UNIT_TEST_PROCESSES[${at[0]:-0}]=x\n",
         ),
         ("UNIT_TEST_PROCESSES", ": \"${UNIT_TEST_PROCESSES[5]=x}\"\n"),
+        ("UNIT_TEST_PROCESSES", "UNIT_TEST_PROCESSES[@]=x\n"),
+        ("UNIT_TEST_PROCESSES", "UNIT_TEST_PROCESSES[@]+=x\n"),
+        ("UNIT_TEST_PROCESSES", "UNIT_TEST_PROCESSES[*]=x\n"),
+        ("UNIT_TEST_PROCESSES", "UNIT_TEST_PROCESSES[*]+=x\n"),
         (
             "LIBRARY_PEAK_MIB",
             "echo \"$LIBRARY_PEAK_MIB\"; LIBRARY_PEAK_MIB=1\n",
@@ -667,9 +704,15 @@ fn a_setting_assigned_on_two_lines_is_a_fault_in_either_order() {
             assert_eq!(refused, Err(fault.clone()), "{script}");
         }
     }
+    let mounts = format!("{LANE}MOUNT_CASE=unit::one\nMOUNT_CASE=(\n  unit::two\n)\n");
+    assert_eq!(
+        declared("bounds-two-mounts", &mounts).map(|_| ()),
+        Err("AttributeError: scripts/rust-lane.sh assigns MOUNT_CASE on 2 lines".to_owned())
+    );
     let read = "# LIBRARY_TREE_PEAK_MIB=4096\nOTHER_LIBRARY_PEAK_MIB=1\n\
                 echo \"$LIBRARY_PEAK_MIB=$CONTRACT_CASE\"\n\
-                for process in \"${UNIT_TEST_PROCESSES[@]}\"; do seen[$process]=1; done\n";
+                for process in \"${UNIT_TEST_PROCESSES[@]}\"; do seen[$process]=1; done\n\
+                for process in \"${UNIT_TEST_PROCESSES[*]}\"; do seen[$process]=1; done\n";
     assert!(declared("bounds-comment", &format!("{LANE}{read}")).is_ok());
 }
 

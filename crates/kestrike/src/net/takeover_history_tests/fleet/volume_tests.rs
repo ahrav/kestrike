@@ -903,26 +903,6 @@ fn a_stall_the_control_plane_reports_healthy_holds_the_shard_with_its_owner_on(r
         "host {H3}"
     );
 }
-/// `MARK_ROUNDS` bounds the delay from the fence's mark of the deposed owner to the standby's takeover.
-const MARK_ROUNDS: u64 = 200;
-
-fn retaken(report: &Report) -> Vec<(u32, u64, u64)> {
-    // The test treats the last advanced `ReleaseAttach` for the shard and deposed owner at or before takeover as
-    // the fence's mark.
-    (report.hosts.takeovers.iter())
-        .filter(|attempt| attempt.refused.is_none())
-        .filter_map(|attempt| {
-            let owner = attempt.consumed?.nomination.3.owner;
-            let mut marks = (report.recon.outcomes.iter()).filter(|row| {
-                row.advanced()
-                    && row.round <= attempt.round
-                    && matches!(row.step, Step::ReleaseAttach { shard, host }
-                        if shard.get() == attempt.shard && host == owner)
-            });
-            Some((attempt.shard, marks.next_back()?.round, attempt.round))
-        })
-        .collect()
-}
 
 #[test]
 fn a_stall_on_a_host_that_owns_other_shards_keeps_each_shard_with_its_owner() {
@@ -1126,7 +1106,7 @@ fn a_seeded_replacement_reports_as_a_zeroed_one() {
 #[test]
 fn a_replacement_volume_of_seeded_bytes_attaches_cold_and_formats_as_a_zeroed_one_does() {
     let media = crate::storage::volume_fixture::seeded_media(UNWRITTEN);
-    let prefix = crate::storage::warm_sim::PREFIX as usize * crate::storage::IO_UNIT;
+    let prefix = crate::storage::warm_sim::prefix() as usize * crate::storage::IO_UNIT;
     for block in media.borrow()[..prefix].chunks(crate::storage::IO_UNIT) {
         assert!(
             block.iter().any(|&byte| byte != 0),

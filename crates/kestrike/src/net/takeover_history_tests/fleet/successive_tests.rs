@@ -3995,6 +3995,19 @@ fn each_successive_cell_has_its_own_identity_and_name() {
     assert_ne!(earlier.identity, returning.identity());
     let stopped = replay(&returning, &earlier).unwrap_err();
     assert!(matches!(stopped, Stopped::Identity { .. }), "{stopped:?}");
+    for tag in [
+        b"fleet-v110-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail"
+            .as_slice(),
+        b"fleet-v111-a-takeover-waits-for-the-fence-mark-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail",
+    ] {
+        let earlier = Recording {
+            identity: returning.identity_tagged(tag),
+            tape: vec![0xff; 3],
+        };
+        assert_ne!(earlier.identity, returning.identity());
+        let stopped = replay(&returning, &earlier).unwrap_err();
+        assert!(matches!(stopped, Stopped::Identity { .. }), "{stopped:?}");
+    }
     // A recording of the stale-view cell under the tag `fleet-v59-witnesses`, whose deposed log holds no count of the
     // owner's Reports around the offer, is refused by its identity before its tape is read, an unreadable tape
     // included.
