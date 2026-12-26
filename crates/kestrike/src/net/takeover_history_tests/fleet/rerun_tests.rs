@@ -164,8 +164,9 @@ fn a_restart_held_on_an_unknown_bump_is_drawn_inside_the_standbys_slots_and_move
         .map(|(&(_, host, shard), recovery)| (host, shard, *recovery))
         .collect();
     assert_eq!(held, [(1003, 6, unknown)]);
-    // H1006 takes s6 over on attempt 6, right after H1003's boot tenure on attempt 5.
-    assert_eq!(tenures(&report, 6), [(10, 1003), (12, 1006)]);
+    // H1006 takes s6 over on attempt 6, right after H1003's boot tenure on attempt 5, and serves it again on
+    // attempt 7.
+    assert_eq!(tenures(&report, 6), [(10, 1003), (12, 1006), (14, 1006)]);
     let owned = report.shards.iter().filter(|of| of.owner.get() == 1003);
     let taken: Vec<(u32, u64)> = owned
         .map(|of| of.placement.shard.get())
