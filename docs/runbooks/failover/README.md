@@ -622,7 +622,14 @@ checkout's `target` directory whatever target directory the shell or Cargo's
 configuration names, so behind a build that ends with status 0 a file at
 `target/release/kestrike-record` is the one that build made. Where the build
 fails, or no file stands there behind it, as under a configuration that names a
-build target, stop: correct the configuration and build again. Record that
+build target, stop: correct the configuration and build again. Give that
+command the checkout's revision in `KESTRIKE_SOURCE_REVISION`, which the lines
+under `--version` in `crates/kestrike/help/kestrike-bind.md` read from the
+checkout, with this command in the place of their last line's:
+`kestrike-record --version` then prints `kestrike-record` and that commit as
+its first line and exits 0, where a build given no value prints
+`kestrike-record unrecorded` and exits 1; record that first line beside the
+commit. Record that
 checkout's commit (`git rev-parse HEAD`) when it builds, put the checkout's
 `target/release` directory on `PATH`, since the
 commands call the decoder by its name, and record the commit with each decode.
