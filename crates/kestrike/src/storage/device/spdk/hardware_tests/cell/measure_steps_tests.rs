@@ -91,7 +91,7 @@ fn a_start_s_probe_carries_a_mark_of_this_boot_over_a_reusable_binding_and_leave
 
 /// Under a mark of the running boot a start goes on with the reuse of the standing binding alone: each other step is refused by the mark's standing line, and with no such mark every step passes.
 #[test]
-fn a_start_under_a_mark_of_this_boot_is_refused_every_step_but_the_reuse() {
+fn the_rule_under_a_mark_of_this_boot_refuses_every_step_but_the_reuse_by_the_mark_s_line() {
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
     let line = "a driver's stop was unproven in this boot: reboot the host before the next bind";

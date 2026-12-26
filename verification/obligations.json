@@ -24950,7 +24950,7 @@
         "storage::device::spdk::hardware_tests::cell::commands_tests::a_start_s_probe_under_a_mark_of_the_running_boot_refuses_a_volume_it_would_bind",
         "storage::device::spdk::hardware_tests::cell::commands_tests::a_start_whose_custody_mark_stands_behind_its_bind_s_read_submits_its_unit_with_the_mark_kept",
         "storage::device::spdk::hardware_tests::cell::measure_steps_tests::a_start_s_probe_carries_a_mark_of_this_boot_over_a_reusable_binding_and_leaves_it_standing",
-        "storage::device::spdk::hardware_tests::cell::measure_steps_tests::a_start_under_a_mark_of_this_boot_is_refused_every_step_but_the_reuse"
+        "storage::device::spdk::hardware_tests::cell::measure_steps_tests::the_rule_under_a_mark_of_this_boot_refuses_every_step_but_the_reuse_by_the_mark_s_line"
       ],
       "controls": [
         {

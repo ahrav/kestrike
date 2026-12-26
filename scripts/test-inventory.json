@@ -374,7 +374,7 @@
             "storage::device::spdk::hardware_tests::cell::commands_tests::a_start_under_a_mark_of_the_running_boot_reuses_the_standing_binding_and_submits_its_unit",
             "storage::device::spdk::hardware_tests::cell::commands_tests::a_start_whose_custody_mark_stands_behind_its_bind_s_read_submits_its_unit_with_the_mark_kept",
             "storage::device::spdk::hardware_tests::cell::measure_steps_tests::a_start_s_probe_carries_a_mark_of_this_boot_over_a_reusable_binding_and_leaves_it_standing",
-            "storage::device::spdk::hardware_tests::cell::measure_steps_tests::a_start_under_a_mark_of_this_boot_is_refused_every_step_but_the_reuse",
+            "storage::device::spdk::hardware_tests::cell::measure_steps_tests::the_rule_under_a_mark_of_this_boot_refuses_every_step_but_the_reuse_by_the_mark_s_line",
             "storage::device::spdk::hardware_tests::cell::measure_tests::a_load_whose_segments_wait_together_records_more_members_than_payload_commands",
             "storage::device::spdk::hardware_tests::cell::owner_tests::a_clean_stop_cut_inside_a_joined_run_leaves_no_owner_file_and_the_next_open_is_cold",
             "storage::device::spdk::hardware_tests::cell::owner_tests::a_clean_stop_writes_ceil_units_over_the_run_and_the_warm_open_installs_the_same_entries",

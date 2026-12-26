@@ -877,7 +877,8 @@ fn the_hold_refuses_a_route_another_user_can_retarget_into_a_private_directory()
 /// An exit of 1 sends the cell to a wipe only with what the wipe waits for, which this case states in words of
 /// its own and not through the constant the reasons share: no command or owner uses the state directory, the
 /// device of an earlier cycle is confirmed handed back, by a `stop` that ended with 0 or by a directory with no
-/// mappings record, and a custody mark of this boot is answered by a reboot and cleared by no wipe. Each reason
+/// mappings record, and a custody mark of this boot is answered by a reboot or by a `start` whose owner makes
+/// the proof of a quiet controller, and cleared by no wipe. Each reason
 /// of a refused lay that names a wipe ends with all of it, and the guide states all of it for the step `wipe`
 /// and again where it sends an exit of 1 to that step. The words for a held owner lock name the holder, send the
 /// cell to the cell's `stop` for an owner, name no kill, and tell the cell to wipe nothing while the lock is
@@ -898,7 +899,8 @@ fn an_exit_of_1_names_a_wipe_only_with_what_the_wipe_waits_for_and_none_beside_a
     let waits = "only once no command or owner still uses the state directory and the device of an earlier \
                  cycle is confirmed handed back, by a stop of the cell that ended with 0 or by a directory \
                  that holds no mappings record; a custody mark of this boot is no wipe's to clear, and the \
-                 cell answers it with a reboot";
+                 cell answers it with a reboot or with a start whose owner makes the proof of a quiet \
+                 controller";
     let causes = [
         Unlaid::Directory,
         Unlaid::Standing,
@@ -924,7 +926,9 @@ fn an_exit_of_1_names_a_wipe_only_with_what_the_wipe_waits_for_and_none_beside_a
         "a stop whose release did not free the device ends with 1 behind its unit's end and keeps the \
          mappings record for its next run"
             .to_owned(),
-        "where a custody mark of this boot holds stop at 1 it reboots the host first".to_owned(),
+        "where a custody mark of this boot holds stop at 1 it first reboots the host, or runs a start whose \
+         owner makes that proof"
+            .to_owned(),
         "stop's handback of the device is another act than release".to_owned(),
         "the owner lock: WouldBlock, shows a command or an owner that holds the directory: the cell \
          waits for that command, or ends that owner with the cell's stop, and wipes nothing while it \

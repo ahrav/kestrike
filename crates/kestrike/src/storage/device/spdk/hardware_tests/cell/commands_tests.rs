@@ -14479,7 +14479,8 @@ fn starts_admission_refuses_a_record_above_its_last_start_and_a_start_of_another
 }
 
 #[test]
-fn starts_admission_through_the_device_probe_refuses_a_custody_mark_of_this_boot_alone() {
+fn a_start_s_admission_whose_probe_fails_names_the_reboot_under_a_custody_mark_of_this_boot_alone()
+{
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let dir = scratch.path().join("state");

@@ -133,7 +133,6 @@ impl Place {
     }
 }
 
-/// A start's read of the mark over the scripted controller: the host, the controller, its address, the directory the owner lock holds, and the boot.
 /// A controller's address with the PCI pair its record holds.
 type At<'a> = (&'a str, (u16, u16));
 
