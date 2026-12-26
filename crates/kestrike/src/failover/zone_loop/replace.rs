@@ -216,13 +216,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted, check};
+#[cfg(test)]
+use crate::failover::loss::tests::{Plant, planted};
 use crate::failover::loss::{
-    CreateError, Decision, FenceMark, Health, ListedLayout, Phase, Provider, Receipt, Request,
-    SettleError, decide,
+    Cause, CreateError, Decision, FenceMark, Health, ListedLayout, Phase, Provider, Receipt,
+    Request, SettleError, decide,
 };
 use crate::failover::reconcile::{
-    DisplacedListing, Displacement, Fence, Flip, Listing, ReconcileError, Retired, StandbyGate,
-    Unflipped, Unwitnessed, unused,
+    DisplacedListing, Displacement, Fence, Flip, Listing, OperatorRelease, PageZero,
+    ReconcileError, Retired, StandbyGate, Unflipped, Unwitnessed, unused,
 };
 use crate::failover::records::{
     EventKind, Host, Layout, LayoutRefusal, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord,
@@ -238,13 +240,13 @@ use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::{ShardRecords, ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
-    Step, closed_by_takeover, complete_loss, created, listed_layout, names_other_spare,
-    next_generation, pending, unissuable,
+    Step, closed_by_takeover, complete_loss, created, exit_admits, listed_layout,
+    names_other_spare, next_generation, pending, unfenced_exit, unissuable,
 };
 use crate::failover::zone_loop::reclaim::{Fenced, sighted, sights};
 use crate::failover::zone_loop::sources::{AttachReply, Attacher, DetachReply, LoopClock, Witness};
 use crate::net::ownership::Shard;
-use crate::storage::store::{Key, Refusal, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Key, Read, Refusal, Store, StoreError, WatermarkLog};
 
 /// This loop's last provider call for one shard's replacement request: the attempt, the call's time, the
 /// count of the request's attempts that a call failed, by a `Failed` create or a confirming settling read of
@@ -368,6 +370,7 @@ pub enum Replaced {
     Requested(AttachReply),
     /// `Reconciler::add_spare` named the replacement spare.
     Named,
+    Sealed,
     Fenced(DetachReply),
     /// `Reconciler::flip_to` activated the replacement in this call. The step then calls `Reconciler::retire` for
     /// the displaced volume, and this loop repeats a failed retirement on later ticks.
@@ -484,7 +487,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let admitted = complete_loss(&judged, needed);
         let Some(receipt) = pending(records).cloned() else {
             if !lost || (others == 0 && !admitted) {
-                return (Verdict::Wait(Reason::Unconfirmed), None);
+                let decision = unfenced_exit(&self.bounds, tick.view, records);
+                return self.exit(gate, (shard, target), decision, (budget, &*effects));
             }
             return self.decide(gate, (shard, &record), others, (budget, &*effects));
         };
@@ -497,6 +501,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if self.hold_due(records) {
             return self.latch(gate, receipt.request, budget);
         }
+        let caused = !admitted && !lost && receipt.cause != Cause::Loss;
+        #[cfg(test)]
+        let caused = caused || planted(Plant::SealsEveryFlip);
+        let exit = (caused.then(|| self.bounds.unfenced_exit().cloned())).flatten();
+        let admitted = admitted || (exit.is_some() && exit_admits(tick.view, records));
         let volume = match receipt.phase {
             Phase::Created(volume) => volume,
             Phase::Open | Phase::Issued => {
@@ -528,6 +537,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let beside = if lost { others } else { 0 };
         // ABANDON-OWED
         if (self.owed.get(&shard)).is_some_and(|owing| owing.stands(records)) {
+            return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget);
+        }
+        if exit.is_some() && records.page_zero == Some(PageZero::Fenced) {
             return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget);
         }
         let health = self.volumes.health(volume, self.ticks);
@@ -691,6 +703,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             tick.named.insert(shard);
             let (verdict, replaced) = self.name((shard, target), (volume, attacher, era), budget);
             return (verdict, replaced);
+        }
+        if let Some(release) = exit.filter(|_| records.page_zero != Some(PageZero::Sealed)) {
+            return self.seal(gate, &release, (shard, target), budget);
         }
         self.promote(
             gate,
@@ -980,6 +995,56 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let decision = decide(record, evidence, others);
         let layout = self.bounds.config().replacement;
         let started = (self.reconciler).replacement(gate, shard, evidence, others, layout);
+        self.started(shard, started, decision, provider)
+    }
+
+    fn exit(
+        &mut self,
+        gate: &StandbyGate,
+        at: (Shard, Target),
+        decision: Decision,
+        (budget, provider): (&mut Budget<'_>, &impl Provider),
+    ) -> (Verdict, Option<Replaced>) {
+        let hold = matches!(decision, Decision::Hold(_));
+        let release = self.bounds.unfenced_exit().cloned();
+        let Some(release) = release.filter(|_| decision != Decision::Retain) else {
+            return (Verdict::Wait(Reason::Unconfirmed), None);
+        };
+        if !budget.spend_write() && !hold {
+            return (Verdict::Wait(Reason::Budget), None);
+        }
+        let layout = self.bounds.config().replacement;
+        let started = (self.reconciler).unfenced_exit(gate, &release, at, hold, layout);
+        self.started(at.0, started, decision, provider)
+    }
+
+    fn seal(
+        &mut self,
+        gate: &StandbyGate,
+        release: &OperatorRelease,
+        (shard, target): (Shard, Target),
+        budget: &mut Budget<'_>,
+    ) -> (Verdict, Option<Replaced>) {
+        if !budget.spend_write() {
+            return (Verdict::Wait(Reason::Budget), None);
+        }
+        match self.reconciler.seal(gate, release, shard, target) {
+            Ok(PageZero::Sealed) => (Verdict::Advance, Some(Replaced::Sealed)),
+            Ok(_) => {
+                budget.return_write();
+                (Verdict::Wait(Reason::Moved), None)
+            }
+            Err(error) => (self.failed(error), None),
+        }
+    }
+
+    fn started(
+        &mut self,
+        shard: Shard,
+        started: Result<Option<Read<Receipt>>, ReconcileError>,
+        decision: Decision,
+        provider: &impl Provider,
+    ) -> (Verdict, Option<Replaced>) {
         if let Ok(Some(read)) = &started {
             self.keep_refusal(shard, read.value(), provider);
         }

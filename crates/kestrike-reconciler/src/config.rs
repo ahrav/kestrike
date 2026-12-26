@@ -147,6 +147,7 @@ impl Service {
             population_cap: _,
             writes_per_tick: _,
             calls_per_tick: _,
+            unfenced_exit: _,
         } = self.bounds.config();
         let listed = |times: &[(&str, u64)]| {
             let each = times
@@ -326,6 +327,7 @@ macro_rules! config_file {
                     report_period_us: _,
                     $($field,)+
                     host_hold,
+                    unfenced_exit: _,
                 } = config;
                 $(if let Some(value) = self.$field {
                     *$field = value;

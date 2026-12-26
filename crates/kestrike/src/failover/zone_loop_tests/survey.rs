@@ -175,6 +175,7 @@ fn unattached(number: u32, owner: u64, standby: Option<u64>, active: VolumeRecor
         spare: None,
         receipt: None,
         replacement: None,
+        page_zero: None,
         entries: vec![(record.owner, serves(&record))],
         held: false,
         unsent: false,

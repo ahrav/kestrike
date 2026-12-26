@@ -64,6 +64,7 @@ pub(crate) fn receipt() -> Receipt {
         held: false,
         released: false,
         fence: None,
+        cause: crate::failover::loss::Cause::Loss,
     }
 }
 
@@ -471,6 +472,10 @@ pub(crate) enum Plant {
     ChangesPages,
     KeepsLabel,
     Unconditional,
+    SkipsSeal,
+    ExitIgnoresFence,
+    ExitIgnoresReplacement,
+    SealsEveryFlip,
 }
 
 thread_local! {
@@ -560,6 +565,7 @@ pub(crate) mod single_reach {
             spare: None,
             receipt: None,
             replacement: None,
+            page_zero: None,
             entries: Vec::new(),
             held: false,
             unsent: false,
@@ -1003,4 +1009,153 @@ fn a_fence_marked_receipt_encodes_format_two_and_keeps_its_mark_for_its_attempt(
             "{next:?} after {prior:?}"
         );
     }
+}
+
+fn exit(run: u32) -> Cause {
+    Cause::OwnerLostUnfenced {
+        owner: Host::new(11).unwrap(),
+        attempts: 1,
+        run,
+    }
+}
+
+#[test]
+fn only_a_lost_owner_of_an_unserved_shared_record_starts_the_exit() {
+    use crate::storage::store_tests::{ending_at, instance_reach};
+    let record = record();
+    let next = next_of(&record);
+    for owner in [
+        HostEvidence::Live,
+        HostEvidence::Conflict,
+        HostEvidence::Unknown,
+    ] {
+        for hold in [false, true] {
+            assert_eq!(unfenced(&record, owner, hold), Decision::Retain, "{owner:?}");
+        }
+    }
+    let lost = HostEvidence::Lost;
+    assert_eq!(unfenced(&record, lost, false), Decision::Provision(next));
+    assert_eq!(unfenced(&record, lost, true), Decision::Hold(Some(next)));
+    let bumped = ShardRecord {
+        attempts: 1,
+        ..record
+    };
+    let served = [
+        instance_reach(record),
+        ending_at(record, 9),
+        ShardRecord { cut: 1, ..record },
+        ShardRecord {
+            checkpoint: None,
+            cut: 0,
+            ..ending_at(bumped, 9)
+        },
+    ];
+    for record in served {
+        assert_eq!(unfenced(&record, lost, false), Decision::Retain, "{record:?}");
+    }
+    let last = ShardRecord {
+        generation: ShardGeneration::new(u64::from(u32::MAX) - 1).unwrap(),
+        ..record
+    };
+    assert_eq!(unfenced(&last, lost, false), Decision::Hold(None));
+    assert_eq!(decide(&record, (record.active, Health::Available), 0), Decision::Retain);
+}
+
+#[test]
+fn a_receipt_of_the_exit_encodes_format_three_with_its_owner_attempts_and_run() {
+    let base = Receipt {
+        phase: created("vol-0c"),
+        ..receipt()
+    };
+    let caused = Receipt {
+        cause: exit(2),
+        ..base.clone()
+    };
+    let bytes = caused.encode();
+    assert_eq!(RECEIPT_CAUSE_LEN, RECEIPT_FENCE_LEN + 16);
+    assert_eq!(bytes.len(), RECEIPT_CAUSE_LEN);
+    assert_eq!(bytes[4..6], [0, 3]);
+    assert_eq!(bytes[6..RECEIPT_LEN], base.encode()[6..]);
+    assert!(bytes[RECEIPT_LEN..RECEIPT_FENCE_LEN].iter().all(|&b| b == 0));
+    let tail = [0, 0, 0, 0, 0, 0, 0, 11, 0, 0, 0, 1, 0, 0, 0, 2];
+    assert_eq!(bytes[RECEIPT_FENCE_LEN..], tail);
+    assert_eq!(Receipt::decode(&bytes), Ok(caused.clone()));
+    let mark = FenceMark {
+        volume: VolumeId::new("vol-a1").unwrap(),
+        streak: 3,
+        origin_us: 1_270_000_000,
+    };
+    let marked = Receipt {
+        fence: Some(mark),
+        ..base.clone()
+    };
+    let both = Receipt {
+        cause: exit(2),
+        ..marked.clone()
+    };
+    let encoded = both.encode();
+    assert_eq!(encoded[6..RECEIPT_FENCE_LEN], marked.encode()[6..]);
+    assert_eq!(encoded[RECEIPT_FENCE_LEN..], tail);
+    assert_eq!(Receipt::decode(&encoded), Ok(both));
+    let patched = |at: usize, with: &[u8]| {
+        let mut bytes = caused.encode();
+        bytes[at..at + with.len()].copy_from_slice(with);
+        Receipt::decode(&bytes)
+    };
+    let refused = Err(CodecError::Field);
+    assert_eq!(patched(RECEIPT_FENCE_LEN, &[0; 8]), refused);
+    assert_eq!(patched(RECEIPT_FENCE_LEN + 12, &[0; 4]), refused);
+    let past = (ATTEMPTS_MAX + 1).to_be_bytes();
+    assert_eq!(patched(RECEIPT_FENCE_LEN + 8, &past), refused);
+    assert_eq!(patched(RECEIPT_LEN + VOLUME, &[0, 0, 0, 1]), refused);
+    assert_eq!(patched(4, &[0, 2]), Err(CodecError::Version));
+    assert_eq!(
+        Receipt::decode(&bytes[..bytes.len() - 1]),
+        Err(CodecError::Length)
+    );
+}
+
+#[test]
+fn a_receipt_of_the_exit_follows_the_replaced_generation_s_receipt_one_run_above_it() {
+    let made = Receipt {
+        phase: created("vol-0c"),
+        ..receipt()
+    };
+    let after = |generation: u64, cause: Cause| Receipt {
+        request: Request {
+            generation: ShardGeneration::new(generation).unwrap(),
+            ..made.request
+        },
+        cause,
+        ..receipt()
+    };
+    let at = made.request.generation.get();
+    let first = after(at + 1, exit(1));
+    assert_eq!(first.succeeds(&made), Ok(()));
+    assert_eq!(after(at + 1, Cause::Loss).succeeds(&made), Ok(()));
+    let first_made = Receipt {
+        phase: created("vol-0d"),
+        ..first.clone()
+    };
+    assert_eq!(first_made.succeeds(&first), Ok(()));
+    assert_eq!(after(at + 2, exit(2)).succeeds(&first_made), Ok(()));
+    assert_eq!(after(at + 2, Cause::Loss).succeeds(&first_made), Ok(()));
+    let state = Err(SuccessorRule::State);
+    assert_eq!(after(at + 1, exit(2)).succeeds(&made), state);
+    assert_eq!(after(at + 2, exit(1)).succeeds(&first_made), state);
+    assert_eq!(after(at + 2, exit(3)).succeeds(&first_made), state);
+    assert_eq!(after(at + 1, exit(1)).succeeds(&receipt()), state);
+    assert_eq!(after(at + 2, exit(1)).succeeds(&made), state);
+    let loss = Receipt {
+        cause: Cause::Loss,
+        ..first_made.clone()
+    };
+    assert_eq!(loss.succeeds(&first_made), state);
+    assert_eq!(first_made.succeeds(&loss), state);
+    let raised = Receipt {
+        attempt: 2,
+        phase: Phase::Open,
+        ..first_made.clone()
+    };
+    assert_eq!(raised.succeeds(&first_made), Ok(()));
 }

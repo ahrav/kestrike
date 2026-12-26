@@ -160,6 +160,7 @@ fn an_isolated_loss_flips_once_to_one_verified_replacement() {
             Replaced::Recorded => "record",
             Replaced::Requested(_) => "attach",
             Replaced::Named => "name",
+            Replaced::Sealed => "seal",
             Replaced::Fenced(_) => "fence",
             Replaced::Flipped => "flip",
             Replaced::Settled(_) | Replaced::Latched | Replaced::Abandoned | Replaced::Rejected => {
@@ -1194,6 +1195,7 @@ pub(super) fn open_at(
         held: false,
         released,
         fence: None,
+        cause: crate::failover::loss::Cause::Loss,
     };
     reconciler_client(cell.store())
         .create(Key::Replacement(lost.shard), open.clone())
@@ -3299,6 +3301,7 @@ fn a_receipt_past_the_next_generation_takes_no_effect() {
         held: false,
         released: false,
         fence: None,
+        cause: crate::failover::loss::Cause::Loss,
     };
     let mut client = reconciler_client(cell.store());
     client
@@ -3342,6 +3345,7 @@ fn a_superseded_issued_receipt_alarms_on_the_next_loss() {
         held: false,
         released: false,
         fence: None,
+        cause: crate::failover::loss::Cause::Loss,
     };
     let mut client = reconciler_client(cell.store());
     client

@@ -312,6 +312,7 @@ mod verification {
             spare: None,
             receipt: None,
             replacement: None,
+            page_zero: None,
             entries: Vec::new(),
             held: kani::any(),
             unsent: kani::any(),

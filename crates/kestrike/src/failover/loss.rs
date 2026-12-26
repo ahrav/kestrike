@@ -71,17 +71,21 @@
 //!   view whose streak of complete views is at least `loss_run`, the caller's unread-shard count is zero on that
 //!   tick, the judgement's count of other impaired or lost volumes is zero, and the judgement's `(g, owner, E)`
 //!   matches the record's.
+//! - UNFENCED-EXIT: [`unfenced`] returns [`Decision::Provision`] for a record of `Shared` reach with no checkpoint,
+//!   cut or ancestry only when its owner reads [`HostEvidence::Lost`], and [`Decision::Hold`] for the same record
+//!   when the caller passes a hold. A receipt it starts carries [`Cause::OwnerLostUnfenced`] in receipt format 3,
+//!   which [`causes_written`] admits to a write; [`decide`] reads volume health alone.
 
 use std::marker::PhantomData;
 
 use crate::failover::attachments::Unlisted;
 use crate::failover::flip::next_generation;
 use crate::failover::records::{
-    CodecError, Host, Label, LabelState, Layout, LayoutRefusal, Namespace, Reach, Reader, Record,
-    ShardRecord, SuccessorRule, TenureBinding, VOLUME, VolumeId, head,
+    ATTEMPTS_MAX, CodecError, Host, Label, LabelState, Layout, LayoutRefusal, Namespace, Reach,
+    Reader, Record, ShardRecord, SuccessorRule, TenureBinding, VOLUME, VolumeId, head,
 };
 use crate::failover::retire::Target;
-use crate::failover::zone_loop::evidence::InstanceState;
+use crate::failover::zone_loop::evidence::{HostEvidence, InstanceState};
 use crate::net::ownership::{Shard, ShardGeneration};
 
 /// The control plane's evidence about one volume.
@@ -123,6 +127,52 @@ pub fn decide(record: &ShardRecord, evidence: (VolumeId, Health), others: usize)
     }
     match next(record) {
         Some(request) if others == 0 => Decision::Provision(request),
+        request => Decision::Hold(request),
+    }
+}
+
+/// Why a replacement receipt was started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cause {
+    /// The control plane reports the active volume's data lost ([`decide`]).
+    Loss,
+    /// The loop judged `owner` lost at attempt `attempts` of a generation that no session fenced ([`unfenced`]).
+    /// `run` counts the consecutive generations, this receipt's included, that such a receipt replaced.
+    OwnerLostUnfenced {
+        owner: Host,
+        attempts: u32,
+        run: u32,
+    },
+}
+
+impl Cause {
+    /// The run of an [`Cause::OwnerLostUnfenced`] receipt, and zero for [`Cause::Loss`].
+    pub fn run(self) -> u32 {
+        match self {
+            Self::Loss => 0,
+            Self::OwnerLostUnfenced { run, .. } => run,
+        }
+    }
+}
+
+pub(crate) fn unserved(record: &ShardRecord) -> bool {
+    record.reach == Reach::Shared
+        && record.checkpoint.is_none()
+        && record.cut == 0
+        && record.ancestry.as_slice().is_empty()
+}
+
+/// The decision for `record` given the loop's evidence `owner` about the host the record names owner
+/// (UNFENCED-EXIT). `hold` is the caller's reading that another volume of the AZ is impaired or lost, that
+/// another owner reads lost on the same tick, or that the replaced generation was itself made by such a receipt.
+/// The caller reads coverage page 0 and the completed replacement; this decision reads the record and the
+/// evidence alone.
+pub fn unfenced(record: &ShardRecord, owner: HostEvidence, hold: bool) -> Decision {
+    if !unserved(record) || owner != HostEvidence::Lost {
+        return Decision::Retain;
+    }
+    match next(record) {
+        Some(request) if !hold => Decision::Provision(request),
         request => Decision::Hold(request),
     }
 }
@@ -376,12 +426,15 @@ pub struct ListedLayout {
 pub(crate) const RECEIPT_VERSION: u16 = 1;
 /// The format of a receipt that carries a [`FenceMark`].
 pub(crate) const RECEIPT_FENCE_VERSION: u16 = 2;
-/// Outside tests, fence-mark writes require `RECEIPT_WRITE_MAX >= RECEIPT_FENCE_VERSION`.
+/// The format of a receipt that carries [`Cause::OwnerLostUnfenced`].
+pub(crate) const RECEIPT_CAUSE_VERSION: u16 = 3;
+/// Outside tests, fence-mark writes require `RECEIPT_WRITE_MAX >= RECEIPT_FENCE_VERSION` and writes that
+/// introduce a cause require `RECEIPT_WRITE_MAX >= RECEIPT_CAUSE_VERSION`.
 pub(crate) const RECEIPT_WRITE_MAX: u16 = RECEIPT_VERSION;
 
 #[cfg(test)]
 thread_local! {
-    static MARK_WRITER: core::cell::Cell<bool> = const { core::cell::Cell::new(true) };
+    static WRITE_MAX: core::cell::Cell<u16> = const { core::cell::Cell::new(RECEIPT_FENCE_VERSION) };
 }
 
 #[cfg(test)]
@@ -390,7 +443,12 @@ pub(crate) struct WriterHeld;
 #[cfg(test)]
 impl WriterHeld {
     pub(crate) fn set() -> Self {
-        MARK_WRITER.set(false);
+        Self::at(RECEIPT_WRITE_MAX)
+    }
+
+    /// Holds this thread's write limit at `version` until the guard drops.
+    pub(crate) fn at(version: u16) -> Self {
+        WRITE_MAX.set(version);
         Self
     }
 }
@@ -398,22 +456,33 @@ impl WriterHeld {
 #[cfg(test)]
 impl Drop for WriterHeld {
     fn drop(&mut self) {
-        MARK_WRITER.set(true);
+        WRITE_MAX.set(RECEIPT_FENCE_VERSION);
     }
 }
 
-pub(crate) fn marks_written() -> bool {
+fn write_max() -> u16 {
     #[cfg(test)]
-    if MARK_WRITER.with(core::cell::Cell::get) {
-        return true;
-    }
-    RECEIPT_WRITE_MAX >= RECEIPT_FENCE_VERSION
+    return WRITE_MAX.get();
+    #[cfg(not(test))]
+    RECEIPT_WRITE_MAX
+}
+
+pub(crate) fn marks_written() -> bool {
+    write_max() >= RECEIPT_FENCE_VERSION
+}
+
+/// Whether this build writes a receipt that introduces [`Cause::OwnerLostUnfenced`].
+pub(crate) fn causes_written() -> bool {
+    write_max() >= RECEIPT_CAUSE_VERSION
 }
 /// A receipt's encoded length.
 pub const RECEIPT_LEN: usize = 4 + 2 + 16 + 4 + 4 + 4 + 20 + 1 + 1 + 1 + VOLUME;
 /// The encoded length of a receipt that carries a [`FenceMark`]: [`RECEIPT_LEN`], then the mark's volume field, its
 /// run and its origin.
 pub const RECEIPT_FENCE_LEN: usize = RECEIPT_LEN + VOLUME + 4 + 8;
+/// The encoded length of a receipt that carries [`Cause::OwnerLostUnfenced`]: [`RECEIPT_FENCE_LEN`], then the
+/// cause's owner, attempts and run.
+pub const RECEIPT_CAUSE_LEN: usize = RECEIPT_FENCE_LEN + 8 + 4 + 4;
 
 /// Where one attempt of a replacement stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -448,8 +517,10 @@ impl Phase {
 /// [`Phase`], whether the operator released a hold of this replacement, and the loss fence's mark of the attempt.
 /// The encoding starts with the magic `RPLC`. The encoding contains the format version, namespace, shard,
 /// generation, attempt, layout `(M, K, S, N_max)`, phase byte, held and released flags, and volume field. The volume
-/// field stores [`Phase::volume`] when present and zero otherwise. A receipt with a mark encodes format 2: format 1's
-/// fields, then the mark's volume field, its run and its origin. Multi-byte fields use big-endian encoding.
+/// field stores [`Phase::volume`] when present and zero otherwise. Format 2 appends the mark's volume field,
+/// `streak` and `origin_us`, in that order. Format 3 appends those three fields, each zero when `fence` is
+/// `None`, then the `owner`, `attempts` and `run` of [`Cause::OwnerLostUnfenced`]. Multi-byte fields use
+/// big-endian encoding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Receipt {
     pub request: Request,
@@ -462,6 +533,7 @@ pub struct Receipt {
     pub released: bool,
     /// The loss fence's mark of this attempt (FENCE-MARK).
     pub fence: Option<FenceMark>,
+    pub cause: Cause,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -497,6 +569,19 @@ impl Receipt {
         self.fence
             .is_none_or(|mark| (self.phase.volume()).is_some_and(|created| created != mark.volume))
     }
+
+    /// `follows` returns true for a [`Cause::Loss`] receipt. For [`Cause::OwnerLostUnfenced`] it requires
+    /// `prior`'s generation to be one below this receipt's, `prior` to record a created volume, and `run` to be
+    /// one above `prior.cause.run()`.
+    fn follows(&self, prior: &Self) -> bool {
+        let Cause::OwnerLostUnfenced { run, .. } = self.cause else {
+            return true;
+        };
+        let replaced = prior.request.generation.get().checked_add(1);
+        replaced == Some(self.request.generation.get())
+            && prior.phase.volume().is_some()
+            && prior.cause.run().checked_add(1) == Some(run)
+    }
 }
 
 fn hex(out: &mut Vec<u8>, bytes: &[u8]) {
@@ -529,14 +614,31 @@ impl Record for Receipt {
         out.push(u8::from(self.held));
         out.push(u8::from(self.released));
         out.extend(self.phase.volume().map_or([0; VOLUME], |v| v.field()));
-        let Some(mark) = self.fence else {
-            return out;
+        let exit = match self.cause {
+            Cause::Loss => None,
+            Cause::OwnerLostUnfenced {
+                owner,
+                attempts,
+                run,
+            } => Some((owner, attempts, run)),
         };
-        out[4..6].copy_from_slice(&RECEIPT_FENCE_VERSION.to_be_bytes());
-        out.reserve_exact(RECEIPT_FENCE_LEN - RECEIPT_LEN);
-        out.extend(mark.volume.field());
-        out.extend(mark.streak.to_be_bytes());
-        out.extend(mark.origin_us.to_be_bytes());
+        if self.fence.is_none() && exit.is_none() {
+            return out;
+        }
+        let (version, len) = match exit {
+            None => (RECEIPT_FENCE_VERSION, RECEIPT_FENCE_LEN),
+            Some(_) => (RECEIPT_CAUSE_VERSION, RECEIPT_CAUSE_LEN),
+        };
+        out[4..6].copy_from_slice(&version.to_be_bytes());
+        out.reserve_exact(len - RECEIPT_LEN);
+        out.extend(self.fence.map_or([0; VOLUME], |mark| mark.volume.field()));
+        out.extend(self.fence.map_or(0, |mark| mark.streak).to_be_bytes());
+        out.extend(self.fence.map_or(0, |mark| mark.origin_us).to_be_bytes());
+        if let Some((owner, attempts, run)) = exit {
+            out.extend(owner.get().to_be_bytes());
+            out.extend(attempts.to_be_bytes());
+            out.extend(run.to_be_bytes());
+        }
         out
     }
 
@@ -544,6 +646,7 @@ impl Record for Receipt {
         let version = match bytes.len() {
             RECEIPT_LEN => RECEIPT_VERSION,
             RECEIPT_FENCE_LEN => RECEIPT_FENCE_VERSION,
+            RECEIPT_CAUSE_LEN => RECEIPT_CAUSE_VERSION,
             _ => return Err(CodecError::Length),
         };
         let mut r = Reader::open(bytes, b"RPLC", version)?;
@@ -581,20 +684,39 @@ impl Record for Receipt {
             _ => return Err(CodecError::Flag),
         };
         let fence = match version {
-            RECEIPT_FENCE_VERSION => {
+            RECEIPT_VERSION => None,
+            _ => {
                 let field = r.take::<VOLUME>()?;
-                let volume = VolumeId::from_field(&field).ok_or(CodecError::Field)?;
                 let (streak, origin_us) = (r.u32()?, r.u64()?);
-                if phase.volume().is_none_or(|created| created == volume) {
+                let unmarked = field == [0; VOLUME] && (streak, origin_us) == (0, 0);
+                if unmarked && version == RECEIPT_CAUSE_VERSION {
+                    None
+                } else {
+                    let volume = VolumeId::from_field(&field).ok_or(CodecError::Field)?;
+                    if phase.volume().is_none_or(|created| created == volume) {
+                        return Err(CodecError::Field);
+                    }
+                    Some(FenceMark {
+                        volume,
+                        streak,
+                        origin_us,
+                    })
+                }
+            }
+        };
+        let cause = match version {
+            RECEIPT_CAUSE_VERSION => {
+                let (owner, attempts, run) = (r.host()?, r.u32()?, r.u32()?);
+                if attempts > ATTEMPTS_MAX || run == 0 {
                     return Err(CodecError::Field);
                 }
-                Some(FenceMark {
-                    volume,
-                    streak,
-                    origin_us,
-                })
+                Cause::OwnerLostUnfenced {
+                    owner,
+                    attempts,
+                    run,
+                }
             }
-            _ => None,
+            _ => Cause::Loss,
         };
         Ok(Self {
             request,
@@ -604,6 +726,7 @@ impl Record for Receipt {
             held,
             released,
             fence,
+            cause,
         })
     }
 
@@ -620,7 +743,10 @@ impl Record for Receipt {
             return Err(SuccessorRule::State);
         }
         if next.generation > old.generation {
-            return Ok(());
+            return match self.follows(prior) {
+                true => Ok(()),
+                false => Err(SuccessorRule::State),
+            };
         }
         if self.layout != prior.layout {
             return Err(SuccessorRule::Layout);
@@ -638,6 +764,7 @@ impl Record for Receipt {
         if lowered
             || regressed
             || unmarked
+            || self.cause != prior.cause
             || (prior.released && !self.released)
             || unheld != releases
         {

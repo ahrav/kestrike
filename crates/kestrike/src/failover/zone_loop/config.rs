@@ -17,6 +17,8 @@ use std::path::PathBuf;
 
 use crate::failover::bounds::{Bounds, BoundsError};
 use crate::failover::identity::is_az;
+use crate::failover::loss::causes_written;
+use crate::failover::reconcile::OperatorRelease;
 use crate::failover::records::{Layout, LayoutRefusal};
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::directory::Directory;
@@ -219,6 +221,8 @@ pub struct ZoneConfig {
     /// whose first attach request is `attach_stuck_us` old holds no unit and still takes one request each settle
     /// time, from those calls.
     pub calls_per_tick: u32,
+    /// [`ZoneConfig::defaults`] sets `unfenced_exit` to `None`.
+    pub unfenced_exit: Option<OperatorRelease>,
 }
 
 /// A configuration value [`ConfigRefusal`] names.
@@ -386,6 +390,7 @@ impl ZoneConfig {
             population_cap: shards,
             writes_per_tick: WRITES_PER_TICK,
             calls_per_tick: CALLS_PER_TICK,
+            unfenced_exit: None,
         }
     }
 
@@ -427,6 +432,7 @@ impl ZoneConfig {
             population_cap,
             writes_per_tick,
             calls_per_tick,
+            unfenced_exit: _,
         } = *self;
         [
             (report_period_us == 0, Field::ReportPeriodUs),
@@ -604,6 +610,10 @@ impl ZoneConfig {
 impl ZoneBounds {
     pub fn config(&self) -> &ZoneConfig {
         &self.config
+    }
+
+    pub(crate) fn unfenced_exit(&self) -> Option<&OperatorRelease> {
+        (self.config.unfenced_exit.as_ref()).filter(|_| causes_written())
     }
 
     /// These bounds with `calls_per_tick` set to `calls`, any value above zero: the budget tests run a tick's calls

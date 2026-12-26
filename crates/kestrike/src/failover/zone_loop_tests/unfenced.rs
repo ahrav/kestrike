@@ -39,7 +39,7 @@ fn surveyed(cell: &mut Cell) -> Tick {
     part_tick(cell)
 }
 
-fn round(cell: &mut Cell) -> (Tick, Vec<Outcome>) {
+pub(super) fn round(cell: &mut Cell) -> (Tick, Vec<Outcome>) {
     let tick = surveyed(cell);
     let outcomes = cell.actuate(&tick.survey);
     cell.after_actuate();
@@ -52,7 +52,7 @@ fn round_unactuated(cell: &mut Cell) -> Tick {
     tick
 }
 
-fn row_of(tick: &Tick, number: u32) -> (ShardState, Option<Blocker>) {
+pub(super) fn row_of(tick: &Tick, number: u32) -> (ShardState, Option<Blocker>) {
     let rows = &tick.survey.status().shards;
     let row = rows.iter().find(|row| row.shard.get() == number).unwrap();
     (row.state, row.blocker)
@@ -65,7 +65,7 @@ fn waited_on_the_owner(outcomes: &[Outcome], number: u32) -> bool {
     })
 }
 
-fn create_unstarted(cell: &mut Cell, number: u32, owner: Host) {
+pub(super) fn create_unstarted(cell: &mut Cell, number: u32, owner: Host) {
     let store = cell.store().clone();
     let client = Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap();
     let created = ShardRecord {

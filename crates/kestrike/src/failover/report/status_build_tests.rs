@@ -113,6 +113,7 @@ fn records(number: u32, active: VolumeRecord, entries: Vec<(Host, VolumeEntry)>)
         spare: None,
         receipt: None::<Receipt>,
         replacement: None,
+        page_zero: None,
         entries,
         held: false,
         unsent: false,

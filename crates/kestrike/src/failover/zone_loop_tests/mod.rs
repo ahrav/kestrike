@@ -36,6 +36,7 @@ mod takeover_set;
 mod tick;
 mod turns;
 mod unfenced;
+mod unfenced_exit;
 mod units;
 mod unlisted_standby;
 mod unnamed_spare;

@@ -58,12 +58,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::failover::attachments::Unlisted;
-use crate::failover::loss::{Health, Phase, Receipt};
-use crate::failover::reconcile::unused;
-use crate::failover::records::{Host, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState};
+use crate::failover::loss::{Cause, Health, Phase, Receipt, unserved};
+use crate::failover::reconcile::{PageZero, replaced, unused};
+use crate::failover::records::{
+    CoveragePage, Host, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+};
 use crate::failover::report::{HostReport, ReportError, TAG_LEN, VolumeEntry};
 use crate::failover::standbys::{ActiveVolume, Census};
 use crate::failover::zone_loop::ZoneLoop;
+use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::directory::{
     Directory, HostEntry, ReconcilerProjection, ShardEntry, SuccessionRefusal,
 };
@@ -137,6 +140,7 @@ pub struct ShardRecords {
     pub spare: Option<VolumeRecord>,
     pub receipt: Option<Receipt>,
     pub replacement: Option<VolumeRecord>,
+    pub page_zero: Option<PageZero>,
     /// Zone hosts report entries for this shard. Ordinary entries identify the host's session on the active volume at
     /// the tenure `(g, 2E)` of the shard record read in the same tick.
     pub entries: Vec<(Host, VolumeEntry)>,
@@ -347,6 +351,18 @@ fn created(record: &ShardRecord, receipt: Option<&Receipt>) -> Option<VolumeId> 
     receipt
         .filter(|_| created_generation(record, receipt))
         .and_then(|receipt| receipt.phase.volume())
+}
+
+fn exit_read(
+    bounds: &ZoneBounds,
+    record: &ShardRecord,
+    active: &VolumeRecord,
+    receipt: Option<&Receipt>,
+) -> bool {
+    let started = created_generation(record, receipt)
+        && receipt.is_some_and(|receipt| receipt.cause != Cause::Loss);
+    let due = unserved(record) && replaced(record, active, receipt);
+    bounds.unfenced_exit().is_some() && (started || due)
 }
 
 fn tag(bytes: &[u8]) -> Option<[u8; TAG_LEN]> {
@@ -811,6 +827,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let pending = created(&record, receipt.as_ref()).filter(|id| !named(id));
         let replacement = pending.map(|id| self.volume(id)).transpose()?;
+        let page_zero = match exit_read(&self.bounds, &record, &active, receipt.as_ref()) {
+            true => {
+                let page = self.reconciler.read::<CoveragePage>(Key::Page(shard, 0));
+                let page = page.map_err(Source::Store)?;
+                Some(PageZero::read(page.value().fence, &record))
+            }
+            false => None,
+        };
         let tenure = (record.attempts.checked_mul(2))
             .filter(|&epoch| epoch > 0)
             .and_then(ActivatedEpoch::new)
@@ -842,6 +866,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             spare,
             receipt,
             replacement,
+            page_zero,
             entries,
             held,
             unsent,

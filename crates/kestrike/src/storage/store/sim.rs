@@ -989,6 +989,29 @@ impl WatermarkLog for Journal {
 pub(crate) struct AsReconciler<S>(pub(crate) S);
 
 #[cfg(test)]
+thread_local! {
+    static PAGE_ZERO_GRANTED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) struct PageZeroGranted;
+
+#[cfg(test)]
+impl PageZeroGranted {
+    pub(crate) fn set() -> Self {
+        PAGE_ZERO_GRANTED.set(true);
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for PageZeroGranted {
+    fn drop(&mut self) {
+        PAGE_ZERO_GRANTED.set(false);
+    }
+}
+
+#[cfg(test)]
 impl<S: Store> Store for AsReconciler<S> {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.0.read(key)
@@ -996,6 +1019,7 @@ impl<S: Store> Store for AsReconciler<S> {
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         match key {
+            Key::Page(_, 0) if PAGE_ZERO_GRANTED.get() => self.0.write(key, write),
             Key::Page(..) => Outcome::NotCommitted(Refusal::Denied),
             Key::Shard(_) | Key::Volume(_) | Key::Standbys(_) | Key::Replacement(_) => {
                 self.0.write(key, write)

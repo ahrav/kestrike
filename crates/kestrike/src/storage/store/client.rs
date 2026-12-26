@@ -47,7 +47,7 @@ use crate::failover::flip::{
     FlipRefusal, TenureRefusal, bound, bumped, designated, dropped, flipped, label_committed,
     label_pending, superseded, taken_over, transferred,
 };
-use crate::failover::loss::Receipt;
+use crate::failover::loss::{Cause, Receipt};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
     CodecError, CoveragePage, Host, NamedCheckpoint, Namespace, Record, ShardRecord, SuccessorRule,
@@ -745,13 +745,20 @@ impl Tracked for Receipt {
         if self.fence.is_some() && !crate::failover::loss::marks_written() {
             return Err(CodecError::Version);
         }
+        if self.cause != Cause::Loss {
+            return Err(CodecError::Field);
+        }
         self.encoded(key)
     }
 
     fn admits(&self, prior: &Self) -> Result<(), SuccessorRule> {
         let attempt = |receipt: &Self| (receipt.request, receipt.attempt, receipt.fence);
         let introduced = self.fence.is_some() && attempt(prior) != attempt(self);
-        match introduced && !crate::failover::loss::marks_written() {
+        let caused =
+            self.cause != Cause::Loss && (prior.request, prior.cause) != (self.request, self.cause);
+        let unwritten = (introduced && !crate::failover::loss::marks_written())
+            || (caused && !crate::failover::loss::causes_written());
+        match unwritten {
             true => Err(SuccessorRule::State),
             false => Ok(()),
         }
