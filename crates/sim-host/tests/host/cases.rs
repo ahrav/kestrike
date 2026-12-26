@@ -1624,9 +1624,9 @@ fn answered(words: &[&str]) -> Output {
         .expect("sim-host starts")
 }
 
-/// A refused command line's two lines are its whole output: the cause
-/// stands one line above the reader's prompt, where the usage's lines
-/// behind it would push it off a terminal.
+/// A refused command line prints its cause and the help line and nothing
+/// else: the usage stands behind `--help` alone, so its lines push no
+/// cause off a terminal's screen.
 fn a_refused_command_line_prints_its_cause_and_the_help_line_alone() {
     let refusals: [(&[&str], &str); 5] = [
         (&[], "no command"),
@@ -3464,8 +3464,8 @@ fn status_exits_by_the_record_and_prints_the_hand_computed_share() {
 }
 
 /// Where no record reads, the report's `error` names the path `status`
-/// looked at. A `--state` that names no directory, as a mistyped path
-/// does, reads as a state directory that does not exist, and not as the
+/// looked at. A `--state` at which nothing stands, as at a mistyped path,
+/// reads as a state directory that does not exist, and not as the
 /// directory of a runner that wrote no record.
 fn status_names_the_path_of_a_record_that_does_not_read() {
     let case = Case::new("status-unread");

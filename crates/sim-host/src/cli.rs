@@ -147,13 +147,14 @@ is 169.254.169.254:80. A simulation host leaves it unset.
 
 --help or -h, as the only word, prints this text on standard output and
 exits 0, or 2 where it is not written whole. A refused command line
-prints two lines on standard error, its cause and the line that names
---help, and exits 64.
+prints its cause and, behind it, the line that names --help, on standard
+error, and exits 64.
 ";
 
-/// The line a refused command line prints behind its cause, in the place
-/// of [`USAGE`]: the cause stays the line above the reader's prompt, and a
-/// unit that restarts a refused command line logs two lines a start.
+/// The line a refused command line prints behind its cause. The refusal
+/// prints no line of [`USAGE`]: the cause stands two lines above the
+/// reader's prompt, and a unit that restarts a refused command line logs
+/// the cause and this line for each start.
 pub const HELP: &str = "sim-host --help prints the commands and their options";
 
 pub const EXIT_USAGE: u8 = 64;
@@ -716,17 +717,19 @@ mod tests {
     }
 
     /// The refusal of a `--build` quotes what it read and states the form,
-    /// so a digest in capitals or a digit short, which reads as a SHA-256
-    /// to the eye, shows what it lacks.
+    /// so a digest in capitals, a digit short or behind `sha256:`, which
+    /// reads as a SHA-256 to the eye, shows what it lacks.
     #[test]
     fn a_refused_build_is_quoted_with_the_form_it_lacks() {
         let capitals = "B".repeat(64);
         let short = "b".repeat(63);
+        let prefixed = format!("sha256:{}", "b".repeat(64));
         for (line, build) in [
             ("retire --state /s --build latest".to_owned(), "latest"),
             ("report --bucket sims --build latest".to_owned(), "latest"),
             (format!("retire --state /s --build {capitals}"), &*capitals),
             (format!("report --bucket sims --build {short}"), &*short),
+            (format!("retire --state /s --build {prefixed}"), &*prefixed),
         ] {
             assert_eq!(
                 parse(&args(&line)),
@@ -771,7 +774,7 @@ mod tests {
             Ok(Command::Status {
                 state: "--bucket".into()
             }),
-            "a word that is no flag of the command stays a value"
+            "a word that is no flag of the command is a value"
         );
     }
 }

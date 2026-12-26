@@ -432,11 +432,13 @@ raise it with the unit before you assign a larger `wall`.
 worker.
 
 A command line that `sim-host` refuses, the unit's `ExecStart` among
-them, prints two lines on standard error and exits 64: `sim-host: ` with
-the cause, and `sim-host --help prints the commands and their options`.
-The unit restarts such a start every 30 seconds, so its journal holds
-those two lines for each attempt. `sim-host --help`, or `-h`, as the
-only word prints the usage on standard output and exits 0.
+them, prints its cause as `sim-host: ` with the cause and, behind it,
+`sim-host --help prints the commands and their options`, on standard
+error, and exits 64. The unit restarts such a start every 30 seconds,
+so its journal holds the cause and that line for each attempt.
+`sim-host --help`, or `-h`, as the only word prints the usage on
+standard output and exits 0. A flag's value of no bytes is refused:
+`--state "$STATE"` with the variable unset reads no directory.
 
 At start the runner moves itself into `runner/` under the unit's cgroup,
 enables the `cpu`, `memory` and `pids` controllers for that cgroup's
@@ -1354,7 +1356,7 @@ place.
    | 14 | `dispose` exited 4: it holds, such as on a record under the root's `confirm/state` that does not read or verify. A hold can come ahead of the write or behind it, so whether the disposition was written is unknown: read the line `dispose` printed, then list the root again and compare the finding's `dispositions`, as after exit 10 |
    | 10 | `dispose` ended any other way: another code, a signal, a stop request, a wait of 600 seconds that ran out, output past its bound or a pipe held open, or a start that failed. The line of `retire` on standard error names the cause, and where `retire` ended `dispose` itself or gave up on its output, it prints nothing `dispose` wrote. Whether the disposition was written is unknown: list the root again and compare the finding's numbered `dispositions` with the listing from before the call. `resolved` shows the latest decision alone, so it does not tell. Where no entry was added, nothing was written and the call may be repeated with the same `COUNT`; each call that lands appends one entry, a `resolved` with the call's evidence. Read every entry added since the kept listing, not the last one alone: where one of them is a `harness` or a `release-blocker`, a person reads that decision first. A listing that fails, or a row with no `dispositions` member, settles nothing: leave the root |
    | killed by a signal | `retire` itself ended by a signal it does not handle, such as SIGKILL, and the shell shows 128 plus the signal's number. A `dispose` it had started gets SIGKILL with it, ahead of its write or behind it, so whether the disposition was written is unknown: list the root again and compare, as after exit 10. SIGTERM and SIGINT do not end `retire` this way: seen at the last look of `retire` ahead of the start of `dispose` they give exit 2, and behind that look exit 10 |
-   | 64 | the command line was refused: `--build` takes 64 lowercase hex digits, and `--root`, `--finding` and `--dispositions` come together, the last a whole number |
+   | 64 | the command line was refused: `--build` takes 64 lowercase hex digits, `--root`, `--finding` and `--dispositions` come together, the last a whole number, and no flag takes an empty value, which an unset `STATE` or `BUILD` gives |
 
    The first form exits 0 with every root listed, 1 where a root's
    listing failed, and 2 and 64 as above.
@@ -2219,8 +2221,8 @@ reasons. A missing field
 prints `unknown`; an error field with no error prints `null`. With no readable record it prints only `error` and
 `verdict: unknown`. The `error` names the path it read: `no health record:`
 with the record's path where the state directory holds none, `no health
-record: the state directory <DIR> does not exist` where `--state` names no
-directory, as a mistyped path does, and the record's path ahead of the
+record: the state directory <DIR> does not exist` where nothing stands at
+`--state`, as at a mistyped path, and the record's path ahead of the
 cause where the record does not open, is no regular file, holds more
 than 1 MiB or does not parse.
 
