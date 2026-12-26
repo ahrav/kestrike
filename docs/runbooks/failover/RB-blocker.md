@@ -2072,7 +2072,7 @@ Start no zeroing, format, detach or delete of your own, and escalate to `{escala
 shard record item and the volume's ID. A detach is the zone loop's alone to order, and the loop orders one at
 each host in turn: it reads a held-back owner as an owner that cannot serve, names a standby, fences the owner
 and takes the volume to the next host, whose bring-up is held back as well, each move a detach with its two
-listings 300 seconds apart (`DETACH_SETTLE_US` in `failover/zone_loop/config.rs`), a new attach and a rise of
+listings 300 seconds apart (`DETACH_SETTLE_US`), a new attach and a rise of
 the shard record's `E` with no data written, until every host that can take the shard has held the format back,
 the last owner's host alone still has an attach and the shard carries `AttachClosed`. The escalation can order a
 zeroing of the volume's first 262,144 bytes, which hold every place the three checks read, for the volume meant
