@@ -661,12 +661,16 @@ The silent window also has to exceed the longest age that a standing refusal
 can have when the loop acts on it: two detector windows of the zone's agents,
 the longest local record read of a standby, the time from the sample of the
 standby's last status to the seal, up to twice `STALE_US` (6 s) and one turn
-of the agent, and the part of the report gap above one report period and one
-tick period. This is a condition of liveness and makes no end safer. Where it
-fails, every refusal can be too old at its first read, so a lost owner is
-never fenced, and `fence-overdue` does not show it. The service cannot read
-the agents' detector window and checks nothing here: an operator compares the
-two in [step 4 of
+of the agent, the part of the report gap above one report period and one tick
+period, and the time from the survey to the end's last reading of the clock,
+less than one tick period. This is a condition of liveness and makes no end
+safer. Where it fails, every refusal can be too old when the loop acts on it,
+so a lost owner is never fenced. `fence-overdue` does not show it where the
+age at the seal, with the time the loop has held the report, is past the
+silent window at the survey. Where only the gap's part or the time to the end
+takes the age past, the loop counts the wait and the row fires at its bound.
+The service cannot read the agents' detector window and checks nothing here:
+an operator compares the two in [step 4 of
 RB-activation](../runbooks/failover/RB-activation.md#step-4-the-service-has-a-report-source).
 
 The standby's agent says at the seal whether the nomination still stands
@@ -699,8 +703,11 @@ passes the silent window.
 The silent window bounds the age that the loop counts. The attempt's real age
 at the end's last reading of the clock can exceed it by up to one report
 period and one tick period, while each read of the report source returns the
-newest sealed report. The end's last reads and its write follow that reading
-and are not counted, so neither figure is a deadline for the write.
+newest sealed report. A pause of the agent between the clock reading that it
+hands to `Agent::turn` and the delivery of that turn's report adds its length
+to the real age and is in no term: the seal dates the attempt by that
+reading. The end's last reads and its write follow the end's reading and are
+not counted, so neither figure is a deadline for the write.
 
 Behind the owner's ended entry the end of another displaced host needs the
 standby's refusal alone, with an age or without one, in a report that names

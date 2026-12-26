@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 89 |
+| Revision | 90 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. Ahead of the install of a reconciler executable at the path its unit starts, where no record of step 11's status reader entry covers that file for the zone, the entry shows the evaluator's reader for the schema that executable seals, or records the check as waived, and the install goes on; or the entry records why it failed and that executable is kept from that path. The entry holds no start. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others, and a change that ships or wires such a part ahead of its gate enters with the change that opens that gate; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. Behind step 13's signature it applies also to a change of an input that the record of one of steps 1 to 11 names, which no other clause of this row admits: such a change takes that step and step 13 again. A directory version, a reported digest and a stored record that change by a step of another runbook are no such change. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. On a closed gate as on an open one it applies also to the install of a reconciler executable at the path its unit starts, where no record of step 11's status reader entry covers that file for the zone, an install, an upgrade or a rollback of the reconciler service alone and one that a change which enters at step 12 brings among them: that install takes step 11's status reader entry alone, and a start of the file that stands at that path takes none. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge --inputs F` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. Excludes also a constructor of `HostGate` or `StandbyGate` that compiles only under the lab cfg `kestrike_lab`, which is no production constructor, and a binary whose default build holds its refusal alone, which is no shipped owner process or supervisor. The exclusion of a build made with the lab cfg holds under three conditions. A setter of the cfg built it: on this tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of the build stays on the test host that built it and runs there alone. None is shipped, released or enabled as a production artifact. A build made with the lab cfg that does not meet all three, or is not known to meet them, is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives none of the three for a lab build. The change that makes such a constructor, or such a binary's serving path, compile in a default build gives a gate a production constructor or ships an owner process: this procedure applies to it, and step 13 decides it. |
@@ -196,7 +196,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
 
 | What the mark waits for | Step | Line | The read, proof or condition |
 | --- | --- | --- | --- |
-| Step 4's refusal age | Step 4 | 428 | the read of the detector window a host agent is built with, and of the longest local record read of a standby |
+| Step 4's refusal age | Step 4 | 428 | the read of the detector window a host agent is built with, of the longest local record read of a standby, of the longest time between two turns of an agent, and of a sealed report with a refused takeover |
 | Steps 7, 9 and 10's conditions | Step 7 | 651 | a bound on a planned request in transit, or an absolute expiry its owner checks at receipt |
 | Steps 7, 9 and 10's conditions | Step 9 | 848 | a store client that keeps its observed checkpoint presence across its own restart |
 | Steps 7, 9 and 10's conditions | Step 9 | 902 | the carrier that hands a cold incarnation the recovery status of the one that cleared its checkpoint |
@@ -423,10 +423,10 @@ blocked for a host that lacks one of the three conditions of its Pass.
 - **Precondition:** the deployment the change leaves runs a reconciler service that actuates under an open gate.
 - **Target proof:** the service's report source in `crates/kestrike-reconciler/src/run.rs`, and the path from a host
   agent's seal to that source's read, in the source of each part; each zone's silent window, `silent=` of the times in
-  force that its service prints at its start; and, for each host agent of the zone, the detector window (`h` of the
-  `DetectBounds` in its `WatchBounds`) and the longest read of a standby's local record on its host. The read of those
-  two is `TBD - BLOCKS EXECUTION`: no production build on this tree constructs an agent, so the change that ships one
-  names the read.
+  force that its service prints at its start, with its `report_period_us` and `tick_us` from `{config}`; and, for each host agent of the zone, the detector window (`h` of the
+  `DetectBounds` in its `WatchBounds`), the longest read of a standby's local record on its host, the longest time between two of its turns in a row, and one sealed report that holds a refused takeover of a waiting standby.
+  The read of those four is `TBD - BLOCKS EXECUTION`: no production build on this tree constructs an agent, so the
+  change that ships one names the reads.
 - **Action:** confirm that the service reads host reports. On this tree it installs `NoReports`, which answers
   `Unreachable` for every host (`crates/kestrike-reconciler/src/sources.rs`): every
   active or draining host reads `Unknown`, `complete.reports` stays false, the warm-up hold stays on for a run whose
@@ -437,30 +437,30 @@ blocked for a host that lacks one of the three conditions of its Pass.
   takeover fence and end the attach of an owner that serves ([the reconciler
   guide](../../agents/reconciler.md#a-tick-that-runs-over)).
   Then compare each zone's silent window with the longest age that a standing refusal can have when the loop acts on
-  it, the sum of four times: two detector windows of the zone's agents, the longest of those local record reads, the
-  time from the sample of the standby's last status to the seal, up to twice `STALE_US` (6 s) and one turn of the
-  agent, and the part of the gap between two reports above one report period and one tick. The third is that long
-  because the waiting process publishes a sample again while it is less than `STALE_US` (3 s) old, and the agent seals
-  it for `STALE_US` behind the turn that takes it. The silent window has to exceed that sum, with room for the time
-  from a survey to its end. This is a condition of liveness: it makes no end safer. At or below the sum each refusal
-  can be too old where the loop reads it. The loop then ends no lost owner, its shard keeps no owner, and
-  `fence-overdue` stays quiet, since the loop counts no wait on a refusal past the silent window. The service cannot
-  read an agent's window and compares nothing, so this step does.
-  Then confirm that a usable status reaches a seal at all: each host's longest local record read is shorter than
-  `STALE_US`. The waiting process publishes nothing during that read and the agent drops the status before it, so behind
-  a longer read each report can be sealed with no entry of the shard, and the sum above does not show it.
+  it, the sum of five terms. Record each with the place it was read:
+  1. Two detector windows: twice the longest `h` of the zone's agents.
+  2. The longest of those local record reads.
+  3. The time from the sample of the standby's last status to the seal: twice `STALE_US` (6 s) and the longest time between two turns of an agent. It is that long because the waiting process publishes a sample again while it is less than `STALE_US` (3 s) old, and the agent seals it for `STALE_US` behind the turn that takes it.
+  4. The part of the gap between two reports above one report period and one tick: the longest difference of `observed_us` between two consecutive documents of one run that reads this source, less `report_period_us` and `tick_us`, and 0 where that is negative.
+  5. The time from the survey to the end's last reading of the clock: one `tick_us`, since the loop begins no end later than that (CALL-IN-TICK in `failover/zone_loop/actuate.rs`).
+
+  The silent window has to exceed that sum. Where a term has no read, put no figure in its place: the gate stays closed, as the Deviation says. This is a condition of liveness: it makes no end safer. At or below the sum each refusal can be too old where the loop acts on it. The loop then ends no lost owner, and its shard keeps no owner.
+  `fence-overdue` stays quiet where the first three terms alone pass the window, since the loop counts no wait on a refusal that is past it at the survey. It fires at its bound where only the fourth or the fifth takes the age past.
+  The service cannot read an agent's window and compares nothing, so this step does.
+  Then confirm that a refusal reaches a seal at all, in two parts. Each host's longest local record read is shorter than `STALE_US`: the waiting process publishes nothing during that read and the agent drops the status before it, so behind
+  a longer read each report can be sealed with no entry of the shard, and the sum above does not show it. And one report that the build of each host sealed holds the entry of a waiting standby with `entries.recovery.kind` `takeover`,
+  `entries.recovery.outcome` `refused`, `entries.recovery.check` `unfenced` and a number in `entries.recovery.age_us`: the loop ends no owner on a refusal with no age.
 - **Expected invariant:** a report source that answers the zone's hosts, each read with the newest report the host
-  has sealed, in each zone a silent window above the sum that the Action names, and on each host a longest local
-  record read below `STALE_US`.
+  has sealed, in each zone a silent window above the sum of the five terms, on each host a longest local record read below `STALE_US`, and from each host's build a sealed report with such an entry.
 - **Timeout:** none.
 - **Deviation:** the service still runs `NoReports`, a read can return an earlier report while a newer sealed one
-  waits, the source of the path does not settle that, a host's longest local record read is `STALE_US` or longer, a
+  waits, the source of the path does not settle that, a host's longest local record read is `STALE_US` or longer, no sealed report of a host's build holds such an entry, a
   zone's silent window is at or below that sum, or one of its terms is not read: the gate stays closed.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the source the change installs, or the one an earlier change installed for the service, and the
-  lines of the path that show that a read returns the newest sealed report; and each zone's silent window beside the
-  four terms of the sum.
+  lines of the path that show that a read returns the newest sealed report; each zone's silent window beside the five
+  terms of the sum, each with the place it was read; each host's longest local record read beside `STALE_US`; and the sealed report with the refusal's entry, by its host, boot and sequence.
 
 ### Step 5: Operator commands exist for the gated steps
 
@@ -540,7 +540,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   statuses that count none read their store (`zones.flags.store` true), since the row's guard holds a zero
   whose store read was incomplete. The row's control pair does not show this: it fires once under either rule.
   Confirm the same of `store-unread` over its own window: once over six statuses that count an unread shard, 29
-  that count none and six that count one, and twice with 30 that count none between the two runs of six. `fence-foreign`, `fence-overdue` and `shard-unserved` state `again` 0, which a reader that holds the member may still refuse or skip: confirm that the evaluator fires each of them twice over three statuses of one writer whose `zones.events.begun` count of the row reads 0, 1 and 2, and once over 0, 1 and 1. `volume-lost`, `quorum-unreachable`, `replacement-held`, `replacement-exhausted` and `stale-serving` state `again` 0 under the condition `positive`, which a reader that takes the member's 0 on a `delta` row alone refuses or skips: confirm that the evaluator fires each of them twice over statuses of one writer whose count of the row reads 0, 1 and 2 with every source flag true, once over 0, 1 and 1, twice over 2, 1 and 2, and once over 1, 0 and 1 where the status that counts 0 reads `zones.flags.store` false.
+  that count none and six that count one, and twice with 30 that count none between the two runs of six. `fence-foreign`, `fence-overdue` and `shard-unserved` state `again` 0, which a reader that holds the member may still refuse or skip: confirm that the evaluator fires each of them twice over three statuses of one writer whose `zones.events.begun` count of the row reads 0, 1 and 2, and once over 0, 1 and 1. `volume-lost`, `quorum-unreachable`, `replacement-held`, `replacement-exhausted` and `stale-serving` state `again` 0 under the condition `positive`, which a reader that takes the member's 0 on a `delta` row alone refuses or skips: confirm that the evaluator fires each of them twice over statuses of one writer whose count of the row reads 0, 1 and 2 with every source flag true, once over 0, 1 and 1, twice over 2, 1 and 2, and once over 1, 0 and 1 where the status that counts 0 reads `zones.flags.store` false. That zero alone does not show the row's guard on a status that counts an alarm: confirm also that it fires each of them once over 2, 1 and 2, and twice over 1, 2 and 2, the second time on the middle status, where the middle status reads `zones.flags.store` false.
   A sealed refusal is not yet a ticket of `fresh-refused`: the row fires on
   three consecutive reports of the refusal, and a build that seals a refusal on each failed attempt and puts a
   report that reads the next attempt in flight, or one that omits the entry, between them ends the run of three
@@ -581,7 +581,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   catalog states it, and the gate stays closed until that evaluator fires the row on its control and stays
   silent on its clean twin, or a named monitor reads the state. That evaluator fires `shard-blocked` twice over
   the history with 29 clear statuses, as a reader that skips `again` does, or once over the one with 30: the
-  gate stays closed until that evaluator fires the row as the catalog states it, and `store-unread` alike. It fires `fence-foreign`, `fence-overdue` or `shard-unserved` once over the counts 0, 1 and 2, as a reader that skips `again` 0 does: a second shard's page is lost there, and the gate stays closed until it fires twice. The same holds where it fires one of the five `positive` rows of `again` 0 once over the counts 0, 1 and 2, or twice over 1, 0 and 1 with the store flag false on the 0. The retry loop of a fresh acquisition that keeps
+  gate stays closed until that evaluator fires the row as the catalog states it, and `store-unread` alike. It fires `fence-foreign`, `fence-overdue` or `shard-unserved` once over the counts 0, 1 and 2, as a reader that skips `again` 0 does: a second shard's page is lost there, and the gate stays closed until it fires twice. The same holds where it fires one of the five `positive` rows of `again` 0 once over the counts 0, 1 and 2, or twice over 1, 0 and 1 with the store flag false on the 0. It holds too where, with the store flag false on the middle status, it fires one of the five twice over 2, 1 and 2, as a reader that drops the guard or holds it for a count of 0 alone does, or anywhere but on the first and the middle status over 1, 2 and 2, as a reader that skips every guarded status does. The retry loop of a fresh acquisition that keeps
   refusing at `E = 0` opens no ticket of `fresh-refused` through the build each owner host runs behind the
   change and that evaluator: the row has no credit there, and the gate stays closed until that loop opens the
   row's ticket there or a named monitor is shown to open the procedure for that loop.
