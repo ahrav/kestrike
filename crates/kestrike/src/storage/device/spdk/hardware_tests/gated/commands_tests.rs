@@ -1710,7 +1710,12 @@ fn an_unlocked_directory_is_gone_behind_the_held_writer_s_case_and_behind_a_case
         panic!("{outcome:?}");
     };
     let made = made_by(reports, "ready");
-    assert!(!made.exists(), "the case removes its directory: {made:?}");
+    let stands = made.try_exists().map_err(|failed| failed.kind());
+    assert_eq!(
+        stands,
+        Ok(false),
+        "the case removes its directory: {made:?}"
+    );
 
     let made = RefCell::new(std::path::PathBuf::new());
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1720,10 +1725,9 @@ fn an_unlocked_directory_is_gone_behind_the_held_writer_s_case_and_behind_a_case
         std::panic::resume_unwind(Box::new(()));
     }));
     let made = made.into_inner();
-    assert!(
-        unwound.is_err() && made.is_absolute() && !made.exists(),
-        "{made:?}"
-    );
+    let stands = made.try_exists().map_err(|failed| failed.kind());
+    assert!(unwound.is_err() && made.is_absolute(), "{made:?}");
+    assert_eq!(stands, Ok(false), "{made:?}");
 }
 
 #[test]
@@ -3394,7 +3398,12 @@ fn a_row_whose_serving_is_live_at_the_reader_s_limit_fails_there_and_starts_no_l
         "the first row fails at the reader's limit and no second row starts: {outcome:?}"
     );
     let made = made_by(stdout, "cycle");
-    assert!(!made.exists(), "the failed row removes its cycle: {made:?}");
+    let stands = made.try_exists().map_err(|failed| failed.kind());
+    assert_eq!(
+        stands,
+        Ok(false),
+        "the failed row removes its cycle: {made:?}"
+    );
 }
 
 #[test]
