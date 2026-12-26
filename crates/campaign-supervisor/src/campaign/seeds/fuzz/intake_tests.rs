@@ -6774,6 +6774,13 @@ fn a_finding_moved_away_is_stored_again_with_its_count_kept_and_no_second_line()
         row[member] = value;
         format!("{row}\n").into_bytes()
     };
+    let mut unrevised: Value = serde_json::from_slice(&named("a claim", "r")).unwrap();
+    unrevised
+        .as_object_mut()
+        .unwrap()
+        .remove("revision")
+        .unwrap();
+    let unrevised = format!("{unrevised}\n").into_bytes();
     for row in [
         bare.clone(),
         named("another claim", "r"),
@@ -6784,6 +6791,7 @@ fn a_finding_moved_away_is_stored_again_with_its_count_kept_and_no_second_line()
         outside("rerun", json!("passed")),
         outside("directory", json!("failures")),
         outside("run", json!("0")),
+        unrevised,
     ] {
         std::fs::write(&list, &row).unwrap();
         repaired(session.root, &mut keys).unwrap();
@@ -7310,16 +7318,15 @@ fn a_repair_syncs_the_list_ahead_of_the_count_that_rests_on_its_line() {
         let mut keys = BTreeMap::new();
         let repair = repaired(session.root, &mut keys);
         let reached = crate::step::install(None).unwrap().reached;
-        assert_eq!(
-            repair.is_ok(),
-            failing.is_none(),
-            "{late} {failing:?}: {repair:?}"
-        );
-        assert_eq!(
-            keys.len(),
-            usize::from(failing.is_none()),
-            "{late} {failing:?}"
-        );
+        match failing {
+            None => repair.unwrap(),
+            Some(_) => assert!(
+                matches!(&repair, Err(Error::Held(_))),
+                "{late} {failing:?}: {repair:?}"
+            ),
+        }
+        let counted = failing.map_or(vec![("a claim".to_owned(), 1)], |_| Vec::new());
+        assert_eq!(keys, BTreeMap::from_iter(counted), "{late} {failing:?}");
         assert!(!reached.contains(&Step::Write), "{late}: {reached:?}");
         let syncs = reached.iter().filter(|step| **step == Step::Sync).count();
         let clean = "the list, its directory and failures/";
@@ -7713,6 +7720,7 @@ fn a_change_at_the_stored_input_s_digest_read_keeps_or_holds_the_repeat() {
     let changed = Some("changed behind the read of the repeat");
     for (change, reason) in [
         ("input", None),
+        ("in place", None),
         ("gone", None),
         ("kind", None),
         ("record", changed),
@@ -7740,6 +7748,7 @@ fn a_change_at_the_stored_input_s_digest_read_keeps_or_holds_the_repeat() {
             let (input, record) = (stored.join("input"), stored.join("record.json"));
             match change {
                 _ if Some(at) != read => {}
+                "in place" => std::fs::write(&input, "THE INPUT").unwrap(),
                 "input" | "gone" | "kind" => {
                     std::fs::remove_file(&input).unwrap();
                     match change {
@@ -7763,6 +7772,7 @@ fn a_change_at_the_stored_input_s_digest_read_keeps_or_holds_the_repeat() {
             at += 1;
         };
         let artifacts = left(&session, "w2", &files);
+        std::thread::sleep(Duration::from_millis(50));
         let filing = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
         match reason {
             None => assert!(filing.unwrap().kept, "{change}"),

@@ -1048,7 +1048,13 @@ fn a_start_makes_and_removes_no_run_directory_behind_a_mount() {
     if !crate::store::publish_tests::in_a_mount_namespace(ID) {
         return;
     }
-    for (name, late) in [("", false), ("", true), ("3", false), ("19", false)] {
+    for (name, late, refused) in [
+        ("", false, true),
+        ("", false, false),
+        ("", true, true),
+        ("3", false, true),
+        ("19", false, true),
+    ] {
         let case = Case::new();
         let plan = plan(&case, 1);
         let worker = worker(&case, "worker.sh", PASSING, COPYING);
@@ -1056,7 +1062,11 @@ fn a_start_makes_and_removes_no_run_directory_behind_a_mount() {
         twenty_runs(&plan.root, "ours");
         let locked = crate::store::PrivateDir::unchecked(HeldDir::open(&plan.root).unwrap());
         twenty_runs(&other, "theirs");
-        store(locked.dir(), &twentieth(true)).unwrap();
+        let mut record = twentieth(true);
+        if !refused {
+            record.last.as_mut().unwrap().refused.clear();
+        }
+        store(locked.dir(), &record).unwrap();
         let session = opened(&plan, &worker, PEN, &locked).unwrap();
         let (ours, theirs) = (snapshot(&plan.root.join("runs")), snapshot(&other));
         let at = plan.root.join("runs").join(name);
@@ -1089,8 +1099,9 @@ fn a_start_makes_and_removes_no_run_directory_behind_a_mount() {
         assert_eq!(made.is_some(), late || !name.is_empty(), "{name:?} {late}");
         assert_eq!(left, ours, "{name:?} {late}");
         let last = read(&plan.root).unwrap().unwrap().last.unwrap();
-        assert_eq!(last.run, 20, "{name:?} {late}");
-        assert_eq!(last.refused.is_empty(), !name.is_empty(), "{name:?} {late}");
+        assert_eq!(last.run, 19 + u64::from(refused), "{name:?} {late}");
+        let stored = refused && name.is_empty();
+        assert_eq!(!last.refused.is_empty(), stored, "{name:?} {late}");
     }
 }
 
