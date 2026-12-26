@@ -1864,17 +1864,21 @@ fn admin_callbacks() -> usize {
 }
 
 /// A request's receipt ends at its page command's completion and no earlier, and requests coalesce. Two requests
-/// made ahead of one service call are answered by one page command: both read open while it is outstanding and
-/// ended once its callback has run. A request made with that command outstanding stays open across that
-/// completion and across the completion of the driver's list read, and ends at its own command's. The script's
-/// record stands beside each reading of the receipts: the page commands the driver submitted and the admin
-/// callbacks it ran.
+/// made ahead of one service call hold different receipts and are answered by one page command: both read open
+/// while it is outstanding and ended once its callback has run. A request made with that command outstanding
+/// stays open across that completion and across the completion of the driver's list read, and ends at its own
+/// command's. The script's record stands beside each reading of the receipts: the page commands the driver
+/// submitted and the admin callbacks it ran.
 #[test]
 fn a_receipt_ends_at_its_page_command_s_completion_and_coalesced_requests_end_together() {
     let mut disk = SpdkDisk::<Scripted>::scripted("scripted:receipt-completion", limits(2));
     script_accepted();
     let handle = disk.statistics();
     let coalesced = [handle.request(), handle.request()];
+    assert_ne!(
+        coalesced[0], coalesced[1],
+        "each request holds a receipt of its own"
+    );
     let ended = || coalesced.map(|receipt| handle.ended(receipt));
     assert_eq!(ended(), [false, false], "no service call has run");
     disk.service();
@@ -1936,10 +1940,11 @@ fn a_refused_submit_ends_the_receipt_with_no_command_outstanding() {
 }
 
 /// An abandonment ends the receipt of the outstanding command and of the request coalesced behind it with one
-/// `DeviceGone`, and releases no request memory. The script holds the page command, so its callback never runs;
-/// an admin poll that fails with the code 6 turns the driver gone, which abandons the command. The script's
-/// record shows the command's callback still queued and not run, and the driver has freed nothing. A request of
-/// the gone driver ends at the next service call, by a `DeviceGone` of its own.
+/// `DeviceGone`. The script holds the page command, so its callback never runs; an admin poll that fails with
+/// the code 6 turns the driver gone, which abandons the command. The script's record shows the command's
+/// callback still queued and not run, and `FREED`, which counts the cleanups a driver's drop runs, stands as
+/// it was: no drop's cleanup ran. A request of the gone driver ends at the next service call, by a
+/// `DeviceGone` of its own.
 #[test]
 fn an_abandonment_ends_the_command_s_receipt_and_the_one_coalesced_behind_it() {
     let mut disk = SpdkDisk::<Scripted>::scripted("scripted:receipt-abandoned", limits(2));
@@ -1968,7 +1973,7 @@ fn an_abandonment_ends_the_command_s_receipt_and_the_one_coalesced_behind_it() {
     assert_eq!(
         (admin_callbacks(), queued, super::disk::FREED.get()),
         (0, 1, freed),
-        "the abandoned command's callback is queued and has not run, and its request stays allocated"
+        "the abandoned command's callback is queued and has not run, and no cleanup of a driver's drop ran"
     );
     let late = handle.request();
     assert!(!handle.ended(late));

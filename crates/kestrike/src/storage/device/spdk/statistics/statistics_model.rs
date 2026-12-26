@@ -28,10 +28,11 @@
 //! publication's receipt stands below the ended count, and that the
 //! publication ended the requests up to its receipt and none behind it.
 //! A requester that reads its receipt ended has read a reading published
-//! after its request began, and after every actor joins each requester's
-//! receipt reads ended. A request takes the mutex twice, to count itself
-//! and set its flag and then for its stop check, so the request that
-//! overlaps the stop is one whose stop check follows the stop's hold.
+//! behind the number it read ahead of its request, and after every actor
+//! joins each requester's receipt reads ended. A request takes the mutex
+//! twice, to count itself and set its flag and then for its stop check,
+//! so the request that overlaps the stop is one whose stop check follows
+//! the stop's hold.
 //!
 //! Bounds: loom 0.7.2 with a preemption bound of 2, one owner and two
 //! requesters, two service calls and one stop, each requester requesting
@@ -368,7 +369,7 @@ fn history(control: Control) -> Seen {
                 if control == Control::Production {
                     assert!(
                         !ended || after > before,
-                        "a receipt read ended with no reading published after its request"
+                        "a receipt read ended with no reading behind the number read ahead of its request"
                     );
                 }
                 if after_stop && control == Control::Production {
@@ -436,7 +437,8 @@ fn model(test: impl Fn() + Sync + Send + 'static) {
 /// a flag after the stop, and some service call takes one flag both
 /// requests set, so their requests share one reading.
 /// Each requester's receipt reads ended after every actor joins and no
-/// earlier than a reading published after its request, and each
+/// earlier than a reading published behind the number the requester read
+/// ahead of its request, and each
 /// publication of the owner ends the requests its consumption took and no
 /// other.
 #[test]
