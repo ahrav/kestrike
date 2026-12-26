@@ -19,11 +19,11 @@ use crate::storage::{CpuSet, Decision, IO_UNIT, WorkBudget};
 /// holds no file of that workload. It plans the misses' fills twice, for a second span.
 ///
 /// The plan holds a journal block for each fill beside the suffix bounds' margins, a checkpoint slot for each of 128
-/// passes, and payload for every object. Its storage admits an object of each class, holds a pool slot for each key, for
-/// each PUT in flight and for each object that the retired allowance can hold, carries no sequence arena, and runs the
-/// maintenance that the owner's turn asks of it. The duties run captures under its policy, which admits a full pool.
-/// Over the 20 response buffers of the shape's arena its endpoint grants a client ten slots: eight PUTs or eight GETs
-/// at once.
+/// passes, and payload for every object. Its storage carries the record's 16 read operations over 4 commands, which
+/// back the endpoint's slots, admits an object of each class, holds a pool slot for each key, for each PUT in flight and
+/// for each object that the retired allowance can hold, carries no sequence arena, and runs the maintenance that the
+/// owner's turn asks of it. The duties run captures under its policy, which admits a full pool. Over the 20 response
+/// buffers of the shape's arena its endpoint grants a client ten slots: eight PUTs or eight GETs at once.
 #[test]
 fn the_workload_s_population_is_planned_with_no_sequence_arena_under_a_policy_the_duties_admit() {
     const POPULATION: u64 = 600_000;
@@ -59,6 +59,9 @@ fn the_workload_s_population_is_planned_with_no_sequence_arena_under_a_policy_th
     assert_eq!((config.caps.slots, config.serve.slots), (10, 10));
 
     let storage = plan.storage().unwrap();
+    // The fixture's volume has 2 read operations over 2 commands, which would back 2 of the endpoint's 10 slots.
+    let reads = (storage.read_ops, storage.read_commands);
+    assert_eq!(reads, (16, 4), "the storage's reads and their commands");
     for class in &shape.classes {
         let decision = storage.decide_admission(Some(class.metadata), Some(class.body));
         assert!(
