@@ -239,8 +239,9 @@ fn a_label_that_appears_ahead_of_its_create_stands_and_the_next_run_reads_it() {
     let run = |lock: &Held| {
         let (dir, owner) = store_dir(lock).unwrap();
         open_typed(dir, owner, &volume, (Reach::Shared, true))
-            .map(|opened| opened.session.epoch().get())
             .map_err(Unopened::text)
+            .and_then(super::super::store::Prepared::activate)
+            .map(|opened| opened.session.epoch().get())
     };
     let observe = planted_at_rename(2, store.join("label"), committed.clone().into_bytes());
     let (first, _) = scripted_run(&[], observe, || run(&lock));

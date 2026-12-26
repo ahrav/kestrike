@@ -69,6 +69,8 @@ pub(crate) mod checkpoint;
 mod checkpoint_run_tests;
 mod clock;
 #[cfg(test)]
+mod clock_step_back_tests;
+#[cfg(test)]
 mod clock_tests;
 #[cfg(test)]
 mod closed_cursor_tests;

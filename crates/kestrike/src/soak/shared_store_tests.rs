@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use super::bound::{composed, tenure};
+use super::bound::{renewing, tenure};
 use super::monitor_tests::fixture;
 use super::store::tests::{remove, state};
 use super::store::{Opened, VolumeLabel, open, reach};
@@ -89,8 +89,7 @@ pub(super) fn run_as(
         label,
     } = open(lock, &bound).unwrap();
     let attempts = read.read().value().attempts;
-    let reservations = crate::storage::ReservationLimits::new(3, 2, 10, 20).unwrap();
-    let (records, _) = composed(Reach::Shared, &mut client, read, Some(reservations));
+    let records = renewing(&mut client, read);
     assert!(records.is_none(), "a shared run holds no store handle");
     let (storage, _) = fixture();
     let arena = crate::storage::volume_fixture::pools_with(
