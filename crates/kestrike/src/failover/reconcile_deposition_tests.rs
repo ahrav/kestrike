@@ -3757,6 +3757,7 @@ fn loss_attempt(store: &Shared, change: impl FnOnce(&mut crate::failover::loss::
         held: false,
         released: false,
         fence: None,
+        judged: None,
     };
     change(&mut receipt);
     let key = Key::Replacement(record.shard);

@@ -1047,7 +1047,7 @@ impl Scenario {
                     ..crash(vec![0, 3], Trigger::When(booted))
                 };
                 let bump = Episode {
-                    action: Action::StoreWrite(crate::storage::store::sim::Arm::Timeout {
+                    action: Action::RestartArm(crate::storage::store::sim::Arm::Timeout {
                         commit: false,
                     }),
                     heal: None,
@@ -6788,6 +6788,7 @@ impl<'c> Fleet<'c> {
         rounds: u64,
         (after_loss, lost_tenure): (bool, bool),
     ) -> Result<(), Stopped> {
+        self.cells[at].look(tenure);
         let retained = match self.cells[at].cold || self.cells[at].dropped {
             true => 0,
             false => self.config.shape.objects,

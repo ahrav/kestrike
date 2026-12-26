@@ -11,7 +11,7 @@ use kestrike_tools::json::{self, Value};
 use kestrike_tools::python;
 
 use crate::judge_tlc::fixture::{
-    BINARY, Fixture, REVISION, Ran, checkout, member, parsed, ran, text, texts,
+    BINARY, Fixture, REVISION, Ran, checkout, member, object, parsed, ran, text, texts,
 };
 use crate::restart::bounded;
 
@@ -186,6 +186,7 @@ fn judged_scheduled() -> Fixture {
     fixture.scheduled();
     let judged = fixture.judge();
     assert_eq!(judged.ran.code, Some(0), "{}", judged.ran);
+    fs::write(fixture.evidence.join("exit.txt"), "0\n").expect("the lane's end");
     fixture
 }
 
@@ -266,5 +267,80 @@ fn an_exit_changed_behind_the_judgment_unbinds_the_report_and_the_receipt() {
             reasons.iter().any(|held| held == reason),
             "{reason}: {reasons:?}"
         );
+    }
+}
+
+const RUN: [(&str, &str); 3] = [
+    ("GITHUB_RUN_ID", "7"),
+    ("GITHUB_RUN_ATTEMPT", "1"),
+    ("GITHUB_JOB", "tlc"),
+];
+
+fn aggregated(lanes: &Path) -> [Value; 2] {
+    let mut command = Command::new(BINARY);
+    command
+        .current_dir(&checkout().top)
+        .env_remove("GITHUB_STEP_SUMMARY")
+        .arg(&checkout().top)
+        .args(["verify-receipts", "aggregate", "--event", "schedule"])
+        .args(["--revision", REVISION, "--run", "7", "--run-attempt", "1"])
+        .arg("--lanes")
+        .arg(lanes);
+    let ran = capture(command, VERIFIER_WITHIN);
+    let printed = parsed(&ran.stdout);
+    let Value::Array(entries) = member(&printed, "lanes") else {
+        panic!("the lanes are a list: {ran}");
+    };
+    let own = |entry: &&Value| member(entry, "lane") == &text("tlc scheduled");
+    let entry = entries.iter().find(own).expect("the TLC lane's entry");
+    ["complete", "reason"].map(|name| member(entry, name).clone())
+}
+
+#[test]
+fn credit_and_aggregate_refuse_a_complete_receipt_beside_another_end_than_the_lane_s_judgment() {
+    let mut fixture = Fixture::new();
+    fixture.scheduled();
+    fixture.write();
+    let judged = ran(fixture.command(&fixture.words("judge")).envs(RUN));
+    assert_eq!(judged.code, Some(0), "{judged}");
+    let lanes = fixture.scratch("lanes");
+    made(&lanes);
+    let artifact = lanes.join("evidence-tlc-7-1");
+    fs::rename(&fixture.evidence, &artifact).expect("the lane's artifact");
+    fixture.evidence = artifact;
+    let end = fixture.evidence.join("exit.txt");
+    let other =
+        "exit.txt holds \"143\\n\", where a lane that ends behind its judge's credit records 0";
+    let unended = "the evidence holds no exit.txt, which the lane writes behind its judge";
+    for (label, exit, why) in [
+        ("ended", Some("0\n"), None),
+        ("stopped", Some("143\n"), Some(other)),
+        ("unended", None, Some(unended)),
+    ] {
+        match exit {
+            Some(exit) => fs::write(&end, exit).expect("the lane's end"),
+            None => fs::remove_file(&end).expect("the lane's end goes"),
+        }
+        let ran = credit(&fixture, label);
+        let printed = parsed(&ran.stdout);
+        let refusals = member(&printed, "refusals");
+        let entry = aggregated(&lanes);
+        let Some(why) = why else {
+            assert_eq!(refusals, &Value::Array(Vec::new()), "{label}: {ran}");
+            assert_eq!(entry, [Value::Bool(true), Value::Null], "{label}");
+            continue;
+        };
+        let reason = format!(
+            "the lane's judge saved a credited receipt and the lane's own end gives it no verdict: {why}"
+        );
+        let refusal = object(vec![
+            ("code", text("tool-failure")),
+            ("reason", text(&reason)),
+            ("record", Value::Null),
+        ]);
+        assert_eq!(ran.code, Some(1), "{label}: {ran}");
+        assert_eq!(refusals, &Value::Array(vec![refusal]), "{label}");
+        let refused = text("credit refused: ['tool-failure']");
+        assert_eq!(entry, [Value::Bool(false), refused], "{label}");
     }
 }
