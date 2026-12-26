@@ -19216,6 +19216,48 @@
       "reference": "the selector library's test_outputs and judge_rows; credit-trusts-stored-selection"
     },
     {
+      "id": "quiet-controller-proof-refuses-at-each-step-with-the-mark-kept",
+      "property": "quiet-controller-proof-refuses-at-each-step-with-the-mark-kept",
+      "transition": "the proof that a volume's controller is quiet while it cannot write memory (storage/device/spdk/quiet.rs admitted), over the file-backed function of the PCI cases and a scripted double of the controller's registers on a scripted clock, with a mark that the case's removal takes by its bytes: a killed owner's controller that reads enabled and ready, one that reads disabled, one that reads disabled with ready set, one that reads enabled with ready clear, one that reads a second configuration and whose three reads at the certificate differ from every read ahead of them, and one whose two waits each end on their last read; a function whose config is gone, one whose function-level-reset bit reads set, one whose config reads all zeroes and so lists no capabilities, one whose capability list ends with no PCI Express capability, one whose config reads all ones, one whose capability list loops, one whose first capability pointer points into the header, one whose first entry reads all ones ahead of a pointer to a PCI Express capability, and a read of the configuration space that fails at its shape and at either read of the command register; a device file whose open answers a busy group or a refused request; a command register that the open left all zeroes, all ones, with memory decoding clear or with bus mastering set; a register of the controller that reads all ones or fails its read behind an open that returned, and registers that read all zeroes behind a quiet command register; a ready that never sets, one that never drops, a timeout field of 1 and of 0, an invalid and a failed status inside a wait, and a write of the disable that fails; a certificate whose configuration or status reads enabled, ready or all ones or fails its read, and one behind which the command register shows bus mastering set; a close of the device file and one of config that fails; and a removal that fails; and the device file's own registers (the implementation of Registers for native/device_file.rs DeviceFile) over an ordinary file of 32 distinct bytes",
+      "invariant": "the proof returns Ok only behind its nine steps in the order of the module's table, which the order log of the passing case holds call for call, with the mark's removal the last call, handed a certificate whose three fields are the reads of step 7 and no read ahead of them, and the controller's configuration written once, as step 5 read it with its enable bit clear, only where that bit read set; a controller that reads disabled is certified by read-backs with nothing written, and one that reads disabled with ready set is refused at the certificate with nothing written and no wait; each refusal of steps 1 to 8 names its step and what the step read, leaves the mark with its bytes, makes no call of the removal, writes nothing behind the refusal and nothing to the function's configuration space, so that behind a case the command register reads what the scripted open and the case's own script left of it, and what it reads behind a refusal on a host is the kernel's, by its acts at the device file's open and at each close; the refusal of step 9 is the removal's own failure, behind every other step; a failed access is refused where it is made and is taken for no value; a function that shows no PCI Express capability, by a status word that lists no capabilities, by a list that ends without one or by a list that does not read to its end, is refused at the shape with the device file unopened; a capabilities' low word whose queue size reads zero is refused at step 5 where it is read, ahead of the branch on the enable bit, with nothing written; both closes are made where one fails; each of the two waits makes its count of reads of the status and no read more, 1,000 reads each behind a pause of 10 ms on the scripted clock, or as many as fit the controller's own timeout where that is shorter, and passes on its last read, and a timeout that leaves a wait no read is refused ahead of the write; a refusal's line names its step by its number in the table and its words; the device file reads the low word of the capabilities at 0x00, the configuration at 0x14 and the status at 0x1c, each little-endian, and its one write lands in the configuration's four bytes and no other",
+      "job": "workspace",
+      "tests": [
+        "storage::device::spdk::quiet::tests::the_proof_disables_an_enabled_controller_in_the_table_s_order_and_lifts_the_mark_last",
+        "storage::device::spdk::quiet::tests::a_controller_that_reads_disabled_is_certified_by_read_backs_with_nothing_written",
+        "storage::device::spdk::quiet::tests::a_disable_that_reads_pending_behind_no_write_is_refused_at_the_certificate",
+        "storage::device::spdk::quiet::tests::the_certificate_holds_step_7_s_reads_and_the_write_is_the_configuration_read_with_enable_clear",
+        "storage::device::spdk::quiet::tests::each_wait_passes_on_its_last_permitted_read",
+        "storage::device::spdk::quiet::tests::ready_is_awaited_ahead_of_the_disable_where_an_enabled_controller_reads_it_clear",
+        "storage::device::spdk::quiet::tests::a_function_whose_config_cannot_be_opened_is_refused_at_its_open",
+        "storage::device::spdk::quiet::tests::a_function_with_function_level_reset_is_refused_at_its_shape",
+        "storage::device::spdk::quiet::tests::a_failed_read_of_the_configuration_space_is_refused_at_its_step",
+        "storage::device::spdk::quiet::tests::a_config_that_reads_all_ones_is_refused_at_its_shape",
+        "storage::device::spdk::quiet::tests::a_capability_list_that_loops_is_refused_at_its_shape",
+        "storage::device::spdk::quiet::tests::a_function_that_lists_no_pci_express_capability_is_refused_at_its_shape",
+        "storage::device::spdk::quiet::tests::a_pointer_into_the_header_and_an_entry_that_reads_all_ones_are_refused_at_the_shape",
+        "storage::device::spdk::quiet::tests::a_busy_group_and_a_refused_request_are_refused_at_the_device_file",
+        "storage::device::spdk::quiet::tests::a_command_register_that_is_invalid_or_not_quiet_behind_the_open_is_refused",
+        "storage::device::spdk::quiet::tests::registers_that_read_invalid_behind_an_open_that_returned_are_refused",
+        "storage::device::spdk::quiet::tests::registers_that_read_all_zeroes_are_refused_at_the_capabilities_with_nothing_written",
+        "storage::device::spdk::quiet::tests::a_ready_that_never_sets_is_refused_at_the_wait_s_count_with_nothing_written",
+        "storage::device::spdk::quiet::tests::a_ready_that_never_drops_is_refused_at_the_wait_s_count_behind_the_one_write",
+        "storage::device::spdk::quiet::tests::a_wait_is_held_to_the_controller_s_own_timeout_where_that_is_shorter",
+        "storage::device::spdk::quiet::tests::an_invalid_or_failed_access_inside_the_disable_is_refused_where_it_is_made",
+        "storage::device::spdk::quiet::tests::a_certificate_that_reads_a_mismatch_or_an_invalid_register_is_refused",
+        "storage::device::spdk::quiet::tests::a_close_that_fails_is_refused_with_both_closes_made_and_the_mark_standing",
+        "storage::device::spdk::quiet::tests::a_removal_that_fails_is_the_proof_s_refusal",
+        "storage::device::spdk::quiet::tests::a_refusal_s_line_names_each_step_by_its_number_in_the_table_and_its_words",
+        "storage::device::spdk::quiet::tests::the_device_file_s_registers_lie_at_the_controller_s_offsets_and_its_write_is_the_configuration_s"
+      ],
+      "controls": [
+        {
+          "test": "storage::device::spdk::quiet::tests::negative_control_a_proof_that_certifies_unread_lifts_the_mark_over_bus_mastering_set",
+          "violation": "the mark was lifted: None"
+        }
+      ],
+      "reference": "the table of storage/device/spdk/quiet.rs against the constant ORDER of quiet_tests.rs, which holds the calls of the passing case beside the table's step numbers, and against the nine lines the line case writes out; the scripted registers' clock, which the proof's pause alone advances, against the count and the interval the module states; the predicate certify::disable_proven, which the certificate asks unchanged; the low word of the capabilities, the configuration and the status of the cases' controller, the values a controller of the kind read with no driver bound; the NVMe register map's offsets, written out in the device file's case; that the certificate is neither Clone nor Copy is held at build time by a const block of quiet_tests.rs. The control runs the check of the refusal at the command register over certified_unread, a planted proof of quiet_tests.rs that certifies with nothing opened and nothing read and goes to the removal: the mark is lifted and the check's first assertion fails. The doubles stand in for the kernel: what the kernel's acts at the open of a function's device file leave of the function and of its controller, and the requests of native/device_file.rs, are read on a host of the kind by the ignored case storage::device::spdk::hardware_tests::quiet_route::the_route_reads_a_controller_no_owner_holds_and_opens_again_behind_its_close, which no lane runs"
+    },
+    {
       "id": "rc11-credit-fence-shapes-match-the-declared-matrix",
       "property": "EBS4-E-19",
       "transition": "credit park and scan store-then-load pairs at each fence and strength encoding",
