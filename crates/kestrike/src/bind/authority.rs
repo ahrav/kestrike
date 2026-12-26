@@ -580,17 +580,17 @@ impl OwnerLock {
     }
 
     /// `check_authority_directory` applies [`authority_directory`]'s rule to the locked directory. The check reads
-    /// the file system type from the held descriptor, walks the path the lock was given by
-    /// ([`named`](Self::named)), links as written, and requires the walk to end at the directory the lock holds,
-    /// by device and inode. The walk holds the directory it ends at, so the owner and mode it judged there are
-    /// the held directory's, and the comparison is of that descriptor with the lock's: it resolves no name. A
-    /// lock whose [`named`](Self::named) form is the entry of a descriptor of the calling thread
-    /// (`/proc/thread-self/fd/<n>`, the form [`HeldDirectory::anchors`] tells) was given by no path of the file
-    /// system; for it the check walks the canonical path the acquisition saved. `named` is the absolute form of
-    /// the given path, so a spelling that form folds into the entry, as `/proc/thread-self/fd/<n>/.`, counts,
-    /// and one it keeps apart, as a trailing `/` or a `..`, is walked as given. The check holds the saved
-    /// canonical path to the lock's directory for such a lock alone; for every other lock it holds the path the
-    /// lock was given by, whatever the saved path names by then. The locality and durability checks use the
+    /// the file system type from the held descriptor and walks two paths, links as written: the canonical path
+    /// the acquisition saved ([`state_dir`](Self::state_dir)) and the path the lock was given by
+    /// ([`named`](Self::named)). It requires each walk to end at the directory the lock holds, by device and
+    /// inode. A walk holds the directory it ends at, so the owner and mode it judged there are the held
+    /// directory's, and the comparison is of that descriptor with the lock's: it resolves no name. Where the
+    /// given path is the saved path, one walk reads both. A lock whose [`named`](Self::named) form is the entry
+    /// of a descriptor of the calling thread (`/proc/thread-self/fd/<n>`, the form [`HeldDirectory::anchors`]
+    /// tells) was given by no path of the file system; for it the check walks the saved path alone. `named` is
+    /// the absolute form of the given path, so a spelling that form folds into the entry, as
+    /// `/proc/thread-self/fd/<n>/.`, counts, and one it keeps apart, as a trailing `/` or a `..`, is walked as
+    /// given. The locality and durability checks use the
     /// same file system type reading. A failed read or a type that `local_fs::local` rejects yields
     /// `StateDirectory` before the durability check. These checks establish the directory and path conditions
     /// only at the time of the reads. The lock's record reads, writes and removals that follow the check
@@ -613,11 +613,14 @@ impl OwnerLock {
         durable(held_volatile(self.directory()))?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("directoryWalk");
-        let given = match HeldDirectory::anchors(self.named()) {
-            true => self.state_dir(),
-            false => self.named(),
-        };
-        let (owner, walked) = admitted_directory(given)?;
+        let given = self.named();
+        if !HeldDirectory::anchors(given) && given != self.state_dir() {
+            let (_, reached) = admitted_directory(given)?;
+            if !reached.is(&held).map_err(refused)? {
+                return Err(AdmissionError::StateDirectory);
+            }
+        }
+        let (owner, walked) = admitted_directory(self.state_dir())?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("directoryIdentity");
         if !walked.is(&held).map_err(refused)? {
