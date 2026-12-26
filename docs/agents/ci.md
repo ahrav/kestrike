@@ -7264,6 +7264,29 @@ pull request that cites a mutation report, follow
   no module and no test that a macro's expansion declares, but for a
   `#[test]` fn written in a macro's input, which it asks of the regression
   reader alone.
+- The format check that `REVIEW.md` states protects the read-only review
+  that a reviewer with a shell runs in a pull request's checkout on the
+  reviewer's own host: it starts rustfmt through `rustup run` and the
+  `STABLE` pin of `.github/workflows/agent-checks.yml`, so a toolchain file
+  of that checkout does not choose the program. The hosted review runs its
+  workflow's own format step and has no shell. Take the command from the
+  `REVIEW.md` of the base branch, not from the pull request's. The
+  checkout's `rustfmt.toml` still configures the formatter. The claim holds
+  where the reviewer's path names absolute directories outside the checkout
+  and rustup's home lies outside it: a path entry that is relative or lies
+  inside the checkout lets the checkout choose each program of the command,
+  and no word of the command cures that. A check that did not run prints a
+  line that opens `xargs: rustup:` where `rustup` is missing, and rustup's
+  `error:` line that the toolchain or its rustfmt `is not installed` where
+  the pinned toolchain or its rustfmt is missing; a mismatch prints a
+  `Diff in` header. Those lines tell the two apart on every host. The
+  statuses are those of GNU `xargs` with rustup 1.29.4: 127 where `rustup`
+  is missing, and 123 both where the pinned toolchain or its rustfmt is
+  missing and for a mismatch. Report a check that did not run as not run:
+  start no bare `rustfmt` in its place and install nothing during the
+  review. The entry of 2026-12-24 under "Guidance" in `docs/DECISIONS.md`
+  gives the reason and names the one host shape in which the command starts
+  a plain `rustfmt` of the host.
 
 ### Intake
 
