@@ -57,7 +57,12 @@ cargo test -p kestrike-tools --test tools -- agent_hooks:: pre_push_checks::
 cargo test -p kestrike-tools --test tools -- review_workflow::
 ```
 
-`git config --local core.hooksPath .githooks` enables the tracked hooks. The
+`git config --local core.hooksPath .githooks` enables the tracked hooks. Each
+hook starts its tools through [the launcher](tools.md#the-launcher), whose
+build prints nothing unless it fails: the first commit in a checkout that
+holds no build of the tools waits for that build, whose time
+[the lane's reads](tools.md#the-lanes-reads) state, and no line is printed
+until it ends. The
 pre-commit hook runs the marker check on staged additions, then the tool
 `tracker-references` on each file the index changes, and then holds the whole
 index to [the no-Python rule](tools.md#the-no-python-rule); the pre-push hook holds
