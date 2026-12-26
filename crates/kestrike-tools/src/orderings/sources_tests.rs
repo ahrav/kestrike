@@ -9976,6 +9976,520 @@ fn a_binary_root_that_declares_a_module_file_stops_every_exclusion() {
     held_to(&trees);
 }
 
+/// The included file of the program's tree, which the crate's `mod.rs` declares under a test gate
+/// alone.
+const LEAF: &str = "crates/kestrike/src/real/target.rs";
+
+/// The root of a program whose files stand outside the crate's source directory: its one module
+/// declaration behind doc comments, and a `main` that forwards.
+const SHIM: &str = "//! The program.\n\n#[path = \"../../program/mod.rs\"]\nmod program;\n\nfn main() -> std::process::ExitCode {\n    program::main()\n}\n";
+
+/// The stop's place for [`SHIM`] at `bin/tool.rs`: the line of its path attribute.
+const SHIM_PLACE: &str = "crates/kestrike/src/bin/tool.rs:3";
+
+/// The program's module file: two files of another crate's directory by path attributes, the
+/// first behind a second attribute, a bare child and a bare child under a test gate.
+const PROGRAM: &str = "#[expect(dead_code, reason = \"an item the program does not use\")]\n#[path = \"../../tools/drive/client.rs\"]\nmod client;\n#[path = \"../../tools/drive/plan.rs\"]\nmod plan;\n\nmod adapter;\n\n#[cfg(test)]\nmod adapter_tests;\n\npub(crate) use adapter::main;\n";
+
+const MODULE: &str = "../program/mod.rs";
+const ADAPTER: &str = "../program/adapter.rs";
+const GRANDCHILD: &str = "../program/adapter/grandchild.rs";
+
+/// A tree of the end-to-end program's shape, each file under the crate's source directory: the
+/// root [`SHIM`] first, then the crate's `mod.rs`, the leaf, and the files the root reaches. The
+/// grandchild holds an ordering.
+const PROGRAM_TREE: [(&str, &str); 9] = [
+    ("bin/tool.rs", SHIM),
+    ("mod.rs", TESTED),
+    ("real/target.rs", ""),
+    (MODULE, PROGRAM),
+    (ADAPTER, ADAPTED),
+    (
+        GRANDCHILD,
+        "use std::sync::atomic::{AtomicU8, Ordering};\n\npub(crate) fn read(word: &AtomicU8) -> u8 {\n    word.load(Ordering::SeqCst)\n}\n",
+    ),
+    ("../program/adapter_tests.rs", ""),
+    ("../../tools/drive/client.rs", ""),
+    ("../../tools/drive/plan.rs", ""),
+];
+
+/// The scratch checkout of `tree` with each file of `changes` written over it and each link of
+/// `links` made as `(name, target)`, every path under the crate's source directory.
+fn program_checkout(
+    tree: &[(&str, &str)],
+    changes: &[(&str, &str)],
+    links: &[(&str, &str)],
+) -> (Scratch, PathBuf) {
+    let (scratch, root, crate_dir) = scratch_crate("sources-program");
+    written(&crate_dir, tree);
+    written(&crate_dir, changes);
+    for (name, to) in links {
+        symlink(to, crate_dir.join(name)).expect("the link is made");
+    }
+    (scratch, root)
+}
+
+/// What [`stopped`] returns for [`LEAF`] under a stop at `place` that names `construct`.
+fn leaf_under(
+    place: &str,
+    construct: &str,
+) -> (Vec<String>, Vec<String>, Vec<String>, Option<String>) {
+    let stop = line_of_stop(place, construct);
+    (vec![LEAF.to_owned()], vec![], vec![], Some(stop))
+}
+
+/// The reader follows the root's one declaration through every file it reaches, finds each
+/// outside the crate's source directory, and excludes the leaf as the same tree without the root
+/// does. A reader that keeps the stop for every binary root that declares a module file lists
+/// the leaf as production under the stop. The ordering in the grandchild is no finding of the
+/// classification: it adds no refusal.
+#[test]
+fn a_binary_root_of_the_program_s_shape_excludes_what_the_tree_without_it_excludes() {
+    let excluded = (vec![], vec![LEAF.to_owned()], vec![], None);
+    let (_scratch, root) = program_checkout(&PROGRAM_TREE[1..], &[], &[]);
+    assert_eq!(stopped(&root, LEAF), excluded, "the tree without the root");
+    let (_scratch, root) = program_checkout(&PROGRAM_TREE, &[], &[]);
+    assert_eq!(stopped(&root, LEAF), excluded, "the tree with the root");
+    let plain = "#[path = \"../../program/mod.rs\"]\nmod program;\n\nfn main() -> std::process::ExitCode {\n    program::main()\n}\n";
+    let (_scratch, root) = program_checkout(&PROGRAM_TREE, &[("bin/tool.rs", plain)], &[]);
+    assert_eq!(stopped(&root, LEAF), excluded, "a root with no doc comment");
+}
+
+/// One changed tree: its label, the files written over the program's tree and the links made.
+type Changed = (
+    &'static str,
+    Vec<(&'static str, String)>,
+    Vec<(&'static str, &'static str)>,
+);
+
+/// [`stopped`] for [`LEAF`] in the program's tree under one row's changes.
+fn changed(row: &Changed) -> (Vec<String>, Vec<String>, Vec<String>, Option<String>) {
+    let (_, changes, links) = row;
+    let changes: Vec<(&str, &str)> = changes
+        .iter()
+        .map(|(file, text)| (*file, text.as_str()))
+        .collect();
+    let (_scratch, root) = program_checkout(&PROGRAM_TREE, &changes, links);
+    stopped(&root, LEAF)
+}
+
+const ADAPTED: &str = "mod grandchild;\n\npub(crate) fn main() -> std::process::ExitCode {\n    std::process::ExitCode::SUCCESS\n}\n";
+
+/// Each row changes the program's tree at one load, and the binary root's stop stands as it reads
+/// for every binary root that declares a module file, with the leaf as production. A reader that
+/// lifts the stop by the root's text alone, or that reads the first outside file and no further,
+/// excludes the leaf in the rows that return into the crate; one that follows a link, takes the
+/// first of two candidate files, or passes over a load it cannot place excludes it in the others.
+#[test]
+fn a_load_the_walk_cannot_prove_out_of_the_crate_keeps_the_binary_root_s_stop() {
+    let module = |more: &str| vec![(MODULE, format!("{PROGRAM}{more}"))];
+    let adapter = |more: &str| vec![(ADAPTER, format!("{ADAPTED}{more}"))];
+    let one = |file: &'static str, text: &str| vec![(file, text.to_owned())];
+    let and = |mut changes: Vec<(&'static str, String)>, file: &'static str| {
+        changes.push((file, String::new()));
+        changes
+    };
+    let rows: Vec<Changed> = vec![
+        (
+            "a return into the crate from the first outside file",
+            module("#[path = \"../src/real/target.rs\"]\nmod live;\n"),
+            vec![],
+        ),
+        (
+            "a return from the grandchild",
+            one(
+                GRANDCHILD,
+                "#[path = \"../../src/real/target.rs\"]\nmod live;\n",
+            ),
+            vec![],
+        ),
+        (
+            "a return from a file of the other crate's directory",
+            one(
+                "../../tools/drive/client.rs",
+                "#[path = \"../../kestrike/src/real/target.rs\"]\nmod live;\n",
+            ),
+            vec![],
+        ),
+        (
+            "a return by a declaration under a test gate",
+            module("#[cfg(test)]\n#[path = \"../src/real/target.rs\"]\nmod live;\n"),
+            vec![],
+        ),
+        (
+            "a return from the file that a declaration under a test gate loads",
+            one(
+                "../program/adapter_tests.rs",
+                "#[path = \"../src/real/target.rs\"]\nmod live;\n",
+            ),
+            vec![],
+        ),
+        (
+            "a return by a bare declaration, `mod src;` beside the crate's source directory",
+            vec![
+                (
+                    MODULE,
+                    format!("{PROGRAM}#[path = \"../beside.rs\"]\nmod beside;\n"),
+                ),
+                ("../beside.rs", "mod src;\n".to_owned()),
+            ],
+            vec![],
+        ),
+        (
+            "an `include!`",
+            one(GRANDCHILD, "include!(\"extra.rs\");\n"),
+            vec![],
+        ),
+        (
+            "a macro whose tokens hold `mod`",
+            one(
+                GRANDCHILD,
+                "macro_rules! made {\n    () => {\n        mod live;\n    };\n}\n",
+            ),
+            vec![],
+        ),
+        (
+            "an inline module that declares a file",
+            and(
+                adapter("mod inner {\n    mod leaf;\n}\n"),
+                "../program/adapter/inner/leaf.rs",
+            ),
+            vec![],
+        ),
+        (
+            "an inline module that holds a path attribute",
+            and(
+                adapter("mod inner {\n    #[path = \"leaf.rs\"]\n    mod leaf;\n}\n"),
+                "../program/adapter/inner/leaf.rs",
+            ),
+            vec![],
+        ),
+        (
+            "a declaration inside a function's body",
+            and(
+                adapter("fn f() {\n    #[path = \"leaf.rs\"]\n    mod leaf;\n}\n"),
+                "../program/leaf.rs",
+            ),
+            vec![],
+        ),
+        (
+            "a path attribute that names a missing file",
+            module("#[path = \"absent.rs\"]\nmod absent;\n"),
+            vec![],
+        ),
+        (
+            "a bare declaration with neither of its files",
+            module("mod absent;\n"),
+            vec![],
+        ),
+        (
+            "a bare declaration with both of its files",
+            and(vec![], "../program/adapter/mod.rs"),
+            vec![],
+        ),
+        (
+            "a file that is a link",
+            module("mod linked;\n"),
+            vec![("../program/linked.rs", "adapter_tests.rs")],
+        ),
+        (
+            "a file reached through a linked directory",
+            and(
+                module("#[path = \"hop/leaf.rs\"]\nmod leaf;\n"),
+                "../../tools/drive/leaf.rs",
+            ),
+            vec![("../program/hop", "../../tools/drive")],
+        ),
+        (
+            "a target inside the crate's source directory only by a link",
+            module("#[path = \"hop/target.rs\"]\nmod live;\n"),
+            vec![("../program/hop", "../src/real")],
+        ),
+        (
+            "a file the token reader refuses",
+            one(GRANDCHILD, "fn f() {\u{a0}}\n"),
+            vec![],
+        ),
+        (
+            "a carriage return with no line feed behind it",
+            one(GRANDCHILD, "// a\rb\n"),
+            vec![],
+        ),
+        (
+            "a file that two declarations reach",
+            module("#[path = \"adapter_tests.rs\"]\nmod again;\n"),
+            vec![],
+        ),
+        (
+            "a path in a `cfg_attr`",
+            and(
+                module("#[cfg_attr(all(), path = \"plain.rs\")]\nmod plain;\n"),
+                "../program/plain.rs",
+            ),
+            vec![],
+        ),
+        (
+            "a path attribute with a raw literal",
+            and(
+                module("#[path = r\"plain.rs\"]\nmod plain;\n"),
+                "../program/plain.rs",
+            ),
+            vec![],
+        ),
+        (
+            "a path attribute whose target's name does not end in `.rs`",
+            and(
+                module("#[path = \"plain.inc\"]\nmod plain;\n"),
+                "../program/plain.inc",
+            ),
+            vec![],
+        ),
+    ];
+    for row in &rows {
+        assert_eq!(
+            changed(row),
+            leaf_under(SHIM_PLACE, super::BINARY),
+            "{}",
+            row.0
+        );
+    }
+}
+
+/// The check's reader refuses one file the root reaches, and the root's stop stands. A reader that
+/// passes over a reached file it cannot read excludes the leaf.
+#[test]
+fn a_reached_file_the_reader_refuses_keeps_the_binary_root_s_stop() {
+    let (_scratch, root) = program_checkout(&PROGRAM_TREE, &[], &[]);
+    let read = |path: &str| {
+        if path == "crates/kestrike/program/adapter.rs" {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
+        read_decoded(&root, path)
+    };
+    assert_eq!(
+        stopped_through(&root, LEAF, &read),
+        leaf_under(SHIM_PLACE, super::BINARY)
+    );
+}
+
+/// The production files, the excluded files and the stop of the program's tree, with one more
+/// file under another crate's directory, whose kernel source includes the leaf and `beside`.
+fn program_scope(beside: &str) -> (Vec<String>, Vec<String>, Option<String>) {
+    let spare = [("../../tools/drive/spare.rs", "")];
+    let (_scratch, root) = program_checkout(&PROGRAM_TREE, &spare, &[]);
+    let kernel = format!(
+        "#[path = \"../../{LEAF}\"]\nmod held;\n#[path = \"../../{beside}\"]\nmod beside;\n"
+    );
+    written(&root, &[("package/src/k.rs", kernel.as_str())]);
+    let read = |path: &str| read_decoded(&root, path);
+    let scope = scope_files(&root.join("package"), &root, &read, &root, &package_sources)
+        .expect("the classification completes");
+    (
+        scope.included().to_vec(),
+        scope.excluded().to_vec(),
+        scope.stop().map(str::to_owned),
+    )
+}
+
+/// The root's stop stands where the kernel package includes a file the root reaches or the root
+/// itself: the catalog classifies neither through the root's walk. In the control the package
+/// includes a file of the other crate's directory that the root does not reach, and the leaf is
+/// excluded.
+#[test]
+fn a_reached_file_the_kernel_package_includes_keeps_the_binary_root_s_stop() {
+    let stop = line_of_stop(SHIM_PLACE, super::BINARY);
+    for beside in [
+        "crates/kestrike/program/adapter_tests.rs",
+        "crates/kestrike/src/bin/tool.rs",
+    ] {
+        assert_eq!(
+            program_scope(beside),
+            (vec![LEAF.to_owned()], vec![], Some(stop.clone())),
+            "{beside}"
+        );
+    }
+    assert_eq!(
+        program_scope("crates/tools/drive/spare.rs"),
+        (vec![], vec![LEAF.to_owned()], None),
+        "the control"
+    );
+}
+
+/// A path attribute of a reached file whose target leaves the checkout ends the classification
+/// with the refusal that a crate source's attribute gets, named by the reached file and its line.
+/// In the control the target stands at the checkout's top and the leaf is excluded.
+#[test]
+fn a_reached_file_s_path_attribute_out_of_the_checkout_ends_the_classification() {
+    let scope = |target: &str| {
+        let text = format!("#[path = \"{target}\"]\nmod far;\n");
+        let changes = [(GRANDCHILD, text.as_str()), ("../../../far.rs", "")];
+        let (_scratch, root) = program_checkout(&PROGRAM_TREE, &changes, &[]);
+        let kernel = format!("#[path = \"../../{LEAF}\"]\nmod held;\n");
+        written(&root, &[("package/src/k.rs", kernel.as_str())]);
+        let read = |path: &str| read_decoded(&root, path);
+        scope_files(&root.join("package"), &root, &read, &root, &package_sources)
+            .map(|scope| (scope.excluded().to_vec(), scope.stop().map(str::to_owned)))
+    };
+    let error = scope("../../../../../far.rs").expect_err("the target leaves the checkout");
+    assert!(crate::paths::Outside::of(&error).is_some(), "{error}");
+    let place = "crates/kestrike/program/adapter/grandchild.rs:1: the target ";
+    assert!(error.to_string().starts_with(place), "{error}");
+    assert_eq!(
+        scope("../../../../far.rs").expect("the target stands in the checkout"),
+        (vec![LEAF.to_owned()], None)
+    );
+}
+
+/// Each row writes one root into the program's tree without its own, and the stop that names
+/// the root today stands: the same declaration outside `bin` or in a directory below it, a
+/// second declaration, a bare one, a gate or a second attribute on it, a visibility, a
+/// declaration inside an inline module or a body, and a root that holds more than its
+/// declaration and a `main` that forwards. A reader that lifts the stop wherever a path
+/// attribute's target stands outside the crate's source directory excludes the leaf in each.
+#[test]
+fn a_binary_root_of_another_shape_keeps_its_stop() {
+    let declared = "#[path = \"../../program/mod.rs\"]\nmod program;\n";
+    let forward = "\nfn main() -> std::process::ExitCode {\n    program::main()\n}\n";
+    let root = |text: String| vec![("bin/tool.rs", text)];
+    let and = |mut changes: Vec<(&'static str, String)>, file: &'static str| {
+        changes.push((file, String::new()));
+        changes
+    };
+    let rows: Vec<(&str, Vec<(&str, String)>, &str, &str)> = vec![
+        (
+            "the root's text in a source outside `bin`",
+            vec![(
+                "tool.rs",
+                format!("#[path = \"../program/mod.rs\"]\nmod program;\n{forward}"),
+            )],
+            "tool.rs:1",
+            super::AWAY,
+        ),
+        (
+            "the root's text in a directory below `bin`",
+            vec![(
+                "bin/deep/tool.rs",
+                format!("#[path = \"../../../program/mod.rs\"]\nmod program;\n{forward}"),
+            )],
+            "bin/deep/tool.rs:1",
+            super::BINARY,
+        ),
+        (
+            "a second declaration",
+            and(
+                root(format!("{declared}mod second;\n{forward}")),
+                "bin/second.rs",
+            ),
+            "bin/tool.rs:1",
+            super::BINARY,
+        ),
+        (
+            "a bare declaration",
+            and(root(format!("mod program;\n{forward}")), "bin/program.rs"),
+            "bin/tool.rs:1",
+            super::BINARY,
+        ),
+        (
+            "a test gate on the declaration",
+            root(format!("#[cfg(test)]\n{declared}{forward}")),
+            "bin/tool.rs:2",
+            super::BINARY,
+        ),
+        (
+            "a `cfg_attr` beside the path attribute",
+            root(format!(
+                "#[cfg_attr(test, allow(unused))]\n{declared}{forward}"
+            )),
+            "bin/tool.rs:2",
+            super::BINARY,
+        ),
+        (
+            "the path in a `cfg_attr`",
+            root(format!(
+                "#[cfg_attr(all(), path = \"../../program/mod.rs\")]\nmod program;\n{forward}"
+            )),
+            "bin/tool.rs:1",
+            super::BINARY,
+        ),
+        (
+            "a visibility on the declaration",
+            root(format!(
+                "#[path = \"../../program/mod.rs\"]\npub mod program;\n{forward}"
+            )),
+            "bin/tool.rs:1",
+            super::BINARY,
+        ),
+        (
+            "the declaration inside an inline module",
+            root(
+                "mod inner {\n    #[path = \"../../../program/mod.rs\"]\n    pub mod program;\n}\n\nfn main() -> std::process::ExitCode {\n    inner::program::main()\n}\n"
+                    .to_owned(),
+            ),
+            "bin/tool.rs:2",
+            super::BINARY,
+        ),
+        (
+            "the declaration inside `main`'s body",
+            root(
+                "fn main() -> std::process::ExitCode {\n    #[path = \"../../program/mod.rs\"]\n    mod program;\n    program::main()\n}\n"
+                    .to_owned(),
+            ),
+            "bin/tool.rs:2",
+            super::BINARY,
+        ),
+        (
+            "a second item",
+            root(format!("{declared}{forward}\nfn spare() {{}}\n")),
+            "bin/tool.rs:1",
+            super::BINARY,
+        ),
+        (
+            "an inner attribute",
+            root(format!("#![allow(unused)]\n{declared}{forward}")),
+            "bin/tool.rs:2",
+            super::BINARY,
+        ),
+        (
+            "a `main` that does more than forward",
+            root(format!(
+                "{declared}\nfn main() -> std::process::ExitCode {{\n    let code = program::main();\n    code\n}}\n"
+            )),
+            "bin/tool.rs:1",
+            super::BINARY,
+        ),
+        (
+            "an `include!` beside the declaration",
+            root(format!("{declared}{forward}include!(\"extra.rs\");\n")),
+            "bin/tool.rs:1",
+            super::BINARY,
+        ),
+        (
+            "a target inside the crate's source directory",
+            and(
+                root(format!(
+                    "#[path = \"../real/other.rs\"]\nmod program;\n{forward}"
+                )),
+                "real/other.rs",
+            ),
+            "bin/tool.rs:1",
+            super::BINARY,
+        ),
+    ];
+    for (label, changes, place, construct) in rows {
+        let changes: Vec<(&str, &str)> = changes
+            .iter()
+            .map(|(file, text)| (*file, text.as_str()))
+            .collect();
+        let (_scratch, root) = program_checkout(&PROGRAM_TREE[1..], &changes, &[]);
+        let place = format!("{}/{place}", super::CRATE);
+        assert_eq!(
+            stopped(&root, LEAF),
+            leaf_under(&place, construct),
+            "{label}"
+        );
+    }
+}
+
 #[test]
 fn a_link_to_a_directory_of_module_files_stops_the_exclusion_of_a_file_they_declare() {
     let (_scratch, root, crate_dir) = scratch_crate("sources-stop-entry");
