@@ -2026,6 +2026,28 @@ fn a_round_settles_a_spent_session_with_its_consumed_prefix() {
             },
         ),
         (
+            "no loss: the same three frames, a failed datagram and the retry's admission denied: the call \
+             offered the first and the third and its failure is charged to the first, which alone is settled; \
+             the second, which found no sequence and was never offered, stays with the caller behind it, so \
+             its session stands at its spent cursor, and the third keeps the sequence its offer took",
+            Trial {
+                specs: &three,
+                script: &[Step::Fail],
+                send: LAST,
+                within: 2,
+                ..QUIET
+            },
+            Settled {
+                consumed: 1,
+                offered: vec![vec![(1, LAST), (3, OTHER)]],
+                failed: 1,
+                readings: 3,
+                next: Err(SessionReject::Exhausted),
+                other: Ok(OTHER + 1),
+                ..UNTOUCHED
+            },
+        ),
+        (
             "no loss: another peer's frame, a frame at the last sequence and a second frame of its peer, and a \
              take of one: the frame that took the last sequence stays with the caller, so its session stays \
              active though a frame of its peer found no sequence",
