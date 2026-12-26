@@ -5253,3 +5253,6 @@ fn a_bump_that_fails_behind_the_attach_ends_the_run_behind_the_proven_stop_with_
     assert_unmapped_in_reverse(&steps.first);
     assert!(!scripted_attached(ADDRESS));
 }
+
+#[path = "doors_tests.rs"]
+mod doors_tests;

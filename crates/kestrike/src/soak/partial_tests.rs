@@ -993,3 +993,6 @@ fn a_process_cut_between_the_partial_file_s_sync_and_its_rename_leaves_both_file
     );
     assert_eq!(kept, whole, "behind the refused open");
 }
+
+#[path = "partial_looks_tests.rs"]
+mod looks_tests;
