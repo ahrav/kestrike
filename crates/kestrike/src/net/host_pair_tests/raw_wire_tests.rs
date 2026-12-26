@@ -3296,6 +3296,52 @@ fn a_request_offered_behind_an_uncertain_post_starts_on_a_later_turn() {
     assert_eq!((requests, pinger.sequence as usize), (rows, rows));
 }
 
+/// The test transport's uncertain post is a datagram the link under it took, as the product's is one its device
+/// may hold. An armed injection stays armed across an offer of which the link takes nothing and across an empty
+/// offer, and a send behind either is not answered as recovery due: the one datagram the link takes poisons the
+/// transport, and nothing else does. The link holds one datagram a direction and the far end takes no turn, so
+/// it is full behind the first request. The case rejects a double that poisons itself on an offer its link did
+/// not take, a state the product's uncertain post cannot reach.
+#[test]
+fn the_test_transport_s_uncertain_post_is_a_datagram_its_link_took() {
+    let ((mut near, mut far), probes) = ends_over(1);
+    bare(&mut near, (HIT, 0, 1), (8076, 0));
+    probes[0].uncertain.set(1);
+    let mut header = [0; HEADER_LEN];
+    stamp(&mut header, HIT, 1, 2, 8076);
+    let request = Outgoing {
+        peer: PeerId(0),
+        header: &header,
+        payload: [Payload::EMPTY; 2],
+    };
+    assert_eq!(
+        near.link.send(&[request]),
+        Ok(0),
+        "the full link takes none"
+    );
+    let armed = probes[0].uncertain.get();
+    assert_eq!(
+        (armed, near.link.send(&[request]), probes[0].due.get()),
+        (1, Ok(0), 0),
+        "the injection is still armed, and a further send is not answered as recovery due"
+    );
+    assert_eq!(
+        (near.link.send(&[]), probes[0].uncertain.get()),
+        (Ok(0), 1),
+        "an empty offer leaves it armed as well"
+    );
+    // The far end takes the first request off the link: the next offer's one datagram is the uncertain post.
+    assert_eq!(taken(&mut far).len(), 1);
+    assert_eq!(near.link.send(&[request]), Ok(1));
+    assert_eq!(
+        (near.link.send(&[request]), probes[0].uncertain.get()),
+        (Err(DatagramError::RecoveryDue), 2),
+        "the datagram the link took poisons the transport"
+    );
+    near.link.reclaim();
+    assert_eq!((probes[0].due.get(), probes[0].uncertain.get()), (1, 0));
+}
+
 /// SPAN: a fill whose queued DATA datagrams the next batch would offer is ended as lost ahead of that batch once
 /// it stands a second behind its send, on a turn whose loss scan did not read its slot as well, and no further
 /// datagram of it leaves. A younger fill queued behind it keeps its run, which leaves whole and in order, and
