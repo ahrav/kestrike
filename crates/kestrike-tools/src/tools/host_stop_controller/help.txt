@@ -205,7 +205,9 @@ the refusal ends with that reason and no form. Where `collected.json` stands, `r
 does and refuses any
 evidence the judge's `read_evidence` refuses of the directory as it stands, and a `package.json` other than the
 approval's: a seal that leaves out a collected file, `coverage.json` or a standing mark, one that names a file that is
-missing, a sealed file of other bytes, and a file outside the layout among them; it then writes the restoration with its
+missing, a sealed file of other bytes, and a file outside the layout among them; from there it takes `stopped.json` and
+`abort.json`, and whether each stands, from the bytes that read held to the seal, and reads neither by name again; it
+then writes the restoration with its
 true time and exits 1 when that time less the package's `clock_error_seconds` is before the run window's end (the
 judge's `must_be_sealed`, the condition under which its seal check refuses an unsealed restoration), since the judge
 refuses the

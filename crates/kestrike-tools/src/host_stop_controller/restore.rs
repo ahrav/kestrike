@@ -15,10 +15,10 @@ use super::context::{Stream, beside, seconds};
 use super::controller::{Controller, window};
 use super::fault::Halt;
 use super::run::TOOL;
-use crate::gameday::{must_be_sealed, read_evidence};
+use crate::gameday::{Evidence, must_be_sealed, read_evidence};
 use crate::host_stop::{
-    Files, Number, Request, SKEW_SECONDS, Seam, check_reviewed, check_stopped, instance_id,
-    launch_time, read_json,
+    Files, Number, Request, SKEW_SECONDS, Seam, check_reviewed, check_reviewed_loaded,
+    check_stopped, check_stopped_loaded, instance_id, launch_time, read_json,
 };
 use crate::json::{Object, Value};
 use crate::python::{repr, repr_float};
@@ -49,7 +49,8 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
     /// unknown, as the line on stderr says. Where `injection/collected.json` stands, `restore`
     /// first reads the evidence as the judge does, and returns 1 after writing a restoration for
     /// which [`must_be_sealed`] holds, since the judge's seal check refuses it unsealed; the
-    /// restoration mark remains in place.
+    /// restoration mark remains in place. A sealed `restore` uses the copies of `stopped.json` and
+    /// `abort.json` from the same evidence load.
     ///
     /// A panic in the armed span or the mark's write unwinds out of `restore` and can leave the
     /// record armed or held and the poll's deadline set; [`entry`](super::entry) disarms the record
@@ -94,12 +95,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let shown = self.stands_in(&injection, "stopped.json")?;
         let aborted = self.stands_in(&injection, "abort.json")?;
         if !(aborted || shown) {
-            return Err(Halt::refused(text!(
-                "the run ended with neither stopped.json nor abort.json, so its outcome is \
-                 unknown and restore records nothing; follow GD-2's restoration steps, as the \
-                 catalog holds them at this restore: ",
-                self.gd2.steps(),
-            )));
+            return Err(self.outcome_unknown());
         }
         let what = Text::from("injection/roles.json");
         let roles = read_json(&beside(&injection, "roles.json"), &what, limit)?;
@@ -110,23 +106,42 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             None
         };
         let now = Number::from(start);
-        let stopped_at = if shown {
-            let path = beside(&injection, "stopped.json");
-            Some(check_stopped(&path, &stop, now, limit)?)
-        } else {
-            None
+        let steps = self.gd2.steps();
+        let (stopped_at, review) = match &sealed {
+            Some(loaded) => {
+                let stopped = loaded.mark("injection/stopped.json");
+                let abort = loaded.mark("injection/abort.json");
+                if stopped.is_none() && abort.is_none() {
+                    return Err(self.outcome_unknown());
+                }
+                let stopped_at = stopped
+                    .map(|stopped| check_stopped_loaded(stopped, &stop, now))
+                    .transpose()?;
+                let review = abort
+                    .map(|abort| {
+                        let dir = Path::new(evidence);
+                        check_reviewed_loaded(reviewed, abort, dir, steps, now, &stop, limit)
+                    })
+                    .transpose()?;
+                (stopped_at, review)
+            }
+            None => {
+                let stopped_at = shown
+                    .then(|| {
+                        let path = beside(&injection, "stopped.json");
+                        check_stopped(&path, &stop, now, limit)
+                    })
+                    .transpose()?;
+                let review = aborted
+                    .then(|| {
+                        let (path, dir) = (beside(&injection, "abort.json"), Path::new(evidence));
+                        check_reviewed(reviewed, &path, dir, steps, now, &stop, limit)
+                    })
+                    .transpose()?;
+                (stopped_at, review)
+            }
         };
-        let (reviewed_sha256, aborted_at, open) = if aborted {
-            let path = beside(&injection, "abort.json");
-            let (digest, at, departure) = check_reviewed(
-                reviewed,
-                &path,
-                Path::new(evidence),
-                self.gd2.steps(),
-                now,
-                &stop,
-                limit,
-            )?;
+        let (reviewed_sha256, aborted_at, open) = if let Some((digest, at, departure)) = review {
             let line = Text::from(format!("{TOOL}reviewed record sha256 {digest}"));
             self.cx.say(Stream::Out, &line);
             (
@@ -204,10 +219,10 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         if code != 0 {
             return Ok(code);
         }
-        if let Some(p) = sealed
-            && must_be_sealed(&p, &ready.value())
+        if let Some(loaded) = &sealed
+            && must_be_sealed(loaded.package(), &ready.value())
         {
-            let end = window(&p, "run").1;
+            let end = window(loaded.package(), "run").1;
             let line = format!(
                 "{TOOL}the restoration dates {ready}, less than the clock error after the run \
                  window's end {end}, and the seal does not name it, so the judge refuses this \
@@ -226,18 +241,22 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         Ok(0)
     }
 
-    /// The approved package of a sealed run: the evidence directory at `root` as the judge's
-    /// [`read_evidence`] admits it, with `package.json` of the approval's digest. Only the package
-    /// is kept: the checks that follow read `stopped.json` and `abort.json` again by name, so the
-    /// floor and the review rest on those reads and not on the bytes the load verified. The load
-    /// drops a failed close of a directory it opened.
-    fn sealed(&mut self, root: &Path) -> Result<Object, Halt> {
+    fn outcome_unknown(&self) -> Halt {
+        Halt::refused(text!(
+            "the run ended with neither stopped.json nor abort.json, so its outcome is \
+             unknown and restore records nothing; follow GD-2's restoration steps, as the \
+             catalog holds them at this restore: ",
+            self.gd2.steps(),
+        ))
+    }
+
+    fn sealed(&mut self, root: &Path) -> Result<Evidence, Halt> {
         let bounds = self.bounds()?;
         let evidence = read_evidence(root, self.cx.file_limit, &bounds).map_err(read_halt)?;
         if *self.operator.approval().package_sha256() != evidence.package_sha256() {
             return Err(other_package());
         }
-        Ok(evidence.into_package())
+        Ok(evidence)
     }
 
     fn poll(

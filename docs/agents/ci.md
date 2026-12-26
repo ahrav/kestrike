@@ -3651,7 +3651,9 @@ that stands, so an operator who started the target before the seal runs
 before any call, refuses a package other than the approval's and any evidence
 the judge's loader refuses of the directory as it stands (a seal that leaves
 out a collected file, `coverage.json` or a standing mark, a sealed file that
-is missing or holds other bytes, a file outside the layout), and writes
+is missing or holds other bytes, a file outside the layout), takes
+`stopped.json` and `abort.json`, and whether each stands, from the bytes that
+read held to the seal, and writes
 the restoration with its true time; one dated less than `clock_error_seconds`
 after the run window's end exits 1, since the seal must name it (the judge's
 `must_be_sealed`), and

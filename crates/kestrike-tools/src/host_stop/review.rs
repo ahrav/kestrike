@@ -2,6 +2,7 @@
 //! SHA-256 of `abort.json`'s bytes and by the steps digest that ends the abort's detail, and a
 //! `stopped.json` tied to its request by holding `stop.json`'s value whole.
 
+use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -29,6 +30,21 @@ const REVIEWED: Schema = Schema::Object(&[
 ]);
 
 const REVIEWER_OPEN: &str = "<the reviewer's name>";
+
+#[derive(Clone, Copy)]
+enum Mark<'a> {
+    Named(&'a Path),
+    Loaded(&'a [u8]),
+}
+
+impl Mark<'_> {
+    fn bytes(&self, what: &str, limit: u64) -> Result<Cow<'_, [u8]>, Refusal> {
+        match self {
+            Self::Named(path) => read_bytes(path, &Text::from(what), limit).map(Cow::Owned),
+            Self::Loaded(bytes) => Ok(Cow::Borrowed(bytes)),
+        }
+    }
+}
 
 /// A stop request as `stop.json` holds it, checked against the judge's request schema.
 #[derive(Clone, Debug)]
@@ -93,12 +109,38 @@ pub fn check_reviewed(
     stop: &Request,
     limit: u64,
 ) -> Result<(String, Number, Departure), Refusal> {
+    let abort = Mark::Named(abort_path);
+    reviewed_abort(reviewed, abort, evidence, steps, now, stop, limit)
+}
+
+pub fn check_reviewed_loaded(
+    reviewed: Option<&Path>,
+    abort: &[u8],
+    evidence: &Path,
+    steps: &str,
+    now: Number,
+    stop: &Request,
+    limit: u64,
+) -> Result<(String, Number, Departure), Refusal> {
+    let abort = Mark::Loaded(abort);
+    reviewed_abort(reviewed, abort, evidence, steps, now, stop, limit)
+}
+
+fn reviewed_abort(
+    reviewed: Option<&Path>,
+    abort: Mark<'_>,
+    evidence: &Path,
+    steps: &str,
+    now: Number,
+    stop: &Request,
+    limit: u64,
+) -> Result<(String, Number, Departure), Refusal> {
     let Some(reviewed) = reviewed else {
-        return Err(Refusal::new(unreviewed(abort_path, steps, stop, limit)));
+        return Err(Refusal::new(unreviewed(abort, steps, stop, limit)));
     };
     kept_outside(evidence, &[(reviewed, "the reviewed record")])?;
     let raw = read_bytes(reviewed, &Text::from("the reviewed record"), limit)?;
-    let abort_raw = read_bytes(abort_path, &Text::from("abort.json"), limit)?;
+    let abort_raw = abort.bytes("abort.json", limit)?;
     let record = parsed(&raw, &Text::from("the reviewed record"))?;
     conform(
         &record,
@@ -193,10 +235,10 @@ fn closes(abort: &Object, stop: &Request) -> Result<Number, Refusal> {
     Ok(aborted)
 }
 
-fn unreviewed(abort_path: &Path, steps: &str, stop: &Request, limit: u64) -> Text {
+fn unreviewed(abort: Mark<'_>, steps: &str, stop: &Request, limit: u64) -> Text {
     const NEEDS: &str = "an abort stands: restore needs --reviewed, the operator's record that GD-2's \
                          restoration steps were done";
-    let read = read_bytes(abort_path, &Text::from("abort.json"), limit).and_then(|raw| {
+    let read = abort.bytes("abort.json", limit).and_then(|raw| {
         let abort = abort_mark(&raw)?;
         let abort = object(&abort);
         let tail = steps_end(abort)?;
@@ -254,7 +296,16 @@ pub fn check_stopped(
     limit: u64,
 ) -> Result<Number, Refusal> {
     let name = Text::from("injection/stopped.json");
-    let stopped = parsed(&read_bytes(stopped_path, &name, limit)?, &name)?;
+    check_stopped_loaded(&read_bytes(stopped_path, &name, limit)?, stop, now)
+}
+
+pub fn check_stopped_loaded(
+    stopped: &[u8],
+    stop: &Request,
+    now: Number,
+) -> Result<Number, Refusal> {
+    let name = Text::from("injection/stopped.json");
+    let stopped = parsed(stopped, &name)?;
     let (schema, _) = layout("injection/stopped.json").expect("the layout holds stopped.json");
     conform(&stopped, schema, &name, &Names::new())?;
     let stopped = object(&stopped);
