@@ -2102,6 +2102,53 @@ fn a_final_status_the_cell_took_is_handed_over_no_more_and_a_refused_one_is_not_
     );
 }
 
+/// Which refused status an exit hands over: a parked status that the cell refused when it came reads back
+/// from the cell behind the exit, and a refused status of a phase behind which an agent counts an owner's
+/// silence does not. A recovering, a standby and a withdrawn status, each as a child's last frame, and a
+/// `Starting` status as a child's only frame leave the cell empty behind the exit. A shell that handed no
+/// parked status over would leave the cell empty behind the first exit, and one that handed over a status
+/// of one of the four phases would publish it for a process that has ended.
+#[test]
+fn a_refused_parked_status_is_handed_over_and_a_refused_status_of_a_running_phase_is_not() {
+    exact_child::run(
+        "bind::supervise::tests::a_refused_parked_status_is_handed_over_and_a_refused_status_of_a_running_phase_is_not",
+        CHILD_DEADLINE,
+        || {
+            let last = [("parked", Phase::Parked, true)];
+            let (first, took, behind) = exited_behind("supervise-phase-parked", &last, 3);
+            let parked = status(first, Phase::Parked, None);
+            assert_eq!((took, behind), (vec![None], Some(parked)), "Parked");
+            for phase in [Phase::Recovering, Phase::Standby, Phase::Withdrawn] {
+                let tag = format!("supervise-phase-{phase:?}");
+                let (_, took, behind) = exited_behind(&tag, &[("last", phase, true)], 3);
+                assert_eq!((took, behind), (vec![None], None), "{phase:?}");
+            }
+            // A second `Starting` status writes no line to the record, so the refused one is the child's
+            // only frame here, and the child waits for the hold of the cell ahead of it.
+            let stage = Stage::new("supervise-phase-starting");
+            let cell = StatusCell::default();
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                vec![("starting", status(incarnation, Phase::Starting, ended))]
+            };
+            let read = std::sync::OnceLock::new();
+            let first = "w=hold,f=starting,b,w=go,x=3";
+            let (ended, said) = staged(&stage, &[first, "serve"], &cell, &laid, |stage| {
+                let other_side = cell.hold();
+                stage.make("hold");
+                stage.recorded("status ", " phase=Starting");
+                let under = *other_side;
+                drop(other_side);
+                stage.make("go");
+                until("the second start", || stage.starts().get(1).cloned());
+                read.set((under, cell.take())).unwrap();
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            assert_eq!(read.into_inner(), Some((None, None)), "Starting");
+        },
+    );
+}
+
 /// The numbers of the entries of a descriptor table, `/proc/<process>/fd`. An entry that is gone by the time
 /// it is read is left out: the listing itself holds a descriptor while it runs.
 fn table(process: &str) -> BTreeSet<RawFd> {
