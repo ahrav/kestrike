@@ -1564,6 +1564,36 @@ fn a_restoration_whose_link_finds_an_entry_exits_1_and_a_later_restore_refuses_i
     );
 }
 
+/// `restore` looks `restoration.json` up again once it holds the lock. If the locked lookup finds
+/// the entry, `restore` exits 2 before issuing any call and preserves the entry's bytes.
+#[test]
+fn a_restoration_that_appears_between_the_first_lookup_and_the_lock_is_refused_with_no_call() {
+    let mut case = Case::new("restore-written-meanwhile");
+    assert_eq!(case.run(), 0, "{}", case.output());
+    let path = case.evidence.join("injection/restoration.json");
+    let (planted, mut done) = (path.clone(), false);
+    case.plant(Box::new(move |_, step| {
+        if !done && matches!(step, Step::TryLock(_)) {
+            done = true;
+            fs::write(&planted, b"{\"planted\": true}").expect("an entry is planted");
+        }
+        None
+    }));
+    let (calls, seen) = (case.log().len(), case.output().len());
+    assert_eq!(case.restore(None), 2, "{}", case.output());
+    let output = case.output();
+    assert!(
+        output[seen..]
+            .contains("injection/restoration.json exists: the restoration is written once"),
+        "{output}"
+    );
+    assert_eq!(case.log().len(), calls, "{output}");
+    assert_eq!(
+        fs::read(&path).expect("the entry reads"),
+        b"{\"planted\": true}"
+    );
+}
+
 #[test]
 fn a_restoration_left_standing_by_a_failed_sync_and_removal_exits_1_and_is_refused_later() {
     let mut case = Case::new("restore-left-standing");

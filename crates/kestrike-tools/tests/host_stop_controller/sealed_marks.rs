@@ -130,6 +130,41 @@ fn a_restore_after_the_seal_refuses_a_load_that_holds_neither_mark() {
     assert_eq!(case.log().len(), calls, "{output}");
 }
 
+#[test]
+fn a_restore_after_the_seal_refuses_a_load_that_holds_a_restoration() {
+    let mut case = Case::new("sealed-marks-restored");
+    let root = case.restored_copy();
+    case.advance_to(window_end().0 + 30.0);
+    assert_eq!(case.seal_at(&root), 0, "{}", case.output());
+    let (mark, aside) = (
+        root.join("injection/restoration.json"),
+        root.join("restoration.json"),
+    );
+    let sealed = fs::read(&mark).expect("the restoration reads");
+    fs::rename(&mark, &aside).expect("the restoration is moved aside");
+    at_the_seals_lookup(&case, &root, |root| {
+        fs::rename(
+            root.join("restoration.json"),
+            root.join("injection/restoration.json"),
+        )
+        .expect("the restoration is put back");
+    });
+    let (calls, seen) = (case.log().len(), case.output().len());
+    assert_eq!(case.restore_at(&root, None), 2, "{}", case.output());
+    let output = case.output();
+    assert!(
+        output[seen..]
+            .contains("injection/restoration.json exists: the restoration is written once"),
+        "{output}"
+    );
+    assert_eq!(case.log().len(), calls, "{output}");
+    assert_eq!(
+        fs::read(&mark).expect("the restoration reads"),
+        sealed,
+        "{output}"
+    );
+}
+
 const OTHER_STOP: &str = "the sealed evidence holds other bytes for injection/stop.json than restore \
                           read before it took the lock, or holds none";
 
