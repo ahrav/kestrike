@@ -201,7 +201,9 @@ below restarts chronyd behind the line, and `RB-activation` step 12 reads that c
 file's last change. At 50 ppm half of a contract of 10 ms is filled in less than 100 s, so a host whose
 chronyd polls more seldom reads trusted and too wide for a part of each interval: its fills store no
 deadline, and a start waits. Each source that chronyd can select therefore has `maxpoll` 6 or less; the
-network's own source at 169.254.169.123 polls at 4.
+network's own source at 169.254.169.123 polls at 4. A stock Amazon Linux 2023 host takes
+`pool time.aws.com iburst` beside it, with no `maxpoll`, and does not meet this until step 5 below has
+changed its sources.
 
 This unit serves hosts whose chronyd follows the network. chronyd takes the hardware clock of the network
 card as free of error, and the daemon adds that clock's own error only where it is started with
@@ -252,6 +254,15 @@ synchronized, past the 30 s of a start's wait. A host of an owner runs this daem
    started with. The value equals the unit's `--max-drift-rate`. The directory `/etc/chrony.d` counts only
    where `/etc/chrony.conf` takes it: `chronyd -p` prints the configuration that chronyd takes, and its last
    `maxclockerror` line reads `maxclockerror 50`.
+   Read chronyd's sources at this step too: each one that chronyd can select has `maxpoll` 6 or less
+   ("The units"), and `RB-activation` step 12 reads a host with another one blocked. `chronyd -p` prints
+   a `server`, `pool` or `peer` line of a configuration file and no line of a file that a `sourcedir`
+   line takes, so read beside it the `.sources` files of each directory its `sourcedir` lines name. A
+   line with no `maxpoll` has chronyd's default, 10. Amazon Linux 2023 lays its sources that way, under
+   `/run/chrony.d` at each boot: `server 169.254.169.123 prefer iburst minpoll 4 maxpoll 4` and
+   `pool time.aws.com iburst`, whose sources poll up to 10. On such a host the deployment gives the
+   pool's line a `maxpoll` of 6 or less, or takes the pool out of chronyd's sources, by the host's own
+   way of setting them. This directory holds no file and no command for that change.
 6. Lay `kestrike-clock.service` and `kestrike-clock-record.service` in `/etc/systemd/system`, run
    `systemctl daemon-reload` and `systemctl enable --now kestrike-clock.service`. The daemon's unit pulls
    the record's unit in.
