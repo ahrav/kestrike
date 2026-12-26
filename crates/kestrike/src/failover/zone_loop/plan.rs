@@ -990,6 +990,7 @@ struct Zone<'a> {
     ordered: &'a [&'a ShardView],
     census: &'a Census,
     bounds: &'a ZoneBounds,
+    warming: bool,
     hosts: BTreeMap<Host, &'a HostView>,
     roles: BTreeMap<Host, Roles>,
     /// The shards whose record names a standby that their census entry does not name, with that standby.
@@ -1074,6 +1075,7 @@ impl<'a> Zone<'a> {
             ordered,
             census,
             bounds,
+            warming: context.warming,
             hosts,
             roles,
             designations,
@@ -1733,6 +1735,12 @@ impl<'a> Zone<'a> {
                 return done(ShardState::VolumeImpaired, Some(Blocker::VolumeImpaired));
             }
             Some(Health::Available) | None => {}
+        }
+        let fresh_us = self.bounds.fresh_us();
+        let fresh = |view: &&HostView| view.advanced_us.is_some() && view.held_us <= fresh_us;
+        let answers = self.hosts.get(&record.owner).is_some_and(fresh);
+        if record.reach != Reach::Shared && !answers && !self.warming {
+            return done(ShardState::LossUnconfirmed, Some(Blocker::LossUnconfirmed));
         }
         if record.attempts == 0 {
             return done(ShardState::Initial, None);

@@ -8,11 +8,14 @@ use std::collections::BTreeMap;
 use crate::failover::loss::{Decision, Evidence, Health, Phase, Receipt, single_reach};
 use crate::failover::records::{Reach, Record, ShardRecord};
 use crate::failover::report::VolumeEntry;
-use crate::failover::report::status::{BLOCKERS, STANDBYS, Standby};
+use crate::failover::report::status::{BLOCKERS, CLASSES, Class, STANDBYS, Standby};
+use crate::failover::retire::Target;
 use crate::failover::standbys::{Attach, Census, Entry, Need, Population};
 use crate::failover::zone_loop::Tick;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
-use crate::failover::zone_loop::evidence::{VolumeJudgement, loss_run};
+use crate::failover::zone_loop::evidence::{
+    HostEvidence, InstanceState, StatusCheck, VolumeJudgement, loss_run,
+};
 use crate::failover::zone_loop::observe::ShardRecords;
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::replace::Replaced;
@@ -24,12 +27,15 @@ use crate::storage::store::sim::Arm;
 
 use super::actuate::{Cell, census_of, hosts_of, owner};
 use super::config::config_of;
-use super::observe::{S, ZONE, condition, error, id, in_use, owner_of, volume};
+use super::directory::instance;
+use super::observe::{S, ZONE, condition, error, id, in_use, owner_of, verdict, volume};
 use super::wide_record::{NARROW_END, chain_ending_at};
 use super::world::Event;
 
 const HOSTS: u64 = 6;
 const TICKS: usize = 40;
+const NAMED: (ShardState, Option<Blocker>) =
+    (ShardState::LossUnconfirmed, Some(Blocker::LossUnconfirmed));
 
 fn with_reach(cell: &Cell, reach: Reach) {
     rewrite::<ShardRecord>(cell.store(), Key::Shard(id(1)), |record| ShardRecord {
@@ -272,10 +278,9 @@ fn run(cell: &mut Cell) -> (Vec<Survey>, BTreeMap<Key, usize>) {
 
 #[test]
 fn the_loop_plans_nothing_for_a_single_reach_shard_whose_owner_is_lost() {
-    let rows = [(0, ShardState::Initial), (1, ShardState::Protected)];
     for reach in [Reach::Instance, Reach::Attached] {
         for unlisted in [false, true] {
-            for (attempts, retained) in rows {
+            for attempts in [0, 1] {
                 let context = format!("{reach:?} unlisted {unlisted} attempts {attempts}");
                 let fresh = Cell::new(HOSTS, 1);
                 let mut cell = lost_owner_at(fresh, reach, unlisted, attempts);
@@ -297,7 +302,7 @@ fn the_loop_plans_nothing_for_a_single_reach_shard_whose_owner_is_lost() {
                     let row = last.plan().shards.iter().find(|plan| plan.shard == id(1));
                     assert_eq!(
                         (judgement(last).health, row.map(|row| row.state)),
-                        (Some(Health::Lost), Some(retained)),
+                        (Some(Health::Lost), Some(ShardState::LossUnconfirmed)),
                         "{context}: the row of a retained shard behind its complete loss run"
                     );
                 }
@@ -381,12 +386,14 @@ fn an_unlisted_volume_leaves_a_shared_shard_its_fresh_need_and_a_single_reach_sh
     for reach in [Reach::Instance, Reach::Attached] {
         let mut single = lost_owner(reach, true);
         let (surveys, _) = run(&mut single);
+        let warming = |survey: &Survey| survey.plan().holds.warm_up;
         let state = |survey: &Survey| super::survey::state_of(survey.plan(), 1);
-        let seen: Vec<_> = surveys.iter().map(state).collect();
-        assert!(
-            seen.iter().all(|row| *row == (ShardState::Protected, None)),
-            "{reach:?}: {seen:?}"
-        );
+        let seen: Vec<_> = surveys.iter().map(|s| (warming(s), state(s))).collect();
+        let named = |&(warming, row): &(bool, _)| match warming {
+            true => row == (ShardState::Protected, None),
+            false => row == NAMED,
+        };
+        assert!(seen.iter().all(named), "{reach:?}: {seen:?}");
         let row = |survey: &Survey| {
             let rows = &survey.status().shards;
             let row = rows.iter().find(|row| row.shard == id(1)).unwrap();
@@ -402,6 +409,224 @@ fn an_unlisted_volume_leaves_a_shared_shard_its_fresh_need_and_a_single_reach_sh
             None,
             "{reach:?}"
         );
+    }
+}
+
+/// `cut_off` models shard 1 at `reach` and `attempts` over a healthy volume, with a silent owner whose instance lists
+/// `state` and both status checks at `check`.
+fn cut_off(reach: Reach, attempts: u32, (state, check): (InstanceState, StatusCheck)) -> Cell {
+    let mut cell = Cell::new(HOSTS, 1);
+    rewrite::<ShardRecord>(cell.store(), Key::Shard(id(1)), |record| ShardRecord {
+        reach,
+        attempts,
+        ..record
+    });
+    let owner = owner_of(1, HOSTS).get();
+    let mut listed = cell.fixture.world.instances.iter_mut();
+    let row = listed.find(|row| row.instance == instance(owner)).unwrap();
+    (row.state, row.system_check, row.instance_check) = (state, check, check);
+    cell.silent.push(owner);
+    cell
+}
+
+/// Runs `ticks` rounds and asserts that shard 1 reads `NAMED` and counts as `Blocked` exactly on the surveys outside
+/// warm-up, that its plan is empty on every survey, and that the store's commit counts stand. `named_rounds` returns
+/// the owner's verdicts in order, collapsing consecutive duplicates.
+fn named_rounds(cell: &mut Cell, ticks: usize, context: &str) -> Vec<HostEvidence> {
+    let blocked = CLASSES.iter().position(|class| *class == Class::Blocked);
+    let (blocked, before) = (blocked.unwrap(), commits(cell));
+    let mut verdicts = Vec::new();
+    for tick in 0..ticks {
+        let context = format!("{context} tick {tick}");
+        let ran = super::slot_host::part_tick(cell);
+        cell.actuate(&ran.survey);
+        cell.after_actuate();
+        assert_no_plan(&ran.survey, &context);
+        let row = super::survey::state_of(ran.survey.plan(), 1);
+        let named = !ran.survey.plan().holds.warm_up;
+        assert_eq!(row == NAMED, named, "{context}: {row:?}");
+        assert_eq!(ran.part.classes[blocked], u32::from(named), "{context}");
+        verdicts.push(verdict(ran.survey.observation(), owner_of(1, HOSTS).get()));
+    }
+    assert_no_writes(cell, &before, context);
+    verdicts.dedup();
+    verdicts
+}
+
+#[test]
+fn a_host_cut_off_for_an_hour_with_impaired_checks_names_its_single_reach_shard_and_writes_nothing()
+{
+    for reach in [Reach::Instance, Reach::Attached] {
+        let mut cell = cut_off(reach, 1, (InstanceState::Running, StatusCheck::Impaired));
+        let context = format!("a lost host read as a lost disk, {reach:?}");
+        let verdicts = named_rounds(&mut cell, 360, &context);
+        assert_eq!(verdicts, [HostEvidence::Unknown, HostEvidence::Lost]);
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_stopped_owner_past_its_dwell_and_an_ended_one_name_their_single_reach_shard_and_write_nothing()
+{
+    for reach in [Reach::Instance, Reach::Attached] {
+        for state in [InstanceState::Stopped, InstanceState::Terminated] {
+            for end in [NARROW_END, NARROW_END + 1] {
+                let mut cell = cut_off(reach, 1, (state, StatusCheck::NotApplicable));
+                chain_ending_at(&cell, end);
+                let context = format!("a stop read as a lost disk, {reach:?} {state:?} {end:#x}");
+                let verdicts = named_rounds(&mut cell, TICKS, &context);
+                assert_eq!(verdicts, [HostEvidence::Unknown, HostEvidence::Lost]);
+                cell.clean();
+            }
+        }
+    }
+}
+
+#[test]
+fn a_silent_host_names_its_single_reach_shard_at_attempt_zero() {
+    for reach in [Reach::Instance, Reach::Attached] {
+        let mut cell = cut_off(reach, 0, (InstanceState::Running, StatusCheck::Ok));
+        let context = format!("the reading behind the return for E = 0, {reach:?}");
+        let verdicts = named_rounds(&mut cell, TICKS, &context);
+        assert_eq!(verdicts, [HostEvidence::Unknown]);
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_live_owner_s_single_reach_shard_reads_initial_at_attempt_zero_and_protected_above() {
+    let rows = [(0, ShardState::Initial), (1, ShardState::Protected)];
+    for reach in [Reach::Instance, Reach::Attached] {
+        for (attempts, state) in rows {
+            let mut cell = cut_off(reach, attempts, (InstanceState::Running, StatusCheck::Ok));
+            cell.silent.clear();
+            let (surveys, before) = run(&mut cell);
+            let seen = states(&surveys, 1);
+            assert!(
+                seen.iter().all(|read| *read == state),
+                "a reading of the reach alone, {reach:?}: {seen:?}"
+            );
+            assert_no_writes(&cell, &before, &format!("{reach:?} attempts {attempts}"));
+            cell.clean();
+        }
+    }
+}
+
+#[test]
+fn a_restarted_loop_names_no_single_reach_shard_before_its_warm_up_ends() {
+    for reach in [Reach::Instance, Reach::Attached] {
+        let mut cell = cut_off(reach, 1, (InstanceState::Running, StatusCheck::Ok));
+        for loops in 0..2 {
+            let (surveys, _) = run(&mut cell);
+            let warming = (surveys.iter()).take_while(|survey| survey.plan().holds.warm_up);
+            let warming = warming.count();
+            let seen = states(&surveys, 1);
+            let (warm, after) = seen.split_at(warming);
+            assert!(
+                !warm.is_empty() && !after.is_empty(),
+                "{reach:?}: {warming}"
+            );
+            assert!(
+                warm.iter().all(|state| *state == ShardState::Protected),
+                "a reading in warm-up, {reach:?} loop {loops}: {warm:?}"
+            );
+            assert!(after.iter().all(|state| *state == NAMED.0), "{after:?}");
+            cell.restart();
+        }
+    }
+}
+
+#[test]
+fn a_host_that_reports_again_returns_its_single_reach_shard_to_protected_on_the_next_survey() {
+    for reach in [Reach::Instance, Reach::Attached] {
+        let mut cell = cut_off(reach, 1, (InstanceState::Running, StatusCheck::Ok));
+        let silent = std::mem::take(&mut cell.silent);
+        let row = |survey: &Survey| super::survey::state_of(survey.plan(), 1);
+        let protected = (ShardState::Protected, None);
+        assert_eq!(run(&mut cell).0.last().map(row), Some(protected));
+        cell.silent = silent;
+        assert_eq!(run(&mut cell).0.last().map(row), Some(NAMED), "{reach:?}");
+        cell.silent.clear();
+        let back = row(&cell.tick().0);
+        assert_eq!(
+            back, protected,
+            "a reading kept past the silence, {reach:?}"
+        );
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_tick_with_no_instance_listing_names_a_silent_owner_s_shard_and_leaves_an_answering_one_s_protected()
+ {
+    for reach in [Reach::Instance, Reach::Attached] {
+        let mut cell = cut_off(reach, 1, (InstanceState::Running, StatusCheck::Ok));
+        let silent = std::mem::take(&mut cell.silent);
+        run(&mut cell);
+        cell.fixture.world.faults.instances = true;
+        for (silent, state) in [(Vec::new(), ShardState::Protected), (silent, NAMED.0)] {
+            cell.silent = silent;
+            let last = run(&mut cell).0.pop().unwrap();
+            let owner = verdict(last.observation(), owner_of(1, HOSTS).get());
+            assert_eq!(owner, HostEvidence::Unknown);
+            let read = states(&[last], 1);
+            assert_eq!(read, [state], "a failed listing read as silence, {reach:?}");
+        }
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_shared_shard_on_the_same_lost_host_keeps_its_rows_and_steps_beside_a_single_reach_one() {
+    for reach in [Reach::Instance, Reach::Attached] {
+        let mut cell = Cell::new(2, 3);
+        with_reach(&cell, reach);
+        let (lost, target) = (cell.shard(1).owner, Target::of(&cell.shard(3)));
+        assert_eq!(target.owner, lost);
+        cell.lose(lost.get());
+        let (surveys, _) = run(&mut cell);
+        let mut rows: Vec<_> = (surveys.iter())
+            .map(|survey| super::survey::state_of(survey.plan(), 3))
+            .collect();
+        rows.dedup();
+        let (shard, host, need) = (id(3), crate::failover::sim::host(1), Need::Fresh);
+        let enrolling = |phase| (ShardState::Enrolling { need, phase, host }, None);
+        let expected = [
+            (ShardState::OwnerUnknown, Some(Blocker::OwnerNotReady)),
+            enrolling(EnrollPhase::Unreserved),
+            enrolling(EnrollPhase::Reserved),
+            enrolling(EnrollPhase::Recorded),
+            enrolling(EnrollPhase::Enrolled),
+            (ShardState::Protected, Some(Blocker::QuorumUnreachable)),
+        ];
+        assert_eq!(rows, expected, "a reading with no reach, {reach:?}");
+        let steps = surveys.iter().flat_map(|survey| &survey.plan().steps);
+        let steps: Vec<_> = steps.filter(|step| step.shard() == shard).collect();
+        let expected = [
+            &Step::Reserve {
+                shard,
+                host,
+                target,
+            },
+            &Step::RecordAttach {
+                shard,
+                host,
+                target,
+            },
+            &Step::Attach {
+                shard,
+                host,
+                target,
+            },
+            &Step::Designate {
+                shard,
+                host,
+                target,
+            },
+        ];
+        assert_eq!(steps, expected, "{reach:?}");
+        assert_eq!(states(&surveys, 1).last(), Some(&NAMED.0), "{reach:?}");
+        cell.clean();
     }
 }
 

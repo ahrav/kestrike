@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 48 |
+| Revision | 49 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -594,7 +594,8 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   volume of the zone and holds the replacement; open [RB-correlated-hold](RB-correlated-hold.md). `Replacing`: the
   loop judged the volume lost alone and replaces it with no operator step; watch the row's `phase` on later ticks
   ([RB-control-plane](RB-control-plane.md) reads a row that stays at `Issued`). `LossUnconfirmed`: the loop is
-  confirming a loss; read the volume's state and status again on later ticks, read-only, and do not assume the
+  confirming a loss, or, beside a shard record of single reach, the owner's host does not answer; read the volume's
+  state and status again on later ticks, read-only, and do not assume the
   loss will be confirmed ([RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard)).
   `ReplacementExhausted`: the volume is lost at the last generation; escalate to `{escalation_owner}`.
   `RetirementRequested`: the owner's entry holds a retirement request, which `assess` returns ahead of the receipt and

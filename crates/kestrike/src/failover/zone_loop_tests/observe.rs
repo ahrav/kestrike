@@ -400,7 +400,7 @@ fn records(observation: &Observation, at: usize) -> &ShardRecords {
     records.unwrap().as_ref().unwrap()
 }
 
-fn verdict(observation: &Observation, number: u64) -> HostEvidence {
+pub(super) fn verdict(observation: &Observation, number: u64) -> HostEvidence {
     let hosts = &zone(observation).hosts;
     let view = hosts.iter().find(|view| view.entry.host == host(number));
     view.unwrap().verdict
