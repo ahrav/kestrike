@@ -23,6 +23,9 @@
 //!   client's resend behind the hold names the 91 ms it has left, and the GET completes exact inside them.
 //! - `the_same_gets_complete_where_the_turn_runs_at_the_time_behind_the_hold`: the comparison. Both histories
 //!   with the owner's turn at the time behind the hold.
+//! - `a_turn_ends_behind_a_recovery_only_where_the_turn_before_it_did_not`: the port announces a reset at the
+//!   service of three turns in a row, and each recovery leaves the link up. The first turn and the third end
+//!   behind their recoveries; the second receives and ticks.
 //! - `a_turn_whose_recovery_closed_the_port_takes_no_frame_at_the_time_before_the_hold`: the port's recovery
 //!   leaves the link down or lost, so the owner's turn goes on at the time read before the hold. Its receive
 //!   returns the transport closed ahead of the port's ring, and the GET frame at the port is not taken.
@@ -211,6 +214,50 @@ fn the_same_gets_complete_where_the_turn_runs_at_the_time_behind_the_hold() {
     let ahead = get_across_a_held_turn(Ask::Ahead, false);
     assert_premises(&ahead, 50_000);
     assert_complete(&ahead);
+}
+
+/// The port announces a reset at the service of three turns in a row, and each recovery leaves the link up. A
+/// turn ends behind its recovery only where the turn before it did not end so: the first turn receives no batch
+/// and ticks nothing, the second receives and ticks, and the third ends behind its recovery as the first did.
+/// So of any two turns in a row one runs the owner's stages, whatever the port announces.
+#[test]
+fn a_turn_ends_behind_a_recovery_only_where_the_turn_before_it_did_not() {
+    let storage = storage(8);
+    let mut c = composed(&storage, &[], |_| {});
+    c.turns(20);
+    let quiet = c.owner.turn_stages();
+    let before = c.owner.transport().report();
+    // The receive batches and the storage ticks each of the three turns ran.
+    let mut stages = [(0, 0); 3];
+    for ran in &mut stages {
+        c.port().reset = true;
+        c.turn();
+        *ran = c.owner.turn_stages();
+    }
+    let report = c.owner.transport().report();
+    let recovered = (
+        c.owner.transport().link(),
+        report.resets - before.resets,
+        report.recoveries - before.recoveries,
+    );
+    drop(c);
+    drop(storage);
+    assert_eq!(
+        quiet,
+        (1, 1),
+        "premise: a turn that recovers nothing receives one batch and ticks its storage once"
+    );
+    assert_eq!(
+        recovered,
+        (Link::Up, 3, 3),
+        "premise: each of the three turns recovered its port in place"
+    );
+    assert_eq!(
+        stages,
+        [(0, 0), (1, 1), (0, 0)],
+        "the receive batches and storage ticks of three turns in a row that each recovered the port: the \
+         first ends behind its recovery, the second goes on, and the third ends as the first did"
+    );
 }
 
 /// What the owner's turn showed whose recovery closed its port.
