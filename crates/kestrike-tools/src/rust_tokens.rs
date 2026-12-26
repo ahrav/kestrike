@@ -865,4 +865,4 @@ fn block_comment_len(rest: &str) -> usize {
 
 #[cfg(test)]
 #[path = "rust_tokens_tests.rs"]
-mod tests;
+pub(crate) mod tests;
