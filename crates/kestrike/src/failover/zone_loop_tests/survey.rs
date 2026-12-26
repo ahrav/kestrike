@@ -11241,6 +11241,10 @@ fn gone_entry(held: &mut VolumeRecord, number: u64, bound: Option<u64>) {
 }
 
 fn start_over(len: usize, filler: Option<u64>, shown: &[u64], lost: Option<u64>) -> Plan {
+    start_scene(len, filler, shown, lost).plan()
+}
+
+fn start_scene(len: usize, filler: Option<u64>, shown: &[u64], lost: Option<u64>) -> Scene {
     let mut held = volume_record();
     held.push(EventKind::Detach, host(16), ERA).unwrap();
     gone_entry(&mut held, 16, Some(16));
@@ -11253,7 +11257,43 @@ fn start_over(len: usize, filler: Option<u64>, shown: &[u64], lost: Option<u64>)
     if let Some(lost) = lost {
         scene.verdicts.insert(lost, HostEvidence::Lost);
     }
-    scene.plan()
+    scene
+}
+
+#[test]
+fn a_marked_host_ranks_behind_a_host_whose_first_record_parks_until_a_gone_instance_detaches() {
+    use crate::failover::records::MAX_EVENTS;
+    let mut scene = start_scene(MAX_EVENTS, Some(300), &[OWNER, 300], None);
+    assert_eq!(reserves(&plan_moved(&scene, 1, &[])), [(1, 16)]);
+    assert_eq!(reserves(&plan_moved(&scene, 1, &[16])), [(1, 12)]);
+    let record = |on: u64| Step::RecordAttach {
+        shard: shard(1),
+        host: host(on),
+        target: Target::of(&scene.shards[0].record),
+    };
+    let detach = Step::Detach {
+        shard: shard(1),
+        host: host(300),
+    };
+    let (marked, unmarked) = (record(16), record(12));
+    scene.census = census_of(&[(scene.shards[0].record, 16)]);
+    let served = plan_moved(&scene, 1, &[16]);
+    assert_eq!(
+        (&served.steps[..], &served.parked[..]),
+        (&[marked, detach][..], &[][..])
+    );
+    scene.census = census_of(&[(scene.shards[0].record, 12)]);
+    let parked = plan_moved(&scene, 1, &[16]);
+    assert_eq!(
+        (&parked.steps[..], &parked.parked[..]),
+        (&[detach][..], &[unmarked][..])
+    );
+    scene.volumes = vec![listed(volume(1), &[OWNER])];
+    let detached = plan_moved(&scene, 1, &[16]);
+    assert_eq!(
+        (&detached.steps[..], &detached.parked[..]),
+        (&[unmarked][..], &[][..])
+    );
 }
 
 #[test]
