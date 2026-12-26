@@ -8281,24 +8281,24 @@ fn a_reopen_and_an_open_that_names_its_predecessor_read_take_the_highest_order_a
     let overtaken = [Decision::Refused(Reason::Overtaken)];
     let accepted = [Decision::Accepted];
     let mut cell = shared_candidate();
-    assert_eq!(resume_decided(&mut cell, 1, 1), accepted);
-    assert_eq!(resume_decided(&mut cell, 1, 2), accepted);
+    assert_eq!(resume_decided(&mut cell, 100, 1), accepted);
+    assert_eq!(resume_decided(&mut cell, 100, 2), accepted);
     let gate = StandbyGate::qualified();
     let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let reopened = (cell.zone).open_deploy(&gate, bounds, deadline(), 200, Predecessor::Unread);
     assert_eq!(reopened, Ok(()));
     let rebuilt = (cell.zone).rebuild_deploy(Vec::new(), Vec::new(), None, cell.now_us);
     assert_eq!(rebuilt, Some(Ok(())));
-    assert_eq!(resume_decided(&mut cell, 1, 1), overtaken);
-    assert_eq!(resume_decided(&mut cell, 1, 2), accepted);
-    assert_eq!(resume_decided(&mut cell, 1, 3), accepted);
+    assert_eq!(resume_decided(&mut cell, 100, 1), overtaken);
+    assert_eq!(resume_decided(&mut cell, 100, 2), accepted);
+    assert_eq!(resume_decided(&mut cell, 100, 3), accepted);
     let handed = cell.zone.handover();
     successor_of(&mut cell, Predecessor::Read);
     let rebuilt = (cell.zone).rebuild_deploy(Vec::new(), Vec::new(), handed, cell.now_us);
     assert_eq!(rebuilt, Some(Ok(())));
-    assert_eq!(resume_decided(&mut cell, 1, 2), overtaken);
-    assert_eq!(resume_decided(&mut cell, 1, 3), accepted);
-    assert_eq!(resume_decided(&mut cell, 1, 4), accepted);
+    assert_eq!(resume_decided(&mut cell, 100, 2), overtaken);
+    assert_eq!(resume_decided(&mut cell, 100, 3), accepted);
+    assert_eq!(resume_decided(&mut cell, 100, 4), accepted);
 }
 
 #[test]
@@ -8331,4 +8331,39 @@ fn a_command_whose_order_names_a_started_s_above_the_open_phase_s_is_refused_ahe
         [Decision::Refused(Reason::Overtaken)]
     );
     assert_eq!(resume_decided(&mut cell, 100, 3), accepted);
+}
+
+#[test]
+fn a_first_rebuild_that_takes_no_record_holds_the_number_of_the_loop_s_first_open_as_its_floor() {
+    let overtaken = [Decision::Refused(Reason::Overtaken)];
+    let accepted = [Decision::Accepted];
+    let mut cell = shared_candidate();
+    successor_of(&mut cell, Predecessor::Read);
+    let rebuilt = (cell.zone).rebuild_deploy(Vec::new(), Vec::new(), None, cell.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    turn_over(&mut cell, None);
+    assert_eq!(cell.zone.gate().unwrap().halt(), None);
+    for (started_s, counter) in [(199, u32::MAX), (200, 0)] {
+        let old = resume_decided(&mut cell, started_s, counter);
+        assert_eq!(old, overtaken, "{started_s} {counter}");
+    }
+    assert_eq!(resume_decided(&mut cell, 200, 1), accepted);
+
+    let mut cell = shared_candidate();
+    successor_of(&mut cell, Predecessor::Read);
+    cell.zone.command(resume_at(200, 1)).unwrap();
+    let gate = StandbyGate::qualified();
+    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
+    let reopened = (cell.zone).open_deploy(&gate, bounds, deadline(), 300, Predecessor::Read);
+    assert_eq!(reopened, Ok(()));
+    let rebuilt = (cell.zone).rebuild_deploy(Vec::new(), Vec::new(), None, cell.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    turn_over(&mut cell, None);
+    assert_eq!(
+        cell.zone.deployed().unwrap().decisions,
+        accepted,
+        "the command queued ahead of the reopen stands above the first open's number"
+    );
+    assert_eq!(resume_decided(&mut cell, 199, u32::MAX), overtaken);
+    assert_eq!(resume_decided(&mut cell, 300, 1), accepted);
 }

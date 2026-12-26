@@ -1535,6 +1535,13 @@ pub struct Members {
 #[derive(Debug, Clone, Default)]
 pub struct Handover(Option<Box<Gate>>);
 
+impl Handover {
+    pub fn is_empty(&self) -> bool {
+        let Self(gate) = self;
+        gate.is_none()
+    }
+}
+
 #[cfg(test)]
 impl From<Option<Handover>> for Handover {
     fn from(handed: Option<Handover>) -> Self {
@@ -1627,10 +1634,14 @@ impl Gate {
     }
 
     /// `Command::Resume` clears the halt, and so does a `Command::Rollback` that installs.
-    /// `presume` installs `floor` when `decided` is `None` or the held order is at or below `floor`.
-    /// When `presume` sets `floor`, `Gate::ordered` refuses commands at or below `floor` with `Reason::Overtaken`.
     pub fn presume(&mut self, floor: Order) {
         self.halt.get_or_insert(Reason::Halted);
+        self.floor(floor);
+    }
+
+    /// `Gate::floor` installs `floor` when `decided` is `None` or the held order is at or below `floor`.
+    /// When `Gate::floor` installs `floor`, `Gate::ordered` refuses commands at or below `floor` with `Reason::Overtaken`.
+    pub fn floor(&mut self, floor: Order) {
         let floor = Decided {
             order: floor,
             answered: None,
@@ -1729,7 +1740,8 @@ impl Gate {
 
     /// The successor takes its predecessor's record at the first successful rebuild, using
     /// `earlier.parted(now_us)` as the base gate.
-    fn succeed(&self, mut earlier: Gate, now_us: u64) -> Gate {
+    fn succeed(&self, earlier: Gate, now_us: u64) -> Gate {
+        let mut earlier = earlier;
         let handed = earlier.decided.take();
         let own = (self.decided.clone())
             .filter(|own| handed.as_ref().is_none_or(|handed| own.over(handed)));

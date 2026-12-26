@@ -3972,6 +3972,7 @@
             "failover::zone_loop::tests::deploy::an_open_that_names_its_predecessor_unread_refuses_each_command_at_or_below_its_started_s",
             "failover::zone_loop::tests::deploy::a_reopen_and_an_open_that_names_its_predecessor_read_take_the_highest_order_and_set_no_floor",
             "failover::zone_loop::tests::deploy::a_command_whose_order_names_a_started_s_above_the_open_phase_s_is_refused_ahead_of_the_queue",
+            "failover::zone_loop::tests::deploy::a_first_rebuild_that_takes_no_record_holds_the_number_of_the_loop_s_first_open_as_its_floor",
             "failover::rollout::tests::release::a_restart_row_that_a_rebuild_adds_takes_the_ended_exemption_of_its_host",
             "failover::rollout::tests::release::a_named_report_that_one_stale_tick_read_keeps_a_restarted_host_s_exemption_ended",
             "failover::rollout::tests::release::a_named_report_that_one_refused_tick_read_keeps_a_restarted_host_s_exemption_ended",

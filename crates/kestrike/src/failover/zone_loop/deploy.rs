@@ -156,6 +156,7 @@ pub struct Deploy {
     commands: Vec<Command>,
     sent: BTreeMap<[u8; 16], u64>,
     last: Option<TickOutcome>,
+    first_s: u32,
 }
 
 /// Why [`ZoneLoop::open_deploy`] left the deploy phase as it stood: an open phase stays open under its gate, and a
@@ -362,6 +363,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return Err(OpenRefusal::Unfit(reason));
         }
         let first = self.deploy.is_none();
+        let first_s = (self.deploy.as_ref()).map_or(started_s, |deploy| deploy.first_s);
         let (mut gate, commands) = match self.deploy.take() {
             Some(reopened) => {
                 self.survey.revoke();
@@ -381,6 +383,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             commands,
             sent: BTreeMap::new(),
             last: None,
+            first_s,
         });
         Ok(())
     }
@@ -395,6 +398,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// identity. On a gate that had rebuilt it turns the loop's reading of the moves to unknown
     /// ([`ZoneLoop::moving`]), so `actuate` refuses `Superseded` a survey taken under the known reading; on a gate
     /// that had not, the reading stands and the failure supersedes nothing.
+    /// If the gate starts unseeded and `handed` is empty, a successful rebuild sets the gate's floor to `Order::of(first_s, 0)`.
+    /// Across reopens, `first_s` retains the `started_s` value from the loop's first `open_deploy`.
     pub fn rebuild_deploy(
         &mut self,
         log: Vec<Action>,
@@ -403,8 +408,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         now_us: u64,
     ) -> Option<Result<(), RebuildError>> {
         let deploy = self.deploy.as_mut()?;
+        let handed = handed.into();
+        let bare = !deploy.gate.seeded() && handed.is_empty();
         let rebuilt = deploy.gate.rebuild(log, moves, handed, now_us);
         if rebuilt.is_ok() {
+            if bare {
+                deploy.gate.floor(Order::of(deploy.first_s, 0));
+            }
             self.survey.revoke();
         }
         Some(rebuilt)
