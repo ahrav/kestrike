@@ -2846,7 +2846,7 @@
   {"case": "the_committed_standby_capacity_guide_ties_a_lost_host_to_answered_report_reads_and_ends_the_wait",
    "document": "docs/runbooks/failover/RB-route-standby-capacity.md",
    "region": [{"row": "Revision"}],
-   "equals": "40"},
+   "equals": "41"},
   {"case": "the_committed_standby_capacity_guide_ties_a_lost_host_to_answered_report_reads_and_ends_the_wait",
    "document": "crates/kestrike/src/failover/zone_loop/evidence.rs",
    "region": [],
