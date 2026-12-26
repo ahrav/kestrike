@@ -100,6 +100,7 @@ struct Spellings {
     /// A glob import stands as `*`, since it can bind any name over the
     /// prelude's.
     values: BTreeSet<String>,
+    type_params: BTreeSet<String>,
 }
 
 impl<'ast> Visit<'ast> for Spellings {
@@ -107,6 +108,13 @@ impl<'ast> Visit<'ast> for Spellings {
         if let Some(ident) = &item.ident {
             self.shadowed.insert(name(ident));
             self.macros.insert(name(ident));
+        } else {
+            // An item macro can declare a value under a word of its input.
+            let mut words = BTreeSet::new();
+            collect_words(&item.mac.tokens, &mut words);
+            let variants = ["Some", "None"].map(str::to_owned);
+            self.values
+                .extend(variants.into_iter().filter(|word| words.contains(word)));
         }
         visit::visit_item_macro(self, item);
     }
@@ -171,6 +179,7 @@ impl<'ast> Visit<'ast> for Spellings {
     }
 
     fn visit_type_param(&mut self, param: &'ast syn::TypeParam) {
+        self.type_params.insert(name(&param.ident));
         if param.ident.unraw() == "Option" {
             self.shadowed.insert(name(&param.ident));
         }
@@ -454,6 +463,7 @@ pub(super) fn parse(path: &str, text: &str, definitions: &Arc<Definitions>) -> F
             possible_modules: BTreeSet::new(),
             item_macros: BTreeMap::new(),
             macros: BTreeSet::new(),
+            type_params: BTreeSet::new(),
             guarded: Vec::new(),
         },
         owner: 0,
@@ -503,6 +513,7 @@ pub(super) fn parse(path: &str, text: &str, definitions: &Arc<Definitions>) -> F
             index.shadowed = spellings.shadowed;
             index.values = spellings.values;
             index.file.macros = spellings.macros;
+            index.file.type_params = spellings.type_params;
             index.visit_file(&file)
         }
         Ok(_) => {}
@@ -2265,6 +2276,23 @@ impl<'ast> Visit<'ast> for Index {
 
     fn visit_ident(&mut self, ident: &'ast Ident) {
         self.word(name(ident));
+    }
+
+    fn visit_generic_param(&mut self, param: &'ast syn::GenericParam) {
+        let attrs = match param {
+            syn::GenericParam::Lifetime(param) => &param.attrs,
+            syn::GenericParam::Type(param) => &param.attrs,
+            syn::GenericParam::Const(param) => &param.attrs,
+        };
+        if !disabled(attrs) {
+            visit::visit_generic_param(self, param);
+        }
+    }
+
+    fn visit_bare_fn_arg(&mut self, arg: &'ast syn::BareFnArg) {
+        if !disabled(&arg.attrs) {
+            visit::visit_bare_fn_arg(self, arg);
+        }
     }
 
     fn visit_lit(&mut self, lit: &'ast Lit) {
