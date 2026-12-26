@@ -61,10 +61,12 @@ const NAMED: &str =
     "a_committed_deploy_guide_reads_the_named_standby_behind_a_protected_row_from_a_waiting_entry";
 const BLOCKED: &str =
     "a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks";
+const PARAMETERS: &str =
+    "every_parameter_a_committed_runbook_names_stands_in_the_readmes_table_and_no_other";
 
 /// `READ` lists `(table, case, label, keys)` for each hand row read by [`words`], with `keys` the
 /// key set of the row's `words`.
-const READ: [(&str, &str, &str, &[&str]); 28] = [
+const READ: [(&str, &str, &str, &[&str]); 29] = [
     (
         "RB-activation",
         RETIRE,
@@ -256,6 +258,12 @@ const READ: [(&str, &str, &str, &[&str]); 28] = [
     ),
     ("runbooks", RECOVERY, "anchor", &["document", "anchor"]),
     ("runbooks", NAMED, "written", &["document", "in"]),
+    (
+        "runbooks",
+        PARAMETERS,
+        "parameters",
+        &["directory", "prefix", "suffix", "table", "region"],
+    ),
 ];
 
 /// `words` is the `words` of the hand row `label` of `case` in `tables/<name>.json`.
@@ -733,6 +741,83 @@ fn a_committed_runbook_cites_a_source_by_its_symbol_and_never_by_a_line_number()
     );
     cited.retain(|_, lines| !lines.is_empty());
     assert!(cited.is_empty(), "line citations: {cited:?}");
+}
+
+/// `parameters` returns, in the order of `text`, each match of `\{[a-z][a-z0-9_]*\}`, braces
+/// included. It skips a match whose opening brace stands directly behind `$` or `%`.
+fn parameters(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut found = Vec::new();
+    for (open, _) in text.match_indices('{') {
+        let name = &bytes[open + 1..];
+        let length = name
+            .iter()
+            .take_while(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || **byte == b'_')
+            .count();
+        let expanded = open > 0 && matches!(bytes[open - 1], b'$' | b'%');
+        if !expanded
+            && name.first().is_some_and(u8::is_ascii_lowercase)
+            && name.get(length) == Some(&b'}')
+        {
+            found.push(&text[open..open + length + 2]);
+        }
+    }
+    found
+}
+
+#[test]
+fn every_parameter_a_committed_runbook_names_stands_in_the_readmes_table_and_no_other() {
+    assert_eq!(
+        parameters(
+            "`{a_1}` ${ctrl} %{http_code} {Not} {9x} { slot } {\"k\":1} {escalation_*} {open {b}{a_1}"
+        ),
+        ["{a_1}", "{b}", "{a_1}"]
+    );
+    let row = words("runbooks", PARAMETERS, "parameters");
+    let directory = string(at(&row, "directory"));
+    let (prefix, suffix) = (mark(at(&row, "prefix")), mark(at(&row, "suffix")));
+    let mut named = BTreeMap::new();
+    for name in listed(directory, suffix).unwrap_or_else(|failure| panic!("{failure}")) {
+        if name.starts_with(prefix) {
+            let text = read(&format!("{directory}/{name}"));
+            for parameter in parameters(&text) {
+                named
+                    .entry(parameter.to_owned())
+                    .or_insert_with(|| name.clone());
+            }
+        }
+    }
+    assert!(
+        !named.is_empty(),
+        "{directory}: no parameter is read from a runbook {prefix}*{suffix}"
+    );
+    let path = string(at(&row, "table"));
+    let table = region_text(&read(path), at(&row, "region"), path);
+    let (mut tabled, mut faults) = (BTreeSet::new(), Vec::new());
+    let cells = table
+        .lines()
+        .filter_map(|line| line.strip_prefix('|'))
+        .filter_map(|cells| cells.split('|').next());
+    for name in cells.flat_map(parameters) {
+        if !tabled.insert(name) {
+            faults.push(format!("two first cells of the table hold {name}"));
+        }
+    }
+    for (name, runbook) in &named {
+        if !tabled.contains(name.as_str()) {
+            faults.push(format!(
+                "no first cell of the table holds {name}, which {runbook} names"
+            ));
+        }
+    }
+    for name in &tabled {
+        if !named.contains_key(*name) {
+            faults.push(format!(
+                "a first cell of the table holds {name}, which no runbook names"
+            ));
+        }
+    }
+    assert!(faults.is_empty(), "{path}:\n{}", faults.join("\n"));
 }
 
 #[test]

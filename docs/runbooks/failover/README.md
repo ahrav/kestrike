@@ -925,6 +925,56 @@ does not hold stops at that step. For each role slot of RB-activation's step
 a member under the slot's name: the persons who may sign for the slot, by the
 names they sign with. The tool's help (`-h`) states that member's form.
 
+Three files go by the words operator file. The operator file of this section
+is the one the runbooks' names resolve from: `activation-records check` reads
+the two role slots' members in it and no other member, and the game-day
+catalog `verification/readiness/gamedays.json` names it in its prerequisite line
+`a staging environment with its accounts, hosts and principals named in the operator file outside the repository`.
+The host stop controller's `--operator` file and the FIS controller's operator
+contract are two other files, each written for its tool with keys of its own
+([the CI guide](../../agents/ci.md#the-host-stop-controller)).
+
+The table lists every parameter the runbooks name. `Kept` says where a value
+comes from. `site`: the site fixes it, and the operator file holds it. `run`:
+one page or one planned action gives it, so the operator file holds no value
+for it and it resolves from that page or action. `record`: it is a reading the
+operator takes and keeps current. A length of time, a window, an interval and
+a deadline are written with their unit; a name that ends in `_us` counts
+microseconds. In a command, a name in braces behind `$` or `%` is the shell's
+or curl's own and no parameter. `{directory_edit}` stands in this README
+alone, which states it where
+[Editing the directory file](#editing-the-directory-file) uses it.
+
+| Parameter | What it is | Kept |
+| --- | --- | --- |
+| `{oncall}` | The person on call, who requests and executes. | site |
+| `{approver}` | The second person of a two-person step, a person other than the requester. A role slot of RB-activation's step 13: the help of `activation-records check` states its member of the operator file. | site |
+| `{runbook_owner}` | The owner of the runbooks, each runbook's row Owner. | site |
+| `{escalation_owner}` | The escalation contact for the service. A role slot of RB-activation's step 13 as well, with its member stated by the same help. | site |
+| `{escalation_provider}`, `{escalation_store}`, `{escalation_security}`, `{escalation_network}` | The escalation contacts for the provider, the store, security and the network. | site |
+| `{key_custodian}` | The custodian of the keys, who supplies a host's report and request keys and confirms a key replaced. | site |
+| `{reconciler_host}`, `{reconciler_user}` | The host that runs the zone's reconciler service, and the user that service runs as. | site |
+| `{config}` | The reconciler's configuration file ([the reconciler guide](../../agents/reconciler.md#configuration-file)). | site |
+| `{state_dir}`, `{directory_file}`, `{region}`, `{zone_name}`, `{store_table}` | The reconciler's state directory, the fleet directory file, the AWS region, the availability zone's name and the store's table: the fields `state`, `directory`, `region`, `name` and `table` of `{config}`. | site |
+| `{directory_lock}` | The zone's directory lock: the lock file an edit of `{directory_file}` takes. | site |
+| `{store_read_role}`, `{ec2_read_role}` | The read-only roles for the store and for EC2. | site |
+| `{store_read_profile}`, `{ec2_read_profile}` | The AWS CLI profiles that reach those roles, the value of `--profile`. | site |
+| `{evidence_store}` | Where evidence is recorded. | site |
+| `{report_viewer}` | The tool that shows an operator a host report. | site |
+| `{instance_control}` | The instance control of a host or of a zone, which a stop of a host's instance and a zone's return use. | site |
+| `{origin_rate_source}` | The reader of the origin's request rate. | site |
+| `{deploy_controller}`, `{controller_stop}`, `{controller_abandon}` | The deploy controller, its command that stops a zone's deploy dispatch and its command that abandons an action. | site |
+| `{bind_state_dir}`, `{other_state_dir}`, `{client_state_dir}` | On a host that binds a volume: the bind's state directory (`--state-dir`), each other owner's state directory (`--other-state-dir`) and a client's state directory. | site |
+| `{wc_manifest}`, `{bind_checkout}`, `{no_iommu_allowlist}`, `{client_unit}`, `{lock_units}` | On the same host: the write-combining manifest (`--wc-manifest`), the checkout that holds the commit `kestrike-bind` was built from, the no-IOMMU allowlist, a client's unit, and the units that start a process that takes the owner lock of `{bind_state_dir}`. | site |
+| `{bind_host}`, `{volume_id}`, `{since}` | The host and the volume of one bind, and the time a journal read starts from. | run |
+| `{answer_wait}`, `{bind_wait}`, `{bypass_review_wait}`, `{completion_wait}`, `{control_plane_wait}`, `{detach_wait}`, `{diagnosis_wait}`, `{recovery_wait}`, `{replacement_wait}`, `{restart_wait}`, `{stale_wait}`, `{store_wait}`, `{takeover_wait}`, `{warm_up_wait}` | A wait: how long a step that names it waits. | site |
+| `{store_poll}`, `{zone_hold_review}` | Two intervals: between the reads of RB-store-degraded's step 2, and between the reviews of a zone hold. | site |
+| `{handoff_deadline}`, `{stall_window}` | The deadline of a handoff request, and the stall row's window for a zone. | site |
+| `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}`, `{wave_spacing_us}`, `{wave_authorization_us}` | The wave values of [RB-wave](RB-wave.md): the two caps, the observation window, the progress bound, the bounds of the hold alarm, the retry and the spacing, and the longest life of an authorization. | site |
+| `{stall_stop_max}`, `{return_batch}` | Counts: the most other shards of a host that a stop of its owner process may list, and the hosts a zone return starts at a time. | site |
+| `{origin_load_budget}` | The origin request rate a returning zone may add above `{origin_baseline}`. | site |
+| `{origin_baseline}`, `{zone_baseline}` | Two readings from before an outage: the zone's origin request rate with its window, and the zone's shard records. | record |
+
 ## Evidence
 
 Evidence goes to `{evidence_store}`. Record versions, digests, times and the

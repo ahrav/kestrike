@@ -4248,5 +4248,12 @@
    "in": ["`shards` lists this zone's shards alone.",
           "a file that keeps the rows of another zone, as one made from that zone's file does, loads, and no line of the start or of a tick names it.",
           "`part.volumes.unknown` counts each such row on every tick while `complete.volumes` reads true, since the zone's volume listing shows no volume that the records of the row's shard name.",
-          "A lost volume of this zone that no listed row's records name counts under `part.unnamed_volumes` and raises the ticket `volume-unnamed` at its third status, where a row of its own shard would page `volume-lost`."]}
+          "A lost volume of this zone that no listed row's records name counts under `part.unnamed_volumes` and raises the ticket `volume-unnamed` at its third status, where a row of its own shard would page `volume-lost`."]},
+  {"case": "every_parameter_a_committed_runbook_names_stands_in_the_readmes_table_and_no_other",
+   "hand": "parameters",
+   "words": {"directory": "docs/runbooks/failover",
+             "prefix": "RB-",
+             "suffix": ".md",
+             "table": "docs/runbooks/failover/README.md",
+             "region": [{"after": "| Parameter | What it is | Kept |\n"}, {"before": "\n## "}]}}
 ]}
