@@ -43,9 +43,9 @@ A build needs Linux on x86-64 or AArch64 and, on the host:
   reads it at `/usr/local`. For an install at another prefix, set
   `SPDK_PKG_CONFIG_PATH` to its `lib/pkgconfig`. A build without the install
   stops at `spdk-sys` and names the prerequisite.
-- `cc`, `pkg-config`, and `ar` and `nm` of GNU binutils, which the build
-  script of `spdk-sys` starts, along with Bash and the standard utilities of a
-  base system.
+- `cc`, `pkg-config`, and `ar`, `nm` and `objdump` of GNU binutils, which the
+  build script of `spdk-sys` starts, along with Bash and the standard utilities
+  of a base system.
 - The system libraries that the install's pkg-config metadata names, `libnuma`
   and `libuuid` among them, with their development files: the link takes them
   from the host, and a host that built the install holds them.

@@ -245,9 +245,9 @@ fn a_new_receipt_stays_empty_at_its_name_until_its_concluded_line() {
 
 const EXISTS: &str = "exists and keeps what it holds: a run that was killed, that parked or whose receipt was not \
                       published leaves its lines in a file of that name. Read the entry and that run's printed \
-                      lines ahead of any run on its volume. Where that run was killed or parked, or its act \
-                      keeps the volume, start no run and escalate with the entry. Where its act was a rerun, \
-                      or the entry is no run's, move the entry to another name, which keeps what it holds, \
+                      lines ahead of any run on its volume. Where that run was killed or parked, ended on an \
+                      error, or its act keeps the volume, start no run and escalate with the entry. Where its act was \
+                      a rerun, or the entry is no run's, move the entry to another name, which keeps what it holds, \
                       and run again";
 
 #[test]
@@ -786,8 +786,7 @@ fn a_wait_that_ends_while_the_rename_runs_fails_the_conclusion_with_the_run_s_re
     let mut receipt = opened(&path, &lock);
     put(&mut receipt, RUN).unwrap();
     let line = concluded_line(&Ok(None));
-    let waited =
-        (receipt.conclude(&line, Duration::from_millis(100))).map_err(|error| error.kind());
+    let waited = (receipt.conclude(&line, Duration::from_secs(5))).map_err(|error| error.kind());
     let reached = gate.reached.recv_timeout(Duration::from_secs(20)).is_ok();
     let held = both(&path);
     drop(gate.release);

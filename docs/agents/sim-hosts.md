@@ -997,9 +997,20 @@ shares the socket's name; a runner in another network namespace does
 not. The socket is close-on-exec, and the kernel frees the name when the
 runner exits, a kill included, so the lock has no file to clean up and no
 clock. Where `SIM_HOST_METADATA` is set, the name is
-`sim-host-run.<instance-id>.<address>`, so the lock belongs to the id that
-address gave; a host leaves the variable unset, and two runners given
-different addresses do not exclude each other.
+`sim-host-run.<instance-id>.<address>`, with the socket address that
+gave the id: the peer address of the connection that answered the id
+request, as the kernel reports it. Both metadata requests connect to the
+first address the variable's text resolves to, in the one lookup of the
+start. So the lock belongs to the id that address gave: two texts that
+the kernel connects to one service address, as `127.1:<port>`,
+`127.0.0.1:<port>` and `0.0.0.0:<port>` for a service on the loopback
+address, name one lock, an IPv4-mapped address names the lock of its
+IPv4 form, and a peer at the default address names the lock of an unset
+variable. A text that
+resolves to no address refuses the start at the id read. A host name
+whose first answer differs between two starts names two locks. A host
+leaves the variable unset, and two runners whose requests reach
+different service addresses do not exclude each other.
 
 The lock orders runner processes and nothing else. A put that a killed
 runner had already sent can still reach the bucket after its successor
@@ -1007,7 +1018,14 @@ stored a record. An abstract name has no owner or mode: any process in
 the host's network namespace that binds the name refuses the runner the
 same way. A `sim-host`
 built before the lock binds no name, so it and a newer runner do not
-exclude each other under two state directories.
+exclude each other under two state directories. A `sim-host` that names
+the lock by the text of `SIM_HOST_METADATA` and one that names it by the
+peer's address share a name where the variable is unset, or where its
+text is that address's own form, is no IPv4-mapped address and names another
+address than the default, as `127.0.0.1:<port>`. Under any other text of
+the variable the two builds
+name two locks: stop every runner of the instance before a runner of the
+other build starts, on an upgrade and on a rollback alike.
 
 ## Confirmation
 
@@ -2299,9 +2317,10 @@ Prepare the host once, as root unless a step says otherwise:
    reads `/usr/local/lib/pkgconfig`.
 
    The install holds the patch set of one revision, and every archive
-   the host builds links it. The archive build checks two of the
-   patches, by the symbols of the NVMe archive and of the environment
-   archive, so it links an install built from a patch set that differs
+   the host builds links it. The archive build checks three of the
+   patches, two by the symbols of the NVMe archive and of the environment
+   archive and one by the code of the ENA driver's two queue release
+   functions, so it links an install built from a patch set that differs
    in another patch and reports nothing. Take the patches from a
    clean checkout of the revision the first archive is built at, and
    keep that revision's commit id with the host's records as the

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -36,6 +36,10 @@ pub const CASES: &[(&str, fn())] = &[
     (
         "a_second_runner_of_one_instance_exits_and_names_the_instance",
         a_second_runner_of_one_instance_exits_and_names_the_instance,
+    ),
+    (
+        "a_second_runner_under_another_text_for_the_same_metadata_service_exits_and_names_the_instance",
+        a_second_runner_under_another_text_for_the_same_metadata_service_exits_and_names_the_instance,
     ),
     (
         "run_refuses_a_relative_state_as_a_usage_error",
@@ -590,6 +594,10 @@ pub const CASES: &[(&str, fn())] = &[
         the_harness_waits_for_a_child_it_started,
     ),
     (
+        "two_runs_alive_at_once_each_keep_the_directory_of_their_case",
+        two_runs_alive_at_once_each_keep_the_directory_of_their_case,
+    ),
+    (
         "a_cut_after_the_commit_record_is_repaired_without_a_rebuild",
         a_cut_after_the_commit_record_is_repaired_without_a_rebuild,
     ),
@@ -881,25 +889,107 @@ fn complete_entries(text: &str) -> Vec<Value> {
         .collect()
 }
 
-/// The cases' base directory, with no symlinked component, since the
-/// runner and the publisher refuse a state path through a symlink.
-fn scratch() -> PathBuf {
-    fs::canonicalize(env!("CARGO_TARGET_TMPDIR"))
-        .expect("the target's temporary directory")
-        .join("sim-host")
+/// This run's base directory and the lock the run holds on it.
+static BASE: std::sync::OnceLock<(PathBuf, fs::File)> = std::sync::OnceLock::new();
+
+/// What the name of each run's base starts with.
+const RUN: &str = "run-";
+
+/// The base directory of this run's cases, in which no other run builds a
+/// case: a directory under the target's temporary directory that the
+/// first call makes by an exclusive create and locks until the process
+/// ends. Two runs over one target directory therefore build a case of one
+/// name in two directories. No component of the path is a symlink, since
+/// the runner and the publisher refuse a state path through one. The base
+/// and the directory of the bases are made with mode 0700, so no umask
+/// leaves one of them writable by a group, which the walk of a case's
+/// path in [`Case::new`] refuses.
+///
+/// The first call also removes each base whose lock is free, the base of
+/// a run that has ended: one that was killed, one that kept its base for
+/// a failed case, or one that could not remove its base. A later run's
+/// first case therefore removes a kept base, and the second run that
+/// [`two_runs_alive_at_once_each_keep_the_directory_of_their_case`] starts
+/// is such a run. A live run holds the lock of its base, so its base
+/// stays, and an entry that is not named as a base stays too. A base that
+/// cannot be locked for another reason than a holder, or cannot be
+/// removed, stays as well and is named on standard error. The call holds
+/// the lock of the directory of the bases from that removal until its own
+/// base is locked, so another run's first call meets no base between the
+/// create and the lock.
+fn scratch() -> &'static Path {
+    let (base, _held) = BASE.get_or_init(|| {
+        let bases = fs::canonicalize(env!("CARGO_TARGET_TMPDIR"))
+            .expect("the target's temporary directory")
+            .join("sim-host");
+        sim_host::file::private_dir(&bases).expect("the directory of the bases");
+        let gate = fs::File::open(&bases).expect("the directory of the bases opens");
+        gate.lock().expect("the directory of the bases is locked");
+        for entry in fs::read_dir(&bases).expect("the bases") {
+            let entry = entry.expect("an entry beside the bases");
+            if !entry
+                .file_name()
+                .as_encoded_bytes()
+                .starts_with(RUN.as_bytes())
+            {
+                continue;
+            }
+            let other = entry.path();
+            match sim_host::file::lock_dir(&other) {
+                Ok(Some(_lock)) => {
+                    if let Err(error) = sim_host::file::remove_entry(&other) {
+                        eprintln!(
+                            "the base {} of an ended run could not be removed: {error}",
+                            other.display()
+                        );
+                    }
+                }
+                Ok(None) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) => {
+                    eprintln!("the base {} could not be locked: {error}", other.display());
+                }
+            }
+        }
+        let base = sim_host::file::fresh_dir(&bases, RUN).expect("this run's base");
+        let held = sim_host::file::lock_dir(&base)
+            .expect("this run's base is locked")
+            .expect("this run's base stands");
+        (base, held)
+    });
+    base
+}
+
+/// This run's base, where a case made one.
+pub fn base() -> Option<&'static Path> {
+    BASE.get().map(|(base, _held)| base.as_path())
+}
+
+/// Removes this run's base, where a case made one, and names a base that
+/// it could not remove on standard error. The runner calls it when every
+/// case has passed. A run with a failed case keeps its base to be read,
+/// at the path the runner prints, until a later run's first case removes
+/// it; the second run that
+/// [`two_runs_alive_at_once_each_keep_the_directory_of_their_case`] starts
+/// is such a run.
+pub fn remove_base() {
+    if let Some(base) = base()
+        && let Err(error) = sim_host::file::remove_entry(base)
+    {
+        eprintln!(
+            "this run's base {} could not be removed: {error}",
+            base.display()
+        );
+    }
 }
 
 impl Case {
     fn new(name: &str) -> Self {
         let dir = scratch().join(name);
-        if dir.exists() {
-            let _ = Command::new("chmod")
-                .arg("-R")
-                .arg("u+rwx")
-                .arg(&dir)
-                .status();
-            fs::remove_dir_all(&dir).expect("an earlier case directory is removed");
-        }
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .expect("a case directory that no other case of the run named");
         sim_host::file::private_dir(&dir).expect("the case directory");
         fs::create_dir_all(dir.join("bin")).expect("the case directory");
         fs::create_dir_all(dir.join("bucket")).expect("the bucket");
@@ -1548,6 +1638,45 @@ fn a_second_runner_of_one_instance_exits_and_names_the_instance() {
     case.wait_on(&mut second, "a runner of the freed instance", |_| {
         read_lenient(&other.join("health.json"))["instance"] == "i-0000000a"
     });
+}
+
+fn a_second_runner_under_another_text_for_the_same_metadata_service_exits_and_names_the_instance() {
+    const REFUSAL: &str = "another runner serves instance i-0000000a";
+    let case = Case::new("second-text");
+    let build = case.build("one");
+    case.assign(&build, &["a"], 30);
+    let first = case.start();
+    case.wait_for("the first stint in state.json", |case| {
+        case.current()["stints"] == 1
+            && stored_record(case, RECORD).is_some_and(|record| record["phase"] == "sweeping")
+    });
+    let port = case
+        .metadata
+        .address
+        .strip_prefix("127.0.0.1:")
+        .expect("the service's loopback address");
+    for (name, text) in [("b", "127.1"), ("c", "0.0.0.0")] {
+        let other_text = Metadata {
+            address: format!("{text}:{port}"),
+            id: Arc::clone(&case.metadata.id),
+            held: Arc::clone(&case.metadata.held),
+            asked: Arc::clone(&case.metadata.asked),
+        };
+        let other = case.dir.join(format!("state-{name}"));
+        let cgroup = case.dir.join(format!("cgroup-{name}"));
+        make_cgroup(&cgroup);
+        let second = case.start_at(&other, &cgroup, &other_text);
+        let (output, _) = exited(second);
+        assert_eq!(output.status.code(), Some(2), "{text}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("sim-host run: {REFUSAL}\n"),
+            "{text}"
+        );
+        let local = read_json(&other.join("health.json"));
+        assert_eq!(local["reason"], REFUSAL, "{text}: {local:#}");
+    }
+    stop(first);
 }
 
 fn run_refuses_a_relative_state_as_a_usage_error() {
@@ -7267,6 +7396,48 @@ fn the_harness_waits_for_a_child_it_started() {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert!(status.success(), "{status}");
+}
+
+/// Set for the second run that
+/// [`two_runs_alive_at_once_each_keep_the_directory_of_their_case`] starts.
+const SECOND_RUN: &str = "SIM_HOST_SECOND_RUN";
+
+/// Two runs of this target over one target directory, alive at once, each
+/// keep the directory of a case of one name: the object a run stored in
+/// its case's bucket is the object it reads once the other run has built
+/// that case too.
+///
+/// Each run builds the case `two-runs`, stores its process ID as an object
+/// and holds at its end that the object is that ID. Between the two, the
+/// run started without [`SECOND_RUN`] runs the harness a second time, on
+/// this case alone and to its end. A harness that builds the case in a
+/// directory both runs name fails in the first run, which reads the
+/// second run's ID, and so does one whose second run removes the
+/// directories of a live run, where the first run reads no object.
+fn two_runs_alive_at_once_each_keep_the_directory_of_their_case() {
+    const NAME: &str = "two_runs_alive_at_once_each_keep_the_directory_of_their_case";
+    let case = Case::new("two-runs");
+    let id = std::process::id().to_string();
+    case.put("owner", id.as_bytes());
+    if std::env::var_os(SECOND_RUN).is_none() {
+        let second = Command::new(std::env::current_exe().expect("this executable"))
+            .args(["--exact", NAME])
+            .env_remove(fake::CASE)
+            .env(SECOND_RUN, "")
+            .stdin(Stdio::null())
+            .output()
+            .expect("the second run");
+        assert!(
+            second.status.success()
+                && String::from_utf8_lossy(&second.stdout).contains(&format!("test {NAME} ... ok")),
+            "{second:?}"
+        );
+    }
+    assert_eq!(
+        case.object("owner").map(String::from_utf8),
+        Some(Ok(id)),
+        "the object this run stored in its case's bucket"
+    );
 }
 
 fn a_stop_signal_ends_the_report_with_no_document_and_no_scratch_directory() {

@@ -9,8 +9,9 @@
 //! - The scan reads through [`Image`], whose only operation is a read, so it
 //!   leaves the image's bytes unchanged.
 //! - A candidate is a unit-aligned offset whose bytes start with the record
-//!   magic. The scan verifies its header against the header's own lengths, the
-//!   identity it names and the extent index and offset it records, then
+//!   magic. The scan verifies its header against the header's own lengths,
+//!   recorded identity and extent index, compares the stored payload offset
+//!   with the start `extent_span` gives that index, then
 //!   verifies each chunk against the header's table. The read predicate
 //!   compares a header against an index entry and a reader's session and runs
 //!   on a volume read alone, so a volume read can refuse a record the scan
@@ -30,10 +31,11 @@
 use std::io;
 use std::os::unix::fs::FileExt;
 
+use super::super::geometry::extent_span;
 use super::super::layout::IO_UNIT;
 use super::super::recovery::{ROOT_AREA, Roots, checkpoint, delta, roots};
 use super::crc32c::Crc32c;
-use super::header::CHUNK_LEN;
+use super::header::{CHUNK_LEN, EXTENT_INDEX, OFFSET};
 use super::header::{
     HEADER_MAGIC, HEADER_VERSION, HeaderMismatch, RecordIdentity, claim_header, claimed_lengths,
 };
@@ -217,7 +219,7 @@ pub fn inspect<I: Image + ?Sized>(
             offset = next;
             continue;
         }
-        let finding = candidate(image, offset, room, &fixed, crc)?;
+        let finding = candidate(image, offset, room, fixed, crc)?;
         let advance = match (finding.verdict, finding.record_len) {
             (Verdict::Valid, Some(len)) => len.div_ceil(UNIT) * UNIT,
             _ => UNIT,
@@ -256,17 +258,17 @@ fn stated_config(stated: Option<u32>) -> ValidRecordConfig {
         .expect("one I/O unit is a chunk length of a record")
 }
 
-/// Verifies the candidate at `offset`, whose first bytes `fixed` holds and
+/// Verifies the candidate at `offset`, whose first bytes `header` holds and
 /// after which the window has `room` bytes.
 fn candidate<I: Image + ?Sized>(
     image: &I,
     offset: u64,
     room: u64,
-    fixed: &[u8],
+    mut header: Vec<u8>,
     crc: Crc32c,
 ) -> io::Result<Finding> {
-    let lengths = claimed_lengths(fixed);
-    let chunk_len = stated_chunk_len(fixed);
+    let lengths = claimed_lengths(&header);
+    let chunk_len = stated_chunk_len(&header);
     let config = &stated_config(chunk_len);
     let mut finding = Finding {
         offset,
@@ -279,15 +281,16 @@ fn candidate<I: Image + ?Sized>(
         chunk_crcs: Vec::new(),
     };
     // The finding and its header verdict use the same fixed-field bytes from the first read.
-    let mut header = fixed.to_vec();
-    if let Err(HeaderMismatch::Truncated { needed, .. }) = claim_header(crc, config, &header) {
+    let mut claim = claim_header(crc, config, &header);
+    if let Err(HeaderMismatch::Truncated { needed, .. }) = claim {
         let len = (needed as u64).min(room) as usize;
-        if fixed.len() == CHUNK_TABLE && len > CHUNK_TABLE {
+        if header.len() == CHUNK_TABLE && len > CHUNK_TABLE {
             header.resize(len, 0);
             image.read_into(&mut header[CHUNK_TABLE..], offset + CHUNK_TABLE as u64)?;
+            claim = claim_header(crc, config, &header);
         }
     }
-    let claimed = match claim_header(crc, config, &header) {
+    let claimed = match claim {
         Ok(claimed) => claimed,
         Err(mismatch) => {
             finding.verdict = Verdict::Header(mismatch);
@@ -298,6 +301,10 @@ fn candidate<I: Image + ?Sized>(
     finding.identity = Some(claimed.identity);
     finding.header_crc = Some(claimed.header_crc);
     finding.record_len = Some(layout.record_len());
+    if let Some(mismatch) = misplaced(&header) {
+        finding.verdict = Verdict::Header(mismatch);
+        return Ok(finding);
+    }
     if layout.record_len() > room {
         finding.verdict = Verdict::Truncated {
             end: offset.saturating_add(layout.record_len()),
@@ -328,15 +335,36 @@ fn candidate<I: Image + ?Sized>(
     Ok(finding)
 }
 
+/// `misplaced` returns `Offset` when the stored payload offset differs from the `extent_span` start for the
+/// recorded extent index. `header` has passed `claim_header`, which bounds the index by the lengths' extent
+/// count.
+fn misplaced(header: &[u8]) -> Option<HeaderMismatch> {
+    let fields = || {
+        let (metadata_len, body_len) = claimed_lengths(header)?;
+        let index = u32::from_le_bytes(*header[EXTENT_INDEX..].first_chunk()?);
+        let found = u64::from_le_bytes(*header[OFFSET..].first_chunk()?);
+        Some((u64::from(metadata_len) + u64::from(body_len), index, found))
+    };
+    let Some((len, index, found)) = fields() else {
+        return Some(HeaderMismatch::Truncated {
+            len: header.len(),
+            needed: CHUNK_TABLE,
+        });
+    };
+    let (expected, _) = extent_span(len, u64::from(index));
+    (found != expected).then_some(HeaderMismatch::Offset { expected, found })
+}
+
 /// The authority the report's findings carry, printed with every report.
 pub(super) const AUTHORITY: &str = "findings are observations of these bytes; a valid record has no live or \
 recoverable status, which only the recovery owner's separate authority grants";
 
-pub(super) const UNSEEN: &str = "the scan reads headers at unit boundaries and no index: a record whose \
-first unit lost its header is not found; a write that landed wrong leaves no header at its place, or a \
-whole older record that reads valid; a valid record can be one the cache replaced or freed; a valid record \
-was checked under the chunk length its line prints, and a volume read holds an object to the volume's own \
-length; hold this report against an earlier one of the volume at rest";
+pub(super) const UNSEEN: &str = "the scan reads headers at unit boundaries and no index, and steps over \
+the units of a record that reads valid: a record whose first unit lost its header is not found; a write \
+that landed wrong leaves no header at its place, or a whole older record that reads valid; a valid record \
+can be one the cache replaced or freed; a valid record was checked under the chunk length its line prints, \
+and a volume read holds an object to the volume's own length; hold this report against an earlier one of \
+the volume at rest";
 
 pub(super) const FAILED: &str = "a record the cache freed keeps its bytes until its units are written \
 again, so it can fail behind a fill that ended early; the scan cannot tell it from a damaged record in \

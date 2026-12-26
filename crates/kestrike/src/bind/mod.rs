@@ -167,7 +167,8 @@
 //!   over by the `replace`, since the kernel's replace writes over the
 //!   first route of the key whatever device holds it. The host-wide lock
 //!   does not close that case.
-//!   The state directory must reside on a local file system type.
+//!   The state directory and every entry on the way to it must reside on a
+//!   local file system type.
 //! - A file or directory under `proc` or `sys` is evidence only as the
 //!   kernel's own. A mount the tool's mount table lists over one, as a
 //!   container runtime's tmpfs and bind mounts are, shows the mount's text
@@ -272,6 +273,9 @@ mod behind_open_tests;
 mod binder;
 #[cfg(test)]
 mod binder_tests;
+mod block_device;
+#[cfg(test)]
+mod block_device_tests;
 mod boot_mark;
 #[cfg(test)]
 mod boot_mark_tests;
@@ -296,6 +300,8 @@ mod descriptor_tests;
 mod eni;
 #[cfg(test)]
 mod eni_classes_tests;
+#[cfg(test)]
+mod eni_listings_tests;
 #[cfg(test)]
 mod eni_preflight_tests;
 #[cfg(test)]
@@ -339,6 +345,8 @@ mod interrupted_listing_tests;
 mod joined_threads;
 #[cfg(test)]
 mod joined_threads_tests;
+#[cfg(test)]
+mod judged_walk_tests;
 mod kind;
 #[cfg(test)]
 mod kind_guard_tests;
@@ -352,6 +360,8 @@ mod lock_contention_tests;
 mod lock_directory_tests;
 #[cfg(test)]
 mod lock_file_tests;
+#[cfg(test)]
+mod lock_held_tests;
 #[cfg(test)]
 mod lock_link_tests;
 #[cfg(test)]
@@ -421,6 +431,8 @@ mod round_trip_tests;
 #[cfg(test)]
 mod route_step_lock_tests;
 #[cfg(test)]
+mod shown_ids_tests;
+#[cfg(test)]
 mod staging_sweep_tests;
 mod starts;
 #[cfg(test)]
@@ -471,6 +483,8 @@ pub(crate) use authority::{
     state_file_cause,
 };
 #[cfg(test)]
+pub(crate) use behind_open::STAND_IN_READ;
+#[cfg(test)]
 pub(crate) use binder::STAND_IN_TYPE;
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use binder::private_canonical_outside_proc;
@@ -480,15 +494,18 @@ pub use binder::{
     private_state_dir, shell_word,
 };
 pub(crate) use binder::{Trusted, VFIO};
+pub use block_device::Part;
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
 pub(crate) use eni::ENA_PCI;
 pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
+#[cfg(test)]
+pub(crate) use group::{GroupError, vfio_request};
 pub use held_directory::reaches_held;
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use held_directory::reopened_regular;
+pub(crate) use held_directory::{Alias, HeldDirectory, Misplaced, OPEN_RETRIES, Place, past_pin};
 #[cfg(test)]
 pub(crate) use held_directory::{EXCHANGE_ERRNO, INTERRUPTED, UNEXAMINED, UNREAD, UNREPORTED};
-pub(crate) use held_directory::{HeldDirectory, Misplaced, OPEN_RETRIES, Place, past_pin};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
@@ -506,7 +523,7 @@ pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub use lock::{
     DEVICE_LOCKS, DeviceLock, LOCK_NAME, LockOwnerRefusal, OverflowUserRefusal, OwnerLock,
 };
-pub(crate) use lock::{OwnerLockShare, open_directory, overflow_uid};
+pub(crate) use lock::{OtherDirectory, OwnerLockShare, open_directory, overflow_uid};
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use mappings::DISPLACED_SUFFIX;
 pub use mappings::FORMAT_VERSION as MAPPINGS_VERSION;

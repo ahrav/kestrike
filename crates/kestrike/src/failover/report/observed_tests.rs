@@ -438,6 +438,22 @@ fn the_retention_account_reads_each_loss_count_in_its_own_field() {
     );
 }
 
+/// `Retention::of` combines `report.warm.omitted` and `report.warm.expired` into `Retention::omitted`, saturating
+/// at `u64::MAX`.
+#[test]
+fn the_retention_account_s_omitted_holds_the_expired_entries_too() {
+    let rows = [(11, 12, 23), (0, 5, 5), (7, 0, 7), (u64::MAX, 1, u64::MAX)];
+    for (omitted, expired, read) in rows {
+        let mut report = RecoveryReport::default();
+        (report.warm.omitted, report.warm.expired) = (omitted, expired);
+        assert_eq!(
+            Retention::of(&report).omitted,
+            read,
+            "{omitted} and {expired}"
+        );
+    }
+}
+
 /// A read defect is a header or chunk mismatch, and a first extent's key mismatch, which the owner answers missing,
 /// counts among the header mismatches: with five header mismatches, two of them a first extent's key mismatch, and
 /// three chunk mismatches, eight reads count, beside reads that ended short, cancelled, timed out, failed at the
@@ -459,6 +475,7 @@ fn read_defects_count_each_header_and_chunk_mismatch_a_first_extent_key_mismatch
         timed_out: 2,
         reads_failed: 11,
         complete: 4,
+        complete_earlier: 1,
         reads_submitted: 40,
         reads_refused: 1,
         reads_done: 30,

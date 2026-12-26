@@ -300,7 +300,8 @@ impl WcManifest {
     ///
     /// `ManifestFile` with the step and the error kind for a failed open,
     /// `fstat` or read, including an open failure on a final-component
-    /// symbolic link; `Manifest` naming `mode` for group or other write
+    /// symbolic link; `Manifest` naming `file system` for a file system type
+    /// that `local_fs::local` rejects, `mode` for group or other write
     /// permission, `owner` for an owner other than root; else as
     /// [`parse`](Self::parse). `read` returns `ManifestFile` at the read
     /// step with the kind `FileTooLarge` for a file larger than

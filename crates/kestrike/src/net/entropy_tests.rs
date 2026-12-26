@@ -11,7 +11,7 @@ use crate::storage::owner_fixture::{Device, SimDisk, TestPlatform, arena, storag
 use crate::storage::{BufferArena, EngineBudget, Storage};
 
 use super::auth::{EntropyError, KeyEntry, KeyError};
-use super::client::{Client, ClientConfig, ClientError, ClientMemory};
+use super::client::{Client, ClientConfig, ClientConfigField, ClientError, ClientMemory};
 use super::fetch::Releases;
 use super::link::{Faults, LinkEnd, network};
 use super::owner::{Bundle, Keys, Owner, OwnerConfig, OwnerError, OwnerRekeyError};
@@ -22,7 +22,15 @@ use super::session::{Caps, RekeyError};
 
 const NONCE: [u8; 16] = *b"supplied nonce 1";
 const FRESH: [u8; 16] = *b"supplied nonce 2";
+const KEY: [u8; 16] = *b"supplied key 001";
 const UNAVAILABLE: EntropyError = EntropyError::Unavailable { code: 5 };
+const REFUSED: EntropyError = EntropyError::Refused {
+    actor: 1,
+    site: 1,
+    incarnation: 0,
+};
+
+type Draws<'d> = &'d [Result<[u8; 16], EntropyError>];
 
 /// A supplier that answers `outcome`, writing its nonce on success, and
 /// counts its calls in `calls`.
@@ -33,6 +41,19 @@ fn supplier(
     move |bytes| {
         calls.set(calls.get() + 1);
         *bytes = outcome?;
+        Ok(())
+    }
+}
+
+/// Each draw consumes one entry even when it returns an error. A draw after `outcomes` is exhausted panics.
+fn script<'s>(
+    outcomes: Draws<'s>,
+    calls: &'s Cell<u32>,
+) -> impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError> + 's {
+    move |bytes| {
+        let at = calls.get() as usize;
+        calls.set(calls.get() + 1);
+        *bytes = outcomes[at]?;
         Ok(())
     }
 }
@@ -76,7 +97,7 @@ const ROUTED: [u8; 4] = [1, 2, 3, 4];
 /// `nonce` as its supplier: its boot nonce and the routes of the `ROUTED`
 /// keys in its index, for the cross-process identity case.
 pub(crate) fn owner_identity(
-    nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), EntropyError>,
+    nonce: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
     hasher: KeyHasher,
 ) -> ([u8; 16], [KeyRoute; ROUTED.len()]) {
     let receive = pool();
@@ -105,17 +126,18 @@ pub(crate) fn owner_identity(
 /// draw each return the bundle with the budget unchanged; a start charges
 /// what the public start charges and carries the supplied nonce.
 #[test]
-fn owner_start_draws_the_supplied_nonce_after_batch_and_before_keys() {
+fn owner_start_draws_its_nonce_and_its_resend_key_after_batch_and_before_keys() {
     let receive = pool();
     let entries = entries();
     let storage = storage(8);
     let buffers = arena(8);
     let mut bundle = bundle(&storage, &buffers);
-    let cases = [
+    let both = [Ok(NONCE), Ok(KEY)];
+    let cases: [(OwnerConfig, &[KeyEntry<'_>], Draws<'_>, OwnerError, u32); 9] = [
         (
             OwnerConfig { batch: 1, ..OWNER },
             &entries[..],
-            Ok(NONCE),
+            &both,
             OwnerError::Batch,
             0,
         ),
@@ -128,35 +150,63 @@ fn owner_start_draws_the_supplied_nonce_after_batch_and_before_keys() {
                 ..OWNER
             },
             &entries[..],
-            Ok(NONCE),
+            &both,
             OwnerError::Caps,
             0,
         ),
         (
             OWNER,
             &entries[..],
-            Ok([0; 16]),
+            &[Ok([0; 16])],
             OwnerError::Entropy(EntropyError::Zero),
             1,
         ),
         (
             OWNER,
             &entries[..],
-            Err(UNAVAILABLE),
+            &[Err(UNAVAILABLE)],
             OwnerError::Entropy(UNAVAILABLE),
             1,
         ),
         (
             OWNER,
+            &entries[..],
+            &[Ok(NONCE), Ok([0; 16])],
+            OwnerError::Entropy(EntropyError::Zero),
+            2,
+        ),
+        (
+            OWNER,
+            &entries[..],
+            &[Ok(NONCE), Err(UNAVAILABLE)],
+            OwnerError::Entropy(UNAVAILABLE),
+            2,
+        ),
+        (
+            OWNER,
+            &entries[..],
+            &[Ok(NONCE), Err(REFUSED)],
+            OwnerError::Entropy(REFUSED),
+            2,
+        ),
+        (
+            OWNER,
+            &entries[..],
+            &[Ok(NONCE), Ok(NONCE)],
+            OwnerError::Entropy(EntropyError::Repeated),
+            2,
+        ),
+        (
+            OWNER,
             &entries[..1],
-            Ok(NONCE),
+            &both,
             OwnerError::Keys(KeyError::Missing {
                 principal: PRINCIPALS[1],
             }),
-            1,
+            2,
         ),
     ];
-    for (config, entries, outcome, error, draws) in cases {
+    for (config, entries, outcomes, error, draws) in cases {
         let calls = Cell::new(0);
         let mut budget = EngineBudget::new(1 << 26);
         let refused = Owner::start_with_nonce(
@@ -166,12 +216,12 @@ fn owner_start_draws_the_supplied_nonce_after_batch_and_before_keys() {
             ends(),
             &receive,
             &mut budget,
-            supplier(outcome, &calls),
+            script(outcomes, &calls),
         )
         .err()
         .unwrap();
-        assert_eq!(refused.error, error);
-        assert_eq!(calls.get(), draws, "{error:?}");
+        assert_eq!(refused.error, error, "{outcomes:?}");
+        assert_eq!(calls.get(), draws, "{error:?} after {outcomes:?}");
         assert_eq!(budget.used(), 0, "{error:?}");
         bundle = refused.bundle;
     }
@@ -184,11 +234,11 @@ fn owner_start_draws_the_supplied_nonce_after_batch_and_before_keys() {
         ends(),
         &receive,
         &mut budget,
-        supplier(Ok(NONCE), &calls),
+        script(&both, &calls),
     )
     .map_err(|refused| refused.error)
     .unwrap();
-    assert_eq!((started.boot_nonce(), calls.get()), (NONCE, 1));
+    assert_eq!((started.boot_nonce(), calls.get()), (NONCE, 2));
     let (other, charge) = public_start();
     assert_eq!(budget.used(), charge);
     assert_ne!(other, public_start().0, "each public start draws afresh");
@@ -250,7 +300,7 @@ fn owner_rekey_draws_before_its_keys_and_a_refusal_changes_nothing() {
         ends(),
         &receive,
         &mut EngineBudget::new(1 << 26),
-        supplier(Ok(NONCE), &calls),
+        script(&[Ok(NONCE), Ok(KEY)], &calls),
     )
     .map_err(|refused| refused.error)
     .unwrap();
@@ -274,6 +324,11 @@ fn owner_rekey_draws_before_its_keys_and_a_refusal_changes_nothing() {
             &new[..],
             Err(UNAVAILABLE),
             OwnerRekeyError::Entropy(UNAVAILABLE),
+        ),
+        (
+            &new[..],
+            Ok(KEY),
+            OwnerRekeyError::Entropy(EntropyError::Repeated),
         ),
         (
             &new[..1],
@@ -327,7 +382,13 @@ fn client_end<'m>() -> LinkEnd<'m> {
 /// Every shape refusal leaves the supplier uncalled; a zero or unavailable
 /// nonce and a refused key set after the draw each leave the budget
 /// unchanged; an initialized client charges what the public initialize
-/// charges and carries the supplied nonce.
+/// charges and carries the supplied nonce. A fetch or an upload retry
+/// interval of zero is refused by its field, the fetch interval first and
+/// ahead of the batch's check, as a shape refusal is. Each interval is
+/// taken at one microsecond: a fetch interval of one beside an upload
+/// interval of zero is refused by the upload interval's field, and a fetch
+/// interval of two beside an upload interval of one builds. Every row runs,
+/// so a failure lists each row that differs.
 #[test]
 fn client_initialize_draws_the_supplied_nonce_after_its_shape_checks() {
     let receive = pool();
@@ -336,13 +397,22 @@ fn client_initialize_draws_the_supplied_nonce_after_its_shape_checks() {
     let config = client_config(0);
     let own = [entries()[0]];
     let other = [entries()[1]];
-    let cases: [(ClientConfig, _, &[KeyEntry<'_>], _, _, _); 6] = [
+    // The configuration under a fetch and an upload retry interval of these microseconds.
+    let timed = |fetch_us, upload_us| {
+        let mut timed = config;
+        (timed.fetch.retry_us, timed.upload.retry_us) = (fetch_us, upload_us);
+        timed
+    };
+    let fetch_interval = ClientError::Config(ClientConfigField::FetchRetryUs);
+    let upload_interval = ClientError::Config(ClientConfigField::UploadRetryUs);
+    // Each row: the configuration, the receive pool, the keys, the supplier's answer, the refusal or `None` where the client builds, and the nonce draws.
+    let cases: [(ClientConfig, _, &[KeyEntry<'_>], _, Option<ClientError>, _); 11] = [
         (
             ClientConfig { batch: 0, ..config },
             &receive,
             &own,
             Ok(NONCE),
-            ClientError::Batch,
+            Some(ClientError::Batch),
             0,
         ),
         (
@@ -356,16 +426,16 @@ fn client_initialize_draws_the_supplied_nonce_after_its_shape_checks() {
             &receive,
             &own,
             Ok(NONCE),
-            ClientError::Caps,
+            Some(ClientError::Caps),
             0,
         ),
-        (config, &short, &own, Ok(NONCE), ClientError::Pool, 0),
+        (config, &short, &own, Ok(NONCE), Some(ClientError::Pool), 0),
         (
             config,
             &receive,
             &own,
             Ok([0; 16]),
-            ClientError::Entropy(EntropyError::Zero),
+            Some(ClientError::Entropy(EntropyError::Zero)),
             1,
         ),
         (
@@ -373,7 +443,7 @@ fn client_initialize_draws_the_supplied_nonce_after_its_shape_checks() {
             &receive,
             &own,
             Err(UNAVAILABLE),
-            ClientError::Entropy(UNAVAILABLE),
+            Some(ClientError::Entropy(UNAVAILABLE)),
             1,
         ),
         (
@@ -381,16 +451,54 @@ fn client_initialize_draws_the_supplied_nonce_after_its_shape_checks() {
             &receive,
             &other,
             Ok(NONCE),
-            ClientError::Keys(KeyError::Unknown {
+            Some(ClientError::Keys(KeyError::Unknown {
                 principal: PRINCIPALS[1],
-            }),
+            })),
             1,
         ),
+        (
+            timed(0, 2),
+            &receive,
+            &own,
+            Ok(NONCE),
+            Some(fetch_interval),
+            0,
+        ),
+        (
+            timed(1, 0),
+            &receive,
+            &own,
+            Ok(NONCE),
+            Some(upload_interval),
+            0,
+        ),
+        (
+            timed(0, 0),
+            &receive,
+            &own,
+            Ok(NONCE),
+            Some(fetch_interval),
+            0,
+        ),
+        (timed(2, 1), &receive, &own, Ok(NONCE), None, 1),
+        (
+            ClientConfig {
+                batch: 0,
+                ..timed(0, 0)
+            },
+            &receive,
+            &own,
+            Ok(NONCE),
+            Some(fetch_interval),
+            0,
+        ),
     ];
-    for (config, pool, keys, outcome, error, draws) in cases {
+    let (drawn, charge) = public_initialize();
+    let mut differing = Vec::new();
+    for (row, (config, pool, keys, outcome, refusal, draws)) in cases.into_iter().enumerate() {
         let calls = Cell::new(0);
         let mut budget = EngineBudget::new(1 << 24);
-        let refused = Client::initialize_with_nonce(
+        let built = Client::initialize_with_nonce(
             config,
             memory(pool, &releases),
             client_end(),
@@ -399,10 +507,17 @@ fn client_initialize_draws_the_supplied_nonce_after_its_shape_checks() {
             &mut budget,
             supplier(outcome, &calls),
         );
-        assert_eq!(refused.err(), Some(error));
-        assert_eq!(calls.get(), draws, "{error:?}");
-        assert_eq!(budget.used(), 0, "{error:?}");
+        // A refusal leaves the budget unused; a client that builds charges what the public initialize charges.
+        let expected = (refusal, draws, if refusal.is_some() { 0 } else { charge });
+        let found = (built.err(), calls.get(), budget.used());
+        if found != expected {
+            differing.push(format!("row {row}: found {found:?}, expected {expected:?}"));
+        }
     }
+    assert!(
+        differing.is_empty(),
+        "(refusal, nonce draws, budget used) {differing:#?}"
+    );
     let calls = Cell::new(0);
     let mut budget = EngineBudget::new(1 << 24);
     let client = Client::initialize_with_nonce(
@@ -416,14 +531,13 @@ fn client_initialize_draws_the_supplied_nonce_after_its_shape_checks() {
     )
     .unwrap();
     assert_eq!((client.boot_nonce(), calls.get()), (NONCE, 1));
-    let (other, charge) = public_initialize();
     assert_eq!(budget.used(), charge);
     assert_ne!(
-        other,
+        drawn,
         public_initialize().0,
         "each public initialize draws afresh"
     );
-    assert!(![[0; 16], NONCE, FRESH].contains(&other));
+    assert!(![[0; 16], NONCE, FRESH].contains(&drawn));
 }
 
 /// The boot nonce and the charge of a client the public initialize builds

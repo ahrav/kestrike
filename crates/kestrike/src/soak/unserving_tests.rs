@@ -15,9 +15,7 @@ use crate::storage::gate_fixture::{self, own};
 use crate::storage::owner_fixture::{TestPlatform, set_clock};
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::volume_fixture::{config_for, facts_for};
-use crate::storage::{
-    AttachShape, EngineBudget, ReservationLimits, ServingClock, session_at, test_recovery,
-};
+use crate::storage::{AttachShape, ReservationLimits, ServingClock, session_at, test_recovery};
 
 const SHAPE: AttachShape = AttachShape::EBS;
 
@@ -51,13 +49,8 @@ fn run(bounds: Bounds, report: u64) -> (Option<SoakFailure>, u32) {
         storage_config(&SMOKE, &SMOKE_BOUND, test_recovery(), &SHAPE).expect("smoke config");
     let storage = storage_indexed(&validated, &SMOKE_BOUND, TestPlatform::heap(4096)).unwrap();
     set_clock(&storage, &[Some(1)]);
-    let arena = arena_with(
-        TestPlatform::heap(4096),
-        &mut EngineBudget::new(usize::MAX),
-        Some(limits),
-        &SHAPE,
-    )
-    .expect("the soak's arena");
+    let arena =
+        arena_with(TestPlatform::heap(4096), Some(limits), &SHAPE).expect("the soak's arena");
     let capacity = SMOKE_BOUND.raw_bytes as u64;
     let (disk, control) = sim_attached(
         SimConfig {

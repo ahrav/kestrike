@@ -23,13 +23,13 @@ use crate::native::{
 };
 use crate::net::serving::Serving;
 use crate::storage::device::connect::{
-    Inspected, Within, attach_or_hold, file_size_signal_blocked, parking_reserved,
-    teardown_reserved, teardown_watchdog, unregistered,
+    Inspected, TEARDOWN, TEARDOWN_EXPIRED, Within, attach_or_hold, file_size_signal_blocked,
+    parking_reserved, teardown_watchdog, unregistered,
 };
 use crate::storage::device::{DeviceClaim, Spdk};
 use crate::storage::{
-    DeviceAcceptance, EngineBudget, LinuxPlatform, Named, Native, OpenReport, Provenance,
-    ReservationLimits, SpdkAttachError, SpdkDisk, Unreported,
+    DeviceAcceptance, LinuxPlatform, Named, Native, OpenReport, Provenance, ReservationLimits,
+    SpdkAttachError, SpdkDisk, Unreported,
 };
 
 /// `Accepted` means the driver attached and every supply verdict of its record is accepted. `Refused` covers both an
@@ -271,7 +271,7 @@ pub(super) fn opened(
     let allowed = [pci_address(&device.entry().bdf).ok_or("the volume's PCI address")?];
     let core = current_cpu().ok_or("the current CPU")?;
     let limits = limits()?;
-    let arena = inspection_arena(LinuxPlatform, &mut EngineBudget::new(usize::MAX), limits)?;
+    let arena = inspection_arena(LinuxPlatform, limits)?;
     let env = match Environment::initialize(&EnvConfig {
         core,
         hugepage_dir: Path::new("/dev/hugepages"),
@@ -315,13 +315,21 @@ pub(super) enum Deadline {
     Teardown,
 }
 
-pub(super) fn reserved(deadline: Deadline) -> Result<Reserved, String> {
-    match deadline {
-        Deadline::Attach | Deadline::Stop => {
-            parking_reserved(PHASE, "the acceptance step outlived its deadline")
+impl Deadline {
+    pub(super) fn bound(self) -> Duration {
+        match self {
+            Self::Attach | Self::Stop => PHASE,
+            Self::Teardown => TEARDOWN,
         }
-        Deadline::Teardown => teardown_reserved(),
     }
+}
+
+pub(super) fn reserved(deadline: Deadline) -> Result<Reserved, String> {
+    let expired = match deadline {
+        Deadline::Attach | Deadline::Stop => "the acceptance step outlived its deadline",
+        Deadline::Teardown => TEARDOWN_EXPIRED,
+    };
+    parking_reserved(deadline.bound(), expired)
 }
 
 /// The final checkpoint of a phase's deadline: `Ok` when the phase returned inside it. A deadline that passed, by

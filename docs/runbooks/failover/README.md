@@ -333,6 +333,14 @@ names the member at fault as a path from the index's top.
 - A commit that adds, removes or re-routes a row edits the `alarms` of the
   entries it touches; `check` refuses an entry whose `alarms` are not exactly
   the rows that name it.
+- A commit that adds or removes a row whose `source` is `status` adds or
+  removes the row's notes in
+  `crates/kestrike/src/failover/report/status_rows.json`, and a commit that
+  changes such a row or its notes writes the row's line of the table in
+  [the reconciler guide](../../agents/reconciler.md#from-a-printed-field-to-the-alarm-row)
+  again, in the same commit: the cases beside the catalog's validator render
+  each line from the catalog and the notes, and refuse a status row without
+  notes and a table that differs from the rendering.
 - Each pin in `verification/readiness/failover.json` is the SHA-256 of the
   bytes of the file it names, and `check` refuses a set pin that differs from
   that file. So a commit that changes any byte of `index.json` (an entry's
@@ -555,7 +563,11 @@ the name `status.json`, or that a link there names, holds the keys of every
 listed host. `init` and `run` refuse such an input by a line of their own
 only where the load passed every earlier check and the state directory
 opened: a start that exits 2 on an earlier check, or 4 on the state
-directory, compared nothing and prints no line on it. The `jq` filters
+directory, finished no comparison and prints no line on it. The comparison
+resolves a link at each name the service writes, so a start that made it
+refuses a link at `status.json` that leads to an input. A link placed
+while the unit stands stopped is compared by no start until the next one.
+The `jq` filters
 below choose what a read prints and bound no access: the sudo rule allows
 the file whole.
 
@@ -872,7 +884,8 @@ opens as a pipe
 or a reader that refuses its construction, with no line on standard output, and for a report it cannot write.
 A path of the segment or of the marker device that opens as a pipe is refused at once, by the kind of the
 opened descriptor and ahead of the first line, with one sentence on standard error that names the input, since
-an owner's open of that path would wait for a writer: the operator records the read of that input as blocked
+an owner's reader takes no pipe: its open admits a regular file at the segment's path and a regular file or a
+character device at the marker's, and leaves the input absent at an entry of another kind: the operator records the read of that input as blocked
 with the refusal's line, read 1 for the segment and read 2 for the marker device, and the run's other reads
 as blocked with it, since the run reports none.
 The text of the module `clock_probe` in `crates/kestrike/src/bin/kestrike-inspect.rs` states these lines and statuses.
@@ -973,7 +986,8 @@ names they sign with. The tool's help (`-h`) states that member's form.
 
 Evidence goes to `{evidence_store}`. Record versions, digests, times and the
 names of the persons who acted. Never copy key material: for a key in the
-directory file, record its host and a SHA-256 of the key.
+directory file, record its host and the SHA-256 of the key's 32 bytes, the
+value that `check` prints for it.
 
 ## Editing the directory file
 
@@ -992,18 +1006,20 @@ sudo -u {reconciler_user} jq '(.zone, .version) | if type == "number" then . els
   stat -c '%F %Y' -- {directory_file} && stat -L -c %Y -- {directory_file}
 systemctl show -p InvocationID --value kestrike-reconciler &&
   sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq -r '.format, .zone, .tick, (.observed_at_us / 1000000 | floor, todate), .directory_version, ([.shards[] | select(.state == "Unobserved") | .source] | unique | join(" "))'
-# 3. The kept copy and the candidate, each a new name of mode 0600. Go on only where this prints "prepared".
-kept=$(sudo -u {reconciler_user} mktemp -- {directory_file}.kept.XXXXXXXX) &&
-  new=$(sudo -u {reconciler_user} mktemp -- {directory_file}.new.XXXXXXXX) &&
-  sudo -u {reconciler_user} sh -c 'umask 077 && cp -- "$1" "$2" && jq -f "$3" -- "$1" > "$4" 2> /dev/null && sync -- "$2" "$4"' sh {directory_file} "$kept" {directory_edit} "$new" &&
-  echo "prepared $kept $new"
-# 4. The check, its standard error in a new file of the operator's own. Go on only behind exit 0 and a line that names this step's edit alone; for a unit stopped on exit 2 over a directory file that fails a check, behind exit 2, a count of 1 and the "uncompared" line that names that file and the journal's error.
+# 3. The candidate, a new name of mode 0600. Go on only where this prints "prepared".
+new=$(sudo -u {reconciler_user} mktemp -- {directory_file}.new.XXXXXXXX) &&
+  sudo -u {reconciler_user} sh -c 'jq -f "$2" -- "$1" > "$3" 2> /dev/null' sh {directory_file} {directory_edit} "$new" &&
+  echo "prepared $new"
+# 4. The check, its standard error in a new file of the operator's own. Go on only behind exit 0 and a first line of this step's edit alone; for a unit stopped on exit 2 over a directory file that fails a check, behind exit 2, a count of 1 and the "uncompared" line that names that file and the journal's error, run this part again with --uncompared and go on behind its exit 0.
 refusal=$(mktemp) &&
-  sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler check --config {config} --candidate "$new" 2> "$refusal"
+  checked=$(sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler check --config {config} --candidate "$new" 2> "$refusal")
 echo "exit $? candidate lines $(grep -c '^kestrike-reconciler: candidate ' -- "$refusal")"
-# 5. The rename, the directory's sync and the baseline: the clock, the unit's InvocationID and the document's tick. Go on only where this prints a count of seconds, an InvocationID and a tick; for a unit stopped on exit 2, run the first command alone, which reads no status.json, and go on where it prints a count of seconds.
-sudo -u {reconciler_user} mv -T -- "$new" {directory_file} &&
-  sudo -u {reconciler_user} sync -- "$(dirname -- {directory_file})" && date -u +%s
+printf '%s\n' "$checked"
+# 5. The install and the baseline: the clock, the unit's InvocationID and the document's tick. Go on only where this prints an "installed" line, exit 0, a count of seconds, an InvocationID and a tick; for a unit stopped on exit 2, run the lines ahead of the last command alone, which read no status.json, and go on where they print the "installed" line, exit 0 and a count of seconds.
+refusal=$(mktemp) &&
+  sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler install --config {config} --candidate "$new" --sha256 "${checked##* }" --lock {directory_lock} --directory {directory_file} <&9 2> "$refusal"
+echo "exit $? candidate lines $(grep -c '^kestrike-reconciler: candidate ' -- "$refusal")"
+date -u +%s
 systemctl show -p InvocationID --value kestrike-reconciler &&
   sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq -r '.tick'
 # 6. The release, behind the expected result, its timeout or a stop.
@@ -1022,8 +1038,9 @@ The rules below state what each part shows and where the edit stops:
   1's first line is the reset of the names `kept` and `new`, which an earlier
   edit in this shell can have left set: it drops a name reference under
   either name, then the variable, and prints `reset` only where both names
-  then read unset. Behind `reset` each holds a name only where part 3 of this
-  edit made it, and that part's `prepared` line prints both. Where the line
+  then read unset. Behind `reset`, `new` holds a name only where part 3 of
+  this edit made it, which that part's `prepared` line prints, and `kept`
+  only where this edit recorded it from part 5's `installed` line. Where the line
   prints no `reset`, as over a read-only `kept`, a name can still hold the
   file of an earlier edit: remove no file, release the lock where the second
   line took it, and stop. A repair keeps `$kept` past its own end, so without
@@ -1032,11 +1049,16 @@ The rules below state what each part shows and where the edit stops:
   the lock: `flock --nonblock` exits 1 at once and prints nothing while
   another holds the lock, and the edit then stops. A caller that already
   holds the lock on descriptor 9 of this shell runs the reset line of part 1
-  alone and starts at part 2 only behind its `reset`. Part 6 releases the
+  alone and starts at part 2 only behind its `reset`. Part 5 hands descriptor
+  9 to `install`, which takes the lock through it: a shell without the
+  descriptor does not start the part, and one whose lock another holds ends
+  at exit 6. So does a `sudo` whose policy puts a pipe of its own in the
+  place of standard input: stop there and keep the lock. Part 6 releases the
   lock, behind the wait for the
   expected result; a stop ahead of the rename removes each name that part 3
   of this edit made, and no other file, and then releases it, unless the
-  calling procedure still needs it.
+  calling procedure still needs it. `{directory_lock}` stands ahead of the
+  edit, in no directory that the path of `{config}` passes.
 - Target proof: the latest `status.json` comes from a tick whose `observed_at_us`
   is later than the file's last modification, its `directory_version` equals the
   file's `version`, `{directory_file}` is the path that the running unit loaded,
@@ -1079,6 +1101,8 @@ The rules below state what each part shows and where the edit stops:
   the read of the value and the first reading of the start. Where `{config}`
   changed since the start, or the
   change or the resolution of its path cannot be shown as that step asks, stop.
+  Take the readings of that comparison ahead of part 3, whose candidate moves
+  the change time of the directory that holds it.
   Part 2 prints the file's `zone` and `version`
   only where each is a number, and `"not a number"` in the place of any other
   value, a missing member among them: the file holds every host's keys, and a
@@ -1092,46 +1116,72 @@ The rules below state what each part shows and where the edit stops:
   stands in the proof's place, for the repair that
   [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)
   approves and for no other edit.
-- Write the new file with mode 0600, owned by `{reconciler_user}`, read it back
-  and compare it with the current file, then rename it over the old one
-  ([the reconciler guide](../../agents/reconciler.md#directory-file)). Parts 3
-  to 5 do so. `mktemp` makes each name new and at mode 0600 before a byte is
-  written, `cp` writes into the name it is given and leaves that mode, and
+- Write the new file with mode 0600, owned by `{reconciler_user}`, and let
+  `install` put it in place
+  ([the reconciler guide](../../agents/reconciler.md#commands)). Parts 3
+  to 5 do so. `mktemp` makes the name new and at mode 0600 before a byte is
+  written, and
   `jq`'s own messages, which can quote a key, go nowhere: where
-  part 3 prints no `prepared`, remove each name that `echo "$kept" "$new"`
+  part 3 prints no `prepared`, remove the name that `echo "$new"`
   then prints, and stop. Behind part 1's `reset` this edit's `mktemp` made
-  each of those names; where part 1 printed no `reset`, remove none. The `sh -c` of part
-  3 takes its four files as arguments in this order: `"$1"` is
-  `{directory_file}`, `"$2"` is `$kept`, `"$3"` is `{directory_edit}` and
-  `"$4"` is `$new`. `$kept` holds the
-  content the loop last admitted: keep it until part 5 has printed its count
-  and a status document reads the new `directory_version`, and remove it then.
-  That document shows the admission; the syncs of parts 3 and 5 make the edit
-  durable on a file system that honors them. `check` reads `$new` by the
+  that name; where part 1 printed no `reset`, remove none. The `sh -c` of part
+  3 takes its three files as arguments in this order: `"$1"` is
+  `{directory_file}`, `"$2"` is `{directory_edit}` and
+  `"$3"` is `$new`. `check` reads `$new` by the
   loop's own checks and prints what it changes from `{directory_file}`. Go on
-  to the `mv` only behind exit 0 and a line whose phrases are the `version`
-  raised by one and this step's edit alone. The loop admits more than this
+  to part 5 only behind exit 0 and a first line whose phrases are the
+  `version` raised by one and this step's edit alone, each value the
+  approved one: a layout by its values, and a key by the SHA-256 of its 32
+  bytes, which the holder of the approved key reads with
+  `xxd -r -p -- <a private file of its 64 digits> | sha256sum` and hands
+  over alone, so the key stands in no command. The count of listed hosts
+  ends every such line, as `131 of at most 4096 hosts listed`: the hosts
+  that `$new` lists, retired hosts and hosts of other zones among them,
+  beside the most that a directory lists. The loop admits more than this
   rule allows, a removed shard or a host set from `draining` back to `active`
   among it, so the phrases, and no exit status, show what the edit changed.
-  A phrase names an added host's instance and placement and prints no key and
-  no layout value: hold an added or replaced key to the approved value by its
-  SHA-256, and an added or changed layout to the approved one, ahead of the
-  `mv`. Part 4 sends the standard error of `check`, where its exit 2 line
+  A step that retires a host gives parts 4 and 5 `--retire <host>`. With no
+  file at `{directory_file}` the candidate is the zone's first file: part 2
+  is left out, part 3 writes the approved file whole into `$new`, the line
+  lists it whole, and parts 4 and 5 take `--retire <host>` for each host it
+  lists `retired`. Part 4 sends the standard error of `check`, where its exit 2 line
   stands, to `$refusal`, a new file of the operator's own, and prints the exit
   status and the count of that file's lines that open with
-  `kestrike-reconciler: candidate`. On exit 2 remove the two names that part
+  `kestrike-reconciler: candidate`; part 5 does the same for `install`, in
+  a `$refusal` of its own. Part 5's line `installed` names the copy
+  `install` kept of the former file and its SHA-256: record that path as
+  `$kept` with the digest, keep the copy until part 5 has printed its count
+  and a status document reads the new `directory_version`, and remove it
+  and `$new` then. That document shows the admission; the syncs of
+  `install` make the edit durable on a file system that honors them. On
+  exit 2, 6, 7 or 9 of part 4 or 5 remove the name that part
   3's `prepared` line printed and stop: the line names the failed check or
   the refusal, and the rule for refusal lines below says where it is read.
+  Such a line says that `{directory_file}` holds what it held, behind exit
+  9 with the copy of it that the line names, which goes with `$new`, and
+  `unknown command` is the answer of an executable built before that
+  command, which judged and placed nothing. On exit 10 the new file stands
+  and its rename is not shown durable: record the line's kept path and
+  digest, keep both files, read the expected result, and escalate the open
+  durability to the contact that the runbook's Escalation row names. Where
+  part 5 ends with no line, as behind a lost session, take the lock again
+  and hold `sha256sum` of `{directory_file}`, read as `{reconciler_user}`,
+  against the digest of part 4, recorded outside the shell, ahead of any
+  removal or second run.
   One exit 2 is no stop: for a unit stopped over
   a directory file that fails a check,
   `uncompared: it passes the directory file's checks, and directory file ... fails one: ...`,
-  naming `{directory_file}` and the error its journal names, stands in place
-  of exit 0 for the repair that
-  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)
-  approves by a comparison of the two files; `$kept` is then the failing file.
+  naming `{directory_file}` and the error its journal names, opens the
+  repair that the rule for a stopped unit below states.
   A start applies one check more than a tick or `check`: with no
   `population_cap` in `{config}` it refuses a file that lists no shard.
-- Expected result: the next document reads the new `directory_version`. A file
+- Expected result: the next document reads the new `directory_version`, and
+  `sha256sum` of `{directory_file}`, read as `{reconciler_user}` under the
+  lock, prints the digest of part 5's line. Where the caller reads the
+  journal and the run that held the former file admits the new one, on the
+  build that part 4 ran, its `admitted` line, behind that tick's status
+  line, holds part 4's phrases; a run's first admission names the version
+  alone. A file
   the loop refuses leaves the shards `Unobserved` with source `Succession` (a
   succession refusal) or `Directory` (a failed check), and the journal names the
   check. With `{directory_lock}` held, and behind the rename where this edit
@@ -1187,15 +1237,17 @@ The rules below state what each part shows and where the edit stops:
 - Repair, while the loop refuses this edit's file: leave the unit running. A
   restart admits the file on disk with no comparison, a file that the run
   before it refused by succession among them, and stops on one that fails a
-  check. Under the same lock, run parts 3 to 5 again with three changes. Make
-  no new copy: drop the `mktemp` of `kept` and the `cp`, so `$kept` stays as
-  it is. Give `jq` the kept copy, `"$2"`, as its input, with a
+  check. Under the same lock, run parts 3 to 5 again with two changes. Give
+  `jq` the kept copy, in the place of `{directory_file}`, as its input, with a
   `{directory_edit}` that sets `.version` above both the kept and the refused
-  version. Give `check` `--prior "$kept"`, since with no `--prior` it compares
-  with the refused file. Go on to the `mv` only behind exit 0 and a line whose
+  version. Give parts 4 and 5
+  `--prior "$kept" --prior-sha256 <the digest recorded with it>`, since with
+  no `--prior` each compares
+  with the refused file. Go on to part 5 only behind exit 0 and a line whose
   first phrase reads from the kept version to the new one, as
   `version 4 -> 6`, with no other phrase than the calling step's restore
-  names. This holds while the unit reads active under the `InvocationID` read
+  names and the count of listed hosts that ends the line. This holds while
+  the unit reads active under the `InvocationID` read
   in part 2. Under another value the loop has started again: `$kept` is then
   no content it holds. A run that holds the file on disk prints
   `admitted version N as this run's first directory, compared with no earlier directory`
@@ -1216,13 +1268,26 @@ The rules below state what each part shows and where the edit stops:
   keep `$kept` until part 5 has printed its count and a status document reads
   the repaired version.
   While the refused file stands at `{directory_file}`, `$kept` is the only
-  file that holds the content the loop last admitted.
+  file that holds the content the loop last admitted. The repair's own
+  `installed` line names a copy of the refused file: record it apart, and
+  leave `$kept` and its digest as they are.
+- Repair of a stopped unit: for a unit stopped over a directory file that
+  fails a check, part 4's exit
+  2 with `uncompared: ...`, naming `{directory_file}` and the error its
+  journal names, opens the repair that
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)
+  approves by a comparison of the two files: run parts 4 and 5 again with
+  `--uncompared`, and with `--retire <host>` for each host the candidate
+  lists `retired`, and hold the whole listing that part 4 then prints to
+  the approved file.
 - Refusal lines: a line that names a failed check of a directory file, or
   its refusal by succession, copies no text of a key. It names the check, with
   a line and a column, a field's name, or a number of the file (its format,
   its zone, a host, a shard, a layout's counts). `check` prints such a line
   behind `candidate` and the candidate's path, and part 4 then prints a count
-  of 1: read `$refusal`, record the line and remove the file. The journal
+  of 1: read `$refusal`, record the line and remove the file. `install`
+  prints each of its stops the same way, and part 5 then prints a count of
+  1. The journal
   prints such a line behind `directory file`, for a tick and for a start
   alike. A line that names `configuration file:` behind a path is another
   kind: it carries the loader's reading of the file that `--config` names.
@@ -1233,9 +1298,10 @@ The rules below state what each part shows and where the edit stops:
   `invalid type`, `invalid value` and `unknown variant` show, and part 4 does
   not show which build printed its line. Where
   the word written for `{config}` names another file, one that holds a key,
-  a quoted value or a field's name can be key material. So where part 4
+  a quoted value or a field's name can be key material. So where part 4 or
+  part 5
   prints exit 2 and a count of 0, leave `$refusal` unread and stop. At such a
-  stop of an edit whose part 3 made both names, remove both, as on every exit
+  stop of an edit, remove the name that its part 3 made, as on every exit
   2; at such a stop of a repair keep `$kept`, the only copy of the content
   the loop last admitted, and remove the repair's own candidate alone. Record
   the exit status and the fixed label
@@ -1243,7 +1309,7 @@ The rules below state what each part shows and where the edit stops:
   alone, by a protected channel, or withhold it where none is at hand, as
   [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
   rules for a run of `verdict`. Where `mktemp` gives no such file, leave the
-  check out and stop. These rules read no journal line that names
+  check or the install out and stop. These rules read no journal line that names
   `configuration file:`, and a record of this edit copies no word of one.
 
 ## Production reach on this tree

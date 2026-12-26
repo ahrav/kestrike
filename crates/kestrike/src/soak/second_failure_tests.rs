@@ -43,7 +43,7 @@ fn published<'s, 'a, W: Write>(
     let config = SoakConfig { patience, ..CONFIG };
     let mut soak = Soak::new(storage, volume, reader, config, receipt);
     soak.device = Some(control.clone());
-    soak.clock = Some(NOW);
+    soak.clock = Some(super::stepped::Stepped::still(NOW));
     soak.fill(0).unwrap();
     for _ in 0..2_000 {
         if soak.unsettled() == 0 {
@@ -156,7 +156,7 @@ fn a_read_still_out_at_its_deadline_in_the_close_behind_a_sigterm_ends_the_run_s
     let read = &soak.reads[0];
     let (run, id, op) = (read.run, read.id, read.op);
     soak.interrupt();
-    soak.clock = Some(NOW + 200_000);
+    soak.clock = Some(super::stepped::Stepped::by(NOW + 200_000, 1_000));
     let (device, mut out) = (control.clone(), Some(token));
     AT_QUIESCE.set(Some(Box::new(move || {
         if let Some(token) = out.take() {

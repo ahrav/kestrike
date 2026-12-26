@@ -90,13 +90,18 @@ pub(super) fn read(entry: &Path) -> Result<Vec<u8>, Refused> {
     if !opened.metadata().map_err(Refused::Unread)?.is_file() {
         return Err(Refused::Irregular);
     }
+    capped(opened).map_err(Refused::Unread)
+}
+
+fn capped(source: impl Read) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    let mut bounded = opened.take(RECORD_BYTES as u64 + 1);
-    bounded.read_to_end(&mut bytes).map_err(Refused::Unread)?;
+    source
+        .take(RECORD_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
     if bytes.len() > RECORD_BYTES {
-        return Err(Refused::Unread(io::Error::other(format!(
+        return Err(io::Error::other(format!(
             "it holds more than {RECORD_BYTES} bytes"
-        ))));
+        )));
     }
     Ok(bytes)
 }

@@ -884,7 +884,8 @@ impl Host {
     /// `ID_BYTES` bytes or stands under a mount, and where the mount table
     /// cannot be read.
     pub fn shown_instance_and_boot(&self) -> Option<(String, String)> {
-        self.read_instance_and_boot().ok()
+        self.instance_and_boot_by(|entry| self.shown_text(entry, ID_BYTES).ok_or(()))
+            .ok()
     }
 
     pub(crate) fn read_instance_and_boot(&self) -> Result<(String, String), String> {
