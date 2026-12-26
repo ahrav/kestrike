@@ -736,7 +736,8 @@ impl ServeCore {
     ///
     /// Returns `EngineBudgetExceeded` if the charge exceeds the remaining budget, or if
     /// [`charge`](Self::charge) refuses the geometry, whatever the budget's limit;
-    /// `budget` stays unchanged.
+    /// `budget` stays unchanged. For a refused geometry the error's `requested` reads
+    /// `usize::MAX`, which marks the refusal and counts no bytes.
     pub fn new<C, F>(
         config: ServeConfig,
         requests: &Requests<C, F>,
