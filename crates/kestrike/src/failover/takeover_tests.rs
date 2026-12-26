@@ -4845,28 +4845,48 @@ fn the_restart_behind_a_takeover_refused_at_its_last_read_refuses_in_its_step_1(
     assert_eq!(refused_in_step_1, 5, "the rows that name a check of step 1");
 }
 
-/// Control of the hold on the last read: a standby named at the takeover's own tenure behind its compare-and-swap,
-/// the one field a writer of the tree changes there (`Reconciler::designate`), leaves the takeover complete at the
-/// own tenure behind the same commands, with both coverage pages fenced under its session and the record of its
-/// last read, which names the standby, as the returned read's. A comparison of the whole record with the one the
-/// compare-and-swap committed, which cleared the standby, would refuse the designation.
+/// Control of the hold on the last read: a record that a writer of the tree leaves at the takeover's own tenure
+/// behind its compare-and-swap leaves the takeover complete at the own tenure behind the same commands, with both
+/// coverage pages fenced under its session and the record of its last read as the returned read's. Two fields
+/// change there by a writer of the tree: the reconciler's designation names a standby (`Reconciler::designate`),
+/// in row 0, and a retirement drops the spare (`Client::retire`), in row 1. A comparison of the whole record with
+/// the one the compare-and-swap committed, which cleared the standby and kept the spare, would refuse both; one
+/// that set the standby alone aside would refuse the dropped spare, which the successor rule does not read.
 #[test]
 fn control_a_standby_named_behind_the_compare_and_swap_leaves_the_takeover_complete() {
     let designated: restart_tests::Replace = |record| ShardRecord {
         standby: Some(b_host()),
         ..record
     };
-    let (result, card, store) = taken_over_with(shard_record(), Some(designated));
-    let taken_over = result.expect("the takeover completes over a record that names a standby");
-    assert_eq!(taken_over.session().target(), own_target());
-    assert_eq!(card.log, FULL);
-    assert_eq!(
-        restart_tests::both_fences(&store),
-        [taken_over.session().get(); 2]
-    );
-    let last = designated(taken(&shard_record(), c_host()));
-    assert_eq!(*taken_over.read().value(), last);
-    assert_eq!(shard_now(&store), last);
+    let retired: restart_tests::Replace = |record| ShardRecord {
+        spare: None,
+        ..record
+    };
+    let rows = [
+        (
+            designated,
+            "the takeover completes over a record that names a standby",
+        ),
+        (
+            retired,
+            "the takeover completes over a record whose spare a retirement dropped",
+        ),
+    ];
+    for (replace, completes) in rows {
+        let (result, card, store) = taken_over_with(shard_record(), Some(replace));
+        let taken_over = result.expect(completes);
+        assert_eq!(taken_over.session().target(), own_target(), "{completes}");
+        assert_eq!(card.log, FULL, "{completes}");
+        assert_eq!(
+            restart_tests::both_fences(&store),
+            [taken_over.session().get(); 2],
+            "{completes}"
+        );
+        let last = replace(taken(&shard_record(), c_host()));
+        assert_ne!(last, taken(&shard_record(), c_host()), "{completes}");
+        assert_eq!(*taken_over.read().value(), last, "{completes}");
+        assert_eq!(shard_now(&store), last, "{completes}");
+    }
 }
 
 /// C's live entry in `volume` set to `kind`.

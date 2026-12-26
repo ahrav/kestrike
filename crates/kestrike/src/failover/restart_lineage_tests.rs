@@ -803,26 +803,53 @@ fn the_rerun_behind_a_lineage_restart_refused_at_its_last_read_refuses_in_its_st
     assert_eq!(refused_in_step_1, 5, "the rows that name a check of step 1");
 }
 
-/// Control of the hold on the last read: a standby named at the bumped tenure behind the arm's bump, the one
-/// field a writer of the tree changes there (`Reconciler::designate`), leaves the arm complete at the bumped
-/// tenure behind the same commands, with both coverage pages fenced under its session and the record of its last
-/// read, which names the standby, as the returned read's. A comparison of the whole record with the one the bump
-/// committed, which names no standby, would refuse the designation.
+/// Control of the hold on the last read: a record that a writer of the tree leaves at the bumped tenure behind
+/// the arm's bump leaves the arm complete at the bumped tenure behind the same commands, with both coverage pages
+/// fenced under its session and the record of its last read as the returned read's. Two fields change there by a
+/// writer of the tree: the reconciler's designation names a standby (`Reconciler::designate`), in row 0, and a
+/// retirement drops the spare (`Client::retire`), in row 1. A comparison of the whole record with the one the
+/// bump committed, which names no standby and keeps the spare, would refuse both; one that set the standby alone
+/// aside would refuse the dropped spare, which the successor rule does not read.
 #[test]
 fn control_a_standby_named_behind_the_bump_leaves_the_lineage_restart_complete() {
     let designated: Replace = |record| ShardRecord {
         standby: Some(standby_host()),
         ..record
     };
-    let (result, card, store) = restarted_with(named(), Some(designated));
-    let restarted = result.expect("the arm completes over a record that names a standby");
-    assert!(restarted.lineage());
-    assert_eq!(restarted.session().target(), Target::of(&shard_record(6)));
-    assert_eq!(card.log, UNLISTED);
-    assert_eq!(both_fences(&store), [restarted.session().get(); 2]);
-    let last = designated(bumped_over(named()));
-    assert_eq!(*restarted.read().value(), last);
-    assert_eq!(shard_now(&store), last);
+    let retired: Replace = |record| ShardRecord {
+        spare: None,
+        ..record
+    };
+    let rows = [
+        (
+            designated,
+            "the arm completes over a record that names a standby",
+        ),
+        (
+            retired,
+            "the arm completes over a record whose spare a retirement dropped",
+        ),
+    ];
+    for (replace, completes) in rows {
+        let (result, card, store) = restarted_with(named(), Some(replace));
+        let restarted = result.expect(completes);
+        assert!(restarted.lineage(), "{completes}");
+        assert_eq!(
+            restarted.session().target(),
+            Target::of(&shard_record(6)),
+            "{completes}"
+        );
+        assert_eq!(card.log, UNLISTED, "{completes}");
+        assert_eq!(
+            both_fences(&store),
+            [restarted.session().get(); 2],
+            "{completes}"
+        );
+        let last = replace(bumped_over(named()));
+        assert_ne!(last, bumped_over(named()), "{completes}");
+        assert_eq!(*restarted.read().value(), last, "{completes}");
+        assert_eq!(shard_now(&store), last, "{completes}");
+    }
 }
 
 /// A Register, a lineage preempt, a Report #2 command or a Report #2 whose bytes fail the parse in the arm holds
