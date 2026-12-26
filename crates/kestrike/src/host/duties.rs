@@ -216,8 +216,10 @@ use crate::storage::checkpoint::{
     PossiblyNamed, SuffixBounds, SuffixDue, WriteRefused, required_history,
 };
 use crate::storage::page_coverage::{Cover, Entry as CoverageEntry, PageRequest};
-use crate::storage::store::{AT_ONCE, Read, Store, StoreError, Tally, WatermarkLog};
-use crate::storage::{Disk, LoadedEnds, Platform, PolledRefusal, PolledReport, Readiness};
+use crate::storage::store::{AT_ONCE, Read, Store, StoreError, Tally, Version, WatermarkLog};
+use crate::storage::{
+    CaptureError, Disk, LoadedEnds, Platform, PolledRefusal, PolledReport, Readiness,
+};
 
 /// `Viewing`, `Confirming` and `Opening` each cover both an outstanding job and the wait before its retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -510,6 +512,12 @@ pub struct Duties<'l, S, L, P: Platform> {
     wrote: Vec<NamedCheckpoint>,
     quarantine: Gauge,
     step_at: u64,
+    /// `need_at` sets the earliest turn time for a step ahead of `step_at`.
+    need_at: u64,
+    suffix_seen: u64,
+    step_from: Option<(Version, bool)>,
+    #[cfg(test)]
+    pub(crate) period_only: bool,
     /// A suffix step holds the set on the lane.
     stepping: bool,
     /// The signals of the last suffix step that returned them. `due` is `None` until a step returns them, and after a
@@ -631,6 +639,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             wrote: Vec::new(),
             quarantine: Gauge::Unavailable,
             step_at: 0,
+            need_at: 0,
+            suffix_seen: 0,
+            step_from: None,
+            #[cfg(test)]
+            period_only: false,
             stepping: false,
             due: None,
             #[cfg(test)]
@@ -741,6 +754,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         {
             self.publish(owner, now, true);
             return Some(exit);
+        }
+        if self.open == Open::Opened && self.suffix_moved(now) && !self.roll_sealed() {
+            self.step(owner, now);
         }
         // The pass takes the set before the step on a turn both need it, so a step period at or below a lane round
         // trip still leaves the pass its turns. A pass that ends the tenure ends the turn.
@@ -952,6 +968,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 owner.lane_lost(lost);
                 let ended = write_withdrew(owner, &stepped, now);
                 self.stepped(possible, stepped, due);
+                if lost.sample > 0 {
+                    self.need_at = 0;
+                }
                 if ended {
                     return Some(Exit::Rerun(Rerun::Withdrawn));
                 }
@@ -1555,6 +1574,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// Submits the step period's suffix step once the open finished, when the duties' read names a checkpoint and the
     /// lane is idle, so the step is the lane's one outstanding job and the set is on the owner thread. A capture
     /// pass's encode leaves the set here, so a step goes out while the helpers encode.
+    /// A step is due at `step_at`, or earlier when both [`Duties::suffix_moved`] and [`Duties::needed`] return `true`.
     /// Steps end once the owner is closed to writes ([`closed_to_writes`]); a withdrawn owner keeps polling its views.
     #[inline(never)]
     fn step<'a, D: Disk, T: Datagrams<'a>>(
@@ -1562,7 +1582,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         owner: &Owner<'_, 'a, '_, P, D, T>,
         now: u64,
     ) {
-        if self.open != Open::Opened || self.lane.outstanding() > 0 || now < self.step_at {
+        if self.open != Open::Opened || self.lane.outstanding() > 0 {
             return;
         }
         let named = self
@@ -1572,6 +1592,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let Some(read) = named.filter(|_| !closed_to_writes(owner)).cloned() else {
             return;
         };
+        let early = now < self.step_at;
+        if early && !self.needed() {
+            return;
+        }
+        self.step_from = Some((read.version(), early));
         let job = Job::Step {
             possible: self.take_set(),
             read,
@@ -1585,12 +1610,43 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             .expect("the duties hold one shard-record job outstanding");
     }
 
+    /// `suffix_moved` gates early calls to [`Duties::needed`].
+    fn suffix_moved(&self, now: u64) -> bool {
+        #[cfg(test)]
+        if self.period_only {
+            return false;
+        }
+        now >= self.need_at
+            && now < self.step_at
+            && self.lane.outstanding() == 0
+            && self.lane.storage().suffix_stamp() != self.suffix_seen
+    }
+
+    /// Returns `true` when a suffix step can give the appender room by extending the reserved end or certifying the
+    /// durable prefix. When the sample finds no work, `needed` stores the suffix stamp it read before sampling. If
+    /// the capture mutex is busy, `needed` returns `false` and preserves `suffix_seen`, so the same stamp remains
+    /// eligible for a retry.
+    fn needed(&mut self) -> bool {
+        let storage = self.lane.storage();
+        let stamp = storage.suffix_stamp();
+        let SuffixBounds { step, margin, .. } = self.bounds;
+        let needed = storage.with_suffix_counted(|log| {
+            log.extension(step, margin).is_some() || log.certification_due(margin)
+        });
+        if !matches!(needed, Ok(true) | Err(CaptureError::Unavailable)) {
+            self.suffix_seen = stamp;
+        }
+        needed == Ok(true)
+    }
+
     /// Adopts a step's completion. A store error may follow a request that committed, so the next view's read of
     /// this tenure replaces the duties' read; a tenure mismatch stops the duties' shard-record writes, as it stops the
     /// open. A due publication holds a capture start due until a Publish commits; duties with no capture policy
     /// cannot publish, so for them, as for a due handoff, it sets [`Duties::roll_due`]. The flag marks the bound for
     /// duties of every build; the roll then starts only for duties with a capture policy and a roll cap (ROLL-START).
     /// `WriteRefused::Layout` and `WriteRefused::Tenure` both end job submission for the open.
+    /// A refused step or an early step that preserves the version defers the next early step until `step_at`, unless
+    /// `lost.sample > 0` clears the delay.
     fn stepped(
         &mut self,
         possible: PossiblyNamed,
@@ -1599,6 +1655,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     ) {
         (self.writing, self.stepping) = (false, false);
         self.returned(possible);
+        let (from, early) = self.step_from.take().unzip();
+        let wrote = matches!(&stepped, Ok(read) if Some(read.version()) != from);
+        self.need_at = match stepped.is_err() || (early == Some(true) && !wrote) {
+            true => self.step_at,
+            false => 0,
+        };
         #[cfg(test)]
         {
             self.step_refusal = stepped.as_ref().err().copied();
@@ -1730,6 +1792,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// When the lane thread panicked outside its job containment.
     pub fn end(self) -> crate::storage::store::Client<S, L> {
         self.lane.end()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inline_lane(&mut self) -> &mut super::lane::Inline<'l, S, L, P> {
+        self.lane.inline_mut()
     }
 }
 

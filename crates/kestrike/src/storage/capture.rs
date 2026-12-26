@@ -345,6 +345,7 @@ impl Pool {
     pub(super) fn suffix_wake(&self, log: &super::recovery::suffix::SuffixLog) {
         let due = log.due().unwrap_or(u64::MAX);
         self.suffix_due.store(due, Ordering::Relaxed);
+        self.suffix_stamp.store(log.ends_stamp(), Ordering::Relaxed);
     }
     /// The extent rows `slot` holds, from its record's locator, which a slot keeps from its claim to its return.
     pub(super) fn capture_rows(&self, slot: usize) -> u64 {
@@ -852,6 +853,13 @@ impl<P: Platform> Storage<P> {
         let pool = self.live_pool()?;
         let capture = pool.capture_lock().ok()?;
         capture.suffix.backlog(|| self.platform.now_ticks())
+    }
+
+    /// `suffix_stamp` reads the published `log.ends_stamp()` with a relaxed atomic load and returns `0` during
+    /// finalization.
+    pub(crate) fn suffix_stamp(&self) -> u64 {
+        self.live_pool()
+            .map_or(0, |pool| pool.suffix_stamp.load(Ordering::Relaxed))
     }
     /// Ends pass `counter`, abandoned or complete, then calls `policy.finished()` so its triggers can start the next pass.
     ///

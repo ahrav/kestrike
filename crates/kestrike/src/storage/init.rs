@@ -635,6 +635,7 @@ pub(crate) fn initialize<P: Platform>(
         insert_step: std::sync::atomic::AtomicU64::new(0),
         suffix_tail: std::sync::atomic::AtomicU64::new(0),
         suffix_due: std::sync::atomic::AtomicU64::new(u64::MAX),
+        suffix_stamp: std::sync::atomic::AtomicU64::new(0),
         capture_epoch: std::sync::atomic::AtomicU64::new(0),
         capture_lost: AtomicUsize::new(0),
         control: Mapping::empty(Region::Control),

@@ -1810,10 +1810,10 @@ fn two_seeded_handoff_cycles_hold_every_acknowledged_mutation_across_both_hosts(
 
 const PINNED: [&str; 3] = [
     "handoff: seed 1 cycles 3: every tenure after a planned exit held every acknowledged mutation; transfers 2; \
-     restarts 1; fills 17; removals 18; checks 48; identity 22afafdaa1147ba3",
+     restarts 1; fills 17; removals 17; checks 48; identity ba0828197cb13728",
     "handoff: seed 2 cycles 3: every tenure after a planned exit held every acknowledged mutation; transfers 2; \
      restarts 1; fills 17; removals 16; checks 48; identity 18d6abeadd88cb80",
-    "handoff: 2 seeds of 3 planned exits; transfers 4; restarts 2; fills 34; removals 34; checks 96",
+    "handoff: 2 seeds of 3 planned exits; transfers 4; restarts 2; fills 34; removals 33; checks 96",
 ];
 
 /// Control for the cycles' serve comparison. Before cycle 2 of seed 2 the earlier tenures have invalidated the warm
@@ -1865,7 +1865,7 @@ fn control_a_mutation_after_the_seal_fails_the_cycles_cut_check_at_the_first_tra
     .expect_err("a mutation after the seal moved the durable end past the certified one");
     assert_eq!(
         failure,
-        "seed 1 cycle 0: the roll withdrew at durable end 35 over a record certifying 29"
+        "seed 1 cycle 0: the roll withdrew at durable end 34 over a record certifying 29"
     );
 }
 
