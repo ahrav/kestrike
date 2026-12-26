@@ -395,7 +395,10 @@ wait. Behind the bind, ahead of a refusal's line and beside a `bound`
 line, the tool prints `identity: asked again what=<cause> count=<n>` on
 standard error, once for each check it made again, with the cause that
 ended the check before it, where `<n>` counts them through the run;
-the exit status is the bind's.
+the exit status is the bind's. From ahead of its first check a bind or
+a release ignores a hangup, `SIGINT` and `SIGTERM`, so it ends by its
+own outcome, also behind a lost session, and a kill alone ends it
+sooner.
 A reading that has no answer refuses the bind before any driver write,
 and the tool prints `identity: unverifiable what=<label>` with the
 label of the reading's cause. The list of labels is closed, and of a
@@ -978,7 +981,7 @@ the next run with the option meets such a record again. A refused bind
 that kept a record of its own, as `Unrestored` does, keeps it. Where
 the look at the record's name or that write fails, the tool prints
 `mappings failed: <error>; device now <device>` in the place of the
-bind's refusal. A run that a signal or a power cut ends leaves the
+bind's refusal. A run that a kill or a power cut ends leaves the
 record of the earlier boot or the record of its own bind, which the next
 boot reads as one of an earlier boot, but for one moment: between the
 removal of a refused bind's record and the write of the earlier one a

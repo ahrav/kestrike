@@ -20,8 +20,9 @@ Description=Kestrike bind of the cache devices that the record of the earlier bo
 Wants=network-online.target
 After=network-online.target systemd-modules-load.service
 RequiresMountsFor=/var/lib/kestrike /etc/kestrike
-# Four starts in all. The interval exceeds four runs of TimeoutStartSec= with RestartSec= behind each.
-StartLimitIntervalSec=7500
+# Four starts in all. The interval exceeds four runs of TimeoutStartSec= and TimeoutStopSec=, with RestartSec=
+# behind each.
+StartLimitIntervalSec=8000
 StartLimitBurst=4
 # A stop or a restart of this unit stops each unit that names it in Requisite=, so it takes neither by hand.
 RefuseManualStop=yes
@@ -36,7 +37,10 @@ ExecStart=/usr/local/bin/kestrike-bind --earlier-boot --wc-manifest ${KESTRIKE_B
 Restart=on-failure
 RestartPreventExitStatus=2
 RestartSec=60
+# kestrike-bind ignores SIGTERM from ahead of its first check, so a run that passes TimeoutStartSec= ends by
+# SIGKILL once TimeoutStopSec= has passed as well.
 TimeoutStartSec=1800
+TimeoutStopSec=90
 
 [Install]
 WantedBy=multi-user.target

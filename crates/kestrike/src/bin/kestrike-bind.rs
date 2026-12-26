@@ -1383,6 +1383,15 @@ fn ignored(signal: libc::c_int) -> std::io::Result<()> {
     }
 }
 
+/// Ignores `SIGHUP`, `SIGINT` and `SIGTERM` for the rest of the process, so a bind or a release that began ends by
+/// its own outcome, also behind a lost session. A bind ended between its record and its driver write leaves a
+/// record that names a controller still on `nvme`, and the next bind refuses for that record.
+fn outlast_signals() {
+    for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
+        let _ = ignored(signal);
+    }
+}
+
 fn one_pipe() -> bool {
     use std::os::fd::AsFd as _;
     use std::os::unix::fs::FileTypeExt as _;
@@ -1637,6 +1646,7 @@ fn main() -> ExitCode {
     let mut asked = Vec::new();
     let (result, kept) = match &arguments.action {
         Action::Release => {
+            outlast_signals();
             let (released, kept) = binder.release_kept(&arguments.others);
             (released.map(verdict), kept)
         }
@@ -1684,6 +1694,7 @@ fn main() -> ExitCode {
                 wc: manifest,
                 others: &arguments.others,
             };
+            outlast_signals();
             if arguments.earlier_boot {
                 let (bound, kept, read, again) = binder.bind_earlier(&request);
                 classes = read;
@@ -2027,8 +2038,10 @@ mod tests {
         let burst = seconds(unit, "Unit", "StartLimitBurst")?;
         let interval = seconds(unit, "Unit", "StartLimitIntervalSec")?;
         let run = seconds(unit, "Service", "TimeoutStartSec")?;
+        let kill = seconds(unit, "Service", "TimeoutStopSec")?;
         let pause = seconds(unit, "Service", "RestartSec")?;
-        let span = (run.checked_add(pause))
+        let span = (run.checked_add(kill))
+            .and_then(|ended| ended.checked_add(pause))
             .and_then(|each| each.checked_mul(burst))
             .ok_or("the starts' span overflows")?;
         Ok(burst > 0 && run > 0 && interval > span)
@@ -2043,15 +2056,22 @@ mod tests {
             unit_setting(UNIT, "Service", "RestartPreventExitStatus"),
             Ok("2")
         );
-        let shorter = UNIT.replace("StartLimitIntervalSec=7500", "StartLimitIntervalSec=7440");
+        let shorter = UNIT.replace("StartLimitIntervalSec=8000", "StartLimitIntervalSec=7800");
+        assert_ne!(shorter, UNIT);
         assert_eq!(start_limit_holds(&shorter), Ok(false));
         let moved = UNIT
             .replace("StartLimitBurst=4\n", "")
             .replace("RestartSec=60\n", "RestartSec=60\nStartLimitBurst=4\n");
         assert_ne!(moved, UNIT);
         assert!(start_limit_holds(&moved).is_err());
-        let unbounded = UNIT.replace("TimeoutStartSec=1800", "TimeoutStartSec=infinity");
-        assert!(start_limit_holds(&unbounded).is_err());
+        for bound in ["TimeoutStartSec=1800", "TimeoutStopSec=90"] {
+            let (name, _) = bound.split_once('=').unwrap();
+            let unbounded = UNIT.replace(bound, &format!("{name}=infinity"));
+            assert_ne!(unbounded, UNIT);
+            assert!(start_limit_holds(&unbounded).is_err(), "{name}");
+            let absent = UNIT.replace(&format!("{bound}\n"), "");
+            assert!(start_limit_holds(&absent).is_err(), "{name}");
+        }
     }
 
     #[test]
@@ -5162,6 +5182,31 @@ mod tests {
         assert_eq!(status.code(), Some(0), "{OBSERVED}: {status}: {stdout}");
         assert!(stdout.contains("released\n"), "{stdout}");
         assert_eq!(length, LIMIT, "the file at its limit took no byte");
+    }
+
+    /// The child sets each of the three signals to its default disposition, which ends a process, and sends each to
+    /// itself behind [`outlast_signals`] and ahead of its verdict.
+    #[test]
+    fn a_hangup_an_interrupt_and_a_termination_leave_the_verdict_and_the_exit_status() {
+        const SIGNALS: [libc::c_int; 3] = [libc::SIGHUP, libc::SIGINT, libc::SIGTERM];
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            // SAFETY: `SIG_DFL` selects the kernel's default disposition, and each call changes the disposition of one
+            // signal of this process.
+            let ready = (SIGNALS.into_iter())
+                .all(|signal| unsafe { libc::signal(signal, libc::SIG_DFL) } != libc::SIG_ERR);
+            assert!(ready, "premise: each signal at its default disposition");
+            outlast_signals();
+            for signal in SIGNALS {
+                // SAFETY: sends one signal to this process and touches no memory.
+                assert_eq!(unsafe { libc::kill(libc::getpid(), signal) }, 0);
+            }
+            released_in_the_child();
+        }
+        let id =
+            "tests::a_hangup_an_interrupt_and_a_termination_leave_the_verdict_and_the_exit_status";
+        let (status, stdout) = child(id, "signals", std::process::Stdio::null());
+        assert_eq!(status.code(), Some(0), "{OBSERVED}: {status}: {stdout}");
+        assert!(stdout.contains("released\n"), "{stdout}");
     }
 
     /// Keeping `reader` open and idle makes a blocking write to the full pipe wait for space.

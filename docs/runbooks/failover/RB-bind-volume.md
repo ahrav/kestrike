@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 52 |
+| Revision | 53 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation. |
@@ -432,17 +432,18 @@ prints the lines of step 3's Expected invariant, each `driver:` line ending in `
   or outside its grammar, and the unit made no further start. Correct the file, and start the unit by hand as
   below.
 - A journal line `start operation timed out. Terminating.`: a run passed the unit's 1,800 seconds, the service
-  manager ended it with `SIGTERM`, and the unit starts again as behind a refusal. A run that was ended ahead of
-  its record leaves the record of the earlier boot, and the next start binds over it. A run that was ended
+  manager sent it `SIGTERM`, which the tool ignores, and killed it 90 seconds later where it still ran
+  (`TimeoutStopSec=90`). The unit then starts again as behind a refusal. A run that was killed ahead of its
+  record leaves the record of the earlier boot, and the next start binds over it. A run that was killed
   behind its record leaves a record of this boot, and each later start refuses with `EarlierRecord(ThisBoot)`:
-  the ended run is a bind that ended with no line, and step 3's item on that end holds, with its escalation.
+  the killed run is a bind that ended with no line, and step 3's item on that end holds, with its escalation.
 - `ActiveState=failed` behind runs that exited 1: no run exited 0, and no unit that names this one in
   `Requisite=` started. Route by the first line of the last run in the journal:
   - `Mappings(Io(..))` with the cause line `the state directory <directory> holds no record named mappings`:
     nothing licenses a bind at this boot. The directory was never bound, a release removed its record, or a run
     was cut in the moment `kestrike-bind --help` states. The bind is step 3, an operator's act.
   - `EarlierRecord(ThisBoot)`: the record is of this boot, as behind a bind by hand in this boot, behind a run
-    of this boot that was ended behind its record, or behind a run that ended `Unrestored`. The run left the
+    of this boot that was killed behind its record, or behind a run that ended `Unrestored`. The run left the
     record and the devices as they stood. Make step 3's read of the record and its devices. Where it prints the
     Expected invariant's lines, the bind of this boot stands and nothing is due; otherwise the escalation of
     step 3's item on `AlreadyBound` holds. Run no bind and no release on this refusal. The unit stays `failed`
@@ -983,8 +984,9 @@ statements, and what does not:
   that named it in `Requires=` beside the same `WantedBy=` left it 2 starts, in 5 runs where every run exited 1
   and in 4 runs with the exits 1, 1 and 0, in which the run that exits 0 never started. A unit that named it in
   `After=` alone started behind a run that exited 1, in 1 run. Exit 2 made 1 start, a stop and a restart by hand
-  were refused, a second start of the active unit ran nothing, and a run past `TimeoutStartSec=` was ended and
-  followed by a new start, each in 1 run. A stop of the unit, admitted once its file was moved away, stopped the
+  were refused, and a second start of the active unit ran nothing, each in 1 run. A run that ignored `SIGTERM`
+  past `TimeoutStartSec=` was killed once `TimeoutStopSec=` had passed as well, and a new start followed it, in
+  1 run. A stop of the unit, admitted once its file was moved away, stopped the
   unit that named it in `Requisite=`, in 1 run. `systemd-analyze verify` printed no line on the unit, in a root
   that held that host's own units and an executable at the tool's path. No run shows the system's service
   manager at a boot, the order against a host's mounts, modules and network, or a bind.
@@ -1001,8 +1003,9 @@ statements, and what does not:
   `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids {volume_id} --query 'Volumes[0].[VolumeType,MultiAttachEnabled]' --output text`.
   Then, as root on `{bind_host}`, run the block under these fields. Run steps 1 to 3 in one root shell of a terminal
   session that outlives the operator's connection, such as a window of a terminal multiplexer: the blocks keep their
-  names in that shell for steps 2 and 3, and a hangup ends the tool of step 3, which sets no handler for it, between
-  its device writes. The first block finds the controller whose serial is `{volume_id}` without its hyphen, as the
+  names in that shell for steps 2 and 3, and a lost connection takes the tool's lines with it. The tool of step 3
+  ignores a hangup, SIGINT and SIGTERM from ahead of its first check, so behind a lost connection it goes on to its
+  own outcome, and a kill alone ends it between its device writes. The first block finds the controller whose serial is `{volume_id}` without its hyphen, as the
   tool does (`Host::resolve` in `bind/identity.rs`), and keeps its name, its namespace's name and its PCI address in
   `ctrl`, `ns` and `bdf` for steps 2 and 3. Behind the controller's line it prints one line for the namespace, each
   of its partitions and each of the two character devices, the controller's and the namespace's, with its name, its
@@ -1767,8 +1770,8 @@ What the read does not see:
     process, start no new bind and no release, keep the services stopped, take the Timeout's read and escalate to
     `{escalation_owner}` with its output, the tool's output and the time waited. Where the tool returns behind the
     escalation, give its output and exit status to `{escalation_owner}`, who rules on the item that follows.
-  - A bind ended with no line, as one that a signal or a lost session ended, or returned with no line of the tool
-    and an exit status above 128, as a kill or a hangup leaves: its record can stand with the controller still on
+  - A bind ended with no line, as one that a kill ended or whose lines a lost session took, or returned with no line
+    of the tool and an exit status above 128, as a kill leaves: its record can stand with the controller still on
     `nvme`, and a new bind then refuses for that record. A tool ended between its device writes can leave
     `driver_override` written, the controller unbound, or the block size set, though not every end leaves a size
     set, and a size left set beside another open file is read through by each later open and left (What has been

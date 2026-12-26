@@ -142,6 +142,7 @@ pub(crate) mod ended;
 pub(crate) mod faults;
 pub(crate) mod handoff;
 pub(crate) mod handoff_faults;
+pub(crate) mod held_attach;
 pub(crate) mod hosts;
 pub(crate) mod oracles;
 pub(crate) mod owners;
@@ -168,6 +169,10 @@ mod ended_tests;
 mod fallback_tests;
 #[cfg(test)]
 mod handoff_tests;
+#[cfg(test)]
+mod held_attach_tests;
+#[cfg(test)]
+mod hold_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
@@ -2521,6 +2526,7 @@ type SharedRuns = Vec<(Config, Arc<std::sync::OnceLock<Result<Report, Stopped>>>
 #[cfg(test)]
 pub(crate) fn run_shared(config: &Config) -> Result<Report, Stopped> {
     refuse_armed_controls();
+    held_attach::refuse_armed("a shared run");
     let seeded = volumes::SEEDED.get();
     assert!(
         seeded.is_none(),
@@ -2553,6 +2559,8 @@ pub(crate) fn run_shared(config: &Config) -> Result<Report, Stopped> {
 ///
 /// As `play_within` states.
 pub(crate) fn replay(config: &Config, recording: &Recording) -> Result<Report, Stopped> {
+    #[cfg(test)]
+    held_attach::refuse_armed("a replay");
     let replayed = config.identity();
     if replayed != recording.identity {
         let recorded = recording.identity.clone();
@@ -4247,6 +4255,8 @@ struct Fleet<'c> {
     /// version counts a retirement alone, and a loop refuses a listing that changed at an unchanged version
     /// (`Directory::succeeds`).
     draining: Vec<u64>,
+    /// `Some((start, Some(end)))` holds for rounds `start..end`; `Some((start, None))` holds for rounds `start..`.
+    zone_hold: Option<(u64, Option<u64>)>,
     /// The cells whose tenures' serving duties are built with no capture policy and no roll cap, a build no deployed
     /// host has: such a tenure publishes no checkpoint and starts no roll at its bound. Empty unless a case that
     /// needs such an owner names its cell.
@@ -4507,6 +4517,7 @@ impl<'c> Fleet<'c> {
             held_rerun_rounds: None,
             capturing: Vec::new(),
             draining: Vec::new(),
+            zone_hold: None,
             plain,
             also_invalidated: Vec::new(),
             horizon: hosts::HORIZON_ROUNDS,
@@ -5111,11 +5122,13 @@ impl<'c> Fleet<'c> {
         if self.repairs() {
             self.reconcile_round();
         }
+        self.stall_land();
         self.publish_listings();
         self.advance_clocks(live);
         if self.config.scenario.serving() {
             self.serving_round(live);
         }
+        self.stall_watch(live);
         self.ended_round(live);
         self.device_errors(live);
         for (slot, serving) in live.iter_mut().enumerate() {

@@ -7,7 +7,7 @@
    "in": [
     "\nRequiresMountsFor=/var/lib/kestrike /etc/kestrike\n",
     "\nAfter=network-online.target systemd-modules-load.service\n",
-    "\nStartLimitIntervalSec=7500\n",
+    "\nStartLimitIntervalSec=8000\n",
     "\nStartLimitBurst=4\n",
     "\nRefuseManualStop=yes\n",
     "\nType=oneshot\n",
@@ -18,6 +18,7 @@
     "\nRestartPreventExitStatus=2\n",
     "\nRestartSec=60\n",
     "\nTimeoutStartSec=1800\n",
+    "\nTimeoutStopSec=90\n",
     "names this unit in Requisite= and After=",
     "WantedBy=kestrike-bind.service"
    ]
@@ -35,7 +36,7 @@
     "the unit starts again 60 seconds behind it",
     "four starts in all",
     "`ExecMainStatus=2`: the tool refused its command line",
-    "a run passed the unit's 1,800 seconds",
+    "a run passed the unit's 1,800 seconds, the service manager sent it `SIGTERM`, which the tool ignores, and killed it 90 seconds later",
     "The unit refuses `systemctl stop` and `systemctl restart` (`RefuseManualStop=yes`)"
    ]
   },
@@ -44,7 +45,7 @@
    "document": "docs/DECISIONS.md",
    "region": [],
    "in": [
-    "(`Restart=on-failure`, `RestartSec=60`, and `StartLimitBurst=4` inside `StartLimitIntervalSec=7500`, which exceeds four runs of `TimeoutStartSec=1800` with their pauses)",
+    "(`Restart=on-failure`, `RestartSec=60`, and `StartLimitBurst=4` inside `StartLimitIntervalSec=8000`, which exceeds four runs of `TimeoutStartSec=1800` and `TimeoutStopSec=90` with their pauses)",
     "takes no restart (`RestartPreventExitStatus=2`)",
     "The unit refuses a stop and a restart by hand (`RefuseManualStop=yes`)",
     "names it in `Requisite=` and `After=` and holds `WantedBy=kestrike-bind.service`"
