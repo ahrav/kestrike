@@ -141,7 +141,7 @@ fn the_usage_text_and_the_statuses_are_one_table() {
     }
 }
 
-fn words(words: &[&str]) -> Vec<OsString> {
+pub(crate) fn words(words: &[&str]) -> Vec<OsString> {
     words.iter().map(OsString::from).collect()
 }
 
@@ -422,7 +422,7 @@ fn changed(config: &Path, name: &str, from: &str, to: &str) -> PathBuf {
     path
 }
 
-fn removed(dirs: [PathBuf; 2]) {
+pub(crate) fn removed(dirs: [PathBuf; 2]) {
     for dir in dirs {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
@@ -437,7 +437,7 @@ const UNSTARTED: &str = "kestrike-owner: run: the assignment: ";
 /// whose `put` line grants a principal that is no client of it, a configuration that stands under a record's
 /// staging name in its own state directory, and a configuration whose port the wire's constructor refuses
 /// each end the run with status 2 and one line, the refusal. The grant and the place are refused by the
-/// admission the lab's other two words pass (`lab_provision`), in its words. Each refused run stands with no
+/// admission the lab's other words pass (`lab_provision`), in its words. Each refused run stands with no
 /// owner lock held and no lock file in the state directory and leaves every entry of the two directories as
 /// it stood, so a run that takes the lock ahead of a refusal, the plan's among them, leaves the lock's file
 /// and fails the case; a run that takes it over the configuration at the staging name also has the lock's
@@ -1717,9 +1717,9 @@ const UNPROTECTED_CASE: &str = "run::tests::a_lab_word_answered_under_a_file_siz
 
 /// The standard stream `stream` of this process as `target` until the guard drops, which puts the process's
 /// own back.
-struct Swapped(OwnedFd, i32);
+pub(crate) struct Swapped(OwnedFd, i32);
 
-fn swapped(target: BorrowedFd<'_>, stream: BorrowedFd<'_>) -> Swapped {
+pub(crate) fn swapped(target: BorrowedFd<'_>, stream: BorrowedFd<'_>) -> Swapped {
     let own = stream.try_clone_to_owned();
     let own = own.expect("the standard stream duplicates");
     let stream = stream.as_raw_fd();
@@ -1744,7 +1744,7 @@ fn open_line() -> String {
 }
 
 /// Fills `pipe` until it takes not one byte more, and leaves it blocking, as it stood.
-fn filled(pipe: &io::PipeWriter) {
+pub(crate) fn filled(pipe: &io::PipeWriter) {
     let fd = pipe.as_raw_fd();
     // SAFETY: `fd` is the open descriptor of `pipe`, and each call reads or sets its status flags alone.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
@@ -1772,7 +1772,7 @@ fn filled(pipe: &io::PipeWriter) {
 /// What the handoffs of a child wrote to `said`, the reading end of the pipe that stood as the child's
 /// standard error while they were made: every writing end but the drain thread's is closed, and that
 /// thread closed its own at its end.
-fn heard(mut said: io::PipeReader) -> String {
+pub(crate) fn heard(mut said: io::PipeReader) -> String {
     let mut text = String::new();
     let read = said.read_to_string(&mut text);
     read.expect("standard error's lines are text");
@@ -1837,7 +1837,7 @@ fn piped() {
 
 /// A new regular file that holds one line, with the soft file size limit of this one-case child set to the
 /// file's size: a write that would grow it is refused. Returns its path, the file and that size.
-fn file_at_its_limit(tag: &str) -> (PathBuf, std::fs::File, u64) {
+pub(crate) fn file_at_its_limit(tag: &str) -> (PathBuf, std::fs::File, u64) {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
@@ -1897,15 +1897,10 @@ fn limited() {
     std::fs::remove_file(&path).expect("the case's file is removed");
 }
 
-/// A lab build's answer, as `main` gives it, in a child that starts with the default action for a write at the
-/// file size limit and with that signal open on its thread, whatever action and mask it inherited, and whose
-/// standard error is a regular file at its soft size limit. The child answers `run` and then `reset`, each
-/// with no further word. Each answer writes the lab line and then the word's usage with the status of a
-/// refused command line, and each write meets the limit: behind the answer's first act, which sets the write
-/// signals ignored, each fails as a write, the file keeps its size, and each word's status stands.
-fn unprotected() {
-    // An ignored signal stays ignored across the start of a process, and a blocked one stays blocked on the
-    // thread that runs the case, so the child sets the default action and opens the signal on its thread.
+/// Gives a write at the file size limit its signal's default action in this one-case child and opens that
+/// signal on the calling thread, whatever action and mask the child inherited: an ignored signal stays
+/// ignored across the start of a process, and a blocked one stays blocked on the thread that runs the case.
+pub(crate) fn exposed_to_the_size_signal() {
     // SAFETY: sets one signal's action for this one-case child, which holds no handler of its own.
     let unset = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_DFL) };
     assert_ne!(unset, libc::SIG_ERR, "the signal's default action is set");
@@ -1918,6 +1913,16 @@ fn unprotected() {
         libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut())
     };
     assert_eq!(opened, 0, "`SIGXFSZ` is open on the case's thread");
+}
+
+/// A lab build's answer, as `main` gives it, in a child that starts with the default action for a write at the
+/// file size limit and with that signal open on its thread, whatever action and mask it inherited, and whose
+/// standard error is a regular file at its soft size limit. The child answers `run` and then `reset`, each
+/// with no further word. Each answer writes the lab line and then the word's usage with the status of a
+/// refused command line, and each write meets the limit: behind the answer's first act, which sets the write
+/// signals ignored, each fails as a write, the file keeps its size, and each word's status stands.
+fn unprotected() {
+    exposed_to_the_size_signal();
     let (path, file, size) = file_at_its_limit("answer");
     let answers = {
         let _filed = swapped(file.as_fd(), io::stderr().as_fd());
@@ -1936,7 +1941,7 @@ fn unprotected() {
 }
 
 /// Starts a child of this target while no case holds an owner lock.
-fn alone(launch: &mut Launch) -> io::Result<Launched> {
+pub(crate) fn alone(launch: &mut Launch) -> io::Result<Launched> {
     let _alone = spawning();
     launch.spawn()
 }
@@ -2138,7 +2143,7 @@ fn a_stop_request_inside_the_run_s_end_ends_no_process_and_the_run_returns_its_s
 
 /// A lab word answered in a process that set no signal's action, with its standard error a regular file at
 /// its soft size limit, ends with the word's own status and on no signal: the binary sets the write signals
-/// ignored ahead of its lab line and of all three lab words, so the write of the lab line and the write of
+/// ignored ahead of its lab line and of all five lab words, so the write of the lab line and the write of
 /// each word's usage fail as writes ([`unprotected`]). A child the signal ended is credited with nothing and
 /// fails the case, and so ends a child whose answer writes the lab line ahead of the signals' setting. The
 /// child answers `run` and `reset` through the binary's entry and fails on the status it requires of each:

@@ -76,9 +76,7 @@
 //! charge: the start's budget also carries the arena's backing, the attach's arrays and command table, the
 //! endpoint's table and the warm attach's terms beside the 136 bytes an entry. The term the plan does not bound
 //! is the copy of the shard's coverage, which follows from the shard's pages: the plan holds no page count, so
-//! nothing holds that copy to the room the other charges leave. Where that copy takes the charge past the
-//! start's budget, the attach refuses ahead of its claim of the volume, so no load runs that could drop the
-//! checkpoint; that start ends as a fault, and so does each later start that finds the same charge.
+//! nothing holds that copy to the room the other charges leave.
 //!
 //! The plan builds no sequence arena, so the storage holds objects of one extent: the duties refuse a capture
 //! policy over a storage that carries one, and a tenure that captures is what a warm restart needs. The
@@ -97,16 +95,22 @@
 //! The layout holds four checkpoint slots for every sizing, one above the format's least, and the records' rule
 //! for a created volume holds it on the configuration's volume: a sizing on which four do not fit is refused,
 //! and none plans with three. A tenure publishes each checkpoint into a slot it has not named before, so a
-//! tenure publishes four at the most. A pass is due 60 seconds behind the last pass's start, whether or not the
-//! tenure changed anything since, for a publication the suffix asks, and where a roll asks its start; the policy
+//! tenure publishes four at the most. The capture policy has a 60-second ceiling. A pass is also due when the
+//! suffix requests publication, when a cold open owes one, or a roll requests a pass; the policy
 //! holds a pass to the storage's slot count and its side list to the entries the index admits. A pass that writes
 //! a unit of its stage spends its slot, whether or not it publishes, and one that ends ahead of its first unit
-//! write spends none. An idle tenure that owes no publication at its open therefore spends its slots in four
-//! ceilings, and the start its fifth ceiling brings is refused for want of a slot. A fresh tenure's suffix opens
-//! behind its first publication, so a restart ahead of that opens cold, with none of the tenure's objects, and a
-//! change that lands inside its first pass ends that pass unpublished: ahead of the pass's first unit write it
-//! spends no slot, which puts the first publication at the second ceiling and, under a steady load, the refused
-//! start at the sixth. From the refused start the tenure's roll is due. A roll starts where the duties'
+//! write spends none. A fresh tenure owes its first
+//! publication from its open, whatever the ceiling (`Duties::settle`): its first pass starts at the open, and the
+//! ceiling places each later pass. Its suffix opens behind that first publication, so a restart ahead of it opens
+//! cold, with none of the tenure's objects. A change that lands inside the pass at the open ends that pass
+//! unpublished. Where it lands ahead of the pass's first unit write, no slot is spent, and the retry starts one
+//! view period behind that pass's end, since the ceiling is longer. Where it lands behind a unit write the slot
+//! is spent, and the retry waits for the ceiling, as it does behind every pass at the open that wrote a unit and
+//! did not publish: a failed unit, a refused Publish and a Publish the store did not answer spend the tenure's
+//! slots one ceiling apart, but for a start that a planned exit asks, which that wait does not hold. Either
+//! retry holds the closed log required while it runs, and from its proof on until a Publish commits and the
+//! open runs again. The tenure's passes are bounded by its slots (`SLOTS`): a start that finds none free is
+//! refused. From the refused start the tenure's roll is due. A roll starts where the duties'
 //! conditions of its start hold, among them a standby that the shard record names and, in that record, a suffix
 //! of the tenure, but for two states the roll's start names: a Publish at the bound dropped it, or the log
 //! stayed closed since the open. A roll that starts is the planned restart that ends the tenure, and the roll
@@ -302,8 +306,7 @@ const RECEIVE: (u32, u32) = (1024, 600);
 /// Checkpoint slots of the volume's layout, one above the format's least. A tenure publishes into a slot it has
 /// not named before, so the count bounds a tenure's publications.
 const SLOTS: u64 = 4;
-/// The capture policy's time ceiling, in nanoseconds of the turn clock: a pass is due this long behind the last
-/// pass's start, whether or not the tenure changed anything since.
+/// The capture policy's time ceiling, in nanoseconds of the turn clock.
 const CAPTURE_CEILING_NS: u64 = 60_000_000_000;
 /// The interval between the unit writes of a capture pass, in nanoseconds.
 const CAPTURE_UNIT_NS: u64 = 100_000;
@@ -312,6 +315,9 @@ const CAPTURE_UNIT_NS: u64 = 100_000;
 const ROLL_US: u64 = 10_000_000;
 // A cap of zero is the one value the cap's constructor refuses, and with it a start would hold no roll cap.
 const _: () = assert!(ROLL_US > 0);
+/// A bound roll that a record's `Instance` or `Attached` reach admits starts at least `ROLL_LEAST_US` microseconds
+/// after the tenure opens. The least wait is 50 seconds; `CAPTURE_CEILING_NS` is 60 seconds.
+const ROLL_LEAST_US: u64 = 50_000_000;
 
 /// The command table's depth at each attach.
 pub const DEPTH: u16 = SHAPE.table_depth;
@@ -430,8 +436,9 @@ fn layout(keys: u64, largest: u64) -> Result<Layout, String> {
 /// each. The slot bound is the pool's own count, which a pass's start holds the pool to. A pass checkpoints the
 /// published objects, of which the index admits `slots`, and the side list holds an entry and a word for each
 /// of them, so the duties' rule that the side list covers a pass's snapshot holds and no removal ahead of a
-/// pass's cursor overflows it. A pass is due on the time ceiling, for a publication the suffix asks, which the
-/// duties count as the byte trigger, and where a roll asks its start. The duties feed the byte trigger no changed
+/// pass's cursor overflows it. A pass is due on the time ceiling, for a publication the suffix asks or a cold
+/// open owes, which the duties count as the byte trigger, and where a roll asks its start. The duties feed the
+/// byte trigger no changed
 /// bytes, so it stands at its type's bound. The side list covers a pass, so no pass is boosted, and the three
 /// values that size the boost's reserve bind nothing: the decision delay and the removal rate stand at the least
 /// the policy's constructor admits, and the fast interval at the paced one.
@@ -868,9 +875,10 @@ impl Plan {
             bounds: SUFFIX,
             periods,
             capture: Some((self.capture, EngineBudget::new(BUDGET))),
-            roll: Deadline::new(ROLL_US).ok(),
+            roll: Deadline::new(ROLL_US).ok().map(|cap| (cap, ROLL_LEAST_US)),
             requests: None,
             status_us: None,
+            next_start: None,
         }
     }
 

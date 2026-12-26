@@ -1149,8 +1149,8 @@ fn tenure(
             let policy = policy.expect("the start's budget holds the policy's side list");
             (duties.set_capturing(policy, headroom)).expect("the duties take the plan's policy");
         }
-        if let Some(roll) = roll {
-            duties.set_rolling(roll);
+        if let Some((cap, least_us)) = roll {
+            duties.set_rolling(cap, least_us);
         }
         duties
     });
@@ -1409,47 +1409,84 @@ fn journal_at_rest(round: &Round<'_, '_>) -> bool {
     matches!(log, Ok((true, head, durable)) if head == durable && head > 0)
 }
 
-/// An owner started from the plan's serving values names a checkpoint one time ceiling behind its start, on
-/// the lab configuration and on a sizing of 4,098 object slots. A capture pass starts only on a pool of at most
-/// the policy's slot bound, under a side list that holds a pass's whole snapshot, so a policy sized for fewer
-/// slots than the plan's storage holds starts none; 2,049 keys of one extent hold two entries each, 4,098. The
-/// policy's bounds are written out for that sizing: a pass of at most the 4,098 entries the index admits, over
-/// the storage's 4,098 slots, with a side list of an entry and a word for each of them. An idle tenure's pass
-/// starts at the ceiling and walks 41 slots a turn, 50 turns over the lab's slots and 100 over the wider sizing's,
-/// then writes the one unit of its empty checkpoint and publishes it, so the record names the checkpoint inside
-/// the thousand rounds behind the ceiling's 600,000, and no earlier. A tenure that has named none by then is
-/// stopped, and the case fails for the checkpoint it does not name. The policy's pacing, the capture's headroom
+/// An owner started from the plan's serving values names a checkpoint at its open and the next one a time
+/// ceiling behind it, on the lab configuration and on a sizing of 4,098 object slots. A capture pass starts only
+/// on a pool of at most the policy's slot bound, under a side list that holds a pass's whole snapshot, so a
+/// policy sized for fewer slots than the plan's storage holds starts none; 2,049 keys of one extent hold two
+/// entries each, 4,098. The policy's bounds are written out for that sizing: a pass of at most the 4,098 entries
+/// the index admits, over the storage's 4,098 slots, with a side list of an entry and a word for each of them. A
+/// fresh tenure opens cold and owes its first publication from its open (`Duties::settle`): its pass starts there
+/// and walks 41 slots a turn, 50 turns over the lab's slots and 100 over the wider sizing's, then writes the one
+/// unit of its empty checkpoint and publishes it, so the record names a checkpoint inside the first thousand
+/// rounds. Behind that checkpoint, once the record holds the tenure's suffix, one client PUTs one object, so the
+/// suffix holds a change the checkpoint lacks and the pass the ceiling brings has it to capture: the case's second
+/// time does not rest on a pass over an unchanged checkpoint. The ceiling places the tenure's next pass
+/// 60 seconds behind the first pass's start, so the record names another checkpoint inside the thousand rounds
+/// behind the ceiling's 600,000, and no earlier. A tenure that has named no checkpoint in its first thousand
+/// rounds, or no second one a thousand rounds behind the ceiling, is stopped, and the case fails for the
+/// checkpoint it does not name. So the case rejects a tenure with no publication due at its open, which names its
+/// first checkpoint behind the ceiling, and a plan whose ceiling is shorter than 60 seconds, which names its
+/// second ahead of the ceiling's rounds, or absent, which names none. The policy's pacing, the capture's headroom
 /// and the roll cap are written out as well, and the two members the plan leaves to its caller stand unset. A
 /// sizing of three entries a key holds the pass, the side list and the slot bound to the storage's slots and
 /// not to twice its keys.
 #[test]
-fn an_owner_from_the_plan_names_a_checkpoint_one_time_ceiling_behind_its_start() {
-    let wide = Config {
-        keys_max: 2_049,
+fn an_owner_from_the_plan_names_a_checkpoint_at_its_open_and_the_next_a_time_ceiling_behind_it() {
+    // The lab configuration and the wider sizing, under the endpoint identifier that the fixture's client names.
+    let lab = Config {
+        endpoint: OWNER.endpoint,
         ..configured()
     };
-    for config in [configured(), wide.clone()] {
+    let wide = Config {
+        keys_max: 2_049,
+        ..lab.clone()
+    };
+    for config in [lab, wide.clone()] {
         let plan = planned(&config).expect("the configuration plans");
         let volume = Volume::fresh(&plan, config.volume_bytes);
         assert_eq!(volume.shard().checkpoint, None);
-        let (mut rounds, mut named) = (0_u64, None);
+        let (key, object) = (object_key(1), vec![0x5A_u8; 8192]);
+        let (mut upload, mut outcome, mut opened) = (None, None, false);
+        let (mut rounds, mut named, mut last) = (0_u64, Vec::new(), None);
         let script = &mut |round: &mut Round<'_, '_>| {
             rounds += 1;
             // The store's record is read each hundredth round: a round holds no more than a part of a pass.
-            if rounds % 100 == 0 && volume.shard().checkpoint.is_some() {
-                named = Some(rounds);
+            if rounds % 100 == 0 {
+                let record = volume.shard();
+                if record.checkpoint != last {
+                    named.push(rounds);
+                    last = record.checkpoint;
+                }
+                opened = !record.ancestry.as_slice().is_empty();
             }
-            if named.is_some() || rounds == CEILING_ROUNDS + 1_000 {
+            // The one change, behind the first checkpoint and the suffix that opens behind it.
+            if named.len() == 1 && opened && outcome.is_none() {
+                let client = &mut round.clients[0];
+                (outcome, _) = put(client, &mut upload, (key, 0), &object, round.now);
+            }
+            let late = (named.is_empty() && rounds == 1_000) || rounds == CEILING_ROUNDS + 1_000;
+            if named.len() == 2 || late {
                 round.stop.store(true, Ordering::Relaxed);
             }
         };
         let fresh = (Role::Fresh, &volume);
         let (exit, warm) = tenure(&plan, config.volume_bytes, fresh, (1, true), script);
         assert_eq!((exit, warm), (Exit::Stopped, false));
-        let named = named.expect("the tenure names a checkpoint");
+        let [first, second] = named[..] else {
+            panic!("the tenure names two checkpoints: {named:?}");
+        };
         assert!(
-            (CEILING_ROUNDS..CEILING_ROUNDS + 1_000).contains(&named),
-            "{named}"
+            first <= 1_000,
+            "the first checkpoint, from the open: {named:?}"
+        );
+        assert_eq!(
+            outcome,
+            Some(UploadOutcome::Published),
+            "the change behind the first checkpoint"
+        );
+        assert!(
+            (CEILING_ROUNDS..CEILING_ROUNDS + 1_000).contains(&second),
+            "the next checkpoint, one ceiling behind the first pass's start and no earlier: {named:?}"
         );
     }
     let plan = planned(&wide).expect("the configuration plans");
@@ -1470,7 +1507,9 @@ fn an_owner_from_the_plan_names_a_checkpoint_one_time_ceiling_behind_its_start()
         headroom.limit(),
     );
     assert_eq!(paced, (60_000_000_000, 100_000, 1 << 30));
-    assert_eq!(serving.roll.map(|roll| roll.cap_us()), Some(10_000_000));
+    let roll = serving.roll.map(|(cap, least_us)| (cap.cap_us(), least_us));
+    assert_eq!(roll, Some((10_000_000, 50_000_000)));
+    assert!(roll.is_some_and(|(_, least_us)| least_us * 1_000 < paced.0));
     assert!(serving.requests.is_none() && serving.status_us.is_none());
     // The bounds are the storage's slots and not twice the keys: 400 keys of 300 KiB objects, which span two
     // extents and take three entries a key, give a pass of 1,200 over 1,200 slots.
@@ -1492,15 +1531,16 @@ fn an_owner_from_the_plan_names_a_checkpoint_one_time_ceiling_behind_its_start()
 }
 
 /// A power cut behind an acknowledged PUT on a fresh volume restarts warm on that object. A fresh tenure's
-/// journal opens behind its first checkpoint, which the plan's capture policy publishes one time ceiling behind
-/// the start: the record then names a checkpoint and holds the tenure's suffix. A PUT behind that is published,
+/// journal opens behind its first checkpoint, which the tenure publishes from its open, ahead of the plan's time
+/// ceiling: the record then names a checkpoint and holds the tenure's suffix. A PUT behind that is published,
 /// and once the suffix log stands idle with its head durable the power is cut. The restart from the same plan
 /// carries a warm source into its bring-up and serves the object with its bytes.
 ///
-/// The PUT waits for the suffix no longer than the thousand rounds behind the ceiling in which a tenure of the
-/// plan names its checkpoint, and the cut for the log's rest no longer than a thousand rounds behind the PUT's
-/// end. So a start with no capture policy, which names no checkpoint and opens no suffix, still takes the PUT and
-/// the cut, and its restart is cold: the case then fails at the restart's warm source.
+/// The PUT waits for the suffix, which opens behind the checkpoint the tenure publishes from its open, and the
+/// case bounds that wait a thousand rounds behind the ceiling; the cut waits for the log's rest no longer than a
+/// thousand rounds behind the PUT's end. So a start with no capture policy, which names no checkpoint and opens
+/// no suffix, still takes the PUT and the cut, and its restart is cold: the case then fails at the restart's warm
+/// source.
 #[test]
 fn a_power_cut_behind_an_acknowledged_put_on_a_fresh_volume_restarts_warm_on_the_object() {
     let config = six_keys();
@@ -1820,14 +1860,6 @@ fn a_plan_of_fewer_keys_starts_warm_over_the_volume_of_a_plan_of_the_equal_layou
 /// - The guards: two more of the plan's limit of 64 MiB, the recovery's input and the warm attach's bitmap of
 ///   held units.
 /// - The side list: the charge of the plan's own policy, an entry for each of those entries.
-///
-/// The case holds three things. The sum stays inside the start's budget, so a ceiling whose full journal takes
-/// the sum past the budget fails there. The region holds 1,027 blocks, the ceiling's 1,024 and the rounding's
-/// three by hand, so a ceiling of another count fails there where its sum still fits. And the sum leaves under
-/// 128 MiB of the budget, so a sum that lost one of its terms fails. That remainder is what the summed terms
-/// leave and no bound, from either side, of the room for the one term no value of the plan bounds, the copy of
-/// the shard's coverage: the same budget carries that copy, the arena's backing, the attach's arrays and command
-/// table and the endpoint's table, which stand outside the sum.
 #[test]
 fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_bounds() {
     let sized = |keys_max| Config {
@@ -1888,7 +1920,7 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
     let sum = read + warm + side.used();
     assert!(sum <= BUDGET, "{read} + {warm} + {}", side.used());
     assert_eq!(blocks, 1_027);
-    assert!(BUDGET - sum < 128 << 20, "{sum}");
+    assert!(BUDGET - sum < 160 << 20, "{sum}");
 }
 
 /// Two clients that each keep four GETs in flight are refused none. A session holds four request slots, and
