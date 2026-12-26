@@ -44,15 +44,29 @@ pub static DECIDED_PREEMPT: LazyLock<Vec<String>> = LazyLock::new(|| [
     r_cas("h1", 3),
     acts(&[
         "takeoverReport1(3)", "restartRecords(\"h1\")", "restartReady(4)", "restartReport1(4)", "restartBump(4)",
-        "decideAny", "reply(4)", "restartPreempt(4, false)", "restartReport2(4)",
+        "decideAny", "reply(4)", "restartPreempt(4, false)", "restartReport2(4)", "nameStandby(\"h3\")",
     ]),
-    r_end(2), acts(&["endedPreempt(\"h2\")"]),
+    fence(&["h2"]), acts(&["endedPreempt(\"h2\")"]),
 ].concat());
-/// `h2`'s stale preempt unseats `h1`. The deposing status withdraws `h1`'s attempt, and restart 5 reads the
-/// records while the decided preempt stands.
+#[rustfmt::skip]
+pub static DECIDED_ON_OWN_FENCE: LazyLock<Vec<String>> = LazyLock::new(|| [
+    acts(&[
+        "planDrain(1)", "transferStart(1)", "decideAny", "transferReply(1)", "restartRecords(\"h2\")",
+        "restartReady(2)", "restartReport1(2)", "restartBump(2)", "decideAny", "reply(2)", "restartRegister(2)",
+        "restartReread(2)", "nameStandby(\"h1\")",
+    ]),
+    r_fenced_cas(&["h2", "h3"], "h1", 3),
+    acts(&[
+        "takeoverReport1(3)", "restartRecords(\"h1\")", "restartReady(4)", "restartReport1(4)", "restartBump(4)",
+        "decideAny", "reply(4)", "restartPreempt(4, false)", "restartReport2(4)", "endedPreempt(\"h2\")",
+    ]),
+].concat());
+/// `h2`'s lineage preempt of `h1`'s key lands and unseats `h1`. The deposing status withdraws `h1`'s attempt, and
+/// restart 5 reads the records while the decided preempt stands.
 #[rustfmt::skip]
 pub static RESTART_BEHIND_DECISION: LazyLock<Vec<String>> = LazyLock::new(|| [
-    DECIDED_PREEMPT.clone(), acts(&["takeoverPreempt(2)", "statusDeposition(false)", "restartRecords(\"h1\")"]),
+    DECIDED_ON_OWN_FENCE.clone(),
+    acts(&["restartLineagePreempt(2)", "statusDeposition(false)", "restartRecords(\"h1\")"]),
 ].concat());
 pub const TO_ARM_REGISTER: [&str; 6] = [
     "restartReady(5)",

@@ -347,6 +347,7 @@ fn a_new_receipt_has_the_mode_of_a_create_under_the_calling_thread_s_umask_read_
     use std::os::unix::fs::MetadataExt;
     let id = "soak::receipt::tests::a_new_receipt_has_the_mode_of_a_create_under_the_calling_thread_s_umask_read_ahead_of_its_create";
     in_child(id, || {
+        crate::exact_child::child_only();
         // SAFETY: `umask` swaps the file mode creation mask of this one-case child alone.
         let _earlier = unsafe { libc::umask(0o022) };
         // SAFETY: `unshare` takes its flags by value. With `CLONE_FS` the calling thread gets a copy of the
@@ -2144,7 +2145,8 @@ const RECORD: &[u8] = b"the retained refusal record";
 
 /// A retained refusal record is a state record, the durable exclusion that later starts of its binding and key
 /// incarnation read: a receipt that names it is refused, the refusal names the record, and the refused open leaves
-/// the record's bytes.
+/// the record's bytes. The mark of the boot is refused the same way at its name, and so is an entry at a name a
+/// removal of the mark sets one aside under, in another ASCII case: each keeps the boot's id it holds.
 #[test]
 fn a_receipt_naming_a_retained_refusal_record_is_refused_and_the_record_survives() {
     let state = state("receipt-refusal-record");
@@ -2154,6 +2156,14 @@ fn a_receipt_naming_a_retained_refusal_record_is_refused_and_the_record_survives
         (
             other_case(REFUSAL, "AUTHORITY-Refused-"),
             &b"the cased refusal record"[..],
+        ),
+        (
+            "cell-unstopped".to_owned(),
+            &b"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"[..],
+        ),
+        (
+            "CELL-UNSTOPPED.4242.aside".to_owned(),
+            &b"f0e1d2c3-b4a5-4968-8776-5a4b3c2d1e0f"[..],
         ),
     ] {
         let record = state.join(&name);
@@ -2219,7 +2229,8 @@ fn a_receipt_naming_the_record_a_retained_refusal_wrote_is_refused_and_the_recor
 
 /// The refusal matches a record by device and inode, whatever the receipt's name: a hard link and a symbolic link
 /// named `receipt` in another directory, to a retained refusal record or to the atomic writer's staging file of
-/// one, are refused as the record's own name is, and each refusal names the file the receipt links.
+/// one, are refused as the record's own name is, and each refusal names the file the receipt links. A link to
+/// the mark of the boot, or to an entry that a removal of the mark set aside, is refused the same way.
 #[test]
 fn a_receipt_linking_a_retained_refusal_record_or_its_staging_file_is_refused() {
     let state = state("receipt-refusal-link");
@@ -2231,6 +2242,8 @@ fn a_receipt_linking_a_retained_refusal_record_or_its_staging_file_is_refused() 
         REFUSAL.to_owned(),
         format!("{REFUSAL}.tmp"),
         REFUSAL.replacen("authority", "author\u{ad}ity", 1),
+        "cell-unstopped".to_owned(),
+        "cell-unstopped.4242.aside".to_owned(),
     ] {
         let record = state.join(&name);
         for link in ["hard", "symbolic"] {
@@ -2250,7 +2263,7 @@ fn a_receipt_linking_a_retained_refusal_record_or_its_staging_file_is_refused() 
     for (link, name, refusal, kept) in results {
         assert!(
             refusal.is_some(),
-            "the soak refuses a {link} link to a retained refusal record or its staging file {name}"
+            "the soak refuses a {link} link to the record or the staging file {name}"
         );
         let refusal = refusal.unwrap();
         assert!(
@@ -2458,6 +2471,9 @@ fn reserved_names() -> Vec<String> {
         // A regular file named `STORE_DIR` would occupy the path the soak store needs as a directory.
         STORE_DIR.to_owned(),
         "Soak-Store".to_owned(),
+        // The mark of the boot, and a name a removal of the mark sets an entry aside under.
+        "cell-unstopped".to_owned(),
+        "Cell-Unstopped.4242.aside".to_owned(),
     ]);
     names
 }
@@ -3897,6 +3913,7 @@ fn a_child_spawned_beside_an_open_is_cloned_behind_it_and_holds_no_copy_of_the_o
         "soak::receipt::tests::a_child_spawned_beside_an_open_is_cloned_behind_it_and_holds_no_copy_of_the_owner_lock",
         || {
             use std::os::unix::process::CommandExt;
+            crate::exact_child::child_only();
             let state = state("receipt-beside-a-spawn");
             let (notes, note) = std::io::pipe().unwrap();
             let (gate, mut go) = std::io::pipe().unwrap();

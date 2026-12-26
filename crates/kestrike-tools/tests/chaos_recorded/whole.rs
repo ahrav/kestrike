@@ -36,7 +36,9 @@
 //! tools, so each row digest is the digest of the row with the tool's name. The run record and
 //! each receipt name `chaos-run-scenario` with the digest of `chaos_harness`, each receipt names
 //! its judge tool with the digest of `chaos_judges`, and `interpreter` names the tool with the
-//! package's version. A recorded `<time>` takes a time between the case's start and its end,
+//! package's version. The script recorded each path of the run record whole, and the harness writes it
+//! relative to the row's tree, which is the campaign's directory, and the cgroup root by its last
+//! name. A recorded `<time>` takes a time between the case's start and its end,
 //! `<seconds>` a count of seconds, and `<sha256:path>` the digest of the file at `path` after the
 //! run.
 
@@ -293,6 +295,21 @@ impl Owed<'_> {
         gave: &[u8],
     ) -> Result<String, String> {
         let recorded = self.places.fill(self.tree, recorded);
+        let recorded = match part {
+            Part::File(path) if path.ends_with("/run.json") => {
+                let cgroup = self
+                    .places
+                    .cgroup
+                    .to_str()
+                    .expect("a scratch path is UTF-8");
+                let group = cgroup.rsplit('/').next().unwrap_or(cgroup);
+                let tree = self.tree.root.to_str().expect("a scratch path is UTF-8");
+                recorded
+                    .replace(cgroup, group)
+                    .replace(&format!("{tree}/"), "")
+            }
+            _ => recorded,
+        };
         match part {
             Part::Stdout | Part::Stderr => Ok(named(row, &recorded)),
             Part::File(_) => self.file(&recorded, gave),

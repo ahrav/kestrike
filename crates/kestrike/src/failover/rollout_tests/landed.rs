@@ -4,7 +4,7 @@
 //! OWED-ROWS: a `Migration::Owed` break of [`BREAKS`] excuses a refusal for its family when the landed row equals
 //! its `before` and this build's row equals its `after`.
 //!
-//! LANDED-PARENT: [`LANDED`] equals `FormatSet::current()` at the parent commit of the last change to the table.
+//! LANDED-PARENT: [`LANDED`] equals `FormatSet::current()` at the parent commit of the last change to [`TABLE`].
 //!
 //! LANDED-WHOLE: each family of this build's table has exactly one of two rows: a row of [`LANDED`], or a row of
 //! [`ENTERED`] that equals the table's row. Each name has at most one row of [`LANDED`].
@@ -33,8 +33,8 @@ const LANDED: &[Row] = &[
     ("Frame", (3, 3), (3, 3)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (4, 4), (4, 4)),
-    ("Report", (5, 5), (5, 5)),
+    ("Link", (5, 5), (5, 5)),
+    ("Report", (6, 6), (6, 6)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -43,6 +43,31 @@ const LANDED: &[Row] = &[
 
 /// `ENTERED` records the initial row for each family introduced in this build.
 const ENTERED: &[Row] = &[];
+
+/// `TABLE` is this build's `FormatSet::current()` written as rows, one for each family.
+const TABLE: &[Row] = &[
+    ("ShardRecord", (2, 7), (2, 4)),
+    ("VolumeRecord", (2, 4), (2, 4)),
+    ("CoveragePage", (1, 1), (1, 1)),
+    ("Census", (1, 1), (1, 1)),
+    ("Receipt", (1, 2), (1, 1)),
+    ("HostRecord", (2, 2), (2, 2)),
+    ("Activation", (1, 1), (1, 1)),
+    ("RecordHeader", (3, 3), (3, 3)),
+    ("RecoveryBlock", (32772, 32773), (32772, 32772)),
+    ("CheckpointUnit", (0, 1), (0, 0)),
+    ("Watermark", (2, 3), (2, 2)),
+    ("Assignment", (3, 3), (3, 3)),
+    ("Frame", (3, 3), (3, 3)),
+    ("ClockContract", (2, 2), (2, 2)),
+    ("Mappings", (4, 4), (4, 4)),
+    ("Link", (6, 6), (6, 6)),
+    ("Report", (6, 6), (6, 6)),
+    ("Request", (1, 1), (1, 1)),
+    ("Heartbeat", (3, 3), (3, 3)),
+    ("Probe", (1, 1), (1, 1)),
+    ("AttachmentEra", (2, u32::MAX), (2, 2)),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Migration {
@@ -90,7 +115,7 @@ no reconciler executable that a zone's deployment can start seals it and \
 the evaluator has read each status sealed in it or that status is discarded on record \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
-const BREAKS: [Break; 11] = [
+const BREAKS: [Break; 12] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -180,6 +205,15 @@ const BREAKS: [Break; 11] = [
     Break {
         family: "Report",
         change: "clock-class-in-the-host-report",
+        migration: Migration::Owed {
+            before: Versions::one(5),
+            after: Versions::one(6),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Link",
+        change: "takeover-age-sample-clock",
         migration: Migration::Owed {
             before: Versions::one(5),
             after: Versions::one(6),
@@ -313,6 +347,16 @@ fn with_row(name: &'static str, version: u32) -> Vec<Row> {
 fn the_last_landed_build_and_this_build_are_compatible_outside_the_recorded_breaks() {
     assert_eq!(unrecorded(LANDED, &BREAKS), Vec::<String>::new());
     assert!(named("Status").is_none());
+}
+
+#[test]
+fn the_written_table_holds_this_build_s_rows_in_the_families_order() {
+    let current = FormatSet::current();
+    let built = Family::ALL.map(|family| (format!("{family:?}"), current.versions(family)));
+    let written: Vec<(String, Versions)> = (TABLE.iter())
+        .map(|row| (row.0.to_owned(), versions(row)))
+        .collect();
+    assert_eq!(written, built);
 }
 
 #[test]

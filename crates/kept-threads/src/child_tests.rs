@@ -3916,6 +3916,7 @@ fn an_interrupting_sender_ends_before_a_panic_of_its_target_leaves_the_helper() 
         let detached = detaches();
         let ended = AtomicBool::new(false);
         let guard = Stopping(&ended);
+        let raised = std::cell::Cell::new(None);
         let left = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             interrupting(
                 SLEEPS,
@@ -3926,10 +3927,12 @@ fn an_interrupting_sender_ends_before_a_panic_of_its_target_leaves_the_helper() 
                     while INTERRUPTS.load(Ordering::SeqCst) == 0 && Instant::now() < until {
                         std::thread::sleep(Duration::from_millis(1));
                     }
+                    raised.set(Some(Instant::now()));
                     std::panic::resume_unwind(Box::new("the target's own panic"))
                 },
             )
         }));
+        let unwound = raised.get().map(|raised| raised.elapsed());
         let ended = ended.load(Ordering::SeqCst);
         let detached = detaches() - detached;
         let until = Instant::now() + Duration::from_secs(1);
@@ -3947,6 +3950,10 @@ fn an_interrupting_sender_ends_before_a_panic_of_its_target_leaves_the_helper() 
             "premise: the sender signals the target ahead of the panic"
         );
         assert!(ended, "the sender ended ahead of the panic");
+        assert!(
+            unwound.is_some_and(|unwound| unwound < REAP / 4),
+            "the panic left the helper {unwound:?} after the target raised it"
+        );
         assert_eq!(detached, 0, "the unwind detached no thread");
         assert!(before.is_some(), "premise: the case lists its threads");
         assert_eq!(
@@ -6847,3 +6854,35 @@ fn a_sweep_keeps_the_child_whose_wait_returns_a_value_below_the_error_numbers() 
 mod clock;
 #[path = "descriptor_tests.rs"]
 mod descriptor;
+
+#[test]
+fn a_marked_process_selects_one_case_by_its_own_arguments() {
+    let held = |args: &[&str]| super::selects_one(args.iter().map(std::ffi::OsString::from));
+    assert!(held(&[
+        "--exact",
+        "a::case",
+        "--test-threads=1",
+        "--nocapture"
+    ]));
+    assert!(held(&[
+        "--exact",
+        "a::case",
+        "--include-ignored",
+        "--test-threads=1",
+        "--nocapture"
+    ]));
+    let refused: [&[&str]; 9] = [
+        &[],
+        &["a::case"],
+        &["--exact", "a::case"],
+        &["a::case", "--test-threads=1"],
+        &["--exact", "--test-threads=1"],
+        &["--exact", "a::case", "b::case", "--test-threads=1"],
+        &["--exact", "a::case", "--test-threads=2"],
+        &["--exact", "a::case", "--test-threads=1", "--skip", "b"],
+        &["--exact", "a::case", "--test-threads=1", "--ignored"],
+    ];
+    for args in refused {
+        assert!(!held(args), "{args:?}");
+    }
+}

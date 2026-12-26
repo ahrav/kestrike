@@ -20,7 +20,7 @@
 //! preempted key held the reservation. A preempt by an unregistered host ends with status `0x83`.
 //!
 //! A's restart reads C's key as the holder, and C's entry is ended and unmarked. A's restart stops at
-//! `RecordedHolder` with a `None` flip request. The landing ends with status `0x83` at every cut, and the
+//! `Unfenced` with a `None` flip request. The landing ends with status `0x83` at every cut, and the
 //! reservation stays with C's key.
 
 use std::cell::RefCell;
@@ -626,13 +626,13 @@ impl World {
 fn held_by_c() -> Event {
     Event::RestartRefused {
         who: Who::A,
-        check: restart::Check::RecordedHolder,
+        check: restart::Check::Unfenced,
         flip: None,
     }
 }
 
 /// [`RECIPE`] ends with A withdrawn, C's key the sole registration and holder, and A's preempt of C's key
-/// outstanding. A's next restart stops at `RecordedHolder` after its Report.
+/// outstanding. A's next restart stops at `Unfenced` after its Report.
 #[test]
 fn the_recipe_leaves_an_ended_key_preempt_outstanding_under_the_ended_key_s_holding() {
     use Who::{A, C};
