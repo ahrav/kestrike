@@ -297,7 +297,8 @@ fn the_capture_and_the_next_hops_refuse_a_thread_in_another_namespace() {
     );
 }
 
-const STOCK: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+const STOCK: &str =
+    "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nproc /proc proc rw 0 0\n";
 
 #[test]
 fn a_mount_at_a_namespace_file_refuses_the_comparison() {

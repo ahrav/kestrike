@@ -16,10 +16,10 @@ use super::fixture::{CONFIG, Fixture, RELEASE};
 use super::host::Host;
 use super::wc::{KernelFault, WcError, WcManifest, sha256};
 
-/// The mount table the fixture writes: one line, the root file system, which
-/// covers nothing under `proc`.
-const MOUNTS: &str =
-    "20 20 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n21 21 0:21 / /sys rw - sysfs sysfs rw\n";
+/// The mount table the fixture writes: the root file system and the whole
+/// `sysfs` and `proc`, none of which covers an entry under `proc`.
+const MOUNTS: &str = "20 20 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n21 21 0:21 / /sys rw - sysfs sysfs rw\n\
+                      22 22 0:22 / /proc rw - proc proc rw\n";
 
 /// Releases that differ from [`RELEASE`]: another kernel, a prefix, an
 /// extension, another case, and the release with the newline procfs prints

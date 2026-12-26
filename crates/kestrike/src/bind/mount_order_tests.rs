@@ -7,7 +7,8 @@ use super::fixture::{Fixture, VOLUME};
 use super::identity::IdentityError;
 use super::kind::DeviceRequest;
 
-const ROOT: &str = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
+const ROOT: &str =
+    "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n19 20 0:24 / /proc rw - proc proc rw\n";
 
 #[test]
 fn two_mounts_on_one_parent_at_one_point_read_as_covered_in_either_order() {

@@ -90,7 +90,7 @@ fn a_conventional_configfs_directory_whose_parent_is_a_file_or_a_link_refuses() 
 fn aliased(alias: &str) -> Fixture {
     let fixture = Fixture::new(4096);
     fixture.mounts(
-        "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n\
+        "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nproc /proc proc rw 0 0\n\
          tmpfs /sys/kernel/config tmpfs rw 0 0\nconfigfs /config configfs rw 0 0\n",
     );
     let namespace = "config/nvmet/subsystems/nqn.2026-12.test:export/namespaces/1";
@@ -499,8 +499,7 @@ fn a_pin_whose_alias_reaches_the_held_directory_on_another_mount_refuses_by_stat
     );
 }
 
-const TABLE: &str =
-    "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nconfigfs /config configfs rw 0 0\n";
+const TABLE: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nconfigfs /config configfs rw 0 0\nproc /proc proc rw 0 0\n";
 
 #[derive(Clone, Copy)]
 enum Alias {
@@ -767,7 +766,7 @@ fn a_table_changed_behind_both_configfs_scans_refuses() {
 #[test]
 fn a_second_table_that_changes_a_held_mount_s_id_alone_refuses() {
     let listed = mountinfo(TABLE, "/");
-    let renumbered = listed.replace("22 22 0:22 / /config", "23 23 0:22 / /config");
+    let renumbered = listed.replace("22 22 0:22 / /config", "24 24 0:22 / /config");
     assert_ne!(
         renumbered, listed,
         "premise: the configfs record carries mount ID 22"
@@ -811,7 +810,8 @@ fn events(watch: &OwnedFd) -> usize {
     }
 }
 
-const STOCK: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+const STOCK: &str =
+    "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nproc /proc proc rw 0 0\n";
 
 fn list_reads(
     first: &str,
@@ -905,7 +905,8 @@ fn a_held_directory_inside_the_mount_whose_id_its_record_carries_refuses() {
         |id: u64, at: &str, kind: &str| format!("{id} {id} 0:25 / {at} rw - {kind} {kind} rw\n");
     let (root, sysfs) = (record(id + 1, "/", "xfs"), record(id + 2, "/sys", "sysfs"));
     fixture.table(&format!(
-        "{root}{sysfs}{}",
+        "{root}{sysfs}{}{}",
+        record(id + 3, "/proc", "proc"),
         record(id, "/config", "configfs")
     ));
     assert_eq!(
@@ -933,7 +934,7 @@ fn a_stack_listed_with_its_top_record_first_plants_the_top_record_s_mount_id() {
     fixture.table(
         "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n21 20 0:25 / /sys rw - sysfs sysfs rw\n\
          23 22 0:30 / /config rw - configfs configfs rw\n\
-         22 20 0:30 / /config rw - configfs configfs rw\n",
+         22 20 0:30 / /config rw - configfs configfs rw\n24 20 0:24 / /proc rw - proc proc rw\n",
     );
     assert_eq!(
         fs::read_to_string(fixture.root.join("config/.mount-id")).unwrap(),

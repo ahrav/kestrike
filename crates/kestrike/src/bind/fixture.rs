@@ -700,7 +700,9 @@ impl Fixture {
         symlink("self", fixture.host.proc.join("thread-self")).unwrap();
         // procfs links `net` to the leader's `self/net`.
         symlink("self/net", fixture.host.proc.join("net")).unwrap();
-        fixture.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n");
+        fixture.mounts(
+            "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nproc /proc proc rw 0 0\n",
+        );
         fixture.root_mount(Some(20));
         fixture.file("proc/filesystems", "nodev\tsysfs\nnodev\tproc\n\txfs\n");
         fs::create_dir_all(fixture.host.proc.join("self/ns")).unwrap();

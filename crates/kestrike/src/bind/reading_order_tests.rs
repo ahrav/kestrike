@@ -206,7 +206,7 @@ fn one_check_reads_the_symbol_table_once() {
 /// after the first layout reading.
 #[test]
 fn a_built_in_layout_driver_refuses_before_a_later_reading_does() {
-    const COVERED: &str = "/dev/nvme0n1p1 / xfs rw 0 0\ntmpfs /proc/4242 tmpfs rw 0 0\n";
+    const COVERED: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nproc /proc proc rw 0 0\ntmpfs /proc/4242 tmpfs rw 0 0\n";
     let fixture = Fixture::new(4096);
     fixture.mounts(COVERED);
     assert_eq!(

@@ -33,7 +33,8 @@ const WALK_ROUND: &str = "walkRound";
 /// A reading returns `Unanswered::Listing` after `ROUNDS` rounds that each
 /// listed a new process.
 const ROUNDS: u32 = 16;
-const STOCK: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+const STOCK: &str =
+    "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nproc /proc proc rw 0 0\n";
 
 type Step = (&'static str, Box<dyn FnOnce()>);
 type Slot = Rc<RefCell<Option<Ahead>>>;

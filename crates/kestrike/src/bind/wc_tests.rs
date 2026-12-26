@@ -544,6 +544,7 @@ fn errors_keep_their_order_across_threads() {
 fn the_prefetchable_bar_must_be_mapped_write_combining() {
     use MappingEvidence::{LoadedModule, PatTable, Unavailable};
     let fixture = Fixture::new(512);
+    fixture.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nproc /proc proc rw 0 0\ndebugfs /sys/kernel/debug debugfs rw 0 0\n");
     let manifest = Fixture::manifest_of(&fixture.host);
     let check = |evidence| {
         fixture
@@ -820,6 +821,7 @@ fn one_module_approved_under_two_spellings_is_refused() {
 fn an_expansion_rom_row_is_not_the_prefetchable_bar() {
     use MappingEvidence::{LoadedModule, PatTable, Unavailable};
     let fixture = Fixture::new(512);
+    fixture.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nproc /proc proc rw 0 0\ndebugfs /sys/kernel/debug debugfs rw 0 0\n");
     let manifest = Fixture::manifest_of(&fixture.host);
     let check = |evidence| {
         fixture
@@ -1078,7 +1080,7 @@ fn a_kernel_release_a_mount_covers_does_not_pass_the_manifest() {
         let manifest = Fixture::manifest_of(&fixture.host);
         match mounts {
             Some(tail) => fixture.mounts(&format!(
-                "/dev/nvme0n1p1 / xfs rw 0 0\nproc /proc proc rw 0 0\n{tail}"
+                "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nproc /proc proc rw 0 0\n{tail}"
             )),
             None => fs::remove_file(fixture.root.join("proc/thread-self/mountinfo")).unwrap(),
         }

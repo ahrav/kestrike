@@ -57,6 +57,7 @@ const PAT: &str =
 /// when `vfio` is set, on `ena` otherwise.
 fn host(vfio: bool) -> Fixture {
     let fixture = Fixture::new(512);
+    fixture.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nproc /proc proc rw 0 0\ndebugfs /sys/kernel/debug debugfs rw 0 0\n");
     fixture.file("sys/kernel/debug/x86/pat_memtype_list", PAT);
     if vfio {
         let driver = fixture.host.sys.join("bus/pci/drivers/vfio-pci");

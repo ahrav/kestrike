@@ -735,7 +735,9 @@ fn contradictory_postures_groups_used_devices_and_unreadable_state_refuse_before
             |e| matches!(e, BindError::Identity(IdentityError::Substituted(n)) if n == "nvme1n1"),
         ),
         (
-            |f| f.mounts("/dev/nvme1n1 /data xfs rw 0 0\n"),
+            |f| {
+                f.mounts("/dev/nvme1n1 /data xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nproc /proc proc rw 0 0\n")
+            },
             |e| matches!(e, BindError::Identity(IdentityError::InUse(_))),
         ),
         (
@@ -6660,7 +6662,9 @@ fn a_no_iommu_parameter_under_a_covered_parameter_directory_establishes_no_postu
             "sys/module/vfio/parameters/enable_unsafe_noiommu_mode",
             "Y\n",
         );
-        let mut mounts = String::from("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n");
+        let mut mounts = String::from(
+            "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nproc /proc proc rw 0 0\n",
+        );
         if cover {
             let covered = fixture.root.join("sys/module/vfio/parameters");
             fs::remove_dir_all(&covered).unwrap();
@@ -6695,7 +6699,7 @@ fn a_mount_beside_the_no_iommu_parameter_leaves_the_posture_established() {
         "N\n",
     );
     fs::create_dir_all(fixture.root.join("sys/module/other")).unwrap();
-    fixture.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\ntmpfs /sys/module/other tmpfs rw 0 0\n",
+    fixture.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nproc /proc proc rw 0 0\ntmpfs /sys/module/other tmpfs rw 0 0\n",
     );
     let binder = new_binder(&fixture);
     let bound = bind_volume(&binder, VOLUME, ALLOWLISTED).map(drop);
