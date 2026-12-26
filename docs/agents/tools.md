@@ -731,10 +731,15 @@ run's last state, an added run of the same recipe carries it:
 `watermark-run-refused-drop-keeps-the-adopted-floor` runs the recipe of
 `watermark-run-drop-refused-behind-another-writers-fifth-version`, and
 `crates/kestrike-tools/src/quint_check/watermark.rs` builds its outcome from the recorded run's
-outcome and the terms on the floor, the log's floor and the observation. A change of what the
+outcome and the terms on the floor, the log's floor, the observation and `obs`. A change of what the
 refused drop leaves behind goes to the added run. The family's test file holds each added
-watermark case to the SHA-256 of the input texts its verdict was read on, and passes over the
-model's digest while the model's blob differs from the recorded one, as `compare` does.
+watermark case to a recorded case of the family, which its row of the test's table names. The
+two share their argv, and the added case's fields are the recorded case's apart from its name,
+its `mutations`, `extra` and `recipe`, its `BOUND` setting, which is the recipe's length, and its
+`trace`, which for a violation is that length plus one. The row holds three SHA-256 digests: of
+the model's text behind the case's mutations, of `case.qnt`, which carries `BOUND`, `extra` and
+the recipe, and of the mutations. The test passes over the model's digest while the model's blob
+differs from the recorded one, as `compare` does.
 
 `control` of `crates/kestrike-tools/src/quint_check/recorded_tests.rs` compares the recordings of the
 families that hold one case row and one input row a case, `coverage_recorded.json` and
@@ -913,8 +918,11 @@ that the traces differ and ahead of its first install: a signal recorded by then
 the writer exits with 128 plus the signal's number, and a run past that read publishes every trace or
 exits 1 by its own error. A start whose child the kernel holds past the SIGKILL is reported ten seconds
 later as a start that stayed out. Each start carries a permit that one read takes. The writer reads it
-as it cuts the start: where that read takes the permit, a child that the start forks later ends at its
-permit, ahead of its search, and the writer reports `its permit is taken, so it starts no Quint`.
+as it cuts the start: where that read takes the permit, a child that the start forks later starts no
+Quint. Such a child ends at its permit or at its id report, ahead of its search, or the cut's SIGKILL
+ends it first. Where its read took the permit, the writer reports `the start stayed out behind its cut;
+its permit is taken, so it starts no Quint` for a start that stayed out and for a child that ended at its
+permit, behind the signal it took or the limit, and a stopped group for a child that the cut ended.
 With `--timeout 0` each job stays in
 the writer's process group and the writer keeps the signals' dispositions, so the caller that owns the
 deadline stops the jobs with a signal to the writer's group.
@@ -1731,15 +1739,26 @@ The runner reads `--output` and the jar that `--jar` or `TLA_TOOLS_JAR` names in
 form, with empty and `.` components dropped, so a trailing slash or a `.` component names what the
 other components name. It creates the `--output` directory with
 mode 0700 and, where its parent is missing, makes each missing parent in turn and creates it
-again; each failure names the path whose step failed. With no `--output`, it makes the evidence
+again; each failure names the path whose step failed. A parent that is a regular file, or a link
+loop in a parent's place, fails the first creation, so the run ends with the system's error at the
+output path, `Not a directory` for the file. A dangling link in a parent's place ends the run with
+`File exists` at the link. A name that another process takes with another entry than a directory while
+the runner makes the parents ends the run with `File exists` at that name, or with the error of the
+name's status read where that read fails for another reason than a missing target. A missing parent that ends in `..`,
+the output itself included, ends the run with `No such file or directory` and nothing made.
+With no `--output`, it makes the evidence
 directory under the first parent that takes one, of `TMPDIR`, `TEMP` and `TMP` where set to one
 byte or more, then `/tmp`, `/var/tmp`, `/usr/tmp` and the working directory. It keeps a parent
 spelled `.` as written and reads every other parent by its text: a relative parent is joined to
 the working directory where that directory can be read, empty and `.` components are dropped, and
-each `..` is removed with the component before it, so `absent/../made` names `made`. A parent
+each `..` is removed with the component before it, so `absent/../made` names `made`. A leading
+run of `..` components is dropped behind the root and stays in a relative parent that the runner
+could not join to the working directory, and the last parent is then spelled `.`. A parent
 that refuses the directory's creation passes
 the search to the next; a failed draw of random bytes for the name, and a parent where each of
-10,000 drawn names is taken, end the run at that parent. `quint-check` makes its `--output`
+10,000 drawn names is taken, end the run at that parent. Where every parent refuses, the run
+ends with `No usable temporary directory found in [<parents>]`, the parents in the order asked.
+`quint-check` makes its `--output`
 directory, with the default mode, and its evidence directory under these parents through the same
 functions of `crates/kestrike-tools/src/tla_check/command.rs`. A jar whose lookup fails with `ENOENT`,
 `ENOTDIR`, `EBADF` or `ELOOP`, a jar path that holds a NUL byte, and a jar path that names no
@@ -1780,8 +1799,11 @@ writes the error of each variant other than `Interrupted` and `Stream` behind `t
 standard error and exits 1. Its variants:
 
 - `Io`: a system error whose text names its subject, written as the error's own text; class `OSError`.
-- `IoAt`: a system error of an open, read, write, close or start at a path, written `<path>: <error>`;
-  class `OSError`.
+  The search that every scratch parent refused ends as `Io`.
+- `IoAt`: a system error of an operation at a path, an open, read, write, close, start, status
+  read or directory creation among them,
+  written `<path>: <error>`; class `OSError`. A scratch parent whose drawn names are all taken is
+  `IoAt` at that parent.
 - `Step`: a system error of a step on a Java child (`the pipe of <output>`, `the reader of <output>`,
   `the read of <output>`, `the wait for <output>`, `the wait for java`, `the end of java`), or of
   the draw of random bytes for a temporary evidence name (`the draw of a temporary name`), written
@@ -1804,8 +1826,18 @@ standard error and exits 1. Its variants:
 
 `run`, the command's entry, installs process-wide handlers that record SIGHUP, SIGINT and SIGTERM
 and a SIGXFSZ handler that does nothing, as `process::install_handlers` and
-`stream::catch_file_size_signal` state. It blocks the three signals in the calling thread alone
-while the handlers register, so its caller calls it before it starts another thread. The record
+`stream::catch_file_size_signal` state. The process holds one record, which every entry that
+installs the handlers shares. A signal of the three that the process inherited as
+ignored stays ignored and adds nothing to the record. Each installing call registers a further
+recording action for each signal it handles, and an action stays registered while the process
+lives, so one delivered signal raises `Interrupt::deliveries` by the number of registered
+actions: by two in a process that called `run` twice and no other installing entry. A caller that
+reads each rise of the count as one stop request runs one installing entry in its process.
+`run` blocks the three signals in the calling thread alone
+while the handlers register, so its caller calls it before it starts another thread. `run` then
+unblocks the three in the calling thread, those the caller had blocked included, and they stay
+unblocked after `run` returns: a handled signal that was pending at entry is recorded at the
+unblock and ends the run. The record
 keeps the first signal after `run` returns, and a later `run` in the same process ends at that
 signal.
 
@@ -2966,7 +2998,9 @@ stays blocked in the tool, it returns 128 plus the signal's number; where BINARY
 and the record opened and closed, it writes no row and exits 1 with `binary basename is not UTF-8`; and a
 refusal before the start (a tab or a line feed in the basename, SIGCHLD ignored, a hold the kernel
 refuses, a start that fails) or a failed wait exits 1 with no row. A record it cannot write leaves
-BINARY's end as the tool's. `check` prints the verdict on RECORD's largest peak under NAME, a regular
+BINARY's end as the tool's: `run` opens the record behind BINARY's end, creates it where the name is
+free, and writes to a regular file or to the null device alone, so a symbolic link at the record's last
+name and an entry of another type are records it cannot write. `check` prints the verdict on RECORD's largest peak under NAME, a regular
 expression of the subset `crates/kestrike-tools/src/peak_rss/pattern.rs` compiles, and exits 0 within
 BOUND_MIB, 1 above it or on a record it refuses, 2 for a NAME outside that subset and 120 where it cannot
 write the verdict line. `check` reads rows of three fields alone and refuses a record that holds a row of
@@ -4196,7 +4230,9 @@ The ends:
   that long; the tool itself forks from no other thread while the pipe stands. Where the start has
   not returned at its 10 seconds, the tool attempts SIGKILL for the child's process group through
   the descriptor, which Linux 6.9 and later take, and for the child alone where that attempt fails
-  and no earlier `KILL` went out; a tool that holds no descriptor sends none. The reading and the
+  and no earlier `KILL` went out. A tool that holds no descriptor at that point, or at the reading
+  that finds the starting thread ended, makes one more attempt to open and check one, and a tool
+  that then holds none sends no signal. The reading and the
   `KILL` are two calls, so a child whose `execve` completes between them takes the `KILL` in its
   first instants.
   A pause of the wait of up to 60 seconds for the start's return that fails cuts the launch as
@@ -4216,6 +4252,8 @@ The ends:
   and exits 125, also beside a recorded signal.
   The thread that forked the command lives until the tool has reaped the command or returns, so a
   parent-death signal the command requests is sent at that point and not at the start's return.
+  A thread that starts the command and ends with no answer is the exception: the kernel sends that
+  signal when the thread ends.
 - Exit 125 for a command whose exit the tool did not read: another waiter reaped it, a state reading
   failed, or the reap found it running. The line names the command and its ID. The same exit stands
   for an end that the tool read and could not write to its end file, a write or a close of the file
@@ -4307,7 +4345,10 @@ Behind the `KILL` the wait takes its passes the same way for up to 10 seconds, a
 reaches that bound behind a pass that failed or found a running member, the tool says so and
 exits 125. The 10 seconds count from a clock reading the tool takes directly behind the clearing,
 behind its `KILL` or the attempt that sent none, and ahead of the line it writes about the
-clearing, so the write of that line runs inside them. Every wait reads the
+clearing, so the tool's wait for that line's writer, up to one second, runs inside them. Where the
+clearing sent no `KILL` and the command runs on to that bound, the tool prints
+`deadline: <command> (<ID>) stays unreaped 10 seconds behind the clearing that sent no KILL`.
+Every wait reads the
 monotonic clock. The tool writes each line from a thread of its own and goes on after one second where
 standard error takes no byte. It ignores SIGXFSZ from its start, so a line written to a standard error
 at its file size limit fails with `EFBIG` and the stop goes on; the command starts with SIGXFSZ at its
@@ -4320,7 +4361,11 @@ state reading ahead of the `TERM` fails, no `TERM` goes out and the wait is skip
 `KILL` goes out behind its own reading, the tool prints
 `deadline: the state of <command> (<ID>) was not read ahead of its TERM: <error>; the group got its KILL and no TERM`,
 makes the wait behind the `KILL`, reaps the command and exits 125, at the limit, at a signal and
-behind a drain. A reading ahead of the `KILL` that fails leaves the `KILL` unsent.
+behind a drain. A reading ahead of the `KILL` that fails leaves the `KILL` unsent. A reading inside
+the wait between the `TERM` and the `KILL` that fails ends that wait. Where the `KILL` then goes out behind
+its own reading, the tool prints
+`deadline: the state of <command> (<ID>) was not read inside the grace behind its TERM: <error>; the group got its KILL`
+and makes the wait behind the `KILL` with its passes. It exits 125 on each of these paths.
 
 Each wait reads the clock ahead of each reading of its state. A wait that ends because its bound
 expired ends behind a reading that began with the bound spent, so a line that names a bound follows
@@ -4350,8 +4395,10 @@ that code. The handler writes the record ahead of its stop of the tool. Each of 
 the two waits of the probe ahead of the start, 10 seconds each, the 60 seconds of the launch, the
 limit, 30 seconds of grace and 10
 seconds of reap, or 30 seconds of drain and 10 seconds behind the drain's `KILL`, and up to one second
-for each line the tool writes outside those waits; a line written between a `KILL` and the wait
-behind it runs inside that wait's 10 seconds. A stop that arrives inside the launch ends the tool inside two waits
+for each line the tool writes outside those waits; the tool's wait for the writer of a line that it
+writes between a `KILL` and the wait
+behind it runs inside that wait's 10 seconds. A wait that runs to its bound ends behind one reading that began with the
+bound spent. The length of that reading, and of a reading that began ahead of the bound and ends behind it, stands outside the sum. A stop that arrives inside the launch ends the tool inside two waits
 of 10 seconds, or inside the 30 seconds of grace and the 10 seconds of reap where the command's
 program had started, and with `--end FILE` inside a further wait, for the write and the close of the
 file or for its close alone. The
@@ -4376,7 +4423,8 @@ with a member under another user ID. A `/proc` that refuses a member's record to
 pass, the waits run to their bounds, 30 seconds behind the `TERM` (behind the cut for a child that
 a cut launch hands back) and 10 seconds behind the `KILL`, and the tool exits 125: by the kernel's source a mount
 with `hidepid=1` refuses the record of a process the tool
-may not trace. A `/proc` that leaves such a member out of its listing, as `hidepid=2` does, hides it
+may not trace. The wait behind the `TERM` ends ahead of its 30 seconds at a signal recorded inside a
+drain, and a child that took the `KILL` of a cut launch gets no grace. A `/proc` that leaves such a member out of its listing, as `hidepid=2` does, hides it
 from the pass. No case ran under either mount. No case holds a member that outlasts a `KILL` the
 kernel took: the unit case of that end scripts the pass. A command
 that SIGKILL does not end inside 10 seconds stays unreaped, and the tool says so and exits 125. A tool that
