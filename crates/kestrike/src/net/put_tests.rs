@@ -1608,7 +1608,7 @@ fn a_changed_prepare_conflicts_and_keeps_the_authority() {
 #[test]
 fn prepare_refusals_end_the_attempt_with_their_status() {
     scene(&PRINCIPALS, |mut scene| {
-        // Each row: the storage clock's sample at the PREPARE, whether the storage is closed first, the status the PREPARE ends with, the body length and the life in milliseconds. The `Expired` row's life of 400 ms from a sample of 2.2 s ends at 2.6 s, which rounds down to the whole second 2 that the sample has already reached. The `Closed` row stands last, since the closed storage refuses every later BEGIN.
+        // Each row: what the storage clock reads at the PREPARE, in nanoseconds, whether the storage is closed first, the status the PREPARE ends with, the body length and the life in milliseconds. The `Expired` rows prepare a life of 400 ms. From a sample of 2.2 s it ends at 2.6 s, which rounds down to the whole second 2 that the sample has already passed; from a sample of 2.0 s it ends at 2.4 s, which rounds down to the sample itself, and a sample on the end's whole second has reached it. The `Closed` row stands last, since the closed storage refuses every later BEGIN.
         let cases = [
             (Some(1), false, Status::TooLarge, BODY_CAP + 1, 1_000),
             (None, false, Status::ClockUnavailable, 100, 1_000),
@@ -1627,6 +1627,7 @@ fn prepare_refusals_end_the_attempt_with_their_status() {
                 1_000,
             ),
             (Some(2_200_000_000), false, Status::Expired, 100, 400),
+            (Some(2_000_000_000), false, Status::Expired, 100, 400),
             (Some(1), true, Status::Closed, 100, 1_000),
         ];
         for (n, (clock, close, status, body, life)) in cases.into_iter().enumerate() {
@@ -1712,13 +1713,13 @@ fn an_admitted_prepare_counts_no_refusal() {
     });
 }
 
-/// The control of the `Expired` row above: the same life of 400 ms from a sample of 2.6 s ends at 3.0 s, a whole second the sample has not reached, so the PREPARE is answered READY and the upload stays live.
+/// The control of the `Expired` rows above: the same life of 400 ms from a sample of 2.6 s ends at 3.0 s, a whole second the sample has not reached, so the PREPARE is answered READY and the upload stays live. The clock's next reading is that end itself: the reservation judges the end against the sample it computed it from, so a later reading refuses nothing.
 #[test]
 fn a_prepare_whose_end_lies_ahead_is_granted() {
     scene(&PRINCIPALS, |mut scene| {
         let at = request(1, 1);
         let serial = scene.begin(1, at, 10);
-        set_clock(scene.storage, &[Some(2_600_000_000)]);
+        set_clock(scene.storage, &[Some(2_600_000_000), Some(3_000_000_000)]);
         let header = scene.frame(1, Kind::PutPrepare, at, 10, prepare(serial, 100, 400));
         let reply = scene.one(1, &header);
         assert_eq!(
@@ -1730,7 +1731,7 @@ fn a_prepare_whose_end_lies_ahead_is_granted() {
     });
 }
 
-/// The `Expired` refusal stands ahead of the storage claim. With the pool gate held, a PREPARE whose end lies ahead reaches the claim, which the held gate refuses, and ends `Contended`; under the same hold the PREPARE of the `Expired` row reads `Expired`, so its refusal asked the storage for no extent. A check placed behind the claim would read `Contended` for both.
+/// The `Expired` refusal stands ahead of the storage claim. With the pool gate held, a PREPARE whose end lies ahead reaches the claim, which the held gate refuses, and ends `Contended`; under the same hold the PREPARE of the first `Expired` row reads `Expired` and not the claim's `Contended`. A check placed behind the claim, whose refusal `reserve` returns where the claim is made, would read `Contended` for both.
 #[test]
 fn a_prepare_whose_end_has_passed_is_refused_ahead_of_the_storage_claim() {
     scene(&PRINCIPALS, |mut scene| {
@@ -6704,6 +6705,7 @@ fn the_reserve_tally_counts_each_refusal_once_and_a_pressure_cause_in_its_one_pa
             None,
         ),
         (Before(Status::InvalidRequest), Status::InvalidRequest, None),
+        (Before(Status::Expired), Status::Expired, None),
     ];
     let requests = Requests::<(), ()>::new(
         RequestTable::new(4, 2, 2),
