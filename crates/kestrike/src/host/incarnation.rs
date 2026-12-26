@@ -2094,8 +2094,8 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
 /// Holds a process whose incarnation ended through an exit that parks: publishes `status`, its parked status
 /// where the park has one (ONE-EXIT states which parks do; with `None` it publishes nothing as it begins, and
 /// the paragraph on `named` says what it may take later),
-/// to `cell` as the park begins and again ahead of each call of `park`, since that status exempts the process
-/// from the agent's silence rule and the agent reads it for no longer than its staleness bound; and waits in
+/// to `cell` as the park begins and again ahead of each call of `park`, since
+/// the agent reads it for no longer than its staleness bound; and waits in
 /// [`wait_seen`] in `role`, the role the incarnation's outcome implies. A view period of the wait is waited out in
 /// calls of `park` bounded by one status period, as [`incarnate`] states for its `park`, and a `stop` that is
 /// set between two calls ends the period. The park's first role read comes ahead of its first
