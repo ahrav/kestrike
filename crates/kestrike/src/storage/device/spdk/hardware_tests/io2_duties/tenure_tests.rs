@@ -351,12 +351,16 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
     assert_eq!(bytes(), stood, "a refused tenure wrote to the store");
 }
 
-/// The connect reads the host-local record again, and starts no driver under one that changed behind the tenure's
-/// checks: a record under another host ID, and a record of the adapter's pair that binds another attachment. The double
-/// writes the changed record where the tenure asks its pair at the connect, behind the store's first records, so the
-/// tenure's checks and the recovery read the record that stood. The tenure ends there with the record's reading in its
-/// cut: the pair it holds, and whether it binds what the tenure's records bind. No driver was started, so the rig
-/// counts no stop and the cut reads proven.
+/// PAIR-BEFORE-CONNECT asks two things of the host-local record, read again at the connect: the pair that the adapter's
+/// driver issues as, and the binding of the tenure's records. So the connect starts no driver under a record that
+/// changed behind the tenure's checks, once to a record under another host ID and once to one of the adapter's pair
+/// that binds another attachment. The double writes the changed record where the tenure asks its pair at the connect,
+/// behind the store's first records, so the tenure's checks and the recovery read the record that stood.
+///
+/// What each tenure leaves follows from a driver that never started: the rig counts no stop, holds nothing contained
+/// and is not attached, and the cut reads proven, since CONTAINED-OR-STOPPED keeps the unproven reading for a driver or
+/// a command table that may still reach the arena. The cut ends with the record's reading as the case wrote the
+/// record: the changed record's pair, and whether its binding is the one that the tenure's records bind.
 #[test]
 fn a_host_local_record_that_changed_behind_the_checks_refuses_the_connect() {
     let shape = shape();
@@ -392,11 +396,14 @@ fn a_host_local_record_that_changed_behind_the_checks_refuses_the_connect() {
     }
 }
 
-/// A tenure returns behind the stop of its driver, and its cut says whether the rig proved that stop:
+/// CONTAINED-OR-STOPPED in three tenures. Each returns behind the rig's one stop of its driver, with nothing contained
+/// and nothing attached, and its cut reads unproven only where that stop failed:
 ///
 /// - The device answers the fencer's Register with a reservation conflict, so the recovery ends refused with the bare
-///   driver in hand. The tenure stops that driver, and the cut reads proven.
-/// - The rig fails the stop of a tenure that served and was asked to stop. The cut is the stop's and reads unproven.
+///   driver in hand and no command under way. The invariant has the tenure stop a driver that a refused step hands
+///   back. The stop succeeds, so the cut names the recovery's refusal of the Register and reads proven.
+/// - The rig fails the stop of a tenure that served and was asked to stop. A driver whose stop failed may still reach
+///   the arena, so the cut is the stop's and reads unproven.
 /// - Both: the refused recovery's cut carries the failed stop and reads unproven.
 #[test]
 fn a_tenure_returns_behind_its_driver_s_stop_and_a_failed_stop_reads_unproven() {
