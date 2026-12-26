@@ -1304,6 +1304,35 @@ fn a_gate_that_took_the_record_of_another_zone_installs_no_wave_of_its_own() {
 }
 
 #[test]
+fn a_gate_whose_held_wave_names_another_zone_than_its_view_delivers_no_handoff_of_the_record_it_took()
+ {
+    let mut world = World::new();
+    let mut earlier = gate();
+    run_color_a(&mut earlier, &mut world, Vec::new());
+    world.later(20);
+    let command = handoff(&world, 1, 9);
+    let moved = tick(&mut earlier, &mut world, vec![command]);
+    assert_eq!(admitted_pairs(&moved), [(1, 1)]);
+    let row = moved.admitted[0];
+    let mut gate = Gate::new(bounds());
+    let rebuilt = gate.rebuild(earlier.logged(), [], earlier.handover(), world.now_us);
+    assert_eq!(rebuilt, Ok(()));
+    world.later(20);
+    let mut observation = world.observation();
+    let own = gate.tick(&observation, Vec::new());
+    assert_ne!(read(&own), (State::Held, Some(Reason::Authorization)));
+    assert_eq!(gate.deliverable(row.id, &observation), Ok(()));
+    observation.zone = Zone(ZONE.0 + 1);
+    let other = gate.tick(&observation, Vec::new());
+    assert_eq!(read(&other), (State::Held, Some(Reason::Authorization)));
+    assert_eq!(
+        gate.deliverable(row.id, &observation),
+        Err(Reason::Authorization),
+        "the handoff's copy waits while the tick reads the hold"
+    );
+}
+
+#[test]
 fn a_gate_s_first_rebuild_spaces_each_host_s_next_admission_and_no_row_it_took() {
     let spaced = Bounds::new(2, 2, 10, 10_000, 5_000, 100, 1_000, u64::MAX).unwrap();
     let mut world = World::new();

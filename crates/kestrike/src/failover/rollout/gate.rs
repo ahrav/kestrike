@@ -3598,7 +3598,15 @@ impl Gate {
         Cow::Owned(gate)
     }
 
+    fn foreign(&self, observation: &Observation<'_>) -> bool {
+        let other = |started: &Started| started.authorization.wave.zone != observation.zone;
+        self.wave.as_ref().is_some_and(other)
+    }
+
     fn delivers(&self, action: &Action, observation: &Observation<'_>) -> Result<(), Reason> {
+        if self.foreign(observation) {
+            return Err(Reason::Authorization);
+        }
         let (shard, generation, attempts) = action.shard;
         let record = observation.shard(shard).and_then(|fact| fact.record);
         let standing = record.is_some_and(|record| {
@@ -3698,8 +3706,7 @@ impl Gate {
         if let Some(reason) = self.hold(observation) {
             return (State::Held, Some(reason));
         }
-        let foreign = |started: &Started| started.authorization.wave.zone != observation.zone;
-        if self.wave.as_ref().is_some_and(foreign) {
+        if self.foreign(observation) {
             return (State::Held, Some(Reason::Authorization));
         }
         // The rows are read in place: a refused retry leaves every row as it stood and an admitted one ends the
