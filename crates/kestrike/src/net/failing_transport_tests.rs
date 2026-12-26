@@ -73,6 +73,10 @@ impl Datagrams<'_> for Link {
         0
     }
 
+    fn rx_drawn(&self) -> u64 {
+        0
+    }
+
     fn reclaim(&mut self) {}
 
     fn send(&mut self, batch: &[Outgoing<'_, '_>]) -> Result<usize, DatagramError> {
