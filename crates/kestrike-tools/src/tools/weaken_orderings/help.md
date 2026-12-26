@@ -581,12 +581,14 @@ one call `name::main()`, and nothing else. The exemption holds while
 the check, on each run, follows that declaration through every file it
 reaches and finds no load that returns into `crates/kestrike/src`. A
 reached file holds none of the constructs above that are read from a
-file's tokens and no `include!` at all, and each of its module
-declarations with no body stands at its top and is followed, under a
-`cfg` as without one: a path attribute to its target from the file's own
-directory, and a bare `mod name;` to the one of `name.rs` and
-`name/mod.rs` that exists in the directory that file's bare
-declarations load from.
+file's tokens, no `include!` at all and the word `include` in no other
+place, where a `use` can give the macro another name and another macro
+can be handed the word; `include_str!` and `include_bytes!` are other
+words. Each of its module declarations with no body stands at its top
+and is followed, under a `cfg` as without one: a path attribute to its
+target from the file's own directory, and a bare `mod name;` to the one
+of `name.rs` and `name/mod.rs` that exists in the directory that file's
+bare declarations load from.
 Each file followed is a regular file, with a name that ends in `.rs`
 where a path attribute names it and no symbolic link at any component of
 its path, stands outside `crates/kestrike/src`, is reached by one

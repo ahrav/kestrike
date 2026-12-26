@@ -2346,8 +2346,9 @@ fn linked(root: &Path, path: &str) -> bool {
 /// reached file under `tree`, where the survey lists the root, and reads it through `read`,
 /// which holds each read to the checkout.
 ///
-/// Each file read holds no construct of [`Held::stop`] and no `include!`, and each of its module
-/// declarations with no body stands at its top and is followed, whatever `cfg` it stands under.
+/// Each file read holds no construct of [`Held::stop`], no `include!` and no other use of that
+/// macro's name ([`Held::aliased`]), and each of its module declarations with no body stands at
+/// its top and is followed, whatever `cfg` it stands under.
 /// [`aimed`] places a path attribute's target from the file's own directory, and its name ends
 /// in `.rs`. A bare `mod name;` loads the one of `name.rs` and `name/mod.rs` that exists, from
 /// the file's own directory in a file a path attribute loads and from `HOME/name` in the file
@@ -2368,7 +2369,7 @@ fn walked(
     let mut reached = BTreeSet::from([module.to_owned()]);
     let mut open = vec![(module.to_owned(), String::new(), Arc::clone(shim))];
     while let Some((file, home, held)) = open.pop() {
-        if held.stop.is_some() || !held.includes.is_empty() || !held.flat {
+        if held.stop.is_some() || !held.includes.is_empty() || held.aliased || !held.flat {
             return Ok(None);
         }
         let base = parent(&file);
@@ -2501,6 +2502,9 @@ struct Held {
     /// True where [`forwards`] holds and `paths` holds one attribute, the declaration's: the root
     /// of a program whose files stand elsewhere.
     shim: bool,
+    /// True where the name `include`, raw or not, stands elsewhere than directly before `!` and
+    /// a group: a `use` can give the macro another name there, and a macro can be handed it.
+    aliased: bool,
 }
 
 /// Whether the entries at the top of `text`, doc comments aside, are one attribute, `mod name;`
@@ -2540,6 +2544,7 @@ fn held(text: &str) -> Held {
                 bare: Vec::new(),
                 flat: false,
                 shim: false,
+                aliased: false,
             };
         }
     };
@@ -2585,6 +2590,7 @@ fn held(text: &str) -> Held {
             .map(|item| item.name.clone())
             .collect(),
         flat: bodiless().all(|item| item.scoped && item.prefix.is_empty()),
+        aliased: false,
     };
     let mut stops: Vec<(usize, &'static str)> = made.chain(unjudged).collect();
     for (at, entry) in entries.iter().enumerate() {
@@ -2620,10 +2626,11 @@ fn held(text: &str) -> Held {
                     stops.push((entry.line(), UNJUDGED));
                 }
             }
-        } else if ident(text, entry) == Some("include")
-            && banged()
-            && beside(2).is_some_and(|next| bracket(next).is_some())
-        {
+        } else if ident(text, entry) == Some("include") {
+            if !(banged() && beside(2).is_some_and(|next| bracket(next).is_some())) {
+                found.aliased = true;
+                continue;
+            }
             let target = match direct_entries(&tokens, Some(at + 2)).as_slice() {
                 [(_, only)] if text[only.range()].ends_with('"') => match only.kind() {
                     Token::Literal {
