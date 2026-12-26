@@ -215,7 +215,7 @@ fn an_upload_one_fragment_short_of_its_count_asks_with_a_cancel_and_gives_back_i
     });
 }
 
-/// An upload that waits takes a late receipt as any upload does. The receipt of its one fragment arrives at the retry that found its resends spent and gives back the fragment's slot, and the upload asks for its RESULT again one interval on, with a count of sends that started over.
+/// An upload that waits takes a late receipt as any upload does. The receipt of its one fragment arrives at the retry that found its resends spent and gives back the fragment's slot, and the upload asks for its RESULT again one interval on.
 #[test]
 fn a_late_receipt_starts_the_resends_of_an_upload_that_waits_again() {
     run(8, 1, |run| {

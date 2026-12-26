@@ -24,8 +24,8 @@
 //!   it as on any upload. Its resends start again at the READY of a prepared
 //!   upload, at an ACK that moves its receipt base, and at each ACK it takes
 //!   once the base stands at its fragment count. In `Ready`, a READY and an
-//!   ACK at or below the base leave it waiting, and such an ACK makes the
-//!   fragments it names as missing due.
+//!   ACK at or below the base leave it waiting, and an ACK at the base makes
+//!   the fragments it names as missing due.
 //!   The owner cannot publish an upload that
 //!   has no shape yet or whose count of sent fragments is below its fragment
 //!   count: such an upload enters the cancel state once, as

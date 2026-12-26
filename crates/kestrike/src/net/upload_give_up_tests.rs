@@ -315,7 +315,7 @@ fn a_put_whose_begin_never_arrived_asks_and_ends_unknown_on_the_owner_s_answer()
 #[derive(Debug, PartialEq, Eq)]
 struct Placement {
     /// Where the owner holds the first put while the client resends its PREPARE: the puts that wait for a
-    /// free run, and whether the owner's count of receives the volume refused for want of a buffer rose.
+    /// free run, and whether the owner's count of receives the volume refused rose.
     held_in: (u32, bool),
     /// The first put's PREPARE frames, counted, and whether they left one retry interval apart.
     prepares: (usize, bool),
