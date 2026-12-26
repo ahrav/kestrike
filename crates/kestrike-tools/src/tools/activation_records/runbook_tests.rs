@@ -32,28 +32,8 @@ fn the_mark_is_read_from_the_one_effect_item_and_the_words_other_places_mark_no_
         assert_eq!((other.marked, &other.slots), (9, &runbook.slots));
         assert_eq!(other.steps[8].title, "Decide");
     }
-    // A title ends ahead of its white space, U+001C to U+001F among it by the crate's rule.
-    let spaced = changed("### Step 9: Decide\n", "### Step 9: Decide \u{1f}\n");
-    let spaced = read(&spaced).expect("the spaced title reads");
-    assert_eq!(spaced.steps[8].title, "Decide");
-    // A line that opens with `#` ends its step, so the reader takes no name behind it.
-    let cut = changed(
-        "; `{approver}` rechecks",
-        ";\n# aside\n`{approver}` rechecks",
-    );
-    let cut = read(&cut).expect("the cut step reads");
-    assert_eq!(cut.slots, ["escalation_owner"]);
-    // A row of a table in the body is no header row: the first table alone holds those.
-    let body = changed(
-        "### Step 1: The supervisor retries\n",
-        "### Step 1: The supervisor retries\n\n| Revision | 5 |\n",
-    );
-    assert_eq!(
-        read(&body).expect("the body row is no header row").revision,
-        4
-    );
-    // A table of a step's body is no header: with the first table behind step 1's heading the
-    // runbook has none.
+    // A table behind a step's heading is no header table: with the first table behind step
+    // 1's heading the runbook has none, and the heading stands ahead of the header table.
     let (table, step) = (FIXTURE.find("| Row "), FIXTURE.find("### Step 1: "));
     let (table, step) = (table.expect("a header table"), step.expect("a first step"));
     let (heading, rest) = FIXTURE[step..].split_once('\n').expect("a heading's line");
@@ -65,10 +45,9 @@ fn the_mark_is_read_from_the_one_effect_item_and_the_words_other_places_mark_no_
         rest,
     ]
     .concat();
-    assert_eq!(
-        read(&headless),
-        Err("the header row `Revision`: no line opens with it".to_owned())
-    );
+    let early = "line 3: a line ahead of the header table that is neither empty nor its head \
+                 `| Row | Content |`";
+    assert_eq!(read(&headless), Err(early.to_owned()));
 
     let moved = changed(EFFECT_9, "- **Effect:** IRREVERSIBLE\n")
         .replace(
@@ -108,8 +87,13 @@ fn a_step_and_an_item_are_cut_at_the_one_line_that_opens_with_their_name() {
     assert_eq!(Opened(2).to_string(), "2 lines open with it");
 }
 
+/// A runbook in the strict form gives no reading where its numbers disagree: these refusals are
+/// the reader's own, behind the form's check, and name no line.
 #[test]
 fn a_runbook_with_no_marked_step_or_two_or_a_header_of_another_step_gives_no_reading() {
+    let action = "- **Action:** `{escalation_owner}` decides whether the change ships; `{approver}` \
+                  rechecks the\n  evidence of steps 1 to 8 and signs the record only where it holds.\n";
+    let split = "| Status | DRAFT |\n\n| Name | Content |\n| --- | --- |\n| Revision | 4 |\n";
     #[rustfmt::skip]
     let refused = [
         (EFFECT_9, "- **Effect:** IRREVERSIBLE\n", "TWO-PERSON-REQUIRED are []"),
@@ -119,57 +103,26 @@ fn a_runbook_with_no_marked_step_or_two_or_a_header_of_another_step_gives_no_rea
         (", TWO-PERSON-REQUIRED (step 9, the", " (step 9, the", "does not read"),
         ("(step 9, the", "(step 9b, the", "does not read `TWO-PERSON-REQUIRED (step 9` once"),
         ("IRREVERSIBLE, TWO-PERSON-REQUIRED (step 9", "IRREVERSIBLE, NOT-TWO-PERSON-REQUIRED (step 9", "does not read `TWO-PERSON-REQUIRED (step 9` once"),
-        ("| IRREVERSIBLE, TWO-PERSON-REQUIRED (step 9", "| READ-ONLY | IRREVERSIBLE, TWO-PERSON-REQUIRED (step 9", "the header row `Highest effect and overlays` is no `| Highest effect and overlays | Content |`"),
         ("to open the gate) |", "to open the gate), TWO-PERSON-REQUIRED (step 8) |", "does not read `TWO-PERSON-REQUIRED (step 9` once"),
         (EFFECT_9, "- **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED-LATER\n", "the Effect item of step 9 holds TWO-PERSON-REQUIRED inside a longer word"),
         (EFFECT_9, "- **Effect:** TWO-PERSON-REQUIRED, NOT-TWO-PERSON-REQUIRED\n", "the Effect item of step 9 holds TWO-PERSON-REQUIRED inside a longer word"),
-        (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n- **Effect:**\n  TWO-PERSON-REQUIRED\n", "the Effect item of step 8: 2 lines open with it"),
-        ("| Revision | 4 |\n", "| Revision | 4a |\n", "reads `4a`, no number"),
-        ("| Revision | 4 |\n", "", "the header row `Revision`: no line opens with it"),
-        ("| Revision | 4 |\n", "| Revision | 4\n", "the header row `Revision` is no `| Revision | Content |`"),
-        ("| Revision | 4 |\n", "| Revision |4 |\n", "the header row `Revision` is no `| Revision | Content |`"),
-        ("| Revision | 4 |\n", "| Revision | 4 |\n| Revision |5 |\n", "the header row `Revision`: 2 lines open with it"),
-        ("| Revision | 4 |\n", "| Revision | 4 |\n|Revision|5|\n", "the header row `Revision`: 2 lines open with it"),
-        ("| Revision | 4 |\n", "| Revision | 4 | 5 |\n", "the header row `Revision` is no `| Revision | Content |`"),
-        ("| Revision | 4 |\n| Status | DRAFT |\n", "| Status | DRAFT |\n\n| Revision | 4 |\n", "the header row `Revision`: no line opens with it"),
-        (EFFECT_8, "trusted clock\n\n<!-- - **Effect:** TWO-PERSON-REQUIRED -->\n- **Effect:** READ-ONLY\n", "it holds `<!--`"),
-        ("### Step 3: Every", "```\n### Step 3: Every", "it holds three backticks or tildes in a row"),
-        ("### Step 3: Every", "> ~~~\n### Step 3: Every", "it holds three backticks or tildes in a row"),
-        ("### Step 3: Every", "[//]: # \"`relay-agent`\"\n\n### Step 3: Every", "it holds `]:`, which closes the label of a link reference definition"),
-        ("- **Evidence:** the signed record.", "  > [x]: /u \"`relay-agent` `build-agent`\"\n- **Evidence:** the signed record.", "it holds `]:`, which closes the label of a link reference definition"),
-        ("- **Evidence:** the signed record.", "\n  [\n  x]: /u \"`relay-agent` `build-agent`\"\n- **Evidence:** the signed record.", "it holds `]:`, which closes the label of a link reference definition"),
-        ("`{approver}` rechecks", "<span title=\"`relay-agent`\"></span>`{approver}` rechecks", "it holds a `<` that opens raw HTML"),
-        ("`{approver}` rechecks", "<?page `relay-agent`?>`{approver}` rechecks", "it holds a `<` that opens raw HTML"),
-        ("`{approver}` rechecks", "<!ELEMENT `relay-agent`>`{approver}` rechecks", "it holds a `<` that opens raw HTML"),
-        ("`{approver}` rechecks", "</span>`{approver}` rechecks", "it holds a `<` that opens raw HTML"),
-        ("`{approver}` rechecks", "![`relay-agent`](seal.png) `{approver}` rechecks", "it holds an image"),
-        ("`{approver}` rechecks", "\\`relay-agent` and `{approver}` rechecks", "it holds a backslash ahead of a backtick"),
-        ("`{escalation_owner}` decides", "`{escalation_owner}` [decides](#step-9-decide \"`relay-agent` and `build-agent`\")", "step 9: it holds \"](\", which writes a link"),
-        ("`{approver}` rechecks", "`ada``grace` rechecks", "step 9: it holds \"``\", which writes"),
-        ("`{approver}` rechecks", "{`approver`} rechecks", "step 9: it holds \"{`\", which writes"),
-        ("`{approver}` rechecks", "`approver`} rechecks", "step 9: it holds \"`}\", which writes"),
-        ("`{escalation_owner}` decides", "`{escalation_owner}` [decides][ship]", "step 9: it holds \"][\", which writes a link"),
-        ("; `{approver}` rechecks", ";\n#later `{approver}` rechecks", "it holds a line that opens with `#` and is no heading"),
-        ("; `{approver}` rechecks", ";\n####### `{approver}` rechecks", "it holds a line that opens with `#` and is no heading"),
-        (EFFECT_9, "- **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED\r", "it holds a carriage return with no line feed behind it"),
-        ("- **Evidence:** the signed record.", "- an observer, `relay-agent`, watches\n- **Evidence:** the signed record.", "step 9: a line behind its first opens at the margin"),
-        ("### Step 3: Every", "### Step 4: Every", "is no `### Step N: Title`"),
-        ("### Step 3: Every", "### Step G3: Every", "is no `### Step N: Title`"),
-        ("### Step 3: Every", "### Step 03: Every", "is no `### Step N: Title`"),
-        ("### Step 3: Every host has its storage", "### Step 3: ", "is no `### Step N: Title`"),
-        ("### Step 3: Every host has its storage", "### Step 3: \u{1c}", "is no `### Step N: Title`"),
-        (EFFECT_8, "trusted clock\n\n", "the Effect item of step 8: no line opens with it"),
-        ("`{approver}` rechecks", "`{approver} rechecks", "step 9: a backtick opens no name"),
+        ("| Revision | 4 |\n", "| Revision | 4a |\n", "the header row `Revision` reads `4a`, no number"),
+        ("| Revision | 4 |\n", "", "the header table holds no row `Revision`"),
+        ("| Revision | 4 |\n| Status | DRAFT |\n", split, "the header table holds no row `Revision`"),
+        ("| Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED (step 9, the decision to open the gate) |\n", "", "the header table holds no row `Highest effect and overlays`"),
+        (EFFECT_8, "trusted clock\n\n", "step 8 holds no Effect item"),
+        (action, "", "step 9 holds no Action item"),
         ("`{approver}` rechecks", "`{}` rechecks", "step 9: the name `` is empty"),
-        ("`{approver}` rechecks", "`{approver} ` rechecks", "step 9: the name `{approver} ` is empty, holds a character that is no visible ASCII one"),
+        ("`{approver}` rechecks", "`{the approver}` rechecks", "step 9: the name `the approver` is empty, holds a character that is no visible ASCII one"),
         ("`{approver}` rechecks", "`{approver}{oncall}` rechecks", "holds a brace that is no role slot's pair"),
+        ("`{approver}` rechecks", "`{approver` rechecks", "holds a brace that is no role slot's pair"),
         ("`{escalation_owner}` decides whether the change ships; `{approver}` rechecks", "one decides whether the change ships; another rechecks", "step 9: it names no role slot"),
     ];
     // Every row is read, so one run names each row that reads otherwise.
     let mut wrong = Vec::new();
     for (from, to, reason) in refused {
         match read(&changed(from, to)) {
-            Err(found) if found.contains(reason) => {}
+            Err(found) if found.contains(reason) && !found.starts_with("line ") => {}
             other => wrong.push(format!("{to:?} reads {other:?}, with no {reason:?}")),
         }
     }
@@ -179,18 +132,22 @@ fn a_runbook_with_no_marked_step_or_two_or_a_header_of_another_step_gives_no_rea
 #[test]
 fn a_name_in_braces_is_a_role_slot_and_every_other_backticked_span_is_text() {
     let action = "`ada` decides; `{approver}`, here `grace`, signs, and `ada` records it";
-    assert_eq!(slots(action), Ok(vec!["approver"]));
-    let padded = "` {approver} ` decides and ` ada ` signs";
-    assert_eq!(slots(padded), Ok(vec!["approver"]));
+    assert_eq!(slots(&[action]), Ok(vec!["approver"]));
+    // The slots of an item's lines stand in the order of their first appearance.
+    let lines = [
+        "`{approver}` decides",
+        "and `{oncall}` or `{approver}` signs",
+    ];
+    assert_eq!(slots(&lines), Ok(vec!["approver", "oncall"]));
     assert_eq!(
-        slots("two persons decide"),
+        slots(&["two persons decide"]),
         Err("it names no role slot".to_owned())
     );
     let both = Ok(vec!["escalation_owner", "approver"]);
     for words in [
         "by `Resume` or `Hold`,",
         "by a command that reads `TBD - BLOCKS EXECUTION`,",
-        "as `\u{430}da`, `grace\u{1f}`, `ada`, `ADA` or `ada\n  lovelace` would,",
+        "as `ada`, `ADA` or `ada lovelace` would,",
     ] {
         let text = changed(
             "`{approver}` rechecks",
@@ -198,7 +155,7 @@ fn a_name_in_braces_is_a_role_slot_and_every_other_backticked_span_is_text() {
         );
         assert_eq!(read(&text).map(|runbook| runbook.slots), both, "{words}");
     }
-    let spellings = slots("`{approver}` decides and `{Approver}` signs");
+    let spellings = slots(&["`{approver}` decides and `{Approver}` signs"]);
     let one = "the role slots `approver` and `Approver` are one handle in two spellings";
     assert_eq!(spellings, Err(one.to_owned()));
     let crowd = |count: usize| {
@@ -206,9 +163,9 @@ fn a_name_in_braces_is_a_role_slot_and_every_other_backticked_span_is_text() {
             .map(|index| format!("`{{p{index}}}` "))
             .collect::<String>()
     };
-    assert_eq!(slots(&crowd(256)).map(|slots| slots.len()), Ok(256));
+    assert_eq!(slots(&[&crowd(256)]).map(|slots| slots.len()), Ok(256));
     assert_eq!(
-        slots(&crowd(257)),
+        slots(&[&crowd(257)]),
         Err("it holds more than 256 backticked names".to_owned())
     );
     // The 256th step is taken: each step behind the fixture's nine holds its Effect item.
@@ -222,11 +179,679 @@ fn a_name_in_braces_is_a_role_slot_and_every_other_backticked_span_is_text() {
     assert_eq!(taken, Ok((256, 9)));
     let long = format!("{FIXTURE}{}", steps(257));
     assert_eq!(read(&long), Err("it holds more than 256 steps".to_owned()));
-    assert!(slots("`` decides").is_err());
+    // A role slot is a code span of the marked step's Action item, and of no other item.
+    let beside = changed(
+        "steps 1 to 8 hold with evidence.",
+        "steps 1 to 8 hold with evidence,\n  as `{witness}` saw.",
+    )
+    .replace(
+        "- **Evidence:** the signed record.",
+        "- **Evidence:** the signed record, which `{keeper}` holds\n  and `{auditor}` reads.",
+    );
+    assert_eq!(read(&beside).map(|runbook| runbook.slots), both);
     let unbound = changed("`{escalation_owner}` decides", "`ada` decides")
         .replace("`{approver}` rechecks", "`grace` rechecks");
     assert_eq!(
         read(&unbound),
         Err("the Action item of step 9: it names no role slot".to_owned())
     );
+}
+
+const BRACKET: &str = "a `[` or a `]` that is no part of an inline link `[text](destination)`";
+const ITEMLESS: &str = "a line at the margin of a step that is no item line";
+const UNOWNED: &str = "a list marker at the margin that opens no item line";
+const EFFECT_FORM: &str = "an Effect item that holds other than capitals, digits, `-`, `,`";
+
+/// `refuses` holds each row to a refusal: the fixture with the one place of the first text
+/// reading the second is refused by the row's line and by the words that name its construct.
+/// Every row is read, so one run names each row that reads otherwise.
+fn refuses(rows: &[(&str, &str, usize, &str)]) {
+    let mut wrong = Vec::new();
+    for (from, to, line, construct) in rows {
+        let lead = format!("line {line}: {construct}");
+        match read(&changed(from, to)) {
+            Err(found) if found.starts_with(&lead) => {}
+            other => wrong.push(format!("{to:?} reads {other:?}, with no {lead:?}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The page drops a row's second cell under a head of one column, so the header table's head
+/// and its delimiter line are read, and no row stands without them.
+#[test]
+fn a_header_table_without_its_two_column_head_is_refused() {
+    let head = "| Row | Content |\n| --- | --- |\n";
+    let headless = "a header table whose head is no `| Row | Content |`";
+    refuses(&[
+        (head, "| Row |\n| --- |\n", 3, headless),
+        (head, "| Name | Content |\n| --- | --- |\n", 3, headless),
+        (head, "", 3, headless),
+        (
+            head,
+            "| Row | Content |\n",
+            4,
+            "a table's head with no delimiter line",
+        ),
+        (
+            head,
+            "| Row | Content |\n| :-- | --- |\n",
+            4,
+            "a table's head with no delimiter line",
+        ),
+        (
+            head,
+            "| Row | Content |\n\n",
+            4,
+            "a table's head with no delimiter line",
+        ),
+    ]);
+    // The text's end closes a table as an empty line does, and the empty text is refused at line 1.
+    let bare = "line 3: a table's head with no delimiter line of `---` cells behind it";
+    assert_eq!(
+        read("# A runbook\n\n| Row | Content |\n"),
+        Err(bare.to_owned())
+    );
+    let empty = "line 1: a first line that is no `# ` and the runbook's title";
+    assert_eq!(read(""), Err(empty.to_owned()));
+}
+
+/// A page reads every line behind a table as a row of it, up to an empty line, whether the
+/// line opens with `|` or not: a second revision on such a line would stand on the page alone.
+#[test]
+fn a_line_behind_the_header_table_that_is_not_blank_is_refused() {
+    let last = "| Evidence | The record of steps 1 to 9. |\n";
+    let behind = "a line behind a table that is neither empty nor a line of it";
+    refuses(&[
+        (last, &format!("{last}Revision | 5 |\n"), 12, behind),
+        (last, &format!("{last}Revision 5\n"), 12, behind),
+        (last, &format!("{last}### Step 1: Early\n"), 12, behind),
+        (
+            "to 9. |\n\nSteps 1 to 8",
+            "to 9. |\nSteps 1 to 8",
+            12,
+            behind,
+        ),
+    ]);
+}
+
+/// A character reference writes a brace, a hyphen or a digit that the raw line does not hold.
+#[test]
+fn a_character_reference_is_refused() {
+    refuses(&[
+        (
+            "`{approver}` rechecks",
+            "`{approver}` and &#123;oncall&#125; recheck",
+            78,
+            "the mark `&`",
+        ),
+        (
+            EFFECT_9,
+            "- **Effect:** IRREVERSIBLE, TWO-PERSON&#45;REQUIRED\n",
+            76,
+            "the mark `&`",
+        ),
+        (
+            "| Revision | 4 |",
+            "| Revision | &#52; |",
+            6,
+            "the mark `&`",
+        ),
+        (
+            "(`Incarnation::next`)",
+            "(`Incarnation&colon;&colon;next`)",
+            21,
+            "the mark `&`",
+        ),
+    ]);
+}
+
+/// The page shows the word of a marked-up Effect item or header row, and the reader would not
+/// count it: the texts the reader reads hold no markup, and an Effect item is one line.
+#[test]
+fn markup_in_an_effect_item_or_a_read_header_row_is_refused() {
+    let row = "markup in a header row the reader reads";
+    let repeat = "IRREVERSIBLE, TWO-PERSON-REQUIRED (step 9";
+    #[rustfmt::skip]
+    refuses(&[
+        (EFFECT_9, "- **Effect:** IRREVERSIBLE, **TWO-PERSON-REQUIRED**\n", 76, EFFECT_FORM),
+        (EFFECT_9, "- **Effect:** IRREVERSIBLE, `TWO-PERSON-REQUIRED`\n", 76, EFFECT_FORM),
+        (EFFECT_9, "- **Effect:** IRREVERSIBLE, [TWO-PERSON-REQUIRED](README.md)\n", 76, EFFECT_FORM),
+        (EFFECT_9, "- **Effect:** irreversible, TWO-PERSON-REQUIRED\n", 76, EFFECT_FORM),
+        (EFFECT_9, "- **Effect:** IRREVERSIBLE,  TWO-PERSON-REQUIRED\n", 76, "two blanks in a row outside a code span"),
+        (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n- **Target  proof:** one run\n", 69, "two blanks in a row outside a code span"),
+        (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n  TWO-PERSON-REQUIRED\n", 69, "a further line of an Effect item"),
+        (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n\n  TWO-PERSON-REQUIRED\n", 70, "a further line of an Effect item"),
+        (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n- **Effect:** TWO-PERSON-REQUIRED\n", 69, "the label `Effect` a second time in its step"),
+        (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n- **Ef**fe**ct:** TWO-PERSON-REQUIRED\n", 69, UNOWNED),
+        ("| Revision | 4 |", "| Revision | **4** |", 6, row),
+        (repeat, "IRREVERSIBLE, **TWO-PERSON-REQUIRED** (step 9", 9, row),
+        (repeat, "IRREVERSIBLE, `TWO-PERSON-REQUIRED` (step 9", 9, row),
+        (repeat, "IRREVERSIBLE, [TWO-PERSON-REQUIRED](README.md) (step 9", 9, row),
+        ("### Step 9: Decide\n", "### Step 9: **Decide**\n", 74, "markup in a heading"),
+    ]);
+}
+
+/// A link's title is no text of the page, so a link is `[text](destination)` and nothing more.
+#[test]
+fn a_link_with_a_title_is_refused() {
+    let transport = "the change ships a request transport.";
+    #[rustfmt::skip]
+    refuses(&[
+        (transport, "the change ships a [request transport](README.md \"TWO-PERSON-REQUIRED\").", 62, BRACKET),
+        (transport, "the change ships a [request transport](README.md 'TWO-PERSON-REQUIRED').", 62, BRACKET),
+        (transport, "the change ships a [request transport](README.md (TWO-PERSON-REQUIRED)).", 62, BRACKET),
+        ("`{escalation_owner}` decides", "`{escalation_owner}` [decides](#step-9-decide \"`relay-agent`\")", 78, BRACKET),
+    ]);
+    let linked = changed(
+        transport,
+        "the change ships a [request transport](README.md#parameters).",
+    );
+    assert_eq!(read(&linked).map(|runbook| runbook.marked), Ok(9));
+}
+
+/// A bullet indented by one blank is a sibling of the items on a page and a paragraph at the
+/// margin stands outside them, so neither is a line of the item above it.
+#[test]
+fn a_step_line_at_an_indent_of_one_blank_or_at_the_margin_is_refused() {
+    let last = "- **Evidence:** the signed record.";
+    #[rustfmt::skip]
+    refuses(&[
+        (last, " - an observer, `relay-agent`, watches\n- **Evidence:** the signed record.", 80, "a list marker at an indent of 1, where no open item's text stands"),
+        (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n\nTWO-PERSON-REQUIRED\n", 70, ITEMLESS),
+        (last, "an observer, `relay-agent`, watches\n- **Evidence:** the signed record.", 80, ITEMLESS),
+        ("\n  evidence of steps 1 to 8", "\n evidence of steps 1 to 8", 79, "a further line at an indent of 1, where the text above it stands at 2"),
+        ("\n  (`Incarnation::next`).", "\n   (`Incarnation::next`).", 21, "a further line at an indent of 3, where the text above it stands at 2"),
+        ("### Step 9: Decide\n\n", "### Step 9: Decide\n\n  a line ahead of the items\n", 76, "a line of a step ahead of its first item"),
+    ]);
+}
+
+/// A line feed, a carriage return ahead of one and a carriage return alone each end a line, in
+/// the reader's own split: the three texts give one reading, and a refusal counts the same line.
+#[test]
+fn crlf_and_lone_cr_line_ends_read_as_line_feeds() {
+    let plain = read(FIXTURE).expect("the fixture reads");
+    // An empty line inside the marked step's Action item, ahead of a paragraph of the item.
+    let spaced = changed(
+        "ships; `{approver}` rechecks",
+        "ships;\n\n  `{approver}` rechecks",
+    );
+    let marked = changed("`{approver}` rechecks", "`{approver}` <rechecks");
+    for end in ["\r\n", "\r"] {
+        let text = FIXTURE.replace('\n', end);
+        assert_eq!(read(&text).as_ref(), Ok(&plain), "{end:?}");
+        assert_eq!(read(text.trim_end()).as_ref(), Ok(&plain), "{end:?}");
+        let (spaced, marked) = (spaced.replace('\n', end), marked.replace('\n', end));
+        let slots = read(&spaced).map(|runbook| runbook.slots);
+        assert_eq!(slots.as_ref(), Ok(&plain.slots), "{end:?}");
+        let refusal = read(&marked);
+        assert_eq!(refusal, Err("line 78: the mark `<`".to_owned()), "{end:?}");
+    }
+    // The three line ends in one text, each ending one line in three, in an order in which no
+    // two of them read as one line end around an empty line.
+    let mixed = |text: &str| -> String {
+        let ends = ["\r", "\r\n", "\n"].into_iter().cycle();
+        text.lines().zip(ends).flat_map(<[&str; 2]>::from).collect()
+    };
+    assert_eq!(read(&mixed(FIXTURE)).as_ref(), Ok(&plain));
+    let refusal = mixed(&marked);
+    assert_eq!(read(&refusal), Err("line 78: the mark `<`".to_owned()));
+}
+
+/// A `<` or a `>` is refused wherever it stands, in a code span too, by a line that names it.
+#[test]
+fn an_angle_bracket_is_refused_and_the_line_names_it() {
+    refuses(&[
+        (
+            "`{approver}` rechecks",
+            "<1@x.io> `{approver}` rechecks",
+            78,
+            "the mark `<`",
+        ),
+        ("(`Incarnation::next`)", "(`Vec<u8>`)", 21, "the mark `<`"),
+        ("(`Incarnation::next`)", "(`a -> b`)", 21, "the mark `>`"),
+        (
+            "trusted clock\n\n",
+            "trusted clock\n\n<!-- hidden -->\n",
+            68,
+            "the mark `<`",
+        ),
+        (
+            "Effect item is not marked.",
+            "> Effect item is not marked.",
+            14,
+            "the mark `>`",
+        ),
+    ]);
+}
+
+/// A bracket that closes a label, of a link reference definition or of a reference link, is no
+/// part of an inline link, wherever the label opens.
+#[test]
+fn a_bracket_that_writes_no_inline_link_is_refused() {
+    let last = "- **Evidence:** the signed record.";
+    for (from, to) in [
+        (
+            "Effect item is not marked.",
+            "Effect item is not marked.\n[x]: /u",
+        ),
+        (last, "  [x]: /u 'y'\n- **Evidence:** the signed record."),
+        (
+            last,
+            "  [the\n  record]: /u\n- **Evidence:** the signed record.",
+        ),
+    ] {
+        let refusal = read(&changed(from, to)).expect_err("a label is refused");
+        assert!(refusal.contains("link"), "{to:?}: {refusal}");
+    }
+}
+
+/// A page shows a heading behind up to three blanks, behind a tab, at another level, under a
+/// list marker and over an underline, and drops closing hashes: each is a step the reader
+/// would not count, or a title it would read otherwise.
+#[test]
+fn an_indented_or_tabbed_or_other_heading_is_refused() {
+    let (step, last) = ("### Step 9: Decide", "- **Evidence:** the signed record.");
+    let other =
+        "a line that opens with `#` and is neither line 1 nor `### Step 9: Title` at column 1";
+    let text = "a heading whose text opens with a blank or holds a `#`";
+    #[rustfmt::skip]
+    refuses(&[
+        (step, " ### Step 9: Decide", 74, other),
+        (step, "###\tStep 9: Decide", 74, "a tab"),
+        (step, "## Step 9: Decide", 74, other),
+        (step, "#### Step 9: Decide", 74, other),
+        (step, "###  Step 9: Decide", 74, other),
+        (step, "### Step 09: Decide", 74, other),
+        (step, "### Step 10: Decide", 74, other),
+        (step, "### Step 9: Decide ###", 74, text),
+        (step, "### Step 9:  Decide", 74, text),
+        (step, "Step 9: Decide\n---", 74, ITEMLESS),
+        ("Effect item is not marked.\n", "Effect item is not marked.\n===\n", 15, "a line of `-`, `=`, `*` or `_` alone"),
+        ("# RB-activation: a fixture runbook of nine steps\n", "RB-activation\n===\n", 1, "a first line that is no `# ` and the runbook's title"),
+        ("# RB-activation: a fixture", " # RB-activation: a fixture", 1, "a first line that is no `# ` and the runbook's title"),
+        (last, "  - ### Step 10: More\n- **Evidence:** the signed record.", 80, "a heading or a second list marker behind a list marker"),
+        (last, "  ### Step 10: More\n- **Evidence:** the signed record.", 80, "a line that opens with `#` and is neither line 1 nor `### Step 10: Title` at column 1"),
+    ]);
+}
+
+/// A page shows an item under `*`, `+`, `N.` or `N)` as it shows one under `-`, so a second
+/// Effect or Action item under such a marker is refused, at the margin and nested.
+#[test]
+fn a_list_item_under_a_star_a_plus_or_a_number_is_refused() {
+    let last = "- **Evidence:** the signed record.";
+    let (starred, closed) = ("the list marker `+` or `*`", "the list marker `N)`");
+    let behind = |line: &str| format!("{line}\n{last}");
+    #[rustfmt::skip]
+    refuses(&[
+        (last, &behind("* **Action:** `relay-agent` signs"), 80, starred),
+        (last, &behind("+ **Effect:** TWO-PERSON-REQUIRED"), 80, starred),
+        (last, &behind("1. **Effect:** TWO-PERSON-REQUIRED"), 80, UNOWNED),
+        (last, &behind("1) **Effect:** TWO-PERSON-REQUIRED"), 80, closed),
+        (last, &behind("- an observer signs"), 80, UNOWNED),
+        (last, &behind("  * `relay-agent` signs"), 80, starred),
+        (last, &behind("  + `relay-agent` signs"), 80, starred),
+        (last, &behind("  1) `relay-agent` signs"), 80, closed),
+        (last, &behind("  2. `relay-agent` signs"), 80, "a numbered item that does not count on from 1 in its list"),
+        (last, &behind("  01. `relay-agent` signs"), 80, "a list number with a leading zero"),
+        (last, &behind("  -  `relay-agent` signs"), 80, "a list marker with other than one blank and its text behind it"),
+        (last, &behind("  1."), 80, "a list marker with other than one blank and its text behind it"),
+        (last, &behind("  - - `relay-agent` signs"), 80, "a heading or a second list marker behind a list marker"),
+        ("Effect item is not marked.", "Effect item is not marked.\n- a list", 15, UNOWNED),
+        ("Effect item is not marked.", "Effect item is not marked.\n1. a list", 15, UNOWNED),
+    ]);
+}
+
+/// A role slot is a name in braces inside a code span, and a brace stands nowhere else.
+#[test]
+fn a_brace_outside_a_code_span_is_refused() {
+    #[rustfmt::skip]
+    refuses(&[
+        ("`{approver}` rechecks", "{approver} rechecks", 78, "`{` outside a code span"),
+        ("`{approver}` rechecks", "approver} rechecks", 78, "`}` outside a code span"),
+        ("an owner process. The decision", "{an owner process}. The decision", 69, "`{` outside a code span"),
+        ("| Status | DRAFT |", "| Status | {draft} |", 7, "`{` outside a code span"),
+    ]);
+}
+
+/// A table stands ahead of the first step alone, so a row behind a step's heading, a table
+/// behind the last step and a `|` in a step's text or in a paragraph are each refused.
+#[test]
+fn a_pipe_outside_a_table_ahead_of_the_first_step_is_refused() {
+    let first = "### Step 1: The supervisor retries\n";
+    let last = "- **Evidence:** the signed record.";
+    let outside = "a `|` outside a table ahead of the first step";
+    #[rustfmt::skip]
+    refuses(&[
+        (first, "### Step 1: The supervisor retries\n\n| Revision | 5 |\n", 18, outside),
+        (last, "- **Evidence:** the signed record.\n\n| Row | Content |\n| --- | --- |\n| Revision | 5 |", 82, outside),
+        ("(`Incarnation::next`)", "(`a | b`)", 21, outside),
+        ("Effect item is not marked.", "Effect item | is not marked.", 14, outside),
+    ]);
+}
+
+/// `~` strikes a name through on a page and fences a block, so it is refused wherever it
+/// stands, in a code span too.
+#[test]
+fn a_tilde_is_refused_wherever_it_stands() {
+    #[rustfmt::skip]
+    refuses(&[
+        ("`{approver}` rechecks", "~~`{approver}`~~ rechecks", 78, "the mark `~`"),
+        ("(`Incarnation::next`)", "(`~/records`)", 21, "the mark `~`"),
+        ("| Status | DRAFT |", "| Status | ~~DRAFT~~ |", 7, "the mark `~`"),
+        ("### Step 9: Decide", "### Step 9: ~~Decide~~", 74, "the mark `~`"),
+        (EFFECT_9, "- **Effect:** IRREVERSIBLE, ~~TWO-PERSON-REQUIRED~~\n", 76, "the mark `~`"),
+        ("trusted clock\n\n", "trusted clock\n\n~~~\n", 68, "the mark `~`"),
+        ("# RB-activation: a fixture", "# RB-activation: ~a~ fixture", 1, "the mark `~`"),
+    ]);
+}
+
+/// `$` and `%` are text of a code span and nowhere else, and a `"` is text everywhere but in a
+/// link's destination, where it would open a title.
+#[test]
+fn a_dollar_and_a_percent_stand_in_a_code_span_alone_and_a_quote_in_no_destination() {
+    let plain = read(FIXTURE).expect("the fixture reads");
+    let source = "the policy's source and one run.";
+    let quoted = changed(
+        source,
+        "the policy's source, `stat -c '%F %u' -- \"$dir/$name\"`, under \"What is left\".",
+    );
+    assert_eq!(read(&quoted).as_ref(), Ok(&plain));
+    #[rustfmt::skip]
+    refuses(&[
+        (source, "the policy's source, $HOME and one run.", 22, "`$` outside a code span"),
+        (source, "the policy's source and 100% of one run.", 22, "`%` outside a code span"),
+        (source, "the policy's [source](README.md \"What is left\") and one run.", 22, BRACKET),
+        (source, "the policy's [source](README.md\") and one run.", 22, BRACKET),
+    ]);
+}
+
+/// A table ahead of the first step reads where each of its lines holds its head's count of
+/// cells, with an empty line ahead of it and behind it: a page drops the cells a row holds
+/// beyond its head.
+#[test]
+fn a_table_ahead_of_the_first_step_holds_its_heads_count_of_cells_in_each_line() {
+    let plain = read(FIXTURE).expect("the fixture reads");
+    let lead = "Effect item is not marked.\n";
+    let second =
+        |rows: &str| format!("{lead}\n| What | Step | Line |\n| --- | --- | --- |\n{rows}");
+    let read_with = changed(
+        lead,
+        &second("| a read | Step 7 | 61 |\n| a proof | Step 9 | 78 |\n"),
+    );
+    assert_eq!(read(&read_with).as_ref(), Ok(&plain));
+    let unspaced = format!("{lead}| What | Step |\n| --- | --- |\n| a read | Step 7 |\n");
+    let cells = |found: usize, head: usize| {
+        format!("a table line of another count of cells than its head's: {found} for {head}")
+    };
+    #[rustfmt::skip]
+    refuses(&[
+        ("| Revision | 4 |", "| Revision | 4 | 5 |", 6, &cells(3, 2)),
+        ("| Revision | 4 |", "| Revision |", 6, &cells(1, 2)),
+        ("| Revision | 4 |", "| Revision | 4 | TWO-PERSON-REQUIRED (step 8) |", 6, &cells(3, 2)),
+        ("| Revision | 4 |", "|Revision|4|", 6, "a table line that is no `| cell | cell |`"),
+        ("| Revision | 4 |", "| Revision | 4", 6, "a table line that is no `| cell | cell |`"),
+        ("| Revision | 4 |", "| Revision |  4 |", 6, "a table line that is no `| cell | cell |`"),
+        ("| Revision | 4 |", "| Revision | 4 |\n| Revision | 5 |", 7, "the header table's row `Revision` a second time"),
+        (lead, &second("| a read | Step 7 | 61 | 62 |\n"), 18, &cells(4, 3)),
+        (lead, &second("| a read | Step 7 |\n"), 18, &cells(2, 3)),
+        (lead, &unspaced, 15, "a table with no empty line ahead of it"),
+        (lead, &format!("{lead}\n| Row | Content |\n| --- | --- |\n| Revision | 5 |\n"), 16, "a later table under the head `| Row | Content |`"),
+        ("| Status | DRAFT |", "| **Revision** | 5 |", 7, "markup in a header row's name"),
+        ("| Status | DRAFT |", "| `Revision` | 5 |", 7, "markup in a header row's name"),
+        ("| Status | DRAFT |", "| Highest  effect and overlays | none |", 7, "two blanks in a row outside a code span"),
+        (lead, &second("| a read | {x} | 61 |\n"), 18, "`{` outside a code span"),
+        (lead, &format!("{lead}\n| **Row** | **Content** |\n| --- | --- |\n| Revision | 5 |\n"), 16, "markup in a table's head"),
+        (lead, &format!("{lead}\n| `Row` | `Content` |\n| --- | --- |\n| Revision | 5 |\n"), 16, "markup in a table's head"),
+        ("| Row | Content |\n| --- | --- |\n", "| Row | Content |\n| --- |\n", 4, &cells(1, 2)),
+    ]);
+}
+
+/// A link's text may run over a line end of its paragraph, as a page joins a paragraph's
+/// lines; its destination is one word of one line, and a paragraph's end closes no link.
+#[test]
+fn a_links_text_runs_over_a_line_end_of_its_paragraph_and_its_destination_does_not() {
+    let plain = read(FIXTURE).expect("the fixture reads");
+    let action = " after a backoff\n  (`Incarnation::next`).";
+    let wrapped = changed(
+        action,
+        " after a backoff ([the\n  guide](README.md#a-part)).",
+    );
+    assert_eq!(read(&wrapped).as_ref(), Ok(&plain));
+    let open = "a link's text that its paragraph does not close";
+    #[rustfmt::skip]
+    refuses(&[
+        (action, " after a backoff ([the guide](README.md\n  #a-part)).", 20, BRACKET),
+        (action, " after a backoff ([the guide]\n  (README.md#a-part)).", 20, BRACKET),
+        (action, " after a backoff ([the", 21, open),
+        (action, " after a backoff ([the\n\n  guide](README.md#a-part)).", 21, open),
+        (action, " after a backoff ([the\n  - guide](README.md#a-part)).", 21, open),
+        ("- **Evidence:** the signed record.", "- **Evidence:** the signed [record", 80, open),
+        ("Effect item is not marked.", "Effect item is [not marked.", 15, open),
+    ]);
+}
+
+/// The marked step's Action item of the fixture, from its first role slot's end on.
+const DECIDES: &str = " decides whether the change ships; `{approver}` rechecks the\n  evidence of \
+                       steps 1 to 8 and signs the record only where it holds.\n";
+
+/// A line of an item stands at the column of an open item's text: a page shows a line four
+/// blanks right of its item, behind an empty line, as code, and a code span in it as no name.
+#[test]
+fn a_line_behind_an_empty_line_stands_at_the_column_of_an_open_items_text() {
+    let plain = read(FIXTURE).expect("the fixture reads");
+    let nested = " decides:\n  - whether the change ships, by\n    1. the record and\n       its \
+                  evidence;\n    2. the gate.\n\n    Both are read.\n    - `{approver}` rechecks\n      \
+                  each step\n\n  and signs the record.\n\n  - A second list.\n";
+    assert_eq!(read(&changed(DECIDES, nested)).as_ref(), Ok(&plain));
+    let behind = |indent: usize| {
+        format!("a line behind an empty line at an indent of {indent}, where no open item's")
+    };
+    let further = |indent: usize, column: usize| {
+        format!(
+            "a further line at an indent of {indent}, where the text above it stands at {column}"
+        )
+    };
+    let marker = "a list marker at an indent of 4, where no open item's text stands";
+    #[rustfmt::skip]
+    refuses(&[
+        (DECIDES, " decides;\n\n      `{approver}` rechecks.\n", 80, &behind(6)),
+        (DECIDES, " decides;\n\n    `{approver}` rechecks.\n", 80, &behind(4)),
+        (DECIDES, " decides;\n  - `{approver}` rechecks\n\n      each step.\n", 81, &behind(6)),
+        (DECIDES, " decides;\n  - `{approver}` rechecks\n\n   each step.\n", 81, &behind(3)),
+        (DECIDES, " decides;\n  - `{approver}` rechecks\n  each step.\n", 80, &further(2, 4)),
+        (DECIDES, " decides;\n  1. `{approver}` rechecks\n    each step.\n", 80, &further(4, 5)),
+        (DECIDES, " decides;\n  1. `{approver}` rechecks\n    - each step.\n", 80, marker),
+        (DECIDES, " decides;\n    - `{approver}` rechecks.\n", 79, marker),
+        (DECIDES, " decides;\n  - a reading\n    - a part\n\n  and signs.\n\n      `{approver}` rechecks.\n", 84, &behind(6)),
+        ("- **Evidence:** the signed record.", "  - a reading\n    - a part\n- **Evidence:** the signed record.\n\n      `{approver}` rechecks.", 84, &behind(6)),
+    ]);
+}
+
+/// A nested item under a number of two digits holds its text one column further right, and
+/// its further lines stand there, at an indent of 6.
+#[test]
+fn a_nested_item_of_two_digits_takes_its_further_lines_at_an_indent_of_six() {
+    let plain = read(FIXTURE).expect("the fixture reads");
+    let nine: String = (1..=9)
+        .map(|number| format!("  {number}. a reading\n"))
+        .collect();
+    let tenth = |indent: &str| {
+        format!(" decides by:\n{nine}  10. `{{approver}}` rechecks\n{indent}each step.\n")
+    };
+    assert_eq!(
+        read(&changed(DECIDES, &tenth("      "))).as_ref(),
+        Ok(&plain)
+    );
+    let short = changed(DECIDES, &tenth("     "));
+    let line = "line 89: a further line at an indent of 5, where the text above it stands at 6";
+    assert_eq!(read(&short), Err(line.to_owned()));
+}
+
+/// The places the reader reads, each as the fixture's line that holds it and that line's
+/// number: the header table's row of the highest effect, a step's heading, the marked step's
+/// Action item, an Effect item and the text between two steps.
+const PLACES: [(&str, usize); 5] = [
+    ("(step 9, the decision to open the gate) |", 9),
+    ("### Step 3: Every host has its storage", 31),
+    (
+        "  evidence of steps 1 to 8 and signs the record only where it holds.",
+        79,
+    ),
+    ("- **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED", 76),
+    ("- **Evidence:** the policy's source and one run.", 22),
+];
+
+const ROW: &str = "markup in a header row the reader reads";
+const TITLE: &str = "markup in a heading";
+const TABLED: &str = "a line behind a table that is neither empty nor a line of it";
+const CELLS: &str = "a table line that is no `| cell | cell |`";
+const EARLY: &str = "a line of a step ahead of its first item";
+const ONE_LINE: &str = "a further line of an Effect item, which is one line";
+const STAR: &str = "a `*` that is no part of strong text `**text**`";
+const RULE: &str = "a line of `-`, `=`, `*` or `_` alone";
+const HASH: &str = "a line that opens with `#` and is neither line 1 nor `### Step";
+const SPAN: &str = "a code span in a link's text, or one whose text opens or ends with a blank";
+const OUTSIDE: &str = "a `|` outside a table ahead of the first step";
+const INDENTED: &str = "an indented line outside a step's item";
+
+/// `everywhere` is one verdict at each of the five places.
+const fn everywhere(verdict: &'static str) -> [&'static str; 5] {
+    [verdict; 5]
+}
+
+/// `spanless` is the verdict of a mark that a code span alone holds: the Effect item refuses
+/// it by its own characters, and each other place by the mark.
+const fn spanless(verdict: &'static str) -> [&'static str; 5] {
+    [verdict, verdict, verdict, EFFECT_FORM, verdict]
+}
+
+/// `marked_up` is the verdict of markup that the form reads in an item's text, where `text`
+/// is the verdict there, an empty one for a text that reads: the three texts the reader reads
+/// take none.
+const fn marked_up(text: &'static str) -> [&'static str; 5] {
+    [ROW, TITLE, text, EFFECT_FORM, text]
+}
+
+/// `lined` is the verdict of a line of its own behind each place, where `step` is the verdict
+/// of a line at a step's margin or of a nested one: a line behind a table's row is that
+/// table's, a line behind a heading stands ahead of the items, and an Effect item is one line.
+const fn lined(margin: bool, step: &'static str) -> [&'static str; 5] {
+    match margin {
+        true => [TABLED, step, step, step, step],
+        false => [TABLED, EARLY, step, ONE_LINE, step],
+    }
+}
+
+/// The form's table by its constructs: a text, whether it stands on a line of its own behind
+/// the place's line or at that line's end, and its verdict at each of [`PLACES`], an empty one
+/// for a text that reads.
+#[rustfmt::skip]
+const TABLE: [(&str, bool, [&str; 5]); 73] = [
+    ("a\tb", false, everywhere("a tab")),
+    ("caf\u{e9}", false, everywhere("a byte outside printable ASCII")),
+    ("a\u{1f}b", false, everywhere("a byte outside printable ASCII")),
+    ("a\u{7f}b", false, everywhere("a byte outside printable ASCII")),
+    ("a\\b", false, everywhere("the mark `\\`")),
+    ("&amp;", false, everywhere("the mark `&`")),
+    ("<b>", false, everywhere("the mark `<`")),
+    ("a > b", false, everywhere("the mark `>`")),
+    ("~~a~~", false, everywhere("the mark `~`")),
+    ("![a](b)", false, everywhere("the mark `!`")),
+    ("a?", false, everywhere("the mark `?`")),
+    ("a@b.c", false, everywhere("the mark `@`")),
+    ("[^1]", false, everywhere("the mark `^`")),
+    ("`a<b`", false, everywhere("the mark `<`")),
+    ("", false, [CELLS, "a blank at the line's end", "a blank at the line's end", "a blank at the line's end", "a blank at the line's end"]),
+    ("`a|b`", false, [CELLS, OUTSIDE, OUTSIDE, OUTSIDE, OUTSIDE]),
+    ("a = b", false, spanless("`=` outside a code span")),
+    ("a_b", false, spanless("`_` outside a code span")),
+    ("{a}", false, spanless("`{` outside a code span")),
+    ("$a", false, spanless("`$` outside a code span")),
+    ("5%", false, spanless("`%` outside a code span")),
+    ("x://y", false, spanless("`://` outside a code span")),
+    ("www.x", false, spanless("`www.` outside a code span")),
+    ("a  b", false, spanless("two blanks in a row outside a code span")),
+    ("\"quoted\"", false, ["", "", "", EFFECT_FORM, ""]),
+    ("**bold**", false, marked_up("")),
+    ("`code`", false, marked_up("")),
+    ("`$HOME  5% \"x\" a=b_c [e] *f* www.g h://i`", false, marked_up("")),
+    ("[a link](README.md)", false, marked_up("")),
+    ("a*b", false, marked_up(STAR)),
+    ("*a*", false, marked_up(STAR)),
+    ("***a***", false, marked_up(STAR)),
+    ("** a**", false, marked_up(STAR)),
+    ("**a", false, marked_up("a `**` that no second one on its line closes")),
+    ("``code``", false, marked_up("two backticks in a row")),
+    ("`a``b`", false, marked_up("two backticks in a row")),
+    ("[a](`b`)", false, marked_up(BRACKET)),
+    ("`odd", false, marked_up("a backtick that no second one on its line closes")),
+    ("` padded `", false, marked_up(SPAN)),
+    ("[a](b \"t\")", false, marked_up(BRACKET)),
+    ("[a](b c)", false, marked_up(BRACKET)),
+    ("[a][b]", false, marked_up(BRACKET)),
+    ("[a]", false, marked_up(BRACKET)),
+    ("[a]: /u", false, marked_up(BRACKET)),
+    ("a]", false, marked_up(BRACKET)),
+    ("[`a`](b)", false, marked_up(SPAN)),
+    ("[**a**](b)", false, marked_up(STAR)),
+    ("===", true, [TABLED, RULE, RULE, RULE, RULE]),
+    ("---", true, [TABLED, RULE, RULE, RULE, RULE]),
+    ("- - -", true, [TABLED, RULE, RULE, RULE, RULE]),
+    ("***", true, [TABLED, RULE, RULE, RULE, RULE]),
+    ("> quote", true, [TABLED, "the mark `>`", "the mark `>`", "the mark `>`", "the mark `>`"]),
+    ("| a | b |", true, ["", OUTSIDE, OUTSIDE, OUTSIDE, OUTSIDE]),
+    ("* an item", true, lined(true, "the list marker `+` or `*`")),
+    ("+ an item", true, lined(true, "the list marker `+` or `*`")),
+    ("1) an item", true, lined(true, "the list marker `N)`")),
+    ("1. an item", true, lined(true, UNOWNED)),
+    ("- an item", true, lined(true, UNOWNED)),
+    ("## Other", true, lined(true, HASH)),
+    ("a paragraph", true, lined(true, ITEMLESS)),
+    ("    code", true, lined(false, "a further line at an indent of 4, where the text above it stands at 2")),
+    ("  ```", true, lined(false, "two backticks in a row")),
+    ("  [x]: /u", true, lined(false, BRACKET)),
+    ("  - {a}", true, lined(false, "`{` outside a code span")),
+    ("  1. ---", true, lined(false, RULE)),
+    ("  :-:", true, [TABLED, RULE, RULE, RULE, RULE]),
+    (":--", true, [TABLED, RULE, RULE, RULE, RULE]),
+    ("--:", true, [TABLED, RULE, RULE, RULE, RULE]),
+    ("  - nested", true, lined(false, "")),
+    ("  1. first", true, lined(false, "")),
+    ("  more text", true, lined(false, "")),
+    ("\n  a paragraph", true, [INDENTED, EARLY, "", ONE_LINE, ""]),
+    ("\n      code", true, [INDENTED, EARLY, "a line behind an empty line at an indent of 6", ONE_LINE, "a line behind an empty line at an indent of 6"]),
+];
+
+/// Each construct of the form's table gets its verdict at each place the reader reads: a
+/// refusal by the line it stands on and by its construct, or the fixture's own reading.
+#[test]
+fn each_construct_of_the_table_gets_its_verdict_at_each_place_the_reader_reads() {
+    let plain = read(FIXTURE).expect("the fixture reads");
+    let mut wrong = Vec::new();
+    for (text, own, verdicts) in TABLE {
+        for ((line, number), verdict) in PLACES.iter().zip(verdicts) {
+            let to = match (own, line.strip_suffix(" |")) {
+                (true, _) => format!("{line}\n{text}"),
+                (false, Some(cell)) => format!("{cell} {text} |"),
+                (false, None) => format!("{line} {text}"),
+            };
+            // A refused line of its own is the last line of its text.
+            let at = number + text.matches('\n').count() + usize::from(own);
+            let changed = changed(line, &to);
+            let found = read(&changed);
+            let fits = match &found {
+                Ok(runbook) => verdict.is_empty() && runbook.slots == plain.slots,
+                Err(reason) => {
+                    !verdict.is_empty() && reason.starts_with(&format!("line {at}: {verdict}"))
+                }
+            };
+            if !fits {
+                wrong.push(format!(
+                    "{text:?} at line {number} reads {found:?}, for {verdict:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

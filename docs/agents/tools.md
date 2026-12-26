@@ -2874,9 +2874,10 @@ The cuts, each a JSON object:
   nested heading, a nested thematic break or a nested marker alone. A line left of the item that
   follows text of the item, a nested item's or a nested quote's included, continues that
   paragraph and stays in the item. The cut reads each such lead where it holds, so a lead inside a
-  literal of a `.rs` document changes nothing. The activation-record checker
+  literal of a `.rs` document changes nothing. `field_span` of the activation-record checker
   (`crates/kestrike-tools/src/tools/activation_records/runbook.rs`) still cuts a field at the next
-  line that opens with `- **`.
+  line that opens with `- **`; the checker's own reader calls it no more and takes a runbook in
+  one strict form, which `bash scripts/tool.sh activation-records -h` states.
 - `{"section": "## A heading"}`: from the line that is the heading, a line feed behind it, to the
   next line that opens with `## `, or the end, joined.
 - `{"row": "Verification"}`: the one line that opens with `| Verification |`, which must read

@@ -301,8 +301,8 @@ Beside the section, three rules hold:
   Its cases hold the tool `activation-records` to a table of fixture records,
   to a record an agent signed and to a record with a step ahead absent, and
   read the checkout's own runbook, which must mark one step by its Effect
-  item and hold none of the constructs the reader takes no runbook with
-  (`bash scripts/tool.sh activation-records -h` lists them). After a change
+  item and stand in the reader's one strict form
+  (`bash scripts/tool.sh activation-records -h` states it as a table). After a change
   to `runbook.rs` of that directory, also run
   `cargo test -p kestrike-tools --test tools -- readiness_words readiness_routing readiness_access`:
   the readiness word tables cut a step and a field through its `step_span`

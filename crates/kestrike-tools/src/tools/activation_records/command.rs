@@ -14,7 +14,7 @@ use crate::git::{GitError, caller_environ, git, is_object_id};
 use crate::ownership::{self, open_regular};
 use crate::process::refuse_ignored_sigchld;
 use crate::stream::{block_file_size_signal, catch_file_size_signal, emit};
-use crate::text::{escaped, newlines};
+use crate::text::escaped;
 use crate::tools::no_python::{SETS, STORED};
 use crate::tools::record_places::top::{Launch, level};
 
@@ -79,16 +79,23 @@ fn record_text(path: &OsStr) -> Result<String, String> {
 
 /// `runbook_text` resolves `rev` to one commit of the repository that Git selects from the
 /// working directory and the caller's Git environment, and returns that commit's id with the
-/// text of [`PATH`] in its tree, its line ends read as line feeds. Each Git child reads the
-/// stored objects, whatever the repository says of replace refs, and runs under [`SETS`], so it
-/// fetches no object that a partial clone lacks. `rev` names one object, and that object is a
-/// commit or a tag of one: a `rev` that names a tree or a file, as one with a path behind a
-/// colon does, names no commit. The entry at [`PATH`] is a regular file whose object is a blob
-/// of at most [`RUNBOOK_LIMIT`] bytes, and its text is read by the object id the commit's tree
-/// lists.
+/// text of [`PATH`] in its tree, its line ends as the blob holds them: the reader splits the
+/// lines itself. Each Git child reads the stored objects, whatever the repository says of
+/// replace refs, and runs under [`SETS`], so it fetches no object that a partial clone lacks.
+/// `rev` names one object, and that object is a commit or a tag of one. A `rev` that holds a
+/// colon is refused ahead of the first Git child: with a path behind a colon it names a tree,
+/// a file or a submodule's commit, and no commit of this repository's own. The entry at
+/// [`PATH`] is a regular file whose object is a blob of at most [`RUNBOOK_LIMIT`] bytes, and
+/// its text is read by the object id the commit's tree lists. The object store is trusted for
+/// that blob: the bytes Git hands over are held to neither the listed size nor the listed id.
 fn runbook_text(top: &Path, rev: &OsStr) -> Result<(String, String), String> {
     refuse_ignored_sigchld()?;
     let rev = rev.to_str().ok_or("--commit names no commit in UTF-8")?;
+    if rev.contains(':') {
+        return Err(format!(
+            "--commit {rev:?} holds a colon, and a path behind a colon names no commit"
+        ));
+    }
     let mut environ = caller_environ();
     for (name, value) in SETS {
         set(&mut environ, name, value.into());
@@ -108,8 +115,8 @@ fn runbook_text(top: &Path, rev: &OsStr) -> Result<(String, String), String> {
     if !is_object_id(named) {
         return Err(unnamed());
     }
-    // The peel to a commit is asked of the object `rev` names and never of `rev`'s own words:
-    // Git reads `X:Y^{commit}` as the path `Y^{commit}` in the tree of X.
+    // The peel to a commit is asked of the object `rev` names and never of `rev`'s own words,
+    // so the object that is held to a commit is the one `rev` named.
     let peeled = format!("{named}^{{commit}}");
     let commit = stored(&["rev-parse", "--verify", "--end-of-options", &peeled]);
     let commit = commit.map_err(|_| unnamed())?;
@@ -152,7 +159,7 @@ fn runbook_text(top: &Path, rev: &OsStr) -> Result<(String, String), String> {
         GitError::NotUtf8(_) => absent(),
         failed => failed.to_string(),
     })?;
-    Ok((commit.to_owned(), newlines(text)))
+    Ok((commit.to_owned(), text))
 }
 
 /// The most characters of one sentence the tool prints in a line: a refusal quotes what the
@@ -248,7 +255,8 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
             Err(_) => 120,
         };
     }
-    let help = format!("{USAGE}\n{CHECK_USAGE}\n\n{}", include_str!("help.md"));
+    let (text, form) = (include_str!("help.md"), include_str!("form.md"));
+    let help = format!("{USAGE}\n{CHECK_USAGE}\n\n{text}\n{form}");
     let reader = Reader::new(
         "activation-records check",
         CHECK_USAGE,

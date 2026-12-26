@@ -1,4 +1,5 @@
 #![doc = include_str!("help.md")]
+#![doc = include_str!("form.md")]
 
 pub const NAME: &str = "activation-records";
 
@@ -6,6 +7,8 @@ pub const NAME: &str = "activation-records";
 mod check;
 #[cfg(target_os = "linux")]
 mod command;
+#[cfg(target_os = "linux")]
+mod form;
 #[cfg(target_os = "linux")]
 mod operator;
 #[cfg(target_os = "linux")]

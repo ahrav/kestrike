@@ -1,33 +1,39 @@
 //! The reader of a runbook: its header rows, its steps and the one step it marks for two persons.
 //!
-//! A step runs from the one line that opens with `### Step N: ` to the next line that opens with
-//! `#`, or to the text's end, and an item of a step runs from behind `- **Name:** ` at a line's
-//! start to the next line that opens with `- **`, or to the step's end. [`step_span`] and
-//! [`field_span`] cut those two, and [`read`] reads each step and item through them.
+//! [`read`] takes a runbook in one strict form alone. It splits the text into lines ([`lines`]),
+//! has a [`Form`] give every line one class and hold it to the form, over the whole text and
+//! ahead of any reading, and builds its reading from the classified lines with no further cut
+//! of the raw text. A text outside the form is refused by `line N: ` and the construct, so the
+//! reader reads as a step's text what the rendered page shows as that step's text.
+//!
+#![doc = include_str!("form.md")]
 //!
 //! The marked step is the one step whose Effect item holds [`MARK`] as a whole word between its
 //! commas. The header row that [`EFFECT`] names repeats the word for the whole runbook and marks
 //! no step: [`read`] holds it to the step the Effect items mark. Every number of a [`Runbook`] is
 //! read from the text.
 //!
-//! [`read`] cuts raw lines and reads no Markdown beside them, so it refuses a text under which
-//! the rendered page shows other words than the raw lines hold ([`unshown`]): a line, a mark or
-//! a name that the page's reader never saw is no part of the runbook. The header rows are read
-//! from the text's first table alone, the first run of lines that open with `|`, which stands
-//! ahead of the first step.
+//! [`step_span`] and [`field_span`] cut raw lines for other readers of a runbook's text and hold
+//! a text to no form: a step runs from the one line that opens with `### Step N: ` to the next
+//! line that opens with `#`, or to the text's end, and an item of a step from behind
+//! `- **Name:** ` at a line's start to the next line that opens with `- **`, or to the step's
+//! end. [`read`] calls neither.
 
 use std::fmt;
 use std::ops::Range;
 
+use super::form::{EFFECT_ITEM, Form, Line, REVISION};
 use crate::readiness::EFFECT;
-use crate::text::{is_space, lone_return};
 
 /// The word an Effect item holds for the step that two persons decide.
 pub const MARK: &str = "TWO-PERSON-REQUIRED";
 
-/// The most steps of a runbook and the most backticked names of an Action item that [`read`]
-/// takes: each step's items are cut from the whole text and each name is held to each other, so
-/// the two bounds cap a reading at 256 cuts of the text and 256 comparisons a name.
+/// The label of the item that names a step's role slots.
+const ACTION: &str = "Action";
+
+/// The most steps of a runbook and the most code spans of an Action item that [`read`] takes:
+/// the checks walk a record's steps once for each step, and each role slot is held to each
+/// other, so the two bounds cap a check at 256 walks and a reading at 256 comparisons a name.
 const MOST: usize = 256;
 
 /// The count of lines that open with a name where one line must: zero, or two and more.
@@ -43,8 +49,7 @@ impl fmt::Display for Opened {
     }
 }
 
-/// One step's heading: its number and its title, the heading's text behind `### Step N: `
-/// without white space at its end, by the crate's rule of white space.
+/// One step's heading: its number and its title, the heading's text behind `### Step N: `.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step<'a> {
     pub number: u64,
@@ -75,12 +80,6 @@ fn line_starts(text: &str) -> impl Iterator<Item = usize> + '_ {
 
 fn line_at(text: &str, start: usize) -> &str {
     text[start..].split('\n').next().unwrap_or_default()
-}
-
-/// `space` holds for white space by the crate's rule ([`is_space`]): Unicode's `White_Space` and
-/// U+001C to U+001F. Every cut of this reader that sets white space aside does so by it.
-fn space(code: char) -> bool {
-    is_space(u32::from(code))
 }
 
 /// `opening` is the start of the one line of `text` that opens with `name`, where a line starts
@@ -129,38 +128,36 @@ pub fn field_span(step: &str, field: &str) -> Result<Range<usize>, Opened> {
     Ok(begin..next_line(step, begin, "- **"))
 }
 
-/// `header` is the header table of `text`: the first run of lines that open with `|`, where it
-/// stands ahead of the first step. A table of a step's body is none.
-fn header(text: &str) -> &str {
-    let step = |start: &usize| line_at(text, *start).starts_with("### Step ");
-    let text = &text[..line_starts(text).find(step).unwrap_or(text.len())];
-    let mut starts = line_starts(text);
-    let table = |start: &usize| line_at(text, *start).starts_with('|');
-    let Some(begin) = starts.by_ref().find(table) else {
-        return "";
-    };
-    let end = starts.find(|start| !table(start)).unwrap_or(text.len());
-    &text[begin..end]
+/// `lines` splits `text` at each line end: a line feed, a carriage return with a line feed
+/// behind it, and a carriage return alone, as a page's renderer ends a line. The last line
+/// needs no line end, and a text that ends with one holds no line behind it.
+fn lines(text: &str) -> impl Iterator<Item = &str> {
+    let fed = text.strip_suffix('\n').unwrap_or(text).split('\n');
+    fed.flat_map(|line| line.strip_suffix('\r').unwrap_or(line).split('\r'))
 }
 
-/// `row` is the content of the row `name` of the header table `table`: the one line whose first
-/// cell is `name`, however that cell is padded, read as `| {name} | Content |` with two cells
-/// and returned without its two ends.
-fn row<'a>(table: &'a str, name: &str) -> Result<&'a str, String> {
-    let named = |line: &&str| {
-        let cell = line.split('|').nth(1);
-        cell.is_some_and(|cell| cell.trim_matches(space) == name)
-    };
-    let lines = line_starts(table).map(|start| line_at(table, start));
-    let rows: Vec<&str> = lines.filter(named).collect();
-    let [line] = rows[..] else {
-        let count = Opened(rows.len());
-        return Err(format!("the header row `{name}`: {count}"));
-    };
-    line.strip_prefix(&format!("| {name} | "))
-        .and_then(|content| content.trim_end_matches(space).strip_suffix(" |"))
-        .filter(|content| !content.contains('|'))
-        .ok_or_else(|| format!("the header row `{name}` is no `| {name} | Content |`"))
+/// `classes` holds the whole of `text` to the strict form and returns, in order, the lines the
+/// reader reads: the header table's rows, the step headings and the lines of the steps' items.
+///
+/// # Errors
+///
+/// `classes` returns `line N: ` and the construct of the first line the form refuses, N counted
+/// from 1.
+fn classes(text: &str) -> Result<Vec<Line<'_>>, String> {
+    let (mut form, mut read, mut count) = (Form::default(), Vec::new(), 0_usize);
+    let refused = |count: usize, construct: String| format!("line {count}: {construct}");
+    for line in lines(text) {
+        count += 1;
+        let class = form.class(line);
+        match class.map_err(|construct| refused(count, construct))? {
+            Line::Empty | Line::Title | Line::Paragraph | Line::Table(None) => {}
+            class => read.push(class),
+        }
+    }
+    // The text's end closes a paragraph and a table as an empty line does.
+    let end = form.class("");
+    end.map_err(|construct| refused(count, construct))?;
+    Ok(read)
 }
 
 /// `number` reads `digits` as a decimal number of ASCII digits alone.
@@ -169,69 +166,29 @@ fn number(digits: &str) -> Option<u64> {
     plain.then(|| digits.parse().ok()).flatten()
 }
 
-/// `item` is the text of the item `field` of step `number`, each cut made by [`step_span`] and
-/// [`field_span`]. The step holds one line that opens with the item's label: the cut takes the
-/// label a blank follows, and a second item whose label ends its line stands on the page too.
-fn item<'a>(text: &'a str, number: u64, field: &str) -> Result<&'a str, String> {
-    let place = |opened| format!("the {field} item of step {number}: {opened}");
-    let step = &text[step_span(text, &number.to_string()).map_err(place)?];
-    let label = format!("- **{field}:**");
-    let labels = line_starts(step).filter(|&start| line_at(step, start).starts_with(&label));
-    match labels.count() {
-        1 => Ok(&step[field_span(step, field).map_err(place)?]),
-        count => Err(place(Opened(count))),
-    }
-}
-
 /// `slot` is the name of the role slot `name` writes: the text inside its braces.
 pub(super) fn slot(name: &str) -> Option<&str> {
     name.strip_prefix('{')?.strip_suffix('}')
 }
 
-/// A backticked name in braces is a role slot. `slots` strips one blank from each end when
-/// both ends have padding. `slots` treats a brace-free backticked span as ordinary item text.
-/// `slots` refuses an item with a link, two backticks in a row, a brace beside a backtick
-/// outside a name, or a continuation line at the margin.
-fn slots(action: &str) -> Result<Vec<&str>, String> {
+/// A code span in braces is a role slot, and `slots` reads each of the Action item's lines
+/// `action`, in the order of first appearance. A code span without a brace is ordinary text of
+/// the item. The form pairs the backticks of each line, so the pieces between them alternate:
+/// prose, a code span, prose, and so on.
+fn slots<'a>(action: &[&'a str]) -> Result<Vec<&'a str>, String> {
     let mut slots = Vec::new();
-    // `slots` rejects links because a link title can contain a slot name hidden from readers.
-    // A span delimited by double backticks treats interior single backticks as literal text.
-    // With braces outside the backticks, a span looks like a role slot but parses as ordinary
-    // text.
-    let odd = ["](", "][", "``", "{`", "`}"];
-    if let Some(mark) = odd.iter().find(|mark| action.contains(**mark)) {
-        return Err(format!(
-            "it holds {mark:?}, which writes a link, whose title the page does not show, a span \
-             of two backticks or a brace outside the backticks"
-        ));
-    }
-    // The item's further lines are indented. A line that opens at the margin is a bullet or a
-    // paragraph of its own on the page, though the cut holds it.
-    let margin = |line: &str| !line.is_empty() && !line.starts_with([' ', '\t']);
-    if action.split('\n').skip(1).any(margin) {
-        return Err("a line behind its first opens at the margin and is no part of it".to_owned());
-    }
-    let unclosed = || Err("a backtick opens no name that a second one closes".to_owned());
-    // The pieces between backticks alternate: prose, a name, prose, and so on, ending in prose.
-    // The backticks are counted ahead of any cut, so a text of them reserves nothing.
-    let ticks = action.matches('`').count();
-    if !ticks.is_multiple_of(2) {
-        return unclosed();
-    }
-    if ticks / 2 > MOST {
-        return Err(format!("it holds more than {MOST} backticked names"));
-    }
-    for name in action.split('`').skip(1).step_by(2) {
-        let padded = name
-            .strip_prefix(' ')
-            .and_then(|name| name.strip_suffix(' '));
-        let name = padded.unwrap_or(name);
+    let spans = action
+        .iter()
+        .flat_map(|line| line.split('`').skip(1).step_by(2));
+    for (count, name) in spans.enumerate() {
+        if count == MOST {
+            return Err(format!("it holds more than {MOST} backticked names"));
+        }
         if !name.contains(['{', '}']) {
             continue;
         }
-        // White space, a format character or a letter of another script could write one
-        // handle in two spellings that the page shows alike, so a name is of visible ASCII
-        // characters alone.
+        // A blank inside the braces could write one handle in two spellings that the page
+        // shows alike, so a name is of visible characters alone.
         let formed = |slot: &&str| {
             let visible = slot.bytes().all(|byte| byte.is_ascii_graphic());
             !slot.is_empty() && visible && !slot.contains(['{', '}'])
@@ -261,13 +218,11 @@ fn slots(action: &str) -> Result<Vec<&str>, String> {
     Ok(slots)
 }
 
-/// `marks` is whether the Effect item `effect` holds [`MARK`] as a whole word between its commas
-/// and line ends, or `None` where it holds the word inside a longer one.
+/// `marks` is whether the Effect item `effect` holds [`MARK`] as a whole word between its
+/// commas, or `None` where it holds the word inside a longer one.
 fn marks(effect: &str) -> Option<bool> {
-    let words = effect.split([',', '\n']);
-    let whole = words
-        .filter(|word| word.trim_matches(space) == MARK)
-        .count();
+    let words = effect.split(',');
+    let whole = words.filter(|word| word.trim_matches(' ') == MARK).count();
     (whole == effect.matches(MARK).count()).then_some(whole > 0)
 }
 
@@ -280,7 +235,7 @@ fn stated(effect: &str) -> Option<u64> {
         return None;
     };
     // The word stands whole: at the row's start or behind a comma.
-    let ahead = effect[..at].trim_end_matches(space);
+    let ahead = effect[..at].trim_end_matches(' ');
     if !(ahead.is_empty() || ahead.ends_with(',')) {
         return None;
     }
@@ -292,106 +247,71 @@ fn stated(effect: &str) -> Option<u64> {
         .flatten()
 }
 
-/// `unshown` names a construct of `text` under which the rendered page shows other words than
-/// the raw lines hold, so that a cut of raw lines could read a line, a mark or a name that the
-/// page's reader never saw: a comment; a `<` that opens a tag of raw HTML or an autolink, whose
-/// own text the page does not show; three backticks or tildes in a row, which fence a block
-/// wherever they stand in a line; an image, whose description is no text of the page; a `]`
-/// with a `:` behind it, which closes the label of a link reference definition wherever the
-/// label opens, at a line's start, behind a quote's or a list's marker or on a line ahead; a
-/// backslash ahead of a backtick, which opens no name on the page; a line that opens with `#`
-/// and is no heading, which the page shows as text while the cuts end a step at it; and a
-/// carriage return with no line feed behind it, which ends a line on the page and none for the
-/// cuts.
-fn unshown(text: &str) -> Option<&'static str> {
-    let tag = |(at, _): (usize, &str)| {
-        let opens = |next: char| next.is_ascii_alphabetic() || "/!?".contains(next);
-        text[at + 1..].starts_with(opens)
-    };
-    // A heading is one to six `#` with a blank, a tab or the line's end behind them.
-    let hashed = |start: usize| {
-        let line = line_at(text, start).trim_end_matches('\r');
-        let behind = line.trim_start_matches('#');
-        let marks = line.len() - behind.len();
-        marks > 6 || marks > 0 && !(behind.is_empty() || behind.starts_with([' ', '\t']))
-    };
-    if text.contains("<!--") {
-        Some("`<!--`, and a comment hides lines from the page's reader")
-    } else if text.match_indices('<').any(tag) {
-        Some("a `<` that opens raw HTML or an autolink, whose own text the page does not show")
-    } else if text.contains("```") || text.contains("~~~") {
-        Some("three backticks or tildes in a row, which fence a block the cuts would read as live")
-    } else if text.contains("![") {
-        Some("an image, whose description the page does not show")
-    } else if text.contains("]:") {
-        Some("`]:`, which closes the label of a link reference definition, no text of the page")
-    } else if text.contains("\\`") {
-        Some("a backslash ahead of a backtick, which opens no name on the page")
-    } else if line_starts(text).any(hashed) {
-        Some("a line that opens with `#` and is no heading, at which the cuts would end a step")
-    } else if lone_return(text).is_some() {
-        Some("a carriage return with no line feed behind it, which ends no line for the cuts")
-    } else {
-        None
-    }
+/// What [`read`] takes of one step: its title, the text of its Effect item and the lines of
+/// its Action item.
+struct Body<'a> {
+    title: &'a str,
+    effect: Option<&'a str>,
+    action: Vec<&'a str>,
 }
 
-/// `read` reads the header rows, the steps and the marked step of the runbook `text`, whose lines
-/// end with line feeds, a carriage return ahead of one or none: the tool reads a commit's text
-/// with every line end as a line feed first, and `read` takes no text with a carriage return
-/// that no line feed follows.
+/// `read` reads the header rows, the steps and the marked step of the runbook `text`, whose
+/// lines end as [`lines`] reads them.
 ///
 /// # Errors
 ///
-/// `read` returns one sentence where the text gives no single reading: a text that holds a
-/// construct [`unshown`] names, more than [`MOST`] steps or names of the Action item, a
-/// header row `Revision` or [`EFFECT`] that stands no single time in the first table, which
-/// stands ahead of the first step, or is no `| Name | Content |` of two cells, a revision that
-/// is no number, a line that opens with `### Step ` and is no `### Step N: Title` with N one
-/// above the step before it and a title of more than white space, a step with no single Effect
-/// item or with one that holds [`MARK`] inside a longer word, no marked step or more than one,
-/// a header row [`EFFECT`] that does not hold [`MARK`]
-/// once, whole, with ` (step N,` or ` (step N)` behind it for the marked step's number, and a
-/// marked step with no single Action item, with a link in that item or a line behind its first
-/// that opens at the margin, with a backtick that opens no name, with a name that is empty,
-/// holds a character that is no visible ASCII one or holds a brace beside a role slot's pair,
-/// with no name at all, or with two names that are one handle. White space is read by the
-/// crate's rule ([`space`]).
+/// `read` returns one sentence where the text gives no single reading. A text outside the
+/// strict form is refused first, over the whole text and ahead of any reading, by `line N: `
+/// and the construct of the form's table. A text in the form is refused where it holds more
+/// than [`MOST`] steps or code spans of the marked step's Action item, no header row `Revision`
+/// or [`EFFECT`], a revision that is no number, a step with no Effect item or with one that
+/// holds [`MARK`] inside a longer word, no marked step or more than one, a header row
+/// [`EFFECT`] that does not hold [`MARK`] once, whole, with ` (step N,` or ` (step N)` behind
+/// it for the marked step's number, and a marked step with no Action item, with a code span of
+/// that item that holds a brace and is no `{name}` of visible characters, with no role slot at
+/// all, or with two role slots that are one handle.
 pub fn read(text: &str) -> Result<Runbook<'_>, String> {
-    if let Some(construct) = unshown(text) {
-        return Err(format!("it holds {construct}"));
+    let (mut revision, mut repeat) = (None, None);
+    let mut steps: Vec<Body<'_>> = Vec::new();
+    // Whether the item at hand is an Action item.
+    let mut action = false;
+    for line in classes(text)? {
+        match (line, steps.last_mut()) {
+            (Line::Table(Some((REVISION, content))), _) => revision = Some(content),
+            (Line::Table(Some((EFFECT, content))), _) => repeat = Some(content),
+            (Line::Heading(title), _) => {
+                action = false;
+                steps.push(Body {
+                    title,
+                    effect: None,
+                    action: Vec::new(),
+                });
+            }
+            (Line::Item(EFFECT_ITEM, text), Some(step)) => {
+                (action, step.effect) = (false, Some(text));
+            }
+            (Line::Item(label, text), Some(step)) => {
+                action = label == ACTION;
+                step.action.extend(action.then_some(text));
+            }
+            (Line::Further(text), Some(step)) if action => step.action.push(text),
+            _ => {}
+        }
     }
-    let table = header(text);
-    let revision = row(table, "Revision")?;
+    if steps.len() > MOST {
+        return Err(format!("it holds more than {MOST} steps"));
+    }
+    let absent = |name: &str| format!("the header table holds no row `{name}`");
+    let revision = revision.ok_or_else(|| absent(REVISION))?;
     let revision = number(revision)
-        .ok_or_else(|| format!("the header row `Revision` reads `{revision}`, no number"))?;
-    let mut steps: Vec<Step<'_>> = Vec::new();
-    for line in line_starts(text).map(|start| line_at(text, start)) {
-        let Some(heading) = line.strip_prefix("### Step ") else {
-            continue;
-        };
-        let number = u64::try_from(steps.len() + 1).unwrap_or(u64::MAX);
-        if steps.len() == MOST {
-            return Err(format!("it holds more than {MOST} steps"));
-        }
-        let titled = |title: &str| !title.trim_matches(space).is_empty();
-        match heading.split_once(": ") {
-            Some((digits, title)) if digits == number.to_string() && titled(title) => {
-                let title = title.trim_end_matches(space);
-                steps.push(Step { number, title });
-            }
-            _ => {
-                return Err(format!(
-                    "the heading `{line}` is no `### Step N: Title` with N counted from 1 with no gap"
-                ));
-            }
-        }
-    }
+        .ok_or_else(|| format!("the header row `{REVISION}` reads `{revision}`, no number"))?;
+    let repeat = repeat.ok_or_else(|| absent(EFFECT))?;
     let mut marked = Vec::new();
-    for step in &steps {
-        let number = step.number;
-        match marks(item(text, number, "Effect")?) {
-            Some(true) => marked.push(number),
+    for (number, step) in (1_u64..).zip(&steps) {
+        let effect = step.effect;
+        let effect = effect.ok_or_else(|| format!("step {number} holds no Effect item"))?;
+        match marks(effect) {
+            Some(true) => marked.push((number, step)),
             Some(false) => {}
             None => {
                 return Err(format!(
@@ -400,22 +320,28 @@ pub fn read(text: &str) -> Result<Runbook<'_>, String> {
             }
         }
     }
-    let [marked] = marked[..] else {
+    let [(marked, step)] = marked[..] else {
+        let marked: Vec<u64> = marked.iter().map(|(number, _)| *number).collect();
         return Err(format!(
             "the steps whose Effect item holds {MARK} are {marked:?}, and one step is marked"
         ));
     };
-    if stated(row(table, EFFECT)?) != Some(marked) {
+    if stated(repeat) != Some(marked) {
         return Err(format!(
             "the header row `{EFFECT}` does not read `{MARK} (step {marked}` once, closed by a \
              comma or a bracket, and step {marked}'s Effect item holds the word"
         ));
     }
-    let slots = slots(item(text, marked, "Action")?)
+    if step.action.is_empty() {
+        return Err(format!("step {marked} holds no Action item"));
+    }
+    let slots = slots(&step.action)
         .map_err(|reason| format!("the Action item of step {marked}: {reason}"))?;
+    let steps = (1_u64..).zip(steps.iter().map(|step| step.title));
+    let steps = steps.map(|(number, title)| Step { number, title });
     Ok(Runbook {
         revision,
-        steps,
+        steps: steps.collect(),
         marked,
         slots,
     })
