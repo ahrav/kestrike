@@ -1,4 +1,4 @@
-//! The first format clears the delta region on the simulated device.
+//! A first format and a cold RESET over valid roots clear the delta region on the simulated device.
 
 use std::rc::Rc;
 
@@ -17,6 +17,7 @@ use super::bootstrap_tests::{arena_maintaining, attach_with, hold_new, submitted
 use super::volume_tests::storage_changed;
 use crate::failover::records::{Layout, UNIT_ENTRIES};
 use crate::storage::ServingAuthority;
+use crate::storage::device::CommandToken;
 
 const UNIT: u64 = 4096;
 
@@ -183,30 +184,62 @@ fn a_first_format_zeros_the_delta_region_in_runs_of_the_largest_write_ahead_of_b
 }
 
 #[test]
-fn the_plan_s_delta_region_takes_257_commands_of_its_16384_byte_buffer_on_an_atomic_and_on_a_sealed_area()
+fn a_cold_open_under_the_plan_s_layout_takes_257_clear_commands_of_its_16384_byte_buffer_on_an_atomic_and_on_a_sealed_area()
  {
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
         let _facts = (write == BlockWrite::Sealed).then(|| OneBlock::hold(write));
-        let (storage, arena) = (storage_under(PLAN), arena_maintaining(1, 16_384));
         let store = used_media(1 << 24);
-        let (disk, control) = device(&store, 262_144);
-        let mut volume = attach(&storage, &arena, disk, PLAN);
-        assert_eq!(run(&mut volume, &control, 64), MetadataOutcome::Unformatted);
-        volume
-            .format_from(fixture_format)
-            .expect("two invalid roots");
-        assert_eq!(
-            run(&mut volume, &control, 600),
-            MetadataOutcome::Open,
-            "{write:?}"
-        );
+        let cold_open = |formats: bool| {
+            let (storage, arena) = (storage_under(PLAN), arena_maintaining(1, 16_384));
+            let (disk, control) = device(&store, 262_144);
+            let mut volume = attach(&storage, &arena, disk, PLAN);
+            if formats {
+                assert_eq!(run(&mut volume, &control, 64), MetadataOutcome::Unformatted);
+                volume
+                    .format_from(fixture_format)
+                    .expect("two invalid roots");
+            }
+            assert_eq!(
+                run(&mut volume, &control, 600),
+                MetadataOutcome::Open,
+                "{write:?}"
+            );
+            written(&control)
+        };
         let mut expected = runs(872_448, 257, (16_384, 12_288));
         expected.extend(ROOTS);
-        assert_eq!(written(&control), expected, "{write:?}");
+        assert_eq!(cold_open(true), expected, "{write:?}: the first format");
         let cleared: u64 = expected[..257].iter().map(|&(_, len)| u64::from(len)).sum();
         assert_eq!(cleared, 4_206_592);
         holds_zeros_in(&store, 872_448..1240 * 4096);
+        store.borrow_mut()[872_448..1240 * 4096].fill(USED);
+        assert_eq!(
+            cold_open(false),
+            expected,
+            "{write:?}: the cold RESET over the format's roots"
+        );
+        holds_zeros_in(&store, 872_448..1240 * 4096);
     }
+}
+
+/// The held write marks the crash point: exactly `landed` writes precede it. The helper returns `None` if the write does not appear within 64 polls.
+fn outstanding_behind(
+    volume: &mut TestVolume<'_, '_>,
+    control: &SimControl,
+    landed: usize,
+) -> Option<(CommandToken, u64)> {
+    let (mut seen, mut released) = (0, 0);
+    for _ in 0..64 {
+        if let [(token, start)] = hold_new(control, &mut seen)[..] {
+            if released == landed {
+                return Some((token, start));
+            }
+            control.release(token);
+            released += 1;
+        }
+        tick(volume, control);
+    }
+    None
 }
 
 #[test]
@@ -223,19 +256,7 @@ fn a_crash_behind_each_clear_command_leaves_two_invalid_roots_and_the_next_forma
         volume
             .format_from(fixture_format)
             .expect("two invalid roots");
-        let (mut seen, mut released) = (0, 0);
-        let mut outstanding = None;
-        for _ in 0..64 {
-            if let [(token, start)] = hold_new(&control, &mut seen)[..] {
-                if released == landed {
-                    outstanding = Some(start);
-                    break;
-                }
-                control.release(token);
-                released += 1;
-            }
-            tick(&mut volume, &control);
-        }
+        let outstanding = outstanding_behind(&mut volume, &control, landed).map(|held| held.1);
         let next = all.get(landed).map_or(0, |&(start, _)| start);
         assert_eq!(outstanding, Some(next), "{landed} commands landed");
         assert_eq!(volume.metadata_outcome(), MetadataOutcome::Bootstrapping);
@@ -273,6 +294,66 @@ fn a_crash_behind_each_clear_command_leaves_two_invalid_roots_and_the_next_forma
         expected.extend(ROOTS);
         assert_eq!(written(&control), expected, "{landed}");
         holds_zeros_in(&store, SMALL_AT as usize..40 * 4096);
+    }
+}
+
+/// All nine crash points leave two valid roots. Only `landed == 8` leaves roots from different sessions: slot A holds `crashed`, and slot B holds `formatted`.
+#[test]
+fn a_crash_at_each_write_of_a_cold_reset_leaves_valid_roots_and_the_next_reset_clears_the_whole_region()
+ {
+    let all = runs(SMALL_AT, 7, (16_384, 4_096));
+    let order: Vec<u64> = all.iter().chain(&ROOTS).map(|&(start, _)| start).collect();
+    for landed in 0..order.len() {
+        let store = used_media(1 << 22);
+        let formatted = {
+            let (storage, arena) = (storage_under(SMALL), arena_maintaining(1, 16_384));
+            let (disk, control) = device(&store, 16_384);
+            let mut volume = attach(&storage, &arena, disk, SMALL);
+            assert_eq!(run(&mut volume, &control, 64), MetadataOutcome::Unformatted);
+            volume
+                .format_from(fixture_format)
+                .expect("two invalid roots");
+            assert_eq!(run(&mut volume, &control, 64), MetadataOutcome::Open);
+            volume.session()
+        };
+        store.borrow_mut()[SMALL_AT as usize..40 * 4096].fill(USED);
+
+        let (storage, arena) = (storage_under(SMALL), arena_maintaining(1, 16_384));
+        let (disk, control) = device(&store, 16_384);
+        let crashed = crate::storage::upcoming_session();
+        let mut volume = attach(&storage, &arena, disk, SMALL);
+        let outstanding = outstanding_behind(&mut volume, &control, landed).map(|held| held.1);
+        assert_eq!(outstanding, Some(order[landed]), "{landed} writes landed");
+        assert_eq!(volume.metadata_outcome(), MetadataOutcome::Bootstrapping);
+        drop(volume);
+        let roots = match landed {
+            8 => [Some(crashed), Some(formatted)],
+            _ => [Some(formatted); 2],
+        };
+        assert_eq!(generations(&store), roots, "{landed}");
+        let cleared = all[..landed.min(7)]
+            .iter()
+            .map(|&(_, len)| len as usize)
+            .sum::<usize>();
+        holds_zeros_in(&store, SMALL_AT as usize..SMALL_AT as usize + cleared);
+
+        let (storage, arena) = (storage_under(SMALL), arena_maintaining(1, 16_384));
+        let (disk, control) = device(&store, 16_384);
+        let mut volume = attach(&storage, &arena, disk, SMALL);
+        assert_eq!(
+            run(&mut volume, &control, 64),
+            MetadataOutcome::Open,
+            "{landed}"
+        );
+        let mut expected = all.clone();
+        expected.extend(match landed {
+            8 => [ROOTS[1], ROOTS[0]],
+            _ => ROOTS,
+        });
+        assert_eq!(written(&control), expected, "{landed}");
+        holds_zeros_in(&store, SMALL_AT as usize..40 * 4096);
+        assert!(volume.session() > crashed.max(formatted), "{landed}");
+        assert_eq!(generations(&store), [Some(volume.session()); 2]);
     }
 }
 
