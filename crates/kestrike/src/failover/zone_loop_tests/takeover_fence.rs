@@ -1476,6 +1476,13 @@ fn twenty_fenced_takeover_cycles_on_one_volume_each_commit_their_end_and_mark_wi
             .filter(|outcome| matches!(outcome.verdict, Verdict::Alarm(_)))
             .collect();
         assert!(alarms.is_empty(), "cycle {cycle}: {alarms:?}");
+        let mark = (seen.iter().flat_map(|(_, outcomes)| outcomes)).find(|outcome| {
+            let release = matches!(outcome.step, Step::ReleaseAttach { host, .. } if host == owner);
+            release && outcome.verdict == Verdict::Advance
+        });
+        let removed = mark.map(|mark| mark.reclaim == Some(Reclaim::Removed));
+        let at_cap = before.events.len() == MAX_EVENTS;
+        assert_eq!(removed, Some(at_cap), "cycle {cycle}: {mark:?}");
         let held = cell.volume(1);
         let fenced = Some((seq, instance(owner.get())));
         assert_eq!(held.deposed(owner), fenced, "cycle {cycle}: {held:?}");
