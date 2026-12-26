@@ -3118,52 +3118,6 @@ fn each_suffix_certifies_to_its_own_first_hole_or_its_end() {
     }
 }
 
-#[test]
-fn the_lowest_missed_lsn_is_one_a_replay_reads_and_the_end_of_an_overlong_suffix_s_region_is_none()
-{
-    use super::super::super::recovery::delta_replay::SuffixReport;
-    let layout = layout(2);
-    let region = super::super::super::recovery::delta::blocks(&layout);
-    let (first, second) = (
-        crate::net::ownership::session_of(7, 2),
-        crate::net::ownership::session_of(7, 4),
-    );
-    let ancestry = Ancestry::new(&[
-        Suffix {
-            session: first,
-            start: 0,
-            certified: 2,
-            end: region + 2,
-        },
-        Suffix {
-            session: second,
-            start: region + 2,
-            certified: region + 2,
-            end: region + 4,
-        },
-    ])
-    .unwrap();
-    let report = |unread: &[u64], missed| SuffixReport {
-        unread: unread.to_vec(),
-        missed,
-        overlong: 1,
-        ..SuffixReport::default()
-    };
-    for (unread, missed, cut, lowest) in [
-        (&[region][..], 0, 0, None),
-        (&[region, region + 3][..], 1, 0, Some(region + 3)),
-        (&[region, 1, region + 3][..], 2, 0, Some(1)),
-        (&[region, 2, region + 3][..], 2, 0, Some(region + 3)),
-        (&[region, 1, region + 3][..], 2, 2, Some(region + 3)),
-    ] {
-        assert_eq!(
-            super::lowest_missed(&ancestry, cut, &layout, &report(unread, missed)),
-            lowest,
-            "{unread:?} with {missed} missed from cut {cut}"
-        );
-    }
-}
-
 /// A slot read still at the device when the attempt ends lands on a cancelled pool: its late terminal copies no byte
 /// into the abandoned reader, and the ended attempt writes nothing.
 #[test]

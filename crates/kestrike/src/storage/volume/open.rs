@@ -284,10 +284,22 @@ impl OpenReason {
         cause: Option<LoadCause>,
         reason: Option<ClockReason>,
     ) -> Self {
-        match (cause, reason) {
-            (Some(LoadCause::Clock), Some(reason)) => Self::Clocked(refusal, reason),
-            (Some(cause), _) => Self::Caused(refusal, cause),
-            (None, _) => Self::Metadata(MetadataOutcome::Unloadable(refusal)),
+        Self::refused(refusal, cause, reason, None)
+    }
+
+    /// `refused` returns `Clocked` for a clock cause with a reason, `Unread` for any other load with an unread
+    /// account, and otherwise `Caused` for `Some(cause)` or `Metadata(MetadataOutcome::Unloadable(refusal))` for `None`.
+    pub(super) fn refused(
+        refusal: LoadRefusal,
+        cause: Option<LoadCause>,
+        reason: Option<ClockReason>,
+        unread: Option<Unread>,
+    ) -> Self {
+        match (cause, reason, unread) {
+            (Some(LoadCause::Clock), Some(reason), _) => Self::Clocked(refusal, reason),
+            (cause, _, Some(unread)) => Self::Unread(refusal, cause, unread),
+            (Some(cause), _, None) => Self::Caused(refusal, cause),
+            (None, _, None) => Self::Metadata(MetadataOutcome::Unloadable(refusal)),
         }
     }
 }

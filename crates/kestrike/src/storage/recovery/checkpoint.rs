@@ -2175,6 +2175,11 @@ impl ReplayJob {
             let later = self.blocks.range(..suffix.end).filter(behind);
             judged.extend(later.map(|(&first, _)| first));
         }
+        // A suffix that holds a withheld entry takes a second read of each of its blocks.
+        let withheld = (report.withheld_suffixes.iter())
+            .filter_map(|&at| replayed(&self.ancestry, self.cut, &self.prefix).nth(at))
+            .flatten();
+        judged.extend(withheld.filter_map(holding));
         judged
     }
 }

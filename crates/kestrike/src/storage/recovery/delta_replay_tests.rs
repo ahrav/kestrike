@@ -3314,3 +3314,41 @@ fn a_record_of_three_blocks_that_fails_its_check_names_each_of_its_blocks() {
         "the suffix ends with the insert open behind its second part"
     );
 }
+
+#[test]
+fn the_report_keeps_the_lowest_lsn_whose_read_failed_and_no_end_of_an_overlong_suffix_s_region() {
+    let region = 4;
+    let inserts = |slots: std::ops::Range<usize>| -> Vec<Record> {
+        let wide = slots.map(|at| wide(at, 4096 * at as u64, 484));
+        wide.map(Record::Insert).collect()
+    };
+    let mut medium = Medium::default();
+    assert_eq!(medium.write(0, packed(0, &inserts(0..4))), 4);
+    assert_eq!(medium.write(6, packed(6, &inserts(4..6))), 8);
+    let chain = [suffix(0, 4, 6), suffix(6, 8, 8)];
+    for (failed, cut, first) in [
+        (&[][..], 0, None),
+        (&[7][..], 0, Some(7)),
+        (&[7, 1][..], 0, Some(1)),
+        (&[7, 1][..], 2, Some(7)),
+    ] {
+        let read = |lsn: u64| !failed.contains(&lsn);
+        let report = medium.replay_in(region, &[], cut, &chain, read).report;
+        let mut unread: Vec<u64> = failed.iter().copied().filter(|lsn| *lsn >= cut).collect();
+        let missed = unread.len() as u64;
+        unread.push(region);
+        unread.sort_unstable();
+        let mut listed = report.unread.clone();
+        listed.sort_unstable();
+        assert_eq!(
+            (listed, report.overlong),
+            (unread, 1),
+            "reads of {failed:?} fail from cut {cut}: the unread list holds them beside the region's end"
+        );
+        assert_eq!(
+            (report.missed, report.first_missed),
+            (missed, first),
+            "reads of {failed:?} fail from cut {cut}"
+        );
+    }
+}

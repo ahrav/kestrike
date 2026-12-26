@@ -4775,7 +4775,7 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
         let cause = BlockHole::Content;
         lsns.iter().map(|&lsn| Hole { lsn, cause }).collect()
     }
-    let cases: [Case; 19] = [
+    let cases: [Case; 20] = [
         (
             "a saved verdict",
             |load| (load.verdict, load.cause) = (Err(LoadRefusal::Key), Some(Saved)),
@@ -4940,6 +4940,23 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
             LoadRefusal::Unrestorable,
             Some(Saved),
             (0, 0, 0),
+        ),
+        (
+            "a withheld suffix entry beside a block that its two reads leave unread",
+            |load| {
+                let withheld = super::super::super::recovery::delta::Identity {
+                    key: [0; 32],
+                    allocation: 0,
+                    session: 0,
+                    version: 0,
+                };
+                load.suffix.withheld.push(withheld);
+                (load.suffix.unread, load.suffix.missed) = (vec![1], 1);
+            },
+            false,
+            LoadRefusal::Unreadable,
+            None,
+            (1, 1, 0),
         ),
         (
             "the clock's verdict",

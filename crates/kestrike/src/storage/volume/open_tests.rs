@@ -906,3 +906,32 @@ fn a_clock_reason_prints_behind_the_cause_clock_and_beside_no_other_cause() {
         );
     }
 }
+
+#[test]
+fn a_clock_reason_outranks_the_unread_account_and_a_clock_cause_alone_keeps_it() {
+    use crate::storage::portable::{ClockInput, ClockReason};
+    let reason = ClockReason::MissingInput(ClockInput::Segment);
+    let (refusal, clock) = (LoadRefusal::Unrestorable, Some(LoadCause::Clock));
+    assert_eq!(
+        OpenReason::refused(refusal, clock, Some(reason), Some(unread())),
+        OpenReason::Clocked(refusal, reason),
+        "the clock's reason stands beside an unread account"
+    );
+    assert_eq!(
+        OpenReason::refused(refusal, clock, None, Some(unread())),
+        OpenReason::Unread(refusal, clock, unread()),
+        "a clock cause with no reason keeps the unread account"
+    );
+    for cause in [None, Some(LoadCause::Saved), Some(LoadCause::Limit)] {
+        assert_eq!(
+            OpenReason::refused(refusal, cause, Some(reason), Some(unread())),
+            OpenReason::Unread(refusal, cause, unread()),
+            "{cause:?}: a reason beside another cause is no clock reason"
+        );
+        assert_eq!(
+            OpenReason::refused(refusal, cause, None, None),
+            OpenReason::unloadable(refusal, cause, None),
+            "{cause:?}: with no unread account the load's reason stands"
+        );
+    }
+}

@@ -400,13 +400,13 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
     load.suffix.dropped = vec![identity; 5];
     load.suffix.unread = vec![0; 6];
     (load.suffix.missed, load.suffix.overlong) = (7, 8);
+    load.suffix.first_missed = Some(19);
     (load.slot_superseded, load.slot_withheld) = (9, 10);
     load.suffix.disputed = vec![0; 2];
     load.disputed_units = 17;
     load.second_reads = 18;
     let mut recorder = Recorder::default();
     recorder.warm_load(&load);
-    recorder.warm_missed(Some(19));
     recorder.warm_converted(11);
     recorder.warm_installed(12);
     recorder.record_peaks((13, 14, 15));
