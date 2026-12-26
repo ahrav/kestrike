@@ -52,6 +52,7 @@ fn written_under((config, seconds, host, nvme, session): &Row, shape: &AttachSha
         Reach::Shared,
         *session,
         shape,
+        Some(1_798_210_000),
     )
 }
 
@@ -59,7 +60,7 @@ fn written(row: &Row) -> String {
     written_under(row, &AttachShape::EBS)
 }
 
-const AHEAD_OF_THE_ATTACH: &str = "{\"envelope\": {\"version\": 1, \"section\": \"soak\"}, \"soak\": {\"run\": {\"seed\": 7, \"seconds\": 90, \"keys\": 32, \"body_cap\": 200000, \"capacity\": 12, \"pressure\": 4, \"cut_every\": 64, \"patience_ms\": 30000}, \"device\": {\"kind\": \"ebs\", \"volume\": \"vol-0123456789abcdef0\", \"serial\": \"vol0123456789abcdef0\", \"pci_address\": \"0000:00:1f.0\", \"reach\": \"Shared\"}, \"host\": {\"instance\": \"i-0123456789abcdef0\", \"boot\": \"8d3c1b2a-0000-4000-8000-000000000001\"}, \"tenure_session\": 4294967298";
+const AHEAD_OF_THE_ATTACH: &str = "{\"envelope\": {\"version\": 1, \"section\": \"soak\"}, \"soak\": {\"run\": {\"seed\": 7, \"seconds\": 90, \"keys\": 32, \"body_cap\": 200000, \"capacity\": 12, \"pressure\": 4, \"cut_every\": 64, \"patience_ms\": 30000}, \"device\": {\"kind\": \"ebs\", \"volume\": \"vol-0123456789abcdef0\", \"serial\": \"vol0123456789abcdef0\", \"pci_address\": \"0000:00:1f.0\", \"reach\": \"Shared\"}, \"host\": {\"instance\": \"i-0123456789abcdef0\", \"boot\": \"8d3c1b2a-0000-4000-8000-000000000001\", \"own_wall_clock_unix_seconds\": 1798210000}, \"tenure_session\": 4294967298";
 
 #[test]
 fn the_run_line_states_the_run_the_device_the_host_the_session_and_the_shape_of_the_attach() {
@@ -78,6 +79,30 @@ fn the_run_line_states_the_run_the_device_the_host_the_session_and_the_shape_of_
             "{AHEAD_OF_THE_ATTACH}, \"attach\": {{\"buffer_bytes\": 131072, \"table_depth\": 24, \"read_ahead\": 1}}}}}}"
         ),
         "a grant of 131,072 bytes"
+    );
+}
+
+#[test]
+fn the_run_line_states_the_host_s_own_clock_at_the_start_and_null_where_it_read_none() {
+    let base: Row = (CONFIG, 90, host(), binding(SERIAL), SESSION);
+    let read = written(&base);
+    assert!(
+        read.contains("\"own_wall_clock_unix_seconds\": 1798210000}, \"tenure_session\""),
+        "a clock that read a second states it: {read}"
+    );
+    let unread = run_line(
+        &CONFIG,
+        Duration::from_secs(90),
+        &host(),
+        &binding(SERIAL),
+        Reach::Shared,
+        SESSION,
+        &AttachShape::EBS,
+        None,
+    );
+    assert!(
+        unread.contains("\"own_wall_clock_unix_seconds\": null}, \"tenure_session\""),
+        "a clock that reads ahead of the epoch states no second: {unread}"
     );
 }
 
@@ -123,6 +148,7 @@ fn a_text_member_stands_as_one_json_string() {
         Reach::Instance,
         1,
         &AttachShape::EBS,
+        None,
     );
     assert!(
         line.contains("\"serial\": \"S\\\", \\\"volume\\\": \\\"vol-f\", \"pci_address\""),

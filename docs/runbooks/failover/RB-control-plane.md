@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 32 |
+| Revision | 33 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -811,8 +811,11 @@
       file's shard count, so the line names a directory file that lists no shard, and no change of `{config}`
       repairs it. Every other name states a relation between two or more values, such as `Tick` (`tick_us`
       above `report_period_us`), `DetachSettle` (`detach_settle_us` at or below 120 s plus `tick_us`),
+      `Bounds(WindowTooShort { ... })` (the owners' `window` at or below the line's `needed_above`, which is
+      the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`; a
+      `window` that an earlier executable admitted can read so),
       `Calls`, `Backoff`, `Silence`, `SilentPeriods`, `AttachStuck`, `Dwell(...)`,
-      `Overflow`, `Bounds(...)` and `Layout(...)`, and neither the line nor this host says which
+      `Overflow`, every other `Bounds(...)` and `Layout(...)`, and neither the line nor this host says which
       of the values is the wrong one. A line of that kind, and a `Zero(PopulationCap)` beside a `{config}` with
       no `population_cap`, have no repair in this step: keep the unit stopped and escalate to
       `{escalation_owner}` with the line. A change of the file's owner or mode follows the path rule of the
@@ -1088,6 +1091,31 @@
     A line that names a kept staging entry and holds that text as its cause arrives here as well, ahead of any
     move of the staging entry. The line shows neither a cover nor its absence. Restore nothing and run no `init`;
     keep the unit stopped and escalate to `{escalation_owner}` with the journal's line.
+  - 4 with `the file watermark.tmp stands on another mount than its directory` or
+    `the kernel reports no mount ID for the file watermark.tmp or for its directory` as the cause of a kept
+    staging entry: the open's sweep holds each staging entry it pins to the state directory's mount ahead of
+    every read of the entry's bytes, and it did not show this one to stand there, as where a mount covers
+    `{state_dir}/watermark.tmp`. The sweep read no byte and removed no entry at that name. Make no move of the
+    entry, restore nothing and run no `init`; keep the unit stopped and escalate to `{escalation_owner}` with
+    the journal's line and the kernel release (`uname -r`).
+  - 4 with a kept staging entry's line that ends
+    ``keep the `watermark` and each kept staging entry in place and restore nothing: the read of the `watermark` failed and told no format version: <error>``:
+    the open kept a staging entry and could not read the `watermark` beside it, which shows neither damage
+    nor another build's file. Move, remove and restore nothing and run no `init`; keep the unit stopped and
+    escalate to `{escalation_owner}` with the journal's line.
+  - 4 with `Input/output error (os error 5)` alone behind the path: a read or a write in the state directory
+    failed, the open's read of the `watermark` among them, and the line names no file and shows no damage.
+    Move, remove and restore nothing and run
+    no `init`; keep the unit stopped and escalate to `{escalation_owner}` with the journal's line.
+  - 4 with a line that names a format version of the `watermark`, as
+    ``the file `watermark`: format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written``
+    does with no kept staging entry and as
+    ``the file `watermark` states format version <found>, this build reads versions 2 and 3`` does behind one:
+    the file's header states a version that this build does not read, which shows nothing of the rest of the
+    file. Keep the `watermark` and each kept staging entry in place, restore no copy over it, run no `init`
+    and keep the unit stopped. The build that wrote the file reads it or names its damage
+    ([the reconciler guide](../../agents/reconciler.md#state-directory)); this step installs no build, so
+    escalate to `{escalation_owner}` with the journal's line.
   - 4 with `another process holds the directory's lock` (`StateError::Busy` in
     `crates/kestrike-reconciler/src/state.rs`): a live process holds the directory's `flock`, and no repair of
     the directory ends that. Leave the directory and its files unedited. Find the holder: `sudo lsof {state_dir}`

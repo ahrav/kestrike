@@ -1177,7 +1177,10 @@ fn a_refusal_of_another_kind_than_a_missing_entry_keeps_its_one_line() {
     let dir = scratch("other-kind");
     fs::write(dir.join("notes"), b"").unwrap();
     let through = dir.join("notes/state/mappings");
-    let through_a_file = "kestrike-soak: owner lock: Not a directory (os error 20)\n";
+    let through_a_file = format!(
+        "kestrike-soak: state directory: {:?}: Not a directory (os error 20)\n",
+        dir.join("notes/state")
+    );
     for output in [
         soak(&through, &dir.join("receipt"), "1"),
         acceptance("1", Some(&through)),

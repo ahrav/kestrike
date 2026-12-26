@@ -2367,7 +2367,12 @@ mod tests {
 
     #[test]
     fn a_refused_state_directory_takes_its_remedy_from_the_request_s_action() {
-        let error = refused_at(STATE, StateDirFault::Untrusted(PathFault::Unread));
+        let failed = io::Error::from_raw_os_error(libc::EIO);
+        let cause = format!(
+            "the state directory /run/kb could not be opened, or its file system type or \
+             metadata read: {failed}"
+        );
+        let error = refused_at(STATE, StateDirFault::Unexamined(PathFault::Unread, failed));
         let rows = [
             (
                 release_request(&[]),
@@ -2381,11 +2386,7 @@ mod tests {
         for (arguments, remedy) in rows {
             let slip = state_dir_refused(&arguments, &error);
             let slip = slip.expect("premise: a slip for a directory that could not be opened");
-            assert_eq!(
-                slip.cause,
-                "the state directory /run/kb could not be opened, or its file system type or \
-                 metadata read"
-            );
+            assert_eq!(slip.cause, cause);
             assert!(slip.remedy.starts_with(remedy), "{slip:?}");
         }
     }

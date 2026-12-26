@@ -1858,7 +1858,10 @@ on standard output: `roots`, `read` (the roots read from the bucket),
 made), `hosts_event` (the key of the event stored or found present, or
 `null`), `failures` (the records created or found present), `waiting`
 (the identities still due), `digest` (the key of the summary stored or
-found present, or `null`) and `seconds` (the whole cycle). A cycle that
+found present, or `null`) and `seconds` (the whole cycle). A line that
+standard output refuses is dropped, and the cycle and the watch go on: the
+cycle's report stands in the bucket. The publisher drops a refused pass
+line in the same way, behind its record. A cycle that
 fails prints its error on standard error and no line. Before the failed
 call it can have replaced `reports/latest.json`, stored its host event
 and saved the open alerts, and created some failure records; no printed
@@ -2198,6 +2201,11 @@ prints `unknown`; an error field with no error prints `null`. With no readable r
 | 1 | confirmation is `backlog` or `failed`, the stint's share is below 0.9, or an assignment, upload, fetch or cleanup error is recorded |
 | 0 | otherwise |
 
+Where standard output refuses the record, `status` writes
+`sim-host status: standard output: <error>` on standard error. A verdict
+of 1 or 2 keeps its exit, and a verdict of 0 exits 3, so no caller reads
+success beside a record it did not get.
+
 ## `check`
 
 `sim-host check --bucket NAME [--cgroup DIR] [--confirm-slots N] [--system-cores N] [--system-memory BYTES]`
@@ -2222,7 +2230,9 @@ partition, and exits 2 when any of these holds, 0 otherwise:
 The unit keeps the `--system-memory` default; the
 [measured partition](#measured-partition) records no system memory
 figure. `check` exits 2 as well when the assignment, the cgroup, the
-affinity mask or `MemTotal` cannot be read.
+affinity mask or `MemTotal` cannot be read, and when standard output
+refuses the partition, with `sim-host check: standard output: <error>` on
+standard error.
 
 `check` bounds the assignment's `memory` from 1 byte upward, the bound
 every read of the document holds it to, and from above by the sum it

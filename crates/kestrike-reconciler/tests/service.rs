@@ -83,6 +83,10 @@ const MARKED: &[u8] =
 const LIMIT: u64 = 64;
 
 fn stage_marked(state: &Path) {
+    stage(state, MARKED);
+}
+
+fn stage(state: &Path, bytes: &[u8]) {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let mut file = fs::OpenOptions::new()
@@ -91,8 +95,27 @@ fn stage_marked(state: &Path) {
         .mode(0o600)
         .open(state.join("watermark.tmp"))
         .unwrap();
-    file.write_all(MARKED).unwrap();
+    file.write_all(bytes).unwrap();
 }
+
+fn under_header(version: u16, digest: &str) -> Vec<u8> {
+    let mut file = MARKED.to_vec();
+    file[4..6].copy_from_slice(&version.to_be_bytes());
+    for (byte, pair) in file[32..64].iter_mut().zip(digest.as_bytes().chunks(2)) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+    }
+    file
+}
+
+const MOVE_ASIDE: &str = "with the service stopped, move each kept staging entry aside by hand, put no staging \
+                          entry in the place of `watermark`, restore a missing or damaged `watermark` as the \
+                          store-degraded runbook states, and open the directory again";
+const WRITER_FIRST: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
+                            and run the binary that wrote the `watermark`, which reads it or names its damage; \
+                            move aside by hand only a staging entry that binary keeps as well";
+const KEPT_FAILED: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
+                           and restore nothing: the read of the `watermark` failed and told no format version: \
+                           Too many levels of symbolic links (os error 40)";
 
 /// `Some(bytes)` sets the process's soft file size limit to the lesser of `bytes` and the hard limit; `None` sets
 /// it to the hard limit.
@@ -537,6 +560,68 @@ mod init {
     }
 
     #[test]
+    fn an_open_over_a_stage_kept_for_its_own_bytes_takes_its_step_from_one_load_of_the_watermark_beside_it()
+     {
+        let (version, digest) = runs::UNREAD_HEADERS[1];
+        let unread = under_header(version, digest);
+        assert_eq!(
+            version, 4,
+            "the header of a version this build does not read"
+        );
+        let writer = format!(
+            "the file `watermark` states format version 4, this build reads versions 2 and 3; {WRITER_FIRST}"
+        );
+        let rows = [
+            ("a watermark this build reads", Some(MARKED), MOVE_ASIDE),
+            ("a watermark of version 4", Some(&unread[..]), &writer[..]),
+            ("a symbolic link at the watermark's name", None, KEPT_FAILED),
+        ];
+        for name in ["init", "run"] {
+            for (case, beside, step) in rows {
+                let scratch = Scratch::new("own-stage");
+                let config = scratch.config(|_| {});
+                let first = command("init", &config);
+                assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+                let state = scratch.path().join("state");
+                let (watermark, elsewhere) =
+                    (state.join("watermark"), scratch.path().join("elsewhere"));
+                match beside {
+                    Some(file) => fs::write(&watermark, file).unwrap(),
+                    None => {
+                        fs::rename(&watermark, &elsewhere).unwrap();
+                        std::os::unix::fs::symlink(&elsewhere, &watermark).unwrap();
+                    }
+                }
+                let held = fs::read(&watermark).unwrap();
+                let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+                let touched = fs::OpenOptions::new().write(true).open(&watermark).unwrap();
+                touched.set_modified(past).unwrap();
+                drop(touched);
+                stage(&state, &unread);
+                let opened = command(name, &config);
+                let line = format!(
+                    "kestrike-reconciler: state directory {0}: kept the staging entry \"watermark.tmp\" in {0}: \
+                     bytes its record's proof refuses; {step}\n",
+                    state.display()
+                );
+                let stand = (
+                    fs::read(&watermark).unwrap() == held,
+                    fs::metadata(&watermark).unwrap().modified().unwrap() == past,
+                    fs::symlink_metadata(&watermark).unwrap().is_symlink() == beside.is_none(),
+                    fs::read(state.join("watermark.tmp")).unwrap() == unread,
+                );
+                assert_eq!(
+                    (opened.status.code(), stderr(&opened), stand),
+                    (Some(4), line, (true, true, true, true)),
+                    "(the exit, standard error, (the watermark holds its bytes, it keeps the modification \
+                     time set ahead of the command, its entry is the one placed, the stage holds its \
+                     bytes)): `{name}` beside {case}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn an_init_whose_write_back_passes_the_file_size_limit_exits_4_naming_the_kept_stage() {
         use std::os::unix::process::CommandExt;
 
@@ -929,7 +1014,7 @@ mod runs {
 
     /// `sha256sum` prints these digests for the first 32 bytes of a 64-slot watermark header under versions 1
     /// and 4: `WMRK`, the version and the slot count as big-endian integers, and 22 zero bytes.
-    const UNREAD_HEADERS: [(u16, &str); 2] = [
+    pub(super) const UNREAD_HEADERS: [(u16, &str); 2] = [
         (
             1,
             "59590de13b9084dffd05e2007199afc610e78db9128e79f306f083154bd07f11",
@@ -945,11 +1030,7 @@ mod runs {
         let mut rows: Vec<(String, Vec<u8>, String, String)> = UNREAD_HEADERS
             .iter()
             .map(|(version, digest)| {
-                let mut file = MARKED.to_vec();
-                file[4..6].copy_from_slice(&version.to_be_bytes());
-                for (byte, pair) in file[32..64].iter_mut().zip(digest.as_bytes().chunks(2)) {
-                    *byte = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
-                }
+                let file = under_header(*version, digest);
                 let cause =
                     format!("format version {version}, this build reads versions 2 and 3");
                 let line = format!(
@@ -986,13 +1067,12 @@ mod runs {
             stage_marked(&state);
             let staged = command("run", &config);
             let said = stderr(&staged);
-            let beside = format!(
-                "the log \"watermark\" beside it does not load: {cause}; with the service stopped"
-            );
-            let writer_first = "keep the `watermark` and each kept staging entry in place and run the binary \
-                                that wrote the `watermark`";
-            let aside_first = "move each kept staging entry aside by hand";
+            let beside = format!("the log \"watermark\" beside it does not load: {cause}; ");
             let unread = cause.starts_with("format version");
+            let step = match unread {
+                true => format!("the file `watermark` states {cause}; {WRITER_FIRST}"),
+                false => MOVE_ASIDE.to_owned(),
+            };
             let stand = (
                 fs::read(&watermark).unwrap() == file,
                 fs::read(state.join("watermark.tmp")).unwrap() == MARKED,
@@ -1001,13 +1081,12 @@ mod runs {
                 (
                     staged.status.code(),
                     said.contains(&beside),
-                    (said.contains(writer_first), said.contains(aside_first)),
+                    said.ends_with(&format!("{cause}; {step}\n")),
                     stand
                 ),
-                (Some(4), true, (unread, !unread), (true, true)),
-                "(the exit, the kept line names the cause, (its step sends an unread version to its writer \
-                 with the stage in place, its step moves the stage aside), both files hold their bytes): \
-                 {case}: {said}"
+                (Some(4), true, true, (true, true)),
+                "(the exit, the kept line names the cause, the line ends in the whole step of that cause, \
+                 both files hold their bytes): {case}: {said}"
             );
         }
     }

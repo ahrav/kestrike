@@ -941,7 +941,8 @@ impl FileLog {
     }
 
     /// `judged` returns `None` when the sweep keeps the stage that holds `staged`, `Some(None)` for an empty
-    /// watermark, and `Some(Some((file, bytes)))` when the log in `directory` accounts for the stage's marks,
+    /// watermark when `self.load()` succeeds or `LogReading::of` classifies its error as `Known`, and
+    /// `Some(Some((file, bytes)))` when the log in `directory` accounts for the stage's marks,
     /// with the log's file open for reading and writing and the bytes read from it.
     pub(crate) fn judged(
         &self,
@@ -950,7 +951,17 @@ impl FileLog {
     ) -> io::Result<Option<Option<Live>>> {
         let converted = match Staged::of(&staged) {
             Staged::Unproved => return Ok(None),
-            Staged::Unmarked => return Ok(Some(None)),
+            Staged::Unmarked => {
+                return match self.load().map_err(|error| (LogReading::of(&error), error)) {
+                    Ok(_) | Err((LogReading::Known, _)) => Ok(Some(None)),
+                    Err((LogReading::Misplaced, error)) => Err(error),
+                    Err((LogReading::Unread(_), _)) => Ok(None),
+                    Err((LogReading::Failed, error)) => Err(io::Error::new(
+                        error.kind(),
+                        format!("the log {:?} beside it was not read: {error}", self.name),
+                    )),
+                };
+            }
             Staged::Recorded => None,
             Staged::Converted(marks, slots) => Some((marks, slots)),
         };
@@ -1147,7 +1158,8 @@ impl WatermarkLog for FileLog {
     /// `MAX_SLOTS` slots and so at most `LOAD_LIMIT` bytes. An opened file of another kind, owner, mode or size,
     /// one whose read returns fewer bytes than the length looked at ahead of it,
     /// or one that does not decode, refuses with `InvalidData`, and the error names which of them the load met
-    /// (`Shared` for the owner and mode, [`Unloaded`] for the others). The open's and the read's errors pass as
+    /// (`Shared` for the owner and mode, [`UnreadFormat`] for a header that states a format version outside
+    /// [`READS`], [`Unloaded`] for the others). The open's and the read's errors pass as
     /// they are:
     /// `NotFound` for an absent file, and the open's own error, of no stable kind, for a link at the path. A load
     /// writes nothing.
@@ -1296,9 +1308,9 @@ impl WatermarkLog for FileLog {
         unshared(&self.dir, &self.name, &file)?;
         let table = match version == FORMAT {
             true => {
-                file.write_all_at(&bytes, 0)?;
-                file.sync_data()?;
-                crate::bind::Mappings::sync_in(&self.dir)?;
+                file.write_all_at(&bytes, 0).map_err(unstated)?;
+                file.sync_data().map_err(unstated)?;
+                crate::bind::Mappings::sync_in(&self.dir).map_err(unstated)?;
                 Table {
                     file,
                     slots,
@@ -1431,26 +1443,31 @@ fn own_bytes(file: &File, owner: u32, looked: impl FnOnce()) -> io::Result<Vec<u
         !shared
     });
     let read = read.map_err(|error| Unloaded::read(error, seen));
-    match (shared, long) {
+    let refused = match (shared, long) {
         (true, _) => Err(io::Error::new(io::ErrorKind::InvalidData, Shared)),
-        // An unread format version in the header takes precedence over the size refusal.
-        (false, true) => {
-            let mut header = [0; SLOT];
-            #[cfg(test)]
-            let failed = HEADER_ERRNO.take().map(io::Error::from_raw_os_error);
-            #[cfg(not(test))]
-            let failed = None;
-            let headed = failed.map_or_else(|| file.read_exact_at(&mut header, 0), Err);
-            match headed.map(|()| undecoded(&header)) {
-                Ok(unread) if UnreadFormat::of(&unread).is_some() => Err(unread),
-                Ok(_) => read,
-                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => read,
-                Err(error) => Err(crate::bind::past_pin("header read of the opened log")(
-                    error,
-                )),
-            }
-        }
-        (false, false) => read,
+        (false, true) => read,
+        (false, false) => return read,
+    };
+    let mut header = [0; SLOT];
+    #[cfg(test)]
+    let failed = HEADER_ERRNO.take().map(io::Error::from_raw_os_error);
+    #[cfg(not(test))]
+    let failed = None;
+    let headed = failed.map_or_else(|| file.read_exact_at(&mut header, 0), Err);
+    match headed.map(|()| undecoded(&header)) {
+        Ok(unread) if UnreadFormat::of(&unread).is_some() => Err(unread),
+        Ok(_) => refused,
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => refused,
+        Err(error) => Err(crate::bind::past_pin("header read of the opened log")(
+            error,
+        )),
+    }
+}
+
+fn unstated(error: io::Error) -> io::Error {
+    match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::InvalidData => io::Error::other(error),
+        _ => error,
     }
 }
 
@@ -1498,17 +1515,13 @@ thread_local! {
 /// lookup that fails with either kind returns as kind `Other` with the lookup's error as its cause.
 /// `NotFound` reports a missing or replaced log. `InvalidData` reports a placement failure when it carries `Misplaced`; its other causes describe failures to load the log.
 fn owner() -> io::Result<u32> {
-    let unread = |error: io::Error| match error.kind() {
-        io::ErrorKind::NotFound | io::ErrorKind::InvalidData => io::Error::other(error),
-        _ => error,
-    };
     #[cfg(test)]
     if let Some(errno) = OWNER_ERRNO.take() {
-        return Err(unread(io::Error::from_raw_os_error(errno)));
+        return Err(unstated(io::Error::from_raw_os_error(errno)));
     }
     std::fs::metadata("/proc/self")
         .map(|meta| meta.uid())
-        .map_err(unread)
+        .map_err(unstated)
 }
 
 /// An in-place write changes the bytes under every hard link of the file, so a reload and an in-place raise check
@@ -1521,7 +1534,7 @@ fn unshared(
     if !dir.links(name, file)? {
         return Err(replaced(dir, name));
     }
-    if file.metadata()?.nlink() > 1 {
+    if file.metadata().map_err(unstated)?.nlink() > 1 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, Linked));
     }
     Ok(())
@@ -1615,8 +1628,8 @@ fn undecoded(bytes: &[u8]) -> io::Error {
     }
 }
 
-/// The condition on which a load or a reload refused the log's file with `InvalidData`, beside the owner and
-/// mode, which `Shared` names, as the error's cause. It displays as that kind does, so the error's text is the
+/// A load or reload reports `Unloaded` as the cause of `InvalidData` for file kind, length, or decoding failures.
+/// `Unloaded` displays the same text as `InvalidData`, so the error's text is the
 /// kind's own with or without the cause, and a caller that names the condition reads it through
 /// [`Unloaded::of`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1663,6 +1676,30 @@ impl std::fmt::Display for Unloaded {
 }
 
 impl std::error::Error for Unloaded {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogReading {
+    /// `Unread` and `Misplaced` take precedence over `Known` for `NotFound` and `InvalidData`.
+    Known,
+    Unread(UnreadFormat),
+    Misplaced,
+    Failed,
+}
+
+impl LogReading {
+    pub fn of(error: &io::Error) -> Self {
+        if let Some(cause) = UnreadFormat::of(error) {
+            return Self::Unread(cause);
+        }
+        if crate::bind::Misplaced::of(error).is_some() {
+            return Self::Misplaced;
+        }
+        match error.kind() {
+            io::ErrorKind::InvalidData | io::ErrorKind::NotFound => Self::Known,
+            _ => Self::Failed,
+        }
+    }
+}
 
 #[cfg(test)]
 #[path = "watermark_decode_tests.rs"]

@@ -232,6 +232,40 @@ fn a_sigterm_closes_the_run_where_standard_error_is_a_pipe_that_filled_behind_th
 }
 
 #[test]
+fn the_environment_s_native_log_ends_at_the_notice_s_bound_where_standard_error_is_a_full_pipe_nobody_reads()
+ {
+    crate::exact_child::run(
+        "soak::bound_tests::the_environment_s_native_log_ends_at_the_notice_s_bound_where_standard_error_is_a_full_pipe_nobody_reads",
+        Duration::from_secs(120),
+        || {
+            let (saved, reader, mut writer) = piped_standard_error();
+            filled(&mut writer, 0);
+            let (done, started) = std::sync::mpsc::channel();
+            let owner = std::thread::spawn(move || {
+                let began = std::time::Instant::now();
+                let env = super::bound::started(|log| {
+                    log.push_str(&"EAL: a line of the native log\n".repeat(4096));
+                    Ok(Environment::detached())
+                });
+                let _ = done.send((env.is_ok(), began.elapsed()));
+            });
+            let waited = started.recv_timeout(Duration::from_secs(30));
+            let filler = drained(saved, reader, writer);
+            owner.join().unwrap();
+            let (initialized, waited) = waited.expect("the start ends at the notice's bound");
+            assert!(
+                initialized && waited < Duration::from_secs(10),
+                "the start returns its environment behind a log of 122,880 bytes that no reader takes: {waited:?}"
+            );
+            assert!(
+                filler.iter().all(|byte| *byte == b'.'),
+                "the notice the bound ended left no byte in the pipe"
+            );
+        },
+    );
+}
+
+#[test]
 fn the_serving_banner_ends_at_its_bound_where_standard_error_is_a_full_pipe_nobody_reads() {
     crate::exact_child::run(
         "soak::bound_tests::the_serving_banner_ends_at_its_bound_where_standard_error_is_a_full_pipe_nobody_reads",
@@ -413,6 +447,72 @@ fn a_stop_that_stays_unproven_parks_the_run_when_standard_error_cannot_be_writte
 }
 
 const PARK_ACT: &str = "kestrike-soak: remedy: this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, keep the receipt as it stands, and escalate with these lines and the receipt";
+
+#[test]
+fn a_park_of_the_driver_prints_the_failure_its_run_recorded_and_the_park_s_act_ahead_of_its_notice()
+{
+    crate::exact_child::run(
+        "soak::bound_tests::a_park_of_the_driver_prints_the_failure_its_run_recorded_and_the_park_s_act_ahead_of_its_notice",
+        Duration::from_secs(120),
+        || {
+            use crate::storage::device::connect::{ahead_of_a_park, hold};
+            use std::os::fd::{AsFd, AsRawFd};
+            const NOTICES: [&str; 4] = [
+                "the controller's stop stayed unproven",
+                "the controller gave no stop proof",
+                "attach: refused\nkestrike: the refused attach kept the controller attached",
+                "the teardown watchdog expired",
+            ];
+            let dir = state("driver-park-lines");
+            let saved = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
+            let outcome = silent_gate_outcome(PATIENT);
+            assert_eq!(
+                (outcome, ahead_of_a_park(None)),
+                (
+                    Ok(Some(SoakFailure::NeverServing)),
+                    Some(format!(
+                        "kestrike-soak: NeverServing\n\
+                         kestrike-soak: cause: the serving authority never reached Serving, so the volume admitted no fill and no read\n\
+                         {PARK_ACT}"
+                    ))
+                ),
+                "(the run's outcome, the lines it set ahead of its controller's stop)"
+            );
+            for (at, why) in NOTICES.into_iter().enumerate() {
+                let log = dir.join(format!("standard-error-{at}"));
+                let file = fs::File::create(&log).unwrap();
+                // SAFETY: `file` keeps the source descriptor open during `dup2`; the redirection affects
+                // descriptor 2 in the child process.
+                assert_eq!(unsafe { libc::dup2(file.as_raw_fd(), 2) }, 2);
+                let (parked, park) = std::sync::mpsc::channel();
+                let _parked = std::thread::spawn(move || {
+                    HELD.set(Some(Box::new(move |why: &str| {
+                        let _ = parked.send(why.to_owned());
+                    })));
+                    let failed = Err("volume: a refused attach".to_owned());
+                    super::bound::parks_behind(&failed);
+                    hold(why)
+                });
+                let held = park.recv_timeout(Duration::from_secs(60));
+                // SAFETY: `saved` is a live descriptor this case owns, and `dup2` repoints descriptor 2 at it.
+                assert_eq!(unsafe { libc::dup2(saved.as_raw_fd(), 2) }, 2);
+                assert_eq!(held, Ok(why.to_owned()), "premise: the thread parked");
+                assert_eq!(
+                    fs::read_to_string(&log).unwrap(),
+                    format!(
+                        "kestrike-soak: volume: a refused attach\n\
+                         {PARK_ACT}\n\
+                         kestrike: {why}; custody stays held until the host is contained\n\
+                         kestrike: a kill, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n"
+                    ),
+                    "the run's error and the park's act, then the park's notice"
+                );
+                fs::remove_file(&log).unwrap();
+            }
+            remove(&dir);
+        },
+    );
+}
 
 #[test]
 fn a_parked_run_prints_the_failure_it_recorded_with_its_cause_and_the_park_s_act_ahead_of_the_park_s_notice()
@@ -1545,9 +1645,11 @@ fn a_soak_refused_at_its_gate_prints_each_other_registrant_of_the_authority_s_la
                 };
                 let first = line("02020202020202020202020202020202", "0x0000000200000001");
                 let second = line("0123456789abcdeffedcba9876543210", "0x0000000300000009");
+                let replaced = "kestrike-soak: replaced: Interrupted: a SIGTERM, SIGINT or SIGHUP ended the run before its duration. The close then met the failure this run ends with, whose act comes ahead of a rerun\n";
                 let lines = match case {
                     "acquire" => first,
                     "unread" => String::new(),
+                    "interrupted" => first + &second + replaced,
                     _ => first + &second,
                 };
                 assert_eq!(
@@ -1555,11 +1657,8 @@ fn a_soak_refused_at_its_gate_prints_each_other_registrant_of_the_authority_s_la
                     lines,
                     "{case} behind {spent} empty picks"
                 );
-                let recorded = match interrupted {
-                    true => SoakFailure::Interrupted,
-                    false => SoakFailure::Metadata {
-                        outcome: MetadataOutcome::Unfenced(refusal),
-                    },
+                let recorded = SoakFailure::Metadata {
+                    outcome: MetadataOutcome::Unfenced(refusal),
                 };
                 assert_eq!(ended.ok().flatten(), Some(recorded), "{case}");
             }
@@ -3305,7 +3404,7 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
             Some(
                 "kestrike-soak: Inconclusive\n\
                  kestrike-soak: cause: the soak could not go on: its ledger was full at its next operation, or its close found no way to read a published key back within its patience\n\
-                 kestrike-soak: remedy: this run proves nothing about the volume past the step at which it stopped: run the soak again once this process has exited, and with a receipt path of its own, since a run at the same receipt path replaces this receipt at its first write"
+                 kestrike-soak: remedy: this run proves nothing about the volume past the step at which it stopped: run the soak again once this process has exited, and with a receipt path of its own, since a run that concludes at the same receipt path replaces the receipt"
                     .to_owned()
             )
         )
@@ -3322,11 +3421,29 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
             Some(
                 "kestrike-soak: Receipt { error: No space left on device (os error 28), withdrawn: None }\n\
                  kestrike-soak: cause: a line of the receipt did not reach its file: No space left on device (os error 28)\n\
-                 kestrike-soak: remedy: this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Give the receipt's file system room, or make it writable, and run again once this process has exited, and with a receipt path of its own, since a run at the same receipt path replaces this receipt at its first write\n\
-                 kestrike-soak: the receipt receipts/soak can lack lines of this run, and where this run could not empty the file it still holds an earlier run's"
+                 kestrike-soak: remedy: this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Clear the cause the line above names: give the receipt's file system room, make the receipt writable, or give its pipe a reader that stays. Then run again once this process has exited. Where the receipt is a file, give that run a receipt path of its own: a run at this path replaces what this run wrote, and it is refused while the file of this receipt's name with .partial behind it stands\n\
+                 kestrike-soak: the receipt receipts/soak is not confirmed as this run's whole receipt. The lines this run wrote stand in the file of its name with .partial behind it where that file stands. A receipt that took its lines in place, or whose rename had begun, holds them itself"
                     .to_owned()
             )
         )
+    );
+    let taken = SoakFailure::Receipt {
+        error: super::ReceiptError::of(&std::io::Error::from_raw_os_error(libc::EEXIST)),
+        withdrawn: None,
+    };
+    let (status, diagnostic) = soak_status(Ok(Some((taken, Reach::Shared))), receipt);
+    assert_eq!(
+        (
+            status,
+            diagnostic.as_deref().and_then(|lines| lines.lines().nth(3))
+        ),
+        (
+            1,
+            Some(
+                "kestrike-soak: the receipt receipts/soak holds no line of this run, and neither does the file of its name with .partial behind it: that entry appeared behind this run's open, is another writer's and keeps what it holds"
+            )
+        ),
+        "a first line that found an entry at the partial receipt's name"
     );
     let stale = SoakFailure::Metadata {
         outcome: MetadataOutcome::StaleSession,
@@ -3384,6 +3501,7 @@ fn the_run_line_names_the_host_of_the_checked_record_its_entry_and_the_store_s_s
         reach,
         session,
         &AttachShape::EBS,
+        None,
     );
     for member in [
         "\"seed\": 1, \"seconds\": 60,".to_owned(),
@@ -3459,6 +3577,12 @@ impl std::io::Write for Refusing {
 
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+impl super::bound::Concluding for Refusing {
+    fn conclude(&mut self, line: &str, patience: Duration) -> std::io::Result<()> {
+        written(self, line, patience)
     }
 }
 
@@ -3566,6 +3690,12 @@ impl std::io::Write for Signalled<'_> {
             return Err(std::io::Error::last_os_error());
         }
         Err(std::io::ErrorKind::WouldBlock.into())
+    }
+}
+
+impl super::bound::Concluding for Signalled<'_> {
+    fn conclude(&mut self, line: &str, patience: Duration) -> std::io::Result<()> {
+        written(self, line, patience)
     }
 }
 
@@ -3767,6 +3897,12 @@ impl std::io::Write for Stopping {
             }
         }
         Ok(())
+    }
+}
+
+impl super::bound::Concluding for Stopping {
+    fn conclude(&mut self, line: &str, patience: Duration) -> std::io::Result<()> {
+        self.receipt.conclude(line, patience)
     }
 }
 
@@ -4002,7 +4138,7 @@ const LINED: SoakConfig = SoakConfig {
     patience: Duration::from_secs(30),
 };
 
-const AHEAD_OF_THE_ATTACH: &str = "{\"envelope\": {\"version\": 1, \"section\": \"soak\"}, \"soak\": {\"run\": {\"seed\": 1, \"seconds\": 60, \"keys\": 32, \"body_cap\": 200000, \"capacity\": 12, \"pressure\": 4, \"cut_every\": 64, \"patience_ms\": 30000}, \"device\": {\"kind\": \"ebs\", \"volume\": \"vol-0123456789abcdef0\", \"serial\": \"vol0123456789abcdef0\", \"pci_address\": \"0000:00:1f.0\", \"reach\": \"Shared\"}, \"host\": {\"instance\": \"i-0123456789abcdef0\", \"boot\": \"8d3c1b2a-0000-4000-8000-000000000001\"}, \"tenure_session\": 9";
+const AHEAD_OF_THE_ATTACH: &str = "{\"envelope\": {\"version\": 1, \"section\": \"soak\"}, \"soak\": {\"run\": {\"seed\": 1, \"seconds\": 60, \"keys\": 32, \"body_cap\": 200000, \"capacity\": 12, \"pressure\": 4, \"cut_every\": 64, \"patience_ms\": 30000}, \"device\": {\"kind\": \"ebs\", \"volume\": \"vol-0123456789abcdef0\", \"serial\": \"vol0123456789abcdef0\", \"pci_address\": \"0000:00:1f.0\", \"reach\": \"Shared\"}, \"host\": {\"instance\": \"i-0123456789abcdef0\", \"boot\": \"8d3c1b2a-0000-4000-8000-000000000001\", \"own_wall_clock_unix_seconds\": null}, \"tenure_session\": 9";
 
 /// Returns the [`attached_from`] outcome and the receipt text. The run line records the serving attach's
 /// `AttachShape`.
@@ -4038,6 +4174,7 @@ fn receipted_from(
             shared,
             9,
             shape,
+            None,
         )
     };
     let written = Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -4725,4 +4862,37 @@ fn a_parked_run_keeps_its_controller_through_sigint_sighup_and_sigquit_and_throu
             }
         },
     );
+}
+
+/// `written` writes `line` and retries `flush` on `WouldBlock` while `patience` remains.
+fn written<W: std::io::Write + ?Sized>(
+    receipt: &mut W,
+    line: &str,
+    patience: Duration,
+) -> std::io::Result<()> {
+    writeln!(receipt, "{line}")?;
+    let begun = std::time::Instant::now();
+    loop {
+        match receipt.flush() {
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if begun.elapsed() > patience {
+                    return Err(std::io::ErrorKind::TimedOut.into());
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            flushed => return flushed,
+        }
+    }
+}
+
+impl super::bound::Concluding for Vec<u8> {
+    fn conclude(&mut self, line: &str, patience: Duration) -> std::io::Result<()> {
+        written(self, line, patience)
+    }
+}
+
+impl<W: super::bound::Concluding + ?Sized> super::bound::Concluding for &mut W {
+    fn conclude(&mut self, line: &str, patience: Duration) -> std::io::Result<()> {
+        (**self).conclude(line, patience)
+    }
 }

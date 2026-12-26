@@ -1391,10 +1391,13 @@ What the read does not see:
     `kestrike-bind: owner lock: kept the staging entry "<name>" in <directory>: <cause>; see RB-bind-volume step 3`
     on standard error, one for each entry: the owner lock's sweep found an entry at a staging name of one of the
     directory's records and left it there ([step U1](#step-u1-move-an-earlier-builds-record-before-an-upgraded-process-first-takes-the-directorys-lock)). The line names the entry's directory, here
-    `{bind_state_dir}`. A kept line that ends at its cause,
-    `its open failed: the mount of the file <name> or of its directory could not be read: <error>`, with no
-    `see RB-bind-volume step 3` behind it, is not this item's line: the tool pinned the entry, and the file its
-    open for reading reached was not shown to be that entry on the same mount. Make none of this item's reads,
+    `{bind_state_dir}`. A kept line that ends at its cause, `its open failed:` and then
+    `the file <name> stands on another mount than its directory`,
+    `the kernel reports no mount ID for the file <name> or for its directory` or
+    `the mount of the file <name> or of its directory could not be read: <error>`, with no
+    `see RB-bind-volume step 3` behind it, is not this item's line: the sweep holds an entry to its
+    directory's mount ahead of every read of its bytes, and this entry, or the file that its open for
+    reading reached, was not shown to stand there, as where a mount covers the entry's name. Make none of this item's reads,
     its move or its sync for that entry, start no process that takes the directory's owner lock
     ([step U1](#step-u1-move-an-earlier-builds-record-before-an-upgraded-process-first-takes-the-directorys-lock)), and escalate to `{escalation_owner}` with the line and the tool's whole output.
     The tool writes these lines to standard error ahead of a refusal's line, which follows
@@ -1420,7 +1423,10 @@ What the read does not see:
     this item and then follow the Rollback for the line the release printed, which states the refusals behind
     which the release is run again with the same arguments: the kept line is none of them. A release, a
     `kestrike-soak` run, a client and a bind that this runbook excludes take from this item its reads, its move
-    and its sync alone, and none of step 1, step 2 or the bind. Take each kept entry through this sequence with
+    and its sync alone, and none of step 1, step 2 or the bind. Read a kept line behind
+    `kestrike-soak: soak watermark:` by its end ahead of every act of this item: the passage below on a kept
+    `watermark.tmp` of `soak-store` gives the four ends, and three of them take no guard, no mask and no
+    move from this item. Take each kept entry through this sequence with
     the binary ended and under this guard. Until the sequence's sync has returned 0, start no process that takes
     the directory's owner lock ([step U1](#step-u1-move-an-earlier-builds-record-before-an-upgraded-process-first-takes-the-directorys-lock)), a bind and a release among them, and keep each unit of
     `{lock_units}`, the units of `{bind_host}` that start one, masked, so that neither a boot nor another unit's
@@ -1525,17 +1531,40 @@ What the read does not see:
     `watermark.tmp` of `soak-store` with the first cause is such a cut file, a file of a watermark format that
     the binary does not read, or a whole watermark whose layout or whose `watermark` beside it the sweep's proof
     refuses. A whole `watermark.tmp` that a build of either watermark format the binary reads left between its
-    link and its rename prints no kept line where the sweep removes it: a table with no mark, whatever stands
-    beside it and with nothing written back; a record's table beside a `watermark`
+    link and its rename prints no kept line where the sweep removes it: a table with no mark beside a
+    `watermark` that loads, is missing or is refused for what it is or holds, with nothing written back; a record's table beside a `watermark`
     that loads, and a conversion's table beside a `watermark` that holds its marks in its slot count, each once
-    the `watermark` is written back and synced. Every
+    the `watermark` is written back and synced. A table with no mark beside a `watermark` of a version the
+    binary does not read is kept with the first cause. Beside a `watermark` whose read failed it is kept with the cause `its read failed: the log "watermark" beside it was not read: <error>`, and beside one that the binary did not hold to its directory's mount with `its read failed:` and the mount's text, as `the file watermark stands on another mount than its directory`. Every
     other cause or read (a file of another user or of two names, a symbolic link, a directory, a FIFO, a socket,
     a special file, another spelling of a staging name) is an entry that no write of the tool leaves: send the
     evidence to `{escalation_owner}` as well, and go on. `kestrike-soak` prints the same line behind
     `kestrike-soak: owner lock:` for an entry of `{bind_state_dir}`, and behind `kestrike-soak: soak store:` and
     `kestrike-soak: soak watermark:` for an entry of `{bind_state_dir}/soak-store`, the directory of its store;
     it ends at exit 2 behind the watermark's line, and behind `kestrike-soak: soak store: Unknown` where the
-    entry holds the staging name of a record the run creates. `kestrike-client` prints the line behind
+    entry holds the staging name of a record the run creates. Behind a kept `watermark.tmp` of `soak-store`
+    the run loads the `watermark` beside it once, and that one load picks the end of the kept line behind
+    `kestrike-soak: soak watermark:`. Where the step behind the entry's cause is `see RB-bind-volume step 3`
+    alone, as in `bytes its record's proof refuses; see RB-bind-volume step 3`, the build read the
+    `watermark`'s state (it loads, it is missing, or the build refuses it for what it is or holds), and the
+    entry goes through this sequence, also where the cause names a `watermark` that is missing, does not
+    load or failed its write-back or its sync. Where the step reads
+    `the watermark beside it states format version <found>, this build reads versions 2 and 3: keep both files in place and run the binary that wrote the watermark; where that binary keeps the entry as well, see RB-bind-volume step 3`,
+    the header of the `watermark` states a version that this build does not read, which shows nothing of
+    the rest of the file: make no move, keep both files in place and run first the binary that wrote the
+    `watermark`, which reads it or names its damage. The deployment's record of the builds run over
+    `{bind_state_dir}` names that binary; where it names none, or that binary refuses the `watermark`,
+    escalate to `{escalation_owner}` with the line. Only an entry that
+    that binary's own run keeps as well, by its own kept line, goes through this sequence, and the binary
+    of the refused run is started again only behind that. Where the line ends
+    `keep both files in place: the read of the watermark beside it failed and told no format version: <error>`,
+    the run could not read the `watermark`, which shows neither damage nor another build's file: make no
+    move, change no mode, restore nothing, start the binary no further and escalate to
+    `{escalation_owner}` with the line. Where the line names a mount, the `watermark`'s behind the entry's
+    cause, as `the file watermark stands on another mount than its directory` does, or the entry's own in
+    its cause, as `its open failed: the file watermark.tmp stands on another mount than its directory`
+    does, and ends with the words on `findmnt`, the run did not hold that file to its directory's mount:
+    make no move and escalate to `{escalation_owner}` with what the line asks for. `kestrike-client` prints the line behind
     `kestrike-client: the state directory:` for `ready.tmp` and `end.tmp` of its `--state` directory and ends at
     exit 1. The same sequence applies with the binary ended and with `dir` set from that command's own arguments
     and never from the line: `{bind_state_dir}/soak-store` behind `kestrike-soak: soak store:` and
@@ -1861,8 +1890,8 @@ What the read does not see:
 
 `kestrike-soak` runs the owner's attach of a volume this runbook bound, and its lines name what it refused and
 what to do. What follows states the soak's inputs and lines as its code holds them. Beside the receipt, the
-run's entry in `{evidence_store}` holds two things that the receipt does not: the UTC time at which the run started and its
-exit status. A receipt that ends `passed` is a pass only beside exit status 0.
+run's entry in `{evidence_store}` holds two things: the UTC time at which the run started, as the operator read it, and its
+exit status, which the receipt does not hold. A receipt that ends `passed` is a pass only beside exit status 0.
 
 - Its command line: `--help` or `-h` as the one word prints the soak's inputs and exit statuses, and `--version`
   or `-V` at any place among the words prints the build's revision and one line for each format the soak reads or
@@ -1880,6 +1909,9 @@ exit status. A receipt that ends `passed` is a pass only beside exit status 0.
   next submission occurs as soon as both the period has elapsed and the pending Report has completed, and the
   clock error stays within `KESTRIKE_CLOCK_ERROR_US`. A scheduling stall of arbitrary length delays a
   submission past that point, and the window can then close between two Reports that each meet their deadline.
+  The bound leaves no room for the run's own turn between a Report's completion and the next submission, for a
+  full device queue, or for a refused submit, which waits one more period: choose a window above the bound by
+  more than those.
   No run on a device has measured a Report's time on an `ebs` volume. The five times are
   microseconds of the boot clock (`CLOCK_BOOTTIME`), which counts suspended time and never steps back;
   `T_PA` counts from the serving clock's reading ahead of a Register's or an Acquire's submit, and a missing
@@ -1896,14 +1928,42 @@ exit status. A receipt that ends `passed` is a pass only beside exit status 0.
   has opened, a run prints `inputs in force:` on standard error, with each input marked `given` or `default`;
   a standard error that takes no byte loses that line. The same keys are its receipt's first line, of section
   `inputs`, written with the soak's first record. A run refused before its first receipt write leaves the
-  bytes of an earlier receipt as they stood; the open's request for room can move that file's times, and the
-  run sets them back only where the caller may set them. That write empties a regular file ahead of its first line, so a write that then
-  fails leaves the file empty or cut short: give each run a receipt path of its own that names another file,
-  since a symbolic link or a hard link to an earlier receipt names the same file, where an earlier receipt
-  is evidence to keep. Each receipt line has 30 seconds from the start of its own write. The emptying, the
-  `inputs` line and the first record share one such bound, which does not cover the open. A line that fails or
-  outlasts its bound is a failed receipt write, exit 1, and the run's last line names the receipt: it can lack
-  lines of the run, and where the run could not empty the file it still holds an earlier run's. The soak polls
+  bytes of an earlier receipt as they stood; for a receipt that takes its lines in place the open's request for room can move that file's times, and the
+  run sets them back only where the caller may set them. A receipt that is a regular file at its own name keeps its bytes until the run
+  concludes: the run's lines go to a partial receipt beside it, the receipt's path with `.partial` behind it, a new
+  file that the run's first line creates and locks. The run replaces no entry at that name: where one stands the
+  open refuses the run with `.partial exists`, and where one appears behind the open the first line fails; the
+  entry keeps its bytes either way. Behind the `concluded` line the run syncs
+  the partial receipt, renames it over the receipt's name and syncs the directory, so the receipt's name holds
+  a whole receipt, one that ends in its `concluded` line, or the empty file the open made where none stood. A
+  run that is killed, that parks or whose receipt line fails ahead of the rename leaves the lines it wrote in
+  the partial receipt and the receipt's name as it stood. A next run at that path is refused while the partial
+  receipt stands, and the refusal's line gives its rule: a partial receipt of a run that was killed or parked,
+  or that ended on a failure whose act keeps the volume, is evidence, so start no run and escalate to
+  `{escalation_owner}` with it; only where that run's act was a rerun, or the entry is no run's, move it to
+  another name, which keeps its lines, and run again. Across a power cut only what a
+  sync covered is kept: the run syncs the partial receipt once, ahead of the rename, so a partial receipt can
+  come back short or absent. The published receipt is a new file with the owner, the group, the access ACL and
+  the permission bits of the receipt that stood, and a hard link to the earlier receipt keeps the earlier
+  receipt; a run that is neither root nor the receipt's owner is refused at the open, and so are a run that
+  cannot give that access to a new file in the receipt's directory, a receipt whose directory takes no new
+  file, and a receipt that is a mount point, over which a rename fails. The run renames
+  only where the receipt's directory, its name and the partial receipt's name led to what it opened at its last
+  look ahead of the rename; where one leads elsewhere there the `concluded` line fails with `Stale file handle`
+  and each entry stays. The look and the rename are two calls: let no other program move, create or remove
+  those names while a run is at work. The rename starts only while the run still waits for its `concluded`
+  line, and a failure behind the rename leaves this run's whole receipt at the receipt's name and no partial
+  receipt. A regular
+  receipt's name holds at most 247 bytes. A receipt reached through a symbolic link, `/dev/stdout`,
+  `/dev/stderr` and a descriptor's path among them, takes its lines in place, as a pipe or a terminal does, and
+  its first write empties a regular file the link leads to: give each run a receipt path of its own where an
+  earlier receipt is evidence to keep. Each receipt line has 30 seconds from the start of its own write. The
+  opening of the partial receipt, the `inputs` line and the first record share one such bound, which does not
+  cover the open, and the `concluded` line shares one with the sync and the rename behind it. A line that fails or
+  outlasts its bound is a failed receipt write, exit 1, and the run's last line names the receipt: it is not
+  confirmed as this run's whole receipt, and the lines the run wrote stand in the partial receipt where that
+  file stands, or in a receipt that took its lines in place or whose rename had begun; where the first line
+  failed with `File exists`, the line says that neither file holds a line of the run. The soak polls
   the volume while a cut's line is being
   written, so a slow receipt takes no time from a read's or a fill's patience. A write that outlasts its bound
   keeps the state directory's owner lock until the write ends, and a next run is refused until then.
@@ -1913,8 +1973,11 @@ exit status. A receipt that ends `passed` is a pass only beside exit status 0.
   written behind the attach that serves, which names the seed, the seconds, the workload's six constants, the
   device's kind, volume, serial, PCI address and reach, the mappings record's instance and boot, the
   session the run took from the soak store and the shape of the attach that serves, as `attach` with
-  `buffer_bytes`, `table_depth` and `read_ahead`, and holds no time of day; one cut line for each window; the
-  lifecycle line; and last, behind the teardown, the `concluded` line, which reads `passed`, `failed` with the
+  `buffer_bytes`, `table_depth` and `read_ahead`, and holds the host's wall clock at the run's start as
+  `own_wall_clock_unix_seconds`, which is the host's own reading, attested by no other party, and no evidence
+  of the order of two runs or of a run and another event; one cut line for each window; the
+  lifecycle line, whose `metadata_failed` counts the metadata commands that ended failed, a write the volume
+  then wrote again among them, so that a count above 0 beside a pass says the device failed a write; and last, behind the teardown, the `concluded` line, which reads `passed`, `failed` with the
   failure, or `error` with the error. A run may attach twice: under a largest transfer below 262,144 bytes
   whose buffer holds the record chunk it stops its first controller and attaches again under the shape that
   transfer selects, writes one run line, behind the second attach, and writes none where it is refused ahead
@@ -1922,9 +1985,11 @@ exit status. A receipt that ends `passed` is a pass only beside exit status 0.
   `kestrike-soak: identity:` says that the second attach did not name the serial and the namespace that the
   first named: the run served nothing and exits 2; start no further run, keep the line and escalate to
   `{escalation_owner}`. A run refused ahead of its run line writes nothing to its receipt, and a
-  parked run writes no `concluded` line. Read a receipt by its last line and the exit status together: a run
-  line with no `concluded` line is a park, a kill, a power cut or a receipt line that failed, and no pass;
-  `passed` goes with exit 0, `failed` with exit 1 and `error` with exit 2. Where a receipt holds a run line and
+  parked run writes no `concluded` line. Read a receipt by its last line and the exit status together: an
+  empty file is a receipt that a run opened and no run concluded; a whole receipt ends in its `concluded` line,
+  and `passed` goes with exit 0, `failed` with exit 1 and `error` with exit 2; a partial receipt,
+  the path with `.partial` behind it, holds a run whose receipt was not published, which is a run still at work or a park, a
+  kill or a receipt line that failed, and no pass. Where a partial receipt, or a receipt that takes its lines in place, holds a run line and
   no `concluded` line and the reader holds neither the exit status nor the park's lines, read whether the
   run's process still stands ahead of any stop: by the unit that started it,
   `systemctl show -p ActiveState -p MainPID <unit>`, and by `ps -ww -C kestrike-soak -o pid,user,lstart,args`.
@@ -1932,19 +1997,23 @@ exit status. A receipt that ends `passed` is a pass only beside exit status 0.
   stop no unit, and take the rule of a parked soak below. A last line whose write outlasts
   its bound can still land whole, so a receipt can end `passed` beside exit 1 with `Receipt`: that is no pass. A receipt that refuses the
   `concluded` line turns a run with no failure into exit 1. At its open the run asks for room for one block of
-  4,096 bytes: it reserves the block behind a standing regular receipt's end, with no byte written and the
+  4,096 bytes: for a regular receipt at its own name it makes a file with no name in the
+  receipt's directory, gives it the access of the receipt that stood, writes the block to it and drops that
+  file, and for a regular file that takes its lines in place it reserves
+  the block behind the file's end, with no byte written and the
   length kept,
   and reads the file size limit; where the file system has no room for it, the run exits 2 with
   `has no room for a first line`, ahead of the soak store's attempt, and an earlier receipt keeps its bytes.
-  A file system with no call that reserves a block opens a standing receipt with its room unread, and so
+  A file system with no call that reserves a block, or that makes no file with no name, opens a standing
+  receipt with its room unread, and so
   does a pipe, a terminal or another character device that stands as the receipt.
   The receipt grows by one cut line a window with no cap and no rotation: a test build over the simulated
   device wrote about 22 kB a second (79 MB an hour), and no run on a device has measured the rate there.
 - A failed run prints three lines on standard error: the failure, `kestrike-soak: cause:` with the sentence
   that states why the run failed, and `kestrike-soak: remedy:` with the one act the failure asks for. The act
   is one of three. The run proves nothing and runs again (`Inconclusive`, `Interrupted`, `NeverServing`),
-  once this process has exited and with a receipt path of its own, since a run at the same receipt path
-  replaces this receipt at its first write. A root slot whose read failed, `SlotUnreadable`, runs again the
+  once this process has exited and with a receipt path of its own, since a run that concludes at the same
+  receipt path replaces the receipt. A root slot whose read failed, `SlotUnreadable`, runs again the
   same way only where the `soak-store` of this state directory is the one that last attached the volume,
   neither restored, copied in nor made anew since: the run compared no root of the volume with the session it
   took from that store, and where that is not established its act is the one of a stale session. Both
@@ -1954,17 +2023,32 @@ exit status. A receipt that ends `passed` is a pass only beside exit status 0.
   named step comes first: a format mismatch, a blank device under a committed label, whose act asks for one
   more run, under the same condition on the `soak-store`, ahead of a restore or a replacement, a stale session, whose
   act is to restore the `soak-store` of the state directory that last attached the volume or to bind a
-  replacement, and a failed receipt line with no withdrawal beside it, whose act is to give the receipt's file
-  system room or make it writable and to run again with a receipt path of its own. For every other failure the receipt and the volume stay as they stand until someone has read them:
+  replacement, and a failed receipt line with no withdrawal beside it, whose act is to clear the cause its
+  line names (room on the receipt's file system, a receipt that is writable, a reader on the receipt's pipe)
+  and to run again once the process has exited, with a receipt path of its own where the receipt is a file: a
+  run at the same path replaces what this run wrote, and it is refused while the partial receipt stands. For every other failure the receipt and the volume stay as they stand until someone has read them,
+  and so does a partial receipt beside the receipt:
   start no run, release, bind or zeroing on the volume, and escalate to `{escalation_owner}` with the three
-  lines and the receipt. A failure raised behind a withdrawal on a volume that served, an operation it refused
+  lines, the receipt and that partial receipt. A partial receipt that the run made holds the run's lines, and
+  the receipt's name then holds what stood before the run: a line
+  `kestrike-soak: this run's receipt is not confirmed as its whole receipt`,
+  ahead of the three lines of such a failure or of an error, says that the
+  run's last receipt line or an earlier one did not reach the receipt. A failure raised behind a withdrawal on a volume that served, an operation it refused
   or the close's own reading of it, reads `Withdrawn`
-  with the withdrawal's cause, where the run recorded no other failure.
+  with the withdrawal's cause, where the run recorded no other failure or one whose act is a rerun.
+- A second failure inside the close: the first failure a run records is the run's, with one rule for its
+  close. Where the recorded failure's act is a rerun (`Interrupted`, `Inconclusive`, or a failed receipt line
+  with no withdrawal beside it) and the close then meets a failure whose act names a step or keeps the volume,
+  the later failure is the run's, and its act is the one to follow. The lifecycle line names the earlier one
+  under `replaced`, and a fourth line, `kestrike-soak: replaced:`, names it with its cause ahead of the three
+  lines of the failure. A failure that a volume that never served explains replaces nothing, and as the
+  recorded failure it gives way as a rerun does. Ahead of the
+  close, and for two failures whose acts are of one kind, the first failure stands.
 - What a pass covers: ahead of its last cut the close reads back, once, each record the soak holds, and
   judges each read as every read of the run. Exit 0 with `concluded: passed` therefore states that the run
   recorded no failure, that every record the soak held at its close read back whole, and that the teardown
   ended. It shows nothing of a record that was evicted, expired or invalidated earlier, of a power cut, or of
-  an earlier run on the volume. A run that served and recorded no other failure, and whose authority withdrew
+  an earlier run on the volume. A run that served and recorded no other failure, or one whose act is a rerun, and whose authority withdrew
   by the end of the volume's close, fails `Withdrawn`, whether the withdrawal came ahead of the read-back, inside
   it, in the cut or the drain behind it, or in the volume's close; beside a failed receipt line the withdrawal
   joins that failure, and the run's act then keeps the volume. A run whose record window closed ahead of the
@@ -1973,7 +2057,8 @@ exit status. A receipt that ends `passed` is a pass only beside exit status 0.
   read-back read still live at its end fails the run `Stalled`, whether or not another record is still unread,
   and where no read-back read is live there and a record is still unread, the run fails `Inconclusive`.
   A read whose completion stands at the one poll behind the patience counts as whole where one command serves
-  it, since its bytes are checked; a record that takes two commands can end `Stalled` there. The patience ends
+  it, since its bytes are checked, a read of the workload that is still out there as well as a read of the
+  read-back; a record that takes two commands can end `Stalled` there. The patience ends
   the wait for a read that does not come, and the read-back submits no read behind
   it.
 - The state directory stands on XFS or on ext4 with its journal, as the entry conditions state. Both of its
@@ -2079,8 +2164,11 @@ exit status. A receipt that ends `passed` is a pass only beside exit status 0.
   `soak: close requested by <signal> after <time>` names the first signal that asked. That order holds until the write of the receipt's `concluded`
   line has returned or that line's bound of 30 seconds has passed; the run's last lines on standard error follow it under each signal's inherited action.
   The receipt's lifecycle line is written ahead of the controller's
-  stop, the unregistration and the detach. Where these succeed, a drained stop exits 1 with `Interrupted`, its
-  receipt's soak line reading `lifecycle: drained`; where one fails, the run exits 2 behind the same receipt
+  stop, the unregistration and the detach. Where these succeed, a drained stop exits 1, its
+  receipt's soak line reading `lifecycle: drained`. Its failure is `Interrupted`, whose act is a rerun, or the
+  failure that its close met where that failure's act names a step or keeps the volume: the run then prints
+  that failure's three lines, names `Interrupted` on its `replaced:` line, and the failure's act is the one to
+  follow. Where one of the three fails, the run exits 2 behind the same receipt
   line, and it takes the rule of an abrupt end. Where the teardown succeeds, the receipt's last line, where the
   receipt takes it, reads
   `concluded: failed` and the run exits 1; where the stop, the unregistration or the detach is refused, the last
@@ -2093,13 +2181,17 @@ exit status. A receipt that ends `passed` is a pass only beside exit status 0.
   line. SIGQUIT ends a run where it stands, and a SIGINT or a SIGHUP that the run was started with ignored does
   nothing. The run's `soak:` notices and its line
   `owner serving until` have one second each on standard error; a notice whose bound passes can be lost, and
-  the receipt's lifecycle and `concluded` lines then name the close. A parked soak, whose stop the device did not prove, holds
+  the receipt's lifecycle and `concluded` lines then name the close. The native log of the environment's start
+  has one such second as well, behind that start, so a standard error that takes nothing holds the start, and
+  the locks it has taken, for that second. A parked soak, whose stop the device did not prove, holds
   its mappings and commands and ignores SIGTERM; ahead of the park's notice it prints the failure it recorded
   with its cause, or that it recorded none, and then the park's own act: send the process no signal, start no
   run, release, bind or zeroing on the host, keep the receipt as it stands, and escalate with the lines and the
   receipt. That print stands at the volume's two
-  parks, where its stop stayed unproven or the quiesced volume kept its driver; every other park prints its
-  notice alone. The notice is two lines, `kestrike: <reason>; custody stays held until the host is contained`
+  parks, where its stop stayed unproven or the quiesced volume kept its driver, and at the driver's parks: a
+  controller whose stop stays unproven or gives no proof, a refused attach that keeps its controller, and a
+  teardown that outlasts its watchdog, where a run that ended on an error names that error in the failure's
+  place. The notice is two lines, `kestrike: <reason>; custody stays held until the host is contained`
   and `kestrike: a kill, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained`.
   A parked soak ignores SIGINT, SIGHUP and SIGQUIT as well, so the terminal's interrupt, hangup and quit do not
   end it. A kill, another fatal signal or a unit's stop timeout ends its
@@ -2238,7 +2330,7 @@ What explains each line of [the entry conditions](#the-entry-conditions), in tha
 - **The state directory.**
   The bind admits a directory that root owns and alone can write, so one directory passes both where the soak runs as root.
   Each acquisition of the directory's owner lock removes a whole or empty staging file of the directory's records, and the tool prints one line `kestrike-bind: owner lock: kept the staging entry "<name>" in <directory>: <cause>; see RB-bind-volume step 3` for each other entry it finds at a staging name or under another spelling of one: another ASCII case of the name, periods behind it, or bytes outside ASCII in or behind its `.tmp` ending.
-  Where the tool could not read the mount of an entry it kept, that entry's line ends at its cause, `its open failed: the mount of the file <name> or of its directory could not be read: <error>`, and names no step; step 3's Deviation sends that line to an escalation and moves nothing.
+  Where the tool did not hold an entry it kept to its directory's mount, that entry's line ends at its cause, `its open failed:` and then `the file <name> stands on another mount than its directory`, `the kernel reports no mount ID for the file <name> or for its directory` or `the mount of the file <name> or of its directory could not be read: <error>`, and names no step; step 3's Deviation sends that line to an escalation and moves nothing.
   An entry at a record's own staging name refuses each write of that record until an operator moves it aside as step 3's Deviation states.
   An entry under another spelling is kept and reported, and refuses no write in a directory that matches names byte for byte.
 - **The state directory's file system.**
@@ -2763,10 +2855,16 @@ statements, and what does not:
   That a `kestrike-soak` run's receipt check follows a link at every name of `soak-store` and under the two
   prefixes is a reading of the check's code (`Locked::open_receipt`); 0 such refusals were read on a host. The
   order of a kept line and the tool's last line is the code of the tool's `ended`, which cases beside it hold; 0
-  kept lines were read on a host. That a kept line ends at its cause and names no step where the tool could not
-  read the entry's mount is the code of the kept line's display (`Located`), which a case of the soak store's
-  tests holds for the sweep of a staged watermark whose log a mount covers; the repository records 0 such lines
-  of `kestrike-bind`. No run recorded here shows the processes that the Entry conditions name taking
+  kept lines were read on a host. That a kept line ends at its cause and names no step where the tool did not
+  hold the entry to its directory's mount is the code of the kept line's display (`Located`), which cases of the
+  sweep's and of the soak store's tests hold: for the sweep of a staged watermark whose log a mount covers and
+  of a file mounted at the watermark's staging name, each in a user and mount namespace on a host that admits
+  one, and for an entry whose mount comparison fails with a planted error; the repository records 0 such lines
+  of `kestrike-bind`. The four ends of a kept line behind `kestrike-soak: soak watermark:` are held by cases
+  of the soak store's tests, which read the printed line and the unchanged bytes of both files over a
+  version 4 header, a planted error of the watermark's read and a planted failure of its mount comparison.
+  The repository records 0 failed reads of a `watermark` on a device, 0 runs of a binary of another
+  watermark version over a kept stage, and 0 of the operator's acts on such a line. No run recorded here shows the processes that the Entry conditions name taking
   the directory's owner lock, or the lines and exit statuses that step 3's item gives for `kestrike-soak` and
   `kestrike-client`, on a host.
 - The classes of a configured ENI (step 3's Deviation): the repository records 0 runs in which an ENI that a

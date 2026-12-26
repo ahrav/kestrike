@@ -26,7 +26,9 @@ use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use kestrike::storage::store::{FileLog, Key, Unloaded, UnreadFormat, Watermark, WatermarkLog};
+use kestrike::storage::store::{
+    FileLog, Key, LogReading, Unloaded, UnreadFormat, Watermark, WatermarkLog,
+};
 
 /// The watermark file's name in the state directory.
 pub const WATERMARK: &str = "watermark";
@@ -48,19 +50,18 @@ pub enum StateError {
     /// `lost+found`, look alike, and an empty watermark could reset the one an earlier run raised.
     Used,
     /// Opening the directory fails if the staging sweep retains `watermark.tmp` or a sweep step fails. The third
-    /// field records the format version when the reader identifies an unreadable version in `watermark`.
-    Staging(
-        PathBuf,
-        Vec<kestrike::bind::KeptStaging>,
-        Option<UnreadFormat>,
-    ),
+    /// field holds `Some(error)` if loading `watermark` after the sweep fails and `None` if it succeeds.
+    Staging(PathBuf, Vec<kestrike::bind::KeptStaging>, Option<io::Error>),
     /// The reader preserves the watermark when it encounters an unreadable format.
     Unread(UnreadFormat),
 }
 
 impl StateError {
     pub(crate) fn log(error: io::Error) -> Self {
-        UnreadFormat::of(&error).map_or(Self::Io(error), Self::Unread)
+        match LogReading::of(&error) {
+            LogReading::Unread(cause) => Self::Unread(cause),
+            _ => Self::Io(error),
+        }
     }
 }
 
@@ -69,8 +70,11 @@ const MOVE_ASIDE: &str = "with the service stopped, move each kept staging entry
                           store-degraded runbook states, and open the directory again";
 
 const WRITER_FIRST: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
-                            and run the binary that wrote the `watermark`, which opens the directory with them; \
+                            and run the binary that wrote the `watermark`, which reads it or names its damage; \
                             move aside by hand only a staging entry that binary keeps as well";
+
+const KEPT_FAILED: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
+                           and restore nothing: the read of the `watermark` failed and told no format version";
 
 impl fmt::Display for StateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -103,12 +107,17 @@ impl fmt::Display for StateError {
                  only in an empty directory; restore the watermark of a directory that has run before, and give a \
                  first initialization an empty directory",
             ),
-            Self::Staging(directory, kept, unread) => {
-                let act = match unread {
-                    Some(_) => WRITER_FIRST,
-                    None => MOVE_ASIDE,
+            Self::Staging(directory, kept, loaded) => {
+                let reading = loaded.as_ref().map(|error| (LogReading::of(error), error));
+                let act = match reading {
+                    None | Some((LogReading::Known, _)) => MOVE_ASIDE.to_owned(),
+                    Some((LogReading::Unread(cause), _)) => {
+                        format!("the file `{WATERMARK}` states {cause}; {WRITER_FIRST}")
+                    }
+                    Some((LogReading::Misplaced, error)) => error.to_string(),
+                    Some((LogReading::Failed, error)) => format!("{KEPT_FAILED}: {error}"),
                 };
-                let joined = kestrike::bind::KeptStaging::joined(kept, directory, act);
+                let joined = kestrike::bind::KeptStaging::joined(kept, directory, &act);
                 match kept.iter().any(|kept| kept.entry().is_some()) {
                     true => write!(f, "{joined}"),
                     false => write!(
@@ -250,8 +259,7 @@ impl LockedState {
         let log = FileLog::in_dir(handle.as_fd(), WATERMARK).map_err(StateError::Io)?;
         let kept = log.swept(handle.as_fd());
         if !kept.is_empty() {
-            let unread = log.load().err().and_then(|error| UnreadFormat::of(&error));
-            return Err(StateError::Staging(path.clone(), kept, unread));
+            return Err(StateError::Staging(path.clone(), kept, log.load().err()));
         }
         Ok(self.state)
     }
