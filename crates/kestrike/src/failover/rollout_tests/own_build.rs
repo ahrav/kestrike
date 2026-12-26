@@ -115,16 +115,14 @@ fn control_own_build_unread_fails_the_own_build_scenario() {
     );
 }
 
-type Make = fn(Release) -> Command;
-
-fn decided(command: Make, formats: Vec<([u8; 32], FormatSet)>) -> TickOutcome {
+fn decided(command: fn(Release) -> Command, formats: Vec<([u8; 32], FormatSet)>) -> TickOutcome {
     let (mut gate, mut world) = (gate(), solo());
     let mut release = release(1, NEW);
     release.formats = formats;
     tick(&mut gate, &mut world, vec![command(release)])
 }
 
-fn commands() -> [(Make, &'static str); 2] {
+fn commands() -> [(fn(Release) -> Command, &'static str); 2] {
     [
         (|release| start(A, release), "start"),
         (rollback_of, "rollback"),
