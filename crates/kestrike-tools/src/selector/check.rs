@@ -5,6 +5,9 @@
 //!
 //! The rules read the checkout's files whole, and the measure tick's rule starts `git ls-files` under
 //! the top: the starter trusts the checkout it names.
+//!
+//! [`Keepers`] answers the receipt verifier's admission, from the lists and the source forms these
+//! rules hold, which test targets of the kernel package keep a unit test.
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -2864,7 +2867,7 @@ fn listed_path(file: &str) -> String {
 
 /// `TestPrefixes` answers which target builds a test of a split's module, from the split's lists alone:
 /// the one statement of that rule, which [`Split::routing`], [`Split::built`],
-/// [`failover_unit_cited`] and [`plant_targets`] ask.
+/// [`failover_unit_cited`], [`plant_targets`] and [`Keepers::kept`] ask.
 struct TestPrefixes {
     /// The module's name followed by `::`.
     module: Text,
@@ -2896,6 +2899,13 @@ impl TestPrefixes {
     /// for the remaining tests, which the dedicated target builds.
     fn builds(&self, name: &Text) -> bool {
         name.starts_with(&self.module) && !self.kept(name)
+    }
+
+    /// Whether the tree's own target builds `name`: each test of a tree of commands, whose
+    /// files hand their tests to a root macro that the library's root and the tree's own
+    /// both keep, and of any other tree each test that [`Self::builds`] selects.
+    fn own(&self, name: &Text) -> bool {
+        self.commands || self.builds(name)
     }
 
     fn names_tree(&self, name: &Text) -> bool {
@@ -3622,7 +3632,7 @@ impl Split {
         let keeps = ordinary.kept(judged);
         let kept = (keeps && (exact || !self.commands)).then(|| judged.clone());
         let mut targets = Vec::new();
-        if self.commands || every.builds(judged) {
+        if every.own(judged) {
             targets.push(self.target);
         }
         if !exact {
@@ -3712,8 +3722,10 @@ impl Split {
         }))
     }
 
-    /// The problems of the tree's `unit_test!` definitions, which the sources below `top`
-    /// alone decide, or the one problem of a `mod.rs` whose own definition no rule reads:
+    /// The problems of the tree's `unit_test!` definitions, or the one problem of a `mod.rs`
+    /// whose own definition no rule reads. The sources below `top` decide the first two
+    /// rules, and the third judges the names of `placed`, so an empty `placed` gives it
+    /// nothing to refuse:
     ///
     /// - `mod.rs` passes its tests to the dedicated target's macro and places its `unit_test!`
     ///   before all module declarations.
@@ -5709,11 +5721,13 @@ fn later_roots(top: &Path) -> Result<Vec<Text>, Error> {
 const LIBRARY: &str = "kestrike";
 
 /// The declaration by which a root of the kernel package brings in the attribute that hands
-/// each test function to the `unit_test!` in scope.
+/// each test function to the `unit_test!` in scope. [`Keepers::kept`] looks for it in the
+/// root file's own text and in no file the root includes: the lane text's case
+/// `each_unit_test_of_the_kestrike_builds_in_exactly_one_target` holds the library's root
+/// and the root of each harnessed target of the package's sources to that line.
 const ATTRIBUTE: &str = "extern crate unit_test_attribute";
 
 /// What [`Keepers::kept`] answers for a unit test that a root declares.
-#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Kept {
     /// The root brings in no unit-test attribute: the test is a standard `#[test]` of the
     /// target that compiles the root, and no `unit_test!` hands it elsewhere.
@@ -5726,11 +5740,14 @@ pub(crate) enum Kept {
 }
 
 /// `Keepers` answers which test targets of the kernel package keep a unit test that one of
-/// the package's roots declares, by the lists
-/// and the source forms that the rules of this check hold the package to: [`net_library`]
-/// for `net`, [`Split::forms`] for each tree of a dedicated target, and [`keepers_outside`]
-/// for the sources outside them. It reads a tree at the first test asked below it and keeps
-/// the answer, so a lookup below one tree reads no other.
+/// the package's roots declares, by the lists and the source forms that the rules of this
+/// check hold the package to: [`keepers_outside`] for a definition outside the trees, which
+/// can stand above a test of any module; [`net_library`] for `net`; and for each tree of a
+/// dedicated target [`Split::forms`], with [`Split::mount`] for a tree of `cell_unit` and
+/// [`later_roots`] for `storage`. It reads the sources outside the trees at its first test
+/// and a tree at the first test asked below it, and keeps each answer. The first read of a
+/// tree of commands also reads every source of the package once, for the macros that
+/// [`module_below`] exempts.
 #[derive(Default)]
 pub(crate) struct Keepers {
     exempt: Exempt,
@@ -5769,50 +5786,57 @@ impl Keepers {
                            the one tree whose unit_test! definitions this check reads";
             return Ok(Kept::Unread(text!(root.display().to_string(), outside)));
         }
-        let inner = CELL_UNIT.iter().map(|tree| (*tree, true));
-        let mut trees = inner.chain([&FAILOVER, &HOST, &STORAGE].map(|tree| (tree, false)));
-        let tree = trees.find(|(tree, _)| name.starts_with(&tree.prefixes().module));
-        let module = match tree {
-            Some((tree, _)) => tree.module,
-            None if name.starts_with(&Text::from("net::")) => "net",
-            None => "",
-        };
-        if !self.read.contains_key(module) {
-            let problems = match tree {
-                Some((tree, inner)) => {
-                    let forms = tree.forms(top, &self.exempt, &Placed::default())?;
-                    let mut problems = forms.unwrap_or_else(|problem| vec![problem]);
-                    if inner {
-                        problems.extend(tree.mount(&STORAGE, top)?);
+        let mut trees = (CELL_UNIT.iter().copied()).chain([&FAILOVER, &HOST, &STORAGE]);
+        let tree = trees.find(|tree| name.starts_with(&tree.prefixes().module));
+        let net = tree.is_none() && name.starts_with(&Text::from("net::"));
+        let module = tree.map_or(if net { "net" } else { "" }, |tree| tree.module);
+        for key in ["", module] {
+            if !self.read.contains_key(key) {
+                let problems = match tree {
+                    _ if key.is_empty() => keepers_outside(top)?,
+                    Some(tree) => {
+                        // No lane's names are judged here, so the rule of `forms` that
+                        // reads them has none to refuse.
+                        let forms = tree.forms(top, &self.exempt, &Placed::default())?;
+                        let mut problems = forms.unwrap_or_else(|problem| vec![problem]);
+                        if tree.below(&STORAGE).is_some() {
+                            problems.extend(tree.mount(&STORAGE, top)?);
+                        }
+                        if tree.module == STORAGE.module {
+                            problems.extend(later_roots(top)?);
+                        }
+                        problems
                     }
-                    if tree.module.starts_with(STORAGE.module) {
-                        problems.extend(later_roots(top)?);
-                    }
-                    problems
-                }
-                None if module == "net" => match net_library(top, &self.exempt)? {
-                    Ok(library) => {
-                        self.net = library.kept;
-                        library.problems
-                    }
-                    Err(problem) => vec![problem],
-                },
-                None => keepers_outside(top)?,
-            };
-            self.read.insert(module, problems.into_iter().next());
-        }
-        if let Some(problem) = &self.read[module] {
-            return Ok(Kept::Unread(problem.clone()));
+                    None => match net_library(top, &self.exempt)? {
+                        Ok(library) => {
+                            self.net = library.kept;
+                            library.problems
+                        }
+                        Err(problem) => vec![problem],
+                    },
+                };
+                self.read.insert(key, problems.into_iter().next());
+            }
+            if let Some(problem) = &self.read[key] {
+                return Ok(Kept::Unread(problem.clone()));
+            }
         }
         let opens = |kept: &String| name.starts_with(&Text::from(kept.as_str()));
-        Ok(Kept::In(match tree {
-            Some((tree, _)) if !tree.prefixes().kept(name) => vec![tree.target],
-            // A file of commands hands its tests to a root macro that the library's root and
-            // the tree's own both keep.
-            Some((tree, _)) if tree.commands => vec![LIBRARY, tree.target],
-            None if module == "net" && !self.net.iter().any(opens) => vec!["net_unit"],
-            _ => vec![LIBRARY],
-        }))
+        let mut targets = Vec::new();
+        match tree {
+            Some(tree) => {
+                let prefixes = tree.prefixes();
+                if prefixes.kept(name) {
+                    targets.push(LIBRARY);
+                }
+                if prefixes.own(name) {
+                    targets.push(tree.target);
+                }
+            }
+            None if net && !self.net.iter().any(opens) => targets.push("net_unit"),
+            None => targets.push(LIBRARY),
+        }
+        Ok(Kept::In(targets))
     }
 }
 

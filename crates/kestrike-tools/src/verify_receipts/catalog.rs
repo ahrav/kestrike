@@ -1194,11 +1194,9 @@ impl Catalog<'_> {
                 return Ok(Some(text!(listed, ", and ", reason)));
             }
         };
-        let declared = match &origin {
-            Some(origin) => self.declares_test(test, place.krate, origin.clone(), builds)?,
-            None => false,
-        };
-        if let (true, Some(origin)) = (declared, &origin) {
+        if let Some(origin) = &origin
+            && self.declares_test(test, place.krate, origin.clone(), builds)?
+        {
             return self.dropped(test, place, origin);
         }
         // A read of one root names its place by target and crate.
