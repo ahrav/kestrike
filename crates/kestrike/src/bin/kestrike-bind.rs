@@ -3061,6 +3061,38 @@ mod tests {
         assert_eq!(bind_lines(&denied, &release_request(&[]), None).len(), 1);
     }
 
+    /// A release that names its volume and reads a record of another format compared no volume.
+    /// Its remedy leaves each record in place and escalates, with and without other directories,
+    /// since either directory's record can raise the refusal. It sends nobody to another build's
+    /// release: that build knows no expected volume, so its release would restore or clear a
+    /// record that no request compared.
+    #[test]
+    fn a_named_release_over_a_record_of_another_format_is_sent_to_no_other_build_s_release() {
+        let version = BindError::Mappings(MappingsError::Version);
+        let alone = ["--volume", VOLUME];
+        let beside = ["--volume", VOLUME, "--other-state-dir", "/run/b"];
+        for extra in [&alone[..], &beside[..]] {
+            let lines = bind_lines(&version, &release_request(extra), None);
+            assert_slip(
+                &lines,
+                "kestrike-bind: Mappings(Version)",
+                &["holds no format= line of the format this build writes"],
+                &[
+                    "the release compared no volume with the one --volume named",
+                    "leave each record in place, run no release of it with this build or with another",
+                    "escalate with this output to the owner of the host's bindings",
+                ],
+            );
+            for word in ["that build", "kestrike-bind --release"] {
+                assert!(
+                    !lines[2].contains(word),
+                    "{extra:?}, {word:?}: {}",
+                    lines[2]
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_record_of_another_format_instance_or_boot_names_the_record_and_leaves_it_in_place() {
         let others = ["--other-state-dir", "/run/b", "--other-state-dir", "/run/c"];
