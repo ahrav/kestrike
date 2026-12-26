@@ -771,6 +771,11 @@ fn a_record_of_another_address_binds_the_controller_where_its_serial_stands() {
         ),
         (BOOT, Some(BDF), Some(VFIO))
     );
+    assert_eq!(
+        recorded(&binder),
+        standing(LATER_BOOT, BDF),
+        "the record file names this boot and the address the controller stands at"
+    );
 }
 
 #[test]

@@ -2204,6 +2204,15 @@ mod tests {
                 return Err(format!("{key}=0 sets no bound"));
             }
         }
+        match unit_setting(unit, "Service", "SendSIGKILL") {
+            Ok("yes") => {}
+            Err(absent) if absent == "the unit holds no SendSIGKILL" => {}
+            kill => {
+                return Err(format!(
+                    "SendSIGKILL reads {kill:?}, and a run ends by that kill"
+                ));
+            }
+        }
         seconds(unit, "Service", "RestartSec")?;
         seconds(unit, "Unit", "StartLimitBurst")
     }
@@ -2240,6 +2249,9 @@ mod tests {
             .replace("RestartSec=60\n", "RestartSec=60\nStartLimitBurst=4\n");
         assert_ne!(moved, UNIT);
         assert!(bounded_starts(&moved).is_err());
+        let unkilled = UNIT.replace("TimeoutStopSec=90\n", "TimeoutStopSec=90\nSendSIGKILL=no\n");
+        assert_ne!(unkilled, UNIT);
+        assert!(bounded_starts(&unkilled).is_err());
         for bound in ["TimeoutStartSec=1800", "TimeoutStopSec=90"] {
             let (name, _) = bound.split_once('=').unwrap();
             for unbounded in ["infinity", "0"] {

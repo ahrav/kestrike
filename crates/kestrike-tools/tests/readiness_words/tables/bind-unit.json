@@ -58,6 +58,8 @@
     "a controller whose serial comes from the other of those two sources, as a directly attached `hdd` disk beside a file with no `--serial`",
     "First `systemctl show kestrike-bind.service -p NeedDaemonReload` prints `NeedDaemonReload=no`",
     "`systemctl disable` takes away the start that the unit's own `[Install]` lines give at a boot and no other",
+    "That directory stands on the root file system: `findmnt -no TARGET --target /usr/local/lib/systemd/system` prints `/`.",
+    "`systemctl list-jobs kestrike-bind.service` prints `No jobs running.` too, ahead of the first line taken out of a unit",
     "Write `/etc/kestrike/bind.env`",
     "The unit starts behind the mounts of `/var/lib/kestrike` and `/etc/kestrike` (`RequiresMountsFor=`), behind `systemd-modules-load.service` and behind `network-online.target`.",
     "write `Requisite=kestrike-bind.service` and `After=kestrike-bind.service` under `[Unit]` and `WantedBy=kestrike-bind.service` under `[Install]`",

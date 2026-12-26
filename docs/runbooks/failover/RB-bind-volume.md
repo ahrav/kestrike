@@ -552,7 +552,11 @@ is stopped stays down.
 1. Copy the unit, as the commit that `kestrike-bind` was built from holds it, to
    `/usr/local/lib/systemd/system/kestrike-bind.service`, and the tool to `/usr/local/bin/kestrike-bind`, each
    as a file root owns and alone can write. Where the host lacks that unit directory, make it as root's with
-   mode 0755. The unit's name under `/etc/systemd/system` stays free, where `systemctl mask` sets its link
+   mode 0755. That directory stands on the root file system:
+   `findmnt -no TARGET --target /usr/local/lib/systemd/system` prints `/`. Where the boot's own transaction
+   mounts it, as a `/usr/local` of its own from `/etc/fstab`, the service manager finds no file when it forms
+   the target and drops the want, with no run and no restart, so the unit is not installed there. The unit's
+   name under `/etc/systemd/system` stays free, where `systemctl mask` sets its link
    (step 3's item on a kept staging entry). The unit starts a process that takes the owner lock of
    `{bind_state_dir}`, so it is a unit of `{lock_units}`: name it in that list of the operator file. That
    item's guard sets a mask where each unit of the list reads `inactive`, or `failed` beside `MainPID=0`; this
@@ -790,7 +794,9 @@ moment ahead of the first run alone, and each later run that reaches the count s
 
 **Taking the unit off.** Only where `systemctl show kestrike-bind.service -p ActiveState` prints `active`,
 `failed` or `inactive`: `activating` is a run in progress or a start that is pending, and the removal waits
-for its end. `systemctl disable kestrike-bind.service`. Take the `Requisite=`, `After=` and `WantedBy=` lines
+for its end. A unit reads `inactive` as well while its start job waits behind the network or a mount, so
+`systemctl list-jobs kestrike-bind.service` prints `No jobs running.` too, ahead of the first line taken out
+of a unit. `systemctl disable kestrike-bind.service`. Take the `Requisite=`, `After=` and `WantedBy=` lines
 of the install's item 4 out of each unit of `{namespace_units}`, disable each such unit, and read back that
 `systemctl show <unit> -p Requisite -p After` names `kestrike-bind.service` in neither value. Remove
 `/usr/local/lib/systemd/system/kestrike-bind.service`, its drop-in directory
@@ -1367,7 +1373,10 @@ statements, and what does not:
   `systemctl cat` printed the changed file and a start ran the loaded command; behind `systemctl daemon-reload`
   it read `no` and a start ran the changed one; in 3 runs. With `RestartPreventExitStatus=2 126` a stand-in that
   exited 126 made 1 start and read `Result=exit-code` beside `ExecMainStatus=126`, as one that exited 2 did with
-  its status, and one that exited 1 made 4 starts, in 3 runs each. The walk of the install's second condition ran once,
+  its status, and one that exited 1 made 4 starts, in 3 runs each. A unit whose start job waited behind
+  another unit's start read `inactive` while `systemctl list-jobs <unit>` printed that job as `start waiting`,
+  and `No jobs running.` behind it, in 3 runs. No run stands behind the install's statement on a unit
+  directory that the boot mounts. The walk of the install's second condition ran once,
   over four paths of that host, one through a link. The runs under the user's service manager show nothing of
   the system's service manager at a boot, and no run shows the order against a host's mounts, modules and
   network where one of them comes up late, or a power cut.
