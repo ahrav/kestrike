@@ -97,7 +97,7 @@ pub(super) fn start_owner<'s, 'a, 'm>(
     ends: Vec<LinkEnd<'a>>,
     config: OwnerConfig,
     put: &[u32],
-    nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), super::auth::EntropyError>,
+    nonce: impl FnMut(&mut [u8; 16]) -> Result<(), super::auth::EntropyError>,
 ) -> Started<'s, 'a, 'm> {
     let device = published(storage, Device::new(storage, buffers));
     start_on(device, storage, receive, ends, (config, put), nonce)
@@ -121,7 +121,7 @@ pub(super) fn start_on<'s, 'a, 'm>(
     receive: &'m PacketPool<'a>,
     ends: Vec<LinkEnd<'a>>,
     (config, put): (OwnerConfig, &[u32]),
-    nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), super::auth::EntropyError>,
+    nonce: impl FnMut(&mut [u8; 16]) -> Result<(), super::auth::EntropyError>,
 ) -> Started<'s, 'a, 'm> {
     start_refusing(device, storage, receive, ends, (config, put), nonce)
         .map_err(|(refused, budget)| (refused.error, budget))
@@ -134,7 +134,7 @@ fn start_refusing<'s, 'a, 'm>(
     receive: &'m PacketPool<'a>,
     ends: Vec<LinkEnd<'a>>,
     (config, put): (OwnerConfig, &[u32]),
-    nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), super::auth::EntropyError>,
+    nonce: impl FnMut(&mut [u8; 16]) -> Result<(), super::auth::EntropyError>,
 ) -> Result<(TestOwner<'s, 'a, 'm>, SimControl), Refusal<'s, 'a>> {
     let Device { volume, control } = device;
     let cache = storage.issue_cache().unwrap();
@@ -879,8 +879,13 @@ fn built<'s, 'm, 'a>(
         // `scenes_drawn` alone passes a shape, and it builds formatted scenes.
         (false, Some(_)) => unreachable!("an unformatted scene stands on the fixture"),
     };
+    let mut drawn_owner = nonces.map(|drawn| crate::entropy::fixed_draws(drawn[0]));
+    let owner_draws = |bytes: &mut [u8; 16]| match &mut drawn_owner {
+        Some(fixed) => fixed(bytes),
+        None => super::auth::os_entropy(bytes),
+    };
     let (owner, control) =
-        start_on(device, storage, receive, ends, (config, put), nonce(0)).unwrap();
+        start_on(device, storage, receive, ends, (config, put), owner_draws).unwrap();
     let nets = [net0, net1];
     let spare_end = end0.rejoin();
     let routes = super::client_tests::routes();
@@ -1254,13 +1259,16 @@ impl<'s, 'm> Scene<'s, 'm> {
         let mut encoded = [0u8; HEADER_LEN];
         encode(crc, header, [body, &[]], &mut encoded).unwrap();
         edit(&mut encoded);
-        let input = mac_input_for(
-            &encoded,
-            [body, &[]],
-            OWNER.endpoint,
-            Direction::ClientToOwner,
-        )
-        .unwrap();
+        let mut digest = [0; 16];
+        let input = self.rings[peer]
+            .mac_input(
+                PeerId(0),
+                &encoded,
+                [body, &[]],
+                (OWNER.endpoint, Direction::ClientToOwner),
+                &mut digest,
+            )
+            .unwrap();
         let tag = self.rings[peer].tag(PeerId(0), &input).unwrap();
         seal(&mut encoded, tag);
         let mut datagram = encoded.to_vec();
@@ -3538,12 +3546,10 @@ fn a_changed_frame_among_three_is_dropped_alone() {
     });
 }
 
-/// An authentic version 2 PUT DATA of a granted fragment reaches the owner and is dropped at parse, alone and as one
-/// of a full DATA group: each drop is counted, the group's version 3 neighbors are received around the missing
-/// fragment, and the version 3 copies at the refused frames' sequences are then taken, so no refusal consumed a
-/// replay position, and the upload publishes.
+/// Dropping an authentic version 3 PUT DATA frame at parse time leaves its replay position available for the version 4 copy at the same sequence number.
 #[test]
-fn a_version_2_put_data_is_dropped_alone_and_within_a_data_group() {
+fn a_put_data_of_another_version_is_dropped_alone_and_within_a_data_group() {
+    let version = super::DropReason::Version as usize;
     scene(&PRINCIPALS, |mut scene| {
         let object = payload(4 * FRAGMENT_LEN as usize, 29);
         let (at, serial) = ready_upload(&mut scene, &object);
@@ -3553,31 +3559,36 @@ fn a_version_2_put_data_is_dropped_alone_and_within_a_data_group() {
                 scene.sealed(1, &header, &body, |_| {})
             })
             .collect();
-        let v2 = |scene: &Scene<'_, '_>, index: usize| {
-            super::frame_tests::recast_to_version_2(
+        let other = |scene: &Scene<'_, '_>, index: usize| {
+            super::frame_tests::recast_to_version(
                 &scene.rings[1],
                 PeerId(0),
                 OWNER.endpoint,
                 &datagrams[index],
                 Direction::ClientToOwner,
+                3,
             )
         };
         let before = scene.owner.report();
-        let lone = v2(&scene, 0);
+        let lone = other(&scene, 0);
         scene.nets[1].borrow_mut().inject(1, &lone);
         scene.turns(4);
         let alone = scene.owner.report();
         assert_eq!(
-            (alone.received, alone.dropped),
-            (before.received + 1, before.dropped + 1),
-            "the lone version 2 fragment reaches the owner and is dropped"
+            (alone.received, alone.dropped, alone.dropped_by[version]),
+            (
+                before.received + 1,
+                before.dropped + 1,
+                before.dropped_by[version] + 1
+            ),
+            "the lone version 3 fragment reaches the owner and is dropped for its version"
         );
         assert_eq!(acks(&scene.replies(1)), [], "no fragment is received");
-        let grouped = v2(&scene, 1);
+        let grouped = other(&scene, 1);
         for recast in [&lone, &grouped] {
             assert_eq!(
                 parse(Crc32c::detect(), recast, false).err(),
-                Some(FrameError::Version { found: 2 })
+                Some(FrameError::Version { found: 3 })
             );
         }
         super::owner::TRIPLED_DATA.with(|count| count.set(0));
@@ -3588,13 +3599,17 @@ fn a_version_2_put_data_is_dropped_alone_and_within_a_data_group() {
         assert_eq!(
             super::owner::TRIPLED_DATA.with(std::cell::Cell::get),
             3,
-            "the group's three version 3 fragments share one pass"
+            "the group's three version 4 fragments share one pass"
         );
         let group = scene.owner.report();
         assert_eq!(
-            (group.received, group.dropped),
-            (alone.received + 4, alone.dropped + 1),
-            "the group's version 2 fragment alone is dropped"
+            (group.received, group.dropped, group.dropped_by[version]),
+            (
+                alone.received + 4,
+                alone.dropped + 1,
+                alone.dropped_by[version] + 1
+            ),
+            "the group's version 3 fragment alone is dropped for its version"
         );
         let replies = scene.replies(1);
         assert_eq!(
@@ -3695,7 +3710,7 @@ fn a_consumed_fragment_resent_with_a_colliding_crc_ends_the_upload() {
                 writes > before,
                 "the owner submitted writes, so its consume pass ran"
             );
-            let mut compared = retag_groups();
+            let mut compared = resend_comparisons();
             let (again, body) = scene.fragment(at, serial, &object, 1);
             assert!(again.sequence > sent, "the resend's sequence is fresh");
             scene.inject_edited(1, &again, &body, |_| {});
@@ -3708,9 +3723,9 @@ fn a_consumed_fragment_resent_with_a_colliding_crc_ends_the_upload() {
                 "an equal resend repeats the ACK before it"
             );
             assert_eq!(scene.owner.volume_report().writes_submitted, writes);
-            compared[1] += 1;
+            compared += 1;
             assert_eq!(
-                retag_groups(),
+                resend_comparisons(),
                 compared,
                 "the equal resend was compared alone, as a resend of a consumed fragment"
             );
@@ -3746,9 +3761,9 @@ fn a_consumed_fragment_resent_with_a_colliding_crc_ends_the_upload() {
                 writes,
                 "the conflicting resend writes nothing"
             );
-            compared[1] += 1;
+            compared += 1;
             assert_eq!(
-                retag_groups(),
+                resend_comparisons(),
                 compared,
                 "the changed resend was compared alone, as a resend of a consumed fragment"
             );
@@ -3778,7 +3793,7 @@ fn an_upload_publishes_after_equal_resends_of_a_consumed_fragment() {
             assert_eq!(last, Some((3, 0, 3)), "the last ACK covers all three");
             assert_eq!(scene.live(), 1, "unfinished writes hold publication");
             let writes = scene.owner.volume_report().writes_submitted;
-            let mut compared = retag_groups();
+            let mut compared = resend_comparisons();
             for resend in 0..resends {
                 let (again, body) = scene.fragment(at, serial, &object, 1);
                 scene.inject_edited(1, &again, &body, |_| {});
@@ -3790,9 +3805,9 @@ fn an_upload_publishes_after_equal_resends_of_a_consumed_fragment() {
                     "resend {resend} repeats the ACK before it"
                 );
                 assert!(replies.iter().all(|reply| error(reply).is_none()));
-                compared[1] += 1;
+                compared += 1;
                 assert_eq!(
-                    retag_groups(),
+                    resend_comparisons(),
                     compared,
                     "resend {resend} was compared alone"
                 );
@@ -3879,16 +3894,16 @@ fn a_group_of_consumed_resends_compares_each_with_its_own_evidence() {
         }
         let writes = scene.owner.volume_report().writes_submitted;
         let dropped = scene.owner.report().dropped;
-        let groups = retag_groups();
+        let compared = resend_comparisons();
         for index in 0..4 {
             let (header, body) = scene.fragment(at, serial, &object, index);
             scene.inject_edited(1, &header, &body, |_| {});
         }
         scene.polls(1);
         assert_eq!(
-            retag_groups()[4],
-            groups[4] + 1,
-            "one group tagged all four"
+            resend_comparisons(),
+            compared + 4,
+            "each of the four resends was compared"
         );
         assert_eq!(
             acks(&scene.replies(1)),
@@ -3930,7 +3945,7 @@ fn three_resends_around_a_fresh_fragment_keep_their_positions() {
             scene.polls(4);
             scene.replies(1);
             let dropped = scene.owner.report().dropped;
-            let groups = retag_groups();
+            let compared = resend_comparisons();
             for index in [0, 1, 4, 2] {
                 let (header, mut body) = scene.fragment(at, serial, &object, index);
                 if flipped == Some(index) {
@@ -3939,7 +3954,13 @@ fn three_resends_around_a_fresh_fragment_keep_their_positions() {
                 scene.inject_edited(1, &header, &body, |_| {});
             }
             scene.polls(1);
-            assert_eq!(retag_groups()[3], groups[3] + 1, "one group tagged three");
+            // The owner's final comparison is the first conflicting resend. Flipping fragment 1 makes fragments 0 and 1 the two comparisons.
+            let expected = if flipped == Some(1) { 2 } else { 3 };
+            assert_eq!(
+                resend_comparisons(),
+                compared + expected,
+                "flipped {flipped:?}: each resend up to the first conflict was compared"
+            );
             let replies = scene.replies(1);
             let errors: Vec<_> = replies.iter().filter_map(error).collect();
             match flipped {
@@ -4035,7 +4056,7 @@ fn resends_of_two_peers_in_one_group_compare_under_their_own_keys() {
             for peer in 0..2 {
                 assert_eq!(acks(&scene.replies(peer)).last().map(|ack| ack.0), Some(3));
             }
-            let groups = retag_groups();
+            let compared = resend_comparisons();
             for (peer, index) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
                 let (at, serial) = uploads[peer];
                 let (header, mut body) =
@@ -4047,9 +4068,9 @@ fn resends_of_two_peers_in_one_group_compare_under_their_own_keys() {
             }
             scene.polls(1);
             assert_eq!(
-                retag_groups()[4],
-                groups[4] + 1,
-                "one group held both peers"
+                resend_comparisons(),
+                compared + 4,
+                "both peers' resends were compared"
             );
             let errors = [0, 1].map(|peer| {
                 scene
@@ -4091,7 +4112,7 @@ fn resend_comparisons_spend_the_copy_budget() {
         scene.polls(6);
         assert_eq!(acks(&scene.replies(1)).last().map(|ack| ack.0), Some(4));
         let dropped = scene.owner.report().dropped;
-        let groups = retag_groups();
+        let compared = resend_comparisons();
         for index in 0..4 {
             let (header, body) = scene.fragment(at, serial, &object, index);
             scene.inject_edited(1, &header, &body, |_| {});
@@ -4103,13 +4124,9 @@ fn resend_comparisons_spend_the_copy_budget() {
             "the budget compares two resends"
         );
         assert_eq!(
-            retag_groups(),
-            {
-                let mut after = groups;
-                after[2] += 1;
-                after
-            },
-            "only the two paid resends were hashed"
+            resend_comparisons(),
+            compared + 2,
+            "only the two paid resends were digested"
         );
         assert_eq!(acks(&scene.replies(1)), [(4, 0, 4)]);
         for index in 2..4 {
@@ -4142,7 +4159,7 @@ fn held_resend_comparisons_spend_the_copy_budget() {
         scene.polls(4);
         scene.replies(1);
         let dropped = scene.owner.report().dropped;
-        let groups = retag_groups();
+        let compared = resend_comparisons();
         for index in 1..4 {
             let (header, body) = scene.fragment(at, serial, &object, index);
             scene.inject_edited(1, &header, &body, |_| {});
@@ -4153,7 +4170,7 @@ fn held_resend_comparisons_spend_the_copy_budget() {
             1,
             "the budget compares two held resends"
         );
-        assert_eq!(retag_groups(), groups, "held resends compare bytes");
+        assert_eq!(resend_comparisons(), compared, "held resends compare bytes");
         let errors: Vec<_> = scene.replies(1).iter().filter_map(error).collect();
         assert_eq!(errors, []);
         let (header, body) = scene.fragment(at, serial, &object, 0);
@@ -4163,8 +4180,8 @@ fn held_resend_comparisons_spend_the_copy_budget() {
     });
 }
 
-fn retag_groups() -> [usize; 5] {
-    super::put::RETAG_GROUPS.with(std::cell::Cell::get)
+fn resend_comparisons() -> usize {
+    super::put::RESEND_COMPARISONS.with(std::cell::Cell::get)
 }
 
 /// Fragment `index` of `object`.
@@ -6546,7 +6563,7 @@ fn the_put_core_charges_exactly_the_bytes_it_allocates() {
     let charge = PutCore::charge(&config, (peers, slots), limits.fragments).unwrap();
     let mut exact = EngineBudget::new(charge);
     let bytes = crate::instrument::allocated_bytes();
-    let core = PutCore::new(config, &limits, &requests, &mut exact);
+    let core = PutCore::new(config, &limits, [7; 16], &requests, &mut exact);
     assert_eq!(
         crate::instrument::allocated_bytes() - bytes,
         charge,
@@ -6557,8 +6574,8 @@ fn the_put_core_charges_exactly_the_bytes_it_allocates() {
     let wider = PutCore::charge(&config, (peers, slots), limits.fragments + 1).unwrap();
     assert_eq!(
         wider - charge,
-        config.puts as usize * 24,
-        "each lane holds 24 bytes of evidence per fragment"
+        config.puts as usize * 16,
+        "each lane holds a 16-byte digest per fragment"
     );
 }
 
@@ -6638,6 +6655,7 @@ fn the_reserve_tally_counts_each_refusal_once_and_a_pressure_cause_in_its_one_pa
         let mut core = PutCore::new(
             OWNER.put,
             &limits,
+            [7; 16],
             &requests,
             &mut EngineBudget::new(1 << 24),
         )
