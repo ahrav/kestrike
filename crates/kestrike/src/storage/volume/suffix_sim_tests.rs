@@ -1606,6 +1606,33 @@ fn negative_control_an_invalidation_with_no_committed_coverage_write_serves_the_
     judge_removal(&seen);
 }
 
+/// The INVALIDATE's judgment holds the count of omitted entries to its arm, and that count is what tells the two
+/// exclusions apart: behind the damage the successor's fenced coverage omits the entry at the load's conversion, and
+/// with the block whole the replay's REMOVE takes it out ahead of the conversion, which then omits nothing. The key
+/// misses and the load installs the bystanders alone behind either. Under one pinned root the damaged run and the run
+/// with the block whole each pass the judgment, and each with the other's count in the place of its own fails it by
+/// the count's assertion.
+#[test]
+fn the_judgment_of_the_damaged_invalidate_block_history_rejects_the_omitted_count_of_the_other_arm()
+{
+    let draw = RemovalDraw::of(REMOVAL_ROOTS[2]);
+    for at_rest in [AtRest::Damaged, AtRest::Intact] {
+        let mut seen = damaged_removal(Removal::Invalidated, at_rest, &draw);
+        judge_removal(&seen);
+        seen.omitted = 1 - seen.omitted;
+        let rejected = std::panic::catch_unwind(|| judge_removal(&seen))
+            .err()
+            .and_then(|panic| panic.downcast::<String>().ok())
+            .is_some_and(|words| {
+                words.contains("behind an INVALIDATE the load omits the one entry")
+            });
+        assert!(
+            rejected,
+            "the judgment rejects the other arm's count of omitted entries by the count's assertion: {seen:?}"
+        );
+    }
+}
+
 /// The load's judgment holds the certified ends the load raised as the whole list. Under the pinned root whose
 /// drawn certified end is the LSN of the removal's block, the damaged run raises no end and the intact run raises
 /// the one pair of the tenure's session and the block behind the removal's, and each passes the judgment. The
