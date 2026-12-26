@@ -1196,7 +1196,7 @@ fn a_device_call_under_a_record_that_names_the_taker_fails_the_periods_assertion
 
 /// A period whose witness lapsed and whose role read ends the process clears the process's `Standby` status, as a
 /// period with a fresh witness does: s5's record is rewritten to name H1, its waiting standby, owner, and a witness
-/// that lapsed reaches H1's period. The period ends `Rerun(RoleChanged)` at its role read: the fleet counts the
+/// that lapsed reaches H1's period. The period ends at its role read: the fleet counts the
 /// lapse and no attempt, queues the next incarnation, and H1's `Standby` status is gone before the next host turn
 /// could publish it.
 #[test]
@@ -12893,9 +12893,6 @@ fn a_standby_period_that_ends_at_a_changed_role_runs_its_next_incarnation() {
 }
 
 /// A standby process that ends publishes no `Standby` status after its exit. s5's standby H1 waits and publishes.
-/// s5's record is then rewritten to name H1 owner at the next attempt, and a witness for s5 reaches H1's queue: the
-/// witness-bearing period's role read finds the restart role and the period ends `Rerun(RoleChanged)`. The status
-/// ends with the process, before the host loop runs its next incarnation.
 #[test]
 fn a_standby_period_with_a_witness_that_ends_the_process_ends_the_standby_status() {
     let (at, member) = (5, 1);
