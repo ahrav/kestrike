@@ -37,6 +37,11 @@ pub enum NoDisk {
 }
 
 impl NoDisk {
+    pub(super) fn unfit(layout: Layout, largest: Option<u64>) -> Self {
+        let needed = layout.units.saturating_add(PAYLOAD_UNIT_MIN);
+        Self::Unfit { needed, largest }
+    }
+
     pub(super) fn blocker(self) -> Blocker {
         match self {
             Self::Unread(_) => Blocker::StoreUnavailable,
@@ -80,8 +85,8 @@ pub fn pick(
         }
     }
     let largest = free.iter().map(|disk| disk.units).max();
-    let needed = receipt.layout.units.saturating_add(PAYLOAD_UNIT_MIN);
-    let answer = unread.map_or(NoDisk::Unfit { needed, largest }, NoDisk::Unread);
+    let unfit = NoDisk::unfit(receipt.layout, largest);
+    let answer = unread.map_or(unfit, NoDisk::Unread);
     if unread.is_some() && receipt.phase == Phase::Issued {
         return Err(answer);
     }

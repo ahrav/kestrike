@@ -3005,9 +3005,10 @@ impl<'a> Zone<'a> {
         let mut inflight = read()
             .filter(|records| flips(records).is_some_and(unit))
             .count();
-        inflight += self
-            .driven(ordered)
-            .filter(|driven| self.holds_unit(driven))
+        let unpicked = |shard: Shard| self.picks.get(&shard).is_some_and(Result::is_err);
+        inflight += (self.driven(ordered))
+            .filter(|(_, receipt)| receipt.phase != Phase::Open)
+            .filter(|(records, _)| !unpicked(records.record.shard))
             .count();
         let held = holds.operator || holds.zone_host;
         let mut picked = self.taken(ordered, steps);
@@ -3092,14 +3093,6 @@ impl<'a> Zone<'a> {
         })
     }
 
-    fn holds_unit(&self, (records, receipt): &(&ShardRecords, &Receipt)) -> bool {
-        match receipt.phase {
-            Phase::Open => false,
-            Phase::Issued => (self.picks.get(&records.record.shard)).is_some_and(Result::is_ok),
-            Phase::Created(_) => true,
-        }
-    }
-
     fn taken(&self, ordered: &[&ShardView], steps: &[Step]) -> BTreeMap<Host, usize> {
         let reserved = steps.iter().filter_map(|step| match *step {
             Step::Reserve { host, .. } => Some(host),
@@ -3134,11 +3127,10 @@ impl<'a> Zone<'a> {
             }
         }
         for (records, receipt) in self.driven(ordered) {
-            if let Some(volume) = receipt.phase.volume()
-                && let Crossing::Wait(blocker) = crossing(self.view, (records, volume), self.moving)
-            {
-                waits.insert(records.record.shard, blocker);
-            }
+            let crossing = (receipt.phase.volume())
+                .map(|volume| crossing(self.view, (records, volume), self.moving));
+            let blocker = crossing.and_then(Crossing::blocker);
+            waits.extend(blocker.map(|blocker| (records.record.shard, blocker)));
         }
         for plan in shards {
             plan.blocker = plan.blocker.or(waits.get(&plan.shard).copied());

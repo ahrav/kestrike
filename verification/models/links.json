@@ -902,7 +902,7 @@
       "model": "tla/Device.tla", "kind": "action", "name": "Decide",
       "anchors": [
         {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn claim(", "digest": "a1daf016e8415540b4cea12727c51e90f434328edf876216e55f353cc8f9afeb"},
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn supersede(", "digest": "ede8ae93027bb8204db4b177a7137cc8b5e123d5664cb797cca909f677c430cb"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn supersede(", "digest": "654f47ea74457a66c5b2a349fdc391884f21a2cc374986ef7e795d7e0de0cae4"},
         {"path": "crates/kestrike/src/failover/loss.rs", "quote": "pub fn single_reach(", "digest": "bad9da56786ca8475585554e4a05e4e4f3e4c8c4b0e6c5b4e71814e735e3e2f1"},
         {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub(crate) fn next_generation(", "digest": "1150d9393f93790e0c227abe1cc1cfb42c5a0710c2294e9e923d5016aa08e5c8"},
         {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub(crate) fn follows(", "digest": "04d537da50b47d52bd9d6fa0817695e60a82282776c376348b2ab344c489c88a"}
@@ -922,7 +922,7 @@
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Lose",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn supersede(", "digest": "ede8ae93027bb8204db4b177a7137cc8b5e123d5664cb797cca909f677c430cb"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn supersede(", "digest": "654f47ea74457a66c5b2a349fdc391884f21a2cc374986ef7e795d7e0de0cae4"},
         {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub(crate) fn supersede(", "digest": "085b1813713b0f2658eda695b17bfa0eeb0c2d4bd95dee3e0ef51a33c44eb1e5"}
       ],
       "note": "A successor write that fails its version condition returns `Refused(Condition)` and commits nothing. A write whose reply is unknown returns the store's unknown, and `Reconciler::supersede` ends with it: its caller reads the records again, where a committed write shows the next generation. The step's volume write-back ahead of the shard write has no step in the model, since it changes no field that the model holds."

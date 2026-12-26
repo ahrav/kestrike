@@ -3711,13 +3711,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         &mut self,
         _gate: &StandbyGate,
         shard: Shard,
+        volume: VolumeId,
     ) -> Result<Flipped, ReconcileError> {
         let (record, receipt) = self.marked(shard)?;
         let current = receipt.value();
         if current.held {
             return Err(ReconcileError::Held);
         }
-        let volume = current.phase.volume().ok_or(ReconcileError::Stale)?;
+        if current.phase != Phase::Created(volume) {
+            return Err(ReconcileError::Stale);
+        }
         let read = self.created_volume(record.value().reach, current, volume)?;
         let held = read.value();
         let attach = (held.events.first())

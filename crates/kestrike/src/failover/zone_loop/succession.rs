@@ -82,13 +82,22 @@ pub(crate) enum Crossing {
     Supersede(Host),
     Abandon,
     Wait(Blocker),
+    Unfit(NoDisk),
 }
 
 impl Crossing {
     pub(super) fn host(self) -> Option<Host> {
         match self {
             Self::Attach(host, _) | Self::Supersede(host) => Some(host),
-            Self::Abandon | Self::Wait(_) => None,
+            Self::Abandon | Self::Wait(_) | Self::Unfit(_) => None,
+        }
+    }
+
+    pub(super) fn blocker(self) -> Option<Blocker> {
+        match self {
+            Self::Wait(blocker) => Some(blocker),
+            Self::Unfit(none) => Some(none.blocker()),
+            Self::Attach(..) | Self::Supersede(_) | Self::Abandon => None,
         }
     }
 }
@@ -101,21 +110,29 @@ pub(crate) fn crossing(
     let Some(held) = created(records, volume) else {
         return Crossing::Wait(Blocker::StoreUnavailable);
     };
-    let reach = records.record.reach;
+    let (record, disks) = (&records.record, view.directory.disks());
     let event = held.events.first();
-    let disk = view.directory.disks().iter().find(|disk| {
-        (disk.volume, disk.reach) == (volume, reach)
+    let disk = disks.iter().find(|disk| {
+        (disk.volume, disk.reach) == (volume, record.reach)
             && event.is_none_or(|event| event.host == disk.host)
     });
-    let Some(disk) = disk.filter(|_| held.state < VolumeState::Retired) else {
-        return Crossing::Abandon;
-    };
     let bound = event.and_then(|event| event.instance);
     let ended = bound.is_some_and(|instance| view.terminated.contains(&instance));
-    let host = (view.hosts.iter()).find(|host| host.entry.host == disk.host);
+    let named = event.map(|event| event.host).or(disk.map(|disk| disk.host));
+    let host = (view.hosts.iter()).find(|host| Some(host.entry.host) == named);
     let verdict = host.map_or(HostEvidence::Unknown, |host| host.verdict);
-    if verdict == HostEvidence::Lost || (ended && reach == Reach::Instance) {
+    let lost = verdict == HostEvidence::Lost || (ended && record.reach == Reach::Instance);
+    if held.state >= VolumeState::Retired || lost {
         return Crossing::Abandon;
+    }
+    let Some(disk) = disk else {
+        return match disks.iter().any(|disk| disk.volume == record.active) {
+            true => Crossing::Abandon,
+            false => Crossing::Unfit(NoDisk::unfit(held.layout, None)),
+        };
+    };
+    if held.layout.check_created_on(disk.units).is_err() {
+        return Crossing::Unfit(NoDisk::unfit(held.layout, Some(disk.units)));
     }
     let Some(host) = host.filter(|_| verdict == HostEvidence::Live) else {
         return Crossing::Wait(Blocker::LossUnconfirmed);
@@ -250,6 +267,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let next = crossing(tick.view, (records, volume), &self.moving());
         let crossed = match next {
             Crossing::Wait(_) => return (Verdict::Wait(Reason::Attacher), None),
+            Crossing::Unfit(none) => return (Verdict::Wait(Reason::NoDisk(none)), None),
             Crossing::Attach(host, instance) => {
                 let view = tick.view.hosts.iter().find(|view| view.entry.host == host);
                 let Some(report) = view.and_then(|view| view.report.as_deref()) else {
@@ -273,7 +291,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Crossing::Supersede(_) => {
                 let displaced = records.record.active;
                 self.displaced.entry((shard, displaced)).or_insert(None);
-                if let Err(error) = self.reconciler.supersede(gate, shard) {
+                if let Err(error) = self.reconciler.supersede(gate, shard, volume) {
                     return (self.failed(error), None);
                 }
                 if let Err(error) = self.reconciler.retire(shard, displaced) {
