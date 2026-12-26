@@ -426,7 +426,8 @@ numbers, or a ring whose `fdinfo` entry was missing while its
 descriptor stood; `rings-unread`, any other failed or malformed read,
 a slot of a ring's table that the kernel prints as a root, `/` or
 `/\040(deleted)` and no more, which shows no name to tell the volume
-by, or a wait behind a pass that failed as for the descriptors.
+by, a slot whose last part is longer than 4,096 bytes, or a wait
+behind a pass that failed as for the descriptors.
 Either reading: `processes-covered`, a mount covers an entry of `/proc`
 that the readings judge, or the tool cannot tell where `/proc` stands
 among the mounts. Under a `moving`, `listing` or `threads`

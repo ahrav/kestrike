@@ -760,7 +760,8 @@ impl Host {
     /// any other failed or malformed read, an unreadable descriptor table
     /// among them, for a slot of a ring's table that the kernel prints as
     /// a root, `/` or `/\040(deleted)` and no more, which shows no name to
-    /// tell the namespace's node by, and for a failed wait as the walk's.
+    /// tell the namespace's node by, for a slot whose last part is longer
+    /// than 4,096 bytes, and for a failed wait as the walk's.
     /// `"processes-covered"` when the mount table names a mount at a
     /// process's directory or inside it, or one that covers the kernel's
     /// release, the host's last task ID, its uptime or its count of
