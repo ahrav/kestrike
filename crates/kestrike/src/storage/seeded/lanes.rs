@@ -1,6 +1,6 @@
 //! SplitMix64's outputs compared with stored words eight to a step, on an aarch64 CPU with SVE2 and the SHA-3 extension.
 //!
-//! An output takes two 64-bit multiplies between three shifted XORs. Over a span that fits the second-level cache, one Graviton4 core (Neoverse V2) compares 11.3 GB/s on the integer registers alone, and about as much in vector lanes alone, which multiply through SVE2's `mul`. The two run on different pipes of the core. A step of [`differ`] gives its first four words to two vector registers of two lanes and its last four to the integer registers, so both work on it at once, and the core compares 21.0 GB/s.
+//! An output takes two 64-bit multiplies between three shifted XORs. A Neoverse V2 core compares at about the same rate on the integer registers alone and in vector lanes alone, which multiply through SVE2's `mul`, and the two run on different pipes of the core. A step of [`differ`] gives its first four words to two vector registers of two lanes and its last four to the integer registers, so both work on it at once.
 //!
 //! Invariants owned by this module:
 //!
