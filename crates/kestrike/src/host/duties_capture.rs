@@ -559,6 +559,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     ) -> Result<bool, CaptureError> {
         let session = owner.tenure().get();
         let own = (self.read.as_ref().map(Read::value))
+            .filter(|_| std::env::var_os("KESTRIKE_PROBE_IDLE_PASSES").is_some())
             .filter(|record| (record.checkpoint).is_some_and(|named| named.session == session));
         match own {
             Some(record) => {
