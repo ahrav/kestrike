@@ -2155,6 +2155,8 @@
             "failover::zone_loop::tests::moves::the_loop_s_parts_give_the_moved_unserved_row_its_control_pair",
             "failover::zone_loop::tests::moves::the_window_ends_the_hold_and_the_shard_stays_unserved_until_its_owner_serves",
             "failover::zone_loop::tests::moves::two_handoffs_in_an_hour_count_as_moves_and_each_served_tenure_resets_the_count",
+            "failover::zone_loop::tests::walk::a_shard_whose_owner_exits_behind_every_start_moves_twice_and_keeps_its_third_owner_for_the_hour",
+            "failover::zone_loop::tests::walk::the_control_that_counts_no_move_moves_the_shard_a_third_time_inside_the_hour",
             "failover::zone_loop::tests::observe::a_held_repeat_between_two_equal_refusals_counts_the_second",
             "failover::zone_loop::tests::observe::a_rekey_counts_the_same_refused_bytes_again_under_the_new_key",
             "failover::zone_loop::tests::observe::a_repeat_of_a_returning_boot_s_report_ends_a_run_of_equal_refusals",

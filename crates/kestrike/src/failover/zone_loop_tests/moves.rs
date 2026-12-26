@@ -20,11 +20,11 @@ use super::successor::held_round;
 use super::takeover_fence::{TICKS, enrolled, marked, run};
 use super::units::slot_host;
 
-type Row = (ShardState, Option<Blocker>);
+pub(super) type Row = (ShardState, Option<Blocker>);
 
-const BOUND: Row = (ShardState::NoCandidate, Some(Blocker::MoveBound));
+pub(super) const BOUND: Row = (ShardState::NoCandidate, Some(Blocker::MoveBound));
 
-fn zone(shards: u32) -> (Cell, Host) {
+pub(super) fn zone(shards: u32) -> (Cell, Host) {
     let mut cell = Cell::new(6, shards);
     cell.fixture.waiting = true;
     cell.fixture.owners_serve = false;
@@ -33,13 +33,13 @@ fn zone(shards: u32) -> (Cell, Host) {
     (cell, owner)
 }
 
-fn row(survey: &Survey) -> (Row, Option<Moved>) {
+pub(super) fn row(survey: &Survey) -> (Row, Option<Moved>) {
     let mut rows = survey.status().shards.iter();
     let status = rows.find(|status| status.shard == shard(1)).unwrap();
     ((status.state, status.blocker), status.moved)
 }
 
-fn enrolls(survey: &Survey) -> bool {
+pub(super) fn enrolls(survey: &Survey) -> bool {
     let enrollment = |step: &Step| {
         let kind = matches!(
             step,

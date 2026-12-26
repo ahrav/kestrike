@@ -40,5 +40,6 @@ mod units_held;
 mod unnamed_spare;
 mod unserved;
 mod unserved_end;
+mod walk;
 mod wide_record;
 pub(crate) mod world;
