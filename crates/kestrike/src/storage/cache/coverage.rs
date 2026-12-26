@@ -2271,11 +2271,12 @@ impl Fencing {
     /// - The form check ([`Fencing::checked`]), which refuses a newer fence too.
     /// - The version test. Versions never decrease, so a page below the known version, which an acknowledged write or
     ///   an earlier re-read returned, fails to show that version's write, a regression. A tenure that took such a page
-    ///   as its next write basis would go on over a store that can lack an entry the tenure acknowledged. The store
-    ///   client's mark of the page refuses it first, but a step takes any client of the store, and one that did not
-    ///   fence the page can hold no mark of it. A page at the known version passes and becomes the write basis
-    ///   whatever entries it holds: the store rejects a write on its size before it checks the condition, so the
-    ///   re-read behind a size rejection can return that version.
+    ///   as its next write basis would go on over a store that can lack an entry the tenure acknowledged. A store
+    ///   client that read or committed the page at the known version refuses such a read first, by its mark, but a
+    ///   step takes any client of the store, and another one can hold a lower mark of the page or none. A page at the
+    ///   known version passes: the store rejects a write on its size before it checks the condition, so the re-read
+    ///   behind a size rejection can return that version. The test compares no entries, so such a page becomes the
+    ///   write basis whatever entries it holds.
     ///
     /// So an accepted read shows the tenure's own fence, at the known version or a later one. After a failed
     /// condition the read becomes the known value and its blocked set enters the coverage. After a size rejection
