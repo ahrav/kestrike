@@ -36,7 +36,6 @@ impl ServingClock for Asking {
     }
 }
 
-/// If `BootClock` returns `None` on any read, `failed` stays set so the test skips the authority assertions.
 struct Watched {
     clock: crate::storage::BootClock,
     failed: Rc<Cell<bool>>,
@@ -305,6 +304,7 @@ fn the_boot_clock_s_readings_are_accepted_at_every_owner_turn_pass_and_check() {
     crate::host::renewal::read_naming(&mut volume);
     let mut refused = Vec::new();
     let mut last = volume.serving_sample();
+    let mut judged = 0;
     for turn in 0..TURNS {
         ticks(&mut volume, &control, 1);
         let checks = [
@@ -315,22 +315,26 @@ fn the_boot_clock_s_readings_are_accepted_at_every_owner_turn_pass_and_check() {
             volume.check(),
         ];
         let sample = volume.serving_sample();
+        if failed.get() {
+            break;
+        }
+        judged += 1;
         if checks != [true; 5] || sample < last {
             refused.push((turn, checks, last, sample));
         }
         last = sample;
     }
-    if failed.get() {
-        eprintln!(
-            "the host's boot clock refused a read, as it does behind a suspend: the case judges no turn"
-        );
-        return;
-    }
+    assert!(
+        judged > 0,
+        "the host's boot clock refused a read in the first turn, so no turn is judged"
+    );
     assert_eq!(
         refused,
         [],
         "(turn, [check, pass, check, report, check], the sample before, the sample) of each turn that refused"
     );
-    let (refusal, _, faulted_at, _) = volume.standing();
-    assert_eq!((refusal, faulted_at), (None, None), "no fault is recorded");
+    if !failed.get() {
+        let (refusal, _, faulted_at, _) = volume.standing();
+        assert_eq!((refusal, faulted_at), (None, None), "no fault is recorded");
+    }
 }

@@ -58,7 +58,7 @@ enum Arrival {
     Retained,
 }
 
-/// The reading that submits the command after the refused ones.
+/// After the refused readings, `Inside` and `Renewed` submit the command; `SteppedBack` keeps it staged.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Admitted {
     /// A reading one microsecond before the existing window's exclusive end.
@@ -481,7 +481,7 @@ fn a_sealed_suffix_block(arrival: Arrival, admitted: Admitted) {
     );
 }
 
-/// A staged suffix block write is held back by the same three readings and submitted on one just inside the existing window.
+/// A failed reading or one below the latest deadline sample keeps the suffix block write staged. A reading just before the window's end submits the write if it meets the latest sample. Once the clock samples the exclusive end, that same earlier reading keeps the write staged.
 #[test]
 fn a_staged_suffix_block_write_is_submitted_only_on_its_own_reading_inside_the_window() {
     for admitted in [Admitted::Inside, Admitted::SteppedBack] {

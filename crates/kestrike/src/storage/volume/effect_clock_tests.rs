@@ -176,6 +176,10 @@ fn fill_after(after_sample: Option<u64>) -> (FillObserved, u32) {
     script.reading.set(Some(closing));
     dev.control.tick(64);
     poll(&mut dev);
+    assert_eq!(
+        dev.volume.authority.faulted_at, None,
+        "premise: the closing poll records no clock fault"
+    );
     drop(fill);
     dev.volume.close();
     let observed = FillObserved {
@@ -238,6 +242,10 @@ fn read_scripted(request: Option<u64>, command: Option<u64>) -> (ReadObserved, u
     control.tick(64);
     let mut out = Vec::with_capacity(8);
     volume.poll_storage(0, &mut out);
+    assert_eq!(
+        volume.authority.faulted_at, None,
+        "premise: the closing poll records no clock fault"
+    );
     volume.close();
     let observed = ReadObserved {
         read_at_sample,

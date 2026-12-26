@@ -129,7 +129,7 @@ pub struct ServingAuthority {
     pub(super) clock: Box<dyn ServingClock>,
     pub(super) now: u64,
     /// Every reading [`Self::reading`] returns is at or above `mark`, the greatest reading it returned before.
-    pub(super) mark: std::cell::Cell<u64>,
+    mark: std::cell::Cell<u64>,
     /// The latest deadline sample at the last clock fault, `None` before one. Every Report submitted before that
     /// fault carries a submission time at or below it, and [`Volume::submit_report`] submits only at a reading
     /// above it, so the owner's poll takes a Report as evidence only when it was submitted above it.

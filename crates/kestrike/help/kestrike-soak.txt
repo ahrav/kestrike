@@ -110,7 +110,7 @@ directory's `soak-store` consumes one attempt, even when it fails later; a
 refusal ahead of the bump consumes none. The bump follows the run's last
 attach and the controller's ready steps. That store stays with the bound
 volume for the volume's whole life; a refusal of the store's open exits 2
-before any device access, and a refused bump exits 2 behind the
+before any device access, and a bump that fails ends the run behind the
 controller's stop.
 
 The operator verifies two premises before the first run, since the program

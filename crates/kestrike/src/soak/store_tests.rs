@@ -625,14 +625,14 @@ fn a_shard_record_at_its_last_attempt_or_generation_refuses_at_the_open_and_keep
     use crate::failover::records::ATTEMPTS_MAX;
     use crate::net::ownership::ShardGeneration;
     type Spent = fn(ShardRecord) -> ShardRecord;
-    let rows: [(&str, Spent, &str); 2] = [
+    let rows: [(&str, Spent, Result<(), &str>); 3] = [
         (
             "exhausted-attempts",
             |record| ShardRecord {
                 attempts: ATTEMPTS_MAX,
                 ..record
             },
-            "soak store: AttemptsExhausted",
+            Err("soak store: AttemptsExhausted"),
         ),
         (
             "exhausted-generation",
@@ -640,10 +640,18 @@ fn a_shard_record_at_its_last_attempt_or_generation_refuses_at_the_open_and_keep
                 generation: ShardGeneration::new(u64::from(u32::MAX)).unwrap(),
                 ..record
             },
-            "soak store: GenerationExhausted",
+            Err("soak store: GenerationExhausted"),
+        ),
+        (
+            "one-attempt-left",
+            |record| ShardRecord {
+                attempts: ATTEMPTS_MAX - 1,
+                ..record
+            },
+            Ok(()),
         ),
     ];
-    for (name, spent, refusal) in rows {
+    for (name, spent, expected) in rows {
         let state = state(name);
         let mut lock = lock(&state);
         volume_session(&mut lock, "vol-0a").unwrap();
@@ -662,8 +670,8 @@ fn a_shard_record_at_its_last_attempt_or_generation_refuses_at_the_open_and_keep
             .map_err(Unopened::text);
         assert_eq!(
             opened,
-            Err(refusal.to_owned()),
-            "{name}: the open refuses a record whose next bump has no value"
+            expected.map_err(str::to_owned),
+            "{name}: the open refuses a record whose next bump has no value, and no other"
         );
         assert_eq!(fs::read(&shard).unwrap(), held, "{name}");
         drop(lock);
