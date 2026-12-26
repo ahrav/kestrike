@@ -221,6 +221,8 @@ pub(crate) struct PendingMark {
 /// The pending mark's "no mark" slot value.
 pub(crate) const MARK_NONE: u64 = u64::MAX;
 
+pub(crate) const MARK_EXPIRED: u64 = 1 << 62;
+
 impl PendingMark {
     pub(crate) fn empty() -> Self {
         Self {

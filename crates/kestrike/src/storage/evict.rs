@@ -92,15 +92,15 @@
 
 use std::sync::atomic::Ordering;
 
-use super::allocation::{AllocationId, RetireOutcome};
+use super::allocation::{AllocationId, Departure, Owned, RetireOutcome, retire_held};
 use super::budget::{BudgetExhausted, WorkBudget, WorkKind};
 use super::gate::GateError;
 use super::os::Platform;
 use super::owner::{Pool, Storage};
-use super::policy::{MARK_NONE, POLICY_NONE, PendingMark, PolicySlot, Queue};
+use super::policy::{MARK_EXPIRED, MARK_NONE, POLICY_NONE, PendingMark, PolicySlot, Queue};
 use super::prefetch::{hint, hint_read};
 use super::probe::{self, Event, Primitive};
-use super::recovery::reusable;
+use super::recovery::{epoch_of, reusable};
 use super::remove::RemoveError;
 use super::slot::Record;
 use super::tables::{SlotIndex, SlotState, Tables};
@@ -438,6 +438,9 @@ impl<P: Platform> Storage<P> {
                 if retirement == RetireOutcome::Parked {
                     live.pending_mark()
                         .set(victim.slot().0, victim.incarnation());
+                    if !refuse_replacing {
+                        live.pending_mark().name_expiry();
+                    }
                 }
                 Commit::Evicted {
                     victim,
@@ -504,7 +507,20 @@ impl PendingMark {
             return None;
         }
         self.slot.store(MARK_NONE, Ordering::Relaxed);
+        let slot = slot & !MARK_EXPIRED;
         Some((slot as usize, self.incarnation.load(Ordering::Relaxed)))
+    }
+
+    #[inline]
+    pub(crate) fn name_expiry(&self) {
+        debug_assert!(self.is_pending(), "an expiry named on no mark");
+        self.slot.fetch_or(MARK_EXPIRED, Ordering::Release);
+    }
+
+    #[inline]
+    pub(crate) fn names_expiry(&self) -> bool {
+        let mark = self.slot.load(Ordering::Acquire);
+        mark != MARK_NONE && mark & MARK_EXPIRED != 0
     }
 
     #[inline]
@@ -867,10 +883,35 @@ pub(super) fn retention(current: u64) -> Option<Kept> {
     }
 }
 
+fn settle_expired(tables: &mut Tables<'_>, live: &Pool, slot: usize, slot_word: u64) -> bool {
+    if word::state(slot_word) == SlotState::Resident {
+        let id = AllocationId::new(SlotIndex(slot), word::incarnation(slot_word));
+        let counted = (slot_word & ANCHORED != 0)
+            .then(|| epoch_of(tables.journal().position(slot)))
+            .flatten();
+        return retire_held(
+            live,
+            tables,
+            id,
+            Owned::Resident,
+            0,
+            Departure::Expired,
+            counted,
+        );
+    }
+    let units = tables.held_units(slot);
+    if !tables.is_apart(slot) && tables.apart_fits(u64::from(units), live.image.apart_limit) {
+        tables.uncharge(slot, units, false);
+        tables.charge_apart(slot, units);
+    }
+    false
+}
+
 /// Applies the volume's pending mark, if any, under the gate the caller holds,
 /// and returns whether it was stale.
 #[inline(always)]
 fn apply_mark(tables: &mut Tables<'_>, live: &Pool) -> bool {
+    let expired = live.pending_mark().names_expiry();
     let Some((slot, incarnation)) = live.pending_mark().take() else {
         return false;
     };
@@ -883,6 +924,9 @@ fn apply_mark(tables: &mut Tables<'_>, live: &Pool) -> bool {
     if !current {
         probe::event(Event::StaleMark { slot });
         return true;
+    }
+    if expired && settle_expired(tables, live, slot, slot_word) {
+        return false;
     }
     // The victim's own retirement set the anchored bit before the mark was
     // recorded, and only a holder of this gate clears it. Once service

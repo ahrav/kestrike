@@ -5787,13 +5787,13 @@ fn a_taken_delta_block_the_area_qualifies_no_write_of_ends_the_metadata_whatever
 thread_local! {
     /// The barrier a retirement hook shares with its pool-gate holder. Per thread, so tests running in parallel
     /// never share one.
-    static RETIREMENT_BARRIER: std::cell::RefCell<Option<std::sync::Arc<std::sync::Barrier>>> =
+    pub(super) static RETIREMENT_BARRIER: std::cell::RefCell<Option<std::sync::Arc<std::sync::Barrier>>> =
         const { std::cell::RefCell::new(None) };
 }
 
 /// Holds the pool gate on another thread from this thread's next retirement, after the commit's removal record was
 /// appended under the gate, until the third wait on [`RETIREMENT_BARRIER`], so the retirement parks.
-fn hold_pool_gate_from_the_retirement(
+pub(super) fn hold_pool_gate_from_the_retirement(
     storage: &'static Storage<TestPlatform>,
 ) -> std::thread::JoinHandle<()> {
     use super::super::super::lease::INTERPOSE_BEFORE_TERMINAL_CLOSE;

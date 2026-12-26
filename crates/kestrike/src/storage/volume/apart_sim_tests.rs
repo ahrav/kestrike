@@ -378,6 +378,65 @@ fn a_right_held_move_between_the_sweeps_selection_and_its_commit_leaves_the_expi
     drop(leases);
 }
 
+fn parked_expiry(serviced_first: bool) {
+    use super::suffix_sim_tests::{RETIREMENT_BARRIER, hold_pool_gate_from_the_retirement};
+    use crate::storage::allocation::RetireOutcome;
+    let storage: &'static Storage<TestPlatform> =
+        Box::leak(Box::new(storage_with(1, Some(marks(1, 8, 1)))));
+    let buffers = Box::leak(Box::new(arena_with(4, 9)));
+    let mut dev = tenure(storage, buffers, 16);
+    doomed(storage, &mut dev, 1..=1);
+    let free = charges(storage).2;
+    let holder = hold_pool_gate_from_the_retirement(storage);
+    let report = storage.expire_step(&mut generous()).unwrap();
+    RETIREMENT_BARRIER
+        .with(|cell| cell.borrow().clone().unwrap())
+        .wait();
+    holder.join().unwrap();
+    assert!(
+        matches!(
+            report.commit,
+            Some(Commit::Evicted {
+                retirement: RetireOutcome::Parked,
+                ..
+            })
+        ) && report.mark_pending,
+        "premise: the expiry's retirement parked on the held pool gate: {report:?}"
+    );
+    if serviced_first {
+        serve(storage);
+        assert_eq!(
+            charges(storage),
+            (1, 0, free),
+            "premise: service retired the park onto T ahead of the mark"
+        );
+    }
+    let applied = storage.evict_step(&mut generous(), |_, _| false).unwrap();
+    assert_eq!((applied.stale_marks, applied.mark_pending), (0, false));
+    serve(storage);
+    assert_eq!(
+        charges(storage),
+        (0, 1, free),
+        "the parked expiry's unit stands apart, unreturned behind its unwritten block"
+    );
+    let fill = reserved(storage, &key(11), &[11; 40])
+        .expect("no fill is refused for a parked expiry at T = 1");
+    complete(storage, &mut dev, 11, fill);
+    settle(storage, &mut dev.volume, &dev.control);
+    serve(storage);
+    assert_eq!(charges(storage), (0, 0, free));
+}
+
+#[test]
+fn a_parked_expiry_settles_its_unit_apart_when_its_mark_meets_the_park() {
+    parked_expiry(false);
+}
+
+#[test]
+fn a_parked_expiry_settles_its_unit_apart_when_service_retired_the_park_first() {
+    parked_expiry(true);
+}
+
 #[test]
 fn negative_control_a_right_held_unit_returned_early_is_caught() {
     let storage = storage_with(1, Some(marks(1, 4, 1)));
