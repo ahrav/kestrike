@@ -4927,7 +4927,9 @@ fn written_from_a_background_group(write: BackgroundWriter, shown: &str) -> i32 
 fn a_line_to_a_terminal_that_stops_background_writers_goes_out_and_stops_no_writer() {
     crate::exact_child::run(TERMINAL, DEADLINE, || {
         let notice = format!(
-            "kestrike: {}; custody stays held until the host is contained\n",
+            "kestrike: {}; custody stays held until the host is contained\n\
+             kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of \
+             them proves the device contained\n",
             LINE.trim_end()
         );
         let rows: [(&str, BackgroundWriter, &str, i32); 4] = [
