@@ -485,7 +485,7 @@ impl<C> Serve<C> {
         self.manifest.is_some() && (!self.start_acked || self.base < self.next.min(count))
     }
 
-    /// When a request that waits on a receipt probes its tail: `wait`, its peer's [`probe_wait`], past the later of its last START or DATA send and its last progress. `None` while its peer has no timed receipt, while it waits on no receipt, once it probed and until its next progress or first send, behind its first retry, while its grant and its manifest leave it a first send, while it has a START, a hole or a retransmission round queued, and while a hole round stands since its receipt base last advanced, which the client's gap ACKs then repeat.
+    /// When a request that waits on a receipt probes its tail: `wait`, its peer's [`probe_wait`], past the later of its last START or DATA send and its last progress. `None` once the request ended, while its peer has no timed receipt, while it waits on no receipt, once it probed and until its next progress or first send, behind its first retry, while its grant and its manifest leave it a first send, while it has a START, a hole or a retransmission round queued, and while a hole round stands since its receipt base last advanced, which the client's gap ACKs then repeat.
     fn probe_at(&self, wait: Option<u64>) -> Option<u64> {
         let count = self.manifest.map_or(0, |manifest| manifest.count());
         let quiet = !self.start_due
@@ -494,7 +494,7 @@ impl<C> Serve<C> {
             && self.resend >= self.next
             && self.next >= count.min(self.granted);
         let wait = wait?;
-        (self.awaits_receipt() && !self.probed && self.attempts == 0 && quiet)
+        (!self.ended && self.awaits_receipt() && !self.probed && self.attempts == 0 && quiet)
             .then(|| self.sent_us.max(self.progress_us).saturating_add(wait))
     }
 

@@ -1130,6 +1130,59 @@ fn a_silent_tail_is_probed_once_at_twice_the_peer_s_receipt_time() {
     core.check_indexes();
 }
 
+/// A request that ends while it still owes its tail probe owes it no longer: the ERROR it sends arms no due time, so its slot keeps none, and no later tick counts a probe or a retry for it.
+#[test]
+fn a_request_that_ends_owes_no_tail_probe() {
+    let config = ServeConfig {
+        retry_us: 10_000,
+        ..CONFIG
+    };
+    let mut budget = EngineBudget::new(1 << 20);
+    let table = RequestTable::new(4, 2, 2);
+    let mut core = Core::<Chunk>::new(config, table, 2, 128, 0, 4, &mut budget).unwrap();
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 2 * 8192,
+    };
+    let flight = [(Kind::Start, 0), (Kind::Data, 0), (Kind::Data, 1)];
+    let serve = |core: &mut Core<Chunk>, request: &Header, now_us: u64| {
+        let GetOutcome::Read { id, .. } = core.get(session(4), request, now_us) else {
+            panic!("a new request");
+        };
+        core.read_started(id);
+        let body = payload(2 * 8192).into();
+        core.chunk(id, manifest, 0..2 * 8192, body, &[], now_us);
+        core.read_done(id, ReadEnd::Complete(manifest), now_us);
+        assert_eq!(kinds(&poll(core, now_us)), flight);
+        id
+    };
+    // A receipt 400 microseconds behind the first flight times the peer, so a later tail probes 800 behind its flight.
+    let first = get(5, 0, 4);
+    serve(&mut core, &first, 0);
+    core.ack(session(4), &ack(&first, &manifest, 2, 6), 400);
+    assert_eq!(kinds(&poll(&mut core, 400)), [(Kind::Complete, 2)]);
+    core.release_drained(|_| true);
+    // The second request's deadline stands one millisecond behind its admission, and no tick comes between its flight and that deadline: it ends with its probe, due at 1,800, still owed.
+    let second = Header {
+        remaining_ms: 1,
+        ..get(5, 1, 4)
+    };
+    let id = serve(&mut core, &second, 1_000);
+    core.tick(2_000);
+    assert!(core.is_ended(id));
+    assert_eq!(
+        kinds_and_statuses(&poll(&mut core, 2_000)),
+        [(Kind::Error, Status::TimedOut as u16)]
+    );
+    core.check_indexes();
+    core.tick(20_000);
+    assert!(poll(&mut core, 20_000).is_empty());
+    let report = core.report();
+    assert_eq!((report.tail_probes, report.retries), (0, 0));
+    core.check_indexes();
+}
+
 /// A receipt mask resends exactly the holes below the highest held fragment, once per guard interval: a repeated mask within the interval resends nothing, a mask after it resends the holes still open, a mask naming an unsent fragment is stale, and the base passing a hole drops it. The slow retry still restarts from the base and clears the queued holes.
 #[test]
 fn a_receipt_mask_resends_only_the_holes_once_per_guard_interval() {
