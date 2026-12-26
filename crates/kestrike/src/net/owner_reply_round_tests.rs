@@ -827,14 +827,17 @@ struct BehindASpentSequence {
     sessions: (bool, bool),
     /// The control replies that wait for the peer behind the batch.
     waits: Vec<(Kind, u64, u64)>,
+    /// The ownership replies the owner counts queued behind the batch, and the bits its queue's map holds set.
+    queued: [u32; 2],
     /// The INVALIDATED answers the owner keeps behind the batch.
     kept: usize,
     /// Every frame the owner sent the peer in the two turns behind its link's recovery.
     recovered: Vec<(Kind, u64, u64)>,
 }
 
-/// At reply rings of one, peer 1 holds the INVALIDATED X in its ring and Y with the owner, and its active session has spent its last send sequence. With `ready` a READY of that session waits for it. Otherwise its client opens anew, and the CHALLENGE to its HELLO waits. With `question` the answer to its WHO HOLDS or its PROBE waits as well. The peer's link takes no frame through one batch the bootstrap reply leads, in which a frame of the session finds no sequence, and takes frames again from the two turns behind it. Returns what was left, with what the CHALLENGE names and the question's header.
+/// At reply rings of one and a batch of `batch`, peer 1 holds the INVALIDATED X in its ring and Y with the owner, and its active session has spent its last send sequence. With `ready` a READY of that session waits for it. Otherwise its client opens anew, and the CHALLENGE to its HELLO waits. With `question` the answer to its WHO HOLDS or its PROBE waits as well. The peer's link takes no frame through one batch the bootstrap reply leads, in which a frame of the session finds no sequence, and takes frames again from the two turns behind it. Returns what was left, with what the CHALLENGE names and the question's header.
 fn behind_a_spent_send_sequence(
+    batch: u32,
     ready: bool,
     question: Option<Kind>,
 ) -> (
@@ -843,7 +846,11 @@ fn behind_a_spent_send_sequence(
     Option<Header>,
 ) {
     let mut left = None;
-    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+    let config = OwnerConfig {
+        batch,
+        ..ONE_REPLY_RING
+    };
+    scene_with(config, &PRINCIPALS, |mut scene| {
         let peer = PeerId(1);
         install_view(&mut scene);
         let _covered = keep_answers(&mut scene, 2);
@@ -868,7 +875,10 @@ fn behind_a_spent_send_sequence(
             let issued = scene.owner.sessions.view(peer).issued;
             Some((Kind::Challenge, issued + 1, hello(&mut scene, 1).sequence))
         };
-        receive(&mut scene);
+        // At a batch of two a receive step takes one datagram a link, so two steps take the question and the HELLO.
+        for _ in 0..2 {
+            receive(&mut scene);
+        }
         let waited = slots(&scene);
         assert_eq!(
             (
@@ -897,6 +907,11 @@ fn behind_a_spent_send_sequence(
             scene.owner.sessions.pending(peer).is_some(),
         );
         let waits = slots(&scene).of(1);
+        let bits = scene.owner.ownership_queued.iter();
+        let queued = [
+            scene.owner.ownership_waiting,
+            bits.map(|word| word.count_ones()).sum(),
+        ];
         let kept = scene.owner.kept_invalidated().len();
         assert_eq!(
             left_toward(&mut scene, 1),
@@ -913,6 +928,7 @@ fn behind_a_spent_send_sequence(
             BehindASpentSequence {
                 sessions,
                 waits,
+                queued,
                 kept,
                 recovered,
             },
@@ -926,13 +942,14 @@ fn behind_a_spent_send_sequence(
 /// The end of a session at a spent send sequence leaves the peer's pending handshake, so the CHALLENGE that names it outlives the retirement. The data round finds no sequence for X behind the CHALLENGE's refused send: the session ends, X and Y leave with it, and the CHALLENGE waits. It leaves with the HELLO's echo once the link takes frames, alone.
 #[test]
 fn a_challenge_of_the_pending_handshake_outlives_a_session_the_data_round_found_spent() {
-    let (left, challenge, _) = behind_a_spent_send_sequence(false, None);
+    let (left, challenge, _) = behind_a_spent_send_sequence(8, false, None);
     let challenge = challenge.expect("a CHALLENGE");
     assert_eq!(
         left,
         BehindASpentSequence {
             sessions: (false, true),
             waits: vec![challenge],
+            queued: [0, 0],
             kept: 0,
             recovered: vec![challenge],
         }
@@ -942,7 +959,7 @@ fn a_challenge_of_the_pending_handshake_outlives_a_session_the_data_round_found_
 /// A HOLDER bound to no tenure answers under no session, so it outlives the retirement beside the CHALLENGE. The ownership reply leads the first turn behind the recovery.
 #[test]
 fn an_unbound_ownership_reply_outlives_a_session_the_data_round_found_spent() {
-    let (left, challenge, asked) = behind_a_spent_send_sequence(false, Some(Kind::WhoHolds));
+    let (left, challenge, asked) = behind_a_spent_send_sequence(8, false, Some(Kind::WhoHolds));
     let challenge = challenge.expect("a CHALLENGE");
     let asked = asked.expect("a question");
     let holder = (Kind::Holder, asked.epoch, asked.sequence);
@@ -951,6 +968,7 @@ fn an_unbound_ownership_reply_outlives_a_session_the_data_round_found_spent() {
         BehindASpentSequence {
             sessions: (false, true),
             waits: vec![challenge, holder],
+            queued: [1, 1],
             kept: 0,
             recovered: vec![holder, challenge],
         }
@@ -960,13 +978,31 @@ fn an_unbound_ownership_reply_outlives_a_session_the_data_round_found_spent() {
 /// A WRONG OWNER bound to the tenure finds the session's sequence spent at its own send, behind the CHALLENGE's refused one. It leaves with the session and the CHALLENGE waits.
 #[test]
 fn a_challenge_of_the_pending_handshake_outlives_a_session_an_ownership_reply_found_spent() {
-    let (left, challenge, _) = behind_a_spent_send_sequence(false, Some(Kind::Probe));
+    let (left, challenge, _) = behind_a_spent_send_sequence(8, false, Some(Kind::Probe));
     let challenge = challenge.expect("a CHALLENGE");
     assert_eq!(
         left,
         BehindASpentSequence {
             sessions: (false, true),
             waits: vec![challenge],
+            queued: [0, 0],
+            kept: 0,
+            recovered: vec![challenge],
+        }
+    );
+}
+
+/// A WRONG OWNER bound to the tenure still waits in its queue where the data round finds the session's sequence spent: at a batch of two the CHALLENGE's refused send spends the turn's one control credit, so no ownership reply is visited ahead of the data round. The bound reply leaves with the session: its slot is empty, the owner counts none queued and the queue's map holds no bit, and the CHALLENGE waits and leaves alone behind the recovery.
+#[test]
+fn a_bound_ownership_reply_leaves_with_a_session_the_data_round_found_spent() {
+    let (left, challenge, _) = behind_a_spent_send_sequence(2, false, Some(Kind::Probe));
+    let challenge = challenge.expect("a CHALLENGE");
+    assert_eq!(
+        left,
+        BehindASpentSequence {
+            sessions: (false, true),
+            waits: vec![challenge],
+            queued: [0, 0],
             kept: 0,
             recovered: vec![challenge],
         }
@@ -977,12 +1013,13 @@ fn a_challenge_of_the_pending_handshake_outlives_a_session_an_ownership_reply_fo
 #[test]
 fn a_ready_of_a_session_that_ended_at_a_spent_sequence_leaves_with_it() {
     for question in [None, Some(Kind::Probe)] {
-        let (left, _, _) = behind_a_spent_send_sequence(true, question);
+        let (left, _, _) = behind_a_spent_send_sequence(8, true, question);
         assert_eq!(
             left,
             BehindASpentSequence {
                 sessions: (false, false),
                 waits: Vec::new(),
+                queued: [0, 0],
                 kept: 0,
                 recovered: Vec::new(),
             },
