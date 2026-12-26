@@ -23,8 +23,8 @@ use super::{
 use crate::client::Client;
 use crate::credentials::Role;
 use crate::ec2::replay::{
-    Answer, Replay, Sent, ZONE, ZONE_NAMES, assert_each_fault_gives, bounds_of, bounds_with,
-    client, client_in, fixture, offline, ok, unusable,
+    Answer, Replay, Sent, ZONE, ZONE_NAMES, assert_each_fault_gives, bounds_of, client, client_in,
+    fixture, offline, ok, unusable,
 };
 use crate::loopback::{Manual, Resend, origin, refused, reset};
 use crate::wire::{Https, LostAt, Wire};
@@ -2257,20 +2257,16 @@ fn the_adapter_builds_only_for_its_zone_and_a_spec_that_holds_the_layout() {
         iops: 4_000,
         kms_key: None,
     };
-    for (units, built) in [
-        ((4 << 18) - 2, true),
-        ((4 << 18) - 1, false),
-        (4 << 18, false),
-    ] {
-        let replacement = Layout {
+    let mut adapter = VolumeActions::new(offline("us-east-1"), &bounds, four).unwrap();
+    for units in [(4 << 18) - 1, 4 << 18] {
+        let layout = Layout {
             units,
             slots: 3,
             slot_units: 3,
             entries: 64,
         };
-        let bounds = bounds_with(ZONE, "us-east-1a", replacement);
-        let built_actions = VolumeActions::new(offline("us-east-1"), &bounds, four.clone());
-        assert_eq!(built_actions.is_some(), built, "{units} units");
+        let refused = adapter.create(TOKEN, layout);
+        assert_eq!(refused, Err(CreateError::Unknown), "{units} units");
     }
 }
 

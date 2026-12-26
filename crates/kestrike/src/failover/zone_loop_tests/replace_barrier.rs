@@ -2959,7 +2959,7 @@ fn a_refused_loss_fence_keeps_its_alarm_on_a_tick_whose_budgets_are_spent() {
     cell.run_until(400, Cell::designated);
     assert!(cell.designated());
     let before = [cell.shard(1), cell.shard(2)];
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     super::open_with(&mut cell, &before[1], held, true);
     cell.fixture.world.volume(before[1].active, error());
     plant_record(&cell, before[1].active, |held| {
@@ -2992,7 +2992,7 @@ fn created_beside(cell: &mut Cell, before: &[ShardRecord; 2]) -> Option<Verdict>
         let attached = InstanceId::new(&listed).unwrap();
         cell.fixture.world.detach(before[1].active, attached);
     }
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     super::open_with(cell, &before[0], held, true);
     cell.fixture.world.volume(before[0].active, error());
     let staged = cell
@@ -3183,7 +3183,7 @@ fn a_flip_refused_for_its_attaching_host_keeps_its_alarm_on_a_tick_whose_budgets
     cell.run_until(400, Cell::designated);
     assert!(cell.designated());
     let before = [cell.shard(1), cell.shard(2)];
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     super::open_with(&mut cell, &before[1], held, true);
     cell.fixture.world.volume(before[1].active, error());
     cell.run_until(400, |cell| cell.shard(2).spare.is_some());
