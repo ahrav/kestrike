@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 48 |
+| Revision | 54 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. |
@@ -175,8 +175,9 @@ the bind has its inputs, its refusals and its verdict in
   `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids {volume_id} --query 'Volumes[0].[VolumeType,MultiAttachEnabled]' --output text`.
   Then, as root on `{bind_host}`, run the block under these fields. Run steps 1 to 3 in one root shell of a terminal
   session that outlives the operator's connection, such as a window of a terminal multiplexer: the blocks keep their
-  names in that shell for steps 2 and 3, and a hangup ends the tool of step 3, which sets no handler for it, between
-  its device writes. The first block finds the controller whose serial is `{volume_id}` without its hyphen, as the
+  names in that shell for steps 2 and 3, and a lost connection takes the tool's lines with it. The tool of step 3
+  ignores a hangup, SIGINT and SIGTERM from ahead of its first check, so behind a lost connection it goes on to its
+  own outcome, and a kill alone ends it between its device writes. The first block finds the controller whose serial is `{volume_id}` without its hyphen, as the
   tool does (`Host::resolve` in `bind/identity.rs`), and keeps its name, its namespace's name and its PCI address in
   `ctrl`, `ns` and `bdf` for steps 2 and 3. Behind the controller's line it prints one line for the namespace, each
   of its partitions and each of the two character devices, the controller's and the namespace's, with its name, its
@@ -848,8 +849,19 @@ What the read does not see:
     and a host with a start in every window never does.
   - `kestrike-bind: identity: unverifiable what=processes-listing` and
     `kestrike-bind: identity: unverifiable what=rings-listing`: every listing of the process table the reading
-    allows found a process no earlier one listed, or, for the descriptors, followed a fall of the last task ID;
-    run step 2 and this step again once the starts have stopped.
+    allows found a process no earlier one listed, or, for the descriptors, followed a fall of the last task ID.
+    The tool asks these two causes again by itself: where a reading ended so and no reading of the check found
+    the volume in use, it waits 10 seconds (`LISTING_PAUSE` in `bind/identity.rs`) and makes the whole check again
+    from its first reading, over a fresh mount table. A check is made four times in all at the most for each of a
+    bind's two checks (`UNUSED_TRIES`), whatever mix of these two causes and of the device event of the item on
+    `what=loops` below ended its tries, so three waits at the most stand inside one check. A check whose reading
+    ended on a listing makes its other readings: where they find a use it ends as
+    `kestrike-bind: identity: in-use device=`, and where one of them has no answer for another cause it ends on
+    that cause's line, each with no check made again. So one of these two lines stands behind four whole checks
+    of which the last ended on a listing, and the `asked again` lines ahead of it (the item on `what=loops`) name
+    the cause that ended each earlier check: the host still started a process inside every listing of a reading,
+    the check had no answer, the controller is still on `nvme`, and no later step follows it. Run step 2 and this
+    step again once the starts have stopped.
   - `kestrike-bind: identity: unverifiable what=processes-threads` and
     `kestrike-bind: identity: unverifiable what=rings-threads`: a process started or ended threads through every
     listing of its threads the reading allows; run step 2 and this step again.
@@ -904,13 +916,30 @@ What the read does not see:
   - Under each of these labels, where the refusal stays, escalate to `{escalation_owner}` with the output.
   - `kestrike-bind: identity: unverifiable what=loops` behind a bind whose readings waited: the host may have
     sent a device event between the check's two readings of the loop devices, which stand ahead of the three
-    readings of the processes and behind them. The tool prints the same line with no event where a read of the
-    loop devices failed: the host's count of device events was unreadable or moved across every pass over the
-    loop devices, the listing of block devices or a loop device's backing file was unreadable or stood under a
-    mount, or a loop device's backing path read as deleted or named no file that can back one. Under each cause
-    the line is a refusal: the check had no answer, the controller is still on `nvme`, and no later step follows
-    it. Run step 2 and this step again, and where the refusal stays escalate to `{escalation_owner}` with the
-    output.
+    readings of the processes and behind them. The tool asks that cause again by itself, as it asks the two
+    listing causes of the item above: where the count of device events differs between the two readings and no
+    reading found the volume in use, it makes the whole check again from its first reading, over a fresh mount
+    table and with no pause, through four whole checks in all for each of a bind's two checks (`UNUSED_TRIES` in
+    `bind/identity.rs`), a bound that the three causes share. A check whose two loop readings read two counts
+    and that found a use ends as `kestrike-bind: identity: in-use device=`, with no check made again; where a
+    target's or a gadget's listing names another node than the volume's, such a check ends as `what=targets` or
+    `what=gadgets` ahead of the use of an NVMe target passthrough or of an open character node, with no check
+    made again either. Behind the bind, ahead of
+    a refusal's line and beside `bound`, the tool prints
+    `kestrike-bind: identity: asked again what=<cause> count=<n>` on standard error once for each check it made
+    again, where `<cause>` is `loops`, `rings-listing` or `processes-listing`, the cause that ended the check
+    before it, and `<n>` counts them through both of the bind's checks, six at the most; the lines decide
+    nothing, and `bound` or the refusal's line with the exit status decides.
+    This line behind three or more `asked again` lines can mean that one of the three causes ended each of four
+    whole checks and that the count moved in the last of them, as where the host still sends device events behind
+    a boot. The tool prints the same line with no
+    check made again for it where a read of the loop devices failed: the host's count of device
+    events was unreadable or moved across every pass over the loop devices, the listing of block devices or a
+    loop device's backing file was unreadable or stood under a mount, a loop device's backing path read as
+    deleted or named no file that can back one, or the kernel's record of a loop device was unreadable or named
+    another node than that path. Under each cause the line is a refusal: the check had no
+    answer, the controller is still on `nvme`, and no later step follows it. Run step 2 and this step again,
+    and where the refusal stays escalate to `{escalation_owner}` with the output.
   - The tool has printed no line by `{bind_wait}`: it can still be waiting in a reading, with its locks held, and
     can still move the controller. `{bind_wait}` is the point at which a bind that has printed no line is escalated,
     and no proof that the tool has ended. Each of the second check's three readings of the processes waits for a
@@ -921,16 +950,24 @@ What the read does not see:
     make, took about 10 microseconds for each process and 4.7 for each open descriptor, and the walk's pass about 40
     for each process. So on a host that holds many open descriptors the passes outweigh the waits, and by the fit of
     those rows a check whose three readings each run to their last window takes 122 s on 400 processes with 8,800
-    descriptors, 307 s on 1,000 with 70,000 and 522 s on 2,000 with 140,000. A site sets `{bind_wait}` at or above
-    that fit for the largest table of its hosts, since a shorter wait escalates a bind that can still answer; the
-    fit is no run, and the longest refusal timed took 232.7 s. Read: `ls -d /proc/[0-9]* | wc -l` prints the host's count
+    descriptors, 307 s on 1,000 with 70,000 and 522 s on 2,000 with 140,000. The tool makes that check again
+    where a device event fell between its two loop readings or a reading of the processes ended on a listing,
+    through four whole checks in all, and it waits 10 seconds ahead of each check that follows a listing, three
+    waits at the most (the items on the two listing labels and on `what=loops` above). So the fit of the second
+    check's closing windows, where each of its four checks runs to its last window, is four times those times,
+    488 s, 1,228 s and 2,088 s, and with its three waits 518 s, 1,258 s and 2,118 s. The first check, which makes
+    no closing pass and can be made four times with three waits of its own as well, 30 s, the rounds of each
+    reading and the bind's other steps come on top, and no run timed them. A site sets `{bind_wait}` at or above
+    the fit of four checks and three waits for the largest table of its
+    hosts, since a shorter wait escalates a bind that can still answer; the fit is no run, no run timed a check
+    made again, and the longest refusal timed took 232.7 s. Read: `ls -d /proc/[0-9]* | wc -l` prints the host's count
     of processes, and the first number of Read: `cat /proc/sys/fs/file-nr` its count of open files, which is a lower bound
     on the descriptors a ring pass reads, since processes can share an open file. Leave it running, signal no
     process, start no new bind and no release, keep the services stopped, take the Timeout's read and escalate to
     `{escalation_owner}` with its output, the tool's output and the time waited. Where the tool returns behind the
     escalation, give its output and exit status to `{escalation_owner}`, who rules on the item that follows.
-  - **A bind that ended with no line.** A bind ended with no line, as one that a signal or a lost session ended, or returned with no line of the tool
-    and an exit status above 128, as a kill or a hangup leaves: its record can stand with the controller still on
+  - **A bind that ended with no line.** A bind ended with no line, as one that a kill ended or whose lines a lost session took, or returned with no line
+    of the tool and an exit status above 128, as a kill leaves: its record can stand with the controller still on
     `nvme`, and a new bind then refuses for that record. A tool ended between its device writes can leave
     `driver_override` written, the controller unbound, or the block size set, though not every end leaves a size
     set, and a size left set beside another open file is read through by each later open and left
@@ -1087,14 +1124,25 @@ What the read does not see:
     is the line of a client asked to contain: by its port behind a stop that stayed unproven, by a recovery of
     its transport that passed its deadline, or by the release's watchdog at a passed deadline. That client
     publishes no `end` record. The second,
-    `kestrike: the release of the client's dataplane held with its port's stop unproven; custody stays held until the host is contained`,
-    is the line of a client whose release held at or ahead of the registration's undo. It follows an attempt at
-    the `end` record: where that record stands, its `held` names the stage, and the park stands also where the
-    record's publication failed. Each line is a reason to keep custody. Neither shows that the device failed to
-    prove its stop: the release arms its watchdog behind the port's proven stop, so the first line can follow a
-    proven stop, and a release holds ahead of the undo with that stop proven where a pool refuses its release or
-    the watchdog cannot be armed, which gives the second. Each line is written at most once and possibly not at
-    all: the parking thread skips its attempt where it cannot block `SIGXFSZ`, a line the error stream refuses
+    `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`,
+    is the line of a client that ended with no stop of its port proven and could not show its network
+    function's bus mastering off. `kestrike-client` attempts its `end` record ahead of this park where its
+    starter did not unwind, and the park stands also where the record's publication failed; a starter that
+    unwinds parks with no attempt at the record. So a missing record shows either no attempt or a failed
+    publication, and the custody is the same. In that record `failed=none` says that the start came
+    up and `held=none` that the release ran to its end; neither says that the process ended. Each line is a
+    reason to keep custody. The first does not show that the device
+    failed to prove its stop: the release arms its watchdog behind the port's proven stop, so the first line can
+    follow a proven stop. The second does not show a broken host: the start may not have been shown to control
+    the function, in which case its own check read the function's command register and wrote nothing, though
+    the environment's probe may have written to the function before it, or a read of that register may have
+    failed.
+    A release that holds ahead of the undo behind the port's own
+    stop, where a pool refuses its release or the watchdog cannot be armed, ends with status 1 and neither line
+    where the client's own clear of the function reads back. Where it does not, the client parks, with the
+    second line as a best effort: behind its attempt at its `end` record where its starter did not unwind, and
+    with no attempt at the record where it did. Each line is written at most once and possibly not at
+    all: the parking thread skips its attempt where it cannot block `SIGXFSZ` and `SIGPIPE`, a line the error stream refuses
     is dropped, and a `start-fail` run in the foreground has no unit journal. So a journal that holds neither
     line shows nothing: silence does not show a client that is not parked. Read the unit's journal of
     the present boot,
@@ -1102,9 +1150,9 @@ What the read does not see:
     so that a line kept from an earlier, contained boot is not read as an unresolved hold of this one. A client
     with either line in that read wrote that it keeps custody. A line of a park, or an `end` record of the
     client's run whose `held` names a stage, has the operator leave the holder alone and run no release; a
-    `held` stage alone does not prove a park, since a release that held at the port's close or a later stage,
-    behind the registration's undo, and the held release of a start refused ahead of the port's attach each end
-    the process with status 1. In each case the client's stop is unresolved.
+    `held` stage alone does not prove a park, since a `kestrike-client` start which returns with its release
+    held ends its process with status 1 whatever stage its release held at. In each case the
+    client's stop is unresolved.
     Leave that process as it is, and stop no unit: a stop of the unit can end the process at the unit's stop
     timeout
     with the device uncontained. Start nothing on `{bind_host}`, run no bind, run no release, and escalate
@@ -1350,8 +1398,8 @@ What the read does not see:
     `failed`. This item stops no process and no unit. A
     unit whose
     recorded `UnitFileState` reads `masked` takes no second mask and stays masked behind the sequence. A process
-    of those that no unit starts, as a lane's case, a `kestrike-measure` command or the `init` or the `reset` of
-    a lab build of `kestrike-owner`, is held off by its operator until the hand-back below. Where a mask cannot
+    of those that no unit starts, as a lane's case, a `kestrike-measure` command or the `init`, the `reset` or
+    the `run` of a lab build of `kestrike-owner`, is held off by its operator until the hand-back below. Where a mask cannot
     be set or a read of the guard prints anything else than stated, make no move and escalate to
     `{escalation_owner}` with the reads. Behind the read-back of each unit and ahead of the first listing, read
     or move, make the masks durable: `sync -f -- /etc/systemd/system` exits 0. A mask is a link in that
@@ -1457,14 +1505,21 @@ What the read does not see:
     missing behind the move, or a second refusal, goes to `{escalation_owner}`.
   - Behind a bind that printed `bound`, a `kestrike-soak` run, or another attach of the owner, that prints
     `device kind=ebs serial=<serial> volume=<volume> verdict=refused reason=SpdkAttachError::Geometry`: the attach
+    refused the record's own `nvme.sector_size` and `nvme.capacity` lines ahead of its connect, with no read of the
+    namespace, as a geometry no attach accepts (a sector size below 512 bytes or one that does not divide 4,096
+    bytes, or a capacity below 4,096 bytes or of no whole number of its sectors), or the attach
     read from the namespace another sector size or another capacity than the bind recorded, the record's
     `nvme.sector_size` and `nvme.capacity` lines. A volume that grew behind its bind reads so: the provider enlarged
     it while its controller stood on `vfio-pci`, the record keeps the size the bind read, and each attach under that
     record refuses with this line. The refusal is the attach's, and the bind stands. A release and a new bind put
     the record right, and neither writes a byte of the namespace: the release returns the controller to `nvme`, and
-    the new bind reads the size the namespace then has and records it. Make that release as the item below makes the
+    the new bind reads the size the namespace then has and records it. Where the record's own `nvme.sector_size` and
+    `nvme.capacity` lines are a geometry no attach accepts, make no release from this item and escalate to
+    `{escalation_owner}` with the record's two lines, since a new bind puts the record right only if the namespace
+    then shows a geometry an attach accepts. In every other case, make the release as the item below makes the
     release behind a refused attach, under each of its conditions, with this line in the place of
-    `ExtendedReportUnsupported`: the owner's notice of a kept controller bars it, the owner's operator confirms the
+    `ExtendedReportUnsupported`: the owner's notice of a kept controller bars it, as the last item of this list
+    states, the owner's operator confirms the
     attach's detach and the process's own exit within `{bind_wait}`, and a release that ends another way than
     `released` and exit 0 goes where that item sends it, except one that prints `RecordChanged`. Where the release
     prints `RecordChanged`, run no release again from this item and escalate to `{escalation_owner}` with its
@@ -1615,18 +1670,8 @@ What the read does not see:
   - Behind a bind that printed `bound`, an owner's attach that refuses with `ExtendedReportUnsupported`: the
     attach found bit 0 of CTRATT clear on the controller. The refusal is the attach's, and the bind stands: the
     controller stays on `vfio-pci` until the release of this step's Rollback, with the same `--other-state-dir`
-    arguments as the bind, returns it to `nvme`. Where the owner also printed
-    `kestrike: the refused attach kept the controller attached with its stop unproven; custody stays held until the host is contained`,
-    `kestrike: the refused attach kept the controller attached behind a refused detach; custody stays held until the host is contained`
-    or
-    `kestrike: the refused attach kept the controller attached; custody stays held until the host is contained`,
-    the attach kept its controller. Under the first line the controller's registers did not show it disabled
-    within the attach's bound, so the controller can still reach the memory of that process. Under the second
-    the registers showed it disabled and the attach's own detach then failed. The third line names no cause
-    and does not show the controller disabled. Under each of the three lines that process
-    does not end by itself and keeps the controller. Leave the
-    process and the bind as they are, run no release, and escalate to `{escalation_owner}` at once, whatever
-    step 1's read had printed, with that read as recorded and the owner's lines. Where the owner printed no such
+    arguments as the bind, returns it to `nvme`. Where the owner also printed a notice of a kept controller,
+    the item below on that notice holds, and no release is run. Where the owner printed no such
     notice, the controller is not shown detached: the attach returns the same refusal where its stop stayed
     unproven or its own detach
     failed, and only an owner that attaches through the wrapper that holds custody (`attach_or_hold`) prints the
@@ -1644,6 +1689,21 @@ What the read does not see:
     Rollback. Behind a release that printed `released` and exited 0: where step 1's read had printed `io2` and
     `True`, escalate to `{escalation_owner}` with that read as recorded and the attach's refusal. Where it had
     not, the bind was made past step 1's stop: the release ends the procedure, and a new bind starts at step 1.
+  - Behind a bind that printed `bound`, an owner's attach that refuses, whatever its refusal, and prints a
+    notice of a kept controller: the attach kept its controller. The notice is one of three lines,
+    `kestrike: the refused attach kept the controller attached with its stop unproven; custody stays held until the host is contained`,
+    `kestrike: the refused attach kept the controller attached behind a refused detach; custody stays held until the host is contained`
+    or
+    `kestrike: the refused attach kept the controller attached; custody stays held until the host is contained`,
+    and this item goes by their opening words, `kestrike: the refused attach kept the controller attached`: a
+    line that a failed write cut short behind those words is a notice as well, read as the third line. Under
+    the first line the controller's registers did not show it disabled
+    within the attach's bound, so the controller can still reach the memory of that process. Under the second
+    the registers showed it disabled and the attach's own detach then failed. The third line names no cause
+    and does not show the controller disabled. Under each of the three lines that process
+    does not end by itself and keeps the controller. Leave the
+    process and the bind as they are, run no release, and escalate to `{escalation_owner}` at once, whatever
+    step 1's read had printed, with that read as recorded and the owner's lines.
 - **Retry or reconcile:** each run of this step follows a fresh read of step 2.
 - **Rollback or roll-forward:** `kestrike-bind --release --state-dir {bind_state_dir}`, with
   `--other-state-dir {other_state_dir}` for each other owner as in the bind, returns the controller to `nvme`.
@@ -1700,13 +1760,15 @@ What the read does not see:
   park are read as the Deviation reads them. The first is
   `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`,
   and the second is
-  `kestrike: the release of the client's dataplane held with its port's stop unproven; custody stays held until the host is contained`.
+  `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`.
   Each line is a reason to keep custody. A line of a park, or an `end` record whose `held` names a
   stage, has the operator leave the holder alone and run no release; a `held` stage alone does not
   prove a park. Each line is best effort: it is written at most once and possibly not at all, even
   a write that the error stream took need not appear in the unit's journal, and a `start-fail` run
   in the foreground has no unit and no unit journal. So a journal that holds neither line shows
-  nothing.
+  nothing. A notice of a kept controller that an owner's refused attach printed, read by its opening words as
+  the Deviation's last item reads it, bars a release as well: leave that process and the bind as they are, run
+  no release and escalate to `{escalation_owner}` with the owner's lines.
   A release that prints a kept staging entry's line beside its last line stands, or
   is refused, by that last line as this field reads it: the entry goes through the Deviation's item on a
   kept staging entry, and the kept line is no reason to run the release again.
@@ -1720,7 +1782,7 @@ What the read does not see:
   That no upgraded binary is installed is the upgrade's plan and the operator's account of it: no read of this step shows it.
   A record that an earlier build published under the staging name of one of the directory's records (`mappings.tmp`, `authority.tmp`, `authority-refused-<digest>.tmp` or `authority-unconfirmed-<digest>.tmp`, each spelled exactly so, with `<digest>` as 64 lowercase hexadecimal digits) is removed as a staging file where it is a regular file of the tool's user with one name that is empty or whole, and that removal prints no line.
 - **Target proof:** `{bind_state_dir}` is the state directory the upgrade is planned for, the read of [the entry conditions](#the-entry-conditions) printed `absolute` for it, and each entry that moves is one that a listing of that directory names.
-- **Action:** Move such a file to an unused name that ends in `.legacy`, such as `mappings.tmp.legacy` for `mappings.tmp`, before an upgraded process first takes the directory's owner lock: a bind or a release over the directory, a `kestrike-client` start whose `--mappings` names the directory's mappings file or whose `--state` is the directory, a `kestrike-client check` whose `--state` is the directory, a `kestrike-soak` run whose mappings file stands in the directory, a case of the hardware lane or a `kestrike-measure` command whose state directory is the directory, and the `init` or the `reset` of a lab build of `kestrike-owner` whose configuration names the directory as its `state` each take it, and each sweeps the directory first.
+- **Action:** Move such a file to an unused name that ends in `.legacy`, such as `mappings.tmp.legacy` for `mappings.tmp`, before an upgraded process first takes the directory's owner lock: a bind or a release over the directory, a `kestrike-client` start whose `--mappings` names the directory's mappings file or whose `--state` is the directory, a `kestrike-client check` whose `--state` is the directory, a `kestrike-soak` run whose mappings file stands in the directory, a case of the hardware lane or a `kestrike-measure` command whose state directory is the directory, and the `init`, the `reset` or the `run` of a lab build of `kestrike-owner` whose configuration names the directory as its `state` each take it, and each sweeps the directory first.
   The second form of that word, `kestrike-client check requests`, and a request word of `kestrike-client` (`fill`, `put`, `get`, `miss`, `concurrent-gets`, `loaded-stop` or `status`) take no lock of the directory and sweep nothing: each asks the served start of its `--state` over that directory's socket `requests`, and that exchange ends inside its own bound.
   The line each then writes is not bounded: it can wait on a full output pipe, with no lock held.
   So neither is a client, neither bars a bind, and neither is one of the processes that take the lock.
@@ -2381,10 +2443,16 @@ statements, and what does not:
   `curl: (28)` or `curl: (7)` line that step 1's Deviation names, and that a disabled endpoint answers `403` and
   that an answer past its hop limit is not delivered is the provider's documented behavior, with 0 runs here.
 - The grown volume (step 3's Deviation): that an attach refuses with `SpdkAttachError::Geometry` where the
-  namespace's sector size or capacity differs from the record's is the driver's code, which scripted cases of the
+  namespace's sector size or capacity differs from the record's, and ahead of its connect, with no read of the
+  namespace, where the record's own sector size and capacity are a geometry no attach accepts, is the driver's
+  code, which scripted cases of the
   storage tests hold, and the line a `kestrike-soak` run prints for it is the report's code, which its cases hold
   for other refusals. That a release compares neither of the two is a reading of the binder's code. The repository
   records 0 volumes grown behind a bind, 0 such refusals read on a host, and 0 releases or binds behind one.
+- The notices of a kept controller (step 3's Deviation and Rollback): that an owner's refused attach parks under
+  one of the three lines is the code of `attach_or_hold`, which scripted cases of the storage tests hold. The
+  repository records 0 runs on a device in which an owner printed one of the three lines, and 0 runs in which
+  a failed write cut one short.
 - The read of the lock file's descriptors (step 3's Deviation): it ran on one aarch64 host (Linux 6.12) as an
   unprivileged user, against a scratch file of that user. Beside one process of that user that held the file
   by a descriptor it printed that descriptor's line and no other, alone and at the head of a pipeline; with
@@ -2430,9 +2498,10 @@ statements, and what does not:
   conditions' rule on a host that runs a client. That a start takes the lock of its mappings'
   directory ahead of its read of the mappings, that a
   start refuses mappings that record a storage controller, that a park follows at most one attempt
-  at its line, that the second line follows an attempt at the `end` record, that a release which
-  held at the port's close or a later stage ends its process with status 1 and that neither line
-  shows a device that failed to prove its stop are a reading of the program's code. 0 parks were
+  at its line, that the second line follows an attempt at the `end` record where the starter did not unwind, that a
+  `kestrike-client` start which returns with its release held ends its process with status 1, that
+  the first line does not show a device that failed to prove its stop and that the second does not
+  show a broken host are a reading of the program's code. 0 parks were
   read on a host. The forms of the reads ran on aarch64 hosts (Linux 6.12, systemd 252), as an
   unprivileged user, on no client. `ps -C` with
   `-o pid,user,lstart,args` ran 9 times, 5 of them with `-ww`: beside a process of a named program

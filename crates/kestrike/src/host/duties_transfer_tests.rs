@@ -180,10 +180,19 @@ pub(crate) fn sealed(record: &ShardRecord, kind: Kind, n: u8) -> Vec<u8> {
 
 /// [`sealed`] with the request's own deadline `deadline_us`.
 fn sealed_by(record: &ShardRecord, kind: Kind, n: u8, deadline_us: NonZeroU32) -> Vec<u8> {
+    copied(record, kind, (n, u32::from(n)), deadline_us)
+}
+
+fn copied(
+    record: &ShardRecord,
+    kind: Kind,
+    (n, sequence): (u8, u32),
+    deadline_us: NonZeroU32,
+) -> Vec<u8> {
     let request = PlannedRequest {
         kind,
         operation: ExitOperation::new([n; 16]).unwrap(),
-        sequence: Sequence::of(1, u32::from(n)),
+        sequence: Sequence::of(1, sequence),
         shard: record.shard,
         generation: record.generation,
         attempts: record.attempts,
@@ -436,6 +445,8 @@ struct Requested {
     transfer_entry: Option<(Option<bool>, Option<bool>)>,
     /// The tracked exit's status on the tenure's last turn.
     status: Option<crate::failover::report::ExitStatus>,
+    /// The owner's report entry on the tenure's last turn.
+    entry: Option<crate::failover::report::VolumeEntry>,
     /// The kind of exit the machine ran, if one started.
     started: Option<crate::failover::planned::ExitKind>,
     resumed: Option<crate::failover::report::Resume>,
@@ -481,6 +492,16 @@ fn transfer_request(record: &ShardRecord) -> Vec<u8> {
 
 fn restart_request(record: &ShardRecord) -> Vec<u8> {
     sealed(record, Kind::Restart, 1)
+}
+
+fn other_standby() -> crate::failover::records::Host {
+    crate::failover::takeover::tests::d_host()
+}
+
+fn late_transfer(record: &ShardRecord) -> Vec<u8> {
+    let target = crate::failover::takeover::tests::c_host();
+    assert_ne!(record.standby, Some(target));
+    sealed(record, Kind::Transfer { target }, 1)
 }
 
 /// A tenure of the warm volume, with the standby holding no registration, whose duties take requests: once its open
@@ -570,6 +591,7 @@ fn requested_with(
             let (sent_at, sends_after) = (Cell::new(None::<u64>), Cell::new(None::<u64>));
             let closed_after = Cell::new(None::<bool>);
             let status = Cell::new(None);
+            let last_entry = Cell::new(None);
             let rolling_entry = Cell::new(None);
             let resumed_for = Cell::new(0);
             let (carried_at, delivered_after) = (Cell::new(None::<u64>), Cell::new(None::<usize>));
@@ -759,6 +781,7 @@ fn requested_with(
                     admission_open.set(owner.draining().is_none());
                     let entry = owner.report_entry(now, &duties.observed());
                     status.set(entry.and_then(|entry| entry.exit).map(|exit| exit.status));
+                    last_entry.set(entry);
                     if duties.roll_active() && rolling_entry.get().is_none() {
                         rolling_entry.set(entry.map(|entry| (entry.roll_due, entry.roll_active)));
                     }
@@ -787,6 +810,7 @@ fn requested_with(
                 admission_open: admission_open.get(),
                 transfer_entry: transfer_entry.get(),
                 status: status.get(),
+                entry: last_entry.get(),
                 started: super::roll_tests::started_kind(),
                 resumed: super::roll_tests::resumed_reason(),
                 rolling_entry: rolling_entry.get(),
@@ -925,6 +949,51 @@ fn an_unknown_transfer_ends_in_the_exit_or_one_restart_by_the_record_it_reads() 
             );
         }
     }
+}
+
+#[test]
+fn a_withdrawn_owner_cut_off_behind_its_committed_transfer_reports_its_planned_exit_until_it_is_stopped()
+ {
+    use crate::failover::planned::State as PlannedState;
+    use crate::failover::report::{ExitStatus, Withdrawal};
+    use crate::failover::rollout::grade::in_progress;
+    const STOP: u64 = 3_000;
+    let before = record_of(&warm().0);
+    let own = ShardRecord {
+        attempts: before.attempts + 1,
+        ..before
+    };
+    OUTAGE.with(|cell| cell.set(Some((PlannedState::Withdrawn, Outage::Fails))));
+    let mut withdrawn = 0_u64;
+    let left = with_cell(&STOP_AT, Some(STOP), || {
+        requested_with(
+            (warm(), transfer_request, at_open),
+            Answer::Unknown { commit: true },
+            Built::BOTH,
+            super::roll_tests::deadline(),
+            |_| {},
+            |slot| {
+                let state = slot.as_ref().and_then(TestDuties::planned_state);
+                withdrawn += u64::from(state == Some(PlannedState::Withdrawn));
+            },
+        )
+    });
+    OUTAGE.with(|cell| cell.set(None));
+    DOWN.with(|cell| cell.set(false));
+    assert_eq!(left.exit, Exit::Stopped);
+    assert!(withdrawn + 50 > STOP, "{withdrawn} turns withdrawn");
+    let c = crate::failover::takeover::tests::c_host();
+    let moved = (left.record.owner, left.record.attempts);
+    assert_eq!(moved, (c, own.attempts + 1));
+    assert_eq!((left.commands_after, left.sends_after), (Some(0), Some(0)));
+    let entry = left.entry.expect("the withdrawn owner's entry");
+    let exit = entry.exit.expect("the request's exit");
+    assert_eq!(exit.status, ExitStatus::Withdrawn);
+    assert_eq!(entry.withdrawal, Some(Withdrawal::Planned));
+    let tenure = (entry.tenure).map(|(generation, epoch)| (generation, epoch.get()));
+    assert_eq!(tenure, Some((own.generation, own.attempts * 2)));
+    assert_eq!(in_progress(&entry, own.owner, |_| Some(&own)), Some(exit));
+    assert_eq!(in_progress(&entry, own.owner, |_| Some(&left.record)), None);
 }
 
 /// A transfer that fails its version condition, because another writer moved the record's version at the same
@@ -1198,10 +1267,18 @@ fn a_request_that_fails_before_the_withdrawal_resumes_in_place_with_e_unchanged(
     let unnamed = warm();
     crate::failover::takeover::tests::designate(&unnamed.0, None);
     let before = record_of(&unnamed.0);
-    let rows: [(Volume, Request, crate::failover::planned::Deadline, Resume); 2] = [
+    let renamed = warm();
+    crate::failover::takeover::tests::designate(&renamed.0, Some(other_standby()));
+    let rows: [(Volume, Request, crate::failover::planned::Deadline, Resume); 3] = [
         (
             unnamed,
             restart_request,
+            super::roll_tests::deadline(),
+            Resume::Standby,
+        ),
+        (
+            renamed,
+            late_transfer,
             super::roll_tests::deadline(),
             Resume::Standby,
         ),
@@ -1234,6 +1311,45 @@ fn a_request_that_fails_before_the_withdrawal_resumes_in_place_with_e_unchanged(
         );
         assert_eq!(left.record.owner, before.owner);
     }
+}
+
+#[test]
+fn a_designation_of_another_standby_behind_an_accepted_transfer_resumes_it_before_the_withdrawal() {
+    use crate::failover::report::{ExitStatus, Resume};
+    let volume = warm();
+    let store = volume.0.clone();
+    let before = record_of(&store);
+    let mut renamed = false;
+    let left = requested_with(
+        (volume, transfer_request, at_open),
+        Answer::Commit,
+        Built::BOTH,
+        super::roll_tests::deadline(),
+        |_| {},
+        |_| {
+            if !renamed && last_bound() == Some(Binding::Accept) {
+                crate::failover::takeover::tests::designate(&store, Some(other_standby()));
+                renamed = true;
+            }
+        },
+    );
+    assert!(renamed, "the transfer was accepted");
+    assert_eq!(
+        left.exit,
+        Exit::Stopped,
+        "the tenure kept serving to the stop"
+    );
+    let resumed = left.resumed.expect("the exit resumed in place");
+    assert!(
+        matches!(resumed, Resume::Store | Resume::Standby),
+        "{resumed:?}"
+    );
+    assert_eq!(left.status, Some(ExitStatus::Resumed(resumed)));
+    assert!(left.admission_open && left.commands_after.is_none());
+    assert_eq!(
+        (left.record.owner, left.record.attempts, left.record.standby),
+        (before.owner, before.attempts + 1, Some(other_standby()))
+    );
 }
 
 /// REQUEST-START: an accepted request keeps the cap in force at its acceptance. A later
@@ -2391,6 +2507,33 @@ fn a_request_with_no_capture_policy_resumes_cut_before_any_drain() {
         assert_eq!(left.record.attempts, before.attempts + 1);
         assert_eq!(left.exit, Exit::Stopped);
     }
+}
+
+#[test]
+fn a_second_copy_of_an_accepted_restart_under_a_new_sequence_binds_repeat_and_one_exit_runs() {
+    let before = record_of(&warm().0);
+    let mut copies = 0;
+    let left = requested_with(
+        (warm(), restart_request, at_open),
+        Answer::Commit,
+        Built::BOTH,
+        super::roll_tests::deadline(),
+        |_| {},
+        |slot| {
+            let duties = slot.as_mut().unwrap();
+            if copies == 0 && duties.planned_state().is_some() {
+                let record = *duties.read.as_ref().unwrap().value();
+                let deadline = NonZeroU32::new(u32::MAX).unwrap();
+                duties.deliver(&copied(&record, Kind::Restart, (1, 2), deadline));
+                copies += 1;
+            }
+        },
+    );
+    assert_eq!(copies, 1);
+    assert_eq!(bindings(), [Binding::Accept, Binding::Repeat]);
+    assert_eq!(super::roll_tests::starts(), 1);
+    assert_eq!(left.exit, Exit::Rerun(crate::host::Rerun::Planned));
+    assert_eq!(left.record.attempts, before.attempts + 1);
 }
 
 /// The accepted request delivered again while its own drain runs binds `Repeat`: one machine starts, one transfer
@@ -3700,6 +3843,7 @@ fn an_attach_end_between_the_transfer_s_two_requests_names_the_ended_target_and_
     use crate::failover::reconcile::{ReconcileError, Reconciler};
     use crate::failover::records::{EventKind, Record, VolumeState};
     use crate::failover::restart::{Check, Local};
+    use crate::failover::standbys::Zone;
     use crate::failover::takeover::tests::{b_host, c_host, designate};
     use crate::host::recover::Recovery;
     use crate::host::{Refusal, recover_tests::Identity};
@@ -3766,7 +3910,7 @@ fn an_attach_end_between_the_transfer_s_two_requests_names_the_ended_target_and_
         let mut reclaim = Reconciler::new(crate::storage::store_tests::client(&store));
         assert_eq!(
             reclaim
-                .detachable(&record_of(&store), volume.volume, c_host(), &[])
+                .detachable(Zone(1), &record_of(&store), volume.volume, c_host(), &[])
                 .map(drop),
             Err(ReconcileError::Conflict),
             "{label}"

@@ -14,6 +14,23 @@ use super::run;
 use crate::heap::limited;
 use crate::json::{self, Object, Value};
 
+#[cfg(target_os = "linux")]
+pub(super) fn replied(refusals: &[super::credit::Refused]) -> (usize, Option<Vec<String>>) {
+    use super::contained::{child_document, child_value};
+    let rows = super::credit::reply_rows(refusals);
+    let printed = json::line(&child_document(Ok(rows)));
+    let value = child_value(&"judging".into(), 0, printed.as_bytes()).unwrap();
+    let codes = super::ingest::codes_of(&value);
+    let codes = codes.map(|codes| codes.iter().map(ToString::to_string).collect());
+    (printed.len(), codes)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn listed_bytes(refusals: &[super::credit::Refused]) -> usize {
+    let row = |refused: &super::credit::Refused| json::line(&refused.row()).len();
+    refusals.iter().map(row).sum()
+}
+
 pub(super) static DOCUMENT: LazyLock<Value> =
     LazyLock::new(|| json::parse(include_str!("gate_recorded.json")).unwrap());
 
@@ -125,7 +142,7 @@ pub(super) fn padded(document: &str) -> String {
 /// `FIFO_WAIT` bounds a case's wait for the outcome of a read whose path holds a FIFO.
 const FIFO_WAIT: Duration = Duration::from_secs(20);
 
-pub(super) fn fifo_at(path: &Path) {
+pub(crate) fn fifo_at(path: &Path) {
     let name = CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");
     // SAFETY: `name` is a NUL-terminated path that lives for the call.
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
@@ -133,7 +150,7 @@ pub(super) fn fifo_at(path: &Path) {
 
 /// `unwaited` runs `read` on a worker thread and panics if the worker fails to send the result
 /// of `read` within [`FIFO_WAIT`].
-pub(super) fn unwaited<T: Send + 'static>(
+pub(crate) fn unwaited<T: Send + 'static>(
     fifo: &Path,
     read: impl FnOnce() -> T + Send + 'static,
 ) -> T {
