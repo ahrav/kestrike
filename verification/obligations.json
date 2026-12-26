@@ -18996,6 +18996,26 @@
       "reference": "publishing-restart-cycles-check-the-acknowledged-objects, whose controls the workspace lane runs; checkpoint-publication-reserved-quarantined; takeover-history-preserves-the-retained-set; the seeds' choices start from m ^ (m >> 31) with its low bit set, for the wrapping product m = (seed ^ 0x9e3779b97f4a7c15) * 0xbf58476d1ce4e5b9, and each draw advances an xorshift64 step (13, 7, 17) and returns state % below, so a change to it changes the printed identities"
     },
     {
+      "id": "put-admitting-owner-starts-only-over-maintained-storage",
+      "property": "a PUT-admitting owner starts only where a maintenance call returns its storage's retired slots",
+      "transition": "net::owner::Owner::start over the default fixture storage with its watermarks and with none, under eight configurations: PUTs with funded work, PUTs with zero work and no declared caller, PUTs with zero work and a declared caller, PUTs with funded work and a declared caller, and an owner with no PUTs, each over the storage or the storages where its row differs; the same start under a maintenance work of one step, a batch of one, a GET reserve of zero and a table of seven request slots, each over the storage with no watermarks or under zero work; one owner under each of three configurations that invalidates its one object and takes 400 turns; and a composed host tenure over the warm fixture volume that fills and invalidates one key after another until 192 slots retired or 15,000 turns passed, once under the fixture's watermarks and once under an owner whose declared caller makes no maintenance call",
+      "invariant": "the start refuses NoWatermarks for put.puts > 0 over a storage whose volume names no maintenance watermarks, under each maintenance configuration, and NoMaintainer for put.puts > 0 with maintain_work at zero and caller_maintains false; an owner with no PUTs starts over either storage and at zero work, and an owner with PUTs and zero work starts under a declared caller; both refusals stand behind Maintenance and ahead of Batch, and GetReserve and Capacity keep their places ahead of them; each refusal returns the bundle, from which an owner with no PUTs starts, with the engine budget and the storage's domain report unchanged; behind a start over watermarks with funded work the owner's turns return the slot an INVALIDATE retired, and a composed tenure retires three slots for each slot of its pool with fewer than half the pool's slots retired at once and more than half free at its end; an owner that the planted start admits over a storage with no watermarks has each of its 400 maintenance calls refused NotConfigured and keeps the slot retired, an owner it admits at zero work makes no call and keeps the slot retired, and a tenure whose declared caller makes no call ends its turns with fewer retirements than its pool has slots and no free slot",
+      "job": "workspace",
+      "tests": [
+        "net::owner_start_maintenance_tests::an_owner_with_puts_refuses_storage_without_watermarks_and_zero_work_without_a_declared_caller",
+        "net::owner_start_maintenance_tests::the_maintenance_checks_run_behind_the_maintenance_minimum_and_ahead_of_the_batch",
+        "net::owner_start_maintenance_tests::the_turns_return_a_retired_slot_under_watermarks_and_funded_work_and_none_behind_the_planted_start",
+        "host::duties::step_tests::slot_return_tests::a_tenure_under_fill_load_returns_each_retired_slot_and_one_that_is_never_maintained_runs_out_of_slots"
+      ],
+      "controls": [
+        {
+          "test": "net::owner_start_maintenance_tests::negative_control_a_start_without_the_maintenance_checks_fails_the_rows_at_the_storage_without_watermarks",
+          "violation": "PUTs, no watermarks: Ok(())"
+        }
+      ],
+      "reference": "each row's refusal or start written beside its configuration; the shared start helper, which starts an owner with no PUTs over the returned bundle and compares the engine budget and the domain report; the pool ledger's retired and free slots read behind the turns; and the owner report's maintenance counts. The control plants a start that takes every owner with PUTs as watermarked and maintained, and the rows fail at their first row, an owner with PUTs over the storage with no watermarks"
+    },
+    {
       "id": "put-authority-then-ready-before-input",
       "property": "P-N-111",
       "transition": "client Begin, Authority, Prepare, Ready",
