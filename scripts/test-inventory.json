@@ -7528,6 +7528,7 @@
             "storage::volume::warm::apart_sim_tests::a_parked_expiry_settles_its_unit_apart_when_service_retired_the_park_first",
             "storage::volume::warm::apart_sim_tests::a_right_held_invalidated_object_leaves_the_allowance_once_its_block_is_durable",
             "storage::volume::warm::apart_sim_tests::a_right_held_move_between_the_sweeps_selection_and_its_commit_leaves_the_expiry_its_room",
+            "storage::volume::warm::apart_sim_tests::a_right_held_move_under_the_sweeps_selection_leaves_a_victim_of_three_units_its_room",
             "storage::volume::warm::apart_sim_tests::a_right_held_object_of_several_extents_moves_its_units_once_and_returns_them_extent_by_extent",
             "storage::volume::warm::apart_sim_tests::a_right_held_object_past_the_bound_stays_on_the_allowance_until_the_charge_apart_has_room",
             "storage::volume::warm::apart_sim_tests::an_expiry_removal_keeps_its_unit_until_its_block_is_durable_and_refuses_no_fill_meanwhile",

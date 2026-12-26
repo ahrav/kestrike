@@ -12,7 +12,7 @@ use super::super::super::release::PLANT_RETURN_HELD;
 use super::super::super::test_platform::TestPlatform;
 use super::super::super::volume_fixture::{Device, arena_with};
 use super::super::super::writable::{FillReserveError, WritableFill};
-use super::super::super::{EXTENT_PAYLOAD, Storage};
+use super::super::super::{EXTENT_PAYLOAD, IO_UNIT, Storage};
 use super::super::config::VolumeWatermarks;
 use super::sim_tests::{sequence_storage, storage_changed, storage_with, tenure};
 use super::suffix_sim_tests::{expiring, fail_first_write, publish, settle};
@@ -375,6 +375,72 @@ fn a_right_held_move_between_the_sweeps_selection_and_its_commit_leaves_the_expi
     );
     let fill = reserved(storage, &key(11), &[11; 40]).expect("no fill is refused at T = 2");
     complete(storage, &mut dev, 11, fill);
+    drop(leases);
+}
+
+#[test]
+fn a_right_held_move_under_the_sweeps_selection_leaves_a_victim_of_three_units_its_room() {
+    use super::super::super::evict::INTERPOSE_BEFORE_COMMIT;
+    use super::super::super::publication_tests::filled;
+    let storage: &'static Storage<TestPlatform> = Box::leak(Box::new(storage_changed(|config| {
+        config.body_cap = 2 * IO_UNIT;
+        config.volume.maintenance = Some(VolumeWatermarks {
+            low_units: config.volume.reserve_units + 3,
+            ..marks(3, 4, 1)
+        });
+    })));
+    assert_eq!(
+        storage.live_pool().unwrap().image.largest_units,
+        3,
+        "premise: the largest charge is three units"
+    );
+    let buffers = Box::leak(Box::new(arena_with(4, 9)));
+    let mut dev = tenure(storage, buffers, 16);
+    let leases = [1, 2].map(|n| publish(storage, &mut dev, &key(n), &[n; 40]).unwrap());
+    let before = charges(storage).2;
+    let fill = filled(storage, &mut dev, &key(3), &[3; 2 * IO_UNIT]);
+    drop(
+        fill.publish(&mut dev.volume, SECOND, TRIES, &mut budget())
+            .unwrap(),
+    );
+    settle(storage, &mut dev.volume, &dev.control);
+    serve(storage);
+    storage.platform.ticks(&[Some(SECOND)]);
+    let free = charges(storage).2;
+    assert_eq!(
+        before - free,
+        3,
+        "premise: the expired resident holds three units"
+    );
+    for n in 1..=2 {
+        let mut budget = WorkBudget::new(1 << 20);
+        storage.invalidate(&key(n), 4, &mut budget).unwrap();
+    }
+    settle(storage, &mut dev.volume, &dev.control);
+    assert_eq!(
+        charges(storage),
+        (2, 0, free),
+        "premise: both leased objects of one unit stand on T behind durable removals, unserviced"
+    );
+    SCENE.with(|scene| scene.set(Some(storage)));
+    INTERPOSE_BEFORE_COMMIT
+        .with(|hook| hook.set(Some(|| serve(SCENE.with(std::cell::Cell::get).unwrap()))));
+    let (commit, at_bound) = sweep(storage);
+    let Some(Commit::Evicted { victim, .. }) = commit else {
+        panic!("the sweep removes the expired resident: {commit:?}")
+    };
+    let mut access = storage.live_pool().unwrap().lock().unwrap();
+    let expired_apart = access.tables().is_apart(victim.slot_index());
+    access.release();
+    assert!(
+        expired_apart && !at_bound,
+        "the victim's three units stand apart: under its selection service moved one unit and kept S = 4 a largest charge"
+    );
+    assert_eq!(
+        charges(storage),
+        (1, 4, free),
+        "one leased object moved, the other stays on T, and the victim's three units fill S"
+    );
     drop(leases);
 }
 
