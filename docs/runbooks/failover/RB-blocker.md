@@ -147,7 +147,8 @@ status), in either case built from the same process's recovery status for this v
   `0x8005`, this build's sealed encoding, or cannot read is never served: step M1 holds it with the volume
   retained and escalates it, and [RB-retirement](RB-retirement.md) takes no exit B for it. State `VolumeImpaired`:
   open [RB-hold-device](RB-hold-device.md#an-impaired-volume). State `ReplacementHeld`: open
-  [RB-correlated-hold](RB-correlated-hold.md). State `LossUnconfirmed`: the active volume reads lost and the loop
+  [RB-correlated-hold](RB-correlated-hold.md). State `NamedElsewhere`: open the row `volume-named-elsewhere` of
+  the ownership guide ([RB-route-ownership](RB-route-ownership.md)). State `LossUnconfirmed`: the active volume reads lost and the loop
   has not confirmed the loss, beside another impaired or lost volume before its confirmation, or alone in a view
   that is incomplete on the tick, whose run of complete views is below the loss run, or on a tick that left a
   shard of the zone unread (`assess` in `failover/zone_loop/plan.rs`; the state is
@@ -162,7 +163,7 @@ status), in either case built from the same process's recovery status for this v
   `status.json`, read the next documents, and escalate to `{escalation_owner}` with them when the blocker stays.
   A row whose `state` read `LossUnconfirmed` and reads another state in the next document goes by that state and
   its blocker, first match. A state with
-  a branch of this Deviation (`RetirementRequested`, `VolumeImpaired`, `ReplacementHeld`) takes that branch.
+  a branch of this Deviation (`RetirementRequested`, `VolumeImpaired`, `ReplacementHeld`, `NamedElsewhere`) takes that branch.
   `StandbyUnknown` or `NoCandidate` under the blocker `LossUnconfirmed` takes the case of that blocker above. A
   row of any other state whose `class` still reads `Blocked` goes on through steps 2 and 3.
   `Replacing`: open [RB-correlated-hold at step A1](RB-correlated-hold.md#step-a1-watch-the-replacement).
