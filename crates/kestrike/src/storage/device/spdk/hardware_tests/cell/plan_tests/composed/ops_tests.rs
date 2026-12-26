@@ -392,7 +392,7 @@ fn a_replace_is_a_fill_of_version_two_or_more_and_each_refusal_is_counted_by_its
 }
 
 #[test]
-fn a_hit_of_an_older_version_than_the_last_replace_acknowledged_ahead_of_its_get_ends_mismatched() {
+fn a_hit_of_an_older_version_than_the_key_s_last_acknowledged_write_ends_mismatched() {
     let get = |key: u64| row(Op::Get, key, 1);
     let rows = [
         fill(0, 7),
@@ -403,9 +403,16 @@ fn a_hit_of_an_older_version_than_the_last_replace_acknowledged_ahead_of_its_get
         get(2),
         fill(3, 8),
         get(3),
+        fill(4, 7),
+        fill(4, 1),
+        get(4),
+        fill(5, 7),
+        get(5),
+        fill(5, 1),
     ];
     let hit: &[Answer] = &[Answer::Later(1, Outcome::Hit)];
-    let answers: [(u64, &[Answer]); 4] = [
+    let acked = Answer::Now(Outcome::Acked);
+    let answers: [(u64, &[Answer]); 6] = [
         (0, &[Answer::Now(Outcome::Acked), hit[0], hit[0]]),
         (1, hit),
         (
@@ -413,8 +420,17 @@ fn a_hit_of_an_older_version_than_the_last_replace_acknowledged_ahead_of_its_get
             &[Answer::Now(Outcome::Refused), Answer::Now(Outcome::Hit)],
         ),
         (3, &[Answer::Later(3, Outcome::Acked), hit[0]]),
+        (4, &[acked, acked, hit[0]]),
+        (5, &[acked, Answer::Later(3, Outcome::Hit), acked]),
     ];
-    let reported = [(0, vec![1, 7]), (1, vec![1]), (2, vec![1]), (3, vec![1])];
+    let reported = [
+        (0, vec![1, 7]),
+        (1, vec![1]),
+        (2, vec![1]),
+        (3, vec![1]),
+        (4, vec![1]),
+        (5, vec![1]),
+    ];
     REPORTED.set(
         reported
             .into_iter()
@@ -446,6 +462,16 @@ fn a_hit_of_an_older_version_than_the_last_replace_acknowledged_ahead_of_its_get
         [Outcome::Hit],
         "a get started ahead of the replace's acknowledgment"
     );
+    assert_eq!(
+        gets(4),
+        [Outcome::Hit],
+        "behind a fill of version 1 that follows the replace"
+    );
+    assert_eq!(
+        gets(5),
+        [Outcome::Hit],
+        "a fill of version 1 acknowledged while the get is in flight"
+    );
     let ended = ran.tally.ended[Word::Get as usize];
     let count = |outcome: Outcome| {
         ended[super::ops::OUTCOMES
@@ -453,12 +479,12 @@ fn a_hit_of_an_older_version_than_the_last_replace_acknowledged_ahead_of_its_get
             .position(|&of| of == outcome)
             .unwrap()]
     };
-    assert_eq!((count(Outcome::Hit), count(Outcome::Mismatched)), (4, 1));
+    assert_eq!((count(Outcome::Hit), count(Outcome::Mismatched)), (6, 1));
 
     let silent = looped(&rows, &answers, false);
     assert_eq!(silent.ran.as_ref().err(), None);
     let hits = silent.tally.ended[Word::Get as usize][0];
-    assert_eq!(hits, 5, "a hit with no reported version stays a hit");
+    assert_eq!(hits, 7, "a hit with no reported version stays a hit");
 }
 
 #[test]

@@ -258,7 +258,8 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         self.versions.extend(self.ops.hit_versions());
         let at = (self.versions.iter()).position(|&(id, _)| id == flight.id);
         let reported = at.map(|at| self.versions.swap_remove(at).1);
-        reported.is_some_and(|version| version < flight.floor)
+        let last = self.replaced.get(&flight.request.key).copied().unwrap_or(0);
+        reported.is_some_and(|version| version < flight.floor.min(last))
     }
 
     fn handed(&mut self, flight: Flight, outcome: Outcome, started: bool) -> Option<Outcome> {
@@ -270,9 +271,14 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             (Word::Get, Outcome::Hit) if self.older(&flight) => Outcome::Mismatched,
             _ => outcome,
         };
-        if (word, outcome) == (Word::Replace, Outcome::Acked) {
-            let last = self.replaced.entry(request.key).or_default();
-            *last = (*last).max(request.version);
+        match (word, outcome) {
+            (Word::Replace, Outcome::Acked) => {
+                self.replaced.insert(request.key, request.version);
+            }
+            (Word::Fill, Outcome::Acked) => {
+                self.replaced.remove(&request.key);
+            }
+            _ => {}
         }
         if outcome == Outcome::Refused {
             let cause = match (revoked, started) {

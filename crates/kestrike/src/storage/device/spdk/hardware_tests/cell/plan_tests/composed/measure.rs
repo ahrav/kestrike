@@ -12,10 +12,10 @@ use super::cell::device::{Bound, Spdk};
 use super::cell::inputs::Inputs;
 use super::cell::measure::{
     Admitted, Claim, Concluded, Device, Kind, MARK_PAUSE, Standing, Tenures, Untenured,
-    admitted_alone, approved, begun, bind, clock_us, collides, concluded, device, ebs,
-    finished_held, generator, guarded, hugepaged, inside, kind_gate, load_of, mark_written, parted,
-    published_pinned, queued, regular, release, runnable, sealing_inputs, settled, shed,
-    shown_attribute, stopped_in, tenures, timely, unwound,
+    admitted_alone, approved, begun, bind, clock_us, collides, concluded, device_of, ebs,
+    finished_held, free_pages_of, generator, guarded, hugepaged, inside, kind_gate, load_of,
+    mark_written, parted, published_pinned, queued, regular, release, runnable, sealing_inputs,
+    settled, shed, stopped_in, tenures, timely, unwound,
 };
 use super::cell::owner::{Cpus, Cut, cpus, startable};
 use super::cell::phases::{self, Plan, Stretch};
@@ -86,9 +86,10 @@ history where the storage's suffix is required and closed, as behind a warm open
 publication otherwise. A fill or a replace that ends in error behind an accepted invalidation of its key counts
 as refused with the cause revoked; a failed write of such a fill reads the same. An invalidation counts as
 accepted where its start stays in flight or is acknowledged; one whose start ends in error revokes nothing.
-A get that completes as a hit at an older version than the last replace of its key that was acknowledged
-ahead of the get's start ends mismatched: it is a mismatched row of the samples and counts under get and
-mismatched, and it is a hit of no measure.
+A get that completes as a hit at an older version than its key's last acknowledged write ends mismatched: it
+is a mismatched row of the samples and counts under get and mismatched, and it is a hit of no measure. The
+last write is the key's last acknowledged fill or replace, read at the get's start and again at its end, and
+the lower version of the two readings is the one the hit is held to.
 An invalidation's absence lookup is taken at its preparation, outside its row's span, and the row of a refused
 start includes the second ask.
 cell-samples and cell-record hold what the cell's measure command writes. The samples hold gets and fills
@@ -183,10 +184,7 @@ fn composed_at(state: &Path, path: &Path) -> bool {
 }
 
 fn free_pages(count: &Path) -> Option<u64> {
-    let count = shown_attribute(Path::new("/sys"), count)?;
-    let canonical = count == "0" || !count.starts_with('0');
-    let digits = !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit());
-    (canonical && digits).then(|| count.parse().ok()).flatten()
+    free_pages_of(Path::new("/sys"), count)
 }
 
 pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
@@ -505,7 +503,12 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
         return usage(&reason);
     }
     let (cycle, Admitted { device, lock, left }) = match admitted_alone(&inputs.base(), 0, |lock| {
-        device(&inputs.base(), &*binder, lock)
+        device_of(
+            &inputs.base(),
+            inputs.admitted_serial.as_deref(),
+            &*binder,
+            lock,
+        )
     }) {
         Ok(admitted) => admitted,
         Err(reason) => return usage(&reason),

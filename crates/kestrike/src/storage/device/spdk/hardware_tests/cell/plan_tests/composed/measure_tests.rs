@@ -562,3 +562,25 @@ fn the_usage_text_names_the_case_s_path_the_member_s_keys_and_the_budget_s_range
         assert!(USAGE.contains(stated), "{stated}");
     }
 }
+
+#[test]
+fn the_composed_measure_probes_with_the_admitted_serial_and_reads_sysfs_counts_as_the_cell_does() {
+    let source = include_str!("measure.rs");
+    let tokens = crate::oracle::guard_tests::tokens(source).concat();
+    let probe = "device_of(&inputs.base(),inputs.admitted_serial.as_deref(),&*binder,lock,)";
+    assert_eq!(
+        tokens.matches(probe).count(),
+        1,
+        "the probe is given the serial"
+    );
+    assert_eq!(tokens.matches("device(&inputs.base()").count(), 0);
+    let count = "fnfree_pages(count:&Path)->Option<u64>{free_pages_of(Path::new(\"\"),count)}";
+    assert_eq!(
+        source
+            .matches("free_pages_of(Path::new(\"/sys\"), count)")
+            .count(),
+        1
+    );
+    assert_eq!(tokens.matches(count).count(), 1, "the count's reader");
+    assert_eq!(tokens.matches("shown_attribute").count(), 0);
+}
