@@ -3418,14 +3418,14 @@ fn a_run_refused_ahead_of_its_phases_states_a_held_gate_behind_its_refusal_once(
 }
 
 #[test]
-fn a_gate_whose_worker_fails_to_start_returns_while_a_peer_holds_go_and_leaves_go_open() {
+fn a_gate_whose_first_thread_fails_to_start_returns_while_a_peer_holds_go_and_leaves_go_open() {
     if let Err(premise) = super::tools_tests::filter_premise(HELD) {
         eprintln!("skipped: {premise}");
         return;
     }
     let case = concat!(
         "storage::device::spdk::hardware_tests::cell::phases_tests::",
-        "a_gate_whose_worker_fails_to_start_returns_while_a_peer_holds_go_and_leaves_go_open",
+        "a_gate_whose_first_thread_fails_to_start_returns_while_a_peer_holds_go_and_leaves_go_open",
     );
     crate::exact_child::run(case, Duration::from_secs(120), || {
         let (go, release) = std::io::pipe().unwrap();
