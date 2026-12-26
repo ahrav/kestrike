@@ -1087,9 +1087,10 @@ is not 64 lowercase hexadecimal digits reads
 name and the condition it refuses, as
 `refused: MissingKey(Host(12)): host 12 lacks a report key or a request key`.
 
-A shard's `layout` holds the `units`, `slots`, `slot_units` and `entries`
-of its owner's plan, which `kestrike-inspect plan` prints on its line
-`layout` for the owner's `volume_bytes`, `keys_max` and `object_bytes`.
+A shard's `layout` is the layout of the shard's volumes: the `units`,
+`slots`, `slot_units` and `entries` of its owner's plan, which
+`kestrike-inspect plan` prints on its line `layout` for the owner's
+`volume_bytes`, `keys_max` and `object_bytes`.
 
 `host_roles_max` is the most roles one host holds, its owned shards and its
 standby entries together. Each role is a process with a dataplane network

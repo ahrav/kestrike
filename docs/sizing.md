@@ -166,6 +166,19 @@ distinct keys: whoever creates a shard needs that figure first.
 [The failover runbooks](runbooks/failover/README.md) hold the operator's
 steps for both.
 
+## What a zone cannot do
+
+- Serve a service as one cache: a client process reaches one owner, and the
+  service places each key.
+- Hold an object above 253,952 bytes with its metadata, whatever the count
+  of owners.
+- Rest more objects on a larger volume once the keys bind.
+- Record more than 1,027 delta blocks of changes in one tenure, which ends
+  by a roll only where the shard record names a standby.
+- Release an invalidated key's entry: coverage never shrinks, and a
+  saturated page refuses its keys for the shard's life.
+- Move a shard to a standby or replace a volume in a default build.
+
 ## A worked example
 
 For 200,000,000 objects of 20,000 bytes: an owner on 20 GiB rests 915,344 of
