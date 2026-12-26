@@ -18,6 +18,8 @@
 //! `ServingAuthority::new` and `Client::bump`.
 //!
 //! The name rule checks references in the listed forms; the visibility rule checks declared visibility.
+//! A passing run means the name rule finds zero matches and each declaration listed in [`ENTRIES`] has
+//! `pub(crate)` visibility. Review judges whether every ungated composition is closed.
 //!
 //! Each later entry point in an owner sequence requires `pub(crate)` visibility and a row in [`ENTRIES`].
 
