@@ -4778,7 +4778,9 @@ that Ninja starts, is ended by its starter. A signal that reaches the script alo
 step behind the first trap runs, the clone, the
 copy into PREFIX or `record`, takes effect when that step ends; behind a copy that ended whole
 and wrote `build.txt`, `install.sh record PREFIX` writes the lineage where `record`'s own checks
-pass, as the end of this section states. `build` and `record` remove the scratch tree and
+pass, as the end of this section states. The copy into PREFIX, with the two files `build` writes
+under it, runs with HUP, INT and TERM ignored, so a signal of the script's process group, as a
+terminal sends, ends the script behind a copy that ended whole. `build` and `record` remove the scratch tree and
 the scratch directory with HUP, INT and TERM ignored, and `rm` inherits those dispositions, so
 the removal ends whole under the signals of a closing terminal.
 

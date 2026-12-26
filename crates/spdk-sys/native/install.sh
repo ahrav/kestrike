@@ -77,7 +77,8 @@
 # plus the signal's number. A signal that arrives
 # during another step takes effect when that step ends. The removal of the
 # scratch tree, and of the scratch directory of `record`, runs with HUP, INT
-# and TERM ignored.
+# and TERM ignored. The copy into PREFIX ignores HUP, INT and TERM so those
+# signals cannot leave a partial copy.
 #
 # `record` rewrites the lineage of the install record the install selects,
 # src/generated/installs/<target>-<core>[-asan], whose target line must equal
@@ -433,11 +434,11 @@ build() {
       kill -s TERM -- "-$group" 2>/dev/null || :
       kill -s CONT -- "-$group" 2>/dev/null || :
       for _ in {1..50}; do
-        kill -s 0 -- "-$group" 2>/dev/null || { group=; break; }
+        kill -s 0 -- "-$group" 2>/dev/null || break
         sleep 0.1
       done
-      [ -z "$group" ] || ! kill -s 0 -- "-$group" 2>/dev/null || kill -s KILL -- "-$group" 2>/dev/null || :
-      wait 2>/dev/null || :
+      ! kill -s 0 -- "-$group" 2>/dev/null || kill -s KILL -- "-$group" 2>/dev/null || :
+      wait "$group" 2>/dev/null || :
     fi
     rm -rf "$tree" || :
     [ -z "$stopped" ] || echo "install.sh: the signal $stopped stops the build" >&2 || :' EXIT
@@ -467,6 +468,8 @@ build() {
   [ "$status" -eq 0 ] || exit "$status"
   group=
   (
+    # `cp`, `measure` and each other command of the copy inherit the ignored dispositions of HUP, INT and TERM.
+    trap "" HUP INT TERM
     # The copy keeps the mode of each staged entry, and under a default ACL of the scratch directory `make
     # install` can stage an entry that its group can write. The read covers the entries below `stage`, the
     # set the copy takes. `stage` and the directories above it, which `mkdir -p` made under that ACL, stay in

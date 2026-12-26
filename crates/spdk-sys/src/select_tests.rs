@@ -2155,8 +2155,9 @@ fn built_as(root: &Path, dir: &Path, prefix: &Path, midr: Option<&[u8]>, start: 
     built_under(root, dir, prefix, midr, start, "")
 }
 
-/// `env --default-signal` resets the dispositions named by a nonempty `signals`, so Bash can trap signals
-/// the test process ignores.
+/// With a nonempty `signals`, `setsid` makes the shell the leader of a process group, and
+/// `env --default-signal` resets the dispositions `signals` names, so Bash can trap signals the test
+/// process ignores.
 fn built_under(
     root: &Path,
     dir: &Path,
@@ -2183,7 +2184,7 @@ fn built_under(
     }
     std::os::unix::fs::symlink(dir, &words).unwrap();
     let text = r#"source "$0" normalize && MIDR_EL1=$1 && build "$2""#;
-    let through = r#"exec env "--default-signal=$0" bash "$@""#;
+    let through = r#"exec setsid --wait env "--default-signal=$0" bash "$@""#;
     let mut command = bash(&stub);
     if signals.is_empty() {
         command.args(["-c", text]);
@@ -4231,31 +4232,87 @@ fn a_signal_of_the_shell_that_runs_the_build_ends_the_job_and_installs_nothing()
 fn a_step_of_the_build_s_job_that_fails_behind_a_staged_entry_ends_the_build_at_its_status() {
     let tree = Tree::new("install-failed-step");
     let root = &tree.0;
-    let (stub, dir) = (root.join("stub"), root.join("case"));
-    let prefix = dir.join("prefix");
-    for made in [&stub, &prefix] {
-        std::fs::create_dir_all(made).unwrap();
-    }
+    let (stub, startup) = (root.join("stub"), root.join("startup"));
+    std::fs::create_dir(&stub).unwrap();
+    std::fs::write(&startup, "declare -i group\nsleep 20 > /dev/null 2>&1 &\n").unwrap();
     let staging = "find \"$stage\" -type f -printf '%f\\n' > \"$TMPDIR/words/staged\"\nexit 7\n";
     build_stubs(
         &stub,
         HONORING_CONFIGURE,
         &std::format!("{HONORING_MAKE}{staging}"),
     );
-    let built = built_at(root, &dir, &prefix, None);
+    let under: [&[(&str, &OsStr)]; 2] = [&[], &[("BASH_ENV", startup.as_os_str())]];
+    for (case, variables) in ["plain", "integer"].into_iter().zip(under) {
+        let dir = root.join(case);
+        let prefix = dir.join("prefix");
+        std::fs::create_dir_all(&prefix).unwrap();
+        let began = std::time::Instant::now();
+        let start = Start {
+            variables,
+            ..Start::plain()
+        };
+        let built = built_under(root, &dir, &prefix, None, &start, "TERM");
+        let took = began.elapsed();
+        if unlisted(root, &built.stderr) {
+            return;
+        }
+        assert_eq!(
+            read_if_present(&dir.join("staged")).as_deref(),
+            Some("libspdk_stub.a\n"),
+            "{case}: the failing step staged no archive: {}",
+            built.stderr
+        );
+        assert_eq!(built.code, Some(7), "{case}: {}", built.stderr);
+        assert!(
+            took < std::time::Duration::from_secs(10),
+            "{case}: the build ended {took:?} behind its start, behind a child of the startup file"
+        );
+        assert!(
+            entries(&prefix).is_empty(),
+            "{case}: PREFIX holds an entry of a build whose job failed"
+        );
+        let left = scratch_left(root);
+        assert!(left.is_empty(), "{case}: the scratch root holds {left:?}");
+    }
+}
+
+#[test]
+fn an_interrupt_of_the_build_s_process_group_at_the_copy_ends_the_build_behind_a_whole_copy() {
+    let tree = Tree::new("install-copy-interrupt");
+    let root = &tree.0;
+    let (stub, dir) = (root.join("stub"), root.join("case"));
+    for made in [&stub, &dir] {
+        std::fs::create_dir(made).unwrap();
+    }
+    build_stubs(&stub, HONORING_CONFIGURE, HONORING_MAKE);
+    let interrupt = "if [ \"${1:-}\" = -a ]; then\n\
+        up() { sed -n 's/^PPid:[[:space:]]*//p' \"/proc/$1/status\"; }\n\
+        shell=$PPID\n\
+        while [ \"$(cat \"/proc/$(up \"$shell\")/comm\")\" = bash ]; do shell=$(up \"$shell\"); done\n\
+        read -r _ _ _ _ group _ < \"/proc/$shell/stat\"\n\
+        [ \"$group\" = \"$shell\" ] || exit 99\n\
+        printf 'cp\\n' >> \"$TMPDIR/words/copies\"\n\
+        kill -s INT -- \"-$group\"\nfi\n\
+        PATH=${PATH#*:} exec cp \"$@\"\n";
+    executable(&stub, "cp", interrupt);
+    let (prefix, start) = (dir.join("prefix"), Start::plain());
+    let built = built_under(root, &dir, &prefix, None, &start, "INT");
     if unlisted(root, &built.stderr) {
         return;
     }
+    let line = "install.sh: the signal INT stops the build";
     assert_eq!(
-        read_if_present(&dir.join("staged")).as_deref(),
-        Some("libspdk_stub.a\n"),
-        "the failing step staged no archive: {}",
+        read_if_present(&dir.join("copies")).as_deref(),
+        Some("cp\n"),
+        "the stand-in sent no INT to the shell's group: {}",
         built.stderr
     );
-    assert_eq!(built.code, Some(7), "{}", built.stderr);
+    assert_eq!(built.code, Some(130), "{}", built.stderr);
+    assert!(built.stderr.contains(line), "{}", built.stderr);
     assert!(
-        entries(&prefix).is_empty(),
-        "PREFIX holds an entry of a build whose job failed"
+        prefix.join("lib/libspdk_stub.a").is_file() && built.inputs.is_some(),
+        "PREFIX holds a part of the copy: {}",
+        built.stderr
     );
     let left = scratch_left(root);
     assert!(left.is_empty(), "the scratch root holds {left:?}");
