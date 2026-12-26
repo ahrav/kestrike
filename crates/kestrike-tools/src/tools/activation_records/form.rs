@@ -305,16 +305,16 @@ fn cells(line: &str) -> Result<Vec<&str>, String> {
 /// [`Form::class`] takes each line in order, and an empty line behind the last for the text's
 /// end.
 #[derive(Default)]
-pub(super) struct Form<'a> {
+pub(super) struct Form {
     part: Part,
     /// Whether the line above is empty.
     blank: bool,
     table: Option<Table>,
-    /// The names of the header table's rows.
-    rows: BTreeSet<&'a str>,
+    /// The names of the header table's rows, each in lowercase.
+    rows: BTreeSet<String>,
     steps: u64,
-    /// The labels of the step's items.
-    labels: BTreeSet<&'a str>,
+    /// The labels of the step's items, each in lowercase.
+    labels: BTreeSet<String>,
     open: Vec<Open>,
     /// Whether the open item is an Effect item, which is one line.
     effect: bool,
@@ -322,14 +322,14 @@ pub(super) struct Form<'a> {
     link: bool,
 }
 
-impl<'a> Form<'a> {
+impl Form {
     /// `class` is the class of `line`, the next line of the text.
     ///
     /// # Errors
     ///
     /// `class` returns the construct of the form's table that refuses the line, in words that
     /// follow `line N: `.
-    pub(super) fn class(&mut self, line: &'a str) -> Result<Line<'a>, String> {
+    pub(super) fn class<'a>(&mut self, line: &'a str) -> Result<Line<'a>, String> {
         let class = match self.part {
             Part::Title => self.title(line)?,
             _ if line.is_empty() => self.empty()?,
@@ -346,7 +346,7 @@ impl<'a> Form<'a> {
         (!self.link).then_some(()).ok_or_else(open)
     }
 
-    fn title(&mut self, line: &'a str) -> Result<Line<'a>, String> {
+    fn title<'a>(&mut self, line: &'a str) -> Result<Line<'a>, String> {
         characters(line, false)?;
         let title = line.strip_prefix("# ");
         headed(title.ok_or("a first line that is no `# ` and the runbook's title")?)?;
@@ -355,7 +355,7 @@ impl<'a> Form<'a> {
     }
 
     /// An empty line ends the table above it, and the header table's end opens the lead.
-    fn empty(&mut self) -> Result<Line<'a>, String> {
+    fn empty<'a>(&mut self) -> Result<Line<'a>, String> {
         self.ends_paragraph()?;
         if let Some(table) = self.table.take() {
             if table.lines < 2 {
@@ -368,7 +368,7 @@ impl<'a> Form<'a> {
         Ok(Line::Empty)
     }
 
-    fn filled(&mut self, line: &'a str) -> Result<Line<'a>, String> {
+    fn filled<'a>(&mut self, line: &'a str) -> Result<Line<'a>, String> {
         let tabled = line.starts_with('|') && self.part != Part::Steps;
         // A page reads a line of text behind a table's row as a row of it, and ends the table
         // at an empty line or where another block starts: the form takes the empty line alone.
@@ -396,7 +396,7 @@ impl<'a> Form<'a> {
 
     /// A table's first line is its head, its second its delimiter, and each line behind them a
     /// row of the head's count of cells. The first table is the header table.
-    fn tabled(&mut self, line: &'a str) -> Result<Line<'a>, String> {
+    fn tabled<'a>(&mut self, line: &'a str) -> Result<Line<'a>, String> {
         self.ends_paragraph()?;
         let (cells, header) = (cells(line)?, self.part == Part::Header);
         let Some(table) = &mut self.table else {
@@ -438,11 +438,11 @@ impl<'a> Form<'a> {
             (true, &[name, content]) => {
                 plain(name, "a header row's name")?;
                 // A name stands once, a letter's case set aside: a page shows `revision` beside
-                // `Revision` as two rows of one name.
-                if self.rows.iter().any(|row| row.eq_ignore_ascii_case(name)) {
+                // `Revision` as two rows of one name. The set holds each name in lowercase, so
+                // that one lookup answers.
+                if !self.rows.insert(name.to_ascii_lowercase()) {
                     return Err(format!("a header row's name a second time, `{name}`"));
                 }
-                self.rows.insert(name);
                 if name == REVISION || name == EFFECT {
                     plain(content, "a header row the reader reads")?;
                     return Ok(Line::Table(Some((name, content))));
@@ -458,7 +458,7 @@ impl<'a> Form<'a> {
     }
 
     /// A line that opens with `#` behind line 1 is the heading of the next step.
-    fn heading(&mut self, line: &'a str) -> Result<Line<'a>, String> {
+    fn heading<'a>(&mut self, line: &'a str) -> Result<Line<'a>, String> {
         self.ends_paragraph()?;
         let number = self.steps + 1;
         let lead = format!("### Step {number}: ");
@@ -475,7 +475,7 @@ impl<'a> Form<'a> {
         Ok(Line::Heading(title))
     }
 
-    fn paragraph(&mut self, line: &'a str) -> Result<Line<'a>, String> {
+    fn paragraph<'a>(&mut self, line: &'a str) -> Result<Line<'a>, String> {
         if marker(line)?.is_some() {
             return Err(MARGIN.to_owned());
         }
@@ -486,7 +486,7 @@ impl<'a> Form<'a> {
     /// A line at a step's margin is an item line, `- **Label:** text`, whose label the step
     /// holds once, a letter's case set aside. An Effect item is one line of capitals, digits,
     /// `-`, `,` and blanks.
-    fn item(&mut self, line: &'a str) -> Result<Line<'a>, String> {
+    fn item<'a>(&mut self, line: &'a str) -> Result<Line<'a>, String> {
         self.ends_paragraph()?;
         let named = |(label, text): &(&str, &str)| {
             let lettered = |byte: u8| byte.is_ascii_alphanumeric() || b" -".contains(&byte);
@@ -502,11 +502,9 @@ impl<'a> Form<'a> {
             };
             return Err(construct.to_owned());
         };
-        let again = |item: &&str| item.eq_ignore_ascii_case(label);
-        if self.labels.iter().any(again) {
+        if !self.labels.insert(label.to_ascii_lowercase()) {
             return Err(format!("a label a second time in its step, `{label}`"));
         }
-        self.labels.insert(label);
         self.effect = label == EFFECT_ITEM;
         let worded =
             |byte: u8| byte.is_ascii_uppercase() || byte.is_ascii_digit() || b"-, ".contains(&byte);
@@ -531,7 +529,7 @@ impl<'a> Form<'a> {
     /// blanks, as the rows of a list item and of a further line state. A line of text closes
     /// the items right of the indent it stands at, and a nested marker opens an item of that
     /// indent's item.
-    fn further(&mut self, indent: usize, text: &'a str) -> Result<Line<'a>, String> {
+    fn further<'a>(&mut self, indent: usize, text: &'a str) -> Result<Line<'a>, String> {
         let Some(innermost) = self.open.last().map(|open| open.column) else {
             return Err("a line of a step ahead of its first item".to_owned());
         };
