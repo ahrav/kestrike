@@ -619,7 +619,7 @@ impl NewDir {
     }
 
     pub fn sync_filesystem(&self) -> io::Result<()> {
-        step::call(Step::Sync, || sys::sync_filesystem(&self.held))
+        step::call(Step::SyncFilesystem, || sys::sync_filesystem(&self.held))
     }
 }
 
@@ -1504,7 +1504,7 @@ impl HeldDir {
     /// `sync_filesystem` flushes pending changes on the filesystem
     /// containing the held directory.
     pub fn sync_filesystem(&self) -> io::Result<()> {
-        step::call(Step::Sync, || sys::sync_filesystem(&self.0))
+        step::call(Step::SyncFilesystem, || sys::sync_filesystem(&self.0))
     }
 
     /// `create` makes the file `name` for reading and writing, with

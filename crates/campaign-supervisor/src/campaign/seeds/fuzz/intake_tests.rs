@@ -3768,13 +3768,13 @@ fn a_failed_sync_ahead_of_a_missed_control_s_record_leaves_the_counts_and_the_al
     session!(case, plan, worker, session);
     let control = control(&plan.root);
     crate::step::install(Some(Script {
-        nth: Some((Step::Sync, 0, Outcome::Errno(libc::EIO))),
+        nth: Some((Step::SyncFilesystem, 0, Outcome::Errno(libc::EIO))),
         ..Default::default()
     }));
     let held = session.judged(&control, None);
     let reached = crate::step::install(None).unwrap().reached;
     assert!(matches!(held, Err(Error::Held(_))), "{held:?}");
-    assert_eq!(reached.last(), Some(&Step::Sync), "{reached:?}");
+    assert_eq!(reached.last(), Some(&Step::SyncFilesystem), "{reached:?}");
     let filing = session.filing.lock().unwrap();
     let record = &filing.record;
     assert_eq!((record.control.missed, record.alarm), (0, false));
@@ -3809,7 +3809,7 @@ fn a_failed_sync_of_a_rerun_s_output_holds_its_finding_unpublished_and_uncounted
         let pen = Arc::new(Pen::create(&host.root(), 7, PEN).unwrap());
         let slot = std::sync::Mutex::new(None);
         crate::step::install(Some(Script {
-            nth: failed.map(|sync| (Step::Sync, sync, Outcome::Errno(libc::EIO))),
+            nth: failed.map(|sync| (Step::SyncFilesystem, sync, Outcome::Errno(libc::EIO))),
             ..Default::default()
         }));
         let (base, origin) = (session.base(), session.origin());
@@ -3836,8 +3836,11 @@ fn a_failed_sync_of_a_rerun_s_output_holds_its_finding_unpublished_and_uncounted
         reached.filter(move |(_, reached)| **reached == step)
     };
     let staged = at(Step::Rename).nth(1).expect("the claim's rename").0;
-    let barrier = at(Step::Sync).filter(|(sync, _)| *sync > staged).nth(1);
-    let barrier = barrier.expect("the sync behind the rerun").0;
+    let barriers: Vec<usize> = at(Step::SyncFilesystem).map(|(sync, _)| sync).collect();
+    let [barrier] = barriers[..] else {
+        panic!("one sync of the file system behind the rerun: {reached:?}");
+    };
+    assert!(staged < barrier, "premise: {reached:?}");
     let next = at(Step::Rename).nth(2).expect("the tail's rename").0;
     assert!(barrier < next, "premise: {reached:?}");
     assert!(
@@ -3849,10 +3852,9 @@ fn a_failed_sync_of_a_rerun_s_output_holds_its_finding_unpublished_and_uncounted
         Step::Open,
         "the sync precedes the read of the worker's output: {reached:?}"
     );
-    let syncs = at(Step::Sync).filter(|(sync, _)| *sync < barrier).count();
-    let (held, reached, state, kept) = rerun(Some(syncs));
+    let (held, reached, state, kept) = rerun(Some(0));
     assert!(matches!(held, Err(Error::Held(_))), "{held:?}");
-    assert_eq!(reached.last(), Some(&Step::Sync), "{reached:?}");
+    assert_eq!(reached.last(), Some(&Step::SyncFilesystem), "{reached:?}");
     assert_eq!(state, (false, 0, None));
     assert_eq!(kept, files.map(|(file, _)| file));
 }
