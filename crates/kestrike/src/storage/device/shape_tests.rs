@@ -60,14 +60,28 @@ fn device(kind: Option<DeviceKind>, max_transfer: u32) -> SimDisk {
 #[test]
 fn each_kind_is_granted_its_own_shape_where_the_transfer_holds_its_buffer_and_the_grants_below_it()
 {
-    let grants = [262_144, 131_072, 32_768, 16_384];
-    let by_grant = [EBS, below(131_072), below(32_768), below(16_384)];
+    let grants = [262_144, 258_048, 131_072, 126_976, 32_768, 16_384];
+    let by_grant = [
+        EBS,
+        below(131_072),
+        below(131_072),
+        below(65_536),
+        below(32_768),
+        below(16_384),
+    ];
     for (kind, shapes) in [
         (Some(DeviceKind::Ebs), by_grant),
         (Some(DeviceKind::Hdd), by_grant),
         (
             Some(DeviceKind::Nvme),
-            [NVME, NVME, below(32_768), below(16_384)],
+            [
+                NVME,
+                NVME,
+                NVME,
+                below(65_536),
+                below(32_768),
+                below(16_384),
+            ],
         ),
         (None, by_grant),
     ] {

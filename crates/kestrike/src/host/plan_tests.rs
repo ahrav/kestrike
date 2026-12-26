@@ -21,8 +21,8 @@ use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::fresh::tests::volume_record;
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
-    Ancestry, Host, MAX_ROOT_UNIT, NamedCheckpoint, Reach, ShardRecord, Suffix, VolumeRecord,
-    delta_blocks,
+    Ancestry, CoveragePage, Host, MAX_ROOT_UNIT, NamedCheckpoint, Reach, ShardRecord, Suffix,
+    VolumeRecord, delta_blocks,
 };
 use crate::failover::report::RecoveryStatus;
 use crate::failover::single_reach::tests::{created, single};
@@ -41,7 +41,7 @@ use crate::host::serve::tests::{Wire, inline, unread};
 use crate::host::serve::{Attachment, Endpoint, Served, bring_up, serve};
 use crate::host::{Exit, HostGate};
 use crate::index::KeyHasher;
-use crate::native::SOURCE_PORTS;
+use crate::native::{Burst, EnaPort, PacketMempool, SOURCE_PORTS, Station, Wire as Addressing};
 use crate::net::link::{Faults, LinkEnd, network};
 use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, entries, sourced_client};
 use crate::net::{
@@ -56,7 +56,7 @@ use crate::storage::device::sim::{
 use crate::storage::device::{DeviceAcceptance, assume_label};
 use crate::storage::gate_fixture::{Control, OwnerClock, Strategy, reserving_as};
 use crate::storage::owner_fixture::{set_clock, storage_watched};
-use crate::storage::page_coverage::{Coverage, Interval};
+use crate::storage::page_coverage::{Coverage, ENTRY_LEN};
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::store::Client as StoreClient;
 use crate::storage::store::sim::{MemLog, Shared};
@@ -204,6 +204,13 @@ fn planned_on(config: &Config, kind: DeviceKind) -> Result<Plan, Refused> {
     Plan::of(config, cpus(), Some(&mapped(kind)))
 }
 
+fn direct_hdd() -> NvmeBinding {
+    NvmeBinding {
+        pci: (0x1d0f, 0xcd02),
+        ..mapped(DeviceKind::Hdd)
+    }
+}
+
 fn nvme_facts(capacity: u64) -> AttachFacts {
     let facts = facts_sized(NVME_CD01, capacity / 512);
     let (name, pci) = (String::new, mapped(DeviceKind::Nvme).pci);
@@ -222,7 +229,11 @@ impl Composed {
     }
 
     fn sized(config: &Config, kind: DeviceKind) -> Self {
-        let plan = planned_on(config, kind).expect("the configuration plans");
+        Self::over(config, &mapped(kind))
+    }
+
+    fn over(config: &Config, entry: &NvmeBinding) -> Self {
+        let plan = Plan::of(config, cpus(), Some(entry)).expect("the configuration plans");
         let storage = plan.storage(TestPlatform::heap(4096));
         let storage = storage.expect("the storage initializes");
         let arena = arena_of(&plan);
@@ -293,14 +304,15 @@ fn the_plan_and_the_serving_gate_agree_on_the_shape_of_each_kind() {
         metadata_commands: 1,
         write_join: 0,
     };
-    for (kind, granted, shape) in [
-        (DeviceKind::Ebs, 262_144, ebs),
-        (DeviceKind::Nvme, 131_072, nvme),
-        (DeviceKind::Hdd, 262_144, ebs),
+    for (entry, granted, shape) in [
+        (mapped(DeviceKind::Ebs), 262_144, ebs),
+        (mapped(DeviceKind::Nvme), 131_072, nvme),
+        (mapped(DeviceKind::Hdd), 262_144, ebs),
+        (direct_hdd(), 262_144, ebs),
     ] {
-        let composed = Composed::of(kind);
-        assert_eq!(composed.shape(), shape, "{kind:?}");
-        assert_eq!(composed.admitted(kind, granted), Ok(()), "{kind:?}");
+        let composed = Composed::over(&configured(), &entry);
+        assert_eq!(composed.shape(), shape, "{entry:?}");
+        assert_eq!(composed.admitted(entry.kind, granted), Ok(()), "{entry:?}");
     }
 }
 
@@ -349,15 +361,19 @@ fn a_plan_of_single_reach_charges_no_reservation_command_and_keeps_the_reservati
         limits: ReservationLimits::new(8, commands, 100_000, 200_000).unwrap(),
         ..configured()
     };
-    for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
+    for entry in [
+        mapped(DeviceKind::Nvme),
+        mapped(DeviceKind::Hdd),
+        direct_hdd(),
+    ] {
         for commands in [2, 7] {
-            let plan = planned_on(&reserving(commands), kind);
+            let plan = Plan::of(&reserving(commands), cpus(), Some(&entry));
             let plan = plan.expect("the write share covers the configuration's two clients");
             assert_eq!(plan.peers.len(), 2);
             let arena = plan.dataplane().arena.validate();
             let reports = arena.expect("the arena validates");
             let reports = reports.pool(PoolKind::Reservation).count;
-            assert_eq!(reports, commands, "{kind:?}");
+            assert_eq!(reports, commands, "{entry:?}");
         }
     }
     let shared = planned_on(&reserving(6), DeviceKind::Ebs);
@@ -372,33 +388,33 @@ fn the_vetting_step_refuses_a_record_of_another_reach_than_the_plan_s_ahead_of_i
             "the shard record holds another reach than the plan's: {recorded:?} against {planned:?}"
         ))
     };
-    let direct = NvmeBinding {
-        pci: (0x1d0f, 0xcd02),
-        ..mapped(DeviceKind::Hdd)
-    };
     for (entry, reach) in [
         (None, Reach::Shared),
         (Some(mapped(DeviceKind::Ebs)), Reach::Shared),
         (Some(mapped(DeviceKind::Nvme)), Reach::Instance),
         (Some(mapped(DeviceKind::Hdd)), Reach::Attached),
-        (Some(direct), Reach::Instance),
+        (Some(direct_hdd()), Reach::Instance),
     ] {
         let plan = Plan::of(&configured(), cpus(), entry.as_ref()).unwrap();
         let fitting = VolumeRecord {
             layout: plan.layout(),
             ..volume_record()
         };
-        assert_ne!(volume_record().layout, plan.layout(), "premise");
+        let other = volume_record();
+        assert_ne!(other.layout, plan.layout(), "premise");
+        let layouts = format!(
+            "the volume record holds another layout than the plan's: {:?} against {:?}",
+            other.layout,
+            plan.layout()
+        );
         for recorded in [Reach::Shared, Reach::Attached, Reach::Instance] {
             let shard = single(fresh_tests::shard_record(0), recorded);
-            let expected = match recorded == reach {
-                true => Ok(()),
-                false => words(recorded, reach),
+            let (fits, departs) = match recorded == reach {
+                true => (Ok(()), Err(layouts.clone())),
+                false => (words(recorded, reach), words(recorded, reach)),
             };
-            assert_eq!(plan.vet(&fitting, &shard), expected);
-            if recorded != reach {
-                assert_eq!(plan.vet(&volume_record(), &shard), expected);
-            }
+            assert_eq!(plan.vet(&fitting, &shard), fits);
+            assert_eq!(plan.vet(&other, &shard), departs);
         }
     }
 }
@@ -2252,7 +2268,7 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
 }
 
 #[test]
-fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_016_entries_in_its_budget() {
+fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_its_budget() {
     let sized = |keys_max| Config {
         keys_max,
         ..configured()
@@ -2304,17 +2320,16 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_016_entries_in_it
         Attached::attach_charge(&storage, &arena, &disk, &*clock, &authority, depth, TICK).unwrap()
     };
     let pages = NonZeroU16::new(2_691).unwrap();
-    let mut coverage = Coverage::of_pages(pages, &[]);
-    let versions = Interval::new(CacheVersion(0), CacheVersion(1)).unwrap();
-    let mut cover = |entries: std::ops::Range<u64>| {
-        for entry in entries {
-            let mut key = [0; 32];
-            key[..8].copy_from_slice(&entry.to_le_bytes());
-            coverage.insert((key, versions));
+    let reserved = |entries: u64| {
+        let mut page = CoveragePage::default();
+        for entry in 0..entries {
+            let mut bytes = [0; ENTRY_LEN];
+            bytes[8..16].copy_from_slice(&entry.to_le_bytes());
+            page.entries.extend_from_slice(&bytes);
         }
-        warm_charge(&coverage)
+        warm_charge(&Coverage::of_pages(pages, &[page]))
     };
-    let (full, past) = (cover(0..3_670_016), cover(3_670_016..3_670_017));
+    let (full, past) = (reserved(3_670_015), reserved(3_670_016));
 
     let mut side = EngineBudget::new(BUDGET);
     CapturePolicy::new(plan.capture, 0, &mut side).expect("the side list alone");
@@ -2332,7 +2347,15 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_016_entries_in_it
     let caps = plan.owner(&storage).expect("the plan's caps");
     let endpoint = Owner::<'_, '_, '_, _, _, Mux<'_>>::charges(&caps, &volume, 2);
     let endpoint = endpoint.and_then(|charges| charges.total()).unwrap();
-    let beside = arena.config().charge() + endpoint + side.used();
+    let dataplane = plan.dataplane();
+    let peers = dataplane.peers.len();
+    let responses = arena.config().pool(PoolKind::ReadResponse).count as usize;
+    let native = 2 * PacketMempool::ARENA_CHARGE
+        + PacketMempool::payload_charge(dataplane.descriptors).unwrap()
+        + Addressing::charge(peers).unwrap()
+        + peers * size_of::<Station>()
+        + Burst::<EnaPort<'_>>::charge(responses, peers, dataplane.batch).unwrap();
+    let beside = arena.config().charge() + native + endpoint + side.used();
     assert!(full + beside <= BUDGET, "{full} + {beside}");
     assert!(past + beside > BUDGET, "{past} + {beside}");
 }

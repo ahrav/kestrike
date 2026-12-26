@@ -1017,7 +1017,7 @@ fn node_zero() -> NodeMask {
 /// The arena's pools: the volume's read and receive-write buffers, each of the attach shape's length, its
 /// maintenance buffer, `commands` buffers for the reservation commands, each long enough for a report of
 /// `report` bytes, and the two packet kinds.
-fn pools(commands: u32, report: u32, payload: u32) -> Vec<PoolSpec> {
+fn pools(commands: u32, report: u32, buffer_bytes: u32) -> Vec<PoolSpec> {
     let pool = |kind, count, buffer_len| PoolSpec {
         kind,
         count,
@@ -1025,8 +1025,8 @@ fn pools(commands: u32, report: u32, payload: u32) -> Vec<PoolSpec> {
     };
     let report = (report.max(4096)).next_power_of_two();
     vec![
-        pool(PoolKind::ReadResponse, 64, payload),
-        pool(PoolKind::ReceiveWrite, 8, payload),
+        pool(PoolKind::ReadResponse, 64, buffer_bytes),
+        pool(PoolKind::ReceiveWrite, 8, buffer_bytes),
         pool(PoolKind::Maintenance, 1, BUFFER_BYTES),
         pool(PoolKind::PacketReceive, RECEIVE.0, BUFFER_BYTES),
         pool(PoolKind::Reservation, commands, report),

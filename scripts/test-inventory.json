@@ -3968,7 +3968,7 @@
             "failover::zone_loop::tests::fence_waits::an_end_behind_a_long_refusal_leaves_the_detach_a_whole_bound_of_its_own",
             "host::standby_tests::a_takeover_refused_for_an_attach_of_the_wait_completes_once_that_host_is_fenced",
             "host::plan::tests::a_plan_of_single_reach_charges_no_reservation_command_and_keeps_the_reservation_pool",
-            "host::plan::tests::an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_016_entries_in_its_budget",
+            "host::plan::tests::an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_its_budget",
             "host::plan::tests::an_owner_from_an_nvme_plan_is_live_under_the_serving_gate_and_publishes_a_put_of_each_client",
             "host::plan::tests::the_plan_and_the_serving_gate_agree_on_the_shape_of_each_kind",
             "host::plan::tests::the_serving_gate_refuses_a_plan_over_a_device_of_another_shape_by_the_member_that_differs",
