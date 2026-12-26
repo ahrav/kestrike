@@ -4249,6 +4249,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 )
                 .is_err()
             {
+                // The next batch resumes at the denied reply, behind every visit this one charged.
+                *reply_cursor = at as u16;
                 return None;
             }
             if grant_lost(&self.volume, &mut self.admission) {
