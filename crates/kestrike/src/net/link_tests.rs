@@ -954,7 +954,7 @@ fn the_audit_partitions_outcomes_and_fails_on_harness_and_production() {
         "a one-entry queue"
     );
     assert_eq!(drain(&mut near), 1);
-    // SAFETY: `buffer` is the one source sent under the mode. The case keeps its handle, taken under a borrow of `arena`, so its backing stays mapped and no device takes the buffer: no command names it, and a receive posts buffers of the receive pools alone. The case takes no mutable view of it, and the queued entry is cleared unread.
+    // SAFETY: `buffer` is the one source sent under the mode. The case keeps its handle, taken under a borrow of `arena`, so its backing stays mapped, and nothing takes or writes the buffer: the case submits no command over it, calls no receive on this link behind the send, and takes no mutable view of it. The link never reads the queued entry, which is cleared unread.
     unsafe { net.borrow_mut().set_tx_release_premature() };
     let retained = Outgoing {
         peer: PeerId(0),
@@ -1396,7 +1396,7 @@ fn a_premature_return_alteration_is_a_containment_control() {
     let mut buffer = arena.acquire(PoolKind::PacketHeader).unwrap();
     buffer.bytes_mut()[..4].copy_from_slice(b"abcd");
     let (mut near, mut far, net) = network(8, 8384, 0, [Faults::default(); 2]);
-    // SAFETY: each mutable view of `buffer` is a temporary that ends in its own statement, one ahead of the send and one between the send and the receive, the queued entry's one read. The case keeps `buffer`'s handle, taken under a borrow of `arena`, so its backing stays mapped and no device takes the buffer: no command names it, and the receive posts from the receive pool alone.
+    // SAFETY: each mutable view of `buffer` is a temporary that ends in its own statement, one ahead of the send and one between the send and the receive, the one read of the entry that names `buffer`. Those views are the only writes of the source and run on the link's thread, so each is ordered before that read. The case keeps `buffer`'s handle, taken under a borrow of `arena`, so its backing stays mapped and no device takes the buffer: the case submits no command over it, and its receives post from `pool`, a view of the arena's receive pool.
     unsafe { net.borrow_mut().set_tx_release_premature() };
     {
         let datagram = Outgoing {
@@ -1474,7 +1474,7 @@ fn an_alteration_is_classified_by_its_send_time_release_mode() {
     let mut buffer = arena.acquire(PoolKind::PacketHeader).unwrap();
     buffer.bytes_mut()[..4].copy_from_slice(b"abcd");
     let (mut near, mut far, net) = network(8, 8384, 0, [Faults::default(); 2]);
-    // SAFETY: each mutable view of `buffer` is a temporary that ends in its own statement, one ahead of the send and one between the change of mode and the receive, the queued entry's one read. The case keeps `buffer`'s handle, taken under a borrow of `arena`, so its backing stays mapped and no device takes the buffer: no command names it, and the receive posts from the receive pool alone.
+    // SAFETY: each mutable view of `buffer` is a temporary that ends in its own statement, one ahead of the send and one between the change of mode and the receive, the queued entry's one read. Those views are the only writes of the source and run on the link's thread, so each is ordered before that read. The case keeps `buffer`'s handle, taken under a borrow of `arena`, so its backing stays mapped and no device takes the buffer: the case submits no command over it, and its receive posts from `pool`, a view of the arena's receive pool.
     unsafe { net.borrow_mut().set_tx_release_premature() };
     {
         let datagram = Outgoing {
@@ -1535,13 +1535,11 @@ fn a_schedule_set_behind_the_premature_return_holds_the_next_send() {
         1,
         "the link holds the reference of a send behind the change back"
     );
-    let premature = net
-        .audit()
-        .records()
-        .iter()
-        .filter(|record| record.reason == Reason::PrematureReturn)
-        .count();
-    assert_eq!(premature, 0, "no reference returned at send");
+    assert_eq!(
+        net.audit().count(Reason::PrematureReturn),
+        0,
+        "no reference returned at send"
+    );
 }
 
 /// The link joins a datagram's header and its two payload pieces in that
@@ -1597,7 +1595,7 @@ fn a_frame_cut_into_a_header_and_two_payload_pieces_is_decoded_kept_and_read_who
         let returned = if premature { sources } else { 0 };
         let (mut near, mut far, net) = network(8, 8384, 0, [Faults::default(); 2]);
         if premature {
-            // SAFETY: the case's one mutable view of `buffer`, the temporary that fills it, ended ahead of every send. The case keeps `buffer`'s handle, taken under a borrow of `arena`, so its backing stays mapped and no device takes the buffer: no command names it, and the receive posts from the receive pool alone.
+            // SAFETY: the case's one mutable view of `buffer`, the temporary that fills it, is the only write of the source and ended ahead of every send. The case keeps `buffer`'s handle, taken under a borrow of `arena`, so its backing stays mapped and no device takes the buffer: the case submits no command over it, and its receives post from `pool`, a view of the arena's receive pool.
             unsafe { net.borrow_mut().set_tx_release_premature() };
         }
         net.borrow_mut()

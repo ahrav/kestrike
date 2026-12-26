@@ -155,7 +155,7 @@ pub(crate) enum TxRelease {
     Withheld,
 }
 
-/// What a send does with a retained piece's device reference: under a [`TxRelease`] schedule the link holds it until that schedule returns it, and under the premature return, which [`Net::set_tx_release_premature`] alone selects, the link gives it back at the send.
+/// The mode a send and a delivery read. At a send it decides whether the link keeps a retained piece's device reference: a [`TxRelease`] schedule keeps it, and the premature return, which [`Net::set_tx_release_premature`] alone selects, gives it back at once. At a delivery the mode then in force decides when a kept reference returns: at once under [`TxRelease::AtDelivery`] and under the premature return, by the schedule otherwise. An entry that leaves the queue undelivered, at a clear, a kill, a `retain` or a missed delivery, returns its kept references there.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Release {
     Scheduled(TxRelease),
@@ -259,7 +259,7 @@ impl Return<'_> {
     }
 }
 
-/// One queued datagram: its copied header and inline bytes in order, a device reference for each retained piece, which delivery reads, its bytes at send, and the corruption delivery applies to its copy.
+/// One queued datagram: its copied header and inline bytes in order, a device reference for each retained piece, which delivery reads, the bytes a delivery compares its read against, which are its bytes at send or, for a stale replay, the bytes of the earlier read it repeats, and the corruption delivery applies to its copy.
 struct Entry<'a> {
     due: u64,
     /// The carried ordinal of the send this copy rides.
@@ -282,7 +282,7 @@ impl Piece<'_> {
         match self {
             Self::Copied(copied) => copied,
             Self::Held(hold) => hold.bytes(),
-            // SAFETY: the address came from a hold on the source's range, `len` initialized bytes of an arena's backing. A piece is unheld only under the mode `Net::set_tx_release_premature` selects, whose caller keeps that backing mapped through the entry's last read and, while the link reads the entry, lets no mutable view of the bytes be live and no device have custody of their buffer. The bytes may have changed, which is what the negative control observes.
+            // SAFETY: the address came from a hold on the source's range, `len` initialized bytes of an arena's backing. A piece is unheld only under the mode `Net::set_tx_release_premature` selects, whose caller keeps that backing mapped through the entry's last read and, while the link reads the entry, lets no mutable view of the bytes be live, nothing write them, and no device have custody of their buffer. The bytes may have changed between reads, which is what the negative control observes.
             Self::Unheld(addr, len) => unsafe { std::slice::from_raw_parts(addr.as_ptr(), *len) },
         }
     }
@@ -389,7 +389,7 @@ impl<'a> Net<'a> {
         self.now = self.now.max(turn);
     }
 
-    /// Sets when delivered datagrams' device references return.
+    /// Sets the schedule by which delivered datagrams' device references return, and ends the premature return for the sends that follow.
     pub(crate) fn set_tx_release(&mut self, release: TxRelease) {
         self.release = Release::Scheduled(release);
     }
@@ -401,7 +401,7 @@ impl<'a> Net<'a> {
     /// A returned source is the range of a retained piece whose reference a send under this mode returned. For each entry that send queued, a duplicate's included, the duties below run from the send to the return of the call that takes the entry off the queue: a delivery and a missed delivery take the entry off first and read it after. The link reads the entry at a delivery, at a missed delivery, in [`peek`](Self::peek) and in [`retain`](Self::retain). A later [`set_tx_release`](Self::set_tx_release) ends none of this: the link reads an entry queued under this mode in place whichever mode stands at the read. The caller answers for each duty, in what it does itself and in what the code it drives does:
     ///
     /// - The backing of every returned source stays mapped for that whole span. A buffer taken under a borrow of its arena is kept mapped by that borrow; a pool anchor alone keeps nothing mapped, since the arena can be released while an anchor lives.
-    /// - At each read no mutable view of a returned source's bytes is live.
+    /// - At each read no mutable view of a returned source's bytes is live and nothing writes them, through a view, a raw pointer or foreign code, on any thread: each write of them is ordered wholly before the read or wholly after it. A write made on the link's own thread between two reads meets that, and the control lives on such writes.
     /// - At each read no device has custody of a returned source's buffer: no storage command over it is pending or has its completion unpicked, and the buffer is not posted for receive, to the link's own ring or to another device. A command's contract and a posting bar every other reader for as long as they last, whichever device holds them.
     pub(crate) unsafe fn set_tx_release_premature(&mut self) {
         self.release = Release::Premature;
@@ -849,7 +849,7 @@ impl<'a> Net<'a> {
         }
     }
 
-    /// Queues one copy toward end `to` of the send carried as `ordinal`, whose bytes at send are `sent`, its delay, truncation and position set by `decision` where the rules set them and drawn otherwise; a reordered copy goes ahead of every queued one.
+    /// Queues one copy toward end `to` under the send carried as `ordinal`. `sent` is what a delivery compares the entry's read against: the send's bytes for a copy of that send and, for a stale replay, which rides the triggering send's ordinal, the bytes the device read at the earlier delivery. The copy's delay, truncation and position are set by `decision` where the rules set them and drawn otherwise: a rule's reorder puts it ahead of every queued one, and a drawn reorder at its drawn place, which can be the tail.
     fn enqueue(
         &mut self,
         to: usize,

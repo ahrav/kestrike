@@ -3380,7 +3380,7 @@ fn early_slot_reuse_fails_the_oracle() {
             };
             scene.nets[0].borrow_mut().set_faults(1, faults);
             if premature {
-                // SAFETY: the returned sources are client 0's source slots, and the one mutable view of a slot is the slice `supply` copies a fragment through, which ends inside that call. The link reads its queue only inside a receive, so no such view spans a read. A slot keeps its buffer's handle, taken under a borrow of the scene's source arena, which outlives the link, so the backing stays mapped and no device takes the buffer: no volume read acquires it and no receive posts it.
+                // SAFETY: the returned sources are client 0's source slots. The one writer of a slot is `supply`, through a slice that ends inside that call, on this thread, so every write is ordered with the link's reads and no mutable view spans one: this case calls neither `peek` nor `retain`, so the link reads a queued entry only inside a receive. A slot keeps its buffer's handle, taken under a borrow of the scene's source arena, which outlives the link, so the backing stays mapped and no device takes the buffer: no volume read acquires it and no receive posts it.
                 unsafe { scene.nets[0].borrow_mut().set_tx_release_premature() };
             }
             let id = upload(&mut scene, 6, &object, 30_000_000);

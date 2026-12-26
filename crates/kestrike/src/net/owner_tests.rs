@@ -1238,7 +1238,7 @@ struct Transfer {
     mismatched: u64,
 }
 
-/// Two GETs, one after the other, of `objects` over a link with `faults` in both directions and with `release`, or under the premature return where `release` is `None`, each GET waiting for the previous request to drain; checks at every turn that no read holds more than two buffers and, at the end, that every buffer returned to its free stack.
+/// Two GETs, one after the other, of `objects` over a link with `faults` in both directions and with `release`, or under the premature return where `release` is `None`, each GET waiting for the previous request to drain; checks behind each round of a transfer that no read holds more than two buffers and, at the end, that every read-response buffer is free or retired.
 fn transfer_twice(
     seed: u64,
     release: Option<super::link::TxRelease>,
@@ -1253,7 +1253,7 @@ fn transfer_twice(
     let (client_end, owner_end, net) = network(64, 8384, seed, [faults; 2]);
     match release {
         Some(release) => net.borrow_mut().set_tx_release(release),
-        // SAFETY: the returned sources are the owner's read-response buffers, of `buffers`, which this function borrows past the link's last read, so their backing stays mapped. This fixture takes no mutable view of one, and the simulated disk's write slice ends inside the disk's own call. The link reads a returned source only in the client's receive, and `drive_gated` polls the client only while no read-response buffer is in a storage command's custody, so no command over a source is pending or unpicked at a read; no receive posts a read-response buffer.
+        // SAFETY: the returned sources are the owner's read-response buffers, of `buffers`, which this function borrows past the link's last read, so their backing stays mapped. This fixture takes no mutable view of one, and the one writer of a returned source is the simulated disk, whose write slice ends inside the disk's own call, on this thread, so every write is ordered with the link's reads. The fixture calls neither `peek` nor `retain`, so the link reads a returned source only in the client's receive. `open` polls the client ahead of the first GET, when no retained piece was sent and no returned source is queued. From the first GET on, `drive_gated` polls the client only while no read-response buffer is in a storage command's custody, so no command over a source is pending or unpicked at a read, and its two `done` callbacks poll nothing: one takes fragments already received and reads outcomes and counters, the other does nothing. The fixture's receives post from its two receive pools, which are arenas of their own.
         None => unsafe { net.borrow_mut().set_tx_release_premature() },
     }
     let published = [
@@ -1331,7 +1331,7 @@ fn transfer_twice(
     }
 }
 
-/// [`drive`] for [`transfer_twice`], with its one client and one link. The client polls only while no read-response buffer of `buffers` is in a storage command's custody, so under the premature return the link reads no returned source over which a command is pending or unpicked, as `Disk::submit_read` requires of every other reader. The check runs inside the client's action, since a generated order may run the disk or the owner first; the disk's tick and the owner's poll run every turn, and every schedule of the fixture takes the same round.
+/// [`drive`] for [`transfer_twice`], with its one client and one link. The round's client action polls only while no read-response buffer of `buffers` is in a storage command's custody, so under the premature return that poll's receive reads no returned source over which a command is pending or unpicked, as `Disk::submit_read` requires of every other reader. The check runs inside the client's action, since a generated order may run the disk or the owner first; the disk's tick and the owner's poll run every turn, and every schedule of the fixture takes the same round. `done` runs behind each round with no custody check: it must neither poll the client nor read a queued entry through the link.
 fn drive_gated<'m>(
     client: &mut Client<'m, LinkEnd<'m>>,
     owner: &mut TestOwner<'_, '_, '_>,
