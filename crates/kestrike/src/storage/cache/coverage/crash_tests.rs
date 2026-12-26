@@ -662,11 +662,13 @@ fn fence_cover_waits_for_every_page() {
 /// A page that the fence step refuses as malformed is neither written nor adopted. The earlier tenure fences page 0,
 /// an exact-version write on the store double plants the row's page over that value, and the later tenure fences
 /// page 0 under a page bound of one entry. Three rows plant, under the earlier tenure's fence, entry bytes that do not
-/// decode, an entry of a key of page 1 and two entries. Two rows plant one entry of page 0 under a fence below the
-/// later tenure's session that is no activated session: fence 1, whose generation is zero, and the tenure's
-/// generation with epoch 1, which is odd. Every row holds the malformed refusal of page 0, no known value of the page,
-/// the coverage of a fresh fencing, the stored page at its planted value and version with no further commit, and the
-/// same refusal for page 1, latched.
+/// decode, an entry of a key of page 1 and two entries. Three rows plant one entry of page 0 under a fence below the
+/// later tenure's session that is no activated session: fence 1 and fence 2, whose generation is zero under an odd
+/// and under an even epoch, and the tenure's generation with epoch 1, which is odd. Every row holds the malformed
+/// refusal of page 0, no known value of the page, the coverage of a fresh fencing, the stored page at its planted
+/// value and version with no further commit, and the same refusal for page 1, latched. Behind each row a fresh
+/// fencing of the later tenure fences every page in one call over a store that counts its requests: it answers the
+/// same refusal on page 0's read alone, so the store serves one read and no write.
 #[test]
 fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
     let misplaced = entry(1, 1, 1);
@@ -681,6 +683,7 @@ fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
         (lower, super::encode_entries(&[misplaced]), page_len(1)),
         (lower, oversized, page_len(1)),
         (1, held.clone(), page_len(1)),
+        (2, held.clone(), page_len(1)),
         (odd, held, page_len(1)),
     ] {
         let capped = ShardRecord {
@@ -723,6 +726,25 @@ fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
         assert_eq!(stored, Some(version));
         assert_eq!(commits(&store, 0), before);
         assert_eq!(fencing.fence(&mut successor, 1), malformed, "latched");
+        let requests = Requests::default();
+        let counting = Counting {
+            store: store.clone(),
+            requests: requests.clone(),
+        };
+        let mut batch = Client::open(counting, MemLog::default()).unwrap();
+        let opened = requests.seen();
+        let mut every = Fencing::new(&capped, &later(), INTERVALS).unwrap();
+        assert_eq!(
+            every.fence_all(&mut batch),
+            malformed,
+            "the fence of every page over the page planted under fence {fence:#x}"
+        );
+        let seen = requests.seen();
+        assert_eq!(
+            (seen.0 - opened.0, seen.1 - opened.1),
+            (1, 0),
+            "the page reads and writes the store served for the fence of every page"
+        );
     }
 }
 
