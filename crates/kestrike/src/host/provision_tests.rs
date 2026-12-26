@@ -678,6 +678,79 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
     assert_eq!(reset(&mut lock), Ok(0));
 }
 
+/// A reset empties the supervisor's record and the open file in place and counts neither as removed: each
+/// keeps its name and its inode, so a supervisor that holds the record appends on from its new end, and a
+/// state directory that holds neither gains neither. Ahead of the first removal each of the two names is held
+/// to a regular file with one link that is no kept file: under the key file's own file at the open file's
+/// name, under a record that has a second name, and under a directory at the record's name, the reset ends
+/// with its line, the store's entry stands and no file is emptied, the file behind the second name among
+/// them. A reset that removed the two files would leave the supervisor's later lines in a file no name
+/// links, and one that emptied a file with a second name would lose the bytes that name holds.
+#[test]
+fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept_or_linked_file_under_either_name()
+ {
+    use std::io::Write;
+    let rig = Rig::new();
+    let keys = rig.files.path("principals.1");
+    fs::write(&keys, b"a key file").unwrap();
+    let (provision, _) = rig.provision();
+    let store = rig.state.path("soak-store");
+    fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+    let (record, open) = (rig.state.path("supervisor"), rig.state.path("open"));
+    let mut lock = rig.lock();
+    assert_eq!(provision.reset(&mut lock), Ok(0));
+    let stand = |path: &Path| fs::exists(path).unwrap();
+    assert_eq!((stand(&record), stand(&open)), (false, false));
+
+    let mut supervisor = fs::OpenOptions::new();
+    let mut supervisor = supervisor.append(true).create(true).open(&record).unwrap();
+    supervisor.write_all(b"start volume=vol-0a\n").unwrap();
+    fs::write(&open, b"open volume=vol-0a\n").unwrap();
+    fs::write(store.join("watermark"), b"a record").unwrap();
+    let numbers = [identity(&record).unwrap(), identity(&open).unwrap()];
+    assert_eq!(
+        provision.reset(&mut lock),
+        Ok(1),
+        "the store's entry alone is removed"
+    );
+    assert_eq!(fs::read(&record).unwrap(), b"");
+    assert_eq!(fs::read(&open).unwrap(), b"");
+    assert_eq!(
+        [identity(&record).unwrap(), identity(&open).unwrap()],
+        numbers
+    );
+    supervisor.write_all(b"end volume=vol-0a\n").unwrap();
+    assert_eq!(fs::read(&record).unwrap(), b"end volume=vol-0a\n");
+
+    fs::write(store.join("watermark"), b"a record").unwrap();
+    fs::remove_file(&open).unwrap();
+    fs::hard_link(&keys, &open).unwrap();
+    let before = rig.entries();
+    let refused = "supervisor's records: the entry \"open\" of the state directory is the principal key \
+                   file under another name, which a reset keeps; nothing is removed";
+    assert_eq!(provision.reset(&mut lock), Err(refused.to_owned()));
+    assert_eq!(rig.entries(), before, "nothing is removed or emptied");
+    assert_eq!(fs::read(store.join("watermark")).unwrap(), b"a record");
+
+    fs::remove_file(&open).unwrap();
+    let copy = rig.files.path("supervisor.kept");
+    fs::hard_link(&record, &copy).unwrap();
+    let before = rig.entries();
+    let refused = "supervisor's records: the entry \"supervisor\" of the state directory has more than one \
+                   link, and a reset empties it in place; nothing is removed";
+    assert_eq!(provision.reset(&mut lock), Err(refused.to_owned()));
+    assert_eq!(rig.entries(), before, "nothing is removed or emptied");
+    assert_eq!(fs::read(&copy).unwrap(), b"end volume=vol-0a\n");
+    fs::remove_file(&copy).unwrap();
+
+    fs::remove_file(&record).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&record).unwrap();
+    let refused = "supervisor's records: the entry \"supervisor\" of the state directory is no regular \
+                   file, and a reset empties records alone; nothing is removed";
+    assert_eq!(provision.reset(&mut lock), Err(refused.to_owned()));
+    assert_eq!(fs::read(store.join("watermark")).unwrap(), b"a record");
+}
+
 /// A reset refuses where the configuration no longer stands at its path. The loader read it there ahead of
 /// the admission, so a path that links nothing is a configuration moved since, and one moved under a local
 /// record's name is a file the reset would remove with no numbers to tell it by. The reset ends ahead of its
@@ -1361,6 +1434,8 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         "authority",
         "mappings",
         "soak-store",
+        "supervisor",
+        "open",
         "cell-unstopped",
         "CELL-UNSTOPPED.4242.aside",
         "Cell-UnstoppedBackup",

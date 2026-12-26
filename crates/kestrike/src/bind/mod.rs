@@ -437,7 +437,8 @@ mod staging_sweep_tests;
 mod starts;
 #[cfg(test)]
 mod starts_tests;
-// The supervisor's shell compiles for tests and under the lab cfg alone, and its callers are its cases.
+// The supervisor's shell compiles for tests and under the lab cfg alone: outside its cases its one caller is a
+// lab build of the owner binary, whose word `supervise` runs it and whose word `status` reads its record.
 #[cfg(any(test, kestrike_lab))]
 pub mod supervise;
 mod tool;

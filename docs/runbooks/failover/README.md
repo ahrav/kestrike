@@ -346,7 +346,13 @@ names the member at fault as a path from the index's top.
   file type: a change of the reconciler's unit file
   `crates/kestrike-reconciler/kestrike-reconciler.service` revises
   RB-control-plane and RB-store-degraded in the same change, as the first rule
-  of this list states for an entry point, and a change of
+  of this list states for an entry point, a change of the owner supervisor's
+  unit file `crates/kestrike-aws/kestrike-owner@.service` revises
+  RB-activation, whose step 1 states that unit's settings, raises its
+  revision and changes the rows of the word table
+  `crates/kestrike-tools/tests/readiness_words/tables/owner-unit.json`, which
+  pairs the unit's lines with the sentences that quote them, in the same
+  change, and a change of
   `scripts/bind-holders.sh`, which step 2 of RB-bind-volume runs, revises
   RB-bind-volume and raises its revision in the same change.
 - `check` holds the rule above: it refuses an entry whose runbook cites a

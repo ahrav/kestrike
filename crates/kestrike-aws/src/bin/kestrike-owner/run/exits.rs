@@ -4,12 +4,14 @@
 //! starter reads and the text an operator reads cannot differ. An incarnation's exit maps to an end by its
 //! label: the closed set of labels holds eight, of which three park, and a park leaves through a stop or a
 //! rerun, so the table holds no status for a label that parks. A run that keeps its process has no end and no
-//! status, and the usage text says so in one line behind the table's.
+//! status, and the usage text says so in one line behind the table's. [`exited`] is the supervisor's reading
+//! of the same table: the label of an end and whether a next start follows it.
 //!
 //! One end of an invocation of `run` stands outside the table, since it is no end of the word: where the
 //! binary's entry cannot set a write signal's action it tries no word and ends with status 1 (`answered` in
 //! `main.rs`), and the table's words for 1 do not describe that end.
 
+use kestrike::bind::supervise::Exited;
 use kestrike::failover::report::Ended as Label;
 use kestrike::host::Exit;
 
@@ -128,18 +130,12 @@ pub(crate) const ENDS: [(End, u8, &str); 11] = [
 ];
 
 /// The words of `--ended`, each with the label it names: `none` where the last end left no label, at a first
-/// start and behind an end by a signal, and the eight labels.
-pub(crate) const LABELS: [(&str, Option<Label>); 9] = [
-    ("none", None),
-    ("stopped", Some(Label::Stopped)),
-    ("rerun", Some(Label::Rerun)),
-    ("held", Some(Label::Held)),
-    ("deposed", Some(Label::Deposed)),
-    ("retire", Some(Label::Retire)),
-    ("refused", Some(Label::Refused)),
-    ("retired", Some(Label::Retired)),
-    ("fault", Some(Label::Fault)),
-];
+/// start and behind an end by a signal, and the eight labels. The table is the one table of the exit labels'
+/// words, which the supervisor's shell holds (`kestrike::bind::supervise`): the word a starter gives a run
+/// is the word the supervisor's record states for the volume's last end.
+pub(crate) use kestrike::bind::supervise::LABELS;
+/// The word of [`LABELS`] that names a label.
+pub(crate) use kestrike::bind::supervise::word;
 
 impl End {
     /// The end's status.
@@ -164,10 +160,37 @@ impl End {
     }
 }
 
-/// The word of [`LABELS`] that names `label`.
-pub(crate) fn word(label: Option<Label>) -> &'static str {
-    let listed = LABELS.iter().find(|(_, named)| *named == label);
-    listed.map_or("none", |(word, _)| word)
+/// What the supervisor makes of the status a `run` it started ended with, where that start carried the label
+/// `carried`: the label of the end, which the supervisor's record states and the next start carries, and
+/// whether the supervisor starts no child behind it.
+///
+/// - A stop, a rerun, a hold, a deposal and a fault name their labels, and the end of a store cycle names a
+///   fault.
+/// - A start that ended short, a refusal and a start the mark of the boot refused ran no incarnation, so the
+///   label of the volume's last end stands: the label that start carried.
+/// - A waiting role ended with no exit of the closed set, the status of a line that was not written whole
+///   hides the exit, and a status outside the table is no end of `run`: each names no label.
+/// - Behind a refusal and behind the end of a store cycle the supervisor starts no child, and each waits for
+///   an operator: no restart changes a refused configuration, key file or value of the start, and the start
+///   behind a cycle's end follows a reset. Every other end is followed by the next start.
+pub(crate) fn exited(status: i32, carried: Option<Label>) -> Exited {
+    let listed = ENDS
+        .iter()
+        .find(|(_, listed, _)| i32::from(*listed) == status);
+    let end = listed.map(|(end, ..)| *end);
+    let label = match end {
+        Some(End::Stopped) => Some(Label::Stopped),
+        Some(End::Failed | End::Refused | End::Marked) => carried,
+        Some(End::Rerun) => Some(Label::Rerun),
+        Some(End::Held) => Some(Label::Held),
+        Some(End::Deposed) => Some(Label::Deposed),
+        Some(End::Fault | End::Cycle) => Some(Label::Fault),
+        Some(End::Waits | End::Unwritten) | None => None,
+    };
+    Exited {
+        label,
+        last: matches!(end, Some(End::Refused | End::Cycle)),
+    }
 }
 
 /// The usage text: the one command line, its words and each status of [`ENDS`].

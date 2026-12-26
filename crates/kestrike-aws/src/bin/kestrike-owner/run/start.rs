@@ -8,7 +8,7 @@
 //!   device, store or port, and a refusal of any of them ends the run with the status of a refusal. So is the
 //!   endpoint's caps, which the plan gives over the storage it initialized (`Plan::owner`): the engine's
 //!   memory is no device, store or port. The configuration is loaded through the admission the lab's other
-//!   two words pass (`lab_provision`), which judges its places with it: the state directory by the walk that
+//!   words pass (`lab_provision`), which judges its places with it: the state directory by the walk that
 //!   holds it private to its user, and the configuration and the key file under no name that a record write,
 //!   the lock's sweep or the mark of the boot takes. So against other users the lock is taken in an admitted
 //!   directory alone, and its sweep removes no file the run was given: the same user or root can exchange
@@ -116,6 +116,21 @@ impl Words {
             incarnation: Incarnation::new(number)?,
             ended: *ended,
         })
+    }
+
+    /// The command line of these words behind the binary's name, `run` first: the words [`read`](Self::read)
+    /// reads back, with the label by its word of [`LABELS`]. The supervisor starts each incarnation with it.
+    pub(crate) fn written(&self) -> Vec<OsString> {
+        let (config, incarnation) = (self.config.as_os_str(), self.incarnation.get());
+        vec![
+            "run".into(),
+            "--config".into(),
+            config.to_owned(),
+            "--incarnation".into(),
+            incarnation.to_string().into(),
+            "--ended".into(),
+            word(self.ended).into(),
+        ]
     }
 }
 

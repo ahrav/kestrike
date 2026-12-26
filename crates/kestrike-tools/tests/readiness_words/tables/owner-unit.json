@@ -1,0 +1,101 @@
+{
+ "rows": [
+  {
+   "case": "the_owner_unit_restarts_its_supervisor_behind_every_end_but_the_two_that_wait_for_an_operator",
+   "document": "crates/kestrike-aws/kestrike-owner@.service",
+   "region": [],
+   "in": [
+    "\nType=exec\n",
+    "\nRestart=always\n",
+    "\nRestartSec=1\n",
+    "\nStartLimitIntervalSec=0\n",
+    "\nRestartPreventExitStatus=2 9\n"
+   ]
+  },
+  {
+   "case": "the_owner_unit_restarts_its_supervisor_behind_every_end_but_the_two_that_wait_for_an_operator",
+   "document": "crates/kestrike-aws/src/bin/kestrike-owner/supervise.rs",
+   "region": [],
+   "in": [
+    "pub(crate) const STOPPED: u8 = 0;",
+    "pub(crate) const FAILED: u8 = 1;",
+    "pub(crate) const REFUSED: u8 = 2;",
+    "pub(crate) const CYCLE: u8 = 9;"
+   ]
+  },
+  {
+   "case": "the_owner_unit_restarts_its_supervisor_behind_every_end_but_the_two_that_wait_for_an_operator",
+   "document": "docs/runbooks/failover/RB-activation.md",
+   "region": [{"step": "1", "field": "Action"}],
+   "in": [
+    "The unit starts the supervisor directly (`Type=exec`) and restarts an ended one a second later with no limit on its starts (`Restart=always`, `RestartSec=1`, `StartLimitIntervalSec=0`), except behind its statuses 2 and 9 (`RestartPreventExitStatus=2 9`).",
+    "behind a `run` that ends with status 2 the supervisor starts no child and ends with status 2 itself",
+    "Status 9 is the end of the owner's store cycle, behind which the supervisor starts no child either, and the next start follows a `reset`."
+   ]
+  },
+  {
+   "case": "a_stop_of_the_owner_unit_sends_sigterm_to_its_control_group_and_is_bounded_inside_the_policy_s_run_behind",
+   "document": "crates/kestrike-aws/kestrike-owner@.service",
+   "region": [],
+   "in": ["\nKillMode=control-group\n", "\nKillSignal=SIGTERM\n", "\nTimeoutStopSec=40\n"]
+  },
+  {
+   "case": "a_stop_of_the_owner_unit_sends_sigterm_to_its_control_group_and_is_bounded_inside_the_policy_s_run_behind",
+   "document": "crates/kestrike/src/host/duties_status.rs",
+   "region": [],
+   "in": ["pub const STATUS_US: u64 = 1_000_000;"]
+  },
+  {
+   "case": "a_stop_of_the_owner_unit_sends_sigterm_to_its_control_group_and_is_bounded_inside_the_policy_s_run_behind",
+   "document": "crates/kestrike/src/bind/supervise/shell.rs",
+   "region": [],
+   "in": ["pub const RUN_BEHIND_US: u64 = 42_000_000;", "pub const START_US: u64 = 10_000_000;"]
+  },
+  {
+   "case": "a_stop_of_the_owner_unit_sends_sigterm_to_its_control_group_and_is_bounded_inside_the_policy_s_run_behind",
+   "document": "crates/kestrike-aws/src/bin/kestrike-owner/run/tenure.rs",
+   "region": [],
+   "in": ["const PATIENCE_US: u64 = 30_000_000;"]
+  },
+  {
+   "case": "a_stop_of_the_owner_unit_sends_sigterm_to_its_control_group_and_is_bounded_inside_the_policy_s_run_behind",
+   "document": "docs/runbooks/failover/RB-activation.md",
+   "region": [{"step": "1", "field": "Action"}],
+   "in": [
+    "it states 42 s for the time an incarnation runs behind its last status and 10 s for a start up to its first status, a sum at the 60 s of the grace",
+    "Without a core dump the 42 s derive from the status period (`STATUS_US` of `host/duties_status.rs`, 1 s) and the unit's stop time (`TimeoutStopSec=40`), 41 s together.",
+    "A stop sends SIGTERM to the unit's control group (`KillMode=control-group`, `KillSignal=SIGTERM`)"
+   ]
+  },
+  {
+   "case": "the_owner_unit_limits_a_core_dump_to_one_byte_and_states_the_operator_s_override",
+   "document": "crates/kestrike-aws/kestrike-owner@.service",
+   "region": [],
+   "in": ["\nLimitMEMLOCK=infinity\n", "\nLimitCORE=1\n", "\nUMask=0077\n"]
+  },
+  {
+   "case": "the_owner_unit_limits_a_core_dump_to_one_byte_and_states_the_operator_s_override",
+   "document": "docs/runbooks/failover/RB-activation.md",
+   "region": [{"step": "1", "field": "Action"}],
+   "in": [
+    "The unit sets `LimitMEMLOCK=infinity`, `LimitCORE=1` and `UMask=0077`.",
+    "A core dump's collector, where one runs under the unit's core limit of 1 byte, adds a term of its own to the supervisor's wait for a child's end",
+    "For a diagnosis an operator raises the core limit by a drop-in of the unit on an isolated host whose data and credentials are disposable and are thrown away afterward"
+   ]
+  },
+  {
+   "case": "the_owner_unit_starts_the_word_supervise_for_its_instance_s_configuration",
+   "document": "crates/kestrike-aws/kestrike-owner@.service",
+   "region": [],
+   "in": ["\nExecStart=/usr/local/bin/kestrike-owner supervise --config /etc/kestrike-owner/%i.conf\n"]
+  },
+  {
+   "case": "the_owner_unit_starts_the_word_supervise_for_its_instance_s_configuration",
+   "document": "docs/runbooks/failover/RB-activation.md",
+   "region": [{"step": "1", "field": "Action"}],
+   "in": [
+    "the owner binary's word `supervise`, the command of the unit `crates/kestrike-aws/kestrike-owner@.service`, runs the supervisor core (`host/supervise.rs`) in a parent process (`bind/supervise/shell.rs`)"
+   ]
+  }
+ ]
+}

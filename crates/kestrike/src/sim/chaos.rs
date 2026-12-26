@@ -479,7 +479,8 @@ pub(crate) const DECLINED: [Candidate; 49] = [
         disposition: Disposition::Declined(
             "no profile enters the function: by the callers in the source, only `supervise` of \
              `bind/supervise/shell.rs` and the cases of `bind::supervise` call it, and only \
-             those cases call `supervise`, whose module compiles for tests and under the lab \
+             those cases and the word `supervise` of a lab build of the owner binary call \
+             `supervise`, whose module compiles for tests and under the lab \
              cfg alone; the supervisor's shell is the loop of a parent process that starts each \
              incarnation of a volume's owner as its child, and no profile's plan runs it",
         ),

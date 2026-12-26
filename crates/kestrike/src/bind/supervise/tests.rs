@@ -32,8 +32,8 @@ use super::child::{Child, Launch, launch};
 use super::record::Record;
 use super::shell::{DRAIN, LEFT, PLANT, Plant, reading};
 use super::{
-    Exited, Failed, LABELS, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped, Supervision,
-    supervise, word,
+    Exited, Failed, LABELS, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped, Supervision, Waited,
+    newest, supervise, word,
 };
 use crate::exact_child;
 use crate::failover::records::VolumeId;
@@ -195,6 +195,21 @@ struct Stops<'s>(&'s AtomicBool);
 impl Drop for Stops<'_> {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Release);
+    }
+}
+
+/// An error stream that keeps each write apart.
+#[derive(Default)]
+struct Writes(Vec<Vec<u8>>);
+
+impl io::Write for Writes {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.push(bytes.to_vec());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -397,7 +412,8 @@ fn the_shell_s_policy_states_the_two_bounds_and_sums_to_the_restart_grace() {
 /// A child killed with `SIGKILL` is read through its descriptor as a death by signal 9 with no label, and
 /// behind the backoff one child starts with a greater incarnation and no label of a last end, while the
 /// holder mark shows one child at a time and the first child reads as reaped when the shell asks for the
-/// second start's words. The stop then ends the second child, whose exit names its label. The first start's
+/// second start's words. The stop then ends the second child, whose exit names its label, and the record's
+/// reader returns that start and that end as the newest. The first start's
 /// line holds the tick its process started in and its command line. A shell that started the second child
 /// and reaped the first right behind it would pass the holder mark and fail the read at the start.
 #[test]
@@ -468,6 +484,15 @@ fn a_killed_child_s_end_is_read_as_signal_9_and_one_child_starts_with_the_next_i
             assert_eq!(one_at_a_time(&stage), Ok(()));
             assert_eq!(reaped_first, Ok(()), "the first child at the second start");
             assert_eq!(no_child_stands(&stage), Ok(()));
+            // The reader takes the same record for its newest start and its newest end.
+            let reading = newest(&stage.state).unwrap();
+            let started = reading
+                .start
+                .map(|start| (start.incarnation.get(), start.pid));
+            assert_eq!(started, Some((second.incarnation, second.pid)));
+            let ended = (reading.end).map(|end| (end.incarnation.get(), end.waited, end.label));
+            let stop = (second.incarnation, Waited::Exit(0), Some(Ended::Stopped));
+            assert_eq!(ended, Some(stop));
             let opened = fs::read_to_string(stage.state.join(OPEN_NAME)).unwrap();
             let line = format!(
                 "open volume=vol-0a incarnation={} opened-cold tenure=1.1\n",
@@ -600,6 +625,96 @@ fn control_a_shell_that_exits_ahead_of_its_child_s_end_fails_a_stop_leaves_no_ch
     );
 }
 
+/// The judge of a child at its starter's end (ORPHAN-ENDS): inside `bound`, `child` ends with exit 0, the
+/// stub's answer to `SIGTERM`, and is reaped here. A child that still runs at the bound is sent its
+/// `SIGTERM` through its descriptor, so that no stub is left, and is told.
+fn ended_with_its_starter(child: &Child, bound: Duration) -> Result<(), String> {
+    let process = [(Some(child.descriptor.as_raw_fd()), libc::POLLIN)];
+    let until = Instant::now() + bound;
+    let ended = loop {
+        let left = until.saturating_duration_since(Instant::now());
+        let polled = descriptor::poll(process, left);
+        let [ended] = polled.map_err(|error| format!("the poll of the child: {error}"))?;
+        if ended || left.is_zero() {
+            break ended;
+        }
+    };
+    if !ended {
+        let sent = descriptor::signal(&child.descriptor, libc::SIGTERM);
+        sent.map_err(|error| format!("the stop of a child that outlived its starter: {error}"))?;
+    }
+    let waited = descriptor::wait(&child.descriptor, true);
+    let status = waited.map_err(|error| format!("the wait for the child's end: {error}"))?;
+    match (ended, status.and_then(|status| status.code())) {
+        (false, _) => Err("the child outlived the thread that started it".to_owned()),
+        (true, Some(0)) => Ok(()),
+        (true, _) => Err(format!(
+            "the child ended otherwise than by its answer to `SIGTERM`: {status:?}"
+        )),
+    }
+}
+
+/// The history of a starter's end: a second thread launches the stub with its serving act, under `plant`,
+/// lives until the stub's start line stands, which the stub writes behind its trap of `SIGTERM`, and ends
+/// with the child handed back. The case's thread then judges the child's end inside `bound`
+/// ([`ended_with_its_starter`]).
+fn orphaned(stage: &Stage, plant: Option<Plant>, bound: Duration) -> Result<(), String> {
+    let dir = stage.dir.as_os_str().to_owned();
+    let words = ["-c", STUB, "stub"].map(OsString::from).into_iter();
+    let own = ["1", "none", "serve"].map(OsString::from);
+    let words: Vec<OsString> = words.chain([dir]).chain(own).collect();
+    let child = std::thread::scope(|scope| {
+        let starter = scope.spawn(|| {
+            PLANT.set(plant);
+            let first = Incarnation::new(1).unwrap();
+            let launched = launch(Path::new("/bin/sh"), &words, first, None);
+            let Launch::Started(child) = launched else {
+                panic!("the stub's launch: {launched:?}");
+            };
+            until("the start", || stage.starts().first().cloned());
+            child
+        });
+        starter.join().expect("the thread that started the child")
+    });
+    ended_with_its_starter(&child, bound)
+}
+
+/// A child takes `SIGTERM` at the end of the thread that started it (ORPHAN-ENDS): a thread launches the
+/// stub, which serves until it is stopped, and ends once the stub's trap stands; no stop is forwarded and
+/// no descriptor is signalled, and the wait through the child's descriptor returns exit 0, the stub's answer
+/// to `SIGTERM`. A launch whose hook asked the kernel for no signal would leave the stub serving behind its
+/// starter.
+#[test]
+fn a_child_takes_sigterm_at_the_end_of_the_thread_that_started_it() {
+    exact_child::run(
+        "bind::supervise::tests::a_child_takes_sigterm_at_the_end_of_the_thread_that_started_it",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-orphan");
+            assert_eq!(orphaned(&stage, None, REACHED), Ok(()));
+            assert_eq!(no_child_stands(&stage), Ok(()));
+        },
+    );
+}
+
+/// Control: a launch whose hook leaves out the request for a signal at its starter's end starts a child
+/// that serves on behind the thread that started it, and the judge refuses the run at its bound. The judge
+/// then stops the stub itself, so the control leaves no process either.
+#[test]
+fn control_a_hook_that_asks_for_no_signal_leaves_its_child_behind_its_starter_s_end() {
+    exact_child::run(
+        "bind::supervise::tests::control_a_hook_that_asks_for_no_signal_leaves_its_child_behind_its_starter_s_end",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-unasked");
+            let judged = orphaned(&stage, Some(Plant::AsksNoSignal), Duration::from_secs(1));
+            let refusal = "the child outlived the thread that started it".to_owned();
+            assert_eq!(judged, Err(refusal));
+            assert_eq!(no_child_stands(&stage), Ok(()));
+        },
+    );
+}
+
 /// An exit code names the label the caller's table gives it, the next start carries that label, an exit
 /// code the table reads under the carried label keeps it, and behind the exit the table reads as the
 /// volume's last end the shell starts no child, says which exit ended it, and ends by itself: the script
@@ -646,7 +761,9 @@ fn an_exit_code_names_its_label_and_the_volume_s_last_end_starts_no_child() {
 /// A start that makes no child is answered with that start's end under the label the start carried: the
 /// first child ends held, the program is gone at each later start, and every later start still carries the
 /// hold's label, with a greater incarnation each time and a line of the shell for each start that made no
-/// child.
+/// child. The case's error stream keeps each write apart, as a writer that takes a line whole or refuses it
+/// does: each of the shell's lines reaches it in one write, its line feed with it. A shell that handed a
+/// line over in parts would make more writes than lines.
 #[test]
 fn a_start_that_makes_no_child_is_answered_under_the_label_it_carried() {
     exact_child::run(
@@ -673,7 +790,7 @@ fn a_start_that_makes_no_child_is_answered_under_the_label_it_carried() {
                 let own = [&incarnation, word(ended), "exit-4"].map(OsString::from);
                 words.chain([dir]).chain(own).collect()
             };
-            let mut err = Vec::new();
+            let mut err = Writes::default();
             let ended = supervise(Supervision {
                 state: &stage.state,
                 volume: VolumeId::new("vol-0a").unwrap(),
@@ -695,14 +812,16 @@ fn a_start_that_makes_no_child_is_answered_under_the_label_it_carried() {
                 asked.is_sorted_by(|(earlier, _), (later, _)| earlier < later),
                 "{asked:?}"
             );
-            let said = String::from_utf8(err).unwrap();
-            let lines: Vec<&str> = said.lines().collect();
-            assert_eq!(lines.len(), 3, "{said}");
+            let lines: Vec<&str> = (err.0.iter())
+                .map(|write| std::str::from_utf8(write).unwrap())
+                .collect();
+            assert_eq!(lines.len(), 3, "{lines:?}");
             for (line, (incarnation, _)) in lines.iter().zip(&asked[1..]) {
                 let opening = format!(
                     "kestrike-owner: supervise: incarnation {incarnation} did not start, and no child stands: "
                 );
                 assert!(line.starts_with(&opening), "{line}");
+                assert_eq!(line.find('\n'), Some(line.len() - 1), "{line:?}");
             }
             let record = stage.record();
             let [start, end] = &record[..] else {
@@ -1261,7 +1380,7 @@ fn signals_by_id(source: &str) -> Vec<&str> {
 }
 
 /// Outside its cases the shell names no signal by process ID, no wait by process ID and no `SIGKILL`: its
-/// three sources hold none of those words outside comments, and the one signal they name is `SIGTERM`: in
+/// four sources hold none of those words outside comments, and the one signal they name is `SIGTERM`: in
 /// the hook's signal set, in its reset of the action, in its request and in the forward. A planted source
 /// that waits by process ID through the descriptor module and through the C library, and kills by process
 /// ID, is told word for word.
@@ -1269,6 +1388,7 @@ fn signals_by_id(source: &str) -> Vec<&str> {
 fn the_shell_s_sources_signal_by_no_process_id_and_name_no_sigkill() {
     let sources = [
         include_str!("child.rs"),
+        include_str!("reader.rs"),
         include_str!("record.rs"),
         include_str!("shell.rs"),
     ];

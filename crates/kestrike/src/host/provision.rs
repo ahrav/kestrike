@@ -128,6 +128,7 @@ use sha2::{Digest, Sha256};
 
 use super::config::{Config, user};
 use super::keys::{KeysError, PrincipalKeys};
+use crate::bind::supervise::{OPEN_NAME, RECORD_NAME, emptied_in_place, reset_files};
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, Family, HOST_KEY_NAME, HeldDirectory, Host,
     LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, OwnerLock, REFUSAL_PREFIX, STAGING_SUFFIX,
@@ -270,9 +271,11 @@ impl fmt::Display for Unplaced {
 }
 
 /// Whether `name` is an entry the owner uses in its state directory, in any ASCII case: the owner lock's file,
-/// the host key, the assignment, the authority record, the mappings, the store directory, or by its prefix a
-/// retained record, the mark of the boot or an entry that a removal of the mark set aside. A record's staging
-/// name is refused ahead of this, wherever its file stands.
+/// the host key, the assignment, the authority record, the mappings, the store directory, the supervisor's
+/// record, the open file, or by its prefix a retained record, the mark of the boot or an entry that a removal
+/// of the mark set aside. The two record files of the supervisor stand under the names the supervisor's shell
+/// gives them (`bind::supervise`), and a reset empties them in place. A record's staging name is refused ahead
+/// of this, wherever its file stands.
 fn entry(name: &OsStr) -> bool {
     let name = name.as_bytes();
     let own = [
@@ -282,6 +285,8 @@ fn entry(name: &OsStr) -> bool {
         AUTHORITY_NAME,
         MAPPINGS_NAME,
         STORE_DIR,
+        RECORD_NAME,
+        OPEN_NAME,
     ];
     let opens = |prefix: &&str| {
         (name.get(..prefix.len())).is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
@@ -906,14 +911,20 @@ impl Provision {
     /// which holds each entry it is about to remove against the configuration and the key file
     /// ([`kept`](Self::kept)) and removes nothing where an entry is one of them under another name. The two
     /// files' descriptors are held until the last removal has returned, so the numbers the entries are
-    /// compared with are those files' for the whole reset.
-    /// Returns the count of entries removed.
+    /// compared with are those files' for the whole reset. Behind the removals it empties, in place, the
+    /// supervisor's record and the open file of the state directory where they stand
+    /// ([`reset_files`], [`emptied_in_place`]): ahead of the first removal each of the two is held to a
+    /// regular file with one link that is neither the configuration nor the key file under another name, so
+    /// a refusal there removes and empties nothing. The reset takes no lock of a supervisor, which is the
+    /// state directory's: it runs under the owner lock, so with no owner over the directory.
+    /// Returns the count of entries removed, which counts neither of the two record files.
     ///
     /// # Errors
     ///
     /// The line of `Lock` or of `Store`, with nothing removed; a configuration that does not stand at its
-    /// path, or a kept file that cannot be read, with nothing removed; then the
-    /// failures of [`emptied`].
+    /// path, or a kept file that cannot be read, with nothing removed; a record file of the supervisor that
+    /// is no regular file, has more than one link or is a kept file under another name, with nothing
+    /// removed; then the failures of [`emptied`], and behind them a record file that did not empty.
     fn reset(&self, lock: &mut OwnerLock) -> Result<usize, String> {
         self.locked(lock).map_err(|other| other.to_string())?;
         self.stored(lock).map_err(|other| other.to_string())?;
@@ -921,7 +932,9 @@ impl Provision {
         let kept: Vec<(Identity, &str)> = (held.iter())
             .map(|(_, numbers, what)| (*numbers, *what))
             .collect();
-        let ended = emptied(lock, &kept);
+        let records = reset_files(lock.directory(), &kept)?;
+        let ended =
+            emptied(lock, &kept).and_then(|removed| emptied_in_place(records).map(|()| removed));
         drop(held);
         ended
     }
@@ -1224,7 +1237,8 @@ impl LabProvision {
     }
 
     /// A lab cycle's reset under `lock`, the owner lock of the state directory whose places were admitted:
-    /// the store's records, their watermark and the volume's local records go, the host's identity stays, and
+    /// the store's records, their watermark and the volume's local records go, the supervisor's record and
+    /// the open file are emptied in place where they stand, the host's identity stays, and
     /// nothing is seeded, as [`emptied`] states it; over a store with no shard record whose next open is
     /// refused for an entry the reset would remove ahead of the local records, the reset refuses instead
     /// and removes nothing. The admitted places stood outside the store directory at
@@ -1254,8 +1268,9 @@ impl LabProvision {
     ///
     /// As the text its caller prints to its operator: another directory's lock, with nothing removed; another
     /// store directory than the admitted one under the lock, with nothing removed; a configuration that no
-    /// longer stands at its path, with nothing removed; then
-    /// the failures of [`emptied`].
+    /// longer stands at its path, with nothing removed; a record file of the supervisor that is no regular
+    /// file with one link, or is a kept file under another name, with nothing removed; then
+    /// the failures of [`emptied`], and behind them a record file that did not empty.
     pub fn reset(self, lock: &mut OwnerLock) -> Result<usize, String> {
         self.0.reset(lock)
     }

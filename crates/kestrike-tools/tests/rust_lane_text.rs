@@ -1793,8 +1793,9 @@ fn leaving(lane: &str) -> Vec<&str> {
 /// package with `-p`; the flags deny warnings and carry `lse` on
 /// aarch64; the test command selects the binaries, so the step runs no doctest. The lane prints the step's marker
 /// and flags ahead of it and requires the passing line of each case of `LAB_CASES`, which are the `#[test]`
-/// functions of the binary's lab cases and, behind them, of the cases of its word `run`, each file's in its
-/// order: a case of either file that the list lacks fails here. The script's text holds the cfg's name once, in
+/// functions of the binary's lab cases and, behind them, of the cases of its word `run` and of its words
+/// `supervise` and `status`, each file's in its
+/// order: a case of one of the three files that the list lacks fails here. The script's text holds the cfg's name once, in
 /// the flags of that step, and the marker's name once, where the step assigns it; the case reads the script's
 /// text and no value the shell could assemble. The lane case of the lab guard stands behind the step, and
 /// `the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds` holds it.
@@ -1877,6 +1878,7 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
     let declared: Vec<String> = [
         ("lab_tests", "lab_tests.rs"),
         ("run::tests", "run/tests.rs"),
+        ("supervise_tests", "supervise_tests.rs"),
     ]
     .into_iter()
     .flat_map(|(module, file)| {
@@ -1943,11 +1945,11 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// inside the guard's item.
 /// The owner binary's file holds one `main`, its last item, and one lab line. Under the lab cfg `main` calls its
 /// `answered` with the process's words, ahead of the default build's two statements, and the literal below
-/// holds `main` whole. `answered`, which answers the three lab words `init`, `reset` and `run`, opens with the
-/// setting of the write signals and, behind it, the one write of the lab line whole, its words, the pair the
-/// lab module renders from the kernel crate's item and the line feed in one buffer, by its text: an `answered`
-/// that hands the line to standard error in pieces, as a formatting write does on that unbuffered stream,
-/// fails here, and so does one that writes the line ahead of the signals' setting.
+/// holds `main` whole. `answered`, which answers the five lab words (`init`, `reset`, `run`, `supervise` and
+/// `status`), opens with the setting of the write signals and, behind it, the one write of the lab line whole,
+/// its words, the pair the lab module renders from the kernel crate's item and the line feed in one buffer, by
+/// its text: an `answered` that hands the line to standard error in pieces, as a formatting write does on that
+/// unbuffered stream, fails here, and so does one that writes the line ahead of the signals' setting.
 #[test]
 fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds() {
     let script = read(LANE_SCRIPT);

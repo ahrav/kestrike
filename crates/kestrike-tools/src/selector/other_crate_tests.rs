@@ -598,6 +598,8 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "rust_lane_native::a_fixed_path_under_an_install_s_prefix_is_rewritten_and_the_install_refused",
     "rust_lane_native::an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest",
     "select_tests::the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule",
+    "unit::the_unit_file_holds_the_supervisor_s_settings_and_no_limit_on_its_starts",
+    "unit::control_a_unit_with_a_start_limit_fails_the_supervisor_s_settings",
 ];
 
 /// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`

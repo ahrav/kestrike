@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 57 |
+| Revision | 58 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -2060,8 +2060,10 @@ What the read does not see:
     `failed`. This item stops no process and no unit. A
     unit whose
     recorded `UnitFileState` reads `masked` takes no second mask and stays masked behind the sequence. A process
-    of those that no unit starts, as a lane's case, a `kestrike-measure` command or the `init`, the `reset` or
-    the `run` of a lab build of `kestrike-owner`, is held off by its operator until the hand-back below. Where a mask cannot
+    of those that no unit starts, as a lane's case, a `kestrike-measure` command or an `init`, a `reset` or a
+    `run` of a lab build of `kestrike-owner` that its operator started by hand, is held off by its operator
+    until the hand-back below. The supervisor's unit of a lab host, `kestrike-owner@.service`, starts `run`
+    through its word `supervise` and is a unit of `{lock_units}`. Where a mask cannot
     be set or a read of the guard prints anything else than stated, make no move and escalate to
     `{escalation_owner}` with the reads. Behind the read-back of each unit and ahead of the first listing, read
     or move, make the masks durable: `sync -f -- /etc/systemd/system` exits 0. A mask is a link in that

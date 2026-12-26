@@ -1,0 +1,288 @@
+//! The lab build's words `supervise` and `status`: the supervisor of one volume's owner, and the read of its
+//! record. Each is a thin caller of the supervisor's shell and of its reader (`kestrike::bind::supervise`).
+//! `supervise` opens no device and starts `run` as its child; `status` reads the supervisor's record and
+//! opens no device. Neither takes the owner lock.
+//!
+//! - `supervise --config FILE`, the command of one unit a volume (`kestrike-owner@.service`): it loads the
+//!   configuration through the admission the lab's other words pass (`lab_provision`), which holds the
+//!   state directory private to its user, reads the volume the state directory's mappings record, makes
+//!   the handoff in front of standard error, installs the stop guard and runs the shell over this
+//!   executable's word `run`, under the shell's policy. The shell starts each incarnation as
+//!   `run --config FILE --incarnation N --ended LABEL`, with the label of the last end this supervision
+//!   read, `none` for its first child, by the one table of the labels' words, and reads each end against
+//!   the table of the statuses of `run`
+//!   (`run::exited`). Every end is followed by the next start, behind the policy's backoff, but two: a
+//!   refusal of the child's command line, configuration, key file or a value of its start, and the end of
+//!   its store cycle. Behind either the supervision ends with the child's status, and the next start is an
+//!   operator's. A child runs the executable that stands at this executable's path at that start. The shell
+//!   opens the state directory by its path once, behind the admission: a directory that the same user or
+//!   root exchanges between the two is not seen, as for the owner lock of the lab's other words.
+//! - `status --config FILE`: it loads the configuration as `supervise` does and prints the newest start and
+//!   the newest end of the supervisor's record. It takes no lock, so it reads while a supervisor runs and
+//!   while an owner is parked.
+//!
+//! The statuses of `supervise`, one table: [`STOPPED`] for a stop request that was carried out, with no child
+//! left; [`FAILED`] for a supervision that ended short, a second supervisor of one state directory among
+//! them; [`REFUSED`] for a command line or a configuration that is refused, ahead of the supervisor's lock,
+//! and behind a child that ended with the status of a refusal; and [`CYCLE`] behind a child whose store
+//! cycle ended. The unit restarts the supervisor behind every status but [`REFUSED`] and [`CYCLE`]. `status`
+//! ends with [`STOPPED`] where it read the record, whether or not its standard output took the two lines,
+//! with [`FAILED`] where the record cannot be read, and with [`REFUSED`] as `supervise` does.
+//!
+//! What the calling process owes the shell (the text of the shell's `supervise`), and how this word holds
+//! each:
+//!
+//! - The call stands on the process's first thread: `main` calls the word there and runs on to the
+//!   process's end, so the signal the kernel sends a child at its starter's end is sent at this process's
+//!   end.
+//! - The process sets no action of `SIGCHLD` and starts no child but through the shell: the binary's entry
+//!   sets the three write signals, this word the stop guard's `SIGTERM`, and no code of the binary another.
+//!   A starter that hands the process `SIGCHLD` ignored breaks the duty from outside: the word does not read
+//!   the action it inherits.
+//! - The shell's lines go to a handoff in front of standard error (`kestrike::native::Handoff`), which
+//!   takes a line whole or refuses it without a wait: a reader that stops reading standard error holds no
+//!   turn of the shell. A line the handoff refuses is dropped and changes no status.
+//! - Behind an error of the shell the word prints the error, ends with [`FAILED`] and calls the shell no
+//!   second time. The process's end then sends a child that still stands its `SIGTERM`.
+//!
+//! What the supervisor sees of an owner that does not end. The policy's bounds cover a restart: the time an
+//! incarnation runs behind its last status, the backoff and the next start up to its first status. A child
+//! that runs is no end, whatever it publishes, and the supervisor starts nothing beside it. So a `run` that
+//! keeps its process is waited on until the unit's stop time ends both, and an owner that parks is waited on
+//! for the park's life. A park that publishes no parked status behind its `Starting` status leaves that
+//! status as its last: this wait passes the host agent's restart grace, the agent reads the process silent,
+//! and the host's standby may be nominated. The policy names no such wait, and this word adds none.
+
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, Write};
+use std::os::fd::AsFd;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use kestrike::bind::supervise::{Failed, POLICY, Program, Stopped, Supervision, newest, supervise};
+use kestrike::bind::{Host, Mappings, mappings_path};
+use kestrike::failover::records::VolumeId;
+use kestrike::host::config::Config;
+use kestrike::host::lab::{LabStop, lab_provision};
+use kestrike::native::Handoff;
+
+use crate::run::{Words, exited};
+
+/// A stop request was carried out and no child is left; for `status`, the record was read and its two lines
+/// were handed to standard output.
+pub(crate) const STOPPED: u8 = 0;
+/// The command ended short behind a configuration it accepted.
+pub(crate) const FAILED: u8 = 1;
+/// The command line or the configuration is refused, with nothing locked or started; or a child ended with
+/// the status of a refusal, and the supervisor started no next child.
+pub(crate) const REFUSED: u8 = 2;
+/// A child's store cycle ended: the supervisor started no next child, and the next start follows a reset.
+pub(crate) const CYCLE: u8 = 9;
+
+/// The two command lines this module answers.
+const USAGE: &str =
+    "usage: kestrike-owner supervise --config FILE\n       kestrike-owner status --config FILE";
+
+/// Lines the handoff in front of standard error holds at a time: the shell says a line where a record
+/// write, a start or a forward fails, and the word one line at its end.
+const LINES: usize = 16;
+/// The longest line the handoff takes, in bytes.
+const LINE_BYTES: usize = 4096;
+/// How long the word's end waits for the handoff's drain thread to write what it holds.
+const DRAIN: Duration = Duration::from_secs(2);
+
+/// Hands `line` to `err` as the command's word to its operator, whole in one call. A stream that refuses the
+/// line changes no status.
+fn said(err: &mut dyn Write, line: impl std::fmt::Display) {
+    let _ = err.write_all(format!("kestrike-owner: {line}\n").as_bytes());
+}
+
+/// The process's own invocation, whose words behind its name are `words`: the status of `supervise` or of
+/// `status`, or `None` where the first word is neither. The binary's entry has set the write signals ignored
+/// ahead of it, so a write of the record at the file size limit fails as a write.
+pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
+    let (word, rest) = words.split_first()?;
+    let (mut out, mut err) = (io::stdout(), io::stderr());
+    match word.to_str()? {
+        "status" => Some(status(rest, &mut out, &mut err)),
+        "supervise" => Some(own(rest, &mut err)),
+        _ => None,
+    }
+}
+
+/// `supervise` of the process's own invocation: the command line and the configuration are judged first,
+/// with their refusals on `err`. The shell then runs over this executable, with its lines and the word's last
+/// line on a handoff in front of the process's standard error, and under the guard of the process's SIGTERM,
+/// which stands ahead of the first child and until the shell has returned and the handoff has ended.
+pub(crate) fn own(words: &[OsString], err: &mut dyn Write) -> u8 {
+    let (path, config) = match configured("supervise", words, err) {
+        Ok(configured) => configured,
+        Err(status) => return status,
+    };
+    let program = match std::env::current_exe() {
+        Ok(program) => program,
+        Err(error) => {
+            said(
+                err,
+                format_args!("supervise: this executable's path: {error}"),
+            );
+            return FAILED;
+        }
+    };
+    let duplicate = io::stderr().as_fd().try_clone_to_owned();
+    let lines = duplicate
+        .and_then(|own| Handoff::over(File::from(own), "supervisor-lines", LINES, LINE_BYTES));
+    let lines = match lines {
+        Ok(lines) => lines,
+        Err(error) => {
+            said(err, format_args!("supervise: standard error: {error}"));
+            return FAILED;
+        }
+    };
+    let stop = match LabStop::install() {
+        Ok(stop) => stop,
+        Err(error) => {
+            said(&mut &lines, format_args!("supervise: SIGTERM: {error}"));
+            let _ = lines.finish(DRAIN);
+            return FAILED;
+        }
+    };
+    let supervised = Supervise {
+        program: &program,
+        stop: stop.flag(),
+        err: &mut &lines,
+    };
+    let status = supervised.run(&path, &config);
+    // A line the drain thread has not written inside the bound is left to it, and changes no status.
+    let _ = lines.finish(DRAIN);
+    drop(stop);
+    status
+}
+
+/// The configuration that the words `--config FILE` of `command` name, with its path, or the status of the
+/// refusal behind the line that says so: the usage text for another command line, and for the file the
+/// refusal of the loader or of the admission of its places, which `init`, `reset` and `run` pass as well.
+fn configured(
+    command: &str,
+    words: &[OsString],
+    err: &mut dyn Write,
+) -> Result<(PathBuf, Config), u8> {
+    let [flag, file] = words else {
+        let _ = writeln!(err, "{USAGE}");
+        return Err(REFUSED);
+    };
+    if flag != "--config" {
+        let _ = writeln!(err, "{USAGE}");
+        return Err(REFUSED);
+    }
+    let path = PathBuf::from(file);
+    match lab_provision(&path, &Host::system()) {
+        Ok((_, config)) => Ok((path, config)),
+        Err(refused) => {
+            let line = format_args!("{command}: the configuration is refused: {refused}");
+            said(err, line);
+            Err(REFUSED)
+        }
+    }
+}
+
+/// What one supervision of the word reads beside its files: the program it starts as each incarnation, the
+/// stop request, and the stream of its own lines, which takes each line whole in one call.
+pub(crate) struct Supervise<'a> {
+    pub(crate) program: &'a Path,
+    pub(crate) stop: &'a AtomicBool,
+    pub(crate) err: &'a mut dyn Write,
+}
+
+impl Supervise<'_> {
+    /// Runs the shell over the state directory of `config`, the configuration at `path`, to the word's status.
+    /// The shell is called once: behind its error the word says the error and returns.
+    pub(crate) fn run(self, path: &Path, config: &Config) -> u8 {
+        let Self { program, stop, err } = self;
+        let volume = match Mappings::read(&mappings_path(&config.state)) {
+            Ok(mappings) => mappings.nvme.and_then(|nvme| VolumeId::new(&nvme.volume)),
+            Err(error) => {
+                said(err, format_args!("supervise: the mappings: {error:?}"));
+                return FAILED;
+            }
+        };
+        let Some(volume) = volume else {
+            said(err, "supervise: the mappings record no volume");
+            return FAILED;
+        };
+        let words = |incarnation, ended| {
+            let words = Words {
+                config: path.to_owned(),
+                incarnation,
+                ended,
+            };
+            words.written()
+        };
+        let ended = supervise(Supervision {
+            state: &config.state,
+            volume,
+            program: Program {
+                path: program,
+                words: &words,
+                exited: &exited,
+            },
+            policy: POLICY,
+            stop,
+            err: &mut *err,
+        });
+        let (status, line) = ended_as(&ended);
+        if let Some(line) = line {
+            said(err, format_args!("supervise: {line}"));
+        }
+        status
+    }
+}
+
+/// The status of a supervision that ended `ended`, and the line that says why where it is no carried-out
+/// stop. A child's end behind which the shell started no child is a refusal or the end of a store cycle, by
+/// the table of the statuses of `run`, and the word ends with the child's status.
+pub(crate) fn ended_as(ended: &Result<Stopped, Failed>) -> (u8, Option<String>) {
+    match ended {
+        Ok(Stopped::Requested) => (STOPPED, None),
+        Ok(Stopped::Last(code)) if *code == i32::from(REFUSED) => {
+            let line = format!(
+                "the child ended with status {code}, a refusal of its command line, its configuration, its \
+                 key file or a value of its start: no next child is started, and the next start follows its \
+                 operator's correction"
+            );
+            (REFUSED, Some(line))
+        }
+        Ok(Stopped::Last(code)) => {
+            let line = format!(
+                "the child ended with status {code}, the end of its store cycle: no next child is started, \
+                 and the next start follows a reset"
+            );
+            (CYCLE, Some(line))
+        }
+        Err(failed) => (FAILED, Some(failed.to_string())),
+    }
+}
+
+/// The word `status`: the newest start and the newest end of the record in the configuration's state
+/// directory, on `out`. A write that `out` refuses changes no status.
+pub(crate) fn status(words: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let (_, config) = match configured("status", words, err) {
+        Ok(configured) => configured,
+        Err(status) => return status,
+    };
+    match newest(&config.state) {
+        Ok(reading) => {
+            let _ = write!(out, "{reading}");
+            STOPPED
+        }
+        Err(error) => {
+            said(
+                err,
+                format_args!("status: the supervisor's record: {error}"),
+            );
+            FAILED
+        }
+    }
+}
