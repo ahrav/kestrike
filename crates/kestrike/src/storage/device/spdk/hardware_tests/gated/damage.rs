@@ -168,7 +168,8 @@ pub(crate) struct Damage {
     pub(crate) unit: Option<u32>,
     /// The journal blocks that were written, by LSN; empty for a checkpoint kind.
     pub(crate) blocks: Vec<u64>,
-    /// The unit count of the checkpoint that the shard record names; null where it names none.
+    /// The unit count of the checkpoint that the shard record names, unit 0 and the data units together, so 2 is one
+    /// data unit; null where it names none.
     pub(crate) units: Option<u32>,
     pub(crate) cut: u64,
     /// The shard record's last suffix; null where it holds none.
