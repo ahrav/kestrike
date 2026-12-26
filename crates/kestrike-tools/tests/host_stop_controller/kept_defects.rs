@@ -4,7 +4,7 @@ use std::rc::Rc;
 use super::plane::{ALARMS, Action, CALLER, STATUS, State};
 use super::sealing::{marks_in, window_end};
 use super::steps::{Step, errno, links, syncs};
-use super::{COPY, Case, listing, text_of};
+use super::{COPY, Case, listing};
 use crate::host_stop_support::free_lock;
 
 fn panic_in_the_sync_after(case: &Case, name: &'static str) {
@@ -171,26 +171,22 @@ pub(crate) fn stall_before_the_requests_wall_reading(case: &Case, stall: f64) {
     }));
 }
 
-/// A stall of 3 s between the request's monotonic reading and its wall reading moves the window
-/// that shows the stop 3 s later: a user's shutdown dated 4 s before the stop call's second shows
-/// the stop without the stall, and with it the run aborts with cause `stop-not-shown`.
 #[test]
-fn a_stall_before_the_requests_wall_reading_moves_the_window_later() {
+fn a_stall_before_the_requests_wall_reading_moves_no_end_of_the_window() {
     for stall in [0.0, 3.0] {
         let mut case = Case::new("window-stall");
         case.plane.borrow_mut().transition_offset = -4;
         stall_before_the_requests_wall_reading(&case, stall);
-        if stall == 0.0 {
-            let code = case.run();
-            assert_eq!(code, 0, "{}", case.output());
-            continue;
-        }
-        let found = case.assert_aborted(
+        assert_eq!(case.run(), 0, "{stall}: {}", case.output());
+
+        let mut case = Case::new("window-stall-early");
+        case.plane.borrow_mut().transition_offset = -7;
+        stall_before_the_requests_wall_reading(&case, stall);
+        case.assert_aborted(
             "stop-not-shown",
             &["roles", "stop", "abort"],
             None,
             Some("does not show the request"),
         );
-        assert_eq!(text_of(&found["abort"], "cause"), "stop-not-shown");
     }
 }

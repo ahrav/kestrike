@@ -450,7 +450,6 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         }
         self.quiet(None)?;
         let request_at = self.monotonic();
-        self.request_at = Some(request_at);
         let effect = seconds(self.operator.effect_timeout_seconds());
         let (requested, checked_at) = self.ready()?;
         self.requested = Some((requested, checked_at));
@@ -630,14 +629,14 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let Some(at) = posix_seconds(second) else {
             return false;
         };
-        let (Some(launched), Some(returned), Some(request_at)) =
-            (self.launched, self.returned, self.request_at)
+        let (Some(launched), Some(returned), Some((_, checked_at))) =
+            (self.launched, self.returned, self.requested)
         else {
             return false;
         };
         let skew = SKEW_SECONDS as f64;
-        let lower = requested + (launched - request_at) - skew;
-        let upper = requested + (returned - request_at) + skew;
+        let lower = requested + (launched - checked_at) - skew;
+        let upper = requested + (returned - checked_at) + skew;
         lower <= at as f64 && (at + 1) as f64 <= upper
     }
 
