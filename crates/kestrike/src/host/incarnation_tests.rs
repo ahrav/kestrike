@@ -95,6 +95,9 @@ mod drop_record;
 #[path = "incarnation_held_sequence_tests.rs"]
 mod held_sequence;
 
+#[path = "incarnation_restart_retention_tests.rs"]
+mod restart_retention;
+
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
 /// or a volume that awaits its fresh first acquisition.
 struct World {
