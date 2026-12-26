@@ -1550,17 +1550,21 @@ delay.
 
 `status.sealed` starts with the four bytes `RSTS` and, in the two bytes
 behind them, its schema as a big-endian number:
-`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 6` for schema 6. A
+`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 7` for schema 7. A
 build seals one schema, the `schema` of the
 `crates/kestrike/src/failover/report/status_contract.json` it ships, and a
 reader built for one schema accepts that schema alone: it refuses a status
 of another by name, `Schema { found: <n> }`, ahead of the key lookup and
 the tag. The status line carries the same fields under every schema.
-`status.json` prints under `part` one count for each label of the schema
-its build seals, so a build of schema 5 prints
-`part.blockers.standby-silent` and a build of schema 4 prints no such
-member, and builds of both schemas wrote `format` 5: the `format` of
-`status.json` numbers the document's other members.
+`status.json` prints under `part` the members of the schema that the
+writing build seals: a build of schema 7 prints
+`part.owners_lost_unfenced` and `part.owners_lost_unfenced_replaced`, and
+a build of schema 6 prints neither. A document that lacks them was
+written by a build of an earlier schema, between an upgrade and the new
+run's first publish or behind a rollback, so a reader takes an absent
+member as unread and never as zero. Builds of both schemas write `format`
+7: the `format` of `status.json` numbers the document's other members and
+does not step with the schema.
 
 Each run prints the schema it seals once, as the line `status_schema=<n>`
 on standard output, ahead of the status line of the first tick whose
@@ -1592,9 +1596,12 @@ among them, until a later tick replaces or removes it.
 A start on a build that seals another schema than the evaluator's reader
 accepts runs as every other start: the unit starts, prints its line at
 every tick and writes a fresh and complete `status.json`. The evaluator
-accepts no status of the zone from that start on, so `status-late` fires
-20 s and `status-absent` 60 s behind the last status it accepted, and
-every other row that reads the status stays quiet,
+accepts no status of the zone from that start on. Where it accepted a
+status of that writer and zone ahead of the start, `status-absent` fires
+after its window; at a zone's first start it stays quiet, so the row's
+silence shows no reader. `status-late` fires 20 s behind the last
+accepted status, 40 s ahead of `status-absent`, and stays quiet where
+that row does. Every other row that reads the status stays quiet,
 the pages among them, as each row's `missing` member states. An evaluator
 that holds both readers, as the next sentences ask, raises the same two
 rows from the earlier reader's catalog behind every change of the schema,
@@ -1624,7 +1631,10 @@ two builds of one schema can carry two catalogs. A start behind a stop, a
 failure or a boot takes no reader check: it runs the file at the unit's
 path, and it is a first start only where the same change placed another
 file there. Where the evaluator holds no reader of the schema a run
-seals, `status-absent` fires and the service keeps running. An executable
+seals, the service keeps running, and `status-absent` fires only for a
+writer and zone of which the evaluator accepted a status ahead of the
+silence, so the check ahead of the install is the one guard at a zone's
+first start. An executable
 that answers `--version` with `unknown command` and exit 2 is of a build
 earlier than that answer, and its schema is unread from the file. The one
 other read of such a file's schema is made while it runs: the SHA-256 of
