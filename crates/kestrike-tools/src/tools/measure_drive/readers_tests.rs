@@ -26,6 +26,17 @@ fn plan() -> Plan {
     Plan::read(PLAN).expect("the plan reads")
 }
 
+/// The number, counted from 1, of the first line of `text` that is not the line `tape` holds
+/// there. Where `text` is the writer's tape with one line changed or a line added, that is the
+/// line a refusal of `text` names.
+fn first_changed(tape: &str, text: &str) -> usize {
+    let lines = tape.lines().zip(text.lines());
+    lines
+        .take_while(|(written, changed)| written == changed)
+        .count()
+        + 1
+}
+
 /// The tape with the first row of `section` that `pick` takes written again with the key and the
 /// class `pick` gives for the row's own.
 pub(super) fn edited(
@@ -234,8 +245,8 @@ fn the_tape_s_reader_holds_a_key_to_one_class_and_a_new_key_to_its_order() {
         ),
     ] {
         let refused = Tape::read(&text, plan()).expect_err(what);
-        assert!(refused.starts_with("line "), "{what}: {refused}");
-        assert!(refused.ends_with(refusal), "{what}: {refused}");
+        let whole = format!("line {}: {refusal}", first_changed(&tape, &text));
+        assert_eq!(refused, whole, "{what}");
     }
 }
 
@@ -291,22 +302,24 @@ fn the_tape_s_reader_refuses_a_line_out_of_its_written_form_and_a_row_out_of_its
         .filter(|key| *key >= POPULATION)
         .count() as u64;
     assert!(fresh > 0, "the open section names new keys");
+    // The class of the first new key, as the open section's row of it names the class.
+    let class_of = |line: &str| line.split(',').nth(3).and_then(|class| class.parse().ok());
+    let opened = tape.lines().find(|line| key_of(line) == Some(POPULATION));
+    let opened: u64 = opened.and_then(class_of).expect("the first new key's row");
     let written = |from: &str, to: &str| tape.replacen(from, to, 1);
     let row = "a row outside the form of its section";
     let no_row = "no row of a tape";
-    let no_header = "line 1: no header of a tape of form 1";
+    let no_header = "no header of a tape of form 1";
     // Another digest of the header's form: the header's own with its first digit changed.
     let first = if digest.starts_with('0') { "1" } else { "0" };
     let another = format!("{first}{}", &digest[1..]);
-    let named = format!(
-        "line 1: the header names the workload digest {another}, and the plan names {digest}"
-    );
+    let named =
+        format!("the header names the workload digest {another}, and the plan names {digest}");
     // And one with its last digit changed: the two digests are compared whole.
     let last = if digest.ends_with('0') { "1" } else { "0" };
     let ending = format!("{}{last}", &digest[..63]);
-    let named_ending = format!(
-        "line 1: the header names the workload digest {ending}, and the plan names {digest}"
-    );
+    let named_ending =
+        format!("the header names the workload digest {ending}, and the plan names {digest}");
     // The header's digest is held ahead of the sections: a tape of another workload that also
     // holds a load row out of its section's form is refused for its digest.
     let both = written(digest, &another).replacen("[null,\"fill\",1,", "[0,\"fill\",1,", 1);
@@ -386,6 +399,11 @@ fn the_tape_s_reader_refuses_a_line_out_of_its_written_form_and_a_row_out_of_its
             row,
         ),
         (
+            "a saturation GET of a key the open section alone names",
+            edited(&tape, "saturation", |_, _| Some((POPULATION, opened))),
+            row,
+        ),
+        (
             "a saturation GET of the next new key",
             edited(&tape, "saturation", |_, class| {
                 Some((POPULATION + fresh, class))
@@ -425,8 +443,8 @@ fn the_tape_s_reader_refuses_a_line_out_of_its_written_form_and_a_row_out_of_its
     ] {
         assert_ne!(text, tape, "{what} stands in the tape");
         let refused = Tape::read(&text, plan()).expect_err(what);
-        assert!(refused.starts_with("line "), "{what}: {refused}");
-        assert!(refused.ends_with(refusal), "{what}: {refused}");
+        let whole = format!("line {}: {refusal}", first_changed(&tape, &text));
+        assert_eq!(refused, whole, "{what}");
     }
     // A kind of 32 bytes, the most a header names, is read.
     let widest = format!("\"kind\":\"{}\"", "k".repeat(32));
