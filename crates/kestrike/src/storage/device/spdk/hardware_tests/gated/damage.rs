@@ -11,7 +11,13 @@
 //!   area or another holder claims the disk or one of its partitions.
 //! - ONE-UNIT: a run writes one unit of 4,096 bytes, once, under the state directory's lifecycle lock and its owner
 //!   lock and with no unit of the cycle active. The unit passed the product's reader ahead of the write. A refusal
-//!   ahead of the write leaves the volume and the state directory's records as they stood.
+//!   ahead of the run's trace leaves the volume and the state directory's records as they stood.
+//! - TRACE-AHEAD: a run lodges `cell-damage.<ordinal>` ahead of its write as a line that is no record, its trace,
+//!   and puts the record in the trace's place behind its re-read of the written unit. A run that fails or ends
+//!   between the two leaves the trace. A later run behind the same start refuses it, and so does the crash
+//!   exercise's `check` of each later start, as it refuses every damage record that is none: the unit was written,
+//!   or may be, and no record states it, so `check` passes no start and fails none for a miss. An entry at the
+//!   record's staging name refuses the run ahead of the trace, and so ahead of the write.
 //! - PRODUCT-NAMES: the keys a damage record names are the product's own reading: a journal block's are those of
 //!   the records with a part in it, and a checkpoint unit's are the entries that the slot reader held ahead of the
 //!   write and lacks behind it. Of a checkpoint unit the record names such a key only where its bytes stood in the
@@ -81,6 +87,9 @@ const HEADER_LEN: usize = 116;
 const WHOLE: &str = "whole";
 /// The state-directory entries that `damage` reserves: its record and the record's staging name.
 const RESERVE: usize = 2;
+/// The trace that a run lodges under its record's name ahead of its write: an object of no member, which
+/// [`recorded`] refuses as a record of another form.
+const TRACE: &[u8] = b"{}\n";
 /// The failure of a cycle that lost a fill with no record of the loss.
 pub(super) const UNACCOUNTED: &str = "check:damage-unaccounted";
 
@@ -638,15 +647,17 @@ fn held(load: &SlotLoad) -> Keys {
 /// The refusal of a unit that `damage` wrote and that its reader still passes.
 const PASSES: &str = "it still passes its reader";
 
-/// `rewritten` writes `kind`'s damage over the unit at byte `offset` and returns what `read` then reads, which takes
-/// the unit's bytes as they stood ahead of the write. Every failure from the write on says that the unit was, or
-/// may be, written.
+/// `rewritten` lodges the run's trace by `trace`, writes `kind`'s damage over the unit at byte `offset` and returns
+/// what `read` then reads, which takes the unit's bytes as they stood ahead of the write. A trace that does not
+/// lodge leaves the unit unwritten. Every failure from the write on says that the unit was, or may be, written.
 fn rewritten<T>(
     volume: &mut Volume,
     (kind, offset): (Kind, u64),
+    trace: impl FnOnce() -> Result<(), String>,
     read: impl FnOnce(&mut Volume, &[u8; UNIT_LEN]) -> Result<T, String>,
 ) -> Result<T, String> {
     let unit = volume.unit(offset)?;
+    trace()?;
     let written = volume.write(offset, &kind.damaged(&unit));
     let read = written.and_then(|()| read(volume, &unit));
     read.map_err(|why| format!("the unit at byte {offset} was written, or may be: {why}"))
@@ -660,15 +671,17 @@ pub(super) fn lost_on(unit: &[u8; UNIT_LEN], lost: &Keys) -> Keys {
     rows.filter_map(|bytes| lost.get(bytes)).copied().collect()
 }
 
-/// `unit_damaged` runs the slot reader over the checkpoint `of`, writes `kind`'s damage over its unit at byte
-/// `offset` and runs the reader again. It returns the reader's verdict on the unit behind the write, and of the keys
-/// of the entries that it held ahead of the write and lacks behind it those that [`lost_on`] finds in the unit. A
-/// checkpoint that reads damaged or does not install is refused ahead of the write.
+/// `unit_damaged` runs the slot reader over the checkpoint `of`, lodges the run's trace by `trace`, writes `kind`'s
+/// damage over the checkpoint's unit at byte `offset` and runs the reader again. It returns the reader's verdict on
+/// the unit behind the write, and of the keys of the entries that it held ahead of the write and lacks behind it
+/// those that [`lost_on`] finds in the unit. A checkpoint that reads damaged or does not install is refused ahead
+/// of the trace.
 fn unit_damaged(
     volume: &mut Volume,
     to: (Kind, u64),
     reads: &Reads<'_>,
     of: (NamedCheckpoint, &Storage<TestPlatform>),
+    trace: impl FnOnce() -> Result<(), String>,
 ) -> Result<(String, Keys), String> {
     let load = reads.slot(volume, of)?;
     if let Some(damage) = &load.damage {
@@ -679,7 +692,7 @@ fn unit_damaged(
         return Err("the named checkpoint and its suffixes do not load".to_owned());
     }
     let ahead = held(&load);
-    rewritten(volume, to, |volume, unit| {
+    rewritten(volume, to, trace, |volume, unit| {
         let load = reads.slot(volume, of)?;
         let damage = load.damage.as_ref().ok_or(PASSES)?;
         let lost = ahead.difference(&held(&load)).copied().collect();
@@ -687,21 +700,23 @@ fn unit_damaged(
     })
 }
 
-/// `block_damaged` runs the journal's block reader on block `lsn` of `suffix`, writes `kind`'s damage over it at byte
-/// `offset` and runs the reader again. It returns the reader's verdict behind the write, and the keys of the records
-/// with a part in the block. A block that fails its reader ahead of the write is refused there.
+/// `block_damaged` runs the journal's block reader on block `lsn` of `suffix`, lodges the run's trace by `trace`,
+/// writes `kind`'s damage over the block at byte `offset` and runs the reader again. It returns the reader's verdict
+/// behind the write, and the keys of the records with a part in the block. A block that fails its reader ahead of
+/// the write is refused ahead of the trace.
 fn block_damaged(
     volume: &mut Volume,
     to: (Kind, u64),
     reads: &Reads<'_>,
     (suffix, lsn): (&Suffix, u64),
+    trace: impl FnOnce() -> Result<(), String>,
 ) -> Result<(String, Keys), String> {
     let row = reads.block(volume, (suffix, lsn), block_row)?;
     if row != WHOLE {
         return Err(format!("block {lsn} reads {row} ahead of the write"));
     }
     let keys = reads.keys_on(volume, (suffix, lsn))?;
-    rewritten(volume, to, |volume, _| {
+    rewritten(volume, to, trace, |volume, _| {
         match reads.block(volume, (suffix, lsn), block_row)? {
             WHOLE => Err(PASSES.to_owned()),
             row => Ok((row.to_owned(), keys)),
@@ -740,7 +755,8 @@ pub(crate) fn damage_command(var: Var<'_>) -> i32 {
 ///
 /// It exits 2 for a state directory it cannot hold and for a lifecycle lock that another command holds, and 1 for
 /// every other refusal and failure, each with its reason on the error stream and no line. A record stands behind
-/// a print that failed and behind no other of them.
+/// a print that failed. A run that fails from its write on leaves its trace under the record's name, in whose place
+/// a publication that failed may have put the record. A refusal ahead of the trace leaves no entry there.
 pub(super) fn damaging(
     exercise: &Exercise,
     owner: u32,
@@ -822,14 +838,18 @@ fn damaged(
         reader: session_of(generation, attempt),
     };
     let to = (kind, offset);
+    let trace = || {
+        let lodged = state::lodged_first(dir, &name, TRACE);
+        lodged.map_err(|error| format!("{name} took no trace of the run: {:?}", error.kind()))
+    };
     let ((behind, keys), (slot, unit), blocks) = match place {
         Place::Unit { named, unit } => {
             let storage = sized(exercise, &layout)?;
-            let read = unit_damaged(&mut volume, to, &reads, (named, &storage))?;
+            let read = unit_damaged(&mut volume, to, &reads, (named, &storage), trace)?;
             (read, (Some(named.slot), Some(unit)), Vec::new())
         }
         Place::Block { suffix, lsn } => {
-            let read = block_damaged(&mut volume, to, &reads, (&suffix, lsn))?;
+            let read = block_damaged(&mut volume, to, &reads, (&suffix, lsn), trace)?;
             (read, (None, None), vec![lsn])
         }
     };
@@ -857,7 +877,7 @@ fn damaged(
         ahead: WHOLE.to_owned(),
         behind,
     };
-    state::lodged_first(dir, &name, line(&damage).as_bytes()).map_err(|error| {
+    state::publish(dir, &name, line(&damage).as_bytes()).map_err(|error| {
         let kind = error.kind();
         format!("the unit at byte {offset} was written, and {name} did not publish: {kind:?}")
     })?;
