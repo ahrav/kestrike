@@ -1386,6 +1386,33 @@ fn readme_s_store_read_is_the_help_s_example_under_the_operator_file_s_names() {
     assert_eq!(store_read_blocks(&readme), [expected.as_str()]);
 }
 
+/// The store section's first decode, which needs no store, names a key and a tracked value that decode as the
+/// section says: the README holds the sentence written here once, and the decoder prints each line the sentence
+/// names for that key and that file, once, and exits 0. A sentence that names another key, a file the tree does
+/// not hold or a line the decoder does not print fails the case.
+#[test]
+fn readme_s_first_decode_prints_the_lines_it_names_for_the_tracked_value() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let readme = fs::read_to_string(root.join("docs/runbooks/failover/README.md")).unwrap();
+    let flat = readme.split_whitespace().collect::<Vec<_>>().join(" ");
+    let key = "volume#vol-0b";
+    let value = "crates/kestrike/src/failover/fixtures/volume-v3.rec";
+    let [first, second, third, fourth] =
+        ["key: volume#vol-0b", "format: 3", "pairs: 2", "events: 5"];
+    let sentence = format!(
+        "`kestrike-record '{key}' < {value}` prints `{first}`, `{second}` and the fields of a stored volume \
+         record, `{third}` and `{fourth}` among them, and exits 0."
+    );
+    assert_eq!(flat.matches(&sentence).count(), 1, "{sentence}");
+    let output = decode(&[key], &fs::read(root.join(value)).unwrap());
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let printed = text(&output.stdout);
+    for line in [first, second, third, fourth] {
+        let found = printed.lines().filter(|printed| *printed == line).count();
+        assert_eq!(found, 1, "{line}: {printed}");
+    }
+}
+
 #[test]
 fn the_store_read_s_blocks_are_those_of_the_operator_s_section_alone() {
     let example = "(\n  read -r pk\n)";

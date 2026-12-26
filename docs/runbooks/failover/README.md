@@ -611,6 +611,36 @@ key that spans lines, like any key the decoder refuses, is no record the
 reconciler reads: record it as listed and escalate it to the runbook's
 escalation owner.
 
+The commands need the decoder on `PATH`, so its build comes ahead of the first
+read. Build the
+decoder in a clean checkout of `main`'s head: remove the file
+`target/release/kestrike-record` where the checkout holds one, then run
+`cargo build --release -p kestrike --bin kestrike-record --target-dir target`,
+on a host that holds the native SPDK install the crate links (the build stops and
+names it where it is missing). `--target-dir` puts the build under the
+checkout's `target` directory whatever target directory the shell or Cargo's
+configuration names, so behind a build that ends with status 0 a file at
+`target/release/kestrike-record` is the one that build made. Where the build
+fails, or no file stands there behind it, as under a configuration that names a
+build target, stop: correct the configuration and build again. Record that
+checkout's commit (`git rev-parse HEAD`) when it builds, put the checkout's
+`target/release` directory on `PATH`, since the
+commands call the decoder by its name, and record the commit with each decode.
+The recorded commit names the decoder that ran only where that name resolved
+to the built file: the commands run what the shell finds under the bare name,
+a function or an alias of that name or an earlier entry of `PATH` among them.
+So ahead of each decode, in the shell that runs the commands, enter
+`hash -r; type -a kestrike-record`, and go on only where its first line names
+the file `kestrike-record` in that checkout's `target/release` directory;
+record that line with the decode. The line shows what the name resolved to
+when it was entered, and a file replaced behind it is not shown. Where it
+names a function, an alias or another file, the decode is of an unknown
+build: correct the shell or `PATH`, and decode again. A first decode needs no
+store: in the checkout's root,
+`kestrike-record 'volume#vol-0b' < crates/kestrike/src/failover/fixtures/volume-v3.rec`
+prints `key: volume#vol-0b`, `format: 3` and the fields of a stored volume
+record, `pairs: 2` and `events: 5` among them, and exits 0.
+
 ```bash
 (
   shopt -u nocasematch
@@ -729,30 +759,7 @@ CLI on `PATH` whatever alias or function the shell defines under that name.
 They unset `LC_ALL` with their own names and then export `LC_ALL=C`, with
 `nocasematch` off, so the checks of the reply match ASCII characters alone and
 in their case, and each program the commands start runs under the C locale,
-whatever value, attribute or reference the shell holds under `LC_ALL`. Build the
-decoder in a clean checkout of `main`'s head: remove the file
-`target/release/kestrike-record` where the checkout holds one, then run
-`cargo build --release -p kestrike --bin kestrike-record --target-dir target`,
-on a host that holds the native SPDK install the crate links (the build stops and
-names it where it is missing). `--target-dir` puts the build under the
-checkout's `target` directory whatever target directory the shell or Cargo's
-configuration names, so behind a build that ends with status 0 a file at
-`target/release/kestrike-record` is the one that build made. Where the build
-fails, or no file stands there behind it, as under a configuration that names a
-build target, stop: correct the configuration and build again. Record that
-checkout's commit (`git rev-parse HEAD`) when it builds, put the checkout's
-`target/release` directory on `PATH`, since the
-commands call the decoder by its name, and record the commit with each decode.
-The recorded commit names the decoder that ran only where that name resolved
-to the built file: the commands run what the shell finds under the bare name,
-a function or an alias of that name or an earlier entry of `PATH` among them.
-So ahead of each decode, in the shell that runs the commands, enter
-`hash -r; type -a kestrike-record`, and go on only where its first line names
-the file `kestrike-record` in that checkout's `target/release` directory;
-record that line with the decode. The line shows what the name resolved to
-when it was entered, and a file replaced behind it is not shown. Where it
-names a function, an alias or another file, the decode is of an unknown
-build: correct the shell or `PATH`, and decode again.
+whatever value, attribute or reference the shell holds under `LC_ALL`.
 A decoder older than a record's writer refuses a later format with `Length` or
 `Version`: on either refusal from a build of a commit behind `main`'s head,
 build again from `main`'s head and decode again before the step takes its
