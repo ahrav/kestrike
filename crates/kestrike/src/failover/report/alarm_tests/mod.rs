@@ -45,6 +45,7 @@ mod flat;
 mod late;
 mod matched;
 mod owner_states;
+mod status_rows;
 
 pub(crate) const CATALOG: &str = include_str!("../alarms.json");
 const REPORT_CONTRACT: &str = include_str!("../contract.json");
@@ -552,6 +553,7 @@ fn structural(row: &Value, name: &str) -> bool {
     let condition = &row["condition"];
     match (name, condition["op"].as_str()) {
         ("window.reports", _) => row["window"]["reports"] == 1,
+        ("again.reports", Some("delta")) => row[AGAIN]["reports"] == 0,
         ("again.reports", _) => row[AGAIN]["reports"] == 1,
         ("condition.at_least", Some("delta")) => condition["at_least"] == 1,
         ("condition.above", Some("ratio")) => condition["above"].as_f64() == Some(0.0),
@@ -738,9 +740,15 @@ fn validate_again(
     out: &mut Vec<Refusal>,
 ) -> Option<String> {
     let again = row.get(AGAIN)?;
-    let counted = keys_of(again) == BTreeSet::from(["reports"])
-        && again["reports"].as_u64().is_some_and(|n| n >= 1);
-    if !counted {
+    let clear =
+        (again["reports"].as_u64()).filter(|_| keys_of(again) == BTreeSet::from(["reports"]));
+    if op == Some("delta") && clear == Some(0) {
+        if row["window"]["reports"] != 1 {
+            refuse(out, id, "again 0 reads the rise of one report".into());
+        }
+        return Some("again.reports".to_owned());
+    }
+    if clear.is_none_or(|n| n == 0) {
         refuse(out, id, "again".into());
         return None;
     }
@@ -1355,9 +1363,11 @@ impl<'r> Rule<'r> {
     /// reading stays the baseline: on the first report of a writer boot, where a sequence gap stands directly
     /// ahead of the reading, where that report arrives behind the reading, and for a monitor whose first report of
     /// the writer boot carries the reading.
-    /// A limit: the two shipped rows that read such a count carry no `where` filter and no guard, and no case pins
-    /// the exception under either. A record that a filter or a guard sets aside still stands as the report ahead,
-    /// while its reading is not held, so such a row could count from zero a count the monitor received.
+    /// A limit: the validator refuses a `delta` row with a `where` filter or with a completeness guard
+    /// (`validate_missing`) and admits one with a guard on another field. The two shipped `delta` rows that read
+    /// such a count carry no guard, and no case pins the exception under one. A record that such a guard sets
+    /// aside still stands as the report ahead, while its reading is not held, so a row under one could count from
+    /// zero a count the monitor received.
     fn unseen(&self, scope: &Value, ahead: Option<&Tenures>) -> bool {
         let reset = PINNED[self.source].counters.get(self.signal);
         let counts = reset.is_some_and(|at| at == "tenure");
@@ -1372,7 +1382,11 @@ impl<'r> Rule<'r> {
             state.rises.drain(..excess);
         }
         let sum: i128 = state.rises.iter().map(|(_, rise)| rise).sum();
-        state.latch(sum >= self.threshold())
+        let holds = sum >= self.threshold();
+        match self.again {
+            0 => holds,
+            _ => state.latch(holds),
+        }
     }
 
     fn over(&self, value: Option<&Value>) -> bool {
@@ -1775,10 +1789,17 @@ pub(crate) fn fired_on_parts(
     id: &str,
     parts: &[crate::failover::report::status::ZonePart],
 ) -> usize {
+    row_fired_on_parts(&record_row(id, "status"), parts)
+}
+
+pub(crate) fn row_fired_on_parts(
+    row: &Value,
+    parts: &[crate::failover::report::status::ZonePart],
+) -> usize {
     let steps: Vec<controls::Step> = (parts.iter())
         .map(|part| controls::Step::Status(vec![part.clone()]))
         .collect();
-    fired_in(&record_row(id, "status"), "zones", &steps)
+    fired_in(row, "zones", &steps)
 }
 
 /// The value the shipped report row `id` reads from `entry`, sealed as one report of host 1 and accepted: the
@@ -1870,7 +1891,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 78);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 81);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -1923,6 +1944,7 @@ const PAGING: &[&str] = &[
     "wave-halted",
     "fence-foreign",
     "fence-overdue",
+    "shard-unserved",
 ];
 
 /// The rows of the shipped catalog that page are exactly the listed ones, so a row demoted to `ticket` or promoted
@@ -2924,6 +2946,14 @@ fn each_planted_row_fails_validation() {
             "report-forged",
             "again counts the clear reports of a run",
             &|c| set(c, "report-forged", "again", json!({"reports": 2})),
+        ),
+        (
+            "store-unknown-rate-reconciler",
+            "again 0 reads the rise of one report",
+            &|c| {
+                let id = "store-unknown-rate-reconciler";
+                set(c, id, "again", json!({"reports": 0}))
+            },
         ),
         (
             "volume-lost",
@@ -4317,7 +4347,7 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
         assert_eq!(fired(&unguarded, &steps).len(), 2, "{signal} unguarded");
         covered.push(row["id"].as_str().unwrap());
     }
-    assert_eq!(covered.len(), 20, "{covered:?}");
+    assert_eq!(covered.len(), 22, "{covered:?}");
     for signal in unread {
         let rows = catalog["rows"].as_array().unwrap();
         let row = rows.iter().find(|row| row["signal"] == signal).unwrap();
@@ -4331,7 +4361,8 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
 
 /// Each completeness guard of a status row with more than one holds a gap tick by its own flag: a gap in which only
 /// that flag reads false, between two positive runs of complete records, leaves one firing, and the same row without
-/// that one guard fires twice. A complete clean tick in the same place ends the run, so the row fires twice. A
+/// that one guard fires twice. The row's `again` count of complete clean ticks in the same place ends the firing, so
+/// the row fires twice. A
 /// positive run whose records all hold that one flag false still fires once. The guards come from a fixed table,
 /// which must list every catalog row with more than one completeness guard, so a guard removed from the catalog or a
 /// row that gains a second guard fails the test. An incomplete volume source reports no unnamed count, so a
@@ -4348,7 +4379,7 @@ fn each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone() {
             other => panic!("no gap for {other}"),
         }
     };
-    let table: [(&str, &[&str]); 3] = [
+    let table: [(&str, &[&str]); 4] = [
         (
             "quorum-unreachable",
             &[
@@ -4368,6 +4399,10 @@ fn each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone() {
         (
             "volume-unnamed",
             &["zones.flags.store", "zones.flags.volumes"],
+        ),
+        (
+            "owner-lost-unfenced",
+            &["zones.flags.store", "zones.flags.instances"],
         ),
     ];
     let catalog = catalog();
@@ -4395,10 +4430,12 @@ fn each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone() {
         let control = controls::history(&row, row["control"].as_str().unwrap());
         let clean = || controls::history(&row, row["clean"].as_str().unwrap()).remove(0);
         let around = |gap: controls::Step| [control.clone(), vec![gap], control.clone()].concat();
+        let again = row[AGAIN]["reports"].as_u64().unwrap_or(1);
+        let zeros = vec![clean(); usize::try_from(again).unwrap()];
         assert_eq!(
-            fired(&row, &around(clean())).len(),
+            fired(&row, &[control.clone(), zeros, control.clone()].concat()).len(),
             2,
-            "{id}: a complete zero rearms"
+            "{id}: the row's count of complete zeros rearms"
         );
         for &field in guards {
             let mut gap = clean();
@@ -4411,12 +4448,20 @@ fn each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone() {
             }
             let steps = around(gap);
             assert_eq!(fired(&row, &steps).len(), 1, "{id}: {field} holds its gap");
+            let mut at_once = row.clone();
+            at_once.as_object_mut().unwrap().remove(AGAIN);
+            assert_eq!(
+                fired(&at_once, &steps).len(),
+                1,
+                "{id}: {field} holds its gap with no count of clear statuses"
+            );
             let mut unguarded = row.clone();
             let kept: Vec<Value> = (filters(&row["guard"]).iter())
                 .filter(|f| f["field"] != field)
                 .cloned()
                 .collect();
             unguarded["guard"] = Value::Array(kept);
+            unguarded.as_object_mut().unwrap().remove(AGAIN);
             assert_eq!(fired(&unguarded, &steps).len(), 2, "{id}: without {field}");
             let mut incomplete = control.clone();
             for step in &mut incomplete {
@@ -4552,18 +4597,23 @@ fn an_ended_firing_fires_again_only_behind_its_row_s_count_of_clear_reports() {
     let lost: Set = |part| part.volumes[health_at(Some(Health::Lost))] = 1;
     let blocked: Set = |part| part.classes[controls::slot(CLASSES, Class::Blocked)] = 1;
     let unread: Set = |part| part.blockers[Blocker::StoreUnavailable.position()] = 1;
-    let rows: [(&str, u64, Set); 3] = [
-        ("volume-lost", 1, lost),
-        ("shard-blocked", 30, blocked),
-        ("store-unread", 30, unread),
+    let unfenced: Set = |part| part.owners_lost_unfenced = 1;
+    let listed: Set = |part| part.flags.instances = true;
+    let rows: [(&str, u64, Set, Set); 4] = [
+        ("volume-lost", 1, lost, |_| {}),
+        ("shard-blocked", 30, blocked, |_| {}),
+        ("store-unread", 30, unread, |_| {}),
+        ("owner-lost-unfenced", 36, unfenced, listed),
     ];
     let catalog = catalog();
-    for (id, again, set) in rows {
+    for (id, again, set, complete) in rows {
         let row = row(&catalog, id);
         assert_eq!(row["again"]["reports"], again, "{id}");
         let window = row["window"]["reports"].as_u64().unwrap();
         let status = |tick: u64, holds: bool, store: bool| {
             let mut part = part(1, tick);
+            complete(&mut part);
+            assert!(!part.flags.reports, "{id}: no report source answers");
             if holds {
                 set(&mut part);
             }
@@ -4595,5 +4645,24 @@ fn an_ended_firing_fires_again_only_behind_its_row_s_count_of_clear_reports() {
             at_once.as_object_mut().unwrap().remove(AGAIN);
             assert_eq!(fired(&at_once, &history(again - 1, false)).len(), 2, "{id}");
         }
+    }
+}
+
+#[test]
+fn a_row_of_again_0_fires_on_each_rise_and_one_without_it_on_the_first_of_a_run() {
+    let catalog = catalog();
+    let counts = [0, 1, 2, 2, 3, 3];
+    let steps: Vec<controls::Step> = (counts.iter().enumerate())
+        .map(|(at, &count)| {
+            let mut part = part(1, at as u64 + 1);
+            part.events.begun = [count; crate::failover::report::status::ALARMS.len()];
+            controls::Step::Status(vec![part])
+        })
+        .collect();
+    for id in ["fence-foreign", "fence-overdue", "shard-unserved"] {
+        let mut row = row(&catalog, id);
+        assert_eq!(fired(&row, &steps).len(), 3, "{id}: one for each rise");
+        row.as_object_mut().unwrap().remove(AGAIN);
+        assert_eq!(fired(&row, &steps).len(), 2, "{id}: two rises in a row");
     }
 }

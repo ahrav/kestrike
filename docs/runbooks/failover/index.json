@@ -135,6 +135,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/storage/recovery/capture_policy.rs",
+     "symbol": "pub struct CaptureConfig",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/storage/layout.rs",
      "symbol": "pub enum LayoutError",
      "sha256": null
@@ -2301,6 +2306,7 @@
     "budget-generation",
     "budget-lsn",
     "enumeration-foreign",
+    "owner-lost-unfenced",
     "registrant-foreign",
     "stale-serving",
     "withdrawn-unverified"
@@ -2423,6 +2429,7 @@
     "owner-attach-ended",
     "publication-stuck",
     "replacement-exhausted",
+    "replacement-issued",
     "retention-damage",
     "suffix-backlog-full"
    ],
@@ -2639,6 +2646,53 @@
     "producer-missing",
     "report-forged",
     "shard-silent"
+   ],
+   "status": "DRAFT",
+   "verified_sha256": null,
+   "verified_revision": null,
+   "rungs": [],
+   "paths": [],
+   "limitations": [],
+   "rehearsal": null
+  },
+  {
+   "id": "RB-shard-unserved",
+   "file": "docs/runbooks/failover/RB-shard-unserved.md",
+   "kind": "procedure",
+   "actions": [
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/unserved.rs",
+     "symbol": "pub(crate) struct Clocks",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/config.rs",
+     "symbol": "pub fn unserved_us",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/status.rs",
+     "symbol": "pub enum Blocker",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report/status/build.rs",
+     "symbol": "pub(crate) fn serves",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/reconcile.rs",
+     "symbol": "pub fn create_shard",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike-reconciler/src/run.rs",
+     "symbol": "pub fn serve",
+     "sha256": null
+    }
+   ],
+   "alarms": [
+    "shard-unserved"
    ],
    "status": "DRAFT",
    "verified_sha256": null,

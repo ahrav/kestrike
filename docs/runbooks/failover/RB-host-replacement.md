@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 60 |
+| Revision | 62 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -52,7 +52,9 @@
 ### Step 1: Drain the host
 
 - **Effect:** REVERSIBLE
-- **Precondition:** the entry conditions, and the precondition of [RB-handoff](RB-handoff.md) step 5. No census
+- **Precondition:** the entry conditions, and the precondition of [RB-handoff](RB-handoff.md) step 5. `holds.operator`
+  reads false in the zone's document: a host drained under the operator's zone hold keeps its shards until the hold
+  clears (step 2). No census
   entry of the host and no live attach of it stands beside a shard record of single reach, by the read of
   [step 4's precondition](#step-4-retire-the-old-host), which lists the shard records by the scan of
   [RB-orphan-cleanup step 2](RB-orphan-cleanup.md#step-2-prove-the-target-by-the-stores-records): where one does, stop here, ahead of the drain and of any
@@ -97,7 +99,10 @@
 ### Step 2: Hand off every shard it owns
 
 - **Effect:** REVERSIBLE
-- **Precondition:** step 1.
+- **Precondition:** step 1, and `holds.operator` reads false in the zone's document ahead of each handoff: the
+  drained host cannot stand by for a shard it hands off, the moved shard's new standby needs a new attach, and
+  under the operator's zone hold the gate refuses the handoff `operator-hold` ([RB-handoff](RB-handoff.md) step 2).
+  Wait for the clear by [RB-zone-hold](RB-zone-hold.md).
   Single reach: this handoff step is for a shard of shared reach (`Reach::Shared`); for a shard whose record states
   single reach (`Reach::Instance` or `Reach::Attached`), stop and escalate as [RB-blocker's single-reach
   stop](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states.
@@ -218,15 +223,22 @@
   can still start a fence of an owner from the last report it holds for the host, or from a survey it already
   admitted: the host agent keeps sealing the process's last status for `STALE_US` (3 s) after it arrives
   (`Agent::seal` in `host/agent.rs`), and actuation takes an admitted survey for up to one tick. So once the exit is
-  confirmed, wait before the read after the stop. The wait counts from the last report that can carry the
-  nomination. Where the instance stop ended the agent too, that report left before the exit, so count from the exit.
-  Where the host agent keeps running, that report can leave up to `STALE_US` plus one report period
-  (`report_period_us` of `{config}`) behind the exit, so count from that time. From there wait the full fresh window
-  (`report_period_us` times `fresh_periods` of `{config}`) in both cases, also while the agent keeps running: its
-  later publications can fail, and the loop reads the host live on the last report it holds until that window ends.
-  Then wait one tick, and one tick more for a survey the loop already admitted. A fence the loop started before that
-  wait ends runs on to its mark, which the read after the wait shows. The end of the owner's attach that starts a
-  fence is a store write, and one whose reply the loop never read can still commit behind the read after the wait;
+  confirmed, wait before the read after the stop, and count the wait in the loop's own ticks, since a tick that ran
+  over can read the host's last report for the first time long behind its seal. The wait counts from the last report
+  that can carry the nomination. Where the instance stop ended the agent too, that report left before the exit, so
+  count from the exit. Where the host agent keeps running, that report can leave up to `STALE_US` plus one report
+  period (`report_period_us` of `{config}`) behind the exit, so count from that time. At that time read `tick` of
+  `status.json`. The tick two numbers above it is the first that surely started behind the last report: record the
+  `observed_us` of its document. Then wait for the document of a later tick of the same run whose `observed_us` is
+  more than the full fresh window (`report_period_us` times `fresh_periods` of `{config}`) above the recorded one.
+  Two whole ticks of the service then stand behind the last report: by the first the loop read it, and by the second
+  the loop no longer reads the host live on it and has left every survey that did. The fresh window counts in both
+  cases, also while the agent keeps running, since its later publications can fail. Where the documents are of two
+  runs, start the count again in the new run. The wait rests on a report source whose read returns the newest sealed
+  report ([RB-activation step 4](RB-activation.md#step-4-the-service-has-a-report-source)). A fence the loop started
+  before that wait ends runs on to its mark, which the read after the wait shows. The end of the owner's attach that
+  starts a fence is a store write, and one whose reply the loop never read can still commit behind the read after
+  the wait;
   no read bounds that delay. So read `part.store.outcomes.unknown` in `status.json`
   ([reading the reconciler status](README.md#reading-the-reconciler-status)) before the stop and again behind the
   wait, in two documents of one run of the service. The count is the zone's and names no write. Where it rose, or the

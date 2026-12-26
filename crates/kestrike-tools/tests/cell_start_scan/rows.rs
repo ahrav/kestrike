@@ -1346,6 +1346,7 @@ pub const SPAWNER: &str = concat!(
     "use crate::bind::fixture::spawn_quiet;\n",
     "fn quiet(launch: &mut Launch) -> io::Result<Launched> {\n    let quiet = spawn_quiet();\n    let child = launch.spawn();\n    drop(quiet);\n    child\n}\n",
     "pub(crate) fn run(id: &str, deadline: Duration, body: impl FnOnce()) {\n    fn inner() {}\n    child::run_through(quiet, id, deadline, body);\n}\n",
+    "pub(crate) fn child_only() {\n    let marked = child::marked();\n    assert!(marked);\n}\n",
     "pub(crate) struct ExactChild(child::ExactChild);\n",
     "impl ExactChild {\n    pub(crate) fn spawn(id: &str, env: &[(&str, &str)]) -> io::Result<Self> {\n        child::ExactChild::spawn_through(quiet, id, env).map(Self)\n    }\n",
     "    pub(crate) fn spawn_under(program: &str, leading: &[&str], id: &str) -> io::Result<Self> {\n        child::ExactChild::spawn_under_through(self::quiet, program, leading, id, &[]).map(Self)\n    }\n}\n",

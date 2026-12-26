@@ -937,6 +937,7 @@ fn inputs_through_second_mounts(inputs: &Inputs) -> i32 {
     assert!(!inputs.dir().join("inputs").exists());
     let route = inputs.dir().join("route");
     std::os::unix::fs::symlink(alias.join("cell-samples"), &route).unwrap();
+    let mut fresh: Vec<Inputs> = (0..2 * ROWS).map(|_| Inputs::new("ebs")).collect();
     if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
         return refused;
     }
@@ -1004,7 +1005,8 @@ fn inputs_through_second_mounts(inputs: &Inputs) -> i32 {
                 true => refusal(short),
                 false => Ok(()),
             };
-            let fresh = Inputs::new("ebs").with("STATE", &state).with(short, path);
+            let fresh = fresh.pop().expect("one for each row of each input");
+            let fresh = fresh.with("STATE", &state).with(short, path);
             if first(&fresh) != expected {
                 return place;
             }

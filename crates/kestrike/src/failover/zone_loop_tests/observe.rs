@@ -68,7 +68,7 @@ pub(super) fn condition(state: ListedVolumeState, status: VolumeStatus) -> Volum
     VolumeCondition { state, status }
 }
 
-pub(super) fn in_use() -> VolumeCondition {
+pub(crate) fn in_use() -> VolumeCondition {
     condition(ListedVolumeState::InUse, VolumeStatus::Ok)
 }
 
@@ -76,7 +76,7 @@ pub(super) fn error() -> VolumeCondition {
     condition(ListedVolumeState::Error, VolumeStatus::Impaired)
 }
 
-fn period() -> NonZeroU64 {
+pub(crate) fn period() -> NonZeroU64 {
     NonZeroU64::new(REPORT_PERIOD_US).unwrap()
 }
 
@@ -602,6 +602,30 @@ fn a_tick_that_ends_at_the_directory_counts_as_an_unanswered_read() {
     assert_eq!(verdict(&observation, 1), HostEvidence::Unknown);
     let observation = fixture.observe(START + 160 * S);
     assert_eq!(verdict(&observation, 1), HostEvidence::Lost);
+}
+
+#[test]
+fn the_second_report_behind_a_survey_pause_is_measured_and_one_behind_a_failed_read_is_not() {
+    use crate::failover::zone_loop::evidence::LISTING_GAP_TICKS;
+    let gap = |observation: &Observation| zone(observation).hosts[0].gap_us;
+    let mut fixture = Fixture::new(1, 1);
+    let tick_us = fixture.zone.bounds.config().tick_us;
+    fixture.observe(START);
+    let resumed = START + (LISTING_GAP_TICKS + 1) * tick_us;
+    fixture.publish(1, &[]);
+    assert_eq!(gap(&fixture.observe(resumed)), None, "the first report");
+    fixture.publish(1, &[]);
+    let second = resumed + tick_us;
+    assert_eq!(gap(&fixture.observe(second)), Some(tick_us));
+
+    fixture.world.faults.reports.insert(host(1));
+    assert_eq!(gap(&fixture.observe(second)), None, "the failed read");
+    fixture.world.faults.reports.clear();
+    fixture.publish(1, &[]);
+    let third = second + tick_us;
+    assert_eq!(gap(&fixture.observe(third)), None, "behind the failed read");
+    fixture.publish(1, &[]);
+    assert_eq!(gap(&fixture.observe(third + tick_us)), Some(tick_us));
 }
 
 #[test]
