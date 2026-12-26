@@ -7307,6 +7307,46 @@ fn a_presumed_halt_withholds_a_restored_handoff_s_request_until_a_resume() {
 }
 
 #[test]
+fn a_resume_of_a_presumed_halt_under_the_operator_s_hold_sends_no_copy_until_the_hold_clears() {
+    let mut cell = shared_candidate();
+    cell.zone.command(handoff_of(&cell, 2)).unwrap();
+    turn_over(&mut cell, None);
+    let log = cell.zone.unreleased().unwrap();
+    let handed = cell.zone.handover();
+    let sent = cell.fixture.world.requests.len();
+    successor_of(&mut cell, Predecessor::Unread);
+    let rebuilt = (cell.zone).rebuild_deploy(log.clone(), Vec::new(), handed, cell.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    let hold = |cell: &mut Actuated, held: bool| {
+        let listing = cell.fixture.listing.as_mut().unwrap();
+        listing.version += 1;
+        listing.zone_hold = held;
+    };
+    hold(&mut cell, true);
+    let read = |cell: &mut Actuated| {
+        turn_over(cell, None);
+        let copies = cell.fixture.world.requests.len() - sent;
+        (deployed_state(cell), copies)
+    };
+    let halted = (State::Halted, Some(Reason::Halted));
+    for tick in 0..3 {
+        assert_eq!(read(&mut cell), (halted, 0), "tick {tick}");
+    }
+    cell.zone.command(Command::Resume).unwrap();
+    let held = (State::Held, Some(Reason::OperatorHold));
+    for tick in 0..5 {
+        assert_eq!(read(&mut cell), (held, 0), "tick {tick}");
+    }
+    hold(&mut cell, false);
+    let (state, copies) = read(&mut cell);
+    assert_eq!((state.0, copies), (State::Verifying, 1));
+    let (to, bytes) = cell.fixture.world.requests.last().unwrap();
+    let key = RequestKey::derive(&host_key(to.get()));
+    let request = *decode(bytes, *to, &key).unwrap().request();
+    assert_eq!(request.operation, log[0].id);
+}
+
+#[test]
 fn a_reopen_reads_the_halt_of_the_open_phase_s_gate_whatever_its_caller_names_the_predecessor() {
     let mut cell = shared_candidate();
     let gate = StandbyGate::qualified();
