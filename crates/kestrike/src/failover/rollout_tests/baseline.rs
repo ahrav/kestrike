@@ -2546,6 +2546,41 @@ fn a_change_noted_ahead_of_a_reopen_halts_once_as_a_takeover_behind_the_resume()
 }
 
 #[test]
+fn a_start_that_renews_the_held_wave_behind_a_resume_leaves_the_noted_owner_change_to_latch() {
+    let mut world = solo();
+    let mut writer = gate();
+    let held = start(A, release(1, NEW));
+    let installed = tick(&mut writer, &mut world, vec![held.clone()]);
+    assert_eq!(installed.decisions, [Decision::Accepted]);
+    world.later(1);
+    world.inputs.store_alarm = true;
+    tick(&mut writer, &mut world, Vec::new());
+    assert_eq!(writer.halt(), Some(Reason::StoreRegression));
+    world.inputs.store_alarm = false;
+    world.later(1);
+    take(&mut world, 2);
+    tick(&mut writer, &mut world, Vec::new());
+    assert_eq!(writer.halt(), Some(Reason::StoreRegression));
+    world.later(1);
+    let mut successor = Gate::new(bounds());
+    let taken = successor.rebuild(writer.logged(), [], writer.handover(), world.now_us);
+    assert_eq!(taken, Ok(()));
+    let gates = [
+        ("the gate that noted the change", &mut writer),
+        ("its successor, on which the wave lapsed", &mut successor),
+    ];
+    for (name, gate) in gates {
+        let mut world = world.clone();
+        let decided = tick(gate, &mut world, vec![Command::Resume, held.clone()]);
+        assert_eq!(
+            (read(&decided), decided.decisions, decided.admitted.len()),
+            (TAKEOVER, vec![Decision::Accepted; 2], 0),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn a_refused_rollback_leaves_the_noted_change_for_the_resume() {
     let (mut gate, mut world, _) = changed_under_a_store_halt(Where::Live, &[2]);
     let later_color = Command::Rollback {

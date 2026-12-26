@@ -1339,7 +1339,8 @@ pub struct Gate {
     unsupplied: bool,
     omitted: BTreeSet<[u8; 16]>,
     /// `changed` marks a takeover detected by [`Gate::note`] during a halt for another reason. After `Resume`,
-    /// [`Gate::latch`] raises `Takeover` and clears `changed`. An install also clears `changed`.
+    /// [`Gate::latch`] raises `Takeover` and clears `changed`. A `Rollback` that installs clears `changed`.
+    /// A `Start` that installs preserves `changed` when `renewed` is true and clears it otherwise.
     changed: bool,
 }
 
@@ -3415,7 +3416,9 @@ impl Gate {
         if rollback {
             self.halt = None;
         }
-        self.changed = false;
+        if rollback || !renewed {
+            self.changed = false;
+        }
         if (self.wave.as_ref()).is_none_or(|started| started.release.id != release.id) {
             self.forget(release.id, observation.now_us);
         }
