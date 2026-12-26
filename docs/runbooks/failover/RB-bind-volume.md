@@ -2441,8 +2441,9 @@ What the read does not see:
   routed on it at once. A release needs step 3's verified result as well, as the Action states: `bound` and
   exit 0 clear no stop that step 3 set. The services stay stopped through this
   step, and no new bind and no further attach of the owner is started while it runs.
-- **Target proof:** the owner's operator names the process that printed the refusal, by its PID and its start
-  time, and the state directory it was started with is `{bind_state_dir}`; the refusal's line is kept as
+- **Target proof:** the owner's operator names the invocation that printed the refusal: its program, its PID
+  and its start time, and whether it attaches through the wrapper that holds custody, as the Action states;
+  the state directory it was started with is `{bind_state_dir}`; the refusal's line is kept as
   printed.
 - **Action:** make three reads from the print of the refusal, and one release only on their word; the reads of
   the processes and the release are made as root on `{bind_host}`, in the host's PID namespace. First, the
@@ -2467,8 +2468,18 @@ What the read does not see:
   own exit; one that kept its controller parks for good. So an owner process that still runs `{bind_wait}`
   behind the refusal is read as holding custody, whatever it printed. A supervised owner that was started
   again behind an exit refuses again as a new process: this step does not tell the two apart, and reads every
-  owner process of the shard on `{bind_host}` as custody. Third, the owner's operator's confirmation of both:
-  that the refused attach returned to its caller, through a path that detached the controller or ahead of any
+  owner process of the shard on `{bind_host}` as custody. The path of the attach is judged ahead of any
+  release, and one path alone admits one. The invocation that printed the refusal attaches through the wrapper
+  that holds custody (`attach_or_hold` in `storage/device/spdk/connect.rs`), as `kestrike-soak` and a program
+  that attaches by the storage connect of this checkout do: that wrapper parks, in the place of returning,
+  wherever a refused attach left its controller attached, so its return of the refusal to its caller shows the
+  controller detached or never connected. A caller outside that wrapper, as a case of the hardware lane is, can
+  be handed the same refusal behind a rollback that failed, with no notice, and can then exit. So an
+  invocation outside the wrapper, one whose path is not known, an end by a panic or a kill, and a detach that
+  is not known are each a veto on the release, whatever the process's exit looks like.
+  Third, the owner's operator's confirmation of both:
+  that the refused attach returned to its caller through that wrapper, by a path that detached the controller
+  or ahead of any
   connect, and that the owner's process then ended by its own exit, with no owner process of the shard running
   on `{bind_host}`. A release needs step 3's verified result for this binding as well: on the present boot
   the bind of `{bind_state_dir}` printed `bound` and exited 0, its read of the record and its devices printed
@@ -2480,7 +2491,8 @@ What the read does not see:
   of step 3's Deviation sends its release here, as the item on `SpdkAttachError::Geometry` does, where step
   3's verified result stands, where neither
   read of the owner's lines holds a custody notice, where the second read prints the heading alone and no line
-  of a lock's holder, and where the confirmation came within `{bind_wait}`: apply the Entry conditions' rule
+  of a lock's holder, and where the confirmation came within `{bind_wait}` with no veto: apply the Entry
+  conditions' rule
   right before it, as step 3's Rollback states, and run
   `kestrike-bind --release --state-dir {bind_state_dir}`, with the same `--other-state-dir` arguments as the
   bind.
@@ -2513,10 +2525,11 @@ What the read does not see:
     the bind and every process as they are, and escalate to `{escalation_owner}` with what is in hand: the
     owner's lines, the reads of this step and what step 3 recorded.
   - No custody notice and no owner process, a refusal this step makes a release for, step 3's verified result,
-    and no confirmation of
-    both within `{bind_wait}`: the owner's process ended by a panic or was killed, the owner recorded a stop
-    as unproven, the owner attaches outside the wrapper that holds custody (`attach_or_hold`), as a case of
-    the hardware lane does, the detach is not known, or the word did not come. Run no release, start no new
+    and a veto, or no confirmation of
+    both within `{bind_wait}`: the owner attaches outside the wrapper that holds custody (`attach_or_hold`),
+    as a case of the hardware lane does, or its path is not known; the owner's process ended by a panic or was
+    killed; the owner recorded a stop as unproven; the detach is not known; or the word did not come. An exit
+    of the process, at whatever status, lifts none of them. Run no release, start no new
     bind, leave the bind as it is, and escalate to `{escalation_owner}` with the owner's full output and
     step 1's read as recorded, whatever that read had printed.
   - The release printed `released` and exited 0. Behind `ExtendedReportUnsupported`, where the attach found
