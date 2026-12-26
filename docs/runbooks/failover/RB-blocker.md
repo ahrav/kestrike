@@ -1422,7 +1422,11 @@ Which unread unit or block holds (`records` in `storage/recovery/delta_replay.rs
   `Contended` until the tenure's Publish names another slot, and a FILL is refused meanwhile, with the status
   that a FILL below `Live` takes; the entry reads a
   publication due until then, and the row `publication-stuck` fires where that Publish stays away, as behind a
-  store that does not answer. A tenure whose capture start is refused for every later turn, or for want of a free
+  store that does not answer. The hold lasts one whole capture pass at the least: the Publish follows a pass that
+  walks every slot of the pool at the capture policy's pace, one unit command at a time with a read-back of each
+  unit, and for that time the shard answers no hit from the pool and takes no fill. The hits are held as well as
+  the fills because a start that ends before the Publish reads the slot again, and the rows of a unit that then
+  reads may return only where no start served a row beside them. A tenure whose capture start is refused for every later turn, or for want of a free
   checkpoint slot, while that Publish is owed and no roll or accepted restart runs ends with a rerun (the duties' capture start): the next
   incarnation reads the slot again and holds no slot quarantined. No rule of this tree bounds the count of such
   reruns in a row; each spends one attempt of the shard record and its tenure fires `retention-damage` again. Each
