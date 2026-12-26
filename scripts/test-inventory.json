@@ -1138,6 +1138,7 @@
             "failover::report::tests::the_spent_flag_reads_bit_5_under_a_serving_state_and_bit_7_refuses",
             "failover::report::tests::the_stated_instance_round_trips_and_a_field_that_is_no_instance_id_refuses",
             "failover::report::tests::the_unresolved_history_gauge_counts_quarantined_and_unsettled_slots",
+            "failover::report::tests::two_boots_of_one_writer_that_both_seal_are_each_admitted_at_their_own_sequence",
             "failover::report::tests::writer_sequence_and_schema",
             "failover::restart::lineage_tests::a_failed_read_after_report_two_holds_and_a_successor_holding_there_deposes_unwrapped",
             "failover::restart::lineage_tests::a_failed_step_of_the_arm_holds_and_the_rerun_takes_the_arm_again",

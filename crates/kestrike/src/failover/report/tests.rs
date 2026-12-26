@@ -4802,6 +4802,68 @@ fn accept_boot_names_the_slot_the_reader_keeps_the_boot_in() {
     assert_eq!(admitted(report(0x58, 1, 700)), new(0));
 }
 
+#[test]
+fn two_boots_of_one_writer_that_both_seal_are_each_admitted_at_their_own_sequence() {
+    let (state, entries) = standby_unavailable();
+    let (older, newer) = ([0xA1; 16], [0xB2; 16]);
+    let new = |slot| Ok(BootAdmission::New { slot });
+    let kept = |slot| Ok(BootAdmission::Kept { slot });
+    let replay = Err(ReportError::Duplicate);
+    let schedule = [
+        (older, 1, 100, new(0)),
+        (older, 2, 110, kept(0)),
+        (newer, 1, 120, new(1)),
+        (older, 3, 130, kept(0)),
+        (newer, 2, 140, kept(1)),
+        (older, 3, 130, replay),
+        (newer, 1, 120, replay),
+        (older, 4, 150, kept(0)),
+    ];
+    let statuses_of = |boot: [u8; 16]| -> Vec<Vec<u8>> {
+        let mut writer = status::tests::writer_at(boot);
+        let first = schedule
+            .iter()
+            .filter(|(of, .., answer)| *of == boot && answer.is_ok());
+        first
+            .map(|&(_, sequence, at, _)| {
+                let (zones, elapsed) = ([status::tests::sample(1, 3)], sequence * PERIOD.get());
+                writer.seal(&zones, SEALED + at, elapsed).unwrap()
+            })
+            .collect()
+    };
+    let statuses = [statuses_of(older), statuses_of(newer)];
+    let (mut reports, mut status_reader) = (Reader::default(), status::StatusReader::default());
+    for (boot, sequence, at, answer) in schedule {
+        let named = (boot, sequence);
+        let report = fixed(host(WRITER_HOST), boot, sequence)
+            .seal(&state, &entries, SEALED + at, 0)
+            .unwrap();
+        let admitted = reports.accept_boot(&report, key_of);
+        assert_eq!(
+            admitted.map(|(report, slot)| ((report.writer.boot, report.sequence), slot)),
+            answer.map(|slot| (named, slot)),
+            "the report of sequence {sequence} sealed at {at}"
+        );
+        let status = &statuses[usize::from(boot == newer)][sequence as usize - 1];
+        let admitted = status_reader.accept(status, status::tests::key_of);
+        assert_eq!(
+            admitted.map(|status| (status.writer.boot, status.sequence)),
+            answer.map(|_| named),
+            "the status of sequence {sequence} sealed at {at}"
+        );
+    }
+    let held = |boot, sequence, at| KeptBoot {
+        boot,
+        sequence,
+        sealed_at_us: SEALED + at,
+    };
+    assert_eq!(
+        boots(&reports, host(WRITER_HOST)),
+        [held(older, 4, 150), held(newer, 2, 140)],
+        "each boot keeps its own high-waters"
+    );
+}
+
 /// A boot's `sealed_at_us` stays nondecreasing across wall-clock steps, so a delayed lower sequence of a kept boot
 /// drops by its high-water, and after the boot leaves the window its earlier reports, including a replay of an
 /// accepted one, drop by the lowest kept seal time.
