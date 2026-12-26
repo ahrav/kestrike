@@ -662,8 +662,11 @@ fn select(
 /// at most once. The first candidate that fits is the victim, and the hand
 /// then rests on the first refused candidate. When the pass ends with every
 /// candidate refused, the hand rests there as well and the step reports
-/// `beyond_allowance`. When `visits` end before the pass does, the hand
-/// stays where the walk stopped and the step reports `budget_exhausted`.
+/// `beyond_allowance`. When `visits` end before the pass does, the step
+/// reports `budget_exhausted`. The round continues if the step advances it.
+/// A step that visits only members on the head side of `Domain::covered`
+/// and leaves `covered` in place ends the round, and the hand rests on the
+/// member the pass visits next.
 #[inline(always)]
 fn select_within_allowance(
     tables: &mut Tables<'_>,
@@ -735,17 +738,24 @@ fn select_within_allowance(
         return Some(victim);
     }
     let whole = pass.rest == 0 || pass.at == POLICY_NONE;
-    let hand = if whole { hand } else { pass.at };
+    let stuck = pass.new && !pass.all && !pass.advanced;
+    let hand = match (stuck, whole) {
+        (true, _) => pass.since,
+        (false, true) => hand,
+        (false, false) => pass.at,
+    };
     if whole && (pass.all || !pass.new) {
         report.beyond_allowance = true;
         report.blocked_by_readers_or_io = pass.retained_fit;
     } else {
         report.budget_exhausted = true;
-        if !whole && let Some(record) = live.records().get(hand as usize) {
+        if (stuck || !whole)
+            && let Some(record) = live.records().get(hand as usize)
+        {
             hint_read(std::ptr::from_ref(record).cast());
         }
     }
-    if pass.new {
+    if pass.new && !stuck {
         round.store(refused, NO_ROUND, 0);
     } else if whole || pass.retained_fit {
         round.end();
@@ -773,6 +783,12 @@ struct Pass {
     /// The pass sets `all` when it visits the domain's head while traversing
     /// members on the head side of `Domain::covered`.
     all: bool,
+    /// The pass sets `advanced` when it visits a member the round began with
+    /// or moves `Domain::covered`.
+    advanced: bool,
+    /// The member on the head side of `Domain::covered` that the pass visits
+    /// next, or [`POLICY_NONE`].
+    since: u32,
     retained_fit: bool,
     lowered: bool,
 }
@@ -792,24 +808,25 @@ fn pass_behind(
         rest,
         new: false,
         all: false,
+        advanced: false,
+        since: POLICY_NONE,
         retained_fit: false,
         lowered: false,
     };
     let mut marked = None;
     let mut visited = 0;
-    let mut linked_since = POLICY_NONE;
     loop {
         if !pass.new && (pass.rest == 0 || pass.at == POLICY_NONE) {
             if marked.is_some() || pass.retained_fit {
                 break;
             }
             pass.new = true;
-            linked_since = match tables.domain.covered {
+            pass.since = match tables.domain.covered {
                 POLICY_NONE => tables.domain.tail,
                 covered => records[covered as usize].prev(),
             };
         }
-        let at = if pass.new { linked_since } else { pass.at };
+        let at = if pass.new { pass.since } else { pass.at };
         if at == POLICY_NONE {
             pass.all = true;
             break;
@@ -831,9 +848,10 @@ fn pass_behind(
             report.detached_seen += 1;
         }
         if pass.new {
-            linked_since = newer;
+            pass.since = newer;
         } else {
             pass.rest -= 1;
+            pass.advanced = true;
             pass.at = if turns { tables.queue().tail() } else { newer };
         }
         if detached || (matches!(kind, Visit::Clear) && marked.is_some()) {
@@ -868,6 +886,7 @@ fn pass_behind(
         }
         if pass.new && !fits && marked.is_none() && !pass.retained_fit {
             tables.domain.covered = at;
+            pass.advanced = true;
         }
     }
     report.visited += visited;
@@ -922,6 +941,12 @@ impl AllowanceRound {
     pub(super) fn end(&self) {
         self.room.store(NO_ROUND, Ordering::Relaxed);
         self.rest.store(0, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(super) fn whole(&self) -> Option<u64> {
+        let room = self.room.load(Ordering::Relaxed);
+        (room != NO_ROUND && self.rest.load(Ordering::Relaxed) == 0).then_some(room)
     }
 }
 
