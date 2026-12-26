@@ -741,7 +741,7 @@ fn a_sweep_that_refuses_its_root_is_recorded_complete_and_judged() {
     }
     let bench = Bench::new();
     bench.set("exit.sweep", "2");
-    bench.set("act.sweep", "echo 'the root is refused' >&2");
+    bench.set("act.sweep", r#"echo "the root $3 is refused" >&2"#);
     bench.set("exit.sweep-status", "1");
     bench.receipt("ks-upload", "invalid", "live", "");
     bench.set("exit.ks-upload", "2");
@@ -762,7 +762,7 @@ fn a_sweep_that_refuses_its_root_is_recorded_complete_and_judged() {
     assert_eq!(json::text(record.get("sweep_exit").expect("the exit")), "2");
     assert_eq!(
         bench.file("top/chaos/runs/run-1/sweep-refusal.txt"),
-        "the root is refused\n"
+        "the root roots/run-1 is refused\n"
     );
     assert_eq!(
         bench.file("top/chaos/receipts/run-1/ks-one.json"),
