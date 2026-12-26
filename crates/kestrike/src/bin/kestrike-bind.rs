@@ -1987,7 +1987,9 @@ fn moved_kept(state_dir: &Path) -> u8 {
         return 1;
     }
     let said = |stream: Stream, text: String| handed(vec![(stream, text)]);
-    let mut told = |line: String| said(Stream::Output, format!("{line}\n"));
+    let mut told = |line: String| {
+        let _ = helped(move || Stream::Output.written(&format!("{line}\n")));
+    };
     match move_kept(state_dir, &mut told) {
         Ok(moved) => {
             said(
@@ -6285,6 +6287,49 @@ mod tests {
             on_one_pipe.0 == Some(0) && on_one_pipe.1.ends_with(&format!("released\n{KEPT_LINES}")),
             "(exit status, the pipe that carries both streams): the verdict stands ahead of the kept \
              lines: {on_one_pipe:?}"
+        );
+    }
+
+    #[test]
+    fn a_move_that_can_start_no_helper_thread_writes_its_last_line_alone() {
+        if let Ok(state_dir) = std::env::var(REPORT_CHILD) {
+            let premise = soft_limit(libc::RLIMIT_NPROC, 0)
+                && std::thread::Builder::new().spawn(|| ()).is_err();
+            if !premise {
+                std::process::exit(NOT_RUN)
+            }
+            a_panic_ends_the_child();
+            std::process::exit(i32::from(moved_kept(Path::new(&state_dir))))
+        }
+        let id = "tests::a_move_that_can_start_no_helper_thread_writes_its_last_line_alone";
+        let dir = state_scratch("unhelped-move");
+        drop(kestrike::bind::OwnerLock::acquire(&dir).expect("premise: the directory's lock file"));
+        std::fs::write(dir.join("mappings.tmp"), b"cut").unwrap();
+        let (status, stdout) = child(
+            id,
+            dir.to_str().expect("premise: a scratch path of UTF-8"),
+            std::process::Stdio::null(),
+        );
+        let names = (
+            dir.join("mappings.tmp").exists(),
+            dir.join("mappings.tmp.legacy").exists(),
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        if !ran(
+            status.code(),
+            "a soft limit of tasks under which no thread starts",
+        ) {
+            return;
+        }
+        let last = format!("move-kept: 1 moved; {dir:?} synced\n");
+        let lines = (
+            stdout.contains("moved the staging entry"),
+            stdout.ends_with(&last),
+        );
+        assert_eq!(
+            (status.code(), names, lines),
+            (Some(0), (false, true), (false, true)),
+            "(exit status, (the staging name, the legacy name), (a moved line, the last line)): {stdout:?}"
         );
     }
 
