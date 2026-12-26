@@ -162,7 +162,7 @@ pub(super) fn committed(
     let stated = output(start, &["cat-file", "-s", id])?;
     let size = stated
         .strip_suffix(b"\n")
-        .filter(|size| !size.is_empty() && size.iter().all(u8::is_ascii_digit))
+        .filter(|size| size.iter().all(u8::is_ascii_digit))
         .and_then(|size| std::str::from_utf8(size).ok()?.parse::<u64>().ok())
         .ok_or_else(|| format!("{path}: git cat-file -s states no size of the file"))?;
     if size > most {
@@ -181,7 +181,7 @@ pub(super) fn committed(
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const WALKED: libc::c_int = libc::O_PATH | libc::O_DIRECTORY;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-const WALKED: libc::c_int = libc::O_DIRECTORY;
+const WALKED: libc::c_int = libc::O_DIRECTORY | libc::O_NONBLOCK;
 
 /// `opened` opens each part of `path` with `O_NOFOLLOW` through the descriptor of its parent
 /// directory, starting at `top`. It returns `None` for a missing part, for a symbolic link, and
@@ -202,7 +202,7 @@ fn opened(top: &Path, path: &str) -> io::Result<Option<File>> {
         _ => Err(error),
     };
     let root = CString::new(top.as_os_str().as_bytes())?;
-    let flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NONBLOCK | WALKED;
+    let flags = libc::O_RDONLY | libc::O_CLOEXEC | WALKED;
     // SAFETY: `root` is a NUL-terminated string that outlives the call.
     let fd = unsafe { libc::openat(libc::AT_FDCWD, root.as_ptr(), flags) };
     if fd < 0 {
@@ -227,7 +227,7 @@ fn opened(top: &Path, path: &str) -> io::Result<Option<File>> {
                     libc::AT_SYMLINK_NOFOLLOW,
                 )
             };
-            if read < 0 {
+            if read != 0 {
                 return absent(io::Error::last_os_error());
             }
             // SAFETY: `fstatat` returned 0 and so wrote the whole `stat`.
