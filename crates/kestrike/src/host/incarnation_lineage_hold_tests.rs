@@ -218,7 +218,9 @@ fn held_by_an_ended_attach_of_c() -> World {
 
 /// The holds beside the lineage arm's own hand over no final status, so the host's report holds no entry of
 /// the shard and the row has nothing to read. Three restarts end held and leave the cell their `Starting`
-/// status, which carries no entry; the report the agent seals holds no entry and counts the owned role missing.
+/// status whole, as the incarnation published it at its start: no entry, no target and no exit label. The report
+/// the agent seals holds no entry and counts the owned role missing, and the host reads healthy, since a
+/// `Starting` status that names no held end reports no hold and is fresh.
 /// The first refuses `recorded-holder` at Report #1, its one command, over a holder the arm does not preempt,
 /// ahead of its bump. The second takes the arm, and its Report #2 still shows C's recorded pair holding, since
 /// the preempt completed and removed nothing: it refuses `recorded-holder` behind its bump. Both read kind
@@ -267,8 +269,16 @@ fn a_plain_recorded_holder_hold_and_a_hold_at_a_device_check_hand_over_no_final_
             "{name}"
         );
         assert!(ending.unpublished.is_none(), "{name}");
-        assert_eq!((last.phase, last.entry), (Phase::Starting, None), "{name}");
+        let fixed = inputs();
+        let starting = Status::idle(
+            fixed.shard(),
+            fixed.holder().volume,
+            run(2),
+            Phase::Starting,
+        );
+        assert_eq!(last, starting, "{name}: the cell holds the start's status");
         assert_eq!(sealed.entries, [], "{name}");
         assert_eq!(sealed.missing, MISSING, "{name}");
+        assert_eq!(sealed.health, Some(Health::Healthy), "{name}");
     }
 }
