@@ -54,7 +54,7 @@ use kestrike_aws::CallFaults;
 use crate::change::{self, Keyed};
 use crate::config::{ConfigError, GuardError, Service};
 use crate::directory::SUCCESSION;
-use crate::sources::{Failures, Marks, NoReports, Noted, Refused, STORE, Sources};
+use crate::sources::{Failures, Marks, NoReports, Noted, Refused, STORE, Sources, Timed};
 use crate::state::{LockedState, StateError, Watermarks};
 use crate::status::DirectoryRead;
 use crate::{check, cli, directory, signal, status};
@@ -260,7 +260,7 @@ where
 {
     let marks = Rc::clone(&sources.marks);
     let mut clock = || marks.mark();
-    let client = match Client::open(Dynamo(exchange), log) {
+    let client = match Client::open(Dynamo(exchange), Timed::new(log, &marks)) {
         Ok(client) => client,
         Err(error) => return Exit::State(StateError::log(error)),
     };
@@ -432,13 +432,15 @@ where
         if context.overran() {
             cli::report(format_args!(
                 "tick {} took {} us, longer than tick_us ({tick_us} us): instances {} us, volumes {} us, store {} us in \
-                 {} reads",
+                 {} reads, watermark {} us in {} raises",
                 tick.survey.status().tick,
                 context.duration_us(),
                 spans.instances_us,
                 spans.volumes_us,
                 spans.store_us,
-                spans.store_reads
+                spans.store_reads,
+                spans.watermark_us,
+                spans.watermark_raises
             ));
         }
         let number = tick.survey.status().tick;

@@ -1547,10 +1547,11 @@ evaluator all read so. Four lines of the unit's journal tell an overrun, a slow 
 - `tick <n> took <d> us, longer than tick_us (<t> us)`: an overrun. The tick published its status late by its
   own length. Its evidence stands, and the loop's dwells and error runs go on across it. The line ends with
   the time of each source's reads on the loop's clock,
-  `: instances <i> us, volumes <v> us, store <s> us in <k> reads`
+  `: instances <i> us, volumes <v> us, store <s> us in <k> reads, watermark <w> us in <n> raises`
   ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)): `<i>` holds the instance
   listing with the reads of the directory file and of the hosts' reports ahead of it, `<v>` the volume
-  listing, and `<s>` the tick's `<k>` store reads. It shows which source took the tick's time and no cause
+  listing, `<s>` the tick's `<k>` store reads, and `<w>` the tick's `<n>` watermark writes in `{state_dir}`,
+  one behind each store read that raised a mark. It shows which source took the tick's time and no cause
   of it; a line that ends at `(<t> us)` is an earlier build's and names no source. A tick that stood still
   prints the overrun line beside the line on no progress.
 - `tick <n> published and printed its status for <p> us, longer than tick_us (<t> us)`: a slow publish. The
@@ -1586,7 +1587,7 @@ Read `systemctl is-active kestrike-reconciler`, the journal since the last statu
   `complete.instances` or `complete.volumes` false: step 2. `complete.store`, `complete.instances` and
   `complete.volumes` true, whatever `complete.reports` reads, which is false while the directory lists a host in
   the zone: the reads answer, and the line's end says which of them took the time.
-  Where `<i>` or `<v>` is the greatest of the three, a zone listing answered slowly. Make the CLI listing of
+  Where `<i>` or `<v>` is the greatest of the four, a zone listing answered slowly. Make the CLI listing of
   the same action, as step 2's Action runs it, `describe-instance-status` for `<i>` and the two volume
   listings for `<v>`: where it is slow or fails as well, with no denial or throttle of the read profile,
   escalate to `{escalation_provider}`, and in every other case to `{escalation_owner}`, each with the lines
@@ -1597,6 +1598,12 @@ Read `systemctl is-active kestrike-reconciler`, the journal since the last statu
   and tell `{escalation_owner}`. `<k>` is the tick's own count: one read for the census, one for each shard
   whose row reads `Initial` and three for each other shard, so 3,001 for 1,000 shards with records, and the
   added reads of [the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over) on top.
+  Where `<w>` is the greatest, the watermark's writes took the time, and the store's table answered in
+  `<s>`: the disk under `{state_dir}` answers late. Read `df -h {state_dir}` and `journalctl -k -n 100` for
+  that disk, and escalate to `{escalation_owner}` with the lines and both reads. A tick raises a mark for
+  each shard record that changed, and the first tick behind `init` one for each shard record, so `<n>`
+  reads 0 on most ticks. A line that ends at `<k> reads` is an earlier build's and counts the watermark's
+  writes in `<s>`.
   A line that names no source, an earlier build's: escalate the measured overrun to `{escalation_owner}`
   with the readings. The row
   fires again on each status while the ticks stay longer than its window: add the repeats to that escalation.

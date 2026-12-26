@@ -3846,6 +3846,7 @@ mod long_ticks {
         listing_us: u64,
         instances_us: u64,
         wait_us: u64,
+        raise_us: u64,
         fail: bool,
     }
 
@@ -4020,7 +4021,16 @@ mod long_ticks {
             let log = fs::read_to_string(scratch.join("stderr")).unwrap();
             log.matches("published and printed").count() as u64
         };
+        let watermark = scratch.join("state").join("watermark");
+        let written = RefCell::new(fs::read(&watermark).unwrap());
         let clock = || {
+            if shape.raise_us > 0 {
+                let bytes = fs::read(&watermark).unwrap();
+                if *written.borrow() != bytes {
+                    extra.set(extra.get() + shape.raise_us);
+                    written.replace(bytes);
+                }
+            }
             let mut now = reads.get() * shape.read_us + extra.get();
             if shape.publish_us > 0 {
                 now += published().unwrap_or(0) * shape.publish_us + lines() * shape.line_us;
@@ -4236,16 +4246,25 @@ mod long_ticks {
             read_us: 1_000,
             ..Shape::default()
         };
-        let (listing_us, instances_us) = (2_000_000, 2_000_000);
+        let (listing_us, instances_us, raise_us) = (2_000_000, 2_000_000, 2_000_000);
+        let slow = Shape {
+            read_us: READ_US,
+            ..quick
+        };
         let shapes = [
             (
+                "overrun-watermark",
+                Shape { raise_us, ..slow },
+                [6_800_000, 2_800_000],
+                "instances 0 us, volumes 0 us, store 2800000 us in 7 reads",
+                2 * raise_us,
+            ),
+            (
                 "overrun-store",
-                Shape {
-                    read_us: READ_US,
-                    ..quick
-                },
-                "took 2800000 us, longer than tick_us (1000000 us): instances 0 us, volumes 0 us, store 2800000 us \
-                 in 7 reads",
+                slow,
+                [2_800_000, 2_800_000],
+                "instances 0 us, volumes 0 us, store 2800000 us in 7 reads",
+                0,
             ),
             (
                 "overrun-volumes",
@@ -4253,8 +4272,9 @@ mod long_ticks {
                     listing_us,
                     ..quick
                 },
-                "took 2007000 us, longer than tick_us (1000000 us): instances 0 us, volumes 2000000 us, store 7000 \
-                 us in 7 reads",
+                [2_007_000, 2_007_000],
+                "instances 0 us, volumes 2000000 us, store 7000 us in 7 reads",
+                0,
             ),
             (
                 "overrun-instances",
@@ -4262,15 +4282,23 @@ mod long_ticks {
                     instances_us,
                     ..quick
                 },
-                "took 2007000 us, longer than tick_us (1000000 us): instances 2000000 us, volumes 0 us, store 7000 \
-                 us in 7 reads",
+                [2_007_000, 2_007_000],
+                "instances 2000000 us, volumes 0 us, store 7000 us in 7 reads",
+                0,
             ),
         ];
-        for (name, shape, line) in shapes {
+        for (name, shape, took_us, sources, raised_us) in shapes {
             let (code, log, _) = run(name, 2, TICK_US, shape);
             assert_eq!(code, Some(0), "{name}: {log}");
             for tick in 1..=LAST_TICK {
-                let overrun = format!("kestrike-reconciler: tick {tick} {line}\n");
+                let (took_us, watermark) = match tick {
+                    1 => (took_us[0], format!("watermark {raised_us} us in 2 raises")),
+                    _ => (took_us[1], "watermark 0 us in 0 raises".to_owned()),
+                };
+                let overrun = format!(
+                    "kestrike-reconciler: tick {tick} took {took_us} us, longer than tick_us (1000000 us): \
+                     {sources}, {watermark}\n"
+                );
                 assert!(log.contains(&overrun), "{name}: {overrun}: {log}");
             }
         }

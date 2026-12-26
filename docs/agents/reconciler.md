@@ -605,12 +605,19 @@ standard output, ahead of its first status line.
   `<d>`. The tick's listings and store reads count as they stand: an
   overrun voids no evidence. The line ends with the time of each source's
   reads on the loop's clock,
-  `: instances <i> us, volumes <v> us, store <s> us in <k> reads`. A
+  `: instances <i> us, volumes <v> us, store <s> us in <k> reads, watermark <w> us in <n> raises`. A
   read's time runs from the run's clock reading ahead of it to the reading
   behind it, so `<i>` holds the reads of the directory file and of the
   hosts' reports, which stand between the tick's start and the instance
   listing, and `<s>` sums the tick's `<k>` store reads, answered or
-  failed. The three hold the tick's reads and leave out its seal, so `<d>`
+  failed. `<w>` sums the tick's `<n>` watermark writes: the store client
+  raises a mark behind the store read that brought it, and the run reads
+  its clock behind that write and its sync in the state directory, so a
+  disk under the state directory that answers late shows in `<w>` and
+  `<s>` holds the reads alone. A tick raises a mark for each shard record
+  that changed, and the first tick behind `init` one for each shard
+  record. The four hold the tick's reads and its watermark writes and
+  leave out its seal, so `<d>`
   is their sum or more. No decision of the loop reads them.
 - `tick <n> published and printed its status for <p> us, longer than tick_us (<t> us)`:
   the publish of the tick's status files and the print of its lines, which
@@ -651,7 +658,8 @@ runs at once, whatever the times.
 
 The run tells a tick that worked from one that stood still by the tick's
 marks of progress. It reads the loop's clock behind each store read and
-each listing, answered or failed, behind the publish and behind the print
+each listing, answered or failed, behind each watermark write, behind the
+publish and behind the print
 of the tick's lines, and keeps the longest time between two readings of
 the tick. A tick whose longest time is at most two listings' deadlines
 (20 s) and one tick period reports its end: 3,001 reads of 7 ms do, a
