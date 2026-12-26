@@ -7,7 +7,7 @@ use crate::failover::record::LocalRecord;
 use crate::failover::records::{ATTEMPTS_MAX, CoveragePage, Label, NamedCheckpoint, VolumeState};
 use crate::failover::restart::tests as restart_fixture;
 use crate::failover::restart::tests::fences;
-use crate::storage::gate_fixture::{bounds_of, limits};
+use crate::storage::gate_fixture::{bounds_with, limits};
 use crate::storage::store::sim::{Arm, Shared};
 use crate::storage::store_tests::{client, shard};
 
@@ -54,6 +54,13 @@ pub(crate) fn single(record: ShardRecord, reach: Reach) -> ShardRecord {
         reach,
         spare: None,
         standby: None,
+        ..record
+    }
+}
+
+pub(crate) fn first_generation(record: ShardRecord) -> ShardRecord {
+    ShardRecord {
+        generation: crate::net::ownership::ShardGeneration::new(1).unwrap(),
         ..record
     }
 }
@@ -320,6 +327,7 @@ pub(crate) fn restart_for(holder: Holder, reach: Reach) -> Restart<'static> {
         reach,
         execution: execution_bytes(),
         peers: &[],
+        bounds: bounds_with(limits(), WINDOW_MAX_US, 0),
         intervals: 4,
     }
 }
@@ -330,7 +338,7 @@ pub(crate) fn fresh_for(reach: Reach) -> Fresh {
         holder: fresh_fixture::holder(),
         reach,
         execution: execution_bytes(),
-        bounds: bounds_of(limits()),
+        bounds: bounds_with(limits(), WINDOW_MAX_US, 0),
         intervals: 4,
     }
 }
@@ -3443,11 +3451,12 @@ pub(crate) fn variant(check: &SingleReachCheck) -> usize {
         C::Hold(_) => 28,
         C::Release(_) => 29,
         C::PastLimit(_) => 30,
+        C::Window(_) => 31,
     }
 }
 
 /// The count of `SingleReachCheck`'s variants, one above the last position [`variant`] gives.
-pub(crate) const VARIANTS: usize = 31;
+pub(crate) const VARIANTS: usize = 32;
 
 pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
     use crate::storage::page_coverage::{FencingRefusal, Withdraw};
@@ -3463,6 +3472,7 @@ pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
             SingleReachCheck::PastLimit(restart_fixture::past_limit(3)),
             "parks",
         ),
+        (SingleReachCheck::Window(WINDOW_MAX_US + 1), "parks"),
         (SingleReachCheck::Fresh, "records"),
         (SingleReachCheck::Restart, "records"),
         (SingleReachCheck::Volume(Trigger::VolumeState), "parks"),
@@ -4189,6 +4199,62 @@ fn a_page_cap_below_the_empty_page_refuses_in_each_record_step_before_any_write_
     );
     assert_eq!(script.calls(), ["start"]);
     assert_eq!(shard_now(&store), at, "no bump");
+}
+
+#[test]
+fn a_window_above_the_ceiling_refuses_in_each_record_step_and_starts_once_corrected() {
+    let bounds = |window| bounds_with(limits(), window, 0);
+    let refusal = (SingleReachCheck::Window(10_000_001), None);
+    for generation in [1, 3] {
+        let at = |record: ShardRecord| ShardRecord {
+            generation: crate::net::ownership::ShardGeneration::new(generation).unwrap(),
+            ..single(record, instance())
+        };
+
+        let record = at(fresh_fixture::shard_record(0));
+        let store = fresh_store(record);
+        let received = restart_fixture::writes(&store);
+        let (mut local, mut script) = (Locals::default(), fresh_script());
+        let over = Fresh {
+            bounds: bounds(10_000_001),
+            ..fresh_for(instance())
+        };
+        let refused = over.run(&mut client(&store), &mut local, &mut script);
+        let refused = refused.map(drop).unwrap_err();
+        assert_eq!((refused.check, refused.recovery), refusal, "{generation}");
+        assert_eq!(restart_fixture::writes(&store), received, "no store write");
+        assert_eq!(local.persists, 0, "no host-local record");
+        assert!(script.calls().is_empty(), "no device call");
+        let corrected = Fresh {
+            bounds: bounds(10_000_000),
+            ..over
+        };
+        let started = corrected.run(&mut client(&store), &mut local, &mut script);
+        assert!(
+            started.is_ok(),
+            "{generation}: a fresh start at the ceiling"
+        );
+
+        let record = at(restart_fixture::shard_record(3));
+        let store = restart_store(record);
+        let received = restart_fixture::writes(&store);
+        let (local, mut script) = (restart_fixture::sample(), restart_script());
+        let over = Restart {
+            bounds: bounds(10_000_001),
+            ..restart_for(restart_holder(), instance())
+        };
+        let refused = over.run(&mut client(&store), &local, &mut script);
+        let refused = refused.map(drop).unwrap_err();
+        assert_eq!((refused.check, refused.recovery), refusal, "{generation}");
+        assert_eq!(restart_fixture::writes(&store), received, "no store write");
+        assert!(script.calls().is_empty(), "no device call");
+        let corrected = Restart {
+            bounds: bounds(10_000_000),
+            ..over
+        };
+        let started = corrected.run(&mut client(&store), &local, &mut script);
+        assert!(started.is_ok(), "{generation}: a restart at the ceiling");
+    }
 }
 
 #[test]
