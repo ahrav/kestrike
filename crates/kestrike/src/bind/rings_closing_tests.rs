@@ -406,12 +406,15 @@ fn closing_pass_held(fixture: &Fixture) -> (usize, usize, usize) {
 /// Each row holds the bytes a pass held against the ceiling of its
 /// counts, and each row but the first against the first, which it differs
 /// from in one count: the bytes that count added against the count's own
-/// term. A closing pass is the calling thread's alone, so the counts are
-/// the pass's whole.
+/// term. The rows of 65 and 1,025 processes each stand one ID above a
+/// doubling of the list, so one list of IDs fills the term of the
+/// processes, eight bytes each, and a pass that held the IDs a second
+/// time would pass it. A closing pass is the calling thread's alone, so
+/// the counts are the pass's whole.
 #[test]
 fn a_closing_pass_holds_its_listings_under_a_ceiling_of_the_table_s_counts() {
     let few = Planted {
-        processes: 64,
+        processes: 65,
         threads: 1,
         descriptors: 4,
         rings: 1,
@@ -420,10 +423,10 @@ fn a_closing_pass_holds_its_listings_under_a_ceiling_of_the_table_s_counts() {
         (few, 0),
         (
             Planted {
-                processes: 1024,
+                processes: 1025,
                 ..few
             },
-            LISTED * (1024 - 64),
+            LISTED * (1025 - 65),
         ),
         (Planted { threads: 64, ..few }, THREAD * (64 - 1)),
         (

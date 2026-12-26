@@ -2447,8 +2447,12 @@ const LISTED: usize = 136;
 /// The bytes a closing pass may hold for one thread on a table of its own:
 /// its ID in its process's list of threads and its place in the queue of
 /// tables to read, 40 bytes, which the pass holds for every such thread of
-/// the table at once, and 32 more while the pass lists its process.
-const THREAD: usize = 72;
+/// the table at once.
+const THREAD: usize = 40;
+/// The bytes a closing pass may hold more for one such thread while it
+/// lists that thread's process: 32, for the threads of one process at a
+/// time.
+const LISTED_THREAD: usize = 32;
 /// The bytes a closing pass may hold for one descriptor of the table it is
 /// reading: the descriptor's number as a name in the table's first
 /// listing and in the listing that follows it, at most 46 bytes in each,
@@ -2488,13 +2492,15 @@ impl Planted {
     /// The most bytes one closing pass may hold live at once over this
     /// table, beside the walk's set: the buffers it lists the process
     /// table and a descriptor table through, what it holds for each
-    /// listed process and for each thread on a table of its own, the
+    /// listed process and for each thread on a table of its own, what it
+    /// holds more for the threads of the one process it is listing, the
     /// descriptors of the one table it is reading, and its paths.
     fn ceiling(self) -> usize {
         RECORDS
             + LISTING
             + LISTED * self.processes
             + THREAD * self.processes * (self.threads - 1)
+            + LISTED_THREAD * (self.threads - 1)
             + DESCRIPTOR * self.descriptors
             + PATHS
     }
@@ -2575,7 +2581,10 @@ fn a_walk_s_closing_pass_holds_its_listings_under_a_ceiling_of_the_table_s_count
             },
             LISTED * (1024 - 64),
         ),
-        (Planted { threads: 16, ..few }, THREAD * 64 * (16 - 1)),
+        (
+            Planted { threads: 16, ..few },
+            THREAD * 64 * (16 - 1) + LISTED_THREAD * (16 - 1),
+        ),
         (
             Planted {
                 descriptors: 1024,
