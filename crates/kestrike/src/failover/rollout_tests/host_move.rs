@@ -42,7 +42,7 @@ fn first(number: u64) -> MoveId {
     MoveId::new([number as u8; 16])
 }
 
-fn host_move(number: u64) -> Command {
+pub(super) fn host_move(number: u64) -> Command {
     host_move_as(number, first(number))
 }
 
@@ -264,11 +264,12 @@ fn a_host_move_is_refused_while_an_owner_it_stands_by_for_is_in_flight_or_its_ow
 
 /// Host 4 stands by for shard 2 of host 2 and shard 5 of host 1. Its move is refused while either owner's report
 /// is stale, either owner's entry is not serving, or either owner reports a roll due, as the gate's restart of a
-/// standby host is, and records no move. A move that stands answers its repeat `Accepted` beside such an owner.
+/// standby host is, and records no move. An entry whose phase is parked or held is not serving, whatever serving
+/// state the tenure's last turn left in it. A move that stands answers its repeat `Accepted` beside such an owner.
 #[test]
 fn a_host_move_is_refused_while_an_owner_it_stands_by_for_is_stale_not_serving_or_due_to_roll() {
     type Spoil = fn(&mut World);
-    let cases: [(&str, Spoil, Reason); 6] = [
+    let cases: [(&str, Spoil, Reason); 8] = [
         (
             "the report of shard 2's owner is stale",
             |world| world.hosts.get_mut(&host(2)).unwrap().fresh = false,
@@ -287,6 +288,16 @@ fn a_host_move_is_refused_while_an_owner_it_stands_by_for_is_stale_not_serving_o
         (
             "shard 5's owner entry withholds",
             |world| world.entry(5).withheld = true,
+            Reason::OwnerNotServing,
+        ),
+        (
+            "shard 2's owner entry reads serving under the phase parked",
+            |world| world.entry(2).phase = Some(Phase::Parked),
+            Reason::OwnerNotServing,
+        ),
+        (
+            "shard 5's owner entry reads serving under the phase held",
+            |world| world.entry(5).phase = Some(Phase::Held),
             Reason::OwnerNotServing,
         ),
         (
