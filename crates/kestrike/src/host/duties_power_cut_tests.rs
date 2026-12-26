@@ -1513,11 +1513,15 @@ struct Row {
 }
 
 impl Row {
-    fn unanswered(&self, n: u8) -> bool {
-        let text = format!("GET: object {n} ended unanswered");
-        self.marks.iter().any(|mark| mark.starts_with(&text))
+    fn gets(&self, n: u8) -> Vec<&str> {
+        let opening = format!("GET: object {n} ended ");
+        (self.marks.iter())
+            .filter_map(|mark| mark.strip_prefix(opening.as_str()))
+            .collect()
     }
 }
+
+const UNANSWERED: &str = "unanswered: the tenure ended Deposed";
 
 #[derive(Debug)]
 struct Swept {
@@ -3064,7 +3068,8 @@ fn control_a_probe_whose_tenure_ends_ahead_of_its_last_get_fails_each_sweep_that
     );
     for row in &ended.rows {
         for n in KEYS {
-            assert_eq!(row.unanswered(n), n > 4, "object {n} of {row:?}");
+            let marked: &[&str] = if n > 4 { &[UNANSWERED] } else { &[] };
+            assert_eq!(row.gets(n), marked, "object {n} of {row:?}");
         }
     }
     inline(|| {
@@ -3088,7 +3093,9 @@ fn control_a_probe_whose_tenure_ends_ahead_of_its_last_get_fails_each_sweep_that
         assert!(row.marks.iter().any(|mark| mark == cold), "{row:?}");
     }
     for row in opened {
-        assert!(KEYS.clone().all(|n| row.unanswered(n)), "{row:?}");
+        for n in KEYS {
+            assert_eq!(row.gets(n), [UNANSWERED], "object {n} of {row:?}");
+        }
     }
 }
 
