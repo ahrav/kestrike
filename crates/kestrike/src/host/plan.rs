@@ -296,6 +296,31 @@ const REQUESTS: u32 = 8;
 const FILLS: usize = 4;
 /// Shards of the index.
 const SHARDS: usize = 1;
+/// The index's base load over its limit of visible entries, which is the slot count. A layout holds two entries
+/// a key or more, and the free-slot floor of [`watermarked`] has maintenance evict toward the key count less the
+/// PUT cap, so the keys at rest are half the slots at the most. At 15 in 16 over the slots a base bucket's
+/// fourteen pairs are offered 6.5625 keys or fewer while the keys stand at that half: a base load of 15 in 32
+/// over the keys at rest. The index refuses a load of one or more, so the ratio stands a sixteenth under one.
+const INDEX_LOAD: Ratio = Ratio {
+    numerator: 15,
+    denominator: 16,
+};
+/// The index's overflow reserve: a bucket for every 56 slots, which is 15 in 64 of the fewest base buckets
+/// [`INDEX_LOAD`] gives a slot count. The reserve is sized as a trunk group is, from the load offered to it
+/// (Erlang, *Solution of some Problems in the Theory of Probabilities of Significance in Automatic Telephone
+/// Exchanges*, 1917). A base bucket offered `a` keys, whose arrivals do not depend on what it holds, is full
+/// for the share `E(14, a)` of them, the loss formula's value for fourteen trunks, whatever the distribution
+/// of the keys' lives. A key that finds it full takes a pair of the chain's overflow bucket and holds it for
+/// its own life, so a chain holds `a * E(14, a)` keys in overflow on the average, and no larger share of the
+/// chains links an overflow bucket. At 6.5625 keys that mean is under 0.0294, and the reserve is 7.9 times it
+/// or more. At 8.2 keys, the keys at rest and a quarter more, it is under 0.165, and the reserve is 1.4 times
+/// it. A turnover of keys sustained further above the floor empties the reserve, and a PUT whose base bucket
+/// is full is then refused `IndexFull` until maintenance has evicted toward the floor. A chain of one overflow
+/// bucket holds 28 keys, which 6.5625 offered keys reach for under one arrival in 10^9.
+const INDEX_OVERFLOW: Ratio = Ratio {
+    numerator: 1,
+    denominator: 4,
+};
 /// Buffers of the packet receive pool, which bound the port's receive ring, and the buffers of it that the
 /// view keeps from data use.
 const RECEIVE: (u32, u32) = (1024, 600);
@@ -605,19 +630,15 @@ fn watermarked(
 /// The index's validated configuration over `storage`: [`SHARDS`] shards that admit as many visible entries
 /// each as `storage` holds object slots, with [`FILLS`] fill records. A tenure bounds the history a later load
 /// replays by its slots, so an index of fewer entries would refuse a load that its own layout admits; with the
-/// two counts equal, no plan a layout fits refuses a load for its index's limit of visible entries.
+/// two counts equal, no plan a layout fits refuses a load for its index's limit of visible entries. The base
+/// buckets and the overflow reserve under that limit are sized for the keys at rest ([`INDEX_LOAD`],
+/// [`INDEX_OVERFLOW`]).
 fn index(storage: &ValidatedConfig) -> Result<ValidatedIndex, String> {
     let (limits, fills) = ([storage.volume().slot_count; SHARDS], [FILLS; SHARDS]);
     let index = IndexConfig {
         shards: ShardLimits::Explicit(&limits),
-        load: Ratio {
-            numerator: 1,
-            denominator: 2,
-        },
-        overflow: Ratio {
-            numerator: 1,
-            denominator: 1,
-        },
+        load: INDEX_LOAD,
+        overflow: INDEX_OVERFLOW,
         depth: 1,
         batch_max: 4,
         fills: &fills,

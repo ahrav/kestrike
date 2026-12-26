@@ -101,6 +101,64 @@ fn planned(config: &Config) -> Result<Plan, Refused> {
     Plan::of(config, cpus())
 }
 
+/// Erlang's loss formula for `trunks` trunks offered `offered` erlangs, by its recursion from no trunk:
+/// `E(0) = 1` and `E(n) = a E(n - 1) / (n + a E(n - 1))`.
+fn loss(trunks: u32, offered: f64) -> f64 {
+    (1..=trunks).fold(1.0, |full, trunk| {
+        offered * full / (f64::from(trunk) + offered * full)
+    })
+}
+
+/// The plan's index keeps its limit of visible entries at the slots and sizes its base buckets and its
+/// overflow reserve for the keys at rest, half the slots. Each row's buckets are worked by hand from its entry
+/// cap of two entries a key: the base buckets are the power of two at or above the cap times 16 over 210, and
+/// the reserve is the cap over 56, rounded up.
+///
+/// - 430,080 keys: 860,160 entries, times 16 over 210 exactly 65,536, and 15,360 reserve buckets. This is the
+///   sizing with the fullest base buckets the load gives, 6.5625 keys each.
+/// - 458,752 keys: 917,504 entries, 69,905.1, so 131,072 base buckets, and 16,384 reserve buckets.
+/// - 1,024 keys, the lab configuration: 2,048 entries, 156.04, so 256 base buckets, and 36.6, so 37.
+/// - Six keys: twelve entries, under one, so one base bucket and one reserve bucket.
+///
+/// The reserve is then held to the load offered to it, by Erlang's loss formula evaluated here: a base bucket
+/// offered `a` keys sends `a * E(14, a)` of them to its overflow bucket on the average, and the reserve holds
+/// 7.9 times that for every base bucket at the keys at rest and 1.4 times it at a quarter more keys. A reserve
+/// of a bucket for every 112 slots fails both bounds on the first row, and a load of one half over the slots
+/// fails the base buckets of every row but the second, whose entry cap is seven times a power of two.
+#[test]
+fn the_index_is_sized_for_the_keys_at_rest_under_a_limit_of_the_slots() {
+    let sized = |keys_max| Config {
+        volume_bytes: 1 << 36,
+        keys_max,
+        object_bytes: 1 << 10,
+        ..configured()
+    };
+    let rows = [
+        (sized(430_080), 430_080, 65_536, 15_360),
+        (sized(458_752), 458_752, 131_072, 16_384),
+        (configured(), 1_024, 256, 37),
+        (six_keys(), 6, 1, 1),
+    ];
+    for (config, keys, base, reserve) in rows {
+        let plan = planned(&config).expect("the sizing plans");
+        let shard = plan.index.shards()[0];
+        assert_eq!(shard.visible, 2 * keys, "{keys} keys");
+        assert_eq!(shard.visible, plan.storage.volume().slot_count);
+        assert_eq!((shard.base, shard.overflow), (base, reserve), "{keys} keys");
+        let offered = keys as f64 / base as f64;
+        assert!(
+            offered <= 6.5625,
+            "{keys} keys offer a base bucket {offered}"
+        );
+        let overflowing = |offered: f64| base as f64 * offered * loss(14, offered);
+        let (at_rest, above) = (overflowing(offered), overflowing(1.25 * offered));
+        assert!(
+            reserve as f64 >= 7.9 * at_rest && reserve as f64 >= 1.4 * above,
+            "{keys} keys: {reserve} reserve buckets over {at_rest} and {above} keys in overflow"
+        );
+    }
+}
+
 /// The lab configuration's plan: a layout of four checkpoint slots whose prefix is a whole number of root
 /// units and holds an entry for each extent a key may have, a storage that initializes with its index on a
 /// heap platform inside its engine budget, and a dataplane configuration whose arena validates and holds the
@@ -660,11 +718,11 @@ fn a_sizing_value_its_constructor_refuses_is_refused_with_the_sizing_keys() {
         planned(&config).expect("six keys plan").layout().entries
     };
     assert_eq!((at_an_extent(253_888), at_an_extent(253_889)), (12, 18));
-    // A smaller volume lowers the charge too: 917,504 keys of 1 KiB, 1,835,008 entries, plan on 1 GiB and are
+    // A smaller volume lowers the charge too: 970,000 keys of 1 KiB, 1,940,000 entries, plan on 1 GiB and are
     // refused at the engine budget on 64 GiB, for the units of the wider volume.
     let wide_volume = |volume_bytes| Config {
         volume_bytes,
-        keys_max: 917_504,
+        keys_max: 970_000,
         object_bytes: 1 << 10,
         ..configured()
     };
@@ -1808,10 +1866,10 @@ fn a_plan_of_fewer_keys_starts_warm_over_the_volume_of_a_plan_of_the_equal_layou
 /// - The slot decode and the replay: the storage's own estimate, which the warm attach charges, for a slot whose
 ///   every unit is written, read in the plan's windows of 16 KiB into one destination, and a suffix of the
 ///   region's every block behind the record's cut. Its limits hold the sizing's slots and, for the guard it
-///   counts, the most payload units the plan's guard limit admits beside them: 2^23 words less the 28,672 of
+///   counts, the most payload units the plan's guard limit admits beside them: 2^23 words less the 30,443 of
 ///   the slots, at 64 units a word.
 /// - The entries: the engine is charged for an object slot and an index entry for each entry of the layout,
-///   whatever the object's size. 917,504 keys of 1 KiB on 1 GiB lay out two entries a key, 1,835,008, and one
+///   whatever the object's size. 974,159 keys of 1 KiB on 1 GiB lay out two entries a key, 1,948,318, and one
 ///   key more is refused at the engine budget. Each entry more would add its bytes of the terms that follow
 ///   the entries.
 /// - The warm attach's estimate beside the decode: 136 bytes an entry, a reading of an estimate the storage
@@ -1835,22 +1893,22 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
         object_bytes: 1 << 10,
         ..configured()
     };
-    let plan = planned(&sized(917_504)).expect("the sizing plans");
+    let plan = planned(&sized(974_159)).expect("the sizing plans");
     let over = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: ";
-    let (_, words) = refusal(&sized(917_505));
+    let (_, words) = refusal(&sized(974_160));
     assert!(words.starts_with(over), "{words}");
     let layout = plan.layout();
     let (entries, blocks) = (layout.entries, delta_blocks(&layout));
-    assert_eq!(entries, 1_835_008);
+    assert_eq!(entries, 1_948_318);
     // The storage's estimate of the slot decode and the replay, as the warm attach asks it: the sizing's slots
     // with the most payload units the guard's limit admits beside them, a slot whose every unit is written, and
     // one suffix of the region's every block behind a cut at its start.
     let limits = LoadLimits {
         payload_start: 0,
-        payload_end: ((1 << 23) - 28_672) * 64,
+        payload_end: ((1 << 23) - 30_443) * 64,
         reserve_units: 1,
-        slot_count: 1_835_008,
-        n_max: 1_835_008,
+        slot_count: 1_948_318,
+        n_max: 1_948_318,
         record_chunk_len: 8192,
     };
     let named = NamedCheckpoint {
@@ -1873,7 +1931,7 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
     let read = SlotReader::estimate(&layout, manifest, (&limits, 1), 16_384);
     let read = read.expect("an estimate inside its type");
     // The warm attach's own estimate at 136 bytes an entry, and two guards more of the plan's limit.
-    let warm = 1_835_008 * 136 + 2 * (1 << 26);
+    let warm = 1_948_318 * 136 + 2 * (1 << 26);
     let mut side = EngineBudget::new(BUDGET);
     // The side list is the plan's own policy, an entry for each of the layout's entries.
     let widest = plan.capture;
@@ -1883,7 +1941,7 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
         widest.q_cap,
         widest.extent_words,
     );
-    assert_eq!(bounds, (1_835_008, 1_835_008, 1_835_008, 1_835_008));
+    assert_eq!(bounds, (1_948_318, 1_948_318, 1_948_318, 1_948_318));
     CapturePolicy::new(widest, 0, &mut side).expect("the largest side list alone");
     let sum = read + warm + side.used();
     assert!(sum <= BUDGET, "{read} + {warm} + {}", side.used());
