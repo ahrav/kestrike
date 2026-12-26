@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 65 |
+| Revision | 66 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -150,25 +150,43 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   namespace, generation, active volume, owner and attempt in its `shard:`, `namespace:`, `generation:`, `active:`,
   `owner:` and `attempts:` lines. The tool refuses a record of another shard than its key's and compares the
   namespace with nothing. The namespace and the admission come from the loop's client, by the document of a tick
-  that read this record. Keep the hand read's `ver:` line and, as that read returns, note what `date -u +%s`
-  prints on `{reconciler_host}`. Then read `status.json` whole and once
-  ([reading the reconciler status](README.md#reading-the-reconciler-status)). Five readings hold together. Its
-  `observed_at_us`, that host's wall clock at the tick's start in microseconds, divided by 1,000,000 and rounded
-  down, is above the number noted, so the tick began after the hand read. `client` is not `ClientWithdrawn`.
+  that read this record behind the hand read. Keep the hand read's `ver:` line. As that read returns, read the
+  baseline on `{reconciler_host}`, as part 5 of the section Editing the directory file of
+  [the README](README.md) does: the count of `date -u +%s`, the
+  unit's reply, and the `tick` and the `run.invocation` of the document in place. That section's rule for a
+  document that follows an act of the operator's holds here, with the hand read in the place of its rename and
+  with no lock, since this step changes no file: its baseline, its wait where the document in place is another
+  process's, its document that counts, its deadline of three tick periods and its record of the clock, which
+  orders no document. The document in place at the baseline is an earlier tick's and shows nothing of this
+  read. Wait for a document that counts, whose `tick` reads two or more above the baseline `tick` under the
+  baseline `InvocationID`, and read it whole and once
+  ([reading the reconciler status](README.md#reading-the-reconciler-status)). Four readings of that document
+  hold together. `client` is not `ClientWithdrawn`.
   `store_alarm` is `Clear`. The document holds this shard's row. The row's `state` is one
-  of `Protected`, `Enrolling`, `NoCandidate`, `Closed`, `StandbyUnknown`, `StandbySilent`,
+  of `Protected`, `Enrolling`, `NoCandidate`, `Closed`, `StandbyUnknown`, `StandbySilent`, `StandbyUnhealthy`,
   `OwnerUnknown`, `VolumeImpaired`, `LossUnconfirmed`, `Replacing`, `ReplacementHeld`, `ReplacementExhausted` or
-  `RetirementRequested` ([step M2](RB-blocker.md#step-m2-list-the-reach) of RB-blocker states the client's rule).
-  Each of these thirteen is a state the tick formed from the shard record it read
-  (`plan` in `failover/zone_loop/plan.rs`). A document with no row of the shard shows no read of its record, and
-  no more does a row `Unobserved` under any `source`, `Directory` and `Succession` as well as `Store`, or a row
-  `Initial`, which also stands where the store holds no record of the shard. The status names no version of the
-  item, so read the shard record again behind the document. The tick read the item between the two hand reads,
+  `RetirementRequested` ([step M2](RB-blocker.md#step-m2-list-the-reach) of RB-blocker states the client's rule),
+  or it is `Initial` beside a hand read that prints `attempts: 0`.
+  Each of these fourteen is a state the tick formed from the shard record it read
+  (`plan` in `failover/zone_loop/plan.rs`). `Initial` is the state the tick forms from a record at `E = 0` that
+  no earlier rule of the plan takes (`assess` in `failover/zone_loop/plan.rs`), as the record of a request that
+  the Entry conditions open at `E = 0` reads, and it also stands where the store holds no record of the shard:
+  the two hand reads tell the two apart, as below. A document with no row of the shard shows no read of its
+  record, and no more does a row `Unobserved` under any `source`, `Directory` and `Succession` as well as
+  `Store`. A tick that read this record still prints `Unobserved` with `source` `Store` where a later read it
+  makes for the shard fails, as its read of the active volume's record. Where a document that counts lacks one
+  of the four readings, read the next document inside the deadline, which answers such a row. The status names
+  no version of the item, so read the shard record again behind the document that holds the four. The tick read
+  the item between the two hand reads,
   and each replacement of an item raises its `ver` by one, as the store client's conditional write does: the
-  tick read the record as decoded only where the second read's `ver:` line equals the first's. Where the two
-  differ, the record changed between the reads: make the pass once more from the hand read, and behind a second
-  difference treat the shard record as unread. Keep the document, whole, and both readings. If one of
-  these readings does not hold, or if the record's fields are unread,
+  tick read the record as decoded only where the second read's `ver:` line equals the first's. A row `Initial`
+  counts only where both hand reads print `attempts: 0` under one `ver:`: a record of the shard then stood at
+  `E = 0` on both sides of the tick's read. Where the two `ver:` lines
+  differ, the record changed between the reads: make the pass once more from the hand read. Under another
+  `InvocationID` the unit has started again, and the baseline orders none of its documents: make the pass once
+  more from the hand read as well. A second pass that ends either way leaves the shard record unread. Keep the
+  baseline, each document read behind it, whole, and both readings. If no document inside the deadline counts
+  and holds the four readings, or if the record's fields are unread,
   take neither exit, retain the volume and escalate to `{escalation_owner}` with the evidence in hand. If neither an
   entry nor the incarnation's exit text gives the request's target, take the unconfirmed-request Deviation without
   waiting for the parked status. No host report carries that status. Include the shard record if read, any entry for
@@ -176,7 +194,7 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   that passes the line check above.
 - **Expected invariant:** the record still holds the request's `(g, owner, E)`, or `E + 1` for a recovering
   request.
-- **Timeout:** none.
+- **Timeout:** none for the reads. The Action's wait for a document that counts ends at the deadline it names.
 - **Deviation:** For a known request target `(g, owner, E)`, stop as stale if the shard record names another
   generation, owner or active volume, or an attempt other than `E` or `E + 1`. At `E + 1`, stop as stale if the
   request's `E` is nonzero; otherwise compare the evidence kept for this request (its entry or this incarnation's
@@ -193,9 +211,9 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry and the record; where a captured `Exit::Retire` stood in for the entry, that capture and
-  the source that ties it to this owner, boot, volume and incarnation. For the admission: the `status.json`
-  document that the Action reads, whole, with the `date -u +%s` reading and both readings of the record with
-  their `ver:` lines.
+  the source that ties it to this owner, boot, volume and incarnation. For the admission: the baseline, with the
+  count of `date -u +%s` beside its time in UTC, each `status.json` document read behind it, whole, with the
+  unit's reply read with it, and both readings of the record with their `ver:` lines.
 
 ### Step 2: Read the cause
 

@@ -349,10 +349,11 @@ fn manifest_file_slip(path: &Path, step: ManifestStep, kind: io::ErrorKind) -> O
     let file = path.display();
     let named = "give --wc-manifest the path of the manifest's own regular file";
     match (step, kind) {
-        (ManifestStep::Identity, _) => Slip::of(
+        (ManifestStep::Identity, kind) => Slip::of(
             format!(
                 "the tool opened {file} and could not read the device, the inode or the mount ID of \
-                 the opened file or of its pin, so it could not hold the two to one file"
+                 the opened file or of its pin, so it could not hold the two to one file; the failed \
+                 read's error is of the kind {kind:?}"
             ),
             "run the bind again; where the line stays, escalate with this output to the owner of \
              the host's bindings",
@@ -2765,7 +2766,7 @@ mod tests {
         let file = |step, kind| WcError::ManifestFile { step, kind };
         let link = io::Error::from_raw_os_error(libc::ELOOP).kind();
         let named = "give --wc-manifest the path";
-        let cases: [(WcError, &str, &[&str], &[&str]); 8] = [
+        let cases: [(WcError, &str, &[&str], &[&str]); 9] = [
             (
                 file(ManifestStep::Open, io::ErrorKind::NotFound),
                 "file",
@@ -2778,6 +2779,16 @@ mod tests {
                 &[
                     "the tool opened /etc/kestrike/wc.manifest and could not read the device, the \
                      inode or the mount ID of the opened file or of its pin",
+                    "the failed read's error is of the kind NotFound",
+                ],
+                &["run the bind again"],
+            ),
+            (
+                file(ManifestStep::Identity, io::ErrorKind::PermissionDenied),
+                "file",
+                &[
+                    "the tool opened /etc/kestrike/wc.manifest and could not read",
+                    "the failed read's error is of the kind PermissionDenied",
                 ],
                 &["run the bind again"],
             ),
