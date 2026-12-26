@@ -814,7 +814,11 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// `Factory::<Command>::new("python3")`, and the `new` of a type in angle brackets that ends
 /// in the word `Command` and is no path to it, as in `<&Command>::new("python3")`. Behind
 /// either receiver a generic list of `new` is read by the count of `<` and `>` alone, so
-/// `<&Command>::new::<fn() -> u8>("python3")` passes. An `exec` in a comment of a script's
+/// `<&Command>::new::<fn() -> u8>("python3")` passes. A trait object is such a type also
+/// where its trait's path opens with `::`, as in `<dyn ::api::Command>`: the word `dyn` is
+/// read as the keyword it is from the 2018 edition on, so in a source of the 2015 edition,
+/// where a module may bear that name, a start behind `<dyn::api::Command>` and a list with
+/// an arrow passes. An `exec` in a comment of a script's
 /// text is
 /// refused as one in its code is. A path
 /// to another module's constant of the same name, `Command::new(vcs::PROGRAM)` beside another
@@ -1303,10 +1307,11 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // ends in that word: words and groups in angle brackets with `::` between them, the `$`
     // of a parameter ahead of a word and a generic list directly behind one among them, and
     // `::` or nothing ahead of the first. `list` holds the piece that opens each group. A
-    // reference, a pointer and a type behind `dyn` or `impl` spell no such path. `dyn` or
-    // `impl` ahead of a path that opens with `::`, as in `<dyn ::api::Command>`, reads as a
-    // word of the path, so that receiver counts as a path to `Command` and its `new` is
-    // refused on the safe side. Where the
+    // reference, a pointer and a type behind `dyn` or `impl` spell no such path, also where a
+    // path that opens with `::` stands behind that word, as in `<dyn ::api::Command>`: the
+    // word `dyn` or `impl`, spelled plain and behind no `$`, is no word of a path. In a
+    // source of the 2015 edition `dyn` may name a module, and is read as the keyword all
+    // the same. Where the
     // walk meets the mark of a repetition, the pieces count as such a path: the reader
     // expands no macro, and a call can spell a path through the repetition.
     let path = |list: &[usize], open: usize, index: usize| {
@@ -1332,6 +1337,9 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 ahead -= usize::from(matches!(at(ahead - 1), Some(Piece::Word(_))));
             } else if !matches!(at(ahead), Some(Piece::Word(_))) {
                 return turns(list, open, ahead);
+            } else if !mark(ahead - 1, b'$') && (plainly(ahead, b"dyn") || plainly(ahead, b"impl"))
+            {
+                return false;
             }
             part = ahead;
         }

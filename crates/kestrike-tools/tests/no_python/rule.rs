@@ -2242,6 +2242,27 @@ fn a_generic_list_behind_new_runs_to_the_mark_that_closes_it() {
     assert_eq!(launched(&first), [] as [&str; 0]);
 }
 
+/// A trait object is no path to `Command`, also where the trait's path opens with `::`:
+/// `<dyn ::api::Command>` names the type `dyn ::api::Command`, and the `new` of that type
+/// starts nothing. The list behind `new` holds an arrow, so the count of `<` and `>` alone
+/// finds no call behind it and the receiver decides. The control is the call behind a path
+/// receiver, which draws its line, written by hand. The call behind the trait object, and
+/// the one behind a type that `impl` opens in its place, draw no line: a reader that takes
+/// the word `dyn` or `impl` for the first word of a path refuses them.
+#[test]
+fn a_trait_object_whose_path_opens_with_two_colons_is_no_path_to_command() {
+    let list = "::new::<fn() -> u8>(\"python3\");";
+    let start = format!("    <std::process::Command>{list}");
+    assert_eq!(
+        launched(&format!("fn run() {{\n{start}\n}}\n")),
+        [start.as_str()]
+    );
+    for receiver in ["<dyn ::api::Command>", "<impl ::api::Command>"] {
+        let source = format!("fn run() {{\n    {receiver}{list}\n}}\n");
+        assert_eq!(launched(&source), [] as [&str; 0], "{receiver}");
+    }
+}
+
 /// A path to a constant may open with `::` or with a type in angle brackets, and a generic list
 /// of it may hold an arrow, parentheses, braces or square brackets: the last word of the whole
 /// qualified path names the constant. The first seven sources start the interpreter, and each
