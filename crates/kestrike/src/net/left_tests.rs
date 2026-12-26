@@ -94,6 +94,30 @@ fn each_start_or_data_frame_of_a_cancelled_get_draws_one_cancel() {
     );
     assert!(!client.due());
     assert_eq!(pool.report().free, 4, "the DATA frame's box returned");
+    let (expired, get) = fetched(&mut client, [8; 32]);
+    client.tick(1_000_000);
+    let timed_out = [(Kind::Cancel, get.request, Status::TimedOut as u16)];
+    assert_eq!(
+        polled(&mut client, 4),
+        timed_out,
+        "the wait's end sends CANCEL TimedOut"
+    );
+    assert!(client.close(expired), "the expired GET retires");
+    client.start(SESSION, &start_for(&get, FRAGMENT), 1_000_000);
+    assert_eq!(
+        polled(&mut client, 4),
+        timed_out,
+        "the CANCEL keeps the status of the first"
+    );
+    let (unsent, get) = fetched(&mut client, [9; 32]);
+    client.cancel(unsent);
+    client.start(SESSION, &start_for(&get, FRAGMENT), 1_000_000);
+    let once = [(Kind::Cancel, get.request, Status::Cancelled as u16)];
+    assert_eq!(
+        polled(&mut client, 4),
+        once,
+        "a START ahead of the first CANCEL draws no second one"
+    );
 }
 
 #[test]
@@ -211,21 +235,22 @@ fn a_cancel_the_transport_did_not_take_stays_due_and_a_get_s_cancel_leaves_behin
     assert!(!client.due(), "a staged CANCEL is sent");
     client.unsend(staged.expect("the staged CANCEL"));
     assert!(client.due(), "a CANCEL the transport left is due again");
-    let gets = [8, 9].map(|n| {
+    let gets = [8, 9, 10, 11].map(|n| {
         client
             .fetch(SESSION, [n; 32], 0, 1 << 20, 0, 1_000_000)
             .unwrap()
     });
     let wires = gets.map(|id| client.wire(id).expect("a live GET"));
+    let mut first = None;
+    client.poll(0, 3, |ask| {
+        first = first.or(Some(Asked::from(&ask)));
+        true
+    });
+    client.unsend(first.expect("the GET of the lowest table slot"));
     assert_eq!(
-        polled(&mut client, 1),
-        [(Kind::Get, wires[0], 0)],
-        "a budget of one frame"
-    );
-    assert_eq!(
-        polled(&mut client, 4),
-        [(Kind::Get, wires[1], 0), cancel],
-        "the CANCEL waits behind the GET of its poll"
+        polled(&mut client, 8),
+        [(Kind::Get, wires[3], 0), (Kind::Get, wires[0], 0), cancel],
+        "the CANCEL waits behind every GET of its poll"
     );
     assert!(!client.due());
     client.start(SESSION, &start, 0);
