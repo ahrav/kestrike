@@ -122,6 +122,42 @@ fn a_refused_request_keeps_the_shard_unprotected_with_its_clock_running_while_it
 }
 
 #[test]
+fn a_displaced_standby_the_listing_omits_takes_its_attach_request_from_the_provider_while_the_owner_is_lost()
+ {
+    let (mut cell, standby) = protected(6);
+    let record = cell.shard(1);
+    cell.lose(record.owner.get());
+    let lost = |survey: &Survey| {
+        let view = survey.observation().zone.as_ref().unwrap();
+        let owner = (view.hosts.iter()).find(|view| view.entry.host == record.owner);
+        owner.unwrap().verdict == HostEvidence::Lost
+    };
+    let mut ticks = 0;
+    while !lost(&cell.tick().0) {
+        ticks += 1;
+        assert!(ticks < 40, "the owner reads lost");
+    }
+    let entry_host = cell.move_slot(standby);
+    assert!(entry_host != standby && entry_host != record.owner);
+    unlist(&mut cell, standby);
+    let sent = (record.active, instance(standby.get()));
+    let requests = |cell: &Cell| {
+        let calls = cell.attach_calls();
+        calls.iter().filter(|call| **call == sent).count()
+    };
+    let before = requests(&cell);
+    let (survey, outcomes) = cell.tick();
+    assert!(lost(&survey));
+    let slot = super::actuate::census_of(cell.store()).unwrap();
+    assert_eq!(slot.slot(shard(1)).map(|slot| slot.host), Some(entry_host));
+    assert_eq!(survey.plan().steps, [attach_of(&cell, standby)]);
+    assert_eq!(verdicts(&outcomes), [Verdict::Advance]);
+    assert_eq!(requests(&cell), before + 1);
+    assert_eq!(cell.shard(1), record);
+    cell.clean();
+}
+
+#[test]
 fn a_volume_listing_that_failed_leaves_the_named_standby_protected_and_sends_no_request() {
     let (mut cell, standby) = protected(6);
     unlist(&mut cell, standby);
