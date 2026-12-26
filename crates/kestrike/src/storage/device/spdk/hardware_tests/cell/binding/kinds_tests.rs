@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::super::super::binding_tests::{
-    BDF, EBS, on_driver, planted, rebooted, standing_record, stated,
+    BDF, EBS, HELD_DISCARD, on_driver, planted, rebooted, standing_record, stated,
 };
 use super::super::super::commands::{Owner, Settle, owner_by, ruled_by, settle_by, stop_by};
 use super::super::super::commands_tests::euid;
@@ -4705,9 +4705,16 @@ fn the_local_kinds_reader_takes_a_record_parked_at_the_discard_name_and_its_prob
         Ok(None),
         "a file that is no record at the discard name"
     );
+    std::fs::remove_file(state.join(DISCARD)).unwrap();
+    (handed.approved).write_in_the_other_format(&handed.cell.held());
+    let version = Err("the mappings record: Version".to_owned());
+    assert_eq!(read(), version, "the other format at the mappings name");
+    std::fs::rename(mappings_path(state), state.join(DISCARD)).unwrap();
+    assert_eq!(read(), version, "the other format at the discard name");
+    std::fs::write(state.join(DISCARD), b"no record\n").unwrap();
     let lock = handed.cell.lock();
     let pair = (super::super::INSTANCE, handed.boot.as_str());
-    let parked = format!("the mappings file: no file, and {DISCARD} holds an entry");
+    let parked = format!("the mappings file: no file, and {HELD_DISCARD}");
     assert_eq!(handed.local.held(&lock, pair), Err(parked));
     assert_eq!(std::fs::read(state.join(DISCARD)).unwrap(), b"no record\n");
 }

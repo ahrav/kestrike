@@ -19279,7 +19279,7 @@ fn the_ebs_stop_takes_its_refusal_and_its_serial_from_one_call_of_the_reader() {
         assert_eq!(body("\nfn read_whole"), Some(whole));
         assert_eq!(body("\nfn parsed"), Some(parsed));
         assert_eq!(whole.matches("Mappings::read").count(), 1, "{whole}");
-        assert_eq!(form.matches("read_whole").count(), 2, "one use");
+        assert_eq!(form.matches("read_whole").count(), 3, "two uses");
         let restated = body("\nfn restated").unwrap();
         assert_eq!(restated.matches("Mappings::").count(), 0, "{restated}");
         assert_eq!(restated.matches("path").count(), 0, "{restated}");
