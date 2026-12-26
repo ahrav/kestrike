@@ -273,6 +273,30 @@ fn a_declaration_the_sources_contradict_is_refused_by_the_listing_they_compile()
     assert_eq!(fault.reason().to_str(), Some(words));
 }
 
+#[test]
+fn a_fault_of_a_target_that_shares_another_target_s_text_names_its_own_root() {
+    let committed = json::parse(&fs::read_to_string(top().join(INVENTORY)).unwrap()).unwrap();
+    let registry = registry(at(&committed, &["baseline"]));
+    let declared = r#"{"ordinary": {"demo": {"targets": ["demo", "twin"], "ignored": {},
+        "required": {"demo": {"tests": ["good::one"], "modules": []},
+                     "twin": {"tests": ["wide::t"], "modules": []}}}}}"#;
+    let inventory = json::parse(declared).unwrap();
+    let judge = LaneJudge::new(&inventory, &registry, day());
+    let manifest = "[package]\nname = \"demo\"\nedition = \"2024\"\n\n\
+                    [[test]]\nname = \"twin\"\npath = \"src/twin.rs\"\n";
+    let text = "mod good {\n    #[test]\n    fn one() {}\n}\nmod wide {\n    \
+                #![cfg(feature = \"wide\")]\n    #[test]\n    fn t() {}\n}\n";
+    let checkout = planted_with("listings-twin-roots", manifest, text);
+    written(&checkout.0, &[("crates/demo/src/twin.rs", text)]);
+    let roots = libtest_roots(&checkout.0, &inventory).unwrap();
+    assert_eq!(roots[0].2.text(), roots[1].2.text());
+    assert_eq!(roots[0].2.directory(), roots[1].2.directory());
+    let fault = judge.lane_listings(&checkout.0).unwrap_err();
+    let reason = fault.reason().to_str().unwrap();
+    let named = "/crates/demo/src/twin.rs: cfg(feature = \"wide\") names feature";
+    assert!(reason.contains(named), "{reason}");
+}
+
 /// With a required list on the tools crate's library and on its test executable `tools`, the
 /// lane's reader compiles each target's listing from the checkout's sources on both lane
 /// architectures, the registry's ignores of both targets among them, and the judge credits it.

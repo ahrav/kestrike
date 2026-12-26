@@ -283,12 +283,13 @@ Beside the section, three rules hold:
   `workspace` job runs them with every case of the crate.
 - Before pushing a change under
   `crates/kestrike-tools/tests/cell_start_scan/` or
-  `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/`, or to
-  `crates/kestrike/src/exact_child.rs`, run
-  `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::`.
-  The pre-push hook runs those cases on Linux on the pushed tips that need
-  them. Where the hook skips them, as on a host other than Linux, and the tip
-  holds the cases, run the command on the same tree on Linux before pushing.
+  `crates/kestrike/src/`, run
+  `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::`,
+  and read [the cell start scan](docs/agents/ci.md#the-cell-start-scan)
+  before you add a process start and when a case fails.
+  The pre-push hook runs those cases on Linux for the cell's directory, the
+  cases' and the spawner alone. Where it skips them, run the command on the
+  same tree on Linux before pushing.
 - Before pushing a change to the tool `suite-with-selection`, its cases or a
   file they read through the selection judge
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
