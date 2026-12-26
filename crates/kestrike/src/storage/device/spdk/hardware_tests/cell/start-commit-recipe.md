@@ -2117,9 +2117,9 @@ as no pair.
   binder staging name gone ahead of its rename leaves it, the `EXIT` trap puts that earlier measure copy
   back under its final name, or removes the new copy where none stood, so the two final names hold the
   copies of one build or the entries that stood. The trap puts back only an entry at the fresh name with
-  the device and inode the keep recorded; where another entry stands there, the trap moves nothing and
+  the device and inode `aside` holds; where another entry stands there, the trap moves nothing and
   leaves that entry and the new copy as they stand. The trap reads that an earlier copy stood from the
-  device and inode the keep recorded, which the removal of the fresh name behind both renames leaves
+  device and inode `aside` holds, which the removal of the fresh name behind both renames leaves
   set, so a failure behind that removal, with the binder's final name then holding another entry or none,
   leaves the new copy under its final name. Each read of a name that the trap makes has three
   outcomes: the name holds the file whose device and inode the block recorded, it holds another entry or
