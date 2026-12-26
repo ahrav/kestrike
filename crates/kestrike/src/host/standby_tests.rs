@@ -2799,6 +2799,7 @@ fn a_refused_publication_is_retried_and_a_stale_read_is_published_no_more() {
     let publisher = Publisher {
         cell: &link.status,
         last: Cell::new(None),
+        announced: Cell::new(false),
     };
     let standing = c_standing(&store);
     let held = link.status.hold();
@@ -2825,6 +2826,7 @@ fn a_republished_takeover_attempt_carries_its_age_with_the_clock_reading_of_the_
     let publisher = Publisher {
         cell: &link.status,
         last: Cell::new(None),
+        announced: Cell::new(false),
     };
     let mut standing = c_standing(&store);
     let target = Target::of(&shard_record());
@@ -3839,6 +3841,42 @@ fn a_wait_whose_status_the_cell_refused_sends_no_takeover_until_the_cell_takes_o
             "the write follows the period that took a status"
         );
     }
+}
+
+#[test]
+fn a_wait_whose_cell_took_one_status_takes_over_in_the_period_whose_refresh_the_cell_refused() {
+    let store = store(shard_record(), with_c());
+    let registry = own_holds();
+    let witness = witness_of(&store);
+    let now = Cell::new(0);
+    let link: &'static super::Link = Box::leak(Box::default());
+    let guard = RefCell::new(None);
+    let fenced = store.clone();
+    let stood = stood(
+        &store,
+        &Standby {
+            link: Some(link),
+            ..standby(c_host(), c_record(), &registry, &now)
+        },
+        &mut |period, _| {
+            let nominated = period == 2;
+            if nominated {
+                fence_owner(&fenced);
+            }
+            *guard.borrow_mut() = nominated.then(|| link.status.hold());
+            nominated.then_some(witness)
+        },
+        &no_persist,
+    );
+    drop(guard);
+    assert!(stood.tenure.is_some(), "the takeover");
+    assert_eq!(stood.periods, 2, "the nomination's own period");
+    let written = writes(&stood.calls);
+    assert_eq!(written.first(), Some(&Key::Shard(shard())), "the one CAS");
+    let cas = (stood.calls.iter())
+        .position(|(write, _)| *write)
+        .expect("the takeover's write");
+    assert!(cas >= stood.marks[1], "the write follows the nomination");
 }
 
 #[test]
