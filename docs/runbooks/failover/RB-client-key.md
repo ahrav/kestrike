@@ -63,6 +63,8 @@ unsettled requests end as stands in the same guide under
 
 The revocation removes no object. Where the principal is on the configuration's `put` line, the holder of the
 leaked key could put objects, and each one stays served until it expires, is evicted, is replaced or is purged.
+The same grant takes invalidates: an interval that the holder had acknowledged stays, and each fill at a version
+inside it ends `Failed` with status 3 ([Versions](../../agents/hosted-client.md#versions)).
 
 A key alone opens no owner. On the device path a received frame reaches the owner only where its source address
 and port belong to a configured peer (`crates/kestrike/src/native/wire.rs`), and the owner drops a datagram that
@@ -160,8 +162,8 @@ process has started again.
 - **Timeout:** `{standby_wait}`.
 - **Deviation:** the restarted process ends at its start with a refusal of its configuration or its key file:
   the shard has no waiting standby. Stop, restart no owner, and escalate to `{escalation_owner}` with the
-  refusal's line; the correction is a further publication of step 2. The row does not read `Protected` inside
-  the timeout: stop, restart no owner of that shard,
+  refusal's line; the correction is a further publication of step 2. The host's report shows no wait of the
+  restarted process inside the timeout, or the row does not read `Protected`: stop, restart no owner of that shard,
   and take the row's state and blocker to the standby-capacity guide `RB-route-standby-capacity`. The record
   names another standby than step 1 read: take step 1 again for this shard.
 - **Retry or reconcile:** read the shard record and the row first.

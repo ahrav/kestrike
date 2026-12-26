@@ -294,8 +294,8 @@ blocked for a host that lacks one of the three conditions of its Pass.
     1 s, which doubles to 8 s, with no retry limit, and it states 42 s for the time an incarnation runs behind
     its last status and 10 s for a start up to its first status, a sum at the 60 s of the grace; both are
     working values until a run on hardware records the times. The shell gives the core no status event, so the
-    core counts each end as one that did not serve, and the backoff stands at the cap from the fourth end of a
-    supervision on. Without a core dump the 42 s derive from the status period (`STATUS_US` of
+    core counts each end but a planned one (status 11 of `run`) as one that did not serve, and the backoff stands
+    at the cap from the fourth such end in a row on; a planned end resets it to 1 s. Without a core dump the 42 s derive from the status period (`STATUS_US` of
     `host/duties_status.rs`, 1 s) and the unit's stop time (`TimeoutStopSec=40`), 41 s together. A core dump's
     collector, where one runs under the unit's core limit of 1 byte, adds a term of its own to the
     supervisor's wait for a child's end: whether a dump is written or collected under that limit on a host of

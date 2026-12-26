@@ -380,7 +380,7 @@ pub enum Check {
     /// bump or flip request.
     Reach(Reach),
     /// Step 1: the shard record's cut or a suffix end lies past the last LSN this build's journal issues
-    /// (`ShardRecord::within_limit`). The restart refuses before the bump or any device command.
+    /// (`ShardRecord::within_limit`).
     PastLimit(PastLimit),
     /// Step 1, or at step 5 or 8 the volume record reread in `admit`: the volume record retires the volume: a state other than active under the shard record
     /// ([`Trigger::VolumeState`]), attachment events outside the owner rule of step 1 ([`Trigger::Events`]), a

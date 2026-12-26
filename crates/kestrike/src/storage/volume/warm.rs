@@ -22,8 +22,7 @@
 //!   named checkpoint with a data unit refuses `Unloadable(StaleWrite)`, and a one-unit checkpoint with no missing
 //!   block below a certified end opens empty.
 //! - SOURCE-LICENSES: a volume stages a warm bootstrap only from a [`WarmSource`], which names the checkpoint, cut and
-//!   ancestry of the shard record a restart's or takeover's acknowledged write committed, under the tenure's complete
-//!   coverage fencing; the gate value then licenses the reads, as it licenses every medium command. The source's copy
+//!   ancestry of a shard record, under the tenure's complete coverage fencing; the gate value then licenses the reads, as it licenses every medium command. The source's copy
 //!   of that coverage equals the live coverage until `LoadComplete` under a caller precondition: the coverage of the
 //!   [`Fencing`](super::super::page_coverage::Fencing) returned beside the capability stays unchanged until then, so it
 //!   reaches the owner with no `hold`, `cover_begin` or `cover_page`, and once installed the owner refuses every

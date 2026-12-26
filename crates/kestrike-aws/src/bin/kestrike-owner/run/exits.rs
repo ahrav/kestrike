@@ -1,8 +1,7 @@
 //! The one table of the statuses `run` ends with, and the words of its command line.
 //!
 //! Each end of a `run` has one status, and the usage text lists them from the same table, so the status a
-//! starter reads and the text an operator reads cannot differ. An incarnation's exit maps to an end by its
-//! label: the closed set of labels holds eight, of which three park, and a park leaves through a stop or a
+//! starter reads and the text an operator reads cannot differ. The closed set of labels holds eight, of which three park, and a park leaves through a stop or a
 //! rerun, so the table holds no status for a label that parks. A run that keeps its process has no end and no
 //! status, and the usage text says so in one line behind the table's. [`exited`] is the supervisor's reading
 //! of the same table: the label of an end and whether a next start follows it.
@@ -189,7 +188,7 @@ pub(crate) fn exited(status: i32, carried: Option<Label>) -> Exited {
     let label = match end {
         Some(End::Stopped) => Some(Label::Stopped),
         Some(End::Failed | End::Refused | End::Marked) => carried,
-        Some(End::Rerun) => Some(Label::Rerun),
+        Some(End::Rerun | End::Planned) => Some(Label::Rerun),
         Some(End::Held) => Some(Label::Held),
         Some(End::Deposed) => Some(Label::Deposed),
         Some(End::Fault | End::Cycle) => Some(Label::Fault),
@@ -198,6 +197,7 @@ pub(crate) fn exited(status: i32, carried: Option<Label>) -> Exited {
     Exited {
         label,
         last: matches!(end, Some(End::Refused | End::Cycle)),
+        planned: end == Some(End::Planned),
     }
 }
 

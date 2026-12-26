@@ -9,9 +9,6 @@
 //!    own entry (an ended or gone one refuses `Local(Ended)`), a pair recorded for the predecessor, and the zone
 //!    loop's fence mark behind that pair's entry (`VolumeRecord::deposed`): the predecessor host's latest event is a
 //!    detach with no instance, behind its ended entry, which binds an instance and keeps the pair (TAKEOVER-FENCE).
-//!    Ahead of the mark the step makes the two checks of a record the sequence could not complete on
-//!    (`completable`): the volume's layout holds the checkpoint the shard record names (`restart::layout_holds`),
-//!    and the record's page cap holds an empty coverage page (`Fencing::page_bytes`).
 //! 2. Read the host-local record, and require it present, readable, valid, bound to this instance and this volume,
 //!    and carrying the pair the volume record enrolls for this host's live attach, whose entry binds this instance or
 //!    none (INSTANCE-BOUND in `failover::restart`); the volume rereads after Reports #1 and #2 repeat the check.
@@ -37,8 +34,6 @@
 //! 8. Report #2, judged against a volume record read after it that repeats the volume and own-enrollment checks: the
 //!    own pair as the one holder, with one own record and every other registrant a pair of
 //!    `VolumeRecord::admitted`, so the tenure starts with the recorded pairs and those ended-key registrants.
-//!    `Fenced::restarted` reads it as the admission capability; a final shard read must still name this tenure, and
-//!    the two checks of `completable` judge its record again (LAST-READ-JUDGED).
 //! 9. Fence every coverage page under the new session (`Fencing::fenced`),
 //!    so the acknowledged invalidations precede the tenure's service; the final shard read names the checkpoint, cut
 //!    and ancestry the tenure's warm bootstrap reads ([`WarmSource`](crate::storage::WarmSource)).
@@ -231,7 +226,7 @@ pub enum Check {
     /// Step 1: the record names this host owner; the caller runs the same-host restart.
     Restart,
     /// Step 1: the shard record's cut or a suffix end lies past the last LSN this build's journal issues
-    /// (`ShardRecord::within_limit`). The takeover refuses before its compare-and-swap or any device command.
+    /// (`ShardRecord::within_limit`).
     PastLimit(PastLimit),
     /// Step 1: the record admits no further session.
     Exhausted(SessionRefusal),

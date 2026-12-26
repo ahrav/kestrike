@@ -45,8 +45,7 @@
 //!   an earlier supervisor's of the same boot, as [`Incarnation::next`] states.
 //! - BACKOFF-FIRST: every start but the first follows a backoff of at least [`Terms::backoff_us`], which a policy
 //!   holds above zero, counted from the reading the child's end carries, or from the tick that started the child
-//!   where that reading is earlier; the core corrects no other reading. The backoff doubles with each consecutive
-//!   incarnation that ended without publishing `Serving`, up to [`Terms::cap_us`], and no count of ends stops
+//!   where that reading is earlier; the core corrects no other reading. No count of ends stops
 //!   the restarts: the tick at a backoff's end starts the next incarnation. The clock's range does stop them: a
 //!   backoff whose end lies past `u64::MAX` never ends, and [`Incarnation::next`] assigns nothing after
 //!   `u64::MAX`. A planned end or the end of an incarnation that published `Serving` resets the streak to
