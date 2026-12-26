@@ -5046,6 +5046,14 @@ fn the_suffix_charge_covers_a_dense_suffix_and_a_short_budget_refuses_memory() {
         let last = ancestry[0].end - 1;
         let torn = ((layout.units - region + last % region) * IO_UNIT as u64) as usize;
         let mut capped = 0;
+        let bare = {
+            let live = crate::instrument::live_bytes();
+            crate::instrument::reset_peak();
+            let mut reader = suffix_reader(&layout, (ck, &[]), limits, routing(shards));
+            drive_to_the_cap(&mut reader, &bytes);
+            drop(reader.finish().unwrap());
+            crate::instrument::peak_bytes().wrapping_sub(live)
+        };
         for schedule in 0..4 {
             let live = crate::instrument::live_bytes();
             crate::instrument::reset_peak();
@@ -5079,6 +5087,10 @@ fn the_suffix_charge_covers_a_dense_suffix_and_a_short_budget_refuses_memory() {
             assert!(
                 peak <= reached,
                 "{what}: peak {peak} within the charge {reached} of the windows the slot spans"
+            );
+            assert!(
+                peak <= bare + replay_bytes(blocks).unwrap(),
+                "{what}: peak {peak} within the replay's charge above the slot's own peak {bare}"
             );
             match schedule {
                 2 => capped = peak,
@@ -5909,6 +5921,9 @@ fn slot_found_counts_the_slots_entries_beside_a_live_suffix_insert() {
 
 #[path = "saturation_tests.rs"]
 mod saturation;
+
+#[path = "replay_bound_tests.rs"]
+mod replay_bound;
 
 /// `WriteRefused::Superseded`: "a later success or a refusal before sending moved its slot out, and the stage can
 /// never publish." The tenure starts with slot 0 named. A Publish of slot 1 frees slot 0, a stage reserves it, and
