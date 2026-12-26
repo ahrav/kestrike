@@ -860,7 +860,10 @@ fn presented(
                 staged => staged,
             };
             let other = Some(MetadataOutcome::OtherDevice);
-            let refused = matches!(&staged, Err((Exit::Held { .. }, outcome)) if *outcome == other);
+            let refused = matches!(
+                &staged,
+                Err((Exit::Refused(crate::host::Refusal::Device { .. }), outcome)) if *outcome == other
+            );
             (refused, probed(staged))
         })
     };

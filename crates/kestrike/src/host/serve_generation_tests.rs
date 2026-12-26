@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use super::super::Tenure;
-use super::{enrolled, held_short, live_from, live_then};
+use super::{device_refused, enrolled, live_from, live_then};
 use crate::failover::admission::AdmissionError;
 use crate::failover::fresh::LocalRecords;
 use crate::failover::fresh::tests as fresh_tests;
@@ -167,9 +167,12 @@ fn lost_then<T>(
     let (recovery, control) = recovered(&store, (&blank, true), arena);
     let (_, made) = live_then(tenure(recovery), &control, &store, |run| {
         assert_eq!(run.outcome, MetadataOutcome::BlankDevice, "{reach:?}");
-        assert!(held_short(run), "{reach:?}: {run:?}");
+        assert!(device_refused(run), "{reach:?}: {run:?}");
         assert_eq!(run.writes, 0, "{reach:?}");
-        let Rising::Short(Exit::Held { recovery: refusing }) = run.rising else {
+        let Rising::Short(Exit::Refused(crate::host::Refusal::Device {
+            tenure: refusing, ..
+        })) = run.rising
+        else {
             panic!("{reach:?}: {run:?}");
         };
         let held = shard_now(&store);
@@ -475,7 +478,7 @@ fn old_device_refused(reach: Reach, relabelled: bool) -> Result<(), &'static str
     assert_eq!(
         (
             first.outcome,
-            held_short(&first),
+            device_refused(&first),
             shard_now(&lost.store).attempts,
             shard_now(&lost.store).label
         ),
@@ -490,7 +493,7 @@ fn old_device_refused(reach: Reach, relabelled: bool) -> Result<(), &'static str
     }
     let (owned, control) = successor_tenure(&lost, &lost.old, &mut local, &arena);
     let run = live_from(owned, &control, &lost.store);
-    if run.outcome == MetadataOutcome::OtherDevice && held_short(&run) {
+    if run.outcome == MetadataOutcome::OtherDevice && device_refused(&run) {
         return Ok(());
     }
     assert_eq!(
@@ -566,14 +569,14 @@ fn the_old_device_under_the_new_name_ends_other_device_before_and_after_the_labe
         let (owned, control) = successor_tenure(&lost, &lost.old, &mut local, &arena);
         let before = live_from(owned, &control, &lost.store);
         assert_eq!(before.outcome, MetadataOutcome::OtherDevice, "{reach:?}");
-        assert!(held_short(&before), "{reach:?}: {before:?}");
+        assert!(device_refused(&before), "{reach:?}: {before:?}");
         assert_eq!((before.writes, before.label), (0, None), "{reach:?}");
         let (owned, control) = successor_tenure(&lost, &lost.blank, &mut local, &arena);
         let id = enrolled(&live_from(owned, &control, &lost.store));
         let (owned, control) = successor_tenure(&lost, &lost.old, &mut local, &arena);
         let after = live_from(owned, &control, &lost.store);
         assert_eq!(after.outcome, MetadataOutcome::OtherDevice, "{reach:?}");
-        assert!(held_short(&after), "{reach:?}: {after:?}");
+        assert!(device_refused(&after), "{reach:?}: {after:?}");
         assert_eq!(after.writes, 0, "{reach:?}");
         assert_eq!(
             after.label.map(|label| (label.state, label.id)),

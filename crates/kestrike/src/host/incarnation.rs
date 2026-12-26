@@ -135,8 +135,8 @@ use super::inputs::{self, Inputs};
 use super::lane::{Lane, Plane};
 use super::link::{Incarnation, Link, Run, Status, StatusCell};
 use super::recover::{
-    Ended, Reached, Recovery, Role, Signals, Sources, Tenure, discarded, fresh_rerun_status,
-    hand_over, held_status, recover, retried, stand_by, survey, unheld_status,
+    Ended, Reached, Recovery, Role, Signals, Sources, Tenure, device_status, discarded,
+    fresh_rerun_status, hand_over, held_status, recover, retried, stand_by, survey, unheld_status,
 };
 use super::serve::{
     Attachment, Custody, Endpoint, Handover, Served, Surveyed, Teardown, Unbrought, bring_up,
@@ -1788,8 +1788,8 @@ where
                     (cell, announce.tries),
                     bounded,
                 );
-                // A bring-up short of `Live` served no tenure: its park publishes for a request to retire alone.
                 let retiring = matches!(settled.exit, Exit::Retire(_));
+                let refused = device_status((&holder, shard, run), &settled.exit);
                 break 'ended Unstopped {
                     exit: settled.exit,
                     open: Opening::Refused(settled.cause),
@@ -1797,7 +1797,7 @@ where
                     unpublished: settled.unpublished,
                     held: Ok(settled.held),
                     store: Kept::Client(Box::new(client)),
-                    parks_on: retiring.then_some(starting),
+                    parks_on: refused.or(retiring.then_some(starting)),
                     parks_named: None,
                     parking: Some(Parking::Restart),
                 };

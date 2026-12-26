@@ -1395,6 +1395,29 @@ pub(super) fn unheld_status(
     })
 }
 
+pub(super) fn device_status(
+    (holder, shard, run): (&Holder, Shard, Run),
+    exit: &Exit,
+) -> Option<Status> {
+    let Exit::Refused(Refusal::Device { outcome, tenure }) = exit else {
+        return None;
+    };
+    let entry = VolumeEntry {
+        role: Some(RecordedRole::Owner),
+        tenure: Some(held_tenure(*tenure)?),
+        metadata: Some(Metadata::from(outcome)),
+        phase: Some(Phase::Parked),
+        ended: Some(Exited::Refused),
+        ..VolumeEntry::unobserved(holder.volume, shard)
+    };
+    let starting = Status {
+        target: Some(*tenure),
+        entry: Some(entry),
+        ..Status::idle(shard, holder.volume, run, Phase::Starting)
+    };
+    Some(starting.parked(exit))
+}
+
 /// The final status of an incarnation whose bring-up ended on a setup fault, ahead of its first turn (EARLY-END):
 /// `exit` is the [`Exit::Fault`] of a setup step that refused. The status has the phase `Starting` and no target,
 /// whichever sequence acquired the tenure: a restart, a fresh first acquisition or a standby's takeover, behind

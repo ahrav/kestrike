@@ -241,12 +241,20 @@ fn other_device_refused(held: Option<Label>) {
     let other = other_device();
     let run = unchanged(&other, || bring_up_over(&other, held, &[]));
     assert_eq!(run.outcome, MetadataOutcome::OtherDevice, "{held:?}");
-    assert!(held_short(&run), "{held:?}: {run:?}");
+    assert!(device_refused(&run), "{held:?}: {run:?}");
     assert_eq!(run.label, held, "a refusal writes no label");
 }
 
 pub(super) fn held_short(run: &Run) -> bool {
     held(run) && run.readiness != Readiness::Live
+}
+
+pub(super) fn device_refused(run: &Run) -> bool {
+    let Rising::Short(Exit::Refused(crate::host::Refusal::Device { outcome, .. })) = &run.rising
+    else {
+        return false;
+    };
+    *outcome == run.outcome && run.readiness != Readiness::Live
 }
 
 #[test]
@@ -1087,7 +1095,7 @@ fn each_device_at_the_cut(own: &Media, held: Option<Label>, own_ends: impl Fn(&R
                 blank.writes, 0,
                 "a blank device under a committed label is refused unwritten"
             );
-            assert!(held_short(&blank), "{blank:?}");
+            assert!(device_refused(&blank), "{blank:?}");
         }
         _ => {
             let id = enrolled(&blank);
@@ -1097,7 +1105,7 @@ fn each_device_at_the_cut(own: &Media, held: Option<Label>, own_ends: impl Fn(&R
     let other = cut_with(own, Some(other_device()));
     let run = unchanged(&other, || bring_up_after(&other, (held, 1), &[]));
     assert_eq!(run.outcome, MetadataOutcome::OtherDevice, "{held:?}");
-    assert!(held_short(&run), "{run:?}");
+    assert!(device_refused(&run), "{run:?}");
     assert_eq!(run.label, held, "a refusal writes no label");
 }
 
@@ -1305,7 +1313,9 @@ fn a_root_at_another_layout_s_position_holds_the_bring_up_short_of_live_with_no_
     ] {
         let run = unchanged(&device, || bring_up_over(&device, held, &[]));
         assert_eq!(run.outcome, ended, "{held:?}");
-        assert!(held_short(&run), "{held:?}: {run:?}");
+        let (holds, parks) = (held_short(&run), device_refused(&run));
+        let other = ended == MetadataOutcome::OtherDevice;
+        assert_eq!((holds, parks), (!other, other), "{held:?}: {run:?}");
         assert_eq!(run.label, held, "the label stays as it stood");
         assert_eq!(run.write_requests, 0, "{held:?}: no label write is issued");
     }
@@ -1721,7 +1731,7 @@ fn a_warm_open_under_a_committed_label_loads_its_entries_and_a_device_of_another
     assert_eq!(refused.outcome, MetadataOutcome::OtherDevice, "{refused:?}");
     assert_eq!(refused.writes, 0);
     assert_eq!(resident, 0, "a refused device loads nothing");
-    assert!(held_short(&refused));
+    assert!(device_refused(&refused));
     for label in [Labeled::Unlabeled, Labeled::Pending(own)] {
         let (run, resident) = warm_run(label);
         assert_eq!(
@@ -2478,7 +2488,7 @@ fn an_unanswered_label_write_is_rerun_on_the_same_store_as_its_cut_states() {
         let other = other_device();
         let run = unchanged(&other, || rerun(&store, &other));
         assert_eq!(run.outcome, MetadataOutcome::OtherDevice, "{commit}");
-        assert!(held_short(&run), "{commit}: {run:?}");
+        assert!(device_refused(&run), "{commit}: {run:?}");
     }
     for commit in [true, false] {
         let store = single_store();
@@ -2503,14 +2513,14 @@ fn an_unanswered_label_write_is_rerun_on_the_same_store_as_its_cut_states() {
         if commit {
             let run = unchanged(&blank, || rerun(&store, &blank));
             assert_eq!(run.outcome, MetadataOutcome::BlankDevice, "{run:?}");
-            assert!(held_short(&run), "{run:?}");
+            assert!(device_refused(&run), "{run:?}");
         } else {
             assert_ne!(enrolled(&rerun(&store, &blank)), label.id);
         }
         let other = other_device();
         let run = unchanged(&other, || rerun(&store, &other));
         assert_eq!(run.outcome, MetadataOutcome::OtherDevice, "{commit}");
-        assert!(held_short(&run), "{commit}: {run:?}");
+        assert!(device_refused(&run), "{commit}: {run:?}");
     }
     for write in [1, 2] {
         use crate::host::recover_reach_tests::{recovered, tenure};
