@@ -31503,6 +31503,7 @@
         "failover::zone_loop::tests::replace::barrier::order::closure::withdrawal::a_batch_cut_at_the_tick_s_calls_ends_the_entry_of_each_host_it_detaches_and_of_no_other",
         "failover::zone_loop::tests::replace::barrier::order::closure::withdrawal::a_barrier_inside_a_withdrawal_s_reads_ends_no_entry_behind_it",
         "failover::zone_loop::tests::survey::a_recovered_shard_s_census_host_that_holds_its_replacement_attaches_only_with_a_slot_of_its_own",
+        "failover::zone_loop::tests::survey::a_full_volume_ends_no_attach_for_a_census_host_whose_replacement_leaves_it_no_slot",
         "host::standby_tests::a_process_that_starts_over_its_enrolled_pair_writes_the_shard_record_back_once_and_then_reads_its_role_alone",
         "host::standby_tests::a_write_back_owed_behind_a_lost_reply_is_settled_by_the_next_read_of_the_shard_record",
         "host::standby_tests::a_write_back_the_store_denies_is_made_once_is_published_once_and_holds_no_takeover_back",

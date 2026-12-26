@@ -8797,6 +8797,32 @@ fn a_recovered_shard_s_census_host_that_holds_its_replacement_attaches_only_with
     }
 }
 
+/// A census host that holds its shard's replacement needs an attachment slot of its own for the active volume. While
+/// its last slots are owed, the plan ends no attach to open that volume to it.
+#[test]
+fn a_full_volume_ends_no_attach_for_a_census_host_whose_replacement_leaves_it_no_slot() {
+    let third = c_host().get();
+    for (owed, ended) in [(0, vec![third]), (2, vec![])] {
+        let mut full = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
+        bind(&mut full, third);
+        bind(&mut full, 222);
+        let mut scene = crowded_slot(full, &[OWNER, third, 222]);
+        owner_binds(&mut scene, Some(OWNER));
+        created_receipt(&mut scene.shards[0]);
+        let own = &mut scene.shards[0];
+        own.judgement.health = Some(Health::Available);
+        let mut replacement = volume_record();
+        replacement.volume = own.receipt.as_ref().unwrap().phase.volume().unwrap();
+        replacement.events.clear();
+        replacement.push(EventKind::Attach, host(12), ERA).unwrap();
+        own.replacement = Some(replacement);
+        let report = report_of(host(12), Gauge::known(62, 64), Gauge::known(0, 2));
+        scene.reports.insert(12, report);
+        let plan = plan_owing(&scene, &bounds_with(|_| {}), &debts_on(12, owed));
+        assert_eq!(ends(&plan), ended, "62 of 64 attached and {owed} owed");
+    }
+}
+
 /// HOST-LOSS-KEEPS-VOLUME: a lost active volume whose owner raised a retirement request reads the
 /// request and plans no replacement step; the same loss without the request plans one.
 #[test]
