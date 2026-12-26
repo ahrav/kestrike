@@ -1012,6 +1012,7 @@ fn a_restart_held_on_a_bump_that_was_not_sent_is_reported_and_taken_over_by_its_
 /// outcome the production classifier gives DynamoDB's `AccessDeniedException` and reaches no record.
 struct Denying {
     store: Shared,
+    denies: bool,
     /// The writes denied so far.
     writes: Rc<Cell<u32>>,
 }
@@ -1021,7 +1022,10 @@ impl Store for Denying {
         self.store.read(key)
     }
 
-    fn write(&mut self, _: &Key, _: &Write) -> StoreOutcome {
+    fn write(&mut self, key: &Key, write: &Write) -> StoreOutcome {
+        if !self.denies {
+            return self.store.write(key, write);
+        }
         self.writes.set(self.writes.get() + 1);
         classify("com.amazonaws.dynamodb.v20120810#AccessDeniedException")
     }
@@ -1058,6 +1062,19 @@ fn denied_restart(
     owner: &mut Owner,
     standby: &mut Standby,
 ) -> Denied {
+    refused_restart(store, registry, owner, standby, (true, true))
+}
+
+fn refused_restart(
+    store: &Shared,
+    registry: &Control,
+    owner: &mut Owner,
+    standby: &mut Standby,
+    (denies, handed): (bool, bool),
+) -> Denied {
+    if !denies {
+        registry.borrow_mut().budget = Some(0);
+    }
     let read = shard_now(store);
     let now = standby.now.get() + H;
     resync(&mut owner.agent, store, now);
@@ -1073,6 +1090,7 @@ fn denied_restart(
     let writes = Rc::new(Cell::new(0));
     let denying = Denying {
         store: store.clone(),
+        denies,
         writes: writes.clone(),
     };
     let disk = super::fencer_tests::host(registry, crate::failover::restart::tests::own(), 1).0;
@@ -1095,7 +1113,7 @@ fn denied_restart(
         &attempts,
         1,
     );
-    if let Some(status) = last {
+    if let Some(status) = last.filter(|_| handed) {
         assert!(super::recover::hand_over(&owner.link.status, status, 8).is_ok());
     }
     Denied {
@@ -1407,6 +1425,100 @@ fn a_spent_stop_reaches_the_report_the_owners_agent_seals_from_the_linked_status
                 .all(|sealed| *sealed == (false, serving(false))),
         "a tenure whose record leaves LSNs seals the entry with no spent flag: {unspent:?}"
     );
+}
+
+struct Rerun {
+    unhealthy: Vec<u64>,
+    sealed: Vec<bool>,
+    nominations: usize,
+    read: Vec<Failure>,
+}
+
+fn rerun_behind(delay: u64, named: bool) -> Rerun {
+    use crate::failover::report::Ended;
+    let volume = warm_volume_certified(0);
+    let store = volume.0.clone();
+    let (registry, _media, exit, mut owner, mut standby) = serve_beside(volume, &store);
+    assert_eq!(exit, Exit::Stopped);
+    if !named {
+        crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord {
+            standby: None,
+            ..record
+        });
+    }
+    let held = refused_restart(&store, &registry, &mut owner, &mut standby, (false, true));
+    assert!(matches!(held.exit, Exit::Held { .. }), "{:?}", held.exit);
+    assert_eq!(held.part.check, Some(RecoveryCheck::FirstReport));
+    assert!(
+        held.last.is_some(),
+        "the held restart builds its final status"
+    );
+    standby.reading = DECLARED;
+    let record = shard_now(&store);
+    let tenure = crate::failover::report::held_tenure(Target {
+        attempts: record.attempts + 1,
+        ..Target::of(&record)
+    });
+    let starting = Status {
+        ended: Some(Ended::Held),
+        ..Status::idle(shard(), volume_id(), run(3), Phase::Starting)
+    };
+    let serving = Status {
+        tenure,
+        ..Status::idle(shard(), volume_id(), run(3), Phase::Serving)
+    };
+    let (mut unhealthy, mut sealed) = (Vec::new(), Vec::new());
+    for after in 1..=delay + 12 {
+        let now = held.started + after * H;
+        if after == delay {
+            assert!(owner.link.status.publish(starting), "the successor starts");
+        }
+        if after > delay {
+            assert!(owner.link.status.publish(serving), "the successor serves");
+        }
+        let out = owner_turn(&mut owner, now);
+        if let Some(report) = &out.report {
+            let report = Reader::default().accept(report, reader_key).unwrap();
+            let own = report.entries.iter().find(|entry| entry.shard == shard());
+            sealed.push(own.is_some_and(|entry| entry.held_shape().is_some()));
+        }
+        (standby.inbound.borrow_mut()).extend(beats_to(&out, c_host()));
+        standby.turn(now);
+        if !owner.agent.healthy(now) {
+            unhealthy.push(after);
+        }
+    }
+    Rerun {
+        unhealthy,
+        sealed,
+        nominations: standby.nominations.get(),
+        read: standby.read.take(),
+    }
+}
+
+#[test]
+fn a_sealed_refusal_starts_no_nomination_where_the_successor_serves_twenty_windows_later() {
+    let rerun = rerun_behind(20, true);
+    let held = rerun.sealed.iter().filter(|held| **held).count();
+    assert!(
+        held >= 5,
+        "the reports of the delay hold the entry: {:?}",
+        rerun.sealed
+    );
+    assert_eq!(
+        rerun.sealed.last(),
+        Some(&false),
+        "the serving successor ends the entry"
+    );
+    assert_eq!(
+        rerun.unhealthy,
+        [20],
+        "the bit turns at the successor's Starting status alone"
+    );
+    assert!(!rerun.read.contains(&Failure::Declared), "{:?}", rerun.read);
+    assert_eq!(rerun.nominations, 0, "C nominates no takeover");
+    let unnamed = rerun_behind(20, false);
+    assert_eq!((unnamed.unhealthy, unnamed.nominations), (vec![], 0));
 }
 
 /// The window closes of C's detector the capture case watches.
