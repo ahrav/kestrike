@@ -109,10 +109,11 @@
 //!   nothing mapped.
 //! - The inventory is checked ahead of everything: a start whose mappings
 //!   are another instance's or another boot's, or on a host whose identity
-//!   is unreadable, returns [`StartError::Inventory`] with nothing reserved
-//!   and nothing acquired. The environment's probe maps, enables and
-//!   resets each device the inventory names, so the check stands ahead of
-//!   it; the port's attach checks again.
+//!   is unreadable or stands under a mount, or whose mount table cannot be
+//!   read or fails its check, returns [`StartError::Inventory`] with
+//!   nothing reserved and nothing acquired. The environment's probe maps,
+//!   enables and resets each device the inventory names, so the check
+//!   stands ahead of it; the port's attach checks again.
 //!
 //! [`Stages`] binds each acquisition and release. [`Native`] binds the
 //! process's SPDK and DPDK calls; a test binds a script, so every branch of
@@ -253,8 +254,9 @@ pub enum ReleaseStage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartError<E> {
     /// The inventory is another instance's or another boot's, or the
-    /// host's identity is unreadable; no stage ran and this start reserved
-    /// nothing.
+    /// host's identity is unreadable or stands under a mount, or the
+    /// calling thread's mount table cannot be read or fails its check; no
+    /// stage ran and this start reserved nothing.
     Inventory(DataplaneError),
     /// The caller's stage refused its claim of its device, as where the PCI pair at the recorded address is not
     /// the recorded one; no stage ran, this start reserved nothing and the environment was given no address.
