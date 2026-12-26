@@ -15,11 +15,8 @@ use sha2::block_api::compress256;
 
 use super::auth::{Keyed, TAG_LEN, digest_bytes, keyed, outer_block};
 use super::block_cipher::{BLOCK, BlockKey};
-use super::data_hash::DataHash;
+use super::data_hash::{DataHash, MIDDLE_LEN};
 use super::frame::{AUTHENTICATED_LEN, MacInput, Suffix};
-
-/// Bytes [`PolyKey::tag`] hashes: the domain block, the authenticated header, the covered body's stand-in and its length block.
-const INPUT_LEN: usize = BLOCK + AUTHENTICATED_LEN + BLOCK + BLOCK;
 
 /// The label of the key that hashes a frame's fourteen blocks.
 const FRAMES_LABEL: [u8; BLOCK] = *b"poly-tag frames\0";
@@ -28,7 +25,8 @@ const BODIES_LABEL: [u8; BLOCK] = *b"poly-tag bodies\0";
 /// The label of the block key.
 const BLOCK_LABEL: [u8; BLOCK] = *b"poly-tag block\0\0";
 
-const _: () = assert!(INPUT_LEN == 14 * BLOCK && TAG_LEN == BLOCK);
+/// The header's bytes are the eleven blocks between the domain block and the last two.
+const _: () = assert!(AUTHENTICATED_LEN == MIDDLE_LEN && TAG_LEN == BLOCK);
 
 /// A peer key's three subkeys: the hash of a frame's blocks, the hash of a covered body and the block cipher.
 pub struct PolyKey {
@@ -72,15 +70,9 @@ impl PolyKey {
             Suffix::Digest(digest) => digest,
             Suffix::Body => self.bodies.digest(input.body),
         };
-        let mut blocks = [0; INPUT_LEN];
-        let (domain, rest) = blocks.split_at_mut(BLOCK);
-        let (header, rest) = rest.split_at_mut(AUTHENTICATED_LEN);
-        let (body, length) = rest.split_at_mut(BLOCK);
-        domain.copy_from_slice(&input.domain());
-        header.copy_from_slice(input.header);
-        body.copy_from_slice(&stand_in);
-        length[..8].copy_from_slice(&(covered as u64).to_le_bytes());
-        self.block.encrypt(self.frames.digest([&blocks, &[]]))
+        let first = u128::from_le_bytes(input.domain());
+        let last = [u128::from_le_bytes(stand_in), u128::from(covered as u64)];
+        (self.block).encrypt(self.frames.fourteen(first, input.header, last))
     }
 }
 

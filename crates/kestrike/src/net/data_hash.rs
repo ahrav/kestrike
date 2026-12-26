@@ -4,6 +4,7 @@
 //!
 //! - [`DataHash::digest`] reads a body's two slices as one stream zero-padded to whole 16-byte blocks and returns the stream's POLYVAL under the hash's key, the same value on every CPU, and allocates nothing.
 //! - On x86_64 with `avx512f`, `avx512bw`, `avx512vbmi2` and `vpclmulqdq`, a hash keeps its key's powers H^1 to H^32 under POLYVAL's product and absorbs the stream in one pass, 32 blocks per step, reading each 64-byte register of the stream from the slice that holds it and assembling a register that straddles the slices from both: the accumulator joins the step's first block, each block takes the carry-less product with the power equal to its distance from the step's end, the products sum unreduced in the four 128-bit lanes of AVX-512 registers, and one reduction per step, a multiplication by x^-128 modulo x^128 + x^127 + x^126 + x^121 + 1, runs on all four lanes' sums before they add to the next accumulator. Each block's product is Karatsuba's three 64-bit carry-less products, of the low halves, the high halves and the halves' sums; registers go two at a time with both registers' halves' sums packed into one register, so a pair of registers takes six multiplications, and an odd last register of the last step takes its three alone. The stream's last step of n blocks, n from 1 to 32 with the last block partial when its bytes end inside one, takes the powers H^n to H^1, and its masked loads read no byte past either slice or the powers. On aarch64 with `neon`, `aes` and `sha3`, whose carry-less multiply is `pmull` and whose `eor3` adds three registers, a hash keeps the powers H^1 to H^64 two to a table entry, as the three vectors a pair of blocks multiplies by: the two powers' low halves, their high halves and each power's halves summed. It absorbs each run of the stream in steps of at most 64 blocks in 128-bit registers: each block's product is Karatsuba's three 64-bit carry-less products, so a pair of blocks takes six and a block that goes alone takes three, the products sum unreduced, and one reduction per step, two carry-less multiplies by x^63 + x^62 + x^57, yields the next accumulator. A step of n blocks, n from 1 to 64, takes the powers H^n to H^1. A run of fewer than 64 blocks, the last one zero-padded when partial, is one step; a longer run is a first step of the blocks it holds beyond a multiple of 64, when it holds any, and then steps of 64 that end with the run. A partial last block comes from the run's last 16 bytes moved down by a table lookup, or from loads inside its own bytes when the run is shorter than a block or the second slice completes it, so no load reads past either slice. The steps of 64 go through an assembly loop written out over a step's 32 pairs: it reads the last step's last two blocks through a pointer of their own, at a copy with the partial block zero-padded when the run ends inside one, adds each kind's two products to their sum in a single `eor3` and reduces each step's sums among the first pairs of the next step. On every other CPU the `polyval` crate computes the same function.
+//! - [`DataHash::fourteen`] returns the POLYVAL that [`DataHash::digest`] gives its fourteen blocks as one slice. On aarch64 with the `pmull` engine the blocks are one step of seven pairs under the powers H^14 to H^1, each pair's products independent of the others' and the sums added three at a time; on every other engine the blocks pass through `digest`.
 //! - A hash's key, powers and accumulator stay in the hash and the computation; the type has no `Debug`, so diagnostics carry none of them.
 
 use polyval::Polyval;
@@ -13,6 +14,9 @@ use super::frame::DATA_DIGEST_LEN;
 
 /// Bytes of a POLYVAL block and key.
 const BLOCK: usize = 16;
+
+/// Bytes of the eleven blocks between the first and the last two of [`DataHash::fourteen`].
+pub(super) const MIDDLE_LEN: usize = 11 * BLOCK;
 
 /// A session's data key as a keyed POLYVAL hash.
 pub(super) struct DataHash {
@@ -78,6 +82,28 @@ impl DataHash {
         }
     }
 
+    /// The POLYVAL of fourteen blocks: `first`, the eleven blocks of `middle` and the two of `last`, a `u128` standing for the block of its little-endian bytes. It is the value [`digest`](Self::digest) gives those 224 bytes as one slice.
+    #[inline]
+    pub(super) fn fourteen(
+        &self,
+        first: u128,
+        middle: &[u8; MIDDLE_LEN],
+        last: [u128; 2],
+    ) -> [u8; DATA_DIGEST_LEN] {
+        #[cfg(target_arch = "aarch64")]
+        if let Engine::Pmull(powers) = &self.engine {
+            return powers.fourteen(first, middle, last);
+        }
+        let mut blocks = [0; MIDDLE_LEN + 3 * BLOCK];
+        let (head, rest) = blocks.split_at_mut(BLOCK);
+        let (body, tail) = rest.split_at_mut(MIDDLE_LEN);
+        head.copy_from_slice(&first.to_le_bytes());
+        body.copy_from_slice(middle);
+        tail[..BLOCK].copy_from_slice(&last[0].to_le_bytes());
+        tail[BLOCK..].copy_from_slice(&last[1].to_le_bytes());
+        self.digest([&blocks, &[]])
+    }
+
     /// Whether the hash runs on the vector engine.
     #[cfg(test)]
     pub(super) fn is_wide(&self) -> bool {
@@ -111,12 +137,12 @@ fn stream(body: [&[u8]; 2], mut absorb: impl FnMut(&[u8])) {
 #[cfg(target_arch = "aarch64")]
 mod pmull {
     use std::arch::aarch64::{
-        uint8x16_t, vdupq_n_u8, veorq_u8, vextq_u8, vgetq_lane_p64, vld1q_u8, vmull_p64,
+        uint8x16_t, vdupq_n_u8, veor3q_u8, veorq_u8, vextq_u8, vgetq_lane_p64, vld1q_u8, vmull_p64,
         vqtbl1q_u8, vreinterpretq_p64_u8, vreinterpretq_u8_p128, vreinterpretq_u8_u64,
         vreinterpretq_u64_u8, vst1q_u8, vuzp1q_u64, vuzp2q_u64,
     };
 
-    use super::{BLOCK, DATA_DIGEST_LEN};
+    use super::{BLOCK, DATA_DIGEST_LEN, MIDDLE_LEN};
 
     /// Blocks per step, and powers a hash keeps.
     const STEP: usize = 64;
@@ -162,6 +188,71 @@ mod pmull {
             // SAFETY: only `new` builds a `Powers`, after runtime detection reported every CPU feature `digest` enables.
             unsafe { digest(self, body) }
         }
+
+        /// The POLYVAL of `first`, the eleven blocks of `middle` and the two of `last`, as [`DataHash::fourteen`](super::DataHash::fourteen) defines it.
+        #[inline]
+        pub(super) fn fourteen(
+            &self,
+            first: u128,
+            middle: &[u8; MIDDLE_LEN],
+            last: [u128; 2],
+        ) -> [u8; DATA_DIGEST_LEN] {
+            // SAFETY: only `new` builds a `Powers`, after runtime detection reported every CPU feature `fourteen` enables.
+            unsafe { fourteen(self, first, middle, last) }
+        }
+    }
+
+    /// The accumulator's bytes after fourteen blocks from a zero accumulator: one step whose seven pairs take the table's last seven entries, H^14 with H^13 down to H^2 with H. No pair's products wait on another pair's: the seven sums of each kind add in two levels of three-way additions, and one reduction ends the step.
+    #[inline]
+    #[target_feature(enable = "neon,aes,sha3")]
+    fn fourteen(
+        powers: &Powers,
+        first: u128,
+        middle: &[u8; MIDDLE_LEN],
+        last: [u128; 2],
+    ) -> [u8; BLOCK] {
+        #[cfg(test)]
+        crate::isa_witness::ran(crate::isa_witness::Kernel::PolyvalPmull);
+        let (blocks, _) = middle.as_chunks::<BLOCK>();
+        let entries = &powers.entries[PAIRS - 7..];
+        let [a, b, c, d, e, f, g] = [
+            Sums::pair(
+                vreinterpretq_u8_p128(first),
+                block(&blocks[0]),
+                keys(&entries[0]),
+            ),
+            Sums::pair(block(&blocks[1]), block(&blocks[2]), keys(&entries[1])),
+            Sums::pair(block(&blocks[3]), block(&blocks[4]), keys(&entries[2])),
+            Sums::pair(block(&blocks[5]), block(&blocks[6]), keys(&entries[3])),
+            Sums::pair(block(&blocks[7]), block(&blocks[8]), keys(&entries[4])),
+            Sums::pair(block(&blocks[9]), block(&blocks[10]), keys(&entries[5])),
+            Sums::pair(
+                vreinterpretq_u8_p128(last[0]),
+                vreinterpretq_u8_p128(last[1]),
+                keys(&entries[6]),
+            ),
+        ];
+        let sums = Sums {
+            low: veor3q_u8(
+                veor3q_u8(a.low, b.low, c.low),
+                veor3q_u8(d.low, e.low, f.low),
+                g.low,
+            ),
+            high: veor3q_u8(
+                veor3q_u8(a.high, b.high, c.high),
+                veor3q_u8(d.high, e.high, f.high),
+                g.high,
+            ),
+            middle: veor3q_u8(
+                veor3q_u8(a.middle, b.middle, c.middle),
+                veor3q_u8(d.middle, e.middle, f.middle),
+                g.middle,
+            ),
+        };
+        let mut bytes = [0; BLOCK];
+        // SAFETY: the store writes the 16 bytes of `bytes`.
+        unsafe { vst1q_u8(bytes.as_mut_ptr(), sums.reduce()) };
+        bytes
     }
 
     /// The powers H^1 to H^64 of `key` under POLYVAL's product, packed two to an entry. Each power above H is the product of two lower ones, H^n for the highest power of two n below its exponent and the power that completes it, so a power is at most six multiplications behind the key and the products of one n do not wait on each other.

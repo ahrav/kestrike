@@ -139,3 +139,24 @@ fn the_pmull_engine_runs_and_matches_the_reference() {
         both_engines_match_the_reference_polyval_at_every_length_and_split,
     );
 }
+
+/// The fourteen blocks hash as their 224 bytes in order: the first block, the middle eleven, the last two. A step that took another seven entries of the powers, or the last two blocks ahead of the middle, differs from the reference on a drawn input.
+#[test]
+fn fourteen_blocks_match_the_reference_polyval_of_their_bytes_on_both_engines() {
+    let mut rng = SplitMix64::new(0x00DA_7A14);
+    for _ in 0..64 {
+        let key: [u8; 16] = bytes(&mut rng);
+        let (first, middle): ([u8; 16], [u8; 176]) = (bytes(&mut rng), bytes(&mut rng));
+        let last: [[u8; 16]; 2] = [bytes(&mut rng), bytes(&mut rng)];
+        let joined = [&first[..], &middle, &last[0], &last[1]].concat();
+        let expected = reference(key, &joined);
+        for hash in [DataHash::new(key), DataHash::portable(key)] {
+            let digest = hash.fourteen(
+                u128::from_le_bytes(first),
+                &middle,
+                last.map(u128::from_le_bytes),
+            );
+            assert_eq!(digest, expected, "wide {}", hash.is_wide());
+        }
+    }
+}
