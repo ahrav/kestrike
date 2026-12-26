@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use super::{
-    check_config, check_inventory, check_kani_config, check_listed, check_manifests,
+    Proved, check_config, check_inventory, check_kani_config, check_listed, check_manifests,
     check_surface_in,
 };
 use crate::environ::{Environ, give, set};
@@ -100,11 +100,6 @@ fn checkout(files: &[(&str, &str)]) -> Top {
 
 fn checkout_of(package: &str, files: &[(&str, &str)]) -> Top {
     let top = packaged(PACKAGE, package);
-    // The listing the check reads is whole only with the file it takes from outside the packages.
-    let outside = crate::kani::INCLUDED[0];
-    if files.iter().all(|(name, _)| *name != outside) {
-        put(&top, outside, b"");
-    }
     for (name, text) in files {
         put(&top, name, text.as_bytes());
     }
@@ -291,7 +286,7 @@ fn a_manifest_that_is_no_utf8_refuses_and_a_missing_one_is_an_os_error() {
 #[track_caller]
 fn surface(text: &str, sources: &[&str]) -> Result<(), Error> {
     let top = checkout(&[(SOURCE, text)]);
-    check_surface_in(&top, &declared(sources, &[]), &isolated()).map(drop)
+    check_surface_in(&top, &declared(sources, &[]), &isolated(), &[]).map(drop)
 }
 
 #[test]
@@ -439,7 +434,8 @@ fn a_harness_in_a_declared_source_outside_the_library_target_refuses() {
             refused(check_surface_in(
                 &top,
                 &declared(&[source], &[]),
-                &isolated()
+                &isolated(),
+                &[]
             )),
             format!(
                 "{source}:2 uses kani:: outside the sources of the library target, the one \
@@ -447,11 +443,16 @@ fn a_harness_in_a_declared_source_outside_the_library_target_refuses() {
             )
         );
         assert_eq!(
-            refused(check_surface_in(&top, &declared(&[], &[]), &isolated())),
+            refused(check_surface_in(
+                &top,
+                &declared(&[], &[]),
+                &isolated(),
+                &[]
+            )),
             format!("{source}:2 uses kani:: outside the declared sources")
         );
         let plain = checkout_of(package, &[(source, "fn kani() {}\n")]);
-        assert!(check_surface_in(&plain, &declared(&[source], &[]), &isolated()).is_ok());
+        assert!(check_surface_in(&plain, &declared(&[source], &[]), &isolated(), &[]).is_ok());
     }
     for source in [
         SOURCE,
@@ -460,7 +461,7 @@ fn a_harness_in_a_declared_source_outside_the_library_target_refuses() {
         "crates/kestrike/src/roots/unit.rs",
     ] {
         let top = checkout_of(package, &[(source, harness)]);
-        let held = check_surface_in(&top, &declared(&[source], &[]), &isolated());
+        let held = check_surface_in(&top, &declared(&[source], &[]), &isolated(), &[]);
         assert!(held.is_ok(), "{source}: {held:?}");
     }
 }
@@ -482,6 +483,7 @@ fn a_target_path_that_is_absolute_or_climbs_above_the_checkout_refuses_a_declare
             &top,
             &declared(&[source], &[]),
             &isolated(),
+            &[],
         ));
         assert_eq!(
             refusal,
@@ -492,7 +494,7 @@ fn a_target_path_that_is_absolute_or_climbs_above_the_checkout_refuses_a_declare
             )
         );
         let unread = checkout_of(&package, &[(source, "fn kani() {}\n")]);
-        assert!(check_surface_in(&unread, &declared(&[source], &[]), &isolated()).is_ok());
+        assert!(check_surface_in(&unread, &declared(&[source], &[]), &isolated(), &[]).is_ok());
     }
     let reentering = concat!(
         "[package]\nname = \"x\"\n\n",
@@ -503,7 +505,8 @@ fn a_target_path_that_is_absolute_or_climbs_above_the_checkout_refuses_a_declare
         refused(check_surface_in(
             &top,
             &declared(&[source], &[]),
-            &isolated()
+            &isolated(),
+            &[]
         )),
         format!(
             "{source}:2 uses kani:: outside the sources of the library target, the one target \
@@ -525,14 +528,15 @@ fn a_target_path_through_a_linked_directory_refuses_a_declared_source() {
         refused(check_surface_in(
             &top,
             &declared(&[source], &[]),
-            &isolated()
+            &isolated(),
+            &[]
         )),
         "crates/kestrike/Cargo.toml gives the bin target 'tool' the path \
          'linked/../linked/tool.rs', which passes through the symbolic link \
          crates/kestrike/linked, so the library rule cannot place its root"
     );
     let unlinked = checkout_of(package, &[(source, harness)]);
-    let held = check_surface_in(&unlinked, &declared(&[source], &[]), &isolated());
+    let held = check_surface_in(&unlinked, &declared(&[source], &[]), &isolated(), &[]);
     assert!(held.is_ok(), "{held:?}");
 }
 
@@ -550,6 +554,7 @@ fn a_manifest_that_does_not_parse_refuses_the_surface_check() {
             &top,
             &declared(&[SOURCE], &[]),
             &isolated(),
+            &[],
         ));
         assert!(
             refusal.starts_with("crates/kestrike/Cargo.toml does not parse: "),
@@ -558,7 +563,7 @@ fn a_manifest_that_does_not_parse_refuses_the_surface_check() {
         let binary = "crates/kestrike/src/bin/measure.rs";
         for (source, text) in [(SOURCE, "fn kani() {}\n"), (binary, harness)] {
             let top = checkout_of(package, &[(source, text)]);
-            let read = check_surface_in(&top, &declared(&[source], &[]), &isolated());
+            let read = check_surface_in(&top, &declared(&[source], &[]), &isolated(), &[]);
             assert_eq!(refused(read), refusal, "{package:?} {source}");
         }
     }
@@ -582,14 +587,20 @@ fn a_kani_path_in_a_package_that_a_path_dependency_reaches_refuses() {
     let source = "crates/kept-threads/src/lib.rs";
     let top = further(&[(source, "fn f() {}\nfn g() { kani::any(); }\n")]);
     assert_eq!(
-        refused(check_surface_in(&top, &declared(&[], &[]), &isolated())),
+        refused(check_surface_in(
+            &top,
+            &declared(&[], &[]),
+            &isolated(),
+            &[]
+        )),
         format!("{source}:2 uses kani:: outside the declared sources")
     );
     assert_eq!(
         refused(check_surface_in(
             &top,
             &declared(&[source], &[]),
-            &isolated()
+            &isolated(),
+            &[]
         )),
         format!(
             "{source}:2 uses kani:: outside the sources of the library target, the one target \
@@ -639,7 +650,12 @@ fn a_path_dependency_on_a_package_outside_the_judge_s_list_refuses_by_the_packag
             "{table}"
         );
         assert_eq!(
-            refused(check_surface_in(&top, &declared(&[], &[]), &isolated())),
+            refused(check_surface_in(
+                &top,
+                &declared(&[], &[]),
+                &isolated(),
+                &[]
+            )),
             outside(package, entry),
             "{table}"
         );
@@ -767,18 +783,23 @@ fn a_listed_package_with_tracked_files_that_no_path_dependency_reaches_refuses()
     let source = "crates/kept-threads/src/lib.rs";
     let top = checkout(&[(source, "fn f() {}\n")]);
     assert_eq!(
-        refused(check_surface_in(&top, &declared(&[], &[]), &isolated())),
+        refused(check_surface_in(
+            &top,
+            &declared(&[], &[]),
+            &isolated(),
+            &[]
+        )),
         "git ls-files lists files of crates/kept-threads, a package the judge reads, and \
          no path dependency reaches it from crates/kestrike: the judge's list names a \
          package the build does not compile"
     );
     let reached = checkout_of(REACHING, &[(SOURCE, "fn f() {}\n")]);
-    match check_surface_in(&reached, &declared(&[], &[]), &isolated()) {
+    match check_surface_in(&reached, &declared(&[], &[]), &isolated(), &[]) {
         Err(Error::Os(error)) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
         other => panic!("an OS error, not {other:?}"),
     }
     let unheld = checkout(&[(SOURCE, "fn f() {}\n")]);
-    assert!(check_surface_in(&unheld, &declared(&[], &[]), &isolated()).is_ok());
+    assert!(check_surface_in(&unheld, &declared(&[], &[]), &isolated(), &[]).is_ok());
 }
 
 #[test]
@@ -800,9 +821,16 @@ fn the_check_returns_the_declared_sources_that_spell_a_proof() {
         &top,
         &declared(&[helped, made, plain, SOURCE], &[]),
         &isolated(),
+        &[],
     )
     .expect("the sources pass");
-    assert_eq!(proved, [Text::from(SOURCE), Text::from(made)]);
+    assert_eq!(
+        proved,
+        [
+            (Text::from(SOURCE), vec!["holds".to_owned()]),
+            (Text::from(made), Vec::new())
+        ]
+    );
 }
 
 #[test]
@@ -876,7 +904,8 @@ fn a_declared_source_outside_the_files_the_judge_scans_refuses_by_its_name() {
         refused(check_surface_in(
             &top,
             &declared(&[outside], &[]),
-            &isolated()
+            &isolated(),
+            &[]
         )),
         format!(
             "the declared source {outside} stands in the checkout outside the files the judge \
@@ -887,7 +916,7 @@ fn a_declared_source_outside_the_files_the_judge_scans_refuses_by_its_name() {
         "crates/kestrike/src/absent.rs",
         "crates/kestrike/./src//lib.rs",
     ] {
-        let read = check_surface_in(&top, &declared(&[held], &[]), &isolated());
+        let read = check_surface_in(&top, &declared(&[held], &[]), &isolated(), &[]);
         assert!(read.is_ok(), "{held}: {read:?}");
     }
 }
@@ -906,6 +935,7 @@ fn a_target_path_whose_link_stands_behind_a_missing_or_plain_component_refuses()
             &top,
             &declared(&[source], &[]),
             &isolated(),
+            &[],
         ))
     };
     for lead in ["nope", "Cargo.toml"] {
@@ -975,20 +1005,70 @@ fn a_file_without_kani_or_with_another_extension_skips_every_check() {
     let shebang = "#!/bin/sh\n";
     assert!(surface(shebang, &[]).is_ok());
     let top = checkout(&[("crates/spdk-sys/build.sh", "#!/bin/sh\n# kani\n")]);
-    assert!(check_surface_in(&top, &declared(&[], &[]), &isolated()).is_ok());
+    assert!(check_surface_in(&top, &declared(&[], &[]), &isolated(), &[]).is_ok());
     let top = checkout(&[("crates/spdk-sys/build.rs", "#!/bin/sh\n// kani\n")]);
     assert_eq!(
-        refused(check_surface_in(&top, &declared(&[], &[]), &isolated())),
+        refused(check_surface_in(
+            &top,
+            &declared(&[], &[]),
+            &isolated(),
+            &[]
+        )),
         "crates/spdk-sys/build.rs:1 starts with a `#!` line other than `#![`, which rustc can \
          drop as a shebang while the comment lexer reads it as code"
     );
-    // The file a build of the two packages includes from outside them is read as their own are.
-    let outside = crate::kani::INCLUDED[0];
-    let top = checkout(&[(outside, "fn f() {}\nfn g() { kani::any(); }\n")]);
-    assert_eq!(
-        refused(check_surface_in(&top, &declared(&[], &[]), &isolated())),
-        format!("{outside}:2 uses kani:: outside the declared sources")
-    );
+}
+
+#[test]
+fn a_tracked_file_the_build_read_outside_the_packages_is_scanned_as_one_inside_them() {
+    let outside = "crates/other/src/taken.rs";
+    let text = "fn f() {}\nfn g() { kani::any(); }\n";
+    let top = checkout(&[(outside, text), ("crates/other/src/unread.rs", text)]);
+    let none = declared(&[], &[]);
+    assert!(check_surface_in(&top, &none, &isolated(), &[]).is_ok());
+    let refusal = format!("{outside}:2 uses kani:: outside the declared sources");
+    for read in [outside, "crates/other/src", "crates/other"] {
+        assert_eq!(
+            refused(check_surface_in(
+                &top,
+                &none,
+                &isolated(),
+                &[read.to_owned()]
+            )),
+            refusal,
+            "{read}"
+        );
+    }
+}
+
+#[test]
+fn a_path_the_build_read_below_the_top_with_no_tracked_file_refuses_by_the_path() {
+    let top = checkout(&[("crates/kestrike/src/lib.rs", "fn f() {}\n")]);
+    put(&top, "crates/kestrike/src/untracked.rs", b"fn g() {}\n");
+    put(&top, "crates/other/src/untracked.rs", b"fn g() {}\n");
+    let none = declared(&[], &[]);
+    let tracked = "crates/kestrike/src/lib.rs".to_owned();
+    assert!(check_surface_in(&top, &none, &isolated(), std::slice::from_ref(&tracked)).is_ok());
+    for path in [
+        "crates/kestrike/src/untracked.rs",
+        "crates/other/src/untracked.rs",
+        "crates/other/src",
+        "crates/kestrike/src/absent.rs",
+        "crates/kestrike/src/lib.r",
+    ] {
+        assert_eq!(
+            refused(check_surface_in(
+                &top,
+                &none,
+                &isolated(),
+                &[tracked.clone(), path.to_owned()]
+            )),
+            format!(
+                "the build read '{path}' below the checkout, and Git tracks no file at or below \
+                 it, so no receipt can bind that input"
+            )
+        );
+    }
 }
 
 #[test]
@@ -1014,7 +1094,10 @@ fn inventory(listing: &str, harnesses: &[&str]) -> Result<(), Error> {
 
 #[track_caller]
 fn joined(listing: &str, proved: &[&str]) -> Result<(), Error> {
-    let proved: Vec<Text> = proved.iter().map(|&source| Text::from(source)).collect();
+    let proved: Vec<Proved> = proved
+        .iter()
+        .map(|&source| (Text::from(source), Vec::new()))
+        .collect();
     check_listed(&proved, &parse(listing).expect("the listing is JSON"))
 }
 
@@ -1271,4 +1354,328 @@ fn the_projection_of_a_configuration_refuses_as_the_configuration_does_with_null
         projected(r#"{"alias": {"b": "build"}, "env": {"A": "1"}, "build": {"jobs": 2}}"#);
     assert_eq!(passing, r#"{"env":{"A":null}}"#);
     assert!(config(&passing).is_ok());
+}
+
+#[test]
+fn a_proof_that_a_cfg_leaves_out_of_the_listing_refuses_by_its_name() {
+    let text = format!(
+        "#[cfg(kani)]\nmod verification {{\n    #[{PROOF}]\n    fn one() {{}}\n\n    \
+         #[cfg(feature = \"absent\")]\n    #[{PROOF}]\n    fn two() {{}}\n}}\n"
+    );
+    let top = checkout(&[(SOURCE, text.as_str())]);
+    let expected = declared(&[SOURCE], &["verification::one"]);
+    let listed = |names: &str| {
+        parse(&format!(
+            r#"{{"standard-harnesses": {{"{SOURCE}": [{names}]}}}}"#
+        ))
+        .expect("the listing is JSON")
+    };
+    let listing = listed(r#""verification::one""#);
+    assert!(check_inventory(&expected, &listing).is_ok());
+    let proved = check_surface_in(&top, &expected, &isolated(), &[]).expect("the source passes");
+    assert_eq!(
+        refused(check_listed(&proved, &listing)),
+        format!(
+            "the declared source {SOURCE} spells {PROOF} on 1 of its functions named two, and \
+             kani-list.json lists 0 harnesses of that name in it: the Kani build leaves a proof \
+             of that source out"
+        )
+    );
+    let both = listed(r#""verification::one", "verification::two""#);
+    assert!(check_listed(&proved, &both).is_ok());
+}
+
+#[test]
+fn the_check_names_each_proof_whose_attribute_stands_on_a_plain_function() {
+    let proof = format!("#[{PROOF}]");
+    let text = [
+        format!("{proof}\nfn first() {{}}\n"),
+        format!(
+            "{proof}\n#[kani::unwind(3)]\n#[cfg(any())] // fn hidden\npub(crate) fn second() {{}}\n"
+        ),
+        format!(
+            "# [ kani {} proof ] const unsafe extern \"C\" fn third() {{}}\n",
+            "::"
+        ),
+        format!("{proof}\nasync fn r#try() {{}}\n"),
+        format!("macro_rules! made {{ ($name:ident) => {{ {proof} fn $name() {{}} }}; }}\n"),
+        format!("#[cfg_attr(kani, {PROOF})]\nfn conditional() {{}}\n"),
+        format!("{proof}\n#[doc = \"a ] b\"]\nfn bracketed() {{}}\n"),
+        format!("use {PROOF};\nfn imported() {{}}\n"),
+        format!("{proof}\nstruct S;\nfn behind_another_item() {{}}\n"),
+        format!("#[::kani {} proof]\nfn fourth() {{}}\n", "::"),
+        format!("#[r#kani {} proof]\nfn fifth() {{}}\n", "::"),
+        format!("#[kani {} proof()]\nfn sixth() {{}}\n", "::"),
+        format!("const SHOWN: &str = r\"\n{proof}\nfn quoted() {{}}\n\";\n"),
+    ]
+    .concat();
+    let top = checkout(&[(SOURCE, text.as_str())]);
+    let proved = check_surface_in(&top, &declared(&[SOURCE], &[]), &isolated(), &[])
+        .expect("the source passes");
+    let names = [
+        "first", "second", "third", "try", "fourth", "fifth", "sixth",
+    ]
+    .map(str::to_owned);
+    assert_eq!(proved, [(Text::from(SOURCE), names.to_vec())]);
+}
+
+#[test]
+fn a_source_holds_a_listed_harness_for_each_proof_it_names_counted_with_repeats() {
+    let short = |spelled: usize, name: &str, listed: usize| {
+        format!(
+            "the declared source a.rs spells {PROOF} on {spelled} of its functions named {name}, \
+             and kani-list.json lists {listed} harnesses of that name in it: the Kani build \
+             leaves a proof of that source out"
+        )
+    };
+    let named = |names: &[&str]| -> Vec<Proved> {
+        let names = names.iter().map(|&name| name.to_owned()).collect();
+        vec![
+            (Text::from("a.rs"), names),
+            (Text::from("b.rs"), Vec::new()),
+        ]
+    };
+    let held = |listing: &str, names: &[&str]| {
+        check_listed(&named(names), &parse(listing).expect("the listing is JSON"))
+    };
+    let listing =
+        r#"{"standard-harnesses": {"a.rs": ["m::x", "n::x", "y"], "b.rs": ["m::z", "x"]}}"#;
+    assert!(held(listing, &["x", "y", "x"]).is_ok());
+    assert!(held(listing, &[]).is_ok());
+    assert_eq!(refused(held(listing, &["x", "x", "x"])), short(3, "x", 2));
+    assert_eq!(refused(held(listing, &["y", "z"])), short(1, "z", 0));
+    let suffixed = r#"{"standard-harnesses": {"a.rs": ["m::two_x", "x::m"], "b.rs": ["x"]}}"#;
+    assert_eq!(refused(held(suffixed, &["x"])), short(1, "x", 0));
+    let folded = r#"{"standard-harnesses": {"./a.rs": ["m::x"], "b.rs": ["m::z"]}}"#;
+    assert!(held(folded, &["x"]).is_ok());
+    let raw = r##"{"standard-harnesses": {"a.rs": ["m::r#try", "check"], "b.rs": ["m::z"]}}"##;
+    assert!(held(raw, &["try", "check"]).is_ok());
+    assert_eq!(refused(held(raw, &["try", "try"])), short(2, "try", 1));
+}
+
+fn judged(evidence: &crate::kani::evidence::Evidence) -> Option<String> {
+    match check_config(evidence) {
+        Ok(()) => None,
+        refusal => Some(refused(refusal)),
+    }
+}
+
+#[test]
+fn a_receipt_binds_the_configuration_bytes_the_check_judged_whether_it_took_or_refused_them() {
+    use crate::kani::evidence::Evidence;
+    let name = "cargo-config.json";
+    let taken: &[u8] = br#"{"env": {"A": "1"}}"#;
+    let shaping: &[u8] = br#"{"build": {"rustflags": ["-g"]}}"#;
+    let refusal = Some("the cargo configuration sets build.rustflags".to_owned());
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let bound = |evidence: &Evidence| {
+        let inputs = crate::kani::judge::inputs(&top, evidence, false).expect("the inputs bind");
+        inputs.get(name).cloned()
+    };
+    let digest = |bytes: &[u8]| Some(Value::String(Text::from(crate::python::hexdigest(bytes))));
+    for (first, second, verdicts) in [
+        (taken, shaping, [None, refusal.clone()]),
+        (shaping, taken, [refusal, None]),
+    ] {
+        let directory = scratch();
+        put(&directory, name, first);
+        let evidence = Evidence::new(&directory);
+        assert_eq!(judged(&evidence), verdicts[0]);
+        std::fs::remove_file(directory.join(name)).expect("the file is removed");
+        put(&directory, name, second);
+        assert_eq!(judged(&evidence), verdicts[0], "the first read stands");
+        assert_eq!(
+            bound(&evidence),
+            digest(first),
+            "the receipt binds the bytes judged"
+        );
+        let fresh = Evidence::new(&directory);
+        assert_eq!(judged(&fresh), verdicts[1]);
+        assert_eq!(bound(&fresh), digest(second));
+    }
+}
+
+#[test]
+fn a_configuration_whose_bytes_were_taken_refuses_each_check_by_its_whole_line() {
+    use crate::kani::evidence::{Entry, Evidence};
+    let directory = scratch();
+    let name = "cargo-config.json";
+    let text: &[u8] = br#"{"env": {"A": "1"}}"#;
+    put(&directory, name, text);
+    let evidence = Evidence::new(&directory);
+    let taken = evidence
+        .take(std::ffi::OsStr::new(name))
+        .expect("the bytes are taken");
+    assert!(matches!(taken, Entry::File { ref bytes, .. } if bytes == text));
+    assert_eq!(
+        refused(check_config(&evidence)),
+        "malformed evidence: the bytes of cargo-config.json were taken"
+    );
+    let unreadable = format!(
+        "unreadable {}/cargo-config.json: its bytes were taken",
+        directory.display()
+    );
+    assert_eq!(refused(evidence.json(name)), unreadable);
+    assert_eq!(refused(check_kani_config(&evidence)), unreadable);
+    let fresh = Evidence::new(&directory);
+    assert!(check_config(&fresh).is_ok());
+    assert!(check_kani_config(&fresh).is_ok());
+}
+
+#[test]
+fn an_entry_that_inherits_from_the_workspace_is_placed_by_the_workspace_s_entry_beside_a_path() {
+    let outside = "crates/kestrike/Cargo.toml names the local package crates/other in \
+                   build-dependencies.other, outside the packages the judge reads, \
+                   crates/kestrike, crates/spdk-sys, crates/kept-threads: a build of \
+                   crates/kestrike compiles it, and the judge neither scans nor hashes its sources";
+    let shared =
+        |entry: &str| format!("[workspace]\n\n[workspace.dependencies]\nother = {entry}\n");
+    let inherits = |path: &str| {
+        format!(
+            "{PACKAGE}\n[build-dependencies]\nother = {{ workspace = true, path = {path:?} }}\n"
+        )
+    };
+    let listed = shared("{ path = \"crates/spdk-sys\" }");
+    assert!(check_manifests(&packaged(&listed, &inherits("../other"))).is_ok());
+    let registry = shared("\"1\"");
+    assert!(check_manifests(&packaged(&registry, &inherits("../other"))).is_ok());
+    let unlisted = shared("{ path = \"crates/other\" }");
+    assert_eq!(
+        refused(check_manifests(&packaged(
+            &unlisted,
+            &inherits("../spdk-sys")
+        ))),
+        outside
+    );
+}
+
+#[test]
+fn a_patch_or_a_replacement_in_a_member_s_manifest_reaches_no_package() {
+    for table in ["[patch.crates-io]", "[replace]"] {
+        let member = format!("{PACKAGE}\n{table}\nother = {{ path = \"../other\" }}\n");
+        assert!(
+            check_manifests(&packaged(PACKAGE, &member)).is_ok(),
+            "{table}"
+        );
+        let unplaced = format!("{PACKAGE}\n{table}\nother = 1\n");
+        assert!(
+            check_manifests(&packaged(PACKAGE, &unplaced)).is_ok(),
+            "{table}"
+        );
+        let workspace = format!("[workspace]\n\n{table}\nother = 1\n");
+        assert!(
+            refused(check_manifests(&packaged(&workspace, PACKAGE)))
+                .starts_with("Cargo.toml states "),
+            "{table}"
+        );
+    }
+}
+
+#[test]
+fn a_declared_source_of_another_extension_is_read_as_a_rust_source_is() {
+    let included = "crates/kestrike/src/proofs.inc";
+    let stub = "fn f() { kani::stub(); }\n";
+    let top = checkout(&[(included, stub)]);
+    assert!(check_surface_in(&top, &declared(&[], &[]), &isolated(), &[]).is_ok());
+    assert_eq!(
+        refused(check_surface_in(
+            &top,
+            &declared(&[included], &[]),
+            &isolated(),
+            &[]
+        )),
+        format!(
+            "{included}:1 uses kani::stub, outside the admitted proof, any, assume, cover, unwind"
+        )
+    );
+    let proof = proved("");
+    let top = checkout(&[(included, proof.as_str())]);
+    let found = check_surface_in(&top, &declared(&[included], &[]), &isolated(), &[])
+        .expect("the source passes");
+    assert_eq!(found, [(Text::from(included), vec!["holds".to_owned()])]);
+}
+
+#[test]
+fn a_tracked_link_at_or_below_a_path_the_build_read_refuses_by_its_name() {
+    let none = declared(&[], &[]);
+    for (link, below) in [
+        ("crates/other/src/linked.rs", "crates/other/src"),
+        ("crates/kestrike/src/linked.rs", "crates/kestrike/src"),
+    ] {
+        let top = packaged(PACKAGE, PACKAGE);
+        put(&top, Path::new(below).join("real.rs"), b"fn f() {}\n");
+        std::os::unix::fs::symlink("real.rs", top.join(link)).expect("the link is made");
+        git(&top, &["init", "-q"]);
+        git(&top, &["add", "-A"]);
+        let real = format!("{below}/real.rs");
+        assert!(
+            check_surface_in(&top, &none, &isolated(), &[real]).is_ok(),
+            "a link the build did not read stands as a tracked file"
+        );
+        for read in [link, below] {
+            assert_eq!(
+                refused(check_surface_in(
+                    &top,
+                    &none,
+                    &isolated(),
+                    &[read.to_owned()]
+                )),
+                format!(
+                    "'{link}' is a symbolic link among the inputs the build read, and the \
+                     judge reads an input through no link"
+                ),
+                "{read}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_input_at_the_top_under_a_name_a_receipt_gives_an_evidence_file_refuses() {
+    let none = declared(&[], &[]);
+    for name in ["Cargo.lock", "kani-list.d", "kani-2.txt", "report.json"] {
+        let top = checkout(&[(name, "held\n"), ("crates/other/Cargo.lock", "held\n")]);
+        assert!(check_surface_in(&top, &none, &isolated(), &[]).is_ok());
+        let nested = ["crates/other/Cargo.lock".to_owned()];
+        assert!(check_surface_in(&top, &none, &isolated(), &nested).is_ok());
+        assert_eq!(
+            refused(check_surface_in(
+                &top,
+                &none,
+                &isolated(),
+                &[name.to_owned()]
+            )),
+            format!(
+                "the build read '{name}' at the checkout's top, and a receipt binds an evidence \
+                 file under that name"
+            )
+        );
+    }
+}
+
+#[test]
+fn a_file_the_record_names_is_scanned_whatever_its_extension_and_a_data_file_passes() {
+    let stub = "fn f() { kani::stub(); }\n";
+    let none = declared(&[], &[]);
+    for included in [
+        "crates/kestrike/src/helper.inc",
+        "crates/other/src/helper.inc",
+    ] {
+        let top = checkout(&[(included, stub)]);
+        put(&top, "crates/other/data.bin", b"kani\xff");
+        git(&top, &["add", "-A"]);
+        let inside = included.starts_with("crates/kestrike/");
+        assert!(
+            check_surface_in(&top, &none, &isolated(), &[]).is_ok(),
+            "an unrecorded file of another extension stays unread"
+        );
+        let read = [included.to_owned(), "crates/other/data.bin".to_owned()];
+        assert_eq!(
+            refused(check_surface_in(&top, &none, &isolated(), &read)),
+            format!("{included}:1 uses kani:: outside the declared sources"),
+            "{inside}"
+        );
+        let data = ["crates/other/data.bin".to_owned()];
+        assert!(check_surface_in(&top, &none, &isolated(), &data).is_ok());
+    }
 }

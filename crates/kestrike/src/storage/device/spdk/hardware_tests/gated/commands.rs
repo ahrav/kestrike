@@ -1139,6 +1139,9 @@ pub(crate) fn tenure_stopped_by(
 
 pub(crate) type Publishing = Box<dyn FnMut(&Path, &str, &[u8], Put) -> std::io::Result<()> + Send>;
 
+/// `WRITERS` keeps the handle of each ready-record writer that `Readying::reported` sampled.
+pub(crate) static WRITERS: kept_threads::Kept<()> = kept_threads::Kept::new();
+
 #[cfg(test)]
 thread_local! {
     /// `ADMITTED` runs once on the ready record's writer, between a granted admission and the confirmed
@@ -1153,7 +1156,6 @@ thread_local! {
 
 pub(crate) struct Readying {
     done: mpsc::Receiver<Result<Vec<String>, Vec<String>>>,
-    #[cfg(test)]
     writer: Option<std::thread::JoinHandle<()>>,
     unstarted: Option<Vec<String>>,
     confirmed: Arc<AtomicBool>,
@@ -1246,11 +1248,8 @@ impl Readying {
                 (None, Some(vec![why]))
             }
         };
-        #[cfg(not(test))]
-        drop(writer);
         Self {
             done,
-            #[cfg(test)]
             writer,
             unstarted,
             confirmed,
@@ -1271,6 +1270,7 @@ impl Readying {
         if let Some(notes) = self.unstarted {
             return Err(notes);
         }
+        WRITERS.keep(self.writer);
         self.done.try_recv().unwrap_or_else(|error| {
             Err(vec![format!(
                 "the ready record's writer has no answer: {error}"
@@ -1291,10 +1291,13 @@ impl Readying {
             ])
         };
         let mut answer = self.done.recv().unwrap_or_else(lost);
-        let joined = self.writer.map(std::thread::JoinHandle::join);
-        if let Some(Err(_)) = joined {
-            let (Ok(notes) | Err(notes)) = &mut answer;
-            notes.push("the ready record's writer panicked behind its answer".to_owned());
+        if let Some(joined) = self.writer.map(std::thread::JoinHandle::join) {
+            let panicked = joined.is_err();
+            kept_threads::forget_payload(joined);
+            if panicked {
+                let (Ok(notes) | Err(notes)) = &mut answer;
+                notes.push("the ready record's writer panicked behind its answer".to_owned());
+            }
         }
         answer
     }
