@@ -124,6 +124,18 @@ pub fn build(top: &Path, args: &[OsString], environ: &Environ) -> Result<String,
     let [dir] = args else {
         return Err(Stop::exit(2, &format!("{NAME}: {USAGE}")));
     };
+    // The tool takes no option, and a word that opens with a hyphen is one a caller wrote as an option, as
+    // `-h`: it is refused ahead of every read and every write, so a request for help makes no directory
+    // and starts no fetch. A directory of such a name is named behind `./`.
+    if dir.as_encoded_bytes().starts_with(b"-") {
+        return Err(Stop::exit(
+            2,
+            &format!(
+                "{NAME}: {USAGE}\n{NAME}: {dir:?} is no DIR: the tool takes no option, and for a word that opens with a hyphen it makes nothing and starts nothing; a directory of that name is written {:?}",
+                Path::new(".").join(dir)
+            ),
+        ));
+    }
     process::refuse_ignored_sigchld().map_err(|said| Stop::exit(2, &format!("{NAME}: {said}")))?;
     let home = environ::get(environ, "HOME")
         .filter(|home| !home.is_empty())

@@ -378,6 +378,41 @@ fn another_tree_a_failed_step_another_patch_a_taken_name_and_a_name_with_a_blank
 }
 
 #[test]
+fn a_word_that_opens_with_a_hyphen_exits_2_with_the_usage_makes_no_directory_and_starts_nothing() {
+    let case = Case::new();
+    for word in ["-h", "--help", "-o"] {
+        let refused = case.tool(&top(), word, "refused.log", &[]);
+        assert_eq!(
+            (refused.code, refused.stdout.as_str(), refused.stderr),
+            (
+                Some(2),
+                "",
+                format!(
+                    "clock-daemon-build: usage: clock-daemon-build DIR\nclock-daemon-build: \"{word}\" is no DIR: the tool takes no option, and for a word that opens with a hyphen it makes nothing and starts nothing; a directory of that name is written \"./{word}\"\n"
+                )
+            )
+        );
+        assert_eq!(refused.log, "", "no git and no cargo starts for {word}");
+        assert_eq!(
+            fs::symlink_metadata(case.root.join(word))
+                .map(|entry| entry.file_type())
+                .map_err(|error| error.kind()),
+            Err(io::ErrorKind::NotFound),
+            "no entry is made under the name {word}"
+        );
+    }
+
+    let named = case.tool(&top(), "./-h", "named.log", &[]);
+    assert_eq!(
+        (named.code, programs(&named.log)),
+        (Some(1), vec!["git", "git", "git", "git", "git", "cargo"]),
+        "control: the name behind ./ is a DIR, and the build runs in it: {}",
+        named.stderr
+    );
+    assert!(case.root.join("-h/patch").is_file());
+}
+
+#[test]
 fn the_audited_digest_and_the_commit_stand_in_one_entry_of_the_reader_s_table() {
     let text = fs::read_to_string(top().join(TABLE)).expect("the table's source reads");
     let table = text
