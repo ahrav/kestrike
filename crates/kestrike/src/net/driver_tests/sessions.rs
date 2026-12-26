@@ -3094,7 +3094,7 @@ fn a_parked_get_its_owner_never_answers_ends_by_its_ladder_and_opens_a_session()
     });
 }
 
-/// A get that its ladder ends shows the policy silence and no lost session: under a silence floor above the fetch ladder the driver opens one floor past the get's admission, behind the get's ending. The scene's policy holds a floor of 718 ms, 25 ms above the fixtures' ladder of 693 ms, which is worked from the fetch settings: a wait of 3 ms ahead of the first resend, which doubles behind each of the first three resends and stands at 24 ms from there, over the 30 resends and the wait behind the last, 3 ms × (1 + 2 + 4 + 28 × 8). The link drops every frame from the owner while the driver's frames leave, and one get waits two ladders. The engine's wait ends it by its ladder, `Failed` with the status of an owner that does not answer and no endpoint, one ladder behind its admission, with its first GET frame taken, no PARKED answer counted and no datagram delivered toward the driver since its admission. In the turn of that ending and behind each round up to the deadline's turn the record stays up with its deadline one floor past the admission, the generation stays 1, the engine's state stays `Active` and no HELLO of a new bootstrap sequence leaves beside the first session's. The turn at the deadline opens, and the opening's HELLO leaves in the next round. The owner is then heard again, the second generation opens and the driver drains. A driver that showed the policy a lost session for a get its ladder ended would open in the turn of the ending, 25 ms early. Under the fixtures' floor of 3 ms, which a ladder's end has long passed, both forms open in that turn.
+/// A get that its ladder ends shows the policy silence and no lost session: under a silence floor above the fetch ladder the driver opens one floor past the get's admission, behind the get's ending. The scene's policy holds a floor of 718 ms, 25 ms above the fixtures' ladder of 693 ms, which is worked from the fetch settings: a wait of 3 ms ahead of the first resend, which doubles behind each of the first three resends and stands at 24 ms from there, over the 30 resends and the wait behind the last, 3 ms × (1 + 2 + 4 + 28 × 8). The link drops every frame from the owner while the driver's frames leave, and one get waits two ladders. The engine's wait ends it by its ladder, `Failed` with the status of an owner that does not answer and no endpoint, one ladder behind the round that follows its admission, with its first GET frame taken, no PARKED answer counted and no datagram delivered toward the driver since its admission. In the turn of that ending and behind each round up to the deadline's turn the record stays up with its deadline one floor past the admission, the generation stays 1, the engine's state stays `Active` and no HELLO of a new bootstrap sequence leaves beside the first session's. The turn at the deadline opens, and the opening's HELLO leaves in the next round. The owner is then heard again, the second generation opens and the driver drains. A driver that showed the policy a lost session for a get its ladder ended would open in the turn of the ending, 25 ms early. Under the fixtures' floor of 3 ms, which a ladder's end has long passed, both forms open in that turn.
 #[test]
 fn a_get_its_ladder_ends_under_a_floor_above_the_ladder_opens_one_floor_past_its_admission() {
     const FLOOR_US: u64 = 718_000;
@@ -3133,9 +3133,9 @@ fn a_get_its_ladder_ends_under_a_floor_above_the_ladder_opens_one_floor_past_its
                 Some(Status::OwnerUnavailable),
                 None,
                 Some(admitted_us),
-                admitted_us + 693_000
+                admitted_us + ROUND_US + 693_000
             ),
-            "the engine's wait ends the get by its ladder, one ladder behind its admission, with no endpoint"
+            "the engine's wait ends the get by its ladder, one ladder behind the round that follows its admission, whose poll hands its GET over, with no endpoint"
         );
         let after = fetched(&scene);
         assert_eq!(
@@ -3434,7 +3434,7 @@ struct Steps {
     ended: u64,
 }
 
-/// What both cases assert of a reading behind its band, from the three gets' terminals: each of the two gets in flight ends one ladder of `ladder` rounds behind the round that follows the owner's last datagram, the third get ends one ladder behind its admission, and the opening's HELLO leaves one round behind that ending. A band alone passes an opening that comes late inside it, and a get behind its START that ends later than its ladder. Returns the turns the reading holds.
+/// What both cases assert of a reading behind its band, from the three gets' terminals: each of the two gets in flight ends one ladder of `ladder` rounds behind the round that follows the owner's last datagram, the third get ends one ladder behind the round that follows its admission, whose poll hands its GET over, and the opening's HELLO leaves one round behind that ending. A band alone passes an opening that comes late inside it, and a get behind its START that ends later than its ladder. Returns the turns the reading holds.
 fn third_get_by_its_ladder(dark: &Dark, ladder: u64) -> Steps {
     let steps = (dark.steps).expect("a reading with an opening holds the three gets' turns");
     assert_eq!(
@@ -3444,8 +3444,8 @@ fn third_get_by_its_ladder(dark: &Dark, ladder: u64) -> Steps {
     );
     assert_eq!(
         steps.admitted.map(|admitted| steps.ended - admitted),
-        Some(ladder),
-        "the third get ends one ladder behind its admission: {dark:?}"
+        Some(ladder + 1),
+        "the third get ends one ladder behind the round that follows its admission, whose poll hands its GET over: {dark:?}"
     );
     assert_eq!(
         dark.rounds_behind,
@@ -3560,7 +3560,7 @@ fn a_get_behind_two_the_owner_left_in_flight(request_slots: Option<u32>) -> Dark
     read.expect("the scene ran")
 }
 
-/// With a request slot free when the owner falls silent, the driver opens one fetch ladder behind the owner's last datagram ([`a_get_behind_two_the_owner_left_in_flight`]). Two gets in flight hold two of the client's four request slots, so the turn of the third get's submit admits it, refused neither for a slot nor for receive room. It is admitted behind the owner's last datagram and accepts none, so it ends in silence one ladder behind its admission, and the opening's HELLO leaves at least one ladder and less than two behind the owner's last datagram. Behind that band the terminals give the steps: each of the two gets ends one ladder behind the round that follows the owner's last datagram, the third get ends one ladder behind its admission, and the HELLO leaves one round behind that ending.
+/// With a request slot free when the owner falls silent, the driver opens one fetch ladder behind the owner's last datagram ([`a_get_behind_two_the_owner_left_in_flight`]). Two gets in flight hold two of the client's four request slots, so the turn of the third get's submit admits it, refused neither for a slot nor for receive room. It is admitted behind the owner's last datagram and accepts none, so it ends in silence one ladder behind the round that follows its admission, whose poll hands its GET over, and the opening's HELLO leaves at least one ladder and less than two behind the owner's last datagram. Behind that band the terminals give the steps: each of the two gets ends one ladder behind the round that follows the owner's last datagram, the third get ends one ladder behind the round that follows its admission, and the HELLO leaves one round behind that ending.
 #[test]
 fn with_a_slot_free_the_driver_opens_one_ladder_behind_the_owners_last_datagram() {
     let dark = a_get_behind_two_the_owner_left_in_flight(SIZES.request_slots);
@@ -3587,7 +3587,7 @@ fn negative_control_with_the_silence_trigger_off_no_session_opens_behind_the_own
     with_a_slot_free_the_driver_opens_one_ladder_behind_the_owners_last_datagram();
 }
 
-/// At the slot cap the driver opens two fetch ladders behind the owner's last datagram ([`a_get_behind_two_the_owner_left_in_flight`]). The client holds two request slots, and each holds a get that stands behind its START and is unfinished when the link goes dark, so the third get waits unadmitted, refused for a slot. Each of the two gets ends one ladder behind its last progress and shows no silence, since the client accepted the owner's datagrams behind its admission. The third get takes the first slot that retires, runs a ladder of its own and is the first request to end in silence: the opening's HELLO leaves at least two ladders and less than three behind the owner's last datagram. Behind that band the terminals give the steps: each of the two gets ends one ladder behind the round that follows the owner's last datagram, the third get is admitted in the turn that ends them, it ends one ladder behind that admission, and the HELLO leaves one round behind that ending.
+/// At the slot cap the driver opens two fetch ladders behind the owner's last datagram ([`a_get_behind_two_the_owner_left_in_flight`]). The client holds two request slots, and each holds a get that stands behind its START and is unfinished when the link goes dark, so the third get waits unadmitted, refused for a slot. Each of the two gets ends one ladder behind its last progress and shows no silence, since the client accepted the owner's datagrams behind its admission. The third get takes the first slot that retires, runs a ladder of its own and is the first request to end in silence: the opening's HELLO leaves at least two ladders and less than three behind the owner's last datagram. Behind that band the terminals give the steps: each of the two gets ends one ladder behind the round that follows the owner's last datagram, the third get is admitted in the turn that ends them, it ends one ladder behind the round that follows that admission, and the HELLO leaves one round behind that ending.
 #[test]
 fn at_the_slot_cap_the_driver_opens_two_ladders_behind_the_owners_last_datagram() {
     let dark = a_get_behind_two_the_owner_left_in_flight(Some(2));

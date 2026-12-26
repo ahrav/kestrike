@@ -4712,7 +4712,7 @@ fn a_tick_at_the_last_timestamp_leaves_decided_and_free_slots() {
     client.check_timers();
 }
 
-/// The retry count starts at 0 with the first GET sent and grows by one per retry-timer resend, and a retry timer that finds the count at the limit ends the request `OwnerUnavailable` before counting. At limit 0 the first retry timer ends the request with no resend; at `u32::MAX`, a count seeded one below the limit resends once and the next retry timer ends it.
+/// The retry count starts at 0 with the first GET sent and grows by one per retry-timer resend, and a retry timer that finds the count at the limit ends the request `OwnerUnavailable` before counting. At limit 0 the first retry timer behind the sent first GET ends the request with no resend; at `u32::MAX`, a count seeded one below the limit resends once and the next retry timer ends it.
 #[test]
 fn get_retries_hold_at_zero_and_at_the_largest_limit() {
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();

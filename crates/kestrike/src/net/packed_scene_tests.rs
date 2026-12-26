@@ -356,11 +356,13 @@ fn after_a_lost_datagram(
     panic!("the GETs ended within 4,000 turns");
 }
 
-/// A packed datagram the link drops leaves each GET to its own retry clock. A admitted at `t` and B at `t + 300`
-/// leave together at `t + 300` in one 384-byte datagram, which the link drops. The poll at `t + R` sends one 192-byte
-/// datagram naming A, and the poll at `t + 300 + R` one naming B; `get_retries` moves by 2, both complete with exact
-/// bytes, and the owner shows two requests and no duplicate. With equal admission times both retry at `t + R` in one
-/// packed datagram.
+/// A packed datagram the link drops leaves each GET to its own retry clock. A is admitted at `t`, and its first GET
+/// leaves alone at `t` in a datagram the link drops. B is admitted at `t + R`, and the poll at `t + R` sends A's
+/// first resend and B's first GET together in one 384-byte datagram, which the link drops too. The poll at `t + 2R`
+/// sends one 192-byte datagram naming B, one retry wait behind the turn that handed B's first GET over, and the poll
+/// at `t + 3R` one naming A, one doubled wait behind A's first resend; `get_retries` moves by 3, both complete with
+/// exact bytes, and the owner shows two requests and no duplicate. GETs whose first frames leave in one turn share
+/// a retry clock: admitted and sent together, both retry at `t + R` in one packed datagram.
 #[test]
 fn a_lost_packed_datagram_leaves_each_get_to_its_own_retry_clock() {
     scene(&PRINCIPALS, |mut scene| {
@@ -370,28 +372,46 @@ fn a_lost_packed_datagram_leaves_each_get_to_its_own_retry_clock() {
         let a = scene.clients[0]
             .get(key(1), 0, 1 << 20, t, 30_000_000)
             .unwrap();
-        scene.turns(3);
-        assert_eq!(scene.turn * 100, t + 300);
+        // A's first GET leaves alone at `t`, and the link loses it before the owner receives it.
+        let mut first = Vec::new();
+        scene.turn_with(&mut [(Actor::Client(0), &mut |clients, nets, now| {
+            let _ = clients[0].poll(now);
+            first = toward_owner(nets);
+            nets[0].borrow_mut().clear(1);
+        })]);
+        scene.turns(RETRY_US / 100 - 1);
+        assert_eq!(scene.turn * 100, t + RETRY_US);
         let b = scene.clients[0]
-            .get(key(1), 0, 1 << 20, t + 300, 30_000_000)
+            .get(key(1), 0, 1 << 20, t + RETRY_US, 30_000_000)
             .unwrap();
         let wires = [a, b].map(|id| scene.clients[0].get_wire(id).unwrap());
+        let first: Vec<(usize, Vec<(Kind, u64)>)> = (first.iter())
+            .map(|(len, frames)| {
+                let frames = frames.iter().map(|frame| (frame.kind, frame.request));
+                (*len, frames.collect())
+            })
+            .collect();
+        assert_eq!(
+            first,
+            [(192, vec![(Kind::Get, wires[0])])],
+            "premise: A's first GET left alone at `t`"
+        );
         let mut bytes = [Vec::new(), Vec::new()];
         let gets = after_a_lost_datagram(&mut scene, &[a, b], &mut bytes);
         assert_eq!(
             [a.slot(), b.slot()],
             [0, 1],
-            "premise: hand-out starts at the cursor, slot 1, after the template's CANCEL at slot 0"
+            "premise: hand-out starts at the cursor, slot 1, after A's first GET at slot 0"
         );
         assert_eq!(
             gets,
             [
-                (t + 300, 384, vec![wires[1], wires[0]]),
-                (t + RETRY_US, 192, vec![wires[0]]),
-                (t + 300 + RETRY_US, 192, vec![wires[1]]),
+                (t + RETRY_US, 384, vec![wires[1], wires[0]]),
+                (t + 2 * RETRY_US, 192, vec![wires[1]]),
+                (t + 3 * RETRY_US, 192, vec![wires[0]]),
             ]
         );
-        assert_eq!(scene.clients[0].fetch_report().get_retries - retries, 2);
+        assert_eq!(scene.clients[0].fetch_report().get_retries - retries, 3);
         for (id, bytes) in [a, b].iter().zip(&bytes) {
             assert_eq!(scene.clients[0].outcome(*id), Some(Outcome::Complete));
             assert_eq!(*bytes, object());
