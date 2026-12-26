@@ -6804,7 +6804,7 @@ fn a_leaked_lease_blocks_finalization_after_shutdown() {
 /// Makes a CHALLENGE wait in the owner's bootstrap reply slot behind a link that would block toward the client, retires the peer with `retire`, and requires the reply and the count the reply round stops on to be gone at once and after one more poll, with nothing queued toward the client.
 /// With `unblocked` the link takes frames again before that poll, so a reply the retirement kept would reach the link's queue.
 /// The client does not poll after its HELLO and the link is not advanced, so the owner receives nothing new: a datagram toward the client after the retirement can only be the reply of the retired handshake.
-fn a_retirement_discards_the_waiting_reply(
+pub(super) fn a_retirement_discards_the_waiting_reply(
     retire: impl FnOnce(&mut TestOwner<'_, '_, '_>),
     unblocked: bool,
 ) {
