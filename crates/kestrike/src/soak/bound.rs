@@ -9,7 +9,7 @@ use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened, Prepared, SoakClient};
 use super::{Closed, Ended, Receipt, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    Host, Mappings, MappingsError, NvmeBinding, OwnerLock, authority_directory,
+    CROSSING, Host, Mappings, MappingsError, NvmeBinding, OwnerLock, authority_directory,
     private_canonical_outside_proc, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
@@ -1251,9 +1251,7 @@ pub(super) fn receipted<W>(
     receipt: impl FnOnce(&Locked<'_>) -> Result<W, String>,
 ) -> Result<(W, RecordedHost, StorePrepared), String> {
     let locked = Locked::under(lock);
-    let read = locked
-        .mappings()
-        .map_err(|error| format!("mappings: {error:?}"));
+    let read = locked.mappings().map_err(|error| unread_record(&error));
     if let Ok(Mappings {
         nvme: Some(nvme), ..
     }) = &read
@@ -1431,10 +1429,28 @@ pub(super) struct Recorded {
 ///
 /// `lock.mappings()` fails, or [`current`] refuses the file it read.
 pub(super) fn recorded(host: &Host, lock: &OwnerLock) -> Result<Recorded, String> {
-    let recorded = lock
-        .mappings()
-        .map_err(|error| format!("mappings: {error:?}"))?;
+    let recorded = lock.mappings().map_err(|error| unread_record(&error))?;
     current(host, lock.state_dir(), recorded)
+}
+
+fn unread_record(error: &MappingsError) -> String {
+    match error {
+        MappingsError::OtherVersion { record, build } => {
+            let formats = MappingsError::formats(*record, *build);
+            format!(
+                "mappings: {error:?}\nkestrike-soak: remedy: the record {formats}; this line clears \
+                 no release and no bind: run no reset and take no other state directory to get past \
+                 it; {CROSSING} states when a host crosses and when it is withheld, a host on which a hosted client ran on this boot and a host whose record \
+                 names a network interface among them; this build did not write the record, and that \
+                 step withholds a host whose installed build is not the writer: release nothing, \
+                 install nothing and escalate with this output and a listing of the state directory \
+                 to the owner of the host's bindings; within that step the release is the act of the \
+                 build that wrote the record, and the escalation rules whether that build is \
+                 installed again"
+            )
+        }
+        _ => format!("mappings: {error:?}"),
+    }
 }
 
 /// `current` returns a `Recorded` containing the NVMe binding only when the recorded instance and boot match the

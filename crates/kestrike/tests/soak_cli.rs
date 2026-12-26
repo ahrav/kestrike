@@ -2120,6 +2120,32 @@ fn the_acceptance_selector_beside_an_input_of_the_soak_run_is_a_usage_error_that
     );
 }
 
+const OTHER_FORMAT_REFUSAL: &str = "kestrike-soak: mappings: OtherVersion { record: 3, build: 4 }\n\
+     kestrike-soak: remedy: the record holds mappings format 3 in its format= line, and this build \
+     reads and writes format 4 alone; this line clears no release and no bind: run no reset and take no \
+     other state directory to get past it; step 9 of RB-wave states when a host crosses and when it is \
+     withheld, a host on which a hosted client ran on this boot and a host whose record names a network \
+     interface among them; this build did not write the record, and that step withholds a host whose \
+     installed build is not the writer: release nothing, install nothing and escalate with this \
+     output and a listing of the state directory to the owner of the host's bindings; within that \
+     step the release is the act of the build that wrote the record, and the escalation rules \
+     whether that build is installed again\n";
+
+#[test]
+fn the_device_acceptance_mode_refuses_a_record_of_another_format_as_the_soak_run_does() {
+    let dir = scratch("acceptance-other-format");
+    let record = dir.join("mappings");
+    let text = "format=3\nan earlier build's mappings record\n";
+    fs::write(&record, text).unwrap();
+    let output = acceptance("1", Some(&record));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert_eq!(stderr, OTHER_FORMAT_REFUSAL);
+    assert!(output.stdout.is_empty());
+    assert_eq!(fs::read_to_string(&record).unwrap(), text);
+    assert_eq!(entries(&dir), ["bind.lock", "mappings"]);
+}
+
 #[test]
 fn a_run_past_its_owner_lock_prints_its_inputs_in_force_and_a_refused_one_keeps_an_earlier_receipt()
 {
@@ -2134,6 +2160,10 @@ fn a_run_past_its_owner_lock_prints_its_inputs_in_force_and_a_refused_one_keeps_
         (
             Some("format=0\nnot this build's mappings record\n"),
             "kestrike-soak: mappings: Version\n",
+        ),
+        (
+            Some("format=3\nan earlier build's mappings record\n"),
+            OTHER_FORMAT_REFUSAL,
         ),
     ] {
         if let Some(text) = text {

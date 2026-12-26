@@ -20,12 +20,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use kestrike::bind::{
-    BindError, BindRequest, Binder, DeviceKind, DeviceRequest, EarlierBoot, EarlierRecord,
-    EniClass, EniClasses, EniError, EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging,
-    KernelFault, ManifestStep, MappingsError, ModuleLine, PathFault, Rebound, Released,
-    SESSION_SPAN, StateDirFault, StateDirRefusal, SysfsKernel, VFIO_MODULES, VfioPosture, WcError,
-    WcManifest, identities, is_cache_volume, is_eni_id, is_serial, is_volume_id, mappings_path,
-    prepare_state_dir, serial_of, shell_word,
+    BindError, BindRequest, Binder, CROSSING, DeviceKind, DeviceRequest, EarlierBoot,
+    EarlierRecord, EniClass, EniClasses, EniError, EniRequest, Host, IdentityError, Imds, KEPT_ACT,
+    KeptStaging, KernelFault, ManifestStep, MappingsError, ModuleLine, PathFault, Rebound,
+    Released, SESSION_SPAN, StateDirFault, StateDirRefusal, SysfsKernel, VFIO_MODULES, VfioPosture,
+    WcError, WcManifest, identities, is_cache_volume, is_eni_id, is_serial, is_volume_id,
+    mappings_path, prepare_state_dir, serial_of, shell_word,
 };
 use kestrike::failover::rollout::Family;
 use kestrike::net::MAX_PEERS;
@@ -924,9 +924,11 @@ fn bind_slip(
             ),
             "give each --other-state-dir another owner's state directory",
         ),
-        BindError::Mappings(error @ (MappingsError::Version | MappingsError::Instance)) => {
-            record_slip(error, arguments)
-        }
+        BindError::Mappings(
+            error @ (MappingsError::Version
+            | MappingsError::OtherVersion { .. }
+            | MappingsError::Instance),
+        ) => record_slip(error, arguments),
         BindError::EarlierBoot(kept) => earlier_boot_slip(kept, arguments),
         BindError::EarlierRecord(unmet) => earlier_record_slip(*unmet, arguments),
         BindError::Wc(WcError::Kernel(fault)) => kernel_slip(fault, arguments),
@@ -1067,52 +1069,12 @@ fn shown(value: &str) -> String {
 fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
     let record = arguments.record();
     let release = arguments.reads_record();
-    let others = arguments.others_named();
-    let format = "holds no format= line of the format this build writes";
-    let unconfirmed = "keep the record unchanged and every other bind, release and client \
-                       start off the binding's directory from the owner's statement until the \
-                       release takes its lock; where what wrote a record, its binding or its \
-                       dataplane's stop cannot be confirmed, where that hold cannot be kept, or \
-                       where that build refuses a record of another owner's directory, release \
-                       nothing and escalate with this output to the owner of the host's bindings";
-    let others_too = "--other-state-dir for each other owner's state directory";
     match error {
-        MappingsError::Version => match (release, arguments.others.is_empty()) {
-            (true, true) => Slip::of(
-                format!("the record {record} {format}"),
-                format!(
-                    "leave the record {record} in place and have the binding's owner state \
-                     what wrote it; a binding that another kestrike-bind build made is released \
-                     with that build, once its dataplane has stopped, as that build's {} and \
-                     {others_too}; {unconfirmed}",
-                    arguments.release_command()
-                ),
-            ),
-            (true, false) => Slip::of(
-                format!(
-                    "the record {record}, or the mappings record of an --other-state-dir \
-                     ({others}), {format}"
-                ),
-                format!(
-                    "leave each record in place and have each binding's owner state what wrote \
-                     it; a binding that another kestrike-bind build made is released with that \
-                     build, once its dataplane has stopped, as that build's kestrike-bind \
-                     --release --state-dir for the binding's directory and {others_too}; \
-                     {unconfirmed}"
-                ),
-            ),
-            (false, false) => Slip::of(
-                format!("the mappings record of an --other-state-dir {format}: {others}"),
-                format!(
-                    "leave the record in place and have the owner of that --other-state-dir \
-                     state what wrote it; a binding that another kestrike-bind build made is \
-                     that owner's to release with that build, once its dataplane has stopped, as \
-                     that build's kestrike-bind --release --state-dir <that directory> and \
-                     {others_too}, and this bind is run again behind it; {unconfirmed}"
-                ),
-            ),
-            (false, true) => None,
-        },
+        MappingsError::Version => format_slip(None, arguments),
+        MappingsError::OtherVersion {
+            record: format,
+            build,
+        } => format_slip(Some((*format, *build)), arguments),
         MappingsError::Instance if release => Slip::of(
             format!(
                 "the record {record} holds another instance ID than \
@@ -1126,6 +1088,73 @@ fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
         | MappingsError::Io(_)
         | MappingsError::Format(_) => None,
     }
+}
+
+fn format_slip(named: Option<(u32, u32)>, arguments: &Arguments) -> Option<Slip> {
+    let record = arguments.record();
+    let release = arguments.reads_record();
+    let others = arguments.others_named();
+    let holds = match named {
+        Some((format, build)) => MappingsError::formats(format, build),
+        None => "holds no format= line of the format this build writes".to_owned(),
+    };
+    let asked = (release, arguments.others.is_empty());
+    let cause = match asked {
+        (true, true) => format!("the record {record} {holds}"),
+        (true, false) => format!(
+            "the record {record}, or the mappings record of an --other-state-dir ({others}), {holds}"
+        ),
+        (false, false) => format!("the mappings record of an --other-state-dir {holds}: {others}"),
+        (false, true) => return None,
+    };
+    let Some((format, _)) = named else {
+        return Slip::of(
+            cause,
+            "leave each record in place, make no release and no bind over it with any build, run \
+             no reset and take no other state directory to get past it, and escalate with this \
+             output to the owner of the host's bindings: a record that holds no one format= line \
+             naming a format names no build that can take it",
+        );
+    };
+    let states = format!(
+        "this line clears no release and no bind: run no reset and take no other state directory \
+         to get past it; {CROSSING} states when the host crosses and when it is withheld, as on a \
+         boot on which a hosted client ran"
+    );
+    let made = format!(
+        "{states}; within that step the release is \
+         the act of the build that wrote the record: a binding that a kestrike-bind build of \
+         mappings format {format} made"
+    );
+    let unconfirmed = "keep the record unchanged and every other bind, release and client \
+                       start off the binding's directory from the owner's statement until the \
+                       release takes its lock; where what wrote a record, its binding or its \
+                       dataplane's stop cannot be confirmed, where that hold cannot be kept, or \
+                       where that build refuses a record of another owner's directory, release \
+                       nothing and escalate with this output to the owner of the host's bindings";
+    let others_too = "--other-state-dir for each other owner's state directory";
+    let remedy = match asked {
+        (true, true) => format!(
+            "leave the record {record} in place and have the binding's owner state what wrote it; \
+             {made} is released with that build, once its dataplane has stopped, as that build's \
+             {} and {others_too}; {unconfirmed}",
+            arguments.release_command()
+        ),
+        (true, false) => format!(
+            "leave each record in place and have each binding's owner state what wrote it; {made} \
+             is released with that build, once its dataplane has stopped, as that build's \
+             kestrike-bind --release --state-dir for the binding's directory and {others_too}; \
+             {unconfirmed}"
+        ),
+        (false, _) => format!(
+            "leave the record in place and have the owner of that --other-state-dir state what \
+             wrote it; {states}, and it crosses one state directory, so a host on which another \
+             owner's directory holds a mappings record, as one holds a record of mappings format \
+             {format} here, has no crossing by it: make no bind and no release, withhold the \
+             host and escalate with this output to the owner of the host's bindings"
+        ),
+    };
+    Slip::of(cause, remedy)
 }
 
 fn module_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>) -> Option<Slip> {
@@ -3777,8 +3806,12 @@ mod tests {
         let version = BindError::Mappings(MappingsError::Version);
         let lines = bind_lines(&version, &beside, None);
         assert!(lines[1].ends_with(&format!(": {named}")), "{lines:#?}");
+        let other = BindError::Mappings(MappingsError::OtherVersion {
+            record: 3,
+            build: 4,
+        });
         let lines = bind_lines(
-            &version,
+            &other,
             &request(&["--release", "--state-dir", "state"]),
             None,
         );
@@ -3786,7 +3819,7 @@ mod tests {
         assert!(lines[2].contains(relative), "{lines:#?}");
         assert!(!lines[2].contains("--release --state-dir"), "{lines:#?}");
         let release = request(&["--release", "--state-dir", "/run/a\nb"]);
-        let lines = bind_lines(&version, &release, None);
+        let lines = bind_lines(&other, &release, None);
         assert_eq!(lines.len(), 3, "{lines:#?}");
         assert!(lines[2].contains(reuse), "{lines:#?}");
         assert!(!lines[2].contains("--release --state-dir"), "{lines:#?}");
@@ -3841,17 +3874,14 @@ mod tests {
         let others = ["--other-state-dir", "/run/b", "--other-state-dir", "/run/c"];
         let version = || BindError::Mappings(MappingsError::Version);
         let first = "kestrike-bind: Mappings(Version)";
+        let escalate = "make no release and no bind over it with any build, run no reset and take no other state directory to get past it, and escalate with this output to the owner of the host's bindings";
+        let unnamed = "a record that holds no one format= line naming a format names no build that can take it";
         let own = bind_lines(&version(), &release_request(&[]), None);
         assert_slip(
             &own,
             first,
             &["the record /run/kb/mappings holds no format= line of the format this build writes"],
-            &[
-                "leave the record /run/kb/mappings in place and have the binding's owner state what wrote it",
-                "a binding that another kestrike-bind build made is released with that build, once its dataplane has stopped, as that build's kestrike-bind --release --state-dir /run/kb and --other-state-dir for each other owner's state directory",
-                "keep the record unchanged and every other bind, release and client start off the binding's directory from the owner's statement until the release takes its lock",
-                "cannot be confirmed, where that hold cannot be kept, or where that build refuses a record of another owner's directory, release nothing and escalate with this output to the owner of the host's bindings",
-            ],
+            &["leave each record in place", escalate, unnamed],
         );
         let either = bind_lines(&version(), &release_request(&others), None);
         assert_slip(
@@ -3861,12 +3891,7 @@ mod tests {
                 "the record /run/kb/mappings, or the mappings record of an --other-state-dir \
                  (/run/b, /run/c), holds no format= line of the format this build writes",
             ],
-            &[
-                "leave each record in place and have each binding's owner state what wrote it",
-                "as that build's kestrike-bind --release --state-dir for the binding's directory and --other-state-dir for each other owner's state directory",
-                "keep the record unchanged and every other bind, release and client start off the binding's directory from the owner's statement until the release takes its lock",
-                "cannot be confirmed, where that hold cannot be kept, or where that build refuses a record of another owner's directory, release nothing and escalate with this output to the owner of the host's bindings",
-            ],
+            &["leave each record in place", escalate, unnamed],
         );
         let bound = bind_lines(&version(), &bind_request(&others), None);
         assert_slip(
@@ -3876,15 +3901,66 @@ mod tests {
                 "the mappings record of an --other-state-dir holds no format= line of the format \
                  this build writes: /run/b, /run/c",
             ],
-            &[
-                "leave the record in place and have the owner of that --other-state-dir state what wrote it",
-                "is that owner's to release with that build, once its dataplane has stopped, as that build's kestrike-bind --release --state-dir <that directory> and --other-state-dir for each other owner's state directory",
-                "keep the record unchanged and every other bind, release and client start off the binding's directory from the owner's statement until the release takes its lock",
-                "cannot be confirmed, where that hold cannot be kept, or where that build refuses a record of another owner's directory, release nothing and escalate with this output to the owner of the host's bindings",
-            ],
+            &["leave each record in place", escalate, unnamed],
         );
+        for lines in [&own, &either, &bound] {
+            assert!(!lines[2].contains("released with that build"), "{lines:#?}");
+            assert!(!lines[2].contains("--release"), "{lines:#?}");
+        }
         assert!(!bound[1].contains("/run/kb/mappings"), "{bound:#?}");
         assert_eq!(bind_lines(&version(), &bind_request(&[]), None), [first]);
+        let step = || {
+            BindError::Mappings(MappingsError::OtherVersion {
+                record: 3,
+                build: 4,
+            })
+        };
+        let first = "kestrike-bind: Mappings(OtherVersion { record: 3, build: 4 })";
+        let formats = "holds mappings format 3 in its format= line, and this build reads and writes format 4 alone";
+        let act = "this line clears no release and no bind: run no reset and take no other state directory to get past it; step 9 of RB-wave states when the host crosses and when it is withheld, as on a boot on which a hosted client ran; within that step the release is the act of the build that wrote the record: a binding that a kestrike-bind build of mappings format 3 made";
+        let hold = "cannot be confirmed, where that hold cannot be kept, or where that build refuses a record of another owner's directory, release nothing and escalate with this output to the owner of the host's bindings";
+        assert_slip(
+            &bind_lines(&step(), &release_request(&[]), None),
+            first,
+            &[&format!("the record /run/kb/mappings {formats}")],
+            &[
+                "leave the record /run/kb/mappings in place and have the binding's owner state what wrote it",
+                &format!(
+                    "{act} is released with that build, once its dataplane has stopped, as that build's kestrike-bind --release --state-dir /run/kb and --other-state-dir for each other owner's state directory"
+                ),
+                hold,
+            ],
+        );
+        assert_slip(
+            &bind_lines(&step(), &release_request(&others), None),
+            first,
+            &[&format!(
+                "the record /run/kb/mappings, or the mappings record of an --other-state-dir (/run/b, /run/c), {formats}"
+            )],
+            &[
+                &format!(
+                    "{act} is released with that build, once its dataplane has stopped, as that build's kestrike-bind --release --state-dir for the binding's directory"
+                ),
+                hold,
+            ],
+        );
+        let bound = bind_lines(&step(), &bind_request(&others), None);
+        assert_slip(
+            &bound,
+            first,
+            &[&format!(
+                "the mappings record of an --other-state-dir {formats}: /run/b, /run/c"
+            )],
+            &[
+                "leave the record in place and have the owner of that --other-state-dir state what wrote it",
+                "this line clears no release and no bind: run no reset and take no other state directory to get past it; step 9 of RB-wave states when the host crosses and when it is withheld, as on a boot on which a hosted client ran, and it crosses one state directory, so a host on which another owner's directory holds a mappings record, as one holds a record of mappings format 3 here, has no crossing by it",
+                "make no bind and no release, withhold the host and escalate with this output to the owner of the host's bindings",
+            ],
+        );
+        for road in ["--release", "run again", "released with that build"] {
+            assert!(!bound[2].contains(road), "{road}: {bound:#?}");
+        }
+        assert_eq!(bind_lines(&step(), &bind_request(&[]), None), [first]);
         let instance = BindError::Mappings(MappingsError::Instance);
         let instance = bind_lines(&instance, &release_request(&[]), None);
         assert_slip(
@@ -4607,7 +4683,7 @@ mod tests {
         }
     }
 
-    const NAMED: [(&str, &str); 48] = [
+    const NAMED: [(&str, &str); 49] = [
         ("`Lock(", "Lock("),
         ("`OtherOwner {", "OtherOwner { bdf: "),
         ("`RecordChanged {", "RecordChanged { state_dir: "),
@@ -4671,6 +4747,10 @@ mod tests {
             "; device now DeviceState { bdf: ",
         ),
         ("`EarlierRecord(<unmet>)`", "EarlierRecord("),
+        (
+            "`Mappings(OtherVersion { record: <n>, build: <m> })`",
+            "Mappings(OtherVersion { record: ",
+        ),
     ];
 
     const fn named(error: &BindError) -> Result<usize, &'static str> {
@@ -4726,6 +4806,7 @@ mod tests {
             BindError::Mappings(MappingsError::Io(_)) => Ok(36),
             BindError::Mappings(MappingsError::Format(_)) => Ok(37),
             BindError::Mappings(MappingsError::Version) => Ok(38),
+            BindError::Mappings(MappingsError::OtherVersion { .. }) => Ok(48),
             BindError::Mappings(MappingsError::Instance) => Ok(39),
             BindError::Mappings(MappingsError::Boot) => Ok(40),
             BindError::EarlierBoot(_) => Ok(40),
@@ -4822,6 +4903,10 @@ mod tests {
             MappingsError::Io(io::ErrorKind::NotFound.into()),
             MappingsError::Format("key"),
             MappingsError::Version,
+            MappingsError::OtherVersion {
+                record: 3,
+                build: 4,
+            },
             MappingsError::Instance,
             MappingsError::Boot,
         ];

@@ -7652,6 +7652,95 @@ fn a_bind_over_a_cut_staging_record_refuses_naming_it_keeps_it_and_reports_it() 
     assert!(untouched(&binder), "{:?}", binder.kernel.writes.borrow());
 }
 
+#[test]
+fn a_release_by_the_build_that_wrote_the_record_keeps_each_entry_the_guard_s_listings_and_moves_keep()
+ {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_beside(&binder, (true, false), &[]).expect("premise: the bind this build wrote");
+    let dir = fixture.state_dir();
+    let digest = "ab".repeat(32);
+    let earlier = b"format=3\ninstance=i-0123456789abcdef0\n".to_vec();
+    let cut = b"format=4\ninstance=cut".to_vec();
+    let kept: Vec<(String, Vec<u8>)> = vec![
+        ("mappings.tmp.legacy".to_owned(), earlier.clone()),
+        ("authority.tmp.legacy".to_owned(), earlier.clone()),
+        (
+            format!("authority-refused-{digest}.tmp.legacy"),
+            earlier.clone(),
+        ),
+        (
+            format!("authority-unconfirmed-{digest}.tmp.legacy"),
+            earlier.clone(),
+        ),
+        ("mappings.tmp".to_owned(), cut),
+    ];
+    for (name, bytes) in &kept {
+        let path = dir.join(name);
+        fs::write(&path, bytes).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let own = dir.join("authority.tmp");
+    fs::write(&own, b"").unwrap();
+    fs::set_permissions(&own, fs::Permissions::from_mode(0o600)).unwrap();
+    let (released, reported) = binder.release_kept(&[]);
+    assert_eq!(released.ok(), Some(Released::Restored));
+    let reported: Vec<String> = reported.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        reported,
+        ["kept the staging entry \"mappings.tmp\": bytes its record's proof refuses"]
+    );
+    assert!(
+        !mappings_path(&dir).exists(),
+        "the release removes its record"
+    );
+    assert!(
+        !own.exists(),
+        "the sweep removes the build's own empty staging file"
+    );
+    for (name, bytes) in &kept {
+        assert_eq!(&fs::read(dir.join(name)).unwrap(), bytes, "{name}");
+    }
+    let mut names = entries(&dir);
+    names.retain(|name| name != "bind.lock" && name != "kestrike-bind");
+    let mut expected: Vec<String> = kept.iter().map(|(name, _)| name.clone()).collect();
+    expected.sort();
+    assert_eq!(names, expected);
+}
+
+#[test]
+fn a_release_by_this_build_removes_a_format_3_file_at_the_mappings_staging_name_and_reports_nothing()
+ {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_beside(&binder, (true, false), &[]).expect("premise: the bind this build wrote");
+    let dir = fixture.state_dir();
+    let earlier = b"format=3\ninstance=i-0123456789abcdef0\n";
+    let (staged, moved) = (dir.join("mappings.tmp"), dir.join("mappings.tmp.legacy"));
+    for path in [&staged, &moved] {
+        fs::write(path, earlier).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let (released, reported) = binder.release_kept(&[]);
+    assert_eq!(released.ok(), Some(Released::Restored));
+    let reported: Vec<String> = reported.iter().map(ToString::to_string).collect();
+    assert_eq!(reported, [""; 0], "the removal reports no entry");
+    assert!(
+        fs::symlink_metadata(&staged).is_err(),
+        "the sweep removes the format 3 file at the staging name"
+    );
+    assert_eq!(
+        fs::read(&moved).unwrap(),
+        earlier,
+        "the same bytes under a .legacy name stay"
+    );
+    let mut names = entries(&dir);
+    names.retain(|name| name != "bind.lock" && name != "kestrike-bind");
+    assert_eq!(names, ["mappings.tmp.legacy"]);
+}
+
 pub(super) const LATER_BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000002";
 
 fn boot_id(fixture: &Fixture, boot: &str) {
@@ -7709,6 +7798,7 @@ enum Ended {
     Kept(EarlierBoot),
     Instance,
     Version,
+    OtherVersion(u32, u32),
     OtherOwner(String, std::path::PathBuf),
     Locked,
     Other(String),
@@ -7720,6 +7810,9 @@ fn ended(result: Result<Released, BindError>) -> Ended {
         Err(BindError::EarlierBoot(kept)) => Ended::Kept(kept),
         Err(BindError::Mappings(MappingsError::Instance)) => Ended::Instance,
         Err(BindError::Mappings(MappingsError::Version)) => Ended::Version,
+        Err(BindError::Mappings(MappingsError::OtherVersion { record, build })) => {
+            Ended::OtherVersion(record, build)
+        }
         Err(BindError::OtherOwner { bdf, state_dir }) => Ended::OtherOwner(bdf, state_dir),
         Err(BindError::Lock(error)) if error.kind() == io::ErrorKind::WouldBlock => Ended::Locked,
         Err(other) => Ended::Other(format!("{other:?}")),
@@ -7832,6 +7925,18 @@ fn a_release_keeps_the_record_of_an_earlier_boot_byte_for_byte_where_a_condition
                 let path = mappings_path(&binder.state_dir);
                 let text = fs::read_to_string(&path).unwrap();
                 fs::write(&path, text.replacen("format=", "format=9", 1)).unwrap();
+            },
+            Ended::OtherVersion(
+                format!("9{}", super::MAPPINGS_VERSION).parse().unwrap(),
+                super::MAPPINGS_VERSION,
+            ),
+        ),
+        (
+            "a format line that names no number",
+            |_, binder| {
+                let path = mappings_path(&binder.state_dir);
+                let text = fs::read_to_string(&path).unwrap();
+                fs::write(&path, text.replacen("format=", "format=x", 1)).unwrap();
             },
             Ended::Version,
         ),
