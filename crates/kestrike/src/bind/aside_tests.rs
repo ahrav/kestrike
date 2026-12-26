@@ -1024,3 +1024,51 @@ fn a_link_that_leads_nowhere_or_past_every_staging_entry_leaves_the_run_to_move(
         "a run that refuses over every link, or over one that resolved nowhere ahead of it, leaves the entry each start refuses over"
     );
 }
+
+#[test]
+fn a_staged_watermark_beside_a_watermark_of_an_unread_version_moves_as_every_other_entry() {
+    use crate::storage::store::{FileLog, LogReading, Watermark, WatermarkLog};
+    use sha2::{Digest as _, Sha256};
+    let _live = super::fixture::Live::enter();
+    let unmarked = Watermark::default().encode().unwrap();
+    let mut unread = unmarked.clone();
+    unread[4..6].copy_from_slice(&4u16.to_be_bytes());
+    let digest = Sha256::digest(&unread[..32]);
+    unread[32..64].copy_from_slice(&digest);
+    let rows = [
+        ("bytes the sweep's proof refuses", &b"abc"[..]),
+        ("a table with no mark", &unmarked[..]),
+    ];
+    for (case, staged) in rows {
+        let root = root("unread-version");
+        let state = state_in(&root);
+        let store = store_in(&state);
+        file(&store.join("watermark"), &unread);
+        file(&store.join("watermark.tmp"), staged);
+        let loaded = FileLog::new(store.join("watermark")).unwrap().load();
+        let reading = loaded.err().map(|error| LogReading::of(&error));
+        let (ended, _) = run(&state);
+        let after = (
+            names(&store),
+            fs::read(store.join("watermark")).unwrap() == unread,
+            fs::read(store.join("watermark.tmp.legacy")).ok().as_deref() == Some(staged),
+        );
+        fs::remove_dir_all(&root).unwrap();
+        assert!(
+            matches!(reading, Some(LogReading::Unread(_))),
+            "{case}: premise: the build reads the watermark as one of a version it does not read: {reading:?}"
+        );
+        assert_eq!(
+            (ended, after),
+            (
+                Ok(1),
+                (
+                    ["watermark", "watermark.tmp.legacy"].map(OsString::from).to_vec(),
+                    true,
+                    true
+                )
+            ),
+            "{case}: (the run's end, (the store's names, the watermark keeps its bytes, the moved entry holds the stage's bytes))"
+        );
+    }
+}
