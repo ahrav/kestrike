@@ -143,7 +143,9 @@
 //!   committed record ([`Record::succeeds`](crate::failover::records::Record::succeeds)): another page count,
 //!   page cap or reach, a checkpoint or a cut the rule does not admit behind the committed ones, and suffixes that
 //!   do not extend the committed
-//!   ones refuse `Records` with `StoreError::Successor` and the rule broken. The standby is set aside, since the
+//!   ones refuse `Records` with `StoreError::Successor` and the rule broken, and so does a suffix of the
+//!   takeover's own session, which the rule admits and no writer of the tree records ahead of that read, as the
+//!   rule's `Ancestry`. The standby is set aside, since the
 //!   reconciler's designation names one at this tenure behind the compare-and-swap (STANDBY-WRITERS), and the
 //!   rule reads no spare. Each refusal names the own tenure as the recovery hint, with no page fenced and no warm
 //!   source; a record with several defects refuses by the first check in that order. Neither the refusal nor the
@@ -238,8 +240,9 @@ pub trait Device {
 pub enum Check {
     /// A record read failed: step 1, a volume reread after a Report, or a shard read of a tenure check. The final
     /// shard read: its record breaks a rule of `Record::succeeds` against the record the compare-and-swap
-    /// committed, as `StoreError::Successor` names it, and the takeover refuses ahead of step 9 with the own
-    /// tenure (LAST-READ-JUDGED).
+    /// committed, as `StoreError::Successor` names it, or names a suffix of the takeover's own session, which
+    /// reads `Successor(Ancestry)`, and the takeover refuses ahead of step 9 with the own tenure
+    /// (LAST-READ-JUDGED).
     Records(StoreError),
     /// Step 1: the record names another standby, `(g, owner, E)` or active volume than this takeover's, or holds
     /// `E = 0`, a generation whose fresh first acquisition has not run.

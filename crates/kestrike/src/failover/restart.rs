@@ -101,7 +101,9 @@
 //!   the committed record ([`Record::succeeds`]): another page count, page cap or reach, a checkpoint or a cut the
 //!   rule does not admit behind the committed ones, and suffixes that do not extend the committed ones refuse as
 //!   the arm's failed reread
-//!   ([`Lineage::Reread`] of `StoreError::Successor` with the rule broken). The standby is set aside, since the
+//!   ([`Lineage::Reread`] of `StoreError::Successor` with the rule broken), and so does a suffix of the arm's own
+//!   session, which the rule admits and no writer of the tree records ahead of that read, as the rule's
+//!   `Ancestry`. The standby is set aside, since the
 //!   reconciler's designation names one at the bumped tenure, and the rule reads no spare. A record with several
 //!   defects refuses by the first check in that order. Each refusal holds with the bumped target
 //!   (DEVICE-FAILURE-HOLD), no page fenced and no warm source, and issues no further device command, so it does
@@ -477,7 +479,8 @@ pub enum Lineage {
     Superseded,
     /// A shard reread of the arm, before the preempt or after Report #2, failed. The reread after Report #2 also
     /// refuses so, with `StoreError::Successor`, a record that breaks a rule of [`Record::succeeds`] against the
-    /// record the arm's bump committed (LAST-READ-JUDGED): that read returned the record.
+    /// record the arm's bump committed, or that names a suffix of the arm's own session (LAST-READ-JUDGED): that
+    /// read returned the record.
     Reread(StoreError),
     /// The Preempt-and-Abort of the holder's key did not complete with success.
     Preempt(Failed),
@@ -1180,7 +1183,8 @@ pub(crate) enum LastRead {
     PastLimit(PastLimit),
     /// The record names suffixes and no checkpoint, which the warm read cannot replay.
     SuffixOnly,
-    /// The record breaks this rule of [`Record::succeeds`] against the record the sequence's own write committed.
+    /// The record breaks this rule of [`Record::succeeds`] against the record the sequence's own write committed,
+    /// or, as `Ancestry`, passes the rule and names a suffix of the session that write activated.
     Successor(SuccessorRule),
 }
 
@@ -1197,10 +1201,18 @@ pub(crate) enum LastRead {
 /// designation names a standby at this tenure behind the sequence's write (STANDBY-WRITERS in
 /// `failover::takeover`), and the completion reads none. The rule reads no spare.
 ///
+/// Behind the rule `read` names no suffix of the sequence's own session, the one `committed`'s tenure activated.
+/// The rule admits one such suffix behind `committed`'s, as the first suffix a serving tenure records. The
+/// sequence returns its capability, and its tenure's journal opens, only behind this read, so no writer of the
+/// tree records one ahead of it, and the warm load of a record that named one would replay the predecessor's
+/// last suffix only below its certified end (CLOSED-TAIL in `storage::recovery::delta_replay`) and leave out a
+/// record the predecessor landed at or past that end.
+///
 /// # Errors
 ///
 /// The first that applies: `refused` of [`LastRead::PastLimit`], `refused` of [`LastRead::SuffixOnly`], the error
-/// of `completable`, and `refused` of [`LastRead::Successor`] with the first rule `read` breaks.
+/// of `completable`, `refused` of [`LastRead::Successor`] with the first rule `read` breaks, and `refused` of
+/// [`LastRead::Successor`] with `SuccessorRule::Ancestry` for a suffix of the sequence's own session.
 pub(crate) fn judge_last_read<C>(
     read: &ShardRecord,
     committed: &ShardRecord,
@@ -1219,7 +1231,13 @@ pub(crate) fn judge_last_read<C>(
     };
     compared
         .succeeds(committed)
-        .map_err(|rule| refused(LastRead::Successor(rule)))
+        .map_err(|rule| refused(LastRead::Successor(rule)))?;
+    let own = committed.current_session();
+    let suffixes = read.ancestry.as_slice();
+    if suffixes.iter().any(|suffix| suffix.session == own) {
+        return Err(refused(LastRead::Successor(SuccessorRule::Ancestry)));
+    }
+    Ok(())
 }
 
 pub(crate) fn exhausted(shard: &ShardRecord) -> Result<(), SessionRefusal> {

@@ -1327,7 +1327,8 @@ impl ShardRecord {
         })
     }
 
-    fn current_session(&self) -> u64 {
+    /// The session of the record's own tenure, `g·2^32 + 2E`.
+    pub(crate) fn current_session(&self) -> u64 {
         session_of(
             self.generation.get() as u32,
             self.attempts.saturating_mul(2),
