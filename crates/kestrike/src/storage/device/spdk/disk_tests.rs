@@ -1862,6 +1862,219 @@ fn a_stopped_table_leaves_no_statistics_request_unanswered() {
     assert!(arena.release().is_ok());
 }
 
+/// The admin callbacks the scripted driver has run: a page command's or a list read's, one for each.
+pub(super) fn admin_callbacks() -> usize {
+    SCRIPT.with_borrow(|script| {
+        let admin = script.origins.iter().filter(|ran| ran.submission.is_none());
+        admin.count()
+    })
+}
+
+/// A request's receipt ends at its page command's completion and no earlier, and requests coalesce. Two requests
+/// made ahead of one service call hold different receipts and are answered by one page command: both read open
+/// while it is outstanding and ended once its callback has run. A request made with that command outstanding
+/// stays open across that completion and across the completion of the driver's list read, and ends at its own
+/// command's. The script's record stands beside each reading of the receipts: the page commands the driver
+/// submitted and the admin callbacks it ran.
+#[test]
+fn a_receipt_ends_at_its_page_command_s_completion_and_coalesced_requests_end_together() {
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:receipt-completion", limits(2));
+    script_accepted();
+    let handle = disk.statistics();
+    let coalesced = [handle.request(), handle.request()];
+    assert_ne!(
+        coalesced[0], coalesced[1],
+        "each request holds a receipt of its own"
+    );
+    let ended = || coalesced.map(|receipt| handle.ended(receipt));
+    assert_eq!(ended(), [false, false], "no service call has run");
+    disk.service();
+    let later = handle.request();
+    assert_eq!((count(Call::LogPage), admin_callbacks()), (1, 0));
+    assert_eq!((ended(), handle.ended(later)), ([false, false], false));
+    disk.service();
+    assert_eq!((count(Call::LogPage), admin_callbacks()), (1, 1));
+    assert_eq!(
+        (ended(), handle.ended(later)),
+        ([true, true], false),
+        "the one command's completion ends the two requests made ahead of its submit, and no later one"
+    );
+    disk.service();
+    assert_eq!(
+        (count(Call::LogPage), admin_callbacks(), handle.ended(later)),
+        (1, 2, false),
+        "the list read's callback ran"
+    );
+    disk.service();
+    assert_eq!(
+        (count(Call::LogPage), admin_callbacks(), handle.ended(later)),
+        (2, 2, false),
+        "the later request's command is outstanding"
+    );
+    disk.service();
+    assert_eq!((admin_callbacks(), handle.ended(later)), (3, true));
+    assert_eq!(ended(), [true, true], "an ended receipt stays ended");
+    assert_eq!(handle.latest().map(|reading| reading.sequence), Some(2));
+    assert!(!disk.lost());
+}
+
+/// A submit SPDK refuses ends the receipt: the driver publishes the refusal with the receipt its consumption
+/// returned and holds no command. The script's record shows the one refused submit and no admin callback, on a
+/// driver that still runs, and the next request's command is submitted at the next service call.
+#[test]
+fn a_refused_submit_ends_the_receipt_with_no_command_outstanding() {
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:receipt-refused", limits(2));
+    script_accepted();
+    SCRIPT.with_borrow_mut(|script| script.log_page_rc.push_back(-libc::ENOMEM));
+    let handle = disk.statistics();
+    let refused = handle.request();
+    assert!(!handle.ended(refused));
+    disk.service();
+    assert_eq!(
+        handle.latest().map(|reading| reading.outcome),
+        Some(Err(StatisticsFailure::Refused(-libc::ENOMEM)))
+    );
+    assert!(handle.ended(refused), "the refusal ends the request");
+    assert_eq!(
+        (count(Call::LogPage), admin_callbacks(), disk.lost()),
+        (1, 0, false)
+    );
+    let next = handle.request();
+    disk.service();
+    assert_eq!((count(Call::LogPage), handle.ended(next)), (2, false));
+    disk.service();
+    assert!(handle.ended(next));
+}
+
+/// An abandonment ends the receipt of the outstanding command and of the request coalesced behind it with one
+/// `DeviceGone`. The script holds the page command, so its callback never runs; an admin poll that fails with
+/// the code 6 turns the driver gone, which abandons the command. The script's record shows the command's
+/// callback still queued and not run, and `FREED`, which counts the cleanups a driver's drop runs, stands as
+/// it was: no drop's cleanup ran. A request of the gone driver ends at the next service call, by a
+/// `DeviceGone` of its own.
+#[test]
+fn an_abandonment_ends_the_command_s_receipt_and_the_one_coalesced_behind_it() {
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:receipt-abandoned", limits(2));
+    script_accepted();
+    SCRIPT.with_borrow_mut(|script| script.log_page_held = true);
+    let handle = disk.statistics();
+    let outstanding = handle.request();
+    disk.service();
+    let behind = handle.request();
+    disk.service();
+    let ended = || [outstanding, behind].map(|receipt| handle.ended(receipt));
+    assert_eq!((handle.latest(), ended()), (None, [false, false]));
+    let freed = super::disk::FREED.get();
+    SCRIPT.with_borrow_mut(|script| script.admin_rc.push_back(-libc::ENXIO));
+    disk.service();
+    let gone = Err(StatisticsFailure::DeviceGone(Some(libc::ENXIO)));
+    assert_eq!(
+        handle
+            .latest()
+            .map(|reading| (reading.sequence, reading.outcome)),
+        Some((1, gone)),
+        "one publication answers the command and the request behind it"
+    );
+    assert_eq!(ended(), [true, true]);
+    let queued = SCRIPT.with_borrow(|script| script.admin.len());
+    assert_eq!(
+        (admin_callbacks(), queued, super::disk::FREED.get()),
+        (0, 1, freed),
+        "the abandoned command's callback is queued and has not run, and no cleanup of a driver's drop ran"
+    );
+    let late = handle.request();
+    assert!(!handle.ended(late));
+    disk.service();
+    assert!(handle.ended(late));
+    assert_eq!(
+        handle
+            .latest()
+            .map(|reading| (reading.sequence, reading.outcome)),
+        Some((2, gone))
+    );
+}
+
+/// The stop ends every request. A request made while the driver stops, which no service call consumes, reads
+/// open until the quiesce that proves the stop and ended behind it. A request made behind the stop publishes its
+/// own `DeviceGone` and holds a receipt that reads ended when `request` returns, with no native call made.
+#[test]
+fn the_stop_ends_a_pending_request_and_a_request_behind_it_ends_on_its_return() {
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:receipt-stop", limits(2));
+    let handle = disk.statistics();
+    assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+    let pending = handle.request();
+    assert!(!handle.ended(pending));
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    assert!(
+        handle.ended(pending),
+        "the stop answers the pending request"
+    );
+    let gone = Err(StatisticsFailure::DeviceGone(None));
+    let published = || {
+        let latest = handle.latest();
+        latest.map(|reading| (reading.sequence, reading.outcome))
+    };
+    assert_eq!(published(), Some((1, gone)));
+    let stopped = calls().len();
+    let behind = handle.request();
+    assert!(
+        handle.ended(behind),
+        "a request behind the stop is answered inside the request"
+    );
+    assert_eq!(published(), Some((2, gone)));
+    assert_eq!(
+        calls().len(),
+        stopped,
+        "the native call log ends at the stop"
+    );
+    assert!(disk.detach(&Unregistered::scripted()).is_ok());
+}
+
+/// The completion of the driver's read of the Changed Namespace List ends no receipt. A request made while that
+/// read is outstanding waits behind it: the read's callback runs, the request reads open and the driver has
+/// submitted no page command for it. Its own page command, submitted at the next service call, ends it.
+#[test]
+fn a_request_behind_the_list_read_stays_open_across_that_read_s_completion() {
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:receipt-listing", limits(2));
+    script_accepted();
+    let handle = disk.statistics();
+    let first = handle.request();
+    disk.service();
+    disk.service();
+    assert!(handle.ended(first));
+    assert_eq!(
+        (
+            count(Call::LogPage),
+            count(Call::ChangedList),
+            admin_callbacks()
+        ),
+        (1, 1, 1),
+        "the list read stands outstanding behind the page"
+    );
+    let waiting = handle.request();
+    disk.service();
+    assert_eq!(
+        (count(Call::LogPage), admin_callbacks()),
+        (1, 2),
+        "the list read's callback ran, and no page command followed it in that call"
+    );
+    assert!(
+        !handle.ended(waiting),
+        "the list read's completion ends no request"
+    );
+    disk.service();
+    assert_eq!(
+        (
+            count(Call::LogPage),
+            admin_callbacks(),
+            handle.ended(waiting)
+        ),
+        (2, 2, false)
+    );
+    disk.service();
+    assert_eq!((admin_callbacks(), handle.ended(waiting)), (3, true));
+}
+
 /// `spdk_nvme_detach` returns `-ENOMEM` and leaves the controller attached
 /// when it cannot allocate its teardown context. The controller still holds
 /// the staging's timeout argument, so the driver stays stopped with its
