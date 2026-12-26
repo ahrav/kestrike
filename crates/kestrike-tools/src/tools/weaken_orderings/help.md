@@ -590,7 +590,9 @@ words. Each of its module declarations with no body stands at its top
 and is followed, under a `cfg` as without one: a path attribute to its
 target from the file's own directory, and a bare `mod name;` to the one
 of `name.rs` and `name/mod.rs` that exists in the directory that file's
-bare declarations load from.
+bare declarations load from; a lookup of either that fails for another
+reason than a missing entry or a component that is no directory leaves
+that unknown and keeps the root's construct.
 Each file followed is a regular file, with a name that ends in `.rs`
 where a path attribute names it and no symbolic link at any component of
 its path, stands outside `crates/kestrike/src`, is reached by one

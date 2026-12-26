@@ -2358,9 +2358,11 @@ fn linked(root: &Path, path: &str) -> bool {
 /// its top and is followed, whatever `cfg` it stands under. A path attribute's target has a name
 /// that ends in `.rs`. A bare `mod name;` loads the one of `name.rs` and `name/mod.rs` that
 /// exists, from the file's own directory in a file a path attribute loads and from `HOME/name`
-/// in the file that a bare `mod name;` loads from `HOME`. Each file followed is a regular file,
-/// has no symbolic link among the components of its path as written, stands outside the crate's
-/// source directory, is reached by one declaration alone, is read, and holds no lone `\r`.
+/// in the file that a bare `mod name;` loads from `HOME`; a lookup of either that fails for
+/// another reason than a missing entry or a component that is no directory leaves the one file
+/// unknown and keeps the stop. Each file followed is a regular file, has no symbolic link among
+/// the components of its path as written, stands outside the crate's source directory, is
+/// reached by one declaration alone, is read, and holds no lone `\r`.
 ///
 /// # Errors
 ///
@@ -2404,12 +2406,16 @@ fn walked(
             return Ok(None);
         }
         for bare in &held.bare {
-            let files = [format!("{bare}.rs"), format!("{bare}/mod.rs")];
-            let mut found = files
-                .into_iter()
-                .map(|file| joined(&home, &file))
-                .filter(|file| fs::symlink_metadata(tree.join(file)).is_ok());
-            let (Some(place), None) = (found.next(), found.next()) else {
+            let mut found = Vec::new();
+            for file in [format!("{bare}.rs"), format!("{bare}/mod.rs")] {
+                let place = joined(&home, &file);
+                match fs::symlink_metadata(tree.join(&place)).map_err(|error| error.kind()) {
+                    Ok(_) => found.push(place),
+                    Err(io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {}
+                    Err(_) => return Ok(None),
+                }
+            }
+            let Ok([place]) = <[String; 1]>::try_from(found) else {
                 return Ok(None);
             };
             loads.push((place.clone(), joined(&home, bare), place));
