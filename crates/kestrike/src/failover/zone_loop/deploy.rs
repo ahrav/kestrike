@@ -162,6 +162,8 @@ pub enum OpenRefusal {
     /// The open phase's gate holds a latched halt, and [`Gate::fits`] rejects the new bounds for the state retained
     /// across a reopen.
     Unfit(Reason),
+    /// A queued `Handoff`, `Start` or `Rollback` blocks reopening while the open phase's gate is unhalted.
+    Queued,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -279,7 +281,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// resend tick inside the bound for that copy; each copy still waits for [`Gate::deliverable`], and the bound
     /// runs from the admission whenever the first copy leaves. [`OpenRefusal::Unfit`] when the open phase's gate
     /// holds a latched halt and the state that the reopen keeps ([`Gate::succeeding`]) does not fit `bounds`
-    /// ([`Gate::fits`]). A refused open leaves the phase as it stood: a
+    /// ([`Gate::fits`]). [`OpenRefusal::Queued`] when the open phase's gate is unhalted and a `Handoff`, a `Start`
+    /// or a `Rollback` waits in the queue. A refused open leaves the phase as it stood: a
     /// refused reopen keeps the open phase and its gate, and a refused first open leaves the phase closed.
     pub fn open_deploy(
         &mut self,
@@ -306,6 +309,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         if let Some(Err(reason)) = (self.deploy.as_ref()).map(|deploy| deploy.gate.fits(&bounds)) {
             return Err(OpenRefusal::Unfit(reason));
+        }
+        let decides = |command: &Command| {
+            matches!(
+                command,
+                Command::Handoff { .. } | Command::Start { .. } | Command::Rollback { .. }
+            )
+        };
+        let queued = (self.deploy.as_ref()).is_some_and(|deploy| {
+            deploy.gate.halt().is_none() && deploy.commands.iter().any(decides)
+        });
+        if queued {
+            return Err(OpenRefusal::Queued);
         }
         let (gate, commands) = match self.deploy.take() {
             Some(reopened) => {

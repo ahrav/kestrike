@@ -950,25 +950,107 @@ fn a_host_with_no_accepted_report_since_the_loop_s_start_holds_a_handoff_until_i
 }
 
 #[test]
+fn a_reopen_over_an_unhalted_gate_is_refused_while_a_handoff_waits_and_passes_behind_its_decision()
+{
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.step();
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    let first = zone.fixture.zone.deployed().unwrap().clone();
+    let [Decision::Admitted(action)] = first.decisions[..] else {
+        panic!("{first:?}");
+    };
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    let gate = StandbyGate::qualified();
+    let refused = (zone.fixture.zone).open_served(&gate, gate_bounds(), deadline(), 200);
+    assert_eq!(refused, Err(OpenRefusal::Queued));
+    assert_eq!(zone.unreleased(), 1, "the refused reopen keeps the gate");
+    zone.step();
+    let copy = zone.fixture.zone.deployed().unwrap().clone();
+    assert_eq!(copy.decisions, [Decision::Admitted(action)]);
+    assert_eq!(
+        copy.admitted,
+        [],
+        "the gate answers the copy from its receipt"
+    );
+    zone.open(200);
+    assert_eq!(zone.unreleased(), 0, "the reopened phase holds a new gate");
+}
+
+#[test]
+fn a_reopen_over_an_unhalted_gate_is_refused_for_a_queued_handoff_start_or_rollback_alone() {
+    let gate = StandbyGate::qualified();
+    let reopened = |command: Command| {
+        let mut zone = Zone::new();
+        zone.open(100);
+        zone.fixture.zone.command(command).unwrap();
+        (zone.fixture.zone).open_served(&gate, gate_bounds(), deadline(), 200)
+    };
+    let handoff = Zone::new().handoff(7);
+    for command in [handoff, start_of(Color(1)), rollback_of(Color(1))] {
+        let refused = reopened(command.clone());
+        assert_eq!(refused, Err(OpenRefusal::Queued), "{command:?}");
+    }
+    let unknown = Command::Abandon {
+        id: ExitOperation::new([9; 16]).unwrap(),
+    };
+    for command in [unknown, Command::Resume] {
+        assert_eq!(reopened(command.clone()), Ok(()), "{command:?}");
+    }
+}
+
+#[test]
+fn a_reopen_over_a_halted_gate_keeps_a_queued_handoff() {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    let first = zone.fixture.zone.deployed().unwrap().clone();
+    let [Decision::Admitted(action)] = first.decisions[..] else {
+        panic!("{first:?}");
+    };
+    for _ in 0..70 {
+        zone.step();
+    }
+    let halt = Some(Reason::ProgressUnverified);
+    assert_eq!(zone.fixture.zone.gate().unwrap().halt(), halt);
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.open(200);
+    zone.rebuild(vec![action]);
+    zone.step();
+    let copy = zone.fixture.zone.deployed().unwrap().clone();
+    assert_eq!(copy.decisions, [Decision::Admitted(action)]);
+    assert_eq!(copy.admitted, []);
+    assert_eq!(zone.fixture.zone.gate().unwrap().halt(), halt);
+}
+
+#[test]
 fn a_reopened_phase_keeps_the_queued_commands_and_a_resend_past_the_progress_bound_is_refused() {
     let mut zone = Zone::new();
     zone.open(100);
-    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    let unknown = Command::Abandon {
+        id: ExitOperation::new([9; 16]).unwrap(),
+    };
+    zone.fixture.zone.command(unknown).unwrap();
     zone.open(200);
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
     zone.rebuild(Vec::new());
     zone.step();
     let answered = zone.fixture.zone.deployed().unwrap();
     assert!(
-        matches!(answered.decisions[..], [Decision::Admitted(_)]),
+        matches!(
+            answered.decisions[..],
+            [Decision::Refused(Reason::Unknown), Decision::Admitted(_)]
+        ),
         "{answered:?}"
     );
     let gate = StandbyGate::qualified();
     let short = Bounds::new(1, 1, S, 15 * S, 300 * S, 30 * S, 0).unwrap();
     let refused = (zone.fixture.zone).open_served(&gate, short, deadline(), 300);
-    assert_eq!(
-        refused,
-        Err(crate::failover::zone_loop::deploy::OpenRefusal::RetryWindow)
-    );
+    assert_eq!(refused, Err(OpenRefusal::RetryWindow));
     assert_eq!(zone.unreleased(), 1);
 }
 
@@ -1076,10 +1158,6 @@ fn a_reopened_phase_takes_an_omitted_shard_s_baseline_and_reads_a_removal_at_the
     assert_eq!(zone.fixture.zone.kept().unwrap().next(), Some(baseline));
 }
 
-/// The controller's record holds one standing move, of the shard's standby host. A `Handoff` onto that host waits
-/// in the queue while the phase is reopened. The reopened phase's gate takes the move with its rebuild and decides
-/// the queued `Handoff` behind it: refused `HostMove`, with no action admitted and no request sent. The `HostMoved`
-/// of the move's identity ends it, and the next `Handoff` is admitted and sent.
 #[test]
 fn a_reopened_phase_decides_a_queued_handoff_behind_the_controller_s_standing_moves() {
     let mut zone = Zone::new();
@@ -1088,8 +1166,8 @@ fn a_reopened_phase_decides_a_queued_handoff_behind_the_controller_s_standing_mo
     zone.open(100);
     zone.restore(vec![(target, id)]);
     zone.step();
-    zone.fixture.zone.command(zone.handoff(7)).unwrap();
     zone.open(200);
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
     zone.restore(vec![(target, id)]);
     zone.step();
     let answered = zone.fixture.zone.deployed().unwrap().clone();
