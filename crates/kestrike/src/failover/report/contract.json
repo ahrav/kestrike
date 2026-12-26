@@ -1186,7 +1186,7 @@
     "entries.recovery.next": "label: the step after a refused recovery attempt, as the attempt's own sequence names it: flip request, hold with the volume retained, same-host restart or stop; the owner process's exit after the refusal is entries.ended, a separate classification that parks or deposes some refusals whose sequence holds or restarts",
     "entries.recovery.store": "label: the class of the store error the refusing check carries",
     "entries.recovery.attempts": "recovery attempts of the entry's volume since the writer boot; a volume with no attempt reads 0 with no kind",
-    "entries.recovery.age_us": "microseconds on the owner's turn clock from the start of the last recovery attempt to the producer's build of the entry",
+    "entries.recovery.age_us": "microseconds on the owner's turn clock from the start of the last recovery attempt to the producer's build of the entry; absent beside a waiting standby's refused takeover where, at the report's seal, the agent's failure detector stood behind no nomination of that attempt",
     "entries.phase": "label: the owner process's phase",
     "entries.ended": "label: the kind of the one exit that ended the owner process's last incarnation",
     "entries.named": "the last accepted shard record names the host its standby on the volume it names active; null without an accepted shard record; bit 0 of the second flags byte, known by bit 4",
