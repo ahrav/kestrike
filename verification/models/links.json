@@ -1140,9 +1140,9 @@
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "Hold",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn latch(", "digest": "fa58781944fe0f8566279c56409ef1a071ab029b0c87500881201f33a11b7b09"}
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn latch(", "digest": "f19aaac581071ec428181b10c51c7e335795d28c3d894f22629e1f4e1125f1aa"}
       ],
-      "note": "`Reconciler::latch` writes the receipt held by an exact-version write, and `Reconciler::bar_hold` behind it writes the shard record back (`HoldBack`). The model's hold is a peer loop's correlated hold or an operator's, latched at any step, and neither loop of the model writes it. The model releases no hold (`Reconciler::release_hold` has no step), so behind this write it drops the settle clock, which only a flip's decision reads (`ZoneLoop::fence`), and no flip is sent over a held receipt."
+      "note": "`Reconciler::latch` writes the receipt held by an exact-version write, and `Reconciler::bar_hold` behind it writes the shard record back (`HoldBack`). It refuses a receipt that holds a judged tenure ahead of that write, a record outside the model. The model's hold is a peer loop's correlated hold or an operator's, latched at any step, and neither loop of the model writes it. The model releases no hold (`Reconciler::release_hold` has no step), so behind this write it drops the settle clock, which only a flip's decision reads (`ZoneLoop::fence`), and no flip is sent over a held receipt."
     },
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "HoldBack",

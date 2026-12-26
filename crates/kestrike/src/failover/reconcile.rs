@@ -2810,6 +2810,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if current.request != request {
             return Err(ReconcileError::Stale);
         }
+        if current.judged.is_some() {
+            return Err(ReconcileError::SingleReach);
+        }
         if current.released {
             return Ok(read);
         }

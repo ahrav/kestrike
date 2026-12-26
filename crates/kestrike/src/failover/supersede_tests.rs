@@ -1792,6 +1792,21 @@ fn a_claim_takes_no_layout_from_an_active_volume_that_names_another_shard() {
 }
 
 #[test]
+fn a_latch_over_a_marked_receipt_writes_nothing() {
+    let disk = successor("vol-0c");
+    let made_of = receipt_of(1, layout(), Phase::Created(disk.volume));
+    for reach in REACHES {
+        let store = world(reach);
+        put_volume(&store, made(disk, VolumeState::Fresh));
+        put_receipt(&store, made_of.clone());
+        let before = all_commits(&store);
+        let latched = reconciler(&store).latch(&StandbyGate::qualified(), made_of.request);
+        assert_eq!(latched, Err(ReconcileError::SingleReach), "{reach:?}");
+        assert_eq!(all_commits(&store), before, "{reach:?}");
+    }
+}
+
+#[test]
 fn a_build_whose_mark_writer_is_held_claims_nothing_and_reads_nothing() {
     let store = world(Reach::Instance);
     let evidence = lost(&shard_at(&store, shard()));

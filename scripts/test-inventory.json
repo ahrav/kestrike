@@ -1689,6 +1689,7 @@
             "failover::supersede_tests::a_created_volume_whose_record_reads_otherwise_than_the_receipt_ends_in_conflict",
             "failover::supersede_tests::a_creation_that_a_later_generation_outran_returns_no_attach_witness",
             "failover::supersede_tests::a_decider_behind_the_returning_owner_s_bump_rereads_and_retains_on_the_new_binding",
+            "failover::supersede_tests::a_latch_over_a_marked_receipt_writes_nothing",
             "failover::supersede_tests::a_lost_volume_starts_the_next_generation_on_attached_reach_and_a_decider_behind_a_bump_commits_nothing",
             "failover::supersede_tests::a_mark_that_the_shard_record_has_left_moves_nothing_until_fresh_evidence_raises_it",
             "failover::supersede_tests::a_pending_label_leaves_the_mark_and_a_bump_ahead_of_the_shard_write_refuses_it",
