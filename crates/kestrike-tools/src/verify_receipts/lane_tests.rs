@@ -1213,6 +1213,42 @@ fn an_interpreter_line_that_opens_a_comment_or_a_literal_below_it_is_a_fault_of_
 }
 
 #[test]
+fn an_included_file_is_read_without_its_interpreter_line_as_the_compiler_reads_it() {
+    let scratch = Scratch::new("lane-included-interpreter-line");
+    let packages = ["quoted", "plain"].map(|package| scratch.0.join(package));
+    for package in &packages {
+        std::fs::create_dir_all(package.join("src")).unwrap();
+    }
+    let root = b"//! docs\ninclude!(\"part.rs\");\n";
+    let ghost =
+        b"#!/usr/bin/env tool \"\nconst HEAD: &str = \"\n;\n#[test]\nfn ghost() {}\n// \";\n";
+    written(
+        &scratch,
+        &[
+            ("quoted/src/lib.rs", root),
+            ("quoted/src/part.rs", ghost),
+            ("plain/src/lib.rs", root),
+            (
+                "plain/src/part.rs",
+                b"#!/usr/bin/env tool\n#[test]\nfn t() {}\n",
+            ),
+        ],
+    );
+    let refused = placed_root(&packages[0], false).unwrap_err().to_string();
+    let words = "the file's interpreter line opens a comment or a literal that ends below it";
+    assert!(
+        refused.contains(words) && refused.contains("/quoted/src/part.rs"),
+        "{refused}"
+    );
+    let (_, read) = placed_root(&packages[1], false).unwrap().unwrap();
+    let source = packages[1].join("src");
+    let lib = source.join("lib.rs");
+    let plain = LaneRoot::new(&read.text, &source, &lib).with_siblings(&read);
+    let compiled = both(|arch| plain.lane_compiles("t", arch, false));
+    assert_eq!(compiled, (true, true));
+}
+
+#[test]
 fn a_scope_that_opens_with_an_inner_path_attribute_is_a_fault_for_a_module_below_it() {
     let scratch = Scratch::new("lane-inner-path");
     for directory in ["outer", "other", "filed"] {
