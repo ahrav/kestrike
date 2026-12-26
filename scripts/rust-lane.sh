@@ -689,7 +689,7 @@ step() {
 # lineage, `unrecorded` otherwise. native_identity appends NATIVE_LINEAGE to PINS.
 native_identity() {
   local includedir=$INCLUDEDIR libdir flags cflags libs roots line normalized sanitizer record records=() output compilers archives
-  local configure_sha configure_keys measured lineage installs targets=() forms i status=0 found=0 linked nuls
+  local configure_sha configure_keys measured lineage installs targets=() forms i status=0 found=0 linked nuls rows
   libdir=$(native_pc --variable=libdir libdpdk 2>"$EVIDENCE/pkg-config.txt") \
     || fail "DPDK pkg-config: $(cat "$EVIDENCE/pkg-config.txt")"
   flags=$(native_pc --cflags libdpdk spdk_nvme spdk_env_dpdk 2>"$EVIDENCE/pkg-config.txt") \
@@ -729,7 +729,9 @@ native_identity() {
   compilers=$(sed -n 's/^Compilers: //p' <<<"$measured")
   configure_sha=$(sed -n 's/^Configure: //p' <<<"$measured")
   archives=$(sha256sum < "$EVIDENCE/native-archives.txt" | cut -c1-64)
-  linked=$(sed -n '/^Archive: /p' <<<"$measured" | sha256sum | cut -c1-64)
+  rows=$(sed -n '/^Archive: /p' <<<"$measured" && echo .) || fail "reading the Archive rows of the measure failed"
+  rows=${rows%.}
+  linked=$(printf %s "$rows" | sha256sum | cut -c1-64)
   grep -qaE $'(^|\r)(Build inputs|Compilers|Configure|Archive): ' "${records[0]}" || status=$?
   case $status in
     0) fail "${records[0]} holds a Build inputs, Compilers, Configure or Archive line, which measures one build; write its lineage again with crates/spdk-sys/native/install.sh record" ;;
@@ -758,6 +760,8 @@ native_identity() {
   NATIVE_CONFIGURE=$configure_sha NATIVE_ARCHIVES=$archives
   # crates/spdk-sys/build.rs reruns on a change of this value.
   export SPDK_SYS_ARCHIVES=$linked
+  # crates/spdk-sys/build.rs checks each linked archive copy against its row in SPDK_SYS_ARCHIVE_ROWS.
+  export SPDK_SYS_ARCHIVE_ROWS=$rows
   PINS+=("- install record ${records[0]} lineage $NATIVE_LINEAGE")
   {
     echo "- selected install $includedir; record ${records[0]} with generated crates/spdk-sys/src/generated/outputs/$output for \`$line\`"

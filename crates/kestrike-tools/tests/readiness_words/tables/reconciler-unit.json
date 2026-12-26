@@ -117,7 +117,7 @@
    "region": [{"step": "1", "field": "Deviation"}],
    "in": [
     "it reads `failed` after exit 2, 4 or 126",
-    "Exit 126 with the line `kestrike-reconciler: refused: this host's CPU lacks ...` is another",
+    "Exit 126 with the line `kestrike-reconciler: refused: this host's CPU lacks ...` is one",
     "the remedy is the service on a host whose CPU has those features, or an executable built for this host's CPU"
    ]
   },
