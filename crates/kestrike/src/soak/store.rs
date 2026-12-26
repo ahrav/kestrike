@@ -3,7 +3,7 @@
 //! The soak attaches one volume with no off-volume store, so it keeps the shard record in its own state
 //! directory: one file per record under `soak-store`, a private directory of the state directory's owner, each
 //! file holding the record's version and encoding in one of its two slots. A create writes the file through the
-//! crate's atomic writer. An exact-version write syncs the file's data, loads the record, checks its version,
+//! create-only form of the crate's record writer. An exact-version write syncs the file's data, loads the record, checks its version,
 //! writes the record's current slot back and syncs it when that slot is outside `settled`, and then overwrites the
 //! other slot in place and syncs the file's data. It is a conditional write on one record while one store value
 //! writes the files (DIRECTORY-LOCK); [`session`] takes the state directory's held owner lock, which gives the soak
@@ -76,10 +76,6 @@
 //! that name, so it reads no session or label that a client wrote to a directory renamed away from it, and a
 //! directory moved under another state directory is reached under that directory's lock as well. A volume whose
 //! roots hold a session at or above the next run's refuses that run's bootstrap `StaleSession`.
-//!
-//! `Mappings::write_private` stages each store record in an `O_TMPFILE` file and links it via
-//! `/proc/thread-self/fd`. The store directory's file system must support `O_TMPFILE`, and `/proc/thread-self/fd`
-//! must be accessible.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{DirBuilder, File, Metadata, OpenOptions, TryLockError};
@@ -362,7 +358,6 @@ pub(super) struct LocalStore {
     /// SETTLED-READ: each key whose current slot this store put on the device, by a completed write-back or by its
     /// own committed write, while every later read of the key returned a record and every later write committed.
     settled: BTreeMap<Key, (u64, Version)>,
-    /// `unnamed` tracks keys whose create returned `Outcome::Unknown` and whose directory entry still needs a sync.
     unnamed: BTreeSet<Key>,
     /// A directory sync failure in [`LocalStore::named`] or [`LocalStore::created`] moves the key to `unsynced`.
     /// [`LocalStore::read_settled`] then returns an error for the key and `write` returns `Refusal::Unsent`.
@@ -524,7 +519,7 @@ impl LocalStore {
             version: Version::FIRST,
             value: value.to_vec(),
         };
-        let file = match Mappings::write_private(path, &slot(0, &item)) {
+        let file = match Mappings::create_bytes(path, &slot(0, &item)) {
             Ok(file) => file,
             Err(error) => {
                 let installed = Unconfirmed::of(&error) == Some(Unconfirmed::Installed);
@@ -909,13 +904,17 @@ impl Store for LocalStore {
                 return Outcome::NotCommitted(Refusal::Condition);
             }
         };
-        // A failed create may leave the new record after its rename, and a failed overwrite its new slot, so a
-        // failed write is an unknown outcome.
         match done {
             Ok((at, version)) => {
                 self.settled.insert(*key, (at, version));
                 Outcome::Committed(version)
             }
+            // An entry at the record's name fails the create's condition and stays in place.
+            Err(error) if crate::bind::Taken::of(&error) => {
+                Outcome::NotCommitted(Refusal::Condition)
+            }
+            // Any other failed create may leave the new record after its rename, and a failed overwrite its new
+            // slot.
             Err(_) => Outcome::Unknown,
         }
     }
@@ -1386,7 +1385,7 @@ fn open_typed(
 
 fn seeded(store: &LocalStore) -> Result<(HeldLog, bool), Unopened> {
     reported(&store.swept(), &store.dir);
-    let mut log = HeldLog::in_dir(&store.dir)
+    let log = HeldLog::in_dir(&store.dir)
         .map_err(|error| Unopened::other(format!("soak watermark: {error}")))?;
     let shard = Shard::new(SHARD).expect("nonzero shard");
     // A first run seeds the watermark before the client opens over it, so a shard record with no watermark
@@ -1406,9 +1405,17 @@ fn seeded(store: &LocalStore) -> Result<(HeldLog, bool), Unopened> {
     };
     if first {
         match log.load() {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => log
-                .record(&Watermark::default())
-                .map_err(|error| Unopened::other(format!("soak watermark: {error}")))?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                log.log.seed().map_err(|error| {
+                    Unopened::other(match crate::bind::Taken::of(&error) {
+                        true => format!(
+                            "soak watermark: an entry took {} behind this run's read of that name",
+                            store.dir.shown().join("watermark").display()
+                        ),
+                        false => format!("soak watermark: {error}"),
+                    })
+                })?;
+            }
             Ok(mark) if mark.shard_mark(shard).is_some() => {
                 return Err(Unopened::Records(format!(
                     "soak store: shard {SHARD} is absent while the watermark holds its mark; {RESTORE}"

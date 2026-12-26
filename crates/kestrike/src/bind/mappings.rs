@@ -702,6 +702,9 @@ thread_local! {
     /// Tests use `LINKED` to act once between `Self::linked` and the pre-rename `directory.links` check in
     /// `installed_in`.
     pub(crate) static LINKED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    /// Tests use `RENAMED` to act once between a completed rename in `published_in` and the caller's
+    /// `directory.links` check of the record's name.
+    pub(crate) static RENAMED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     /// A case sets `MODE_KEPT` for the next private write on this thread: the change of its unnamed staging
     /// file's mode returns success and changes nothing, as on a file system that takes no mode.
     pub(crate) static MODE_KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -1192,6 +1195,7 @@ impl Mappings {
     /// Beside the errors of [`write_kept`](Self::write_kept), the change of mode's among them, the error of the
     /// read behind that change, and `PermissionDenied` where the mode does not read back as 0600, as on a file
     /// system that takes no mode. Each leaves the record's name as it stood, with nothing staged.
+    #[cfg(test)]
     pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<File> {
         Self::kept(path, bytes, true, None)
     }
@@ -1464,6 +1468,10 @@ impl Mappings {
         };
         if let Err(error) = renamed {
             return Err(Self::refused(directory, &staging, &file, error));
+        }
+        #[cfg(test)]
+        if let Some(act) = RENAMED.take() {
+            act();
         }
         Ok(file)
     }

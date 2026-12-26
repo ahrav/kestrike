@@ -1133,6 +1133,14 @@ impl FileLog {
         })
     }
 
+    /// `seed` creates the log's file with [`Watermark::default`], using the slot count of a whole record.
+    /// `Mappings::create_bytes_in` publishes the file when the log's name is vacant.
+    pub(crate) fn seed(&self) -> io::Result<()> {
+        let empty = Watermark::default();
+        let bytes = empty.encoded(empty.doubled());
+        crate::bind::Mappings::create_bytes_in(&self.dir, &self.name, &bytes)
+    }
+
     pub(crate) fn pinned(&self) -> io::Result<File> {
         self.dir.placed(&self.name)
     }

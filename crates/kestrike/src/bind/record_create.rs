@@ -15,10 +15,9 @@
 //!   The shared body sets the mode through the descriptor that created the unnamed file and reads it back.
 //!   If the write stops after linking, the staging file retains mode 0600 so its owner can open it for
 //!   the sweep's proof.
-//!
-//! The module compiles where the form has a caller, which its declaration in the parent module states.
 
 use std::ffi::OsStr;
+use std::fs::File;
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
@@ -76,7 +75,7 @@ impl Mappings {
     ///
     /// Before writing, `create_bytes` propagates errors from setting or reading the staging file's mode. It
     /// returns `PermissionDenied` if the mode differs from 0600.
-    pub(crate) fn create_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    pub(crate) fn create_bytes(path: &Path, bytes: &[u8]) -> io::Result<File> {
         let (parent, name) = HeldDirectory::split(path)?;
         check_record_name(name)?;
         let directory = HeldDirectory::open(parent)?;
@@ -85,7 +84,8 @@ impl Mappings {
         let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
             directory.readable()
         }));
-        Self::confirmed(installed, synced.map_err(Unsynced::error))
+        Self::confirmed(installed, synced.map_err(Unsynced::error))?;
+        Ok(file)
     }
 
     /// Writes the entry `name` of `directory` with `bytes` only where the name links nothing, as
