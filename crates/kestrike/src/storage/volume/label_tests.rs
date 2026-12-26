@@ -41,8 +41,27 @@ fn attached(
     label: Labeled,
     fault: Option<u64>,
 ) -> (MetadataOutcome, Vec<(super::super::device::Operation, u64)>) {
-    use super::super::device::sim::{Captured, Fault};
-    use super::super::device::{DeviceStatus, Operation};
+    use super::super::device::DeviceStatus;
+    use super::super::device::sim::Fault;
+    let mut left = fault;
+    let ended = faulted(store, label, |_, start| {
+        let met = left == Some(start);
+        left = left.filter(|_| !met);
+        met.then_some(Fault::Status(DeviceStatus::Kernel(-5)))
+    });
+    assert!(left.is_none(), "the planted fault met its read");
+    ended
+}
+
+/// During a cold attach under `label`, `faulted` calls `plant` once per bootstrap read with the read's zero-based
+/// submission index and device byte offset.
+fn faulted(
+    store: &super::super::device::sim::Media,
+    label: Labeled,
+    mut plant: impl FnMut(usize, u64) -> Option<super::super::device::sim::Fault>,
+) -> (MetadataOutcome, Vec<(super::super::device::Operation, u64)>) {
+    use super::super::device::Operation;
+    use super::super::device::sim::Captured;
     use super::bootstrap_tests::submitted;
     let arena = arena();
     let storage = plain(2);
@@ -50,22 +69,20 @@ fn attached(
     let session = crate::storage::session_at(1, 7);
     let authority = crate::storage::ServingAuthority::fixture_under(session).labeled(label);
     let mut volume = attach_with(&storage, &arena, disk, authority);
-    let mut faulted = fault.is_none();
+    let mut asked = 0;
     for _ in 0..256 {
         if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
             break;
         }
-        if !faulted
-            && let Some(&(token, _)) = submitted(&control, Operation::Read)
-                .iter()
-                .find(|(_, start)| Some(*start) == fault)
-        {
-            control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
-            faulted = true;
+        let reads = submitted(&control, Operation::Read);
+        for (nth, &(token, start)) in reads.iter().enumerate().skip(asked) {
+            if let Some(fault) = plant(nth, start) {
+                control.fault(token, fault);
+            }
         }
+        asked = reads.len();
         tick(&mut volume, &control);
     }
-    assert!(faulted, "the planted fault met its read");
     let outcome = volume.metadata_outcome();
     assert_ne!(
         outcome,
@@ -164,6 +181,132 @@ fn the_own_device_under_a_pending_or_committed_label_resets_over_its_roots() {
             "{label:?}"
         );
     }
+}
+
+const READ: super::super::device::Operation = super::super::device::Operation::Read;
+
+/// `ATOMIC_SCAN` lists device byte offsets in cold-attach read order after the two nominal slots.
+const ATOMIC_SCAN: [u64; 6] = [8192, 12_288, 16_384, 20_480, 24_576, 28_672];
+
+fn reads_at(commands: &[(super::super::device::Operation, u64)], start: u64) -> usize {
+    let reads = commands.iter().filter(|command| **command == (READ, start));
+    reads.count()
+}
+
+fn own_roots(sealed: bool) -> super::super::device::sim::Media {
+    if !sealed {
+        return rooted(FORMAT, below());
+    }
+    let root = Root::reset(
+        below(),
+        crate::storage::TEST_CLOCK.encode(),
+        crate::storage::TEST_FEED.encode(),
+    );
+    let store = media(MEDIA);
+    super::sealed_sim_tests::place_sectored(&store, FORMAT, &root, Slot::A);
+    super::sealed_sim_tests::place_sectored(&store, FORMAT, &root, Slot::B);
+    store
+}
+
+#[test]
+fn a_blank_device_is_unformatted_under_no_label_or_a_pending_one_behind_a_second_read_of_each_nominal_slot()
+ {
+    use super::super::device::BlockWrite;
+    use super::super::volume_fixture::OneBlock;
+    for sealed in [false, true] {
+        let _facts = sealed.then(|| OneBlock::hold(BlockWrite::Sealed));
+        let scan: &[u64] = match sealed {
+            true => &super::sealed_sim_tests::CANDIDATES,
+            false => &ATOMIC_SCAN,
+        };
+        let once = [0, 4096].into_iter().chain(scan.iter().copied());
+        let twice: Vec<_> = once.chain([0, 4096]).map(|start| (READ, start)).collect();
+        for label in [Labeled::Unlabeled, Labeled::Pending(FORMAT)] {
+            assert_eq!(
+                attached(&media(MEDIA), label, None),
+                (MetadataOutcome::Unformatted, twice.clone()),
+                "{label:?}, sealed {sealed}: each nominal slot is read a second time behind the scan"
+            );
+        }
+        for (label, ended) in [
+            (Labeled::Shared, MetadataOutcome::Unformatted),
+            (Labeled::Committed(FORMAT), MetadataOutcome::BlankDevice),
+        ] {
+            let (outcome, commands) = attached(&media(MEDIA), label, None);
+            assert_eq!(
+                (outcome, reads_at(&commands, 0), reads_at(&commands, 4096)),
+                (ended, 1, 1),
+                "{label:?}, sealed {sealed}: one reading of each nominal slot decides"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_start_that_misreads_both_nominal_slots_once_ends_slot_unreadable_with_no_write() {
+    use super::super::device::BlockWrite;
+    use super::super::device::sim::Fault;
+    use super::super::volume_fixture::OneBlock;
+    for sealed in [false, true] {
+        let _facts = sealed.then(|| OneBlock::hold(BlockWrite::Sealed));
+        for label in [Labeled::Unlabeled, Labeled::Pending(FORMAT)] {
+            let store = own_roots(sealed);
+            let before = store.borrow().clone();
+            let (outcome, commands) = faulted(&store, label, |nth, _| {
+                (nth < 2).then_some(Fault::CorruptSuccess)
+            });
+            assert_eq!(
+                outcome,
+                MetadataOutcome::SlotUnreadable { slot: Slot::A },
+                "{label:?}, sealed {sealed}: slot A's two readings differ"
+            );
+            assert_eq!(
+                (reads_at(&commands, 0), reads_at(&commands, 4096)),
+                (2, 1),
+                "{label:?}, sealed {sealed}: the bootstrap ends at slot A's second read"
+            );
+            assert_eq!(commands.last(), Some(&(READ, 0)), "{label:?}: no write");
+            assert!(*store.borrow() == before, "{label:?}: the media unchanged");
+        }
+    }
+}
+
+#[test]
+fn a_second_reading_that_fails_or_differs_ends_slot_unreadable_at_its_slot_with_no_write() {
+    use super::super::device::DeviceStatus;
+    use super::super::device::sim::Fault;
+    let failed = Fault::Status(DeviceStatus::Kernel(-5));
+    let second = |start: u64, fault: Fault| {
+        let mut met = 0;
+        move |_: usize, at: u64| {
+            met += usize::from(at == start);
+            (at == start && met == 2).then_some(fault)
+        }
+    };
+    for (start, slot) in [(0, Slot::A), (4096, Slot::B)] {
+        let store = media(MEDIA);
+        let (outcome, commands) = faulted(&store, Labeled::Pending(FORMAT), second(start, failed));
+        assert_eq!(outcome, MetadataOutcome::SlotUnreadable { slot });
+        assert_eq!(commands.last(), Some(&(READ, start)), "{slot:?}: no write");
+        assert!(
+            store.borrow().iter().all(|&byte| byte == 0),
+            "{slot:?}: the media unchanged"
+        );
+    }
+    let store = own_roots(false);
+    let before = store.borrow().clone();
+    let mut misread_a = second(0, Fault::CorruptSuccess);
+    let (outcome, commands) = faulted(&store, Labeled::Pending(FORMAT), |nth, at| {
+        let again = misread_a(nth, at);
+        again.or((nth < 2).then_some(Fault::CorruptSuccess))
+    });
+    assert_eq!(
+        outcome,
+        MetadataOutcome::SlotUnreadable { slot: Slot::B },
+        "slot A's readings agree and slot B's differ"
+    );
+    assert_eq!(commands.last(), Some(&(READ, 4096)), "no write");
+    assert!(*store.borrow() == before, "the media unchanged");
 }
 
 #[test]

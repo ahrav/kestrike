@@ -5842,11 +5842,22 @@ fn a_reader_holds_its_window_cap_across_suffix_and_slot_reads() {
     );
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Lagging {
+    /// The slot read returns the device's bytes.
+    Whole,
+    /// The slot read returns bytes that fail the last unit's chunk check.
+    Misread,
+    /// The slot read fails with an unrecovered read error; each single-unit read returns the unit's bytes.
+    Unreadable,
+}
+
 /// The slot spans more than [`WINDOWS`] windows, and the replay requests a reread of the suffix's last block. The
-/// lagging slot read fails its chunk check while all `WINDOWS` windows are occupied. The helper returns `None` if
-/// the reader runs out of reads and decode jobs before finishing.
-fn load_with_a_lagging_window_at_the_cap(replay_first: bool) -> Option<SlotLoad> {
+/// lagging slot read ends while all `WINDOWS` windows are occupied. The helper returns `None` if the reader exhausts
+/// its reads and decode jobs before finishing.
+fn load_with_a_lagging_window_at_the_cap(replay_first: bool, lagging: Lagging) -> Option<SlotLoad> {
     use crate::storage::recovery::checkpoint::Work;
+    let fault = lagging;
     let count = 41 * 64 * (WINDOWS + 4);
     let entries = entries(count);
     let mut limits = load_limits(count);
@@ -5859,7 +5870,7 @@ fn load_with_a_lagging_window_at_the_cap(replay_first: bool) -> Option<SlotLoad>
     let (layout, ck, ancestry, bytes) = suffix_image(&entries, &levels, (&[last], true));
     let delta = (layout.units - crate::storage::recovery::delta::blocks(&layout)) * IO_UNIT as u64;
     let read = |range: DeviceRange| bytes[range.start() as usize..range.end() as usize].to_vec();
-    let mut reader = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
+    let mut reader = suffix_reader(&layout, (ck, &ancestry), limits, routing(4)).reading_units(4);
     let issued: Vec<DeviceRange> = std::iter::from_fn(|| reader.next_read()).collect();
     let (suffix, mut flight): (Vec<_>, Vec<_>) =
         issued.into_iter().partition(|range| range.start() >= delta);
@@ -5888,15 +5899,32 @@ fn load_with_a_lagging_window_at_the_cap(replay_first: bool) -> Option<SlotLoad>
         "the lagging window holds the reader at its cap"
     );
     let mut misread = read(lagging);
-    *misread.last_mut().unwrap() ^= 1;
-    let window = reader.completed(lagging, misread).expect("a slot read");
+    if fault == Lagging::Misread {
+        *misread.last_mut().unwrap() ^= 1;
+    }
+    let mut window = match fault {
+        Lagging::Whole | Lagging::Misread => reader.completed(lagging, misread),
+        Lagging::Unreadable => None,
+    };
+    assert_eq!(
+        window.is_some(),
+        fault != Lagging::Unreadable,
+        "a slot read"
+    );
+    let mut end = |reader: &mut SlotReader| match window.take() {
+        Some(window) => reader.decode().landed(run(window)),
+        None => assert!(
+            reader.unreadable(lagging).is_none(),
+            "the reads of the window's units alone are due"
+        ),
+    };
     match replay_first {
         true => {
             reader.decode().landed(run(replay));
-            reader.decode().landed(run(window));
+            end(&mut reader);
         }
         false => {
-            reader.decode().landed(run(window));
+            end(&mut reader);
             reader.decode().landed(run(replay));
         }
     }
@@ -5930,7 +5958,7 @@ fn load_with_a_lagging_window_at_the_cap(replay_first: bool) -> Option<SlotLoad>
 /// an earlier suffix reread is waiting for a free window. Both request orders give the same load.
 #[test]
 fn a_slot_reread_is_issued_while_a_suffix_reread_ahead_of_it_waits_for_a_window() {
-    let slot_first = load_with_a_lagging_window_at_the_cap(false)
+    let slot_first = load_with_a_lagging_window_at_the_cap(false, Lagging::Misread)
         .expect("control: the slot reread requested first is issued at the cap");
     let damage = slot_first.damage.as_ref().expect("the misread unit");
     assert_eq!(
@@ -5939,9 +5967,86 @@ fn a_slot_reread_is_issued_while_a_suffix_reread_ahead_of_it_waits_for_a_window(
         "control: the misread unit's two reads differ"
     );
     assert_eq!(slot_first.suffix.tails.len(), 1, "one suffix tail");
-    let suffix_first = load_with_a_lagging_window_at_the_cap(true)
+    let suffix_first = load_with_a_lagging_window_at_the_cap(true, Lagging::Misread)
         .expect("the slot reread behind a waiting suffix reread is issued, and the load ends");
     assert_eq!(suffix_first, slot_first);
+}
+
+/// Each single-unit read reuses the split slot read's window. The reader issues those reads while a suffix reread
+/// waits for a free window, in both orders of the replay and the failed read, and the load equals the load of the
+/// same image read with `Lagging::Whole`.
+#[test]
+fn unit_reads_of_a_split_window_are_issued_while_a_suffix_reread_waits_for_a_window() {
+    let whole = load_with_a_lagging_window_at_the_cap(false, Lagging::Whole)
+        .expect("control: the load ends where the lagging read returns its bytes");
+    assert_eq!(whole.damage, None, "control: the image holds no damage");
+    assert_eq!(whole.suffix.tails.len(), 1, "one suffix tail");
+    let splits = [false, true].map(|replay_first| {
+        load_with_a_lagging_window_at_the_cap(replay_first, Lagging::Unreadable)
+    });
+    assert_eq!(
+        splits.each_ref().map(Option::is_some),
+        [true, true],
+        "the unit reads are issued ahead of the waiting suffix reread, and the load ends, with the failed read first and with the replay first"
+    );
+    for split in splits.into_iter().flatten() {
+        assert!(split.lost.is_empty(), "each unit read alone returned bytes");
+        assert_eq!(split, whole);
+    }
+}
+
+fn unit_reads_that_fail(reader: &mut SlotReader) -> usize {
+    let mut reads = 0;
+    while let Some(range) = reader.next_read() {
+        assert_eq!(range.byte_len() as usize, IO_UNIT, "a read of one unit");
+        reads += 1;
+        let job = reader.unreadable(range);
+        settle(reader.decode(), job);
+    }
+    reads
+}
+
+#[test]
+fn a_load_that_can_only_hold_splits_no_further_read_and_reads_no_further_unit_alone() {
+    let (entries, layout, ck, _) = two_windows();
+    let retries = 4;
+    let reader = || two_window_reader(&layout, ck, entries.len()).reading_units(retries);
+    let all: Vec<u32> = (0..ck.units).collect();
+
+    let mut unread = reader();
+    let (first, second) = (unread.next_read().unwrap(), unread.next_read().unwrap());
+    unread.fail_read(first);
+    let job = unread.unreadable(second);
+    assert!(
+        job.is_some(),
+        "behind an unread unit a slot read that ends in an unrecovered read error is not split"
+    );
+    settle(unread.decode(), job);
+    assert_eq!(unit_reads_that_fail(&mut unread), 0);
+    let slot = unread.load();
+    assert!(!slot.installable() && slot.lost.is_empty());
+    assert_eq!(slot.damage.expect("the unread units").unread, all);
+
+    let mut counts = reader();
+    let (first, second) = (counts.next_read().unwrap(), counts.next_read().unwrap());
+    assert!(
+        counts.unreadable(first).is_none(),
+        "the first window splits"
+    );
+    assert_eq!(
+        unit_reads_that_fail(&mut counts),
+        1 + retries as usize,
+        "unit 0 takes its budget of reads, and no other unit of the window is read behind its loss"
+    );
+    let job = counts.unreadable(second);
+    assert!(
+        job.is_some(),
+        "behind the loss of unit 0 a slot read that ends in an unrecovered read error is not split"
+    );
+    settle(counts.decode(), job);
+    let slot = counts.load();
+    assert!(!slot.installable() && slot.lost.is_empty());
+    assert_eq!(slot.damage.expect("the unread units").unread, all);
 }
 
 /// A matching capture number identifies a pass only within its shard and session.

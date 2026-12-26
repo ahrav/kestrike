@@ -166,6 +166,7 @@ pub struct WarmSource {
     layout: Layout,
     reader: u64,
     coverage: Coverage,
+    captures: bool,
 }
 
 impl WarmSource {
@@ -187,7 +188,12 @@ impl WarmSource {
             layout,
             reader: session.get(),
             coverage: coverage.clone(),
+            captures: false,
         })
+    }
+
+    pub(crate) fn capturing(&mut self, captures: bool) {
+        self.captures = captures;
     }
 
     /// The records layout the source reads.
@@ -333,6 +339,12 @@ impl Planned {
 pub(super) fn read_len(buffer_len: u32, max_transfer: u32) -> u64 {
     let room = u64::from(buffer_len.min(max_transfer)).clamp(IO_UNIT as u64, READ_LEN);
     1 << room.ilog2()
+}
+
+pub(super) enum SlotEnd<'b> {
+    Read(&'b [u8]),
+    Failed,
+    Unreadable,
 }
 
 /// [`convert`] calls `payload_of` only when `units <= job.max_units`.
@@ -1250,6 +1262,7 @@ pub(super) struct Warm {
     installed: u64,
     /// The load certified these predecessor suffix ends.
     certified: Vec<(u64, u64)>,
+    replacing: bool,
 }
 
 impl Warm {
@@ -1337,7 +1350,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // unit 0 holds only counts, so its damage loses no entry.
         let failed = |damage: &Damage| damage.failed.iter().any(|&unit| unit > 0);
         let lost = load.damage.as_ref().is_some_and(failed) && load.slot_found == 0;
-        let holed = load.damage.as_ref().is_some_and(failed);
+        let replacing = !load.lost.is_empty();
+        let holed = load.damage.as_ref().is_some_and(failed) || replacing;
         let loss = load.damage.as_ref().map(Damage::cause);
         let suffix = &load.suffix;
         let overlong = (suffix.overlong > 0).then_some(LoadCause::Saved);
@@ -1443,6 +1457,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             turns: 0,
             installed: 0,
             certified,
+            replacing,
         }));
         self.metadata.phase = Phase::Warm;
     }
@@ -1512,6 +1527,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Ok(reader) => reader,
             Err(ReaderRefusal::Memory) => return self.refuse(LoadRefusal::Memory, None, None),
             Err(ReaderRefusal::Slot) => return self.refuse(LoadRefusal::Limits, None, None),
+        };
+        let reader = match source.captures {
+            true => reader.reading_units(self.metadata.retries),
+            false => reader,
         };
         // The reader refused `Memory` unless this budget holds its estimate.
         (self.budget.charge(reader.bytes()))
@@ -1596,19 +1615,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Takes the bytes of a completed slot read of `range`, or counts it unread for a failed one, and dispatches the
     /// window job under the read's charge; a suffix read releases the charge. A terminal after the attempt ended
     /// changes nothing, its charge released by the cancel.
-    pub(super) fn slot_read(
-        &mut self,
-        range: super::super::device::DeviceRange,
-        bytes: Option<&[u8]>,
-    ) {
+    pub(super) fn slot_read(&mut self, range: super::super::device::DeviceRange, end: SlotEnd<'_>) {
         // The cancel released the read's charge, so a terminal after it copies and replays nothing.
         let helpers = (self.metadata.helpers.as_mut()).filter(|helpers| helpers.accepting());
         let (Some(reading), Some(helpers)) = (self.metadata.reading.as_mut(), helpers) else {
             return;
         };
-        let work = match bytes {
-            Some(bytes) => reading.reader.completed_copy(range, bytes),
-            None => reading.reader.failed(range),
+        let work = match end {
+            SlotEnd::Read(bytes) => reading.reader.completed_copy(range, bytes),
+            SlotEnd::Unreadable => reading.reader.unreadable(range),
+            SlotEnd::Failed => reading.reader.failed(range),
         };
         match work {
             Some(work) => _ = helpers.dispatch(reading.window, Job::Slot(work)),
@@ -2130,6 +2146,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             let _ = storage.try_withdraw();
         }
         pool.replaced();
+        storage.readiness.replace(warm.replacing);
         let committed = storage.readiness.apply(Event::LoadComplete) == Ok(State::Loaded);
         if committed {
             pool.commit_warm();

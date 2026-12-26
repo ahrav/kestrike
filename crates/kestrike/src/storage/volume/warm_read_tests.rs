@@ -8785,3 +8785,6 @@ fn control_a_report_read_without_its_first_damage_or_hole_fails_the_attach_table
         );
     }
 }
+
+#[path = "warm_lost_unit_tests.rs"]
+mod lost_unit_tests;

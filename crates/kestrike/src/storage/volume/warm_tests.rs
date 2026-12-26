@@ -2386,6 +2386,7 @@ fn warm_share(storage: &Storage<TestPlatform>, rows: u32) -> (super::Planned, us
         layout,
         reader: session,
         coverage: fenced(&[]),
+        captures: false,
     };
     let unit = super::super::super::IO_UNIT as u32;
     let planned = super::Planned::on(storage, (unit, unit), &source).unwrap();

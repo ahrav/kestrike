@@ -185,6 +185,11 @@ fn every_block(unit: u32) -> Vec<u64> {
         .collect()
 }
 
+fn both_slots_twice(unit: u32) -> Vec<u64> {
+    let again = [0, u64::from(unit)];
+    every_block(unit).into_iter().chain(again).collect()
+}
+
 #[test]
 fn a_root_of_a_shorter_or_a_longer_unit_ends_other_device_at_each_unit_the_disk_presents() {
     let cases = [
@@ -501,7 +506,7 @@ fn a_position_without_its_magic_or_with_a_failed_checksum_is_no_root_and_the_dev
             let store = planted(4096, &block);
             assert_eq!(
                 unchanged(&store, || open(&store, 8192, label, None)),
-                refused(MetadataOutcome::Unformatted, &every_block(8192)),
+                refused(MetadataOutcome::Unformatted, &both_slots_twice(8192)),
                 "{label:?}"
             );
         }
@@ -563,7 +568,7 @@ fn the_device_s_own_roots_under_an_unchanged_layout_reset_and_a_blank_device_for
                 formatted(&media(MEDIA), unit, label),
                 Opened {
                     outcome: MetadataOutcome::Open,
-                    reads: every_block(unit),
+                    reads: both_slots_twice(unit),
                     writes: vec![0, block],
                 },
                 "unit {unit}, {label:?}: a blank device formats"
@@ -660,15 +665,27 @@ fn a_root_payload_the_decoder_refuses_at_another_position_leaves_the_open_to_the
             "{label:?}: the own roots reset"
         );
     }
-    for (label, ended) in [
-        (Labeled::Unlabeled, MetadataOutcome::Unformatted),
-        (Labeled::Pending(FORMAT), MetadataOutcome::Unformatted),
-        (Labeled::Committed(FORMAT), MetadataOutcome::BlankDevice),
+    for (label, ended, reads) in [
+        (
+            Labeled::Unlabeled,
+            MetadataOutcome::Unformatted,
+            both_slots_twice(4096),
+        ),
+        (
+            Labeled::Pending(FORMAT),
+            MetadataOutcome::Unformatted,
+            both_slots_twice(4096),
+        ),
+        (
+            Labeled::Committed(FORMAT),
+            MetadataOutcome::BlankDevice,
+            every_block(4096),
+        ),
     ] {
         let store = planted(16_384, &block);
         assert_eq!(
             unchanged(&store, || open(&store, 4096, label, None)),
-            refused(ended, &every_block(4096)),
+            refused(ended, &reads),
             "{label:?}: a blank nominal pair"
         );
     }
