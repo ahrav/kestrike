@@ -414,14 +414,15 @@ impl<T: Timer> Shared<T> {
         let (attempted_us, now_us) = (lent.attempted_us(), self.timer.now_us());
         let mut table = self.lock();
         let had = table.waiting();
-        let queued = table.put(lent, key, request, intended_us, deadline_us, now_us);
+        // A loan the table hands back changed nothing in it: the section owes no word, mark or wake.
+        let queued = table.put(lent, key, request, intended_us, deadline_us, now_us)?;
         self.note_changed(&table, had);
-        if let Ok(Ok(ticket)) = &queued {
+        if let Ok(ticket) = &queued {
             self.mark(&table, ticket.entry);
         }
         let parked = self.polling_parked(&table);
         drop(table);
-        queued.map(|queued| self.queued(queued, attempted_us, parked))
+        Ok(self.queued(queued, attempted_us, parked))
     }
 
     /// Queues `request` for `key` with a free entry's own buffer, as [`Table::submit`] does, and signals the polling thread.
@@ -608,10 +609,13 @@ impl<T: Timer> Shared<T> {
                 Report::Admitted {
                     started,
                     admitted_us,
-                } => (!table.admitted(started, admitted_us)).then(|| Report::Admitted {
-                    started,
-                    admitted_us,
-                }),
+                } => match table.admitted(started, admitted_us) {
+                    true => None,
+                    false => Some(Report::Admitted {
+                        started,
+                        admitted_us,
+                    }),
+                },
                 Report::Ended { started, terminal } => {
                     match table.publish(started, terminal, end_us) {
                         Ok(wrote) => {
@@ -627,9 +631,10 @@ impl<T: Timer> Shared<T> {
                         Err(terminal) => Some(Report::Ended { started, terminal }),
                     }
                 }
-                Report::Retired { started } => {
-                    (!table.retired(started)).then(|| Report::Retired { started })
-                }
+                Report::Retired { started } => match table.retired(started) {
+                    true => None,
+                    false => Some(Report::Retired { started }),
+                },
             };
             if let Some(report) = back {
                 // The refused report takes the first note's place, and that note moves behind the last.
