@@ -1675,8 +1675,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         volume: &Volume<'s, 'a, P, D>,
         peers: u16,
     ) -> Option<OwnerCharges> {
-        let shape = &volume.read_shape();
-        let storage = volume.storage();
+        Self::charges_over(config, volume.storage(), &volume.read_shape(), peers)
+    }
+
+    pub(crate) fn charges_over(
+        config: &OwnerConfig,
+        storage: &crate::storage::Storage<P>,
+        shape: &ReadShape,
+        peers: u16,
+    ) -> Option<OwnerCharges> {
         let window = window_width(config, storage);
         let fragments = FragmentGeometry::fragments(storage.payload_cap() as u64) as u32;
         let (slots, batch) = (config.request_slots, config.batch as usize);

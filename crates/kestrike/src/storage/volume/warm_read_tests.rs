@@ -2660,11 +2660,12 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
             envelope + cells * command,
             "the envelope and {cells} more read cells are charged beside the arrays over {maintenance} free buffers of {pool}"
         );
-        let attach = |limit: usize| {
+        let spare = sourced();
+        let attach = |storage, limit: usize| {
             let (disk, control) = sim_attached(config_for(7), Rc::clone(&store), facts(BUFFER));
             let mut budget = EngineBudget::new(limit);
             let attached = Volume::attach(
-                &storage,
+                storage,
                 &buffers,
                 disk,
                 ScriptedClock::trusted(),
@@ -2675,13 +2676,41 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
             );
             (attached.map_err(|(error, _)| error), budget, control)
         };
-        let (refused, budget, _) = attach(expected - 1);
+        let cold = charge(false);
+        let (refused, budget, _) = attach(&spare, cold - 1);
         assert!(
             matches!(refused, Err(super::super::AttachError::Envelope(_))),
-            "a budget one byte short refuses"
+            "a budget one byte short of the cold plan refuses"
         );
         assert_eq!(budget.used(), 0, "a refused attach charges nothing");
-        let (attached, budget, control) = attach(expected);
+        let (held, budget, control) = attach(&spare, expected - 1);
+        let mut volume =
+            held.expect("a budget one byte short of the warm plan holds the cold plan");
+        let reads = super::super::metadata::cells(spare.metadata_commands, None);
+        assert_eq!(
+            (
+                budget.used(),
+                volume.budget.limit(),
+                volume.metadata.commands.len()
+            ),
+            (cold, 0, reads),
+            "the cold plan's charge and cells"
+        );
+        load(&mut volume, &control);
+        let refusal = MetadataOutcome::Unloadable(LoadRefusal::Memory);
+        let warm = volume.recovery_report().warm;
+        assert_eq!(
+            (volume.metadata_outcome(), warm.cause, warm.cold_root),
+            (refusal, Some(LoadCause::Limit), true)
+        );
+        let past = super::tests::past_the_root_gate(&volume, &control);
+        assert_eq!(
+            (past, resident(&spare)),
+            (0, 0),
+            "no read past the root probes"
+        );
+        drop(volume);
+        let (attached, budget, control) = attach(&storage, expected);
         let mut volume = attached.expect("the exact budget attaches");
         assert_eq!(
             volume.metadata.commands.len(),

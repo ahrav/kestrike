@@ -26,6 +26,20 @@ use std::cell::RefCell;
 
 const UNLOADABLE: MetadataOutcome = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
 
+thread_local! {
+    static BUDGET: std::cell::Cell<usize> = const { std::cell::Cell::new(1 << 26) };
+}
+
+#[path = "fallback_envelope_tests.rs"]
+mod envelope;
+
+fn under<R>(budget: usize, case: impl FnOnce() -> R) -> R {
+    let before = BUDGET.replace(budget);
+    let result = case();
+    BUDGET.set(before);
+    result
+}
+
 fn dropping() -> Account {
     Account {
         outcome: UNLOADABLE,
@@ -460,7 +474,7 @@ fn incarnation_through<S: Store, R>(
     let receive = wire.pool();
     let faults_of_link = [crate::net::link::Faults::default(); 2];
     let (_far, owner_end, net) = crate::net::link::network(64, 8384, 21, faults_of_link);
-    let mut budget = EngineBudget::new(1 << 26);
+    let mut budget = EngineBudget::new(BUDGET.get());
     let mut ticks = turns(&control);
     let applied = RefCell::new(vec![0_u32; faults.len()]);
     let seen = std::cell::Cell::new(0_usize);

@@ -205,6 +205,44 @@ fn metadata_outcome_unloadable() {
 }
 
 #[test]
+fn open_reason_unfit_is_the_code_of_memory_with_limit_and_of_no_other_refused_load() {
+    use LoadRefusal::{
+        Bounds, Entries, Key, Limits, Memory, OtherEncoding, Overlap, Slot, StaleWrite, Units,
+        Unreadable, Unrestorable,
+    };
+    let refusals = [
+        Limits,
+        Memory,
+        Bounds,
+        Key,
+        Slot,
+        Overlap,
+        Units,
+        Entries,
+        StaleWrite,
+        Unreadable,
+        Unrestorable,
+        OtherEncoding,
+    ];
+    let causes = [
+        None,
+        Some(LoadCause::Saved),
+        Some(LoadCause::Limit),
+        Some(LoadCause::Clock),
+    ];
+    for (refusal, cause) in refusals
+        .iter()
+        .flat_map(|refusal| causes.map(|cause| (*refusal, cause)))
+    {
+        let unfit = OpenReason::unloadable(refusal, cause, None) == OpenReason::Unfit;
+        let pair = (refusal, cause) == (Memory, Some(LoadCause::Limit));
+        assert_eq!(unfit, pair, "{refusal:?} {cause:?}");
+    }
+    let words = "warm plan past the engine budget, cold plan attached";
+    assert_eq!(OpenReason::Unfit.to_string(), words);
+}
+
+#[test]
 fn open_reason_opened_warm() {
     assert_eq!(OpenReason::OpenedWarm.to_string(), "opened warm");
 }
@@ -420,6 +458,10 @@ const ROWS: &[(&str, &str)] = &[
     ("SingleReachCheck::Unconfirmed", "single_reach_check_unconfirmed_on_a_raced_name_under_the_hold"),
     ("SingleReachCheck::Hold", "single_reach_check_hold_on_a_failed_hold_write"),
     ("SingleReachCheck::Release", "single_reach_check_release_on_a_failed_release"),
+    (
+        "warm plan past the engine budget, cold plan attached",
+        "open_reason_unfit_is_the_code_of_memory_with_limit_and_of_no_other_refused_load",
+    ),
     ("opened warm", "open_reason_opened_warm"),
     ("opened cold", "open_reason_opened_cold"),
     ("opened fresh", "open_reason_opened_fresh"),
@@ -457,13 +499,16 @@ fn domain(reason: &OpenReason) -> Vec<String> {
         OpenReason::OwnerLock(_) => vec!["OpenReason::OwnerLock".to_owned()],
         OpenReason::SingleReach(_) => listed::<crate::failover::single_reach::SingleReachCheck>(),
         OpenReason::Caused(..) | OpenReason::Clocked(..) => Vec::new(),
+        OpenReason::Unfit => {
+            vec!["warm plan past the engine budget, cold plan attached".to_owned()]
+        }
         OpenReason::OpenedWarm => vec!["opened warm".to_owned()],
         OpenReason::OpenedCold => vec!["opened cold".to_owned()],
         OpenReason::OpenedFresh => vec!["opened fresh".to_owned()],
     }
 }
 
-fn samples() -> [OpenReason; 19] {
+fn samples() -> [OpenReason; 20] {
     [
         OpenReason::Identity(crate::bind::IdentityError::VolumeId),
         OpenReason::Driver(crate::storage::SpdkAttachError::Config),
@@ -484,6 +529,7 @@ fn samples() -> [OpenReason; 19] {
             LoadRefusal::Unrestorable,
             crate::storage::portable::ClockReason::WriterOrder,
         ),
+        OpenReason::Unfit,
         OpenReason::OpenedWarm,
         OpenReason::OpenedCold,
         OpenReason::OpenedFresh,
@@ -804,9 +850,9 @@ fn every_code_that_carries_a_value_prints_each_field_as_field_value() {
     ];
     let variants = listed.iter().map(|(count, _)| count).sum::<usize>();
     assert_eq!(
-        variants + 4,
+        variants + 5,
         codes().len(),
-        "the listed enums, the owner lock and the three acceptances are every code"
+        "the listed enums, the owner lock, the unfit plan and the three acceptances are every code"
     );
     let mut carrying = listed
         .into_iter()

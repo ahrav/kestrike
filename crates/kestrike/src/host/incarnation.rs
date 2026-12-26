@@ -1027,18 +1027,22 @@ fn unserved(
     bounds: &Bounds,
     mut engine: EngineBudget,
     arena: bool,
-) -> Option<Exit> {
+) -> Result<usize, Exit> {
     if serving.periods.within(bounds).is_err() {
-        return Some(Exit::Fault(UNWINDOWED.to_owned()));
+        return Err(Exit::Fault(UNWINDOWED.to_owned()));
     }
     if let Err(refused) = serving.bounds.admitted() {
-        return Some(Exit::Fault(format!("suffix {refused:?}")));
+        return Err(Exit::Fault(format!("suffix {refused:?}")));
     }
-    let (config, headroom) = serving.capture?;
-    match CapturePolicy::new(config, 0, &mut engine) {
-        Ok(policy) => CaptureRefusal::of(&policy, headroom, arena).map(uncaptured),
-        Err(refused) => Some(uncaptured(refused)),
-    }
+    let Some((config, headroom)) = serving.capture else {
+        return Ok(0);
+    };
+    let ahead = engine.used();
+    let policy = CapturePolicy::new(config, 0, &mut engine).map_err(uncaptured)?;
+    let refused = CaptureRefusal::of(&policy, headroom, arena);
+    refused.map_or(Ok(engine.used().saturating_sub(ahead)), |refused| {
+        Err(uncaptured(refused))
+    })
 }
 
 fn uncaptured(refused: impl fmt::Debug) -> Exit {
@@ -1587,7 +1591,8 @@ where
         // no store request is issued and nothing connects; the refused open's line is offered and its caller
         // told at the common end, and the client and the transport return.
         let arena = attachment.storage.has_sequence_arena();
-        if let Some(fault) = unserved(&serving, &inputs.bounds(), *budget, arena) {
+        let side = unserved(&serving, &inputs.bounds(), *budget, arena);
+        if let Err(fault) = side.clone() {
             // No phase takes the serving clock of periods that were refused, and none builds a fencer over the
             // device's connect: the clock and then the connect, never called, drop here through `discarded`,
             // each inside an unwind boundary of its own, beside the uncalled step, and an unwind of any of the
@@ -1761,9 +1766,18 @@ where
             }
             at
         };
+        let mut stated = budget.stating(side.unwrap_or(0));
         let brought = bring_up(
-            gate, *tenure, attachment, endpoint, budget, None, rising, handover,
+            gate,
+            *tenure,
+            attachment,
+            endpoint,
+            &mut stated,
+            None,
+            rising,
+            handover,
         );
+        *budget = stated.stating(0);
         let owner = match brought {
             Ok(owner) => owner,
             Err(unbrought) => {

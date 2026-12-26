@@ -83,6 +83,9 @@ use crate::storage::{
 #[path = "incarnation_standby_tests.rs"]
 mod standby;
 
+#[path = "incarnation_envelope_tests.rs"]
+mod envelope;
+
 #[path = "incarnation_early_end_tests.rs"]
 mod early_end;
 
@@ -341,6 +344,7 @@ struct Drive<'d> {
     /// the stop flag.
     reading: Reading,
     serving: Serving,
+    budget: usize,
     log: MemLog,
     /// Makes the caller's stop refuse every custody it is handed, the driver and a transport alone among them,
     /// as a stop that is not proven.
@@ -450,6 +454,7 @@ impl Drive<'_> {
             drain: Box::new(|_, _| {}),
             reading: Box::new(|_, _, _| {}),
             serving: linked(),
+            budget: 1 << 26,
             log: MemLog::default(),
             unproven: false,
             short: Box::new(|| {}),
@@ -713,6 +718,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         mut drain,
         mut reading,
         serving,
+        budget,
         log,
         unproven,
         mut short,
@@ -762,7 +768,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     };
     let wire = Wire::new();
     let receive = wire.pool();
-    let mut budget = EngineBudget::new(1 << 26);
+    let mut budget = EngineBudget::new(budget);
     let stop = AtomicBool::new(false);
     let events = Rc::new(RefCell::new(Vec::new()));
     let order = Rc::new(RefCell::new(Vec::new()));

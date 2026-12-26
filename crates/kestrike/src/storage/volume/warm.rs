@@ -217,6 +217,7 @@ pub(super) struct Planned {
     read_len: u64,
     destinations: usize,
     pub(super) envelope: usize,
+    fits: bool,
 }
 
 impl Planned {
@@ -273,7 +274,22 @@ impl Planned {
             read_len,
             destinations,
             envelope: reader.checked_add(warm)?,
+            fits: true,
         })
+    }
+
+    pub(super) fn unfit(self) -> Self {
+        Self {
+            fits: false,
+            ..self
+        }
+    }
+
+    pub(super) fn share(&self) -> usize {
+        match self.fits {
+            true => self.envelope,
+            false => 0,
+        }
     }
 
     /// The read window's helper charge and one destination guard's bytes, which the recovery limits must hold.
@@ -1208,6 +1224,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         reason: Option<ClockReason>,
     ) {
         self.recovery.warm_caused(cause, reason);
+        self.refused(refusal);
+    }
+
+    /// The pair (`LoadRefusal::Memory`, `LoadCause::Limit`) uniquely identifies a refusal from `refuse_unfit`.
+    pub(super) fn refuse_unfit(&mut self) {
+        self.recovery.warm_unfit();
+        self.refused(LoadRefusal::Memory);
+    }
+
+    fn refused(&mut self, refusal: LoadRefusal) {
         if self.cold_root_owed() {
             return self.await_cold_root(refusal);
         }

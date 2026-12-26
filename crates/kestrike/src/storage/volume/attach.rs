@@ -421,7 +421,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // unwinds reaches neither the result nor the payload.
         let mut lent = Some(authority);
         let attached = catch_unwind(AssertUnwindSafe(|| {
-            Self::attach_lent(storage, arena, disk, clock, &mut lent, depth, tick, budget)
+            Self::attach_lent(
+                storage,
+                arena,
+                disk,
+                clock,
+                &mut lent,
+                depth,
+                tick,
+                (budget, 0),
+            )
         }));
         let _ = contain(move || drop(lent));
         match attached {
@@ -454,7 +463,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         lent: &mut Option<super::authority::ServingAuthority>,
         depth: u16,
         tick: TickConfig,
-        budget: &mut EngineBudget,
+        (budget, later): (&mut EngineBudget, usize),
     ) -> Result<Self, (AttachError, D)> {
         let held = lent.as_ref().expect("the caller lends an authority");
         // Every check runs before the claim, on borrowed inputs, so a refusal hands the driver back and leaves the
@@ -466,7 +475,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             if storage.is_closed() {
                 return Err(AttachError::Closed);
             }
-            Self::plan(storage, arena, &disk, &*clock, held, depth, tick, budget)
+            Self::plan(
+                storage,
+                arena,
+                &disk,
+                &*clock,
+                held,
+                depth,
+                tick,
+                (budget, later),
+            )
         };
         let Plan {
             read_windows,
@@ -569,7 +587,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             session: 0,
             recovery: super::report::Recorder::default(),
             recovery_io: io,
-            budget: EngineBudget::new(warm.map_or(0, |plan| plan.envelope)),
+            budget: EngineBudget::new(warm.map_or(0, |plan| plan.share())),
             metadata,
             record: storage.record,
             tick,
@@ -642,6 +660,33 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         })
     }
 
+    /// `shape_ahead` returns the pre-attachment [`ReadShape`], or `None` if `CommandTable::check_driver` rejects
+    /// `disk`.
+    pub(crate) fn shape_ahead(
+        storage: &'s Storage<P>,
+        arena: &'a BufferArena<P>,
+        disk: &D,
+        depth: u16,
+    ) -> Option<ReadShape> {
+        let geometry = CommandTable::check_driver(disk, depth).ok()?;
+        let pool = arena.config().pool(PoolKind::ReadResponse);
+        let header_max = storage.pool.image.largest.header_bytes(0);
+        let (chunk_len, max_transfer) = (storage.record.chunk_len(), geometry.max_transfer());
+        let read = ReadSpan::new(chunk_len, pool.buffer_len, max_transfer, header_max);
+        Some(ReadShape {
+            chunk_len,
+            response_buffer_len: pool.buffer_len,
+            response_buffers: pool.count,
+            response_free: arena.report(PoolKind::ReadResponse).free,
+            max_transfer,
+            header_max: header_max as u32,
+            read_ops: storage.read_ops,
+            read_live: 0,
+            read_ahead: storage.read_ahead,
+            read_windows: read.windows(),
+        })
+    }
+
     /// The bytes [`attach`](Self::attach) charges for these inputs: the
     /// volume's arrays and its command table's metadata, after attach's
     /// checks that derive them.
@@ -677,7 +722,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             authority,
             depth,
             tick,
-            &EngineBudget::new(usize::MAX),
+            (&EngineBudget::new(usize::MAX), 0),
         )?;
         Ok(plan.charged.used()
             + CommandTable::<D>::metadata_bytes(depth)
@@ -698,7 +743,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         authority: &super::authority::ServingAuthority,
         depth: u16,
         tick: TickConfig,
-        budget: &EngineBudget,
+        (budget, later): (&EngineBudget, usize),
     ) -> Result<Plan, AttachError> {
         if let Some(kind) = PoolKind::STORAGE
             .into_iter()
@@ -741,7 +786,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .map(|source| Self::warm_limits(storage, arena, geometry, source))
             .transpose()?;
         let warm_buffers = warm.map(|_| arena.report(PoolKind::Maintenance).free);
-        let cells = cells(storage.metadata_commands, warm_buffers);
         if clock.scale() != storage.clock.scale {
             return Err(AttachError::ClockScale {
                 provider: clock.scale(),
@@ -829,7 +873,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     * (size_of::<crate::failover::evidence::Registrant>()
                         + size_of::<(crate::failover::evidence::Pair, u64)>())
             }),
-            cells.saturating_mul(size_of::<Option<super::metadata::Command<'a>>>()),
             UNIT_LEN,
             size_of::<super::metadata::Copies>(),
             root_area_len(&area, authority.label),
@@ -846,19 +889,29 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         ]
         .into_iter()
         .fold(0usize, usize::saturating_add);
-        let mut charged = *budget;
-        charged.charge(arrays).map_err(AttachError::Envelope)?;
-        // A warm read's envelope is the volume's share of the budget, which the attempt's estimates are charged to.
-        let envelope = warm.map_or(0, |plan| plan.envelope);
-        charged.charge(envelope).map_err(AttachError::Envelope)?;
-        // Charged on a copy, so `CommandTable::new` cannot refuse its own charge after the claim.
-        let mut trial = charged;
-        trial
-            .charge(
-                CommandTable::<D>::metadata_bytes(depth)
-                    .saturating_add(CommandTable::<D>::reservation_metadata_bytes(disk)),
-            )
-            .map_err(AttachError::Envelope)?;
+        let command = size_of::<Option<super::metadata::Command<'a>>>();
+        let table = CommandTable::<D>::metadata_bytes(depth)
+            .saturating_add(CommandTable::<D>::reservation_metadata_bytes(disk));
+        let charge = |cells: usize, envelope: usize, later: usize| {
+            let mut charged = *budget;
+            charged.charge(arrays.saturating_add(cells.saturating_mul(command)))?;
+            charged.charge(envelope)?;
+            let mut trial = charged;
+            trial.charge(table.saturating_add(later)).map(|()| charged)
+        };
+        let cold = cells(storage.metadata_commands, None);
+        let (warm, cells, charged) = match warm {
+            None => (None, cold, charge(cold, 0, 0)),
+            Some(plan) => {
+                let read = cells(storage.metadata_commands, warm_buffers);
+                match (charge(read, plan.envelope, later), charge(cold, 0, later)) {
+                    (Ok(charged), _) => (Some(plan), read, Ok(charged)),
+                    (Err(_), Ok(charged)) => (Some(plan.unfit()), cold, Ok(charged)),
+                    (Err(_), Err(_)) => (Some(plan), read, charge(read, plan.envelope, 0)),
+                }
+            }
+        };
+        let charged = charged.map_err(AttachError::Envelope)?;
         if !authority.machine.built_from(&authority.session) {
             return Err(AttachError::AuthoritySession);
         }
@@ -871,6 +924,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         let read_windows = read.windows();
         let bulk_max = warm
+            .filter(|plan| plan.share() > 0)
             .map_or(0, |plan| plan.read_len())
             .max(u64::from(area.layout().unit));
         let io = super::super::recovery::IoShare::of(storage.recovery.io, bulk_max).ok_or(

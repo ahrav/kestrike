@@ -76,9 +76,7 @@
 //! charge: the start's budget also carries the arena's backing, the attach's arrays and command table, the
 //! endpoint's table and the warm attach's terms beside the 136 bytes an entry. The term the plan does not bound
 //! is the copy of the shard's coverage, which follows from the shard's pages: the plan holds no page count, so
-//! nothing holds that copy to the room the other charges leave. Where that copy takes the charge past the
-//! start's budget, the attach refuses ahead of its claim of the volume, so no load runs that could drop the
-//! checkpoint; that start ends as a fault, and so does each later start that finds the same charge.
+//! nothing holds that copy to the room the other charges leave.
 //!
 //! The plan builds no sequence arena, so the storage holds objects of one extent: the duties refuse a capture
 //! policy over a storage that carries one, and a tenure that captures is what a warm restart needs. The
