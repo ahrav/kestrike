@@ -4230,6 +4230,44 @@ mod tests {
     }
 
     #[test]
+    fn a_pass_that_starts_beside_a_waiting_fetch_keeps_the_error_of_the_root_it_left_out() {
+        let dir = crate::file::scratch("pass-started-beside-fetch");
+        let mut runner = runner(&dir);
+        let replaced = named_under_another_binary(&mut runner);
+        let build = runner.state.roots[&replaced].build.clone();
+        let other = crate::file::sha256(b"another build");
+        let mut kept = runner.state.roots[&replaced].clone();
+        kept.nonce = "1".repeat(32);
+        kept.build = other.clone();
+        let kept_key = kept.campaign();
+        runner.state.roots.insert(kept_key.clone(), kept);
+        runner.fetch_waits = Some((build, "the fetch waits".to_owned()));
+        runner.upload_errors = vec![
+            format!("{replaced}: its snapshot failed"),
+            format!("{kept_key}: its snapshot failed"),
+        ];
+        runner.start_pass();
+        let passing = runner
+            .pass
+            .as_ref()
+            .expect("a fetch that waits keeps every root's store pass from starting");
+        assert_eq!(passing.builds.iter().collect::<Vec<_>>(), [&other]);
+        assert_eq!(passing.left.iter().collect::<Vec<_>>(), [&replaced]);
+        while !passing.handle.is_finished() {
+            std::thread::yield_now();
+        }
+        runner.poll_pass().expect("the pass is joined");
+        assert!(runner.pass.is_none(), "the pass is still held");
+        assert_eq!(
+            runner.upload_errors,
+            [format!("{replaced}: its snapshot failed")],
+            "the poll clears the error of the root its pass left out, or keeps the error of \
+             the root its pass read"
+        );
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
     fn a_build_whose_fetch_is_running_takes_no_verdict_and_no_copy() {
         let dir = crate::file::scratch("in-force-behind-fetch");
         let mut runner = runner(&dir);
