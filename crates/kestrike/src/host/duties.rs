@@ -8,8 +8,8 @@
 //! the view's volume record holds a layout the volume does not admit: another layout than the one its attach
 //! bound, or one over another metadata prefix. It also stops there when the tenure's attach loaded no checkpoint and
 //! the view's shard record names one (LOAD-BEFORE-CHAIN). A later view whose layout differs from the one the set was
-//! built under also stops it, as does a later view of such a tenure whose shard record names a checkpoint that no
-//! Publish of the tenure wrote.
+//! built under also stops it, as does a view that returns the open of such a tenure to its Confirm when its shard
+//! record names a checkpoint that no Publish of the tenure wrote.
 //!
 //! After a Publish whose outcome is unknown, the duties adopt a view's shard record as the next base only when it
 //! names the checkpoint that Publish's base named or the one it submitted; any other checkpoint stops the open, so
@@ -166,12 +166,14 @@
 //!   whose committed warm load read that suffix; the suffix's certified end then stands at the end that load read,
 //!   or the opening first raises it to that end. The duties build their set for a tenure with no warm layout only
 //!   over a record that names no checkpoint, and that View stops on a record that names none and holds a suffix.
-//!   A later View of such a tenure passes only over a record that names no checkpoint or one a Publish of the
-//!   tenure wrote, by the whole name the duties kept at that Publish's completion. An Open that follows an
-//!   acknowledged Publish with no View between runs over the record that Publish returned. So a checkpoint its
-//!   later Opens run over is its own. The guard reads the record's checkpoint and not its ancestry. A tenure with
-//!   a warm layout reached `Live` behind its committed load: an attach that began a warm read ends every other way
-//!   with its readiness withheld, closed or stopped. The set's build takes that load's ends for the Open.
+//!   A View that returns the open of such a tenure to its Confirm, after a failed write, passes only over a record
+//!   that names no checkpoint or one a Publish of the tenure wrote, by the whole name the duties kept at that
+//!   Publish's completion; a View adopted while the open stands `Opened` is not held to this guard. An Open that
+//!   follows an acknowledged Publish with no View between runs over the record that Publish returned. So a
+//!   checkpoint its later Opens run over is its own. The guard reads the record's checkpoint and not its ancestry.
+//!   A tenure with a warm layout reached `Live` behind its committed load: an attach that began a warm read ends
+//!   every other way with its readiness withheld, closed or stopped. The set's build takes that load's ends for the
+//!   Open.
 //! - A `Deposed` verdict ends the incarnation with [`Exit::Deposed`] when [`Owner::has_successor`] returns `true`.
 //!   When it returns `false`, `Deposed` ends the incarnation with the exit from [`super::serve::ended`], or with
 //!   [`Rerun::Withdrawn`] if `ended` returns `None`. A `Retire` verdict parks it with [`Exit::Retire`]. The `Deposed`
