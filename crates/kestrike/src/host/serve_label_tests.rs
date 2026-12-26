@@ -1447,9 +1447,13 @@ fn a_version_advance_behind_the_sequence_s_read_holds_the_pending_write_with_no_
 #[test]
 fn an_unknown_fresh_bump_is_followed_by_a_restart_that_reaches_live_cold_and_commits_its_label() {
     use crate::failover::records::Reach;
+    use crate::failover::single_reach::SingleReachCheck;
     use crate::failover::single_reach::tests::{fresh_store, single};
+    use crate::host::cause::Cause;
     use crate::host::recover::{Recovery, Role, survey};
     use crate::host::recover_reach_tests::{recovered, tenure};
+    use crate::storage::OpenReason;
+    use crate::storage::store::StoreError;
     use crate::storage::store::sim::Arm;
     for reach in [Reach::Instance, Reach::Attached] {
         let store = fresh_store(single(
@@ -1463,7 +1467,16 @@ fn an_unknown_fresh_bump_is_followed_by_a_restart_that_reaches_live_cold_and_com
         }
         store.schedule(Arm::Timeout { commit: true });
         let (unknown, _) = recovered(&store, (&device, true), &arena);
-        assert!(matches!(unknown, Recovery::Ended(_)), "{reach:?}");
+        let Recovery::Ended(ended) = unknown else {
+            panic!("{reach:?}: the fresh sequence did not end")
+        };
+        assert_eq!(
+            ended.cause,
+            Some(Cause::Open(OpenReason::SingleReach(
+                SingleReachCheck::Bump(StoreError::Unknown)
+            ))),
+            "{reach:?}: the lost reply is the bump's"
+        );
         let record = crate::failover::restart::tests::shard_now(&store);
         assert_eq!(record.attempts, 1, "{reach:?}: the unknown bump committed");
         assert_eq!(record.label, None, "{reach:?}");

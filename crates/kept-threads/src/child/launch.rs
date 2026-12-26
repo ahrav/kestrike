@@ -885,14 +885,16 @@ impl Launched {
     fn ended_by(mut self, until: Moment) {
         let mut reported = false;
         loop {
-            match self.try_wait() {
-                Ok(Some(_)) => return,
-                Ok(None) => {}
-                Err(_) => return self.kept(),
+            let reaped = self.try_wait();
+            if let Ok(Some(_)) = reaped {
+                return;
             }
             let Some(left) = until.spare() else {
                 return self.killed(true);
             };
+            if reaped.is_err() {
+                return self.kept();
+            }
             if reported {
                 if paused(left.min(PACE)) {
                     continue;
