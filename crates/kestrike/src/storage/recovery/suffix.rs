@@ -195,7 +195,7 @@ impl SuffixLog {
     /// block, a stall bound at or below the flush interval, a suffix of session 0, one certified past its start,
     /// whose blocks this log never wrote, or one that starts below `floor`, whose first blocks no replay from that
     /// floor reads, place the log at `suffix.start` with admission closed and leave it unopened, still required when
-    /// it was. If `suffix.start` exceeds `LSN_LIMIT`, the highest LSN a position names, the log sets its head to
+    /// it was. If `suffix.start` exceeds `LSN_LIMIT`, the highest LSN a tenure's journal issues, the log sets its head to
     /// `suffix.start` and stays closed (LSN-WITHIN-LIMIT). A used log is unchanged.
     pub fn open(
         &mut self,
@@ -423,6 +423,10 @@ impl SuffixLog {
     /// Whether the log holds no record: no open block and no block awaiting durability.
     pub fn idle(&self) -> bool {
         self.opened.is_none() && self.sealed.is_empty()
+    }
+
+    pub fn empty_from(&self, cut: u64) -> bool {
+        self.open.is_some() && self.opened.is_none() && self.head == cut
     }
 
     /// Whether a sealed block waits for its write and none is outstanding: the delta write goes before any

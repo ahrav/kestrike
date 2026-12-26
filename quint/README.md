@@ -4771,7 +4771,9 @@ evidence for them and for no other schedule.
 and its device terminals, so that its traces can be replayed against the
 owner. Four of its five invariants are Lifecycle's `PublishedComplete`,
 `PublishedClientBytes`, `WriteCustody` and `SuccessorIsolated` as written
-there. The obligation record
+there, with one clause of `PublishedComplete` left out: Lifecycle also needs a
+volume that is not lost, and this model has no volume loss, so TLC's
+`put-loss-and-stop` and `publish-lost` alone check that clause. The obligation record
 `remote-put-publishes-only-complete-current-bytes` cites the first two and
 `reads-end-once-and-custody-drains-held` the other two. The fifth,
 `HeaderLast`, is Lifecycle's invariant of that name, part of the `Safety`
