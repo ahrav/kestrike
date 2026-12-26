@@ -1,5 +1,6 @@
 //! These cases check that the volume keeps serving under `bounds` while each Report meets its deadline. A
-//! reserving double holds Reports pending from step `PROMPT_STEPS` onward as the soak advances the serving clock.
+//! reserving double holds Reports pending from step `PROMPT_STEPS` onward, and the case advances the serving
+//! clock after each soak step.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -23,7 +24,7 @@ const SHAPE: AttachShape = AttachShape::EBS;
 /// The serving clock advances by `STEP` microseconds after each soak step.
 const STEP: u64 = 100;
 
-/// The first `PROMPT_STEPS` steps give the volume time to start serving before the soak holds a Report.
+/// The first `PROMPT_STEPS` steps give the volume time to start serving before the double holds a Report.
 const PROMPT_STEPS: u64 = 1_000;
 
 const STEPS: u64 = 4_000;
