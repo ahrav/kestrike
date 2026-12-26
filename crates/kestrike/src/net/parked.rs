@@ -113,7 +113,8 @@
 //!   alone. The drain:
 //!   answers leave under the peer's pacer, behind the replies queued ahead
 //!   of them in its ring, and ahead of the peer's request frames in a poll
-//!   that stages replies first. A poll that the one before it left with
+//!   that stages replies first, except where an answer stands aside for a
+//!   request frame as stated below. A poll that the one before it left with
 //!   requests waiting stages requests first
 //!   ([`ServeCore::poll`](super::ServeCore::poll)), and a ready START or
 //!   ERROR of the peer then takes the peer's pacing token ahead of a queued
@@ -127,14 +128,29 @@
 //!   reply that the transport leaves goes back to its ring with its pacing
 //!   token refunded. The answers a
 //!   ring queues at one time take one pacing token each, at most one for
-//!   each parked GET. A pacer
+//!   each parked GET. An answer and the peer's request frames take the
+//!   peer's pacing tokens in turn: a START, a fragment, a COMPLETE or an
+//!   ERROR of the peer that finds no token behind an answer is owed the
+//!   peer's next one, the peer's next answer stands aside once for it, and
+//!   a frame that the transport then leaves unsent is owed the token
+//!   again. A request frame that finds no token behind another request
+//!   frame is owed nothing, so neither a transfer nor the answers hold the
+//!   other back for the transfer's length. A pacer
 //!   that frees no more of the peer's frames in a capped retry wait than
 //!   its parked GETs draw answers there, by its rate or by a burst that
-//!   caps what one poll can spend, leaves no token for the peer's other
-//!   frames in the polls that stage replies first, and a START or an ERROR
-//!   of the same peer then waits behind the answers there; the retries
-//!   ahead of the capped wait draw answers faster
-//!   than one in each capped wait.
+//!   caps what one poll can spend, therefore leaves a ready START or ERROR
+//!   of the same peer each second token and the answers the others; the
+//!   retries ahead of the capped wait draw answers faster than one in each
+//!   capped wait. The bound that remains is the pacer's own. Where it
+//!   frees fewer tokens inside a reader's ladder than the peer's ready
+//!   request frames and its parked GETs' answers both need there, one of
+//!   them ends by its reader's wait on a healthy owner. A reply of another
+//!   kind that the ring queues ahead takes its token ahead of both. Where
+//!   the same poll stages another peer's reply behind an answer that stood
+//!   aside, that answer takes the token after all and the frame is owed
+//!   the one behind it. Start refuses no pacer for this: the bound rests
+//!   on the readers' ladders and on the frames their requests draw, and
+//!   the owner's configuration holds neither.
 //!
 //! What a parked GET holds, and how it ends:
 //!
@@ -1001,6 +1017,10 @@ pub(super) enum Plant {
     StartedUncounted,
     AnswerUnspaced,
     RingUnchecked,
+    /// The PARKED answer of a parked request takes no part in its peer's
+    /// pacing turn: it never stands aside for a request frame, and a request
+    /// frame that finds no token behind it is owed none.
+    AnswerUnturned,
 }
 
 #[cfg(test)]

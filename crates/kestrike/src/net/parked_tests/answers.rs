@@ -1101,7 +1101,9 @@ fn a_requests_end_leaves_the_queued_answer_of_its_peers_other_parked_request() {
 /// A parked GET's answers and its wake under the one-token pacer. Three
 /// duplicates and a GET of another key arrive in one receive step: the
 /// duplicates share one answer, which takes the pacer's token, and the
-/// other GET's START takes the next, 25 turns behind it. Then the fill
+/// other GET's START takes the next, 25 turns behind it. No further answer
+/// leaves in the two tokens behind those: they carry the other GET's
+/// frames alone. Then the fill
 /// publishes while a duplicate arrives in every turn, so an answer stands
 /// queued in the turn of the wake: the wake empties it, and the read's
 /// START is the next frame toward the reader, with no PARKED frame behind.
@@ -1124,11 +1126,12 @@ fn a_paced_wake() {
         }
         let other = scene.get(1, hit, 1);
         scene.inject(1, &other);
-        let sent = sent_in(&mut scene, 30);
+        let sent = sent_in(&mut scene, 80);
         assert!(
-            sent.len() == 2
+            sent.len() >= 2
                 && answers(&sent[0], at)
-                && (sent[1].kind, sent[1].request) == (Kind::Start, hit),
+                && (sent[1].kind, sent[1].request) == (Kind::Start, hit)
+                && sent[2..].iter().all(|sent| sent.request == hit),
             "a round's duplicates of a parked GET take one pacing token, and the START of the peer's other GET the next: {sent:?}"
         );
         assert_eq!(
@@ -1177,8 +1180,10 @@ fn a_parked_gets_answers_take_one_pacing_token_a_round_and_none_behind_its_wake(
     a_paced_wake();
 }
 
-/// The planted owner queues an answer for each of the three duplicates, so
-/// the answers take the pacer's next token ahead of the other GET's START.
+/// The planted owner queues an answer for each of the three duplicates.
+/// The START of the peer's other GET still takes the token behind the
+/// first answer, the turn it is owed, and the two further answers then take
+/// tokens of their own among that GET's frames.
 #[test]
 #[should_panic(expected = "the START of the peer's other GET the next")]
 fn negative_control_an_owner_that_queues_an_answer_for_each_frame_fails_the_paced_wake() {
@@ -1214,7 +1219,9 @@ fn limit_owner() -> OwnerConfig {
 /// are then admitted. Each is answered inside its own ladder: the miss
 /// ends `Missing` and the hit `Complete` with its object's bytes, both by
 /// the owner, while the parked GETs wait on and go on drawing answers. The
-/// link loses no frame and no reply ring drops one.
+/// link loses no frame toward the reader, and the reader's reply ring,
+/// which queues its answers alone, drops none. The uploader's own PUT
+/// replies leave under the uploader's pacer and are no part of the case.
 fn a_share_at_the_limit() {
     let storage = crate::storage::owner_fixture::storage_windowed(4, 8);
     let owner = (limit_owner(), true);
@@ -1255,6 +1262,7 @@ fn a_share_at_the_limit() {
                 "premise: the peer holds parked GETs at its follower cap, and its pacer frees no more tokens in a capped wait than they draw answers there"
             );
             let before = scene.owner.report();
+            let serve = scene.owner.serve_report();
             let answered = wire.answers.len();
             let asked = scene.turn * TURN_US;
             let miss = super::get_of(&mut scene, 1, 9, WAIT_US);
@@ -1283,13 +1291,18 @@ fn a_share_at_the_limit() {
             );
             let waiting = parked_gets.map(|id| scene.clients[1].outcome(id));
             let (_, _, dropped, _) = counts(&scene, &before);
-            let replies = scene.owner.serve_report().dropped_replies;
+            let now = scene.owner.serve_report();
+            // The reader's ring queues an answer, a refusal or a replay; the window drew no refusal and no replay.
+            let others = (
+                now.refused_by_status != serve.refused_by_status,
+                now.replays - serve.replays,
+            );
             assert!(
                 waiting == [None, None]
                     && parked(&scene) == 2
                     && wire.answers.len() > answered
-                    && (dropped, replies, wire.lost) == (0, 0, 0),
-                "the parked GETs wait on and draw answers beside them, on a link that lost no frame and rings that dropped none: {waiting:?}, {} answers, {dropped} and {replies} dropped, {} lost",
+                    && (dropped, others, wire.lost) == (0, (false, 0), 0),
+                "the parked GETs wait on and draw answers beside them, on a link that lost no frame toward the reader and a ring that queued its answers alone and dropped none: {waiting:?}, {} answers, {dropped} dropped, other replies {others:?}, {} lost",
                 wire.answers.len() - answered,
                 wire.lost
             );
@@ -1299,6 +1312,18 @@ fn a_share_at_the_limit() {
 
 #[test]
 fn a_peers_miss_and_hit_are_answered_inside_their_ladders_beside_its_parked_gets_answers() {
+    a_share_at_the_limit();
+}
+
+/// The planted owner gives a parked request's answer no part in its peer's
+/// pacing turn, so the answers take every token the pacer frees, and the
+/// miss and the hit each end by their reader's own wait on a healthy owner.
+#[test]
+#[should_panic(
+    expected = "left: (Some((Failed(OwnerUnavailable), Wait, false)), Some((Failed(OwnerUnavailable), Wait, false)), 0)"
+)]
+fn negative_control_answers_that_yield_no_pacing_token_fail_the_miss_and_the_hit() {
+    PLANT.with(|plant| plant.set(Plant::AnswerUnturned));
     a_share_at_the_limit();
 }
 

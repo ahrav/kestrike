@@ -491,3 +491,93 @@ fn a_chunk_behind_the_one_that_ended_the_wait_restarts_no_receipt_interval() {
         "a chunk that ends the wait in the microsecond of the answer starts START's receipt interval of 1 ms, and the read's next chunk half an interval later leaves it: with no retry allowed the unanswered START ends the request one interval behind the first chunk"
     );
 }
+
+/// A core whose pacer holds one token for a peer and frees one in each
+/// millisecond, with a GET of four fragments admitted and its whole object
+/// delivered, so its START and its fragments stand ready.
+fn paced() -> (Core<Chunk>, Header) {
+    let config = ServeConfig {
+        rate_per_sec: 1_000,
+        burst: 1,
+        max_wait_us: DEADLINE_US,
+        ..CONFIG
+    };
+    let table = RequestTable::<Request<Chunk>>::new(4, 2, 2);
+    let mut core = Core::new(config, table, 2, 128, 0, 4, &mut EngineBudget::new(1 << 20))
+        .expect("the core fits its budget");
+    let request = asked(4);
+    let id = admitted(&mut core, &request);
+    deliver(&mut core, id, 4, 0..4, 0);
+    (core, request)
+}
+
+/// Queues the PARKED answer of another wire request of the same session,
+/// as the owner does for a GET frame of a request it holds parked.
+fn parked_answer(core: &mut Core<Chunk>) -> Answer {
+    let parked = get(6, 0, 4);
+    (core.serve).queue_parked(
+        session(4).peer,
+        session(4).epoch,
+        parked.request,
+        parked.key,
+    )
+}
+
+/// An answer and a request frame of one peer take its pacing tokens in
+/// turn. The answer of a parked request is offered at each poll, one poll
+/// a token. It takes the first token; the START that found none behind it
+/// takes the second while the answer stands aside, still queued; the
+/// fragment that found no token behind the START is owed nothing, so the
+/// answer takes the third. An owner that kept a parked request's answer out
+/// of the turn would send the answer at every poll, and one that owed every
+/// held-back frame the next token would send no answer behind the first.
+#[test]
+fn a_parked_requests_answers_and_its_peers_request_frames_take_the_pacers_tokens_in_turn() {
+    let (mut core, _) = paced();
+    let mut polls = Vec::new();
+    for poll in 0..8 {
+        let queued = parked_answer(&mut core);
+        polls.push((queued, sent(&mut core, poll * 1_000)));
+    }
+    let answer = |queued| (queued, vec![PARKED]);
+    let frame = |frame| (Answer::Queued, vec![frame]);
+    assert_eq!(
+        polls,
+        [
+            answer(Answer::Queued),
+            frame(START),
+            answer(Answer::Shared),
+            frame(data(0)),
+            answer(Answer::Shared),
+            frame(data(1)),
+            answer(Answer::Shared),
+            frame(data(2)),
+        ],
+        "under one pacing token a millisecond, with a parked request's answer queued at each poll and a read's START and fragments ready, the answer takes the first token and each later token goes to the one that did not take the token before it"
+    );
+}
+
+/// A request frame that left on the turn it was owed and that the
+/// transport left unsent is owed the peer's next token again: the poll
+/// behind the refused one sends the START and not the answer that stands
+/// queued, and the answer takes the token behind it. A core that dropped
+/// the turn at the refund would send the answer first.
+#[test]
+fn a_request_frame_that_the_transport_leaves_keeps_the_turn_it_was_owed() {
+    let (mut core, _) = paced();
+    let _ = parked_answer(&mut core);
+    let first = sent(&mut core, 0);
+    let _ = parked_answer(&mut core);
+    let mut left = Vec::new();
+    let taken = core.poll(1_000, 64, |frames| {
+        left.extend(frames.map(|out| (out.header.kind, out.header.index)));
+        0
+    });
+    let again = sent(&mut core, 1_000);
+    let behind = sent(&mut core, 2_000);
+    assert_eq!(
+        (first, (left, taken), again, behind),
+        (vec![PARKED], (vec![START], 0), vec![START], vec![PARKED]),
+        "the START that was owed the second token and that the transport left goes out at the next poll ahead of the queued answer, which takes the token behind it"
+    );
+}
