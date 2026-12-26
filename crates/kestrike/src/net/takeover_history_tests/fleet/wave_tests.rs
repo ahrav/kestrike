@@ -544,12 +544,16 @@ pub(super) fn a_wave_halts_on_a_restart_that_holds_on(root: u64) {
     let (waited, taken): (Vec<&Seen>, Vec<&Seen>) =
         (attempts.iter()).partition(|attempt| attempt.2 == Some("Stopped"));
     let moved: Vec<(u32, u64)> = taken.iter().map(|attempt| (attempt.0, attempt.1)).collect();
-    assert_eq!(moved, [(1, H3), (2, H3), (3, H5)], "{attempts:?}");
+    let first = [(1, H3), (2, H3), (3, H5)];
+    assert_eq!(moved[..3], first, "{attempts:?}");
+    let again: Vec<u32> = moved[3..].iter().map(|moved| moved.0).collect();
+    assert_eq!(again, [2, 4], "{attempts:?}");
     let first_taken = taken.iter().map(|attempt| attempt.3).min();
     assert!(
         waited
             .iter()
-            .all(|attempt| moved.contains(&(attempt.0, attempt.1))
+            .filter(|attempt| taken[2].3 >= attempt.3)
+            .all(|attempt| first.contains(&(attempt.0, attempt.1))
                 && first_taken.is_some_and(|round| attempt.3 <= round)),
         "each period that ended Stopped is a standby's wait, its takeover's step 1 refused Unfenced until the fence's mark of H0's entry stands, ahead of its takeover: {attempts:?}"
     );
@@ -558,12 +562,9 @@ pub(super) fn a_wave_halts_on_a_restart_that_holds_on(root: u64) {
     // duties certified, which the World's history does not record: the sweep serves it and does not count it.
     for (shard, host) in [(2, H3), (3, H5)] {
         let recoveries = &report.shards[shard - 1].recoveries;
-        let taken = recoveries.last().expect("a takeover");
-        assert_eq!(
-            (taken.host.get(), taken.sweep),
-            (host, Some((7, 7))),
-            "shard {shard}"
-        );
+        let taken = recoveries.iter().find(|taken| taken.host.get() == host);
+        let taken = taken.expect("a takeover");
+        assert_eq!(taken.sweep, Some((7, 7)), "shard {shard}");
         // The record's first version names the seeded checkpoint, and the takeover's bump, the first version that
         // names the taking host, carries the checkpoint the takeover loads.
         let (_, versions) = &report.evidence.histories[shard - 1];

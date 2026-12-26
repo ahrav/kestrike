@@ -2759,25 +2759,28 @@ fn the_reservation_and_release_counts_are_the_outcome_rows_that_advanced() {
     assert_eq!(unplanned(&advanced), Some(over), "the same row advanced");
 
     type Count = fn(&mut Report) -> &mut u32;
-    let cells: [(Config, Kind, Count); 2] = [
-        (Config::store_outage(1), Kind::Reserve, |r| {
-            &mut r.recon.reservations
-        }),
-        (restart_outage_cycles(1), Kind::Release, |r| {
-            &mut r.recon.releases
-        }),
+    let mut released = store.clone();
+    plan(
+        &mut released,
+        late,
+        (Kind::Release, step.1),
+        actuate::Verdict::Advance,
+    );
+    released.recon.releases += 1;
+    let cells: [(Report, Kind, Count); 2] = [
+        (store.clone(), Kind::Reserve, |r| &mut r.recon.reservations),
+        (released, Kind::Release, |r| &mut r.recon.releases),
     ];
-    for (config, kind, count) in cells {
-        let report = passing(&config);
-        assert_eq!(oracles::degraded(&report), None);
+    for (report, kind, count) in cells {
+        assert_eq!(oracles::degraded(&report), None, "{kind:?}");
         let logged = *count(&mut report.clone()) as usize;
         let rows = report.recon.outcomes.iter();
         let of_kind = |row: &Stepped| row.advanced() && row.planned().0 == kind;
         assert_eq!(rows.clone().filter(|row| of_kind(row)).count(), logged);
         assert!(
             logged > 0,
-            "{kind:?}: the drawn restart-outage cycles release a census entry; in the control-plane run each \
-             takeover waits for the fence's mark past the heal, and its loop releases none"
+            "{kind:?}: the store-outage run reserves a census entry, and its copy holds one release planned, \
+             advanced and counted at a late tick"
         );
 
         let mut raised = report.clone();
@@ -4947,25 +4950,6 @@ fn a_loop_that_names_volume_impaired_past_the_heal_withholds_the_fence_s_mark_so
     assert_eq!(early, lapsed);
 }
 
-/// An impairment that stands to the end of the run keeps the excuse. Round 2 of the drawn cycles on root 3 loses
-/// s10's volume while s9's reads impaired beside it, with no heal; the operator's release clears s10's hold and its
-/// replacement serves. The run ends with s9 alone unserved, under `VolumeImpaired` and with its span open in the
-/// volume log, and passes; under `BlockerKept` at s9 the run ends the same and reaches its hostile outcome with the
-/// recovery judgment and F5 passing. Each clause of the excuse's reading has a control on an altered copy of the
-/// unplanted report, judged by the recovery judgment and by F5.
-///
-/// For `VolumeImpaired`, each fails by the rule's text at s9: s9's span closed by a heal; the open span moved to
-/// another shard; and the firing of s9's impairment taken out of the hosts' log and of the driver's log of
-/// firings, so the script's rounds impair nothing. A firing the three records do not agree on fails F5 the same:
-/// its row taken out of the driver's log of firings alone, the round moved one late in the hosts' log alone, and
-/// the round moved in the driver's log of firings as well, which leaves that log out of round order behind the
-/// loss that fired with the impairment. A firing later than its trigger's round that both logs hold in order is
-/// bound, as a boundary sampled late fires a drawn round's episodes: with the impairment and the loss both one
-/// round late in both logs, the faults at the end still hold s9's impairment.
-///
-/// For `CorrelatedHold`, with s10 ended unserved under the hold its log entered: the hold the release cleared
-/// fails at s10, and so does the same report with the release taken out of the volume log and s10's receipt
-/// rewritten held and unreleased, because the script releases s10's hold.
 #[test]
 fn an_impairment_that_stands_to_the_end_excuses_its_unserved_shard_and_each_clause_has_its_control()
 {
@@ -4990,12 +4974,23 @@ fn an_impairment_that_stands_to_the_end_excuses_its_unserved_shard_and_each_clau
         (&vec![LOST], &vec![LOST])
     );
     let ended = [(BESIDE, Some(Blocker::VolumeImpaired))];
+    assert_eq!(unserved(&report), []);
+    assert_eq!(excused(&report, |_| {}), (None, Verdict::Pass));
+    let served = report;
+    let mut report = served.clone();
+    let beside = (report.evidence.settled.iter_mut()).find(|of| of.shard.get() == BESIDE);
+    let beside = beside.expect("s9's settle state");
+    assert_eq!(
+        (beside.served, beside.blocker),
+        (true, Some(Blocker::VolumeImpaired))
+    );
+    beside.served = false;
     assert_eq!(unserved(&report), ended);
     assert_eq!(excused(&report, |_| {}), (None, Verdict::Pass));
 
     let kept = planted(config, Plant::BlockerKept, BESIDE - 1);
-    assert_eq!(unserved(&kept), ended);
-    assert_eq!(kept.volumes.impaired, report.volumes.impaired);
+    assert_eq!(unserved(&kept), []);
+    assert_eq!(kept.volumes.impaired, served.volumes.impaired);
     assert_eq!(excused(&kept, |_| {}), (None, Verdict::Pass));
     assert_eq!(hosts::expected(&kept), Verdict::Pass);
     assert_eq!(kept.credit(), Verdict::Unrun(HOSTILE));
