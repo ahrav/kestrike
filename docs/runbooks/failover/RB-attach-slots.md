@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 36 |
+| Revision | 39 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -50,7 +50,7 @@ for the zone host hold. That end waits for no owner's service, but it counts the
 the owner serves, since no other owner drops a pair. So at the pair cap, beside an owner that does not serve, the plan
 ends no attach and the shard stays `Closed` until the owner serves ([stall 1](#stall-1-the-pair-cap-is-reached)).
 The tickets `no-standby-past-target` and `attach-closed` fire for it, with `shard-silent` where the owner's report
-holds no entry for the shard, and no row pages. The loop's other ends, and its detach and release of an ended entry, read no hold and
+holds no entry for the shard, and `shard-unserved` pages once nobody has served the shard for longer than its bound ([RB-shard-unserved](RB-shard-unserved.md)). The loop's other ends, and its detach and release of an ended entry, read no hold and
 run under both (`Zone::ends`, `Zone::unwinds`). While `holds.warm_up` reads true the plan holds no step, so none
 of them is planned (`plan`). Either end takes an attach that `end_ready` admits (`failover/reconcile.rs`):
 the host's latest event is an attach bound to an instance, and the pair the record pins to it, if any, carries
@@ -165,7 +165,8 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
   such a row and no bullet below applies: read the record's state, creation source, lineage, modification and
   layout, and escalate to `{escalation_owner}` with the row and the record. For a host with
   no live attach the checks run in the order `OwnEntry`, `LiveCap`, `EntryCap` for a full entry list, the next
-  entry's key (`EntryCap` or `KeyTaken`), `PairCap` (`Closed::of` in `failover/standbys.rs`). An earlier bound
+  entry's key (`EntryCap` or `KeyTaken`), `PairCap` (`Closed::of` in `failover/standbys.rs`), and behind them the
+  room for the marks still owed (`EntryCap`, `Zone::closed` in `failover/zone_loop/plan.rs`). An earlier bound
   can therefore stand in front of a full pair set, so match on the record's entries and pairs, not on the bound
   alone:
   - an `Ended` entry whose pair the record still holds, because its host keeps registering under its key (a
@@ -195,7 +196,7 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
     the pairs stay. On this tree the drop stands behind `StandbyGate` (`TBD - BLOCKS EXECUTION`): escalate to
     `{escalation_owner}` with the record and the owner's reports.
   - `EntryCap` with an `Ended` entry with no pair, or `OwnEntry` with a retained `Ended` entry of that host that
-    has no pair, for longer than two settle times:
+    has no pair, for longer than two settle times and two ticks of the loop:
     [stall 2](#stall-2-an-ended-entry-waits-for-its-detach). An unpaired `Ended` entry frees the judged host by
     these two bounds alone: once it is gone the record can shed it under `EntryCap` (`removable_gone` in
     `failover/records.rs`), and it no longer closes its own host (`own_entry_closed` in
@@ -284,7 +285,12 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
     [RB-retirement step F1](RB-retirement.md#step-f1-find-what-stops-the-fence). While the owner holds no live
     attach the same rule closes a new attach: the row reads `EntryCap` where the record that the attach would
     leave has no place for each mark still owed (`mark_reserved` in `failover/standbys.rs`). A gone entry on the
-    attaching host's own instance gives no place there.
+    attaching host's own instance gives no place there. A pending replacement receipt is the second cause, also
+    while the owner's attach is live: the flip that the receipt owes writes a mark for each displaced host, and the
+    plan closes a new attach that would take one of those rows (`Zone::closed` in `failover/zone_loop/plan.rs`, by
+    `attach_crowds`). It shows on a row where the receipt reads `held: false`, the active volume reads available and
+    the record names no spare of the receipt; every other pending receipt gives a `Replacing` or `ReplacementHeld`
+    row with `closed` null. Read `replacement#<shard>` beside the volume's record to tell the two causes apart.
   - `LiveCap`: the record holds `MAX_ATTACHED` live attaches, each of another host than the one the row judged.
     A shard record names one owner and at most one standby, so at least one of the three belongs to a host the
     record names in neither role. Read the latest event of each such host and the pair the record pins to it:
@@ -402,7 +408,7 @@ the ended entries count toward `MAX_EVENTS` (16).
   `TBD - BLOCKS EXECUTION`. The loop's detach and gone mark run from its actuation, which takes `StandbyGate`
   (`ZoneLoop::actuate` in `failover/zone_loop/actuate.rs`), so no process requests the detach and EC2 keeps
   listing the instance attached; do not wait two settle times for it.
-- **Timeout:** two settle times once the gate opens. On this tree no wait applies: escalate to
+- **Timeout:** two settle times and two ticks once the gate opens. On this tree no wait applies: escalate to
   `{escalation_owner}` with the record and the listing.
 - **Deviation:** EC2 lists the attachment `detaching` for longer than `{detach_wait}`: open a case with
   `{escalation_provider}`. Force-detaching: `TBD - BLOCKS EXECUTION` (no production command sends it, O-13).

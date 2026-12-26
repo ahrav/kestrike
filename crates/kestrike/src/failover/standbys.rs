@@ -612,6 +612,18 @@ impl Closed {
 pub(crate) fn mark_reserved(
     volume: &VolumeRecord,
     record: &ShardRecord,
+    candidate: (Host, Option<InstanceId>),
+) -> bool {
+    let (host, _) = candidate;
+    if host != record.owner && volume.live(host).is_some() {
+        return !designable(volume, record, host);
+    }
+    volume.live(record.owner).is_none() && attach_crowds(volume, record, candidate)
+}
+
+pub(crate) fn attach_crowds(
+    volume: &VolumeRecord,
+    record: &ShardRecord,
     (host, instance): (Host, Option<InstanceId>),
 ) -> bool {
     let attach = |shed: Option<usize>| {
@@ -623,17 +635,11 @@ pub(crate) fn mark_reserved(
         next.events.last_mut()?.instance = instance;
         Some(next)
     };
-    if host == record.owner {
-        return false;
-    }
-    if volume.live(host).is_some() {
-        return !designable(volume, record, host);
-    }
+    let new = host != record.owner && volume.live(host).is_none();
+    let open = volume.events.len() < MAX_EVENTS || volume.removable_gone(host).next().is_some();
     let gone = volume.removable_gone(host);
     let leaves = |next: &VolumeRecord, gone| !bound(next, gone);
-    let open = volume.events.len() < MAX_EVENTS || volume.removable_gone(host).next().is_some();
-    open && volume.live(record.owner).is_none()
-        && attach_successor(volume, record, host, gone, attach, leaves).is_none()
+    new && open && attach_successor(volume, (record, false), host, gone, attach, leaves).is_none()
 }
 
 /// Whether `host`'s own entries of `volume` admit no new attach of it ([`Closed::OwnEntry`]): `host` holds no live

@@ -57,6 +57,13 @@ pub(crate) fn rehosted(census: &Census, shard: Shard, host: Host) -> Option<Cens
     Some(census.spliced(at, 1, Some(row(shard, Entry { host, ..entry }))))
 }
 
+/// `census` with one more slot, `entry` for `shard`, every other row unchanged, as a reconciler that reserved it
+/// over `census`'s version wrote it; `None` when `census` already lists a slot for `shard`.
+pub(crate) fn joined(census: &Census, shard: Shard, entry: Entry) -> Option<Census> {
+    let at = census.at(shard).err()?;
+    Some(census.spliced(at, 0, Some(row(shard, entry))))
+}
+
 pub(crate) fn shard_record(shard: u32, owner: u64, standby: Option<u64>) -> ShardRecord {
     ShardRecord {
         shard: Shard::new(shard).unwrap(),

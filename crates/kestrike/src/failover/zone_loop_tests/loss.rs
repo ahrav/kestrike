@@ -23,9 +23,15 @@ use crate::storage::store::{Client, Key, Outcome, Store, Write};
 
 use super::config::config_of;
 use super::observe::{
-    Fixture, S, START, ZONE, condition, error, id, in_use, owner, owner_of, reconciler, volume,
+    Fixture, S, START, ZONE, condition, error, id, in_use, owner, owner_of, reconciler, unvalued,
+    volume,
 };
 use super::survey::{reserves, roomy_fixture, state_of, surveyed};
+
+fn enrolls(survey: &Survey, number: u32) -> bool {
+    let (state, blocker) = state(survey, number);
+    matches!(state, ShardState::Enrolling { .. }) && blocker.is_none()
+}
 
 fn impaired() -> VolumeCondition {
     condition(ListedVolumeState::InUse, VolumeStatus::Impaired)
@@ -33,10 +39,6 @@ fn impaired() -> VolumeCondition {
 
 fn creating() -> VolumeCondition {
     condition(ListedVolumeState::Creating, VolumeStatus::Ok)
-}
-
-fn unvalued() -> VolumeCondition {
-    condition(ListedVolumeState::InUse, VolumeStatus::InsufficientData)
 }
 
 fn warmed(fixture: &mut Fixture) -> Survey {
@@ -536,8 +538,7 @@ fn a_loss_beside_an_impaired_replacement_in_creation_holds() {
     fixture.world.volume(volume(2), error());
     let survey = warmed(&mut fixture);
     assert_eq!(state(&survey, 2), held());
-    let phase = Phase::Created(replacement);
-    assert_eq!(state(&survey, 1), (ShardState::Replacing { phase }, None));
+    assert!(enrolls(&survey, 1), "{:?}", state(&survey, 1));
     let available = condition(ListedVolumeState::Available, VolumeStatus::Ok);
     fixture.world.volume(replacement, available);
     let survey = surveyed(&mut fixture, START + 100 * S);
@@ -583,10 +584,7 @@ fn a_record_less_volume_beside_an_issued_receipt_leaves_an_isolated_loss_unconfi
     fixture.world.volume(made, creating());
     fixture.world.volume(volume(2), error());
     let survey = warmed(&mut fixture);
-    let issued = ShardState::Replacing {
-        phase: Phase::Issued,
-    };
-    assert_eq!(state(&survey, 1), (issued, None));
+    assert!(enrolls(&survey, 1), "{:?}", state(&survey, 1));
     assert!(!judgement(&survey, 2).complete);
     assert_eq!(state(&survey, 2), unconfirmed());
     assert!(
@@ -1316,12 +1314,8 @@ fn an_unresolved_create_counts_after_its_issuer_leaves_the_directory() {
         let survey = warmed(&mut fixture);
         let listed = state(&survey, 2);
         if seen == Some(Phase::Open) {
-            let open = ShardState::Replacing { phase: Phase::Open };
-            assert_eq!(
-                state(&survey, 1),
-                (open, None),
-                "the loop's last shard read"
-            );
+            let read = state(&survey, 1);
+            assert!(enrolls(&survey, 1), "the loop's last shard read: {read:?}");
         }
         let mut reduced = fixture.listing.clone().unwrap();
         reduced.shards.retain(|entry| entry.shard == id(2));

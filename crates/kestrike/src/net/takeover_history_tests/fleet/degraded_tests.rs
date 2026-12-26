@@ -1544,7 +1544,7 @@ fn the_effect_boundary_refuses_every_call_while_the_plane_is_down_and_keeps_the_
         recorded: vec![(volume, instance(2))],
         ..Effected::default()
     }));
-    let ended = Detachable::forged(volume, host(1), 1, instance(1));
+    let ended = Detachable::forged(Zone(1), volume, host(1), 1, instance(1));
     let mutating = |double: &World| {
         let events = double.events().into_iter();
         let calls = events.filter(|event| matches!(event, Event::Attach(..) | Event::Detach(..)));
@@ -1698,7 +1698,7 @@ fn the_race_lists_attachments_from_the_zone_snapshot_and_panics_at_every_other_c
         slot_units: 2,
         entries: 4,
     };
-    let ended = Detachable::forged(volume, host(1), 1, instance(1));
+    let ended = Detachable::forged(Zone(1), volume, host(1), 1, instance(1));
     let mut panicked = |call: &mut dyn FnMut(&mut RaceCalls)| {
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(&mut race)));
         let payload = caught.expect_err("the race's call panics");
@@ -3585,12 +3585,25 @@ fn a_store_window_s_first_recovery_window_holds_the_requests_its_rounds_ticks_lo
         (held, at, ticks.len())
     };
     for episode in [9, 12] {
+        // On root 1 script episode 9 is drawn round 9's and episode 12 is round 12's: the rounds ahead of each fire
+        // that many episodes, one of them firing two. Each of the two rounds draws a duty-store latency.
+        let (round, drawn) = (episode, &report.cycles.kinds);
+        let latency = super::cycles::Kind::DutyLatency;
+        assert_eq!(drawn[round - 1].0, latency, "round {round}");
+        let ahead = drawn[..round - 1].iter().map(|(kind, _)| kind.episodes());
+        assert_eq!(ahead.sum::<usize>(), episode, "round {round}");
         let mut windows = report.degraded.windows.iter();
         let window = windows.find(|window| window.episode == episode);
         let Some(Reach::Listed(actors)) = window.map(|window| &window.reach) else {
             panic!("a listed reach");
         };
         assert!(actors.iter().copied().all(faults::duty_scoped), "{episode}");
+        // Each of the two windows is a latency: with its duty scope, a duty-store latency.
+        let action = &window_of(&report, episode).action;
+        assert!(
+            matches!(action, Action::Latency(_)),
+            "{episode}: {action:?}"
+        );
         for one in [false, true] {
             let (held, at, ticks) = held(episode, one);
             assert_eq!(ticks, 4, "{episode}");

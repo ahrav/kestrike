@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-a-lapsed-quorum-excuses-no-other-refusal",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of zone-loop-attach-reclaim, on the nomination that a standby's agent reads at the seal of its report. The clause admitted a nomination that the arbiter refuses for want of a quorum alone while the agent's own suspicion of the owner needs no second observer class. It now says what \"alone\" asks, and asks one reading more. The host of the agent reads itself healthy, its clock is trusted, neither its own suspicion of the owner nor a vote that still counts needs a second observer class, and no healthy heartbeat of the owner is recent (Watch::hears). failover::detect::host::Watch::stands reads each of them where the quorum has lapsed: the arbiter names its first refusal and reads the quorum ahead of gray corroboration and of the clock, and a cycle with no counting vote never reaches it. Before this change such a report kept the age of the refused takeover, and the loop could end an owner on it. Watch::revalidate, the witness it mints, the order of the arbiter's checks and the report's schema stay as they were. The record's tests list gains two cases of host::agent::tests.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "The invariant states the new contract in the clause that begins \"or refuses it for want of a quorum alone, which it is while\". a_lapsed_quorum_excuses_no_other_refusal_and_no_heartbeat_of_the_owner seals reports of a real agent behind a quorum that lapsed: two controls keep the age, and seven rows lose it, on an untrusted clock and an unhealthy observer with one vote and with none, a clock sample ahead of the turn, one gray vote, and an owner heard in every other window. a_nomination_of_one_shard_keeps_no_age_of_another_shard_s_refusal_at_the_same_tenure holds the shard's part of the clause, which no case read before."
+  }
+}
