@@ -231,7 +231,8 @@ pub struct Outputs {
     pub probes_refused: Vec<ProbeError>,
     /// Why the writer sealed no report at a turn that reached its due time.
     pub seal_refused: Option<SealError>,
-    /// The number of entries `VolumeEntry::encode` refused at the turn's seal.
+    /// The number of status entries the turn's seal left out of the report: each one [`Agent::own_entry`] or
+    /// `VolumeEntry::encode` refused.
     pub entries_refused: u64,
     /// The earliest later time the agent has work at, when one exists.
     pub deadline: Option<u64>,
@@ -672,26 +673,28 @@ impl Agent {
                 .chain(self.latched.iter().filter(standing))
         };
         let mut refused = 0_u64;
-        let entries: Vec<VolumeEntry> = (sealed().filter(listed))
+        let mut entries: Vec<VolumeEntry> = (sealed().filter(listed))
             .chain(sealed().filter(|status| !listed(status)))
             .filter_map(|status| {
-                let mut own = Self::own_entry(status)?;
-                if own.waiting_takeover() {
-                    let waited = status.sampled_us.and_then(|at| now.checked_sub(at));
-                    let age = own.recovery.age_us.zip(waited);
-                    own.recovery.age_us = age.and_then(|(age, waited)| age.checked_add(waited));
-                }
-                let entry = VolumeEntry {
-                    phase: Some(status.phase),
-                    ended: status.ended,
-                    ..own
-                };
-                let encoded = entry.encode().is_ok();
-                refused = refused.saturating_add(u64::from(!encoded));
-                encoded.then_some(entry)
+                let own = Self::own_entry(status).map(|mut own| {
+                    if own.waiting_takeover() {
+                        let waited = status.sampled_us.and_then(|at| now.checked_sub(at));
+                        let age = own.recovery.age_us.zip(waited);
+                        own.recovery.age_us = age.and_then(|(age, waited)| age.checked_add(waited));
+                    }
+                    VolumeEntry {
+                        phase: Some(status.phase),
+                        ended: status.ended,
+                        ..own
+                    }
+                });
+                let entry = own.filter(|entry| entry.encode().is_ok());
+                let left_out = status.entry.is_some() && entry.is_none();
+                refused = refused.saturating_add(u64::from(left_out));
+                entry
             })
-            .take(MAX_ENTRIES)
             .collect();
+        entries.truncate(MAX_ENTRIES);
         out.entries_refused = refused;
         // A waiting process's entry and a final held entry, a held restart's or a held load's, whose process has ended,
         // produce no owned role's entry. Neither does the final entry of an incarnation that ended ahead of serving

@@ -11,6 +11,9 @@
 //!
 //! STATUS-STEPS: the breaks of `Status` in [`BREAKS`] are the steps of `report::status::SCHEMA` from 1 to this
 //! build's value, one version each, in that order.
+//!
+//! OWED-STEPS: the breaks of `Link` in [`BREAKS`] are the steps from 2, and the breaks of `Report` the steps from 3,
+//! to the version this build writes, one version each, in that order.
 
 use super::*;
 
@@ -458,6 +461,20 @@ fn the_status_breaks_are_the_steps_of_the_status_schema_up_to_the_one_this_build
     let sealed = u32::from(crate::failover::report::status::SCHEMA);
     let expected: Vec<(u32, u32)> = (1..sealed).map(|from| (from, from + 1)).collect();
     assert_eq!(steps, expected);
+}
+
+#[test]
+fn the_link_and_report_breaks_are_the_steps_up_to_the_versions_this_build_writes() {
+    for (family, first) in [(Family::Link, 2), (Family::Report, 3)] {
+        let name = format!("{family:?}");
+        let steps: Vec<(u32, u32)> = (BREAKS.iter())
+            .filter(|each| each.family == name)
+            .map(Break::step)
+            .collect();
+        let written = FormatSet::current().versions(family).writes.1;
+        let expected: Vec<(u32, u32)> = (first..written).map(|from| (from, from + 1)).collect();
+        assert_eq!(steps, expected, "{name}");
+    }
 }
 
 #[test]

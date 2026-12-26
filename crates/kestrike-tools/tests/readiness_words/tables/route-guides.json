@@ -130,7 +130,7 @@
   {"case": "the_committed_telemetry_guide_reads_a_missing_producer_by_the_agents_seal_and_health_rules",
    "document": "docs/runbooks/failover/RB-route-telemetry.md",
    "region": [{"cells": "producer-missing", "cell": 3}],
-   "in": ["For an entry that the codec refused, read the count and the absence of the volume's entry alone: the agent prints no line for it, and no counter or output field names it."],
+   "in": ["For an entry that the seal left out, one that is not its status's own or that the codec refused, read the host part's `entries_refused`, the number of such entries at that report's seal (`Agent::seal`), beside the absence of the volume's entry: the count names no volume, and the agent prints no line for it."],
    "out": ["the process last reported. Which shards the host owns"]},
   {"case": "the_committed_telemetry_guide_reads_a_missing_producer_by_the_agents_seal_and_health_rules",
    "document": "docs/runbooks/failover/RB-route-telemetry.md",
