@@ -40,7 +40,7 @@ fn host() -> RecordedHost {
     }
 }
 
-type Row = (SoakConfig, u64, RecordedHost, NvmeBinding, u64);
+type Row = (SoakConfig, BoundConfig, RecordedHost, NvmeBinding, u64);
 
 fn bound(seconds: u64) -> BoundConfig {
     BoundConfig {
@@ -49,10 +49,10 @@ fn bound(seconds: u64) -> BoundConfig {
     }
 }
 
-fn written((config, seconds, host, nvme, session): &Row) -> String {
+fn written((config, bound, host, nvme, session): &Row) -> String {
     run_line(
         config,
-        &bound(*seconds),
+        bound,
         host,
         nvme,
         Reach::Shared,
@@ -63,7 +63,7 @@ fn written((config, seconds, host, nvme, session): &Row) -> String {
 
 #[test]
 fn the_run_line_states_the_run_the_device_the_host_with_its_own_clock_and_the_session() {
-    let base: Row = (CONFIG, 90, host(), binding(SERIAL), SESSION);
+    let base: Row = (CONFIG, bound(90), host(), binding(SERIAL), SESSION);
     assert_eq!(
         written(&base),
         "{\"envelope\": {\"version\": 1, \"section\": \"soak\"}, \"soak\": {\"run\": {\"seed\": 7, \"seconds\": 90, \"keys\": 32, \"body_cap\": 200000, \"capacity\": 12, \"pressure\": 4, \"cut_every\": 64, \"patience_ms\": 30000}, \"device\": {\"kind\": \"ebs\", \"volume\": \"vol-0123456789abcdef0\", \"serial\": \"vol0123456789abcdef0\", \"pci_address\": \"0000:00:1f.0\", \"reach\": \"Shared\", \"occupied_bytes\": 67108864, \"volume_bytes\": 1073741824}, \"host\": {\"instance\": \"i-0123456789abcdef0\", \"boot\": \"8d3c1b2a-0000-4000-8000-000000000001\", \"own_wall_clock_unix_seconds\": 1798210000}, \"tenure_session\": 4294967298}}"
@@ -85,7 +85,7 @@ fn the_run_line_states_the_run_the_device_the_host_with_its_own_clock_and_the_se
 
 #[test]
 fn runs_that_differ_in_one_input_or_identity_write_two_run_lines() {
-    let base: Row = (CONFIG, 90, host(), binding(SERIAL), SESSION);
+    let base: Row = (CONFIG, bound(90), host(), binding(SERIAL), SESSION);
     let other_seed = SoakConfig { seed: 8, ..CONFIG };
     let other_volume = NvmeBinding {
         volume: "vol-0fedcba9876543210".to_owned(),
@@ -99,13 +99,18 @@ fn runs_that_differ_in_one_input_or_identity_write_two_run_lines() {
         capacity: 2 << 30,
         ..binding(SERIAL)
     };
-    let varied: [Row; 6] = [
-        (other_seed, 90, host(), binding(SERIAL), SESSION),
-        (CONFIG, 91, host(), binding(SERIAL), SESSION),
-        (CONFIG, 90, host(), other_volume, SESSION),
-        (CONFIG, 90, host(), other_size, SESSION),
-        (CONFIG, 90, other_boot, binding(SERIAL), SESSION),
-        (CONFIG, 90, host(), binding(SERIAL), SESSION + 1),
+    let other_span = BoundConfig {
+        raw_bytes: 128 << 20,
+        ..bound(90)
+    };
+    let varied: [Row; 7] = [
+        (other_seed, bound(90), host(), binding(SERIAL), SESSION),
+        (CONFIG, bound(91), host(), binding(SERIAL), SESSION),
+        (CONFIG, other_span, host(), binding(SERIAL), SESSION),
+        (CONFIG, bound(90), host(), other_volume, SESSION),
+        (CONFIG, bound(90), host(), other_size, SESSION),
+        (CONFIG, bound(90), other_boot, binding(SERIAL), SESSION),
+        (CONFIG, bound(90), host(), binding(SERIAL), SESSION + 1),
     ];
     for row in &varied {
         assert_ne!(written(row), written(&base), "{row:?}");
