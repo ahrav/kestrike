@@ -562,8 +562,8 @@ fn cut(output: &str) -> (bool, Vec<&str>, usize) {
 
 fn altnames<'l>(link: &[&'l str]) -> impl Iterator<Item = &'l str> {
     (link.windows(3).enumerate())
-        .filter(|(_, field)| field[0].ends_with('\\') && field[1] == "altname")
-        .map(|(at, field)| altname(field[2], at + 3 < link.len()))
+        .filter(|(_, words)| words[0].ends_with('\\') && words[1] == "altname")
+        .map(|(at, words)| altname(words[2], at + 3 < link.len()))
 }
 
 fn names_device(rule: &str, names: &[&str], holds: impl Fn(&str) -> bool) -> bool {

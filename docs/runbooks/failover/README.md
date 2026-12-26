@@ -907,7 +907,11 @@ lock file the operator file names for one zone's directory file, which an
 edit takes with `flock --nonblock`), tools (`{report_viewer}`) and
 the waits, wave values and controller commands each runbook names. A read step
 runs under a read-only role. A runbook that needs a value the operator file
-does not hold stops at that step.
+does not hold stops at that step. For each role slot of RB-activation's step
+13, the operator file that
+`bash scripts/tool.sh activation-records check --operator FILE` reads holds
+a member under the slot's name: the persons who may sign for the slot, by the
+names they sign with. The tool's help (`-h`) states that member's form.
 
 ## Evidence
 

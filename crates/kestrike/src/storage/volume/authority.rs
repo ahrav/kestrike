@@ -1685,7 +1685,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         }
         let verdict = match poll::poll(
             holder,
-            target,
+            (shard, target),
             own,
             self.authority.attach,
             report,
