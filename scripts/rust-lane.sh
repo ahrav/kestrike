@@ -74,6 +74,24 @@ case $EVIDENCE in
     ;;
   *) EVIDENCE=$PWD/$EVIDENCE ;;
 esac
+# `tracked_records` checks the remaining arguments as Git pathspecs relative to the directory `$1` and prints a refusal
+# if a pathspec matches an index entry. A missing repository yields empty output; other Git errors yield a refusal.
+tracked_records() {
+  local at=$1 listed
+  local -a listing=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY LC_ALL=C
+    git -c core.fsmonitor=false -C "$at" ls-files --)
+  shift
+  [ -d "$at" ] || return 0
+  if listed=$("${listing[@]}" "$@" 2> /dev/null); then
+    [ -z "$listed" ] \
+      || printf 'a repository tracks %s of the evidence directory %s; the lane removes no tracked file' "${listed%%$'\n'*}" "$at"
+  elif listed=$("${listing[@]}" "$@" 2>&1) || [[ $'\n'$listed != *$'\nfatal: not a git repository (or any '* ]]; then
+    listed=${listed#*fatal: }
+    printf 'Git cannot say whether a repository tracks a record of the evidence directory %s, and the lane removes none: %s' \
+      "$at" "${listed%%$'\n'*}"
+  fi
+}
+
 if [ "${1:-}" = tlc ]; then
   if [[ $# != 2 || ( $2 != pr && $2 != scheduled ) ]]; then
     printf 'usage: rust-lane.sh tlc pr|scheduled\n' >&2
@@ -101,6 +119,11 @@ if [ "${1:-}" = tlc ]; then
   fi
   if [[ -d $EVIDENCE/tlc ]] && mountpoint -q -- "$EVIDENCE/tlc"; then
     printf 'tlc: the old TLC output is a mount point: %s\n' "$EVIDENCE/tlc" >&2
+    exit 2
+  fi
+  refusal=$(tracked_records "$EVIDENCE" "${old_tlc[@]##*/}" tlc)
+  if [ -n "$refusal" ]; then
+    printf 'tlc: %s\n' "$refusal" >&2
     exit 2
   fi
   rm -f -- "${old_tlc[@]}"
@@ -541,12 +564,26 @@ case ${1:-} in
     done
     ;;
   verus) EARLIER=("$RECORD" receipt.json credit.json failure.txt exit.txt) ;;
-  kani) [ -z "${2:-}" ] || EARLIER=("$RECORD" receipt.json credit.json failure.txt) ;;
+  kani | kani-compare) [ -z "${2:-}" ] || EARLIER=(report.json receipt.json credit.json failure.txt) ;;
   genmc) [ -z "${2:-}" ] || EARLIER=("$RECORD" receipt.json credit.json failure.txt exit.txt) ;;
-  loom) [ -z "${2:-}" ] || EARLIER=("$RECORD" failure.txt) ;;
+  workspace | loom)
+    [[ $1 = loom && -z ${2:-} ]] \
+      || EARLIER=("$RECORD" receipt.json selection.json
+        {commit,exit,failure,run,pins,list,ignored,loom-env,contract,unheld,peak-rss}.txt)
+    ;;
+  tag-compare-x86-64 | tag-compare-aarch64) EARLIER=(report.json receipt.json failure.txt) ;;
   *) [ -z "$RECORD" ] || EARLIER=("$RECORD" failure.txt) ;;
 esac
 if [ "${#EARLIER[@]}" -gt 0 ]; then
+  case $1 in
+    workspace | loom | verus | genmc | kani-compare | tag-compare-*)
+      refusal=$(tracked_records "$EVIDENCE" "${EARLIER[@]}")
+      if [ -n "$refusal" ]; then
+        printf '%s: %s\n' "$1" "$refusal" >&2
+        exit 2
+      fi
+      ;;
+  esac
   for earlier in "${!EARLIER[@]}"; do EARLIER[earlier]=$EVIDENCE/${EARLIER[earlier]}; done
   unlinked=$(set +h; command -p rm -f -- "${EARLIER[@]}" 2>&1) \
     || fail "the lane could not unlink an earlier run's records in the evidence, which its summary reads, and starts no run: ${unlinked//$'\n'/; }"
@@ -589,7 +626,7 @@ lock_check() {
 
 commit_changes() {
   local status marks
-  status=$(git -C "$1" -c core.fsmonitor=false --no-optional-locks status --porcelain --untracked-files=no 2> /dev/null) \
+  status=$(git -C "$1" -c core.fsmonitor=false -c core.fileMode=true --no-optional-locks status --porcelain --untracked-files=no 2> /dev/null) \
     && marks=$(git -C "$1" ls-files -v 2> /dev/null) || return 1
   marks=$(grep -v '^H ' <<< "$marks" || true)
   if [ -n "$status" ]; then
@@ -601,10 +638,8 @@ commit_changes() {
 
 commit_record() {
   local top=${LAUNCHER%/scripts/tool.sh} found changed why=
+  local -x GIT_NO_REPLACE_OBJECTS=1
   LANE_COMMIT=
-  ! git -C "$EVIDENCE" ls-files --error-unmatch -- commit.txt > /dev/null 2>&1 \
-    || fail "a repository tracks commit.txt of the evidence directory $EVIDENCE; the lane writes its commit record over no tracked file"
-  rm -f -- "$EVIDENCE"/{commit.txt,receipt.json,exit.txt,run.txt}
   if ! found=$(git -C "$top" rev-parse --show-toplevel 2> /dev/null); then
     why="Git reads no repository at the lane's start"
   elif [ ! "$found" -ef "$top" ]; then
@@ -627,11 +662,13 @@ commit_record() {
 
 commit_check() {
   local top=${LAUNCHER%/scripts/tool.sh} found changed
+  local -x GIT_NO_REPLACE_OBJECTS=1
   [ -n "$LANE_COMMIT" ] || return 0
   found=$(git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) || found=
   changed=$(commit_changes "$top") || changed="Git cannot read the checkout's status or index"
-  [ "$found" = "$LANE_COMMIT" ] && [ -z "$changed" ] \
-    || fail "the checkout left the commit the lane started on, $LANE_COMMIT: HEAD names ${found:-no commit}${changed:+, and $changed}; the run's evidence is of no one commit"
+  [ "$found" != "$LANE_COMMIT" ] || [ -n "$changed" ] || return 0
+  rm -f -- "$EVIDENCE/commit.txt" || true
+  fail "the checkout left the commit the lane started on, $LANE_COMMIT: HEAD names ${found:-no commit}${changed:+, and $changed}; the run's evidence is of no one commit"
 }
 
 # pkg-config over the selected install's metadata alone.
