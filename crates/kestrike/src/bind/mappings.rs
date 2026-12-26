@@ -579,6 +579,13 @@ pub enum MappingsError {
     Boot,
 }
 
+/// [`Mappings::read_told_in`] distinguishes format mismatches from other read errors.
+#[derive(Debug)]
+pub(crate) enum Undecoded {
+    OtherFormat(String),
+    Fault(MappingsError),
+}
+
 /// The cause a record write carries when the entry it checked is another file than the one it wrote, or than the
 /// one its caller read, or, behind the publication of a write with a file read, no entry. The write
 /// reports it as the payload of its `io::Error`, so a caller tells these refusals from every other error of the
@@ -1769,6 +1776,32 @@ impl Mappings {
     pub(crate) fn read_digested(path: &Path) -> Result<(Self, String), MappingsError> {
         let bytes = Self::read_bytes(path, MAPPINGS_BYTES, |_| true).map_err(MappingsError::Io)?;
         Self::decoded(bytes)
+    }
+
+    pub(crate) fn read_told_in(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        path: &Path,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<Self, Undecoded> {
+        let bytes = Self::read_bytes_in(directory, name, MAPPINGS_BYTES, accept)
+            .map_err(|error| Undecoded::Fault(MappingsError::Io(error)))?;
+        let text = std::str::from_utf8(&bytes).unwrap_or_default();
+        let first = text.lines().next().unwrap_or_default();
+        let digits = first.strip_prefix("format=").map(str::as_bytes);
+        let found = match digits.map(canonical_number::<u32>) {
+            Some(Some(number)) => format!("format {number}"),
+            Some(None) => "a format line that names no number".to_owned(),
+            None => "no format line at its start".to_owned(),
+        };
+        let read = Self::decoded(bytes).map(|(record, _)| record);
+        read.map_err(|error| match error {
+            MappingsError::Version => Undecoded::OtherFormat(format!(
+                "mappings {}: {found}, this build reads {FORMAT}; release the binding with the build that wrote the record, then bind again with this build",
+                path.display()
+            )),
+            error => Undecoded::Fault(error),
+        })
     }
 
     /// `parsed` applies the parsing rules of [`read`](Self::read), including the conditions for `Version` and

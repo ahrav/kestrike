@@ -3011,7 +3011,7 @@ fn refused_runs_behind_a_receipt() {
         (
             "a mappings file that holds no mappings",
             |setup, _| fs::write(setup.state.join("mappings"), b"not a mappings record").unwrap(),
-            "mappings: ",
+            "mappings /",
             Beside::Nothing,
         ),
         (
@@ -4460,5 +4460,40 @@ fn a_mappings_file_of_another_user_or_one_any_user_can_write_is_refused_ahead_of
         fs::set_permissions(&named, fs::Permissions::from_mode(0o644)).unwrap();
         let taken = receipted(&host, &mut setup.lock, |_| Ok(()));
         assert!(taken.is_ok(), "{case}: the user's own file of mode 0644");
+    }
+}
+
+#[test]
+fn a_mappings_record_of_another_format_is_told_with_its_path_its_format_and_the_step() {
+    use super::bound::receipted;
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::Setup;
+    let mut setup = Setup::new();
+    let host = setup.host().clone();
+    mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+    let named = setup.state.join("mappings");
+    let whole = fs::read_to_string(&named).unwrap();
+    let rest = whole.strip_prefix("format=4\n");
+    let rest = rest.expect("premise: the build's format line leads the record");
+    let step =
+        "release the binding with the build that wrote the record, then bind again with this build";
+    let rows = [
+        ("format=3\n", "format 3"),
+        ("format=5\n", "format 5"),
+        ("", "no format line at its start"),
+        ("format=04\n", "a format line that names no number"),
+        ("format=3\r\n", "format 3"),
+    ];
+    for (first, found) in rows {
+        let text = format!("{first}{rest}");
+        fs::write(&named, &text).unwrap();
+        let refused = receipted(&host, &mut setup.lock, |_| Ok(())).map(drop);
+        let line = format!(
+            "mappings {}: {found}, this build reads 4; {step}",
+            named.display()
+        );
+        assert_eq!(refused, Err(line), "{first:?}");
+        assert_eq!(fs::read_to_string(&named).unwrap(), text, "{first:?}");
+        assert_eq!(store_files(&setup.state), None, "{first:?}: a soak store");
     }
 }

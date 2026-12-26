@@ -8,7 +8,7 @@
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::bind::{Host, Mappings, MappingsError, OwnerLock, PathFault, Trusted};
+use crate::bind::{Host, Mappings, OwnerLock, PathFault, Trusted, Undecoded};
 
 /// The rule of trust one step holds its directories, its records and the
 /// mappings file to: root and the step's user, each only where it differs
@@ -146,9 +146,9 @@ pub(crate) fn ruled_mappings(
     lock: &OwnerLock,
     named: &Path,
     trusted: Trusted,
-) -> Result<Result<Mappings, MappingsError>, String> {
+) -> Result<Result<Mappings, Undecoded>, String> {
     let mut ruled = None;
-    let mappings = lock.mappings_where(|entry| {
+    let mappings = lock.mappings_told(|entry| {
         #[cfg(test)]
         super::JUDGED.with_borrow_mut(|judged| judged.iter_mut().for_each(|judged| judged(entry)));
         let admits = owned(entry, trusted);

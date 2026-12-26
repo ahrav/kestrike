@@ -287,6 +287,7 @@ use super::env::{Environment, Reservation};
 use super::watchdog::Supervisor;
 use crate::bind::{
     HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, OwnerLock, Trusted,
+    Undecoded,
 };
 use crate::host::keys::PrincipalKeys;
 use crate::net::driver::INVALIDATED_INBOX;
@@ -2331,8 +2332,10 @@ pub(crate) fn admitted_on(
     // RECORDS: the mappings file chooses the devices, so it is held to the directories' rule of owner and mode, on the descriptor whose bytes are decoded: the rule judges the file the read opened, whatever file the entry names before or behind that open.
     let named = &words.mappings;
     let mappings = ruled_mappings(&lock, named, trusted)?;
-    let mappings =
-        mappings.map_err(|error| format!("the mappings: {named:?}: {}", file_fault(&error)))?;
+    let mappings = mappings.map_err(|unread| match unread {
+        Undecoded::OtherFormat(line) => line,
+        Undecoded::Fault(error) => format!("the mappings: {named:?}: {}", file_fault(&error)),
+    })?;
     // A CLIENT'S INVENTORY: the role is held here, on the mappings this start decoded, ahead of the guard, the first count and every stage.
     client_inventory(&mappings).map_err(|refused| format!("the mappings: {named:?}: {refused}"))?;
     let run = std::fs::read_to_string(RUN);
