@@ -1177,10 +1177,12 @@ fn an_interpreter_line_that_opens_a_comment_or_a_literal_below_it_is_a_fault_of_
                 "plain.rs",
                 b"#!/usr/bin/env tool // note\n#![cfg(any())]\n#[test]\nfn t() {}\n",
             ),
+            ("first.rs", b"#!/usr/bin/env tool\n#[test]\nfn t() {}\n"),
         ],
     );
     let source = scratch.0.join("lib.rs");
-    let root = LaneRoot::new("mod m;\nmod quoted;\nmod plain;\n", &scratch.0, &source);
+    let declared = "mod m;\nmod quoted;\nmod plain;\nmod first;\n";
+    let root = LaneRoot::new(declared, &scratch.0, &source);
     let words = "the file's interpreter line opens a comment or a literal that ends below it";
     let told_so = |fault: &Fault, module: &str| {
         let reason = told(fault).1;
@@ -1203,6 +1205,11 @@ fn an_interpreter_line_that_opens_a_comment_or_a_literal_below_it_is_a_fault_of_
     let compiled = both(|arch| root.lane_compiles("plain::t", arch, false));
     assert_eq!(compiled, (false, false));
     assert_eq!(both(|arch| root.lane_witness("plain", arch)), (None, None));
+    let compiled = both(|arch| root.lane_compiles("first::t", arch, false));
+    assert_eq!(compiled, (true, true));
+    let witness = Some("first::t".to_owned());
+    let found = both(|arch| root.lane_witness("first", arch));
+    assert_eq!(found, (witness.clone(), witness));
 }
 
 #[test]
