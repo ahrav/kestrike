@@ -19,6 +19,11 @@ const _: () = assert!(crate::storage::EXTENT_PAYLOAD.is_multiple_of(FRAGMENT_LEN
 /// The most backing buffers one fragment intersects, and so the whole response buffers a network read reserves while it holds one command; a read that reads ahead reserves one more per command ahead.
 pub const BUFFERS_PER_READ: u32 = 2;
 
+/// The GET records a volume's reads back at once: the lesser of its read operation records and its response buffers over one read's, [`BUFFERS_PER_READ`] and one for each of the `read_ahead` commands the volume reads ahead.
+pub(crate) fn read_backed(read_ops: u32, response_buffers: u32, read_ahead: u8) -> u32 {
+    read_ops.min(response_buffers / (BUFFERS_PER_READ + u32::from(read_ahead)))
+}
+
 /// The storage geometry a [`FragmentGeometry`] is checked against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GeometryInputs {

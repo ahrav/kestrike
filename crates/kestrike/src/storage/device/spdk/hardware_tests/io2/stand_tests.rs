@@ -15,7 +15,8 @@ use super::cell_form::{agreed, tenures};
 use super::stand::{ELSEWHERE, ELSEWHERE_NAMED, Held, TWO_ADMITTED, UNREAD, Volume, tenured};
 use super::tenure::{Stand, admitted, captured, held_form, held_path, identity, numbers_of};
 use super::tenure_tests::{
-    Dir, FIRST_US, Restored, STEP_US, Swap, TAPE, entries, furnished, plan, swapped, zeroed,
+    Dir, FIRST_US, Restored, STEP_US, Swap, TAPE, block_commented, doubled, entries,
+    form_functions, furnished, plan, swapped, zeroed,
 };
 use crate::native::Environment;
 use crate::storage::BufferArena;
@@ -382,31 +383,86 @@ fn a_tenure_whose_values_state_another_admitted_directory_is_refused_ahead_of_it
     );
 }
 
-/// The two forms of the file that holds the module's calls of the cell's changed items hold the same functions with the same signatures, and neither is selected by a `cfg`: the form for this tree's cell, which this build compiles, and the form for the start commit's cell, which no build of this tree compiles and the recipe of the baseline's executor copies over the first.
+/// `cell_form.rs` and `cell_form.start.rs` must expose identical sequences of unconditional `pub(super)` function signatures. Each parsed top-level function contributes one entry, preserving duplicates.
 #[test]
 fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signatures() {
-    fn signatures(source: &str) -> Vec<String> {
-        let (mut rest, mut found) = (source, Vec::new());
-        while let Some(at) = rest.find("\npub(super) fn ") {
-            let item = &rest[at + 1..];
-            let end = item.find(" {\n").expect("a function's body");
-            let words: Vec<&str> = item[..end].split_whitespace().collect();
-            found.push(words.join(" "));
-            rest = &item[end..];
-        }
-        found
-    }
     let forms = [
         include_str!("cell_form.rs"),
         include_str!("cell_form.start.rs"),
     ];
-    let [head, start] = forms.map(signatures);
+    let [head, start] =
+        forms.map(|form| form_functions(form).unwrap_or_else(|why| panic!("{why}")));
     assert!(!head.is_empty(), "premise: the file holds a function");
     assert_eq!(head, start);
-    for form in forms {
-        assert!(!form.contains("#[cfg") && !form.contains("cfg!("));
-        let items = form.matches("\nfn ").count() + form.matches("\npub(crate) fn ").count();
-        assert_eq!(items, 0, "each function is the module's own");
+    let [compiled, start] = forms;
+    let commented = form_functions(&block_commented(start, "guarded")).unwrap();
+    let doubled = form_functions(&doubled(start, "guarded")).unwrap();
+    let named =
+        |found: &[(String, String)]| found.iter().filter(|(name, _)| name == "guarded").count();
+    assert_eq!(
+        (named(&head), named(&commented), named(&doubled)),
+        (1, 0, 2)
+    );
+    assert_ne!(form_functions(compiled).unwrap(), commented);
+    let plain = "pub(super) fn guarded(count: u32) -> u32 {\n    count\n}\n";
+    let noted = concat!(
+        "pub(super) fn guarded(\n    // the units of one run\n",
+        "    count: u32, /* at most the run */\n) -> u32 {\n    count\n}\n"
+    );
+    let [plain, noted] = [plain, noted].map(|form| form_functions(form).unwrap());
+    assert_eq!(noted, plain, "comments inside a signature");
+    let wider = "pub(super) fn guarded(count: u64) -> u32 {\n    count as u32\n}\n";
+    assert_ne!(form_functions(wider).unwrap(), plain, "another type");
+    for (single, bare) in [
+        (
+            "pub(super) fn guarded(count: (u32,)) -> u32 {\n    count.0\n}\n",
+            "pub(super) fn guarded(count: (u32)) -> u32 {\n    count\n}\n",
+        ),
+        (
+            "pub(super) fn guarded(count: u32) -> (u32,) {\n    (count,)\n}\n",
+            "pub(super) fn guarded(count: u32) -> (u32) {\n    count\n}\n",
+        ),
+    ] {
+        let [single, bare] = [single, bare].map(|form| form_functions(form).unwrap());
+        assert_ne!(single, bare, "a one-element tuple and its element's type");
+    }
+    for (form, refused) in [
+        (
+            "#[cfg(test)]\npub(super) fn guarded() {}\n",
+            "the form selects by an attribute `cfg`",
+        ),
+        (
+            "pub(super) fn guarded() -> bool {\n    cfg!(test)\n}\n",
+            "the form selects by a macro `cfg!`",
+        ),
+        (
+            "fn guarded() {}\n",
+            "guarded: a function other than `pub(super)`",
+        ),
+        (
+            "pub(crate) fn guarded() {}\n",
+            "guarded: a function other than `pub(super)`",
+        ),
+        ("pub(super) fn guarded( {}\n", "the form does not parse"),
+        (
+            "pub(super) fn guarded() -> bool {\n    core::cfg!(test)\n}\n",
+            "the form selects by a macro `cfg!`",
+        ),
+        (
+            "pub(super) fn guarded() {\n    assert!(matches!(cfg!(test), true));\n}\n",
+            "the form selects by a macro `cfg!`",
+        ),
+        (
+            "macro_rules! chosen {\n    () => {\n        #[cfg(test)]\n        fn kept() {}\n    };\n}\npub(super) fn guarded() {}\n",
+            "the form selects by an attribute `cfg`",
+        ),
+        (
+            "pub(super) fn guarded() {\n    chosen! { #![cfg_attr(test, allow(unused))] }\n}\n",
+            "the form selects by an attribute `cfg`",
+        ),
+    ] {
+        let why = form_functions(form).expect_err(form);
+        assert!(why.starts_with(refused), "{form}: {why}");
     }
 }
 

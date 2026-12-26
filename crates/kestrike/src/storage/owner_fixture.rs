@@ -14,7 +14,7 @@ use super::record::{Crc32c, ExtentPosition, RecordIdentity, encode_header, frami
 use super::remove::{InvalidateError, Invalidation};
 use super::volume_fixture::arena_with;
 pub(crate) use super::writable::INTERPOSE_BEFORE_REVALIDATION;
-pub(crate) use super::writable_tests::{reserve, reserve_at, try_reserve_at};
+pub(crate) use super::writable_tests::{reserve, reserve_at, try_reserve_at, try_reserve_version};
 use crate::index::IndexConfig;
 use crate::index::Key;
 use crate::index::{Bucket, Identity};
@@ -99,17 +99,31 @@ pub(crate) fn sequence_storage_with_body(body_cap: usize, shape: Shape) -> Stora
     sequence_storage_for_puts(body_cap, shape, (4, PUTS, PUTS as usize))
 }
 
-/// [`sequence_storage_with_body`] with `read_ops` read records. The single index shard holds `fills` fill records. `low_units` covers `puts` largest-object promises, one per permitted PUT.
+/// [`sequence_storage_with_body`] with `read_ops` read records. The single index shard holds `fills` fill records. `low_units` covers `puts` largest-object promises, one per permitted PUT. Fills past the eight whose two lease credits each the fixture's lease limit holds raise that limit to two credits a fill and one a read record.
 pub(crate) fn sequence_storage_for_puts(
     body_cap: usize,
     shape: Shape,
+    limits: (u32, u32, usize),
+) -> Storage<TestPlatform> {
+    sequence_storage_retiring(body_cap, shape, limits, (2, 1))
+}
+
+/// `charges` counts largest-object charges in the retired allowance; `units` adds individual storage units.
+pub(crate) fn sequence_storage_retiring(
+    body_cap: usize,
+    shape: Shape,
     (read_ops, puts, fills): (u32, u32, usize),
+    (charges, units): (u64, u64),
 ) -> Storage<TestPlatform> {
     let mut config = sequence_config_reading(64, shape, read_ops);
     config.body_cap = body_cap;
+    if fills > config.lease_limit / 2 {
+        config.lease_limit = 2 * fills + read_ops as usize;
+    }
     config.volume.maintenance = None;
     let largest = largest_charge(&config);
-    config.volume.maintenance = Some(floor_marks(&config, puts, largest));
+    let allowance = charges * largest + units;
+    config.volume.maintenance = Some(floor_marks(&config, puts, allowance));
     sharded(
         &config,
         super::publish_tests::BATCH_MAX,
@@ -183,6 +197,29 @@ pub(crate) fn storage_shaped_as(shape: Shape, chunk_len: u32) -> Storage<TestPla
         4,
         shape,
     )
+}
+
+/// A storage on the attach shape `attach` whose largest object is one whole extent: the shape's read operations, read
+/// commands, read-ahead, metadata commands and write join, over [`FIXTURE`]'s slots and the payload units of eight
+/// of the shape's buffers, room for eight whole extents. Its caps admit a body of up to one extent's payload and
+/// metadata of zero bytes, and its `low_units` is the structural floor of [`PUTS`] promises.
+pub(crate) fn storage_of_extents(attach: super::AttachShape) -> Storage<TestPlatform> {
+    let extent = attach.buffer_bytes as usize / IO_UNIT;
+    let units = 8 * extent;
+    let mut volume = crate::storage::test_volume(units * IO_UNIT, FIXTURE.slots);
+    (volume.read_ops, volume.read_commands) = (attach.read_ops, attach.read_commands);
+    (volume.read_ahead, volume.metadata_commands) = (attach.read_ahead, attach.metadata_commands);
+    volume.write_join = attach.write_join;
+    volume.alloc_search_words = work_bound(units as u64, FIXTURE.slots, extent as u64);
+    let mut config = StorageConfig {
+        body_cap: super::EXTENT_PAYLOAD as usize,
+        metadata_cap: Some(0),
+        volume,
+        ..storage_config(FIXTURE.slots)
+    };
+    let largest = largest_charge(&config);
+    config.volume.maintenance = Some(floor_marks(&config, PUTS, largest));
+    indexed(&config, super::publish_tests::BATCH_MAX, FIXTURE.slots)
 }
 
 /// [`storage_shaped_as`] over a metadata prefix of [`PREFIX_UNITS`] units, which holds a records layout of three
@@ -413,6 +450,26 @@ pub(crate) fn storage_for_puts(read_ops: u32, puts: u32) -> Storage<TestPlatform
         super::publish_tests::BATCH_MAX,
         &[FIXTURE.slots],
         &[puts as usize],
+    )
+}
+
+pub(crate) fn storage_joining(write_join: u32) -> Storage<TestPlatform> {
+    storage_joining_filling(write_join, FIXTURE, PUTS as usize)
+}
+
+pub(crate) fn storage_joining_filling(
+    write_join: u32,
+    shape: Shape,
+    fills: usize,
+) -> Storage<TestPlatform> {
+    let mut config = sized_config((8, CHUNK_LEN, 0, 64), 4, shape);
+    config.lease_limit = config.lease_limit.max(2 * fills);
+    config.volume.write_join = write_join;
+    sharded(
+        &config,
+        super::publish_tests::BATCH_MAX,
+        &[shape.slots],
+        &[fills],
     )
 }
 
@@ -995,12 +1052,12 @@ pub(crate) fn reseal(
     control.write_device(start, &bytes[..layout.header_bytes()]);
 }
 
-/// Reads `key`'s object through `device` and keeps its first verified chunk, which holds one read-response buffer while it lives.
+/// Reads `key`'s object through `device` and keeps its first verified chunk, which holds one read-response buffer while it lives, beside the read's handle. A read of several commands then waits for a grant of its second.
 pub(crate) fn held_chunk<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     device: &mut Device<'s, 'a>,
     key: &Key,
-) -> super::ValidatedChunk<'a> {
+) -> (super::ReadOp, super::ValidatedChunk<'a>) {
     let mut reader = storage.register().expect("a registration");
     let lease = reader
         .lookup(key, TRIES, &mut budget())
@@ -1019,7 +1076,7 @@ pub(crate) fn held_chunk<'s, 'a>(
             }
         }
     }
-    held.expect("a chunk")
+    (op, held.expect("a chunk"))
 }
 
 /// A storage over `platform` whose one index shard holds `keys` visible keys and whose volume holds `slots` object slots, so a test can fill the index before the volume.
@@ -1191,6 +1248,29 @@ fn holds_run(free: &[(u64, u64)], (start, len): (u64, u32)) -> bool {
     free.iter().any(|&(at, run)| at <= start && end <= at + run)
 }
 
+/// `write_holds` reads the `(start, len)` pairs and the held-unit count under one pool lock, preserving `holds()`
+/// iteration order.
+pub(crate) fn write_holds(storage: &Storage<TestPlatform>) -> (Vec<(u64, u64)>, u64) {
+    let pool = storage.live_pool().expect("a live storage");
+    let mut access = pool.lock().expect("the pool gate");
+    let mut tables = access.tables();
+    let extents = tables.extents();
+    let holds = (extents.holds().iter())
+        .map(|held| (held.start, held.len))
+        .collect();
+    let units = extents.held_units();
+    access.release();
+    (holds, units)
+}
+
+/// The recorded hold count reaches `HOLD_LIMIT` even when the hold set contains fewer entries.
+pub(crate) fn fill_holds(storage: &Storage<TestPlatform>, count: usize) {
+    let pool = storage.live_pool().expect("a live storage");
+    let mut access = pool.lock().expect("the pool gate");
+    access.tables().extents().plant_hold_count(count as u64);
+    access.release();
+}
+
 /// The units the one-extent member `id` holds: its extent's first unit and its unit count, read under one pool hold.
 pub(crate) fn held_units(storage: &Storage<TestPlatform>, id: AllocationId) -> (u64, u32) {
     let pool = storage.live_pool().expect("a live storage");
@@ -1207,6 +1287,10 @@ pub(crate) fn held_pair(storage: &Storage<TestPlatform>, slot: usize) -> (u64, u
     let pair = access.tables().expiry(slot);
     access.release();
     (pair.deadline_ns, pair.lifetime_ms)
+}
+
+pub(crate) fn clock_width(storage: &Storage<TestPlatform>) -> u64 {
+    storage.clock.max_uncertainty_ns
 }
 
 /// What [`Recovery::deadline`](super::portable::recovery::Recovery::deadline) and

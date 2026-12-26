@@ -408,12 +408,13 @@ fn check_witnesses(
     Ok(witnesses)
 }
 
-/// The targets a crate names as `unit_tests` build its unit tests from one module tree, each test in
-/// exactly one target. Two targets that list the same test run it twice.
+/// `check_one_target` refuses a test that two `unit_tests` targets of one crate list, unless each of
+/// those targets also lists it in `ignored`.
 fn check_one_target(
     ordinary: &Object,
     crates: &[Text],
     listing: &Targets,
+    ignored: &Targets,
     report: &Object,
 ) -> Result<(), Reported> {
     for name in crates {
@@ -430,7 +431,17 @@ fn check_one_target(
                 seen.entry(test).or_default().push(target);
             }
         }
-        let shared: Vec<_> = seen.iter().filter(|(_, by)| by.len() > 1).collect();
+        let idle = |test: &Text, by: &[&Text]| {
+            by.iter().all(|target| {
+                ignored
+                    .names(target)
+                    .is_some_and(|names| names.contains(test))
+            })
+        };
+        let shared: Vec<_> = seen
+            .iter()
+            .filter(|(test, by)| by.len() > 1 && !idle(test, by))
+            .collect();
         if let Some((test, by)) = shared.first() {
             let found = text!(shared.len(), " unit tests of ", name);
             let first = text!(test, " by ", list(by.iter().copied()));
@@ -491,8 +502,8 @@ fn built<'a>(
 /// lacks and for `targets` the crates do not declare; with [`ZERO_SELECTION`] when `--list` lists zero
 /// tests; with [`INVENTORY_MISMATCH`] for a declared target the listing lacks, a listed target outside
 /// the declared ones and an `--ignored` target the listing lacks; with [`TOOL_FAILURE`] for a listed
-/// target the `--ignored` listing lacks; with [`INVENTORY_MISMATCH`] for a test that two `unit_tests`
-/// targets of a crate list; target by target in listing order, with [`INVENTORY_MISMATCH`] for a listed
+/// target the `--ignored` listing lacks;
+/// target by target in listing order, with [`INVENTORY_MISMATCH`] for a listed
 /// test of a module unbuilt for `arch` and for ignores that disagree with the declared ones; with
 /// [`ZERO_SELECTION`] when the listed tests are all ignored; and, target by target in sorted order,
 /// with [`INVENTORY_MISMATCH`] for a required module without a runnable test and for a required control
@@ -569,7 +580,7 @@ pub fn judge_ordinary(
         }
     }
     check_ignored_capture(&listing, &ignored, &report)?;
-    check_one_target(ordinary, crates, &listing, &report)?;
+    check_one_target(ordinary, crates, &listing, &ignored, &report)?;
     let mut witnesses: BTreeMap<&Text, Witnesses<'_>> = BTreeMap::new();
     let mut identities = Identities::new();
     let (mut listed_tests, mut ignored_tests) = (0usize, 0usize);

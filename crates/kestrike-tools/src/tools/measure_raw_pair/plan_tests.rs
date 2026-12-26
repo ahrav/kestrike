@@ -6,7 +6,7 @@ use crate::tools::measure_raw_pair::raw::tests::workload;
 
 /// The workload whose plan and tape the cache crate's raw cases pin in their own fixtures.
 pub(crate) const SMALL: &str = r#"{
- "kind": "io2",
+ "kind": "io2-served",
  "inputs": [],
  "sizes": {
   "object_bytes": [8192, 15743, 241011, 8076],
@@ -40,7 +40,7 @@ raw_flush false
     assert_eq!(text(&small), expected);
     assert_eq!(
         small.sha256(),
-        "7cd2d8c110261125ac8ec3a340dcc12fca6ec9ec5b0f0d93872228d0a3903759"
+        "af8cd29b68a598848d9e3ed496b0a72b5037732450f1092fc53af75c2bdaf7c8"
     );
     let plan = text(&workload());
     let lines: Vec<&str> = plan.lines().collect();

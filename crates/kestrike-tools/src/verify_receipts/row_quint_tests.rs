@@ -24,10 +24,11 @@ use super::super::pointer_links::{Judge, Selection};
 use super::super::pointer_sides::Tree;
 use super::super::quint_cases::Runner;
 use super::super::quint_cases_tests::{case, listing, start, starts};
+use super::super::quint_declaration::QuintDeclaration;
 use super::super::row::{Arm, Mutant, Run, verdict};
 use super::super::row_copy::Scratch as Worktree;
 use super::super::row_copy_tests::Temporary;
-use super::super::row_receipt::{Outcome, Receipt, placed_by, written};
+use super::super::row_receipt::{Outcome, Receipt, identity, placed_by, written};
 use super::super::row_workspace::Workspace;
 use super::{Quint, rejection};
 use crate::environ::{self, Environ};
@@ -139,6 +140,7 @@ fn checkout(top: &Path, quint: Runner) -> Checkout<'_> {
     Checkout {
         top,
         quint,
+        declaration: QuintDeclaration::new(top),
         catalog: catalog(),
         inventory: Value::Null,
         fuzz: Vec::new(),
@@ -923,8 +925,9 @@ fn a_first_shard_mismatch_runs_from_credit_s_refusals_to_a_written_receipt() {
             ("executed", "[]"),
         ],
     );
-    let (records, refusals) = credited(&world, ("quint", None), &receipt, None, &Cell::new(0))
-        .expect("credit judges the receipt");
+    let (records, refusals) =
+        credited(&world, ("quint", None), &receipt, None, &Cell::new(0), true)
+            .expect("credit judges the receipt");
     let codes: Vec<(&str, String)> = refusals
         .iter()
         .map(|refused| (refused.code, json::line(&refused.record)))
@@ -974,7 +977,7 @@ fn a_first_shard_mismatch_runs_from_credit_s_refusals_to_a_written_receipt() {
     let place = scratch.0.join("r.json");
     // Each directory above the place is read as the caller's alone, whoever owns the temporary
     // directory of the host the case runs on.
-    let place = placed_by(&place, &[], &|_| Ok(Vec::new()));
+    let place = placed_by(&place, &[], &|_| Ok(Vec::new()), identity);
     let place = place.map_err(said).expect("the place");
     let written = written(
         &place,

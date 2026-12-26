@@ -238,6 +238,39 @@ pub(crate) fn membership(
     storage.pool().capture_membership_guard()
 }
 
+pub(crate) fn joined(volume: &mut crate::storage::VolumeConfig, join: u32) -> Result<(), String> {
+    volume.write_join = join;
+    Ok(())
+}
+
+pub(crate) fn joins(join: u32) -> bool {
+    let _ = join;
+    true
+}
+
+pub(crate) fn checkpoint_run<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, P, D>,
+) -> u32 {
+    volume.checkpoint_run()
+}
+
+pub(crate) fn stage_run<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, P, D>,
+    possible: &crate::storage::checkpoint::PossiblyNamed,
+    stage: &mut crate::storage::checkpoint::StagedCheckpoint,
+    (unit, count): (u32, u32),
+) -> Result<(), crate::storage::UnitRefused> {
+    volume.stage_unit_run(possible, stage, (unit, count))
+}
+
+pub(crate) fn run_written(slot: u32, unit: u32, count: u32) -> crate::storage::UnitDone {
+    crate::storage::UnitDone::Written { slot, unit, count }
+}
+
+pub(crate) fn payload_written(report: &crate::storage::VolumeReport) -> (u64, u64) {
+    (report.writes_submitted, report.write_members)
+}
+
 #[cfg(test)]
 mod verdict_tests {
     use super::super::ops::{Op, Outcome};
@@ -809,6 +842,20 @@ pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
     mappings_serial(state, exercised)
 }
 
+pub(crate) fn attached_volume(state: &Path) -> Result<Option<String>, String> {
+    let mut volume = None;
+    let read = mappings_serial(state, |mappings| {
+        let serial = exercised(mappings)?;
+        let nvme = volume_alone(mappings)?;
+        let reach = bind::identity_reach(nvme.kind, nvme.pci);
+        let attached = reach == crate::failover::records::Reach::Attached;
+        volume = attached.then(|| nvme.volume.clone());
+        Ok(serial)
+    })?;
+    read.ok_or("the mappings record: none stands")?;
+    Ok(volume)
+}
+
 fn parsed(text: &str) -> Result<Mappings, MappingsError> {
     Mappings::parsed(text)
 }
@@ -912,8 +959,64 @@ fn record_discarded(lock: &OwnerLock) -> io::Result<()> {
     Mappings::discard_in(lock.0.directory(), bind::MAPPINGS_NAME.as_ref())
 }
 
-pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
-    bind::fixture::spawn_quiet()
+pub(crate) fn state_admitted(lock: &OwnerLock) -> Result<(), String> {
+    (lock.0.check_authority_directory())
+        .map(drop)
+        .map_err(|error| format!("{error:?}"))
+}
+
+#[cfg(test)]
+pub(crate) fn scratch_base(base: PathBuf) -> PathBuf {
+    bind::fixture::disk_base(base)
+}
+
+#[cfg(test)]
+pub(crate) type Roots = bind::authority_tests::Roots;
+
+#[cfg(test)]
+pub(crate) fn volatile_at(root: PathBuf) -> Roots {
+    Roots::named(vec![root])
+}
+
+#[cfg(test)]
+pub(crate) type Typed = bind::authority_tests::Typed;
+
+#[cfg(test)]
+pub(crate) fn typed_as(dir: &Path, answer: Result<libc::c_long, i32>) -> Typed {
+    Typed::new(dir, answer)
+}
+
+/// [`spawn_quiet`] is the one constructor of a `Quiet`, so a borrow of one shows that its lender holds the spawn guard.
+pub(crate) struct Quiet {
+    _spawn_guard: MutexGuard<'static, u32>,
+}
+
+/// The returned `Quiet` holds the spawn guard until drop. Drop it before calling another function that acquires the guard.
+#[must_use = "the spawn guard ends where this value drops"]
+pub(crate) fn spawn_quiet() -> Quiet {
+    Quiet {
+        _spawn_guard: bind::fixture::spawn_quiet(),
+    }
+}
+
+/// The `Quiet` borrow keeps the spawn guard live throughout `command.spawn()`.
+pub(crate) fn spawned(
+    _quiet: &mut Quiet,
+    command: &mut std::process::Command,
+) -> io::Result<std::process::Child> {
+    command.spawn()
+}
+
+/// The `Quiet` borrow keeps the spawn guard live throughout `libc::unshare(flags)`.
+///
+/// # Safety
+///
+/// On success with `CLONE_FILES`, the calling thread uses a private descriptor table. The same descriptor number can then identify different open files on different threads. Owners and borrowers must use each descriptor in the table containing its entry; owners must close it in that table. The caller is responsible for the effect of every other flag in `flags` on the calling thread.
+#[cfg(test)]
+#[must_use = "a result other than 0 is a refused call"]
+pub(crate) unsafe fn unshared(_quiet: &mut Quiet, flags: libc::c_int) -> libc::c_int {
+    // SAFETY: The caller's contract covers the effect of `flags` on this thread.
+    unsafe { libc::unshare(flags) }
 }
 
 /// The measure command's kinds accept a stated serial or a volume ID as a device serial.
@@ -1607,6 +1710,12 @@ impl Record {
         Some(Self(other))
     }
 
+    pub(crate) fn of_one_host(&self) -> Option<Self> {
+        let mut other = self.0.clone();
+        other.nvme.as_mut()?.kind = DeviceKind::Hdd;
+        Some(Self(other))
+    }
+
     pub(crate) fn restated(&self, serial: &str) -> Option<Self> {
         let mut other = self.0.clone();
         other.nvme.as_mut()?.serial = serial.to_owned();
@@ -1671,6 +1780,46 @@ pub(crate) fn volume_on(
     slots: usize,
 ) -> crate::storage::VolumeConfig {
     crate::storage::test_volume_on(cpus, payload, units, slots)
+}
+
+pub(crate) fn warm_reads_peak<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, P, D>,
+) -> Option<u32> {
+    Some(volume.recovery_report().warm_reads_peak)
+}
+
+pub(crate) const WAITS: &str = "Recovery::Waits";
+
+pub(crate) fn ended_code(ended: crate::failover::report::Ended) -> String {
+    format!("Exit::{ended:?}")
+}
+
+struct Written<'c, C>(&'c C);
+
+impl<C: crate::storage::Coded> std::fmt::Display for Written<'_, C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.write_code(f)
+    }
+}
+
+pub(crate) fn retire_code(check: &impl crate::storage::Coded) -> String {
+    let text = Written(check).to_string();
+    let name = text.split(' ').next().unwrap_or_default();
+    let retire = ended_code(crate::failover::report::Ended::Retire);
+    format!("{retire} {name}")
+}
+
+pub(crate) fn gated_returned(code: &str) -> bool {
+    use crate::failover::evidence::NotSole;
+    use crate::failover::report::Ended;
+    use crate::failover::restart::Check;
+    use crate::storage::{MetadataOutcome, OpenReason};
+    let holding = Check::NotHolding(NotSole::ForeignHolder);
+    let stale = OpenReason::Metadata(MetadataOutcome::StaleSession);
+    code == WAITS
+        || code == ended_code(Ended::Retired)
+        || code == retire_code(&holding)
+        || code == stale.to_string()
 }
 
 #[cfg(test)]
@@ -1778,4 +1927,127 @@ pub(crate) fn session_at(generation: u64, attempts: u32) -> crate::storage::reco
     let read = (client.read::<ShardRecord>(Key::Shard(shard))).expect("the record reads");
     let bumped = client.bump(&read).expect("the bump is acknowledged");
     Session::activate(bumped).expect("the bump activates a session")
+}
+
+#[cfg(test)]
+type Stepped = Result<(super::replace::Held, super::replace::Held), super::replace::Unsuperseded>;
+
+#[cfg(test)]
+fn shard_stepped(
+    lock: &bind::OwnerLock,
+    step: Option<(&str, super::replace::Admit<'_>)>,
+) -> Stepped {
+    use super::replace::Unsuperseded;
+    let given = (lock, step);
+    let lacking = match given.1 {
+        Some((volume, _)) => format!("this tree's store holds no successor step for {volume}"),
+        None => "this tree's store holds no single-reach record".to_owned(),
+    };
+    let stepped: Cell<Stepped> = Cell::new(Err(Unsuperseded::Refused(lacking)));
+    head_form! {
+        fn stepped_over(
+            lock: &bind::OwnerLock,
+            step: Option<(&str, super::replace::Admit<'_>)>,
+        ) -> Stepped {
+            use super::replace::Held;
+            use crate::failover::loss::Evidence;
+            use crate::failover::reconcile::{Reconciler, Successor, Supersession};
+            use crate::failover::records::{LabelState, Layout, MIN_ERA, ShardRecord, VolumeId};
+            use crate::failover::retire::Target;
+            use crate::net::ownership::ShardGeneration;
+            use crate::storage::MetadataOutcome;
+            use crate::storage::store::Key;
+            let refused = Unsuperseded::Refused;
+            let (mut client, (shard, host, _)) = crate::soak::gated_client(lock).map_err(refused)?;
+            let held = |record: &ShardRecord| Held {
+                generation: record.generation.get(),
+                owner: record.owner.get(),
+                attempts: record.attempts,
+                active: record.active.as_str().to_owned(),
+                own: record.owner == host,
+                single: record.reach != Reach::Shared,
+                label: (record.label)
+                    .filter(|label| label.state == LabelState::Committed)
+                    .map(|label| label.id.bytes().iter().map(|byte| format!("{byte:02x}")).collect()),
+            };
+            let read = client
+                .read::<ShardRecord>(Key::Shard(shard))
+                .map_err(|error| refused(format!("soak store: {error:?}")))?;
+            let record = *read.value();
+            let before = held(&record);
+            let Some((volume, admit)) = step else {
+                return Ok((before.clone(), before));
+            };
+            let (generation, attempts, code) = admit(&before).map_err(refused)?;
+            let blank = MetadataOutcome::BlankDevice;
+            let outcome = (super::owner::label(&blank) == code).then_some(blank);
+            let reported = ShardGeneration::new(generation).map(|generation| Target {
+                generation,
+                owner: record.owner,
+                attempts,
+            });
+            let evidence = outcome
+                .zip(reported)
+                .and_then(|(outcome, tenure)| Evidence::opened(outcome, record.label, tenure))
+                .ok_or_else(|| refused(format!("the report {code} of generation {generation} is no loss")))?;
+            let next = record.generation.get().checked_add(1);
+            let successor = (next.and_then(ShardGeneration::new))
+                .zip(VolumeId::new(volume))
+                .map(|(generation, volume)| Successor {
+                    generation,
+                    volume,
+                    host: record.owner,
+                    layout: Layout {
+                        units: 24,
+                        slots: 3,
+                        slot_units: 2,
+                        entries: 1,
+                    },
+                    era: MIN_ERA,
+                })
+                .ok_or_else(|| refused("the successor's generation or volume name".to_owned()))?;
+            let mut step = Reconciler::new(client);
+            match step.supersede(shard, evidence, successor) {
+                Ok(Supersession::Started(_)) => {}
+                Ok(Supersession::Retained) => {
+                    let retained = "the store's step retains the tenure its shard record names (Retained)";
+                    return Err(refused(retained.to_owned()));
+                }
+                Err(error) => {
+                    let failed = format!("the store's step: {error:?}; its writes may stand");
+                    return Err(Unsuperseded::Failed(failed));
+                }
+            }
+            let after = step
+                .read::<ShardRecord>(Key::Shard(shard))
+                .map(|read| held(read.value()))
+                .map_err(|error| Unsuperseded::Failed(format!("soak store: {error:?}")))?;
+            match after.active == volume && Some(after.generation) == next && after.attempts == 0 {
+                true => Ok((before, after)),
+                false => Err(Unsuperseded::Failed(format!(
+                    "the shard record behind the store's step does not name the successor: {after:?}"
+                ))),
+            }
+        }
+        stepped.set(stepped_over(given.0, given.1));
+    }
+    stepped.into_inner()
+}
+
+#[cfg(test)]
+pub(crate) fn shard_held(lock: &bind::OwnerLock) -> Result<super::replace::Held, String> {
+    use super::replace::Unsuperseded;
+    match shard_stepped(lock, None) {
+        Ok((held, _)) => Ok(held),
+        Err(Unsuperseded::Refused(why) | Unsuperseded::Failed(why)) => Err(why),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn superseded(
+    lock: &bind::OwnerLock,
+    volume: &str,
+    admit: super::replace::Admit<'_>,
+) -> Stepped {
+    shard_stepped(lock, Some((volume, admit)))
 }

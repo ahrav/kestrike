@@ -1294,6 +1294,175 @@ fn a_status_without_counts_lists_none_of_its_lines() {
 }
 
 #[test]
+fn a_root_prints_its_confirmed_count_and_the_lines_it_has_not_confirmed() {
+    let one = build('1');
+    let (a, b) = (name('a', "a"), name('b', "b"));
+    let lines = |campaign: &str| -> String {
+        (1..=3)
+            .map(|run| line(campaign, &one, "p", run, "k"))
+            .collect()
+    };
+    let counted = |letter: char, confirmed: Option<Value>| {
+        let mut status = status(letter, &letter.to_string(), &one, 10, 9);
+        status["sweep_status"]["profiles"]["p"]["suspect_keys"] = json!({"k": 3});
+        if let Some(confirmed) = confirmed {
+            status["confirmed"] = confirmed;
+        }
+        status
+    };
+    let read = |confirmed: Option<Value>, list: &str| {
+        let (code, report) = fold([&root(counted('a', confirmed), list)], None, NOW);
+        let row = &report["roots"][&a];
+        (
+            code,
+            row["confirmed"].clone(),
+            row["unconfirmed"].clone(),
+            report["builds"][&one]["unconfirmed"].clone(),
+            flags(&report),
+        )
+    };
+    let unflagged = Vec::new();
+    for (confirmed, shown, left) in [
+        (Some(json!(0)), json!(0), json!(3)),
+        (Some(json!(2)), json!(2), json!(1)),
+        (Some(json!(3)), json!(3), json!(0)),
+        (Some(json!(4)), json!(4), json!("unknown")),
+        (None, json!("unknown"), json!("unknown")),
+    ] {
+        assert_eq!(
+            read(confirmed.clone(), &lines(&a)),
+            (0, shown, left.clone(), left, unflagged.clone()),
+            "confirmed {confirmed:?} beside three complete lines raises no flag"
+        );
+    }
+    for mistyped in [json!("2"), json!(-1), json!(1.5), Value::Null] {
+        let (code, shown, left, _, raised) = read(Some(mistyped.clone()), &lines(&a));
+        assert_eq!(
+            (code, shown, left, raised),
+            (
+                1,
+                json!("unknown"),
+                json!("unknown"),
+                vec![on(&a, "missing")]
+            ),
+            "{mistyped}"
+        );
+    }
+    let torn = lines(&a) + "{\"torn\":";
+    let (_, _, left, _, _) = read(Some(json!(1)), &torn);
+    assert_eq!(left, 2, "a record without its newline is no complete line");
+    let (_, _, left, _, _) = read(Some(json!(0)), "x\ny\n");
+    assert_eq!(left, 2, "a line that does not parse is a complete line");
+    let mut bare = counted('a', Some(json!(1)));
+    bare["sweep_status"]
+        .as_object_mut()
+        .expect("an object")
+        .remove("counts");
+    let (_, report) = fold([&root(bare, &lines(&a))], None, NOW);
+    assert_eq!(
+        report["roots"][&a]["unconfirmed"], 2,
+        "a status without counts lists no line and still counts them"
+    );
+    let mut unlisted = root(counted('a', Some(json!(0))), "");
+    unlisted.payload = Some(Payload {
+        suspects: Object::Absent,
+        findings: parse(&Object::Read(crate::snapshot::NO_FINDINGS.into())),
+    });
+    let (_, report) = fold([&unlisted], None, NOW);
+    assert_eq!(report["roots"][&a]["unconfirmed"], "unknown");
+    let roots = [
+        root(counted('a', Some(json!(0))), &lines(&a)),
+        root(counted('b', Some(json!(2))), &lines(&b)),
+    ];
+    let (code, report) = fold(&roots, None, NOW);
+    assert_eq!(
+        (code, &report["builds"][&one]["unconfirmed"]),
+        (0, &json!(4)),
+        "the build sums its roots"
+    );
+    let roots = [
+        root(counted('a', None), &lines(&a)),
+        root(counted('b', Some(json!(2))), &lines(&b)),
+    ];
+    let (code, report) = fold(&roots, None, NOW);
+    assert_eq!(
+        (code, &report["builds"][&one]["unconfirmed"]),
+        (0, &json!("unknown")),
+        "a root of the earlier envelope raises no flag and leaves the build's sum unknown"
+    );
+}
+
+#[test]
+fn a_build_prints_the_one_commit_its_roots_name() {
+    let one = build('1');
+    let (a, b) = (name('a', "a"), name('b', "b"));
+    let (short, long) = ("c".repeat(40), "d".repeat(64));
+    let named = |letter: char, commit: Option<Value>| {
+        let mut status = status(letter, &letter.to_string(), &one, 10, 9);
+        if let Some(commit) = commit {
+            status["commit"] = commit;
+        }
+        root(status, "")
+    };
+    let read = |first: Option<Value>, second: Option<Value>| {
+        let roots = [named('a', first), named('b', second)];
+        let forward = fold(&roots, None, NOW);
+        let backward = fold(roots.iter().rev(), None, NOW);
+        assert_eq!(forward, backward, "under either order of the roots");
+        let (code, report) = forward;
+        (
+            code,
+            report["builds"][&one]["commit"].clone(),
+            report["flags"].clone(),
+        )
+    };
+    for commit in [&short, &long] {
+        assert_eq!(
+            read(Some(json!(commit)), Some(json!(commit))),
+            (0, json!(commit), json!([]))
+        );
+    }
+    assert_eq!(
+        read(Some(json!(short)), None),
+        (0, json!(short), json!([])),
+        "a root of the earlier envelope names none"
+    );
+    assert_eq!(
+        read(None, None),
+        (0, json!("unknown"), json!([])),
+        "no root names a commit, and none raises a flag"
+    );
+    assert_eq!(
+        read(Some(json!(short)), Some(json!(long))),
+        (
+            1,
+            json!("unknown"),
+            json!([{"root": null, "flag": "missing",
+                    "detail": {"build": one, "field": "commit",
+                               "error": "its roots name different commits"}}])
+        )
+    );
+    for refused in [
+        json!("C".repeat(40)),
+        json!("c".repeat(39)),
+        json!("main"),
+        json!(7),
+        Value::Null,
+    ] {
+        assert_eq!(
+            read(Some(json!(short)), Some(refused.clone())),
+            (
+                1,
+                json!("unknown"),
+                json!([{"root": b, "flag": "missing",
+                        "detail": {"field": "commit", "error": "is no commit id"}}])
+            ),
+            "{refused} beside a commit id: {a}"
+        );
+    }
+}
+
+#[test]
 fn an_envelope_that_contradicts_its_root_adds_nothing() {
     let one = build('1');
     let a = name('a', "a");
@@ -1363,7 +1532,11 @@ fn findings_print_their_latest_decision_and_flag_held_or_partial_rows() {
         None,
         NOW,
     );
-    assert_eq!(code, 0, "{report:#}");
+    assert_eq!(code, 1, "{report:#}");
+    assert_eq!(
+        report["flags"],
+        json!([{"root": a, "flag": "unresolved", "detail": ["f2"]}])
+    );
     let findings = &report["builds"][&one]["findings"];
     assert_eq!(findings[0]["disposition"], "resolved");
     assert_eq!(findings[1]["disposition"], Value::Null);
@@ -1423,6 +1596,154 @@ fn findings_print_their_latest_decision_and_flag_held_or_partial_rows() {
         report["flags"][0]["detail"],
         object("findings.json", "holds no array of at most 65536 findings")
     );
+}
+
+#[test]
+fn a_release_blocker_and_an_unresolved_row_flag_their_root() {
+    let one = build('1');
+    let a = name('a', "a");
+    let fold_listing = |listing: Value, only: Option<&str>| {
+        let root = root_with(status('a', "a", &one, 10, 9), "", listing);
+        fold([&root], only, NOW)
+    };
+    let listing = json!({"findings": [
+        {"id": "f1", "resolved": false, "dispositions": []},
+        {"id": "f2", "resolved": true, "dispositions": [{"decision": "resolved"}]},
+        {"id": "f3", "resolved": false, "dispositions": [{"decision": "product"}]},
+    ], "release_blockers": ["f1", "corpus"]});
+    let (code, report) = fold_listing(listing.clone(), None);
+    assert_eq!(code, 2, "a release blocker is critical: {report:#}");
+    assert_eq!(
+        report["flags"],
+        json!([
+            {"root": a, "flag": "blocker", "detail": ["f1", "corpus"]},
+            {"root": a, "flag": "unresolved", "detail": ["f1", "f3"]},
+        ])
+    );
+    let (code, report) = fold_listing(listing, Some(&build('2')));
+    assert_eq!(
+        flags(&report),
+        [(Value::Null, "missing".to_owned())],
+        "a root of another build raises neither flag"
+    );
+    assert_eq!(code, 1);
+    let held = json!({"findings": [
+        {"id": "f4", "held": "the record does not parse", "held_code": "corrupt",
+         "blocker": true},
+    ], "release_blockers": ["f4"]});
+    let (code, report) = fold_listing(held, None);
+    assert_eq!(code, 2, "a held row among the release blockers: {report:#}");
+    assert_eq!(flags(&report), [on(&a, "blocker"), on(&a, "held")]);
+    let never_confirmed: Value =
+        serde_json::from_str(crate::snapshot::NO_FINDINGS).expect("the stored listing");
+    let (code, report) = fold_listing(never_confirmed, None);
+    assert_eq!((code, &report["flags"]), (0, &json!([])));
+}
+
+#[test]
+fn a_listing_without_an_array_of_text_release_blockers_is_flagged_missing() {
+    let one = build('1');
+    let a = name('a', "a");
+    let reason = "holds no array of release blockers";
+    for listing in [
+        json!({"findings": []}),
+        json!({"findings": [], "release_blockers": null}),
+        json!({"findings": [], "release_blockers": {"f1": true}}),
+    ] {
+        let root = root_with(status('a', "a", &one, 10, 9), "", listing);
+        let (code, report) = fold([&root], None, NOW);
+        assert_eq!(code, 1, "{report:#}");
+        assert_eq!(
+            report["flags"],
+            json!([{"root": a, "flag": "missing", "detail": object("findings.json", reason)}])
+        );
+    }
+    let neither = root_with(status('a', "a", &one, 10, 9), "", json!({"error": "x"}));
+    let (_, report) = fold([&neither], None, NOW);
+    assert_eq!(
+        flags(&report),
+        [on(&a, "missing"), on(&a, "missing")],
+        "each absent array has its own reason"
+    );
+    let mistyped = json!({"findings": [], "release_blockers": [7, "f1"]});
+    let root = root_with(status('a', "a", &one, 10, 9), "", mistyped);
+    let (code, report) = fold([&root], None, NOW);
+    assert_eq!(code, 2, "an entry that is no text still blocks: {report:#}");
+    assert_eq!(
+        report["flags"],
+        json!([
+            {"root": a, "flag": "blocker", "detail": ["unknown", "f1"]},
+            {"root": a, "flag": "missing",
+             "detail": object("findings.json", "a release blocker without a text id")},
+        ])
+    );
+}
+
+#[test]
+fn a_listing_of_more_release_blockers_than_the_flag_names_still_blocks_its_root() {
+    let one = build('1');
+    let a = name('a', "a");
+    let fold_blockers = |count: usize| {
+        let listing = json!({"findings": [], "release_blockers": vec!["f"; count]});
+        let root = root_with(status('a', "a", &one, 10, 9), "", listing);
+        fold([&root], None, NOW)
+    };
+    let (code, report) = fold_blockers(ELEMENTS);
+    assert_eq!(code, 2);
+    assert_eq!(flags(&report), [on(&a, "blocker")]);
+    assert_eq!(
+        report["flags"][0]["detail"].as_array().map(Vec::len),
+        Some(ELEMENTS)
+    );
+    let (code, report) = fold_blockers(ELEMENTS + 1);
+    assert_eq!(code, 2, "a longer array blocks as a shorter one does");
+    assert_eq!(flags(&report), [on(&a, "blocker"), on(&a, "missing")]);
+    assert_eq!(
+        report["flags"][0]["detail"].as_array().map(Vec::len),
+        Some(ELEMENTS),
+        "the flag names the first ids"
+    );
+    assert_eq!(
+        report["flags"][1]["detail"],
+        object(
+            "findings.json",
+            "lists more than the 65536 release blockers the flag names"
+        )
+    );
+}
+
+#[test]
+fn a_listing_the_deletion_rule_keeps_its_root_for_raises_a_flag() {
+    let one = build('1');
+    let row = |id: &str, resolved: bool| json!({"id": id, "resolved": resolved, "dispositions": [{"decision": "resolved"}]});
+    for listing in [
+        json!({"findings": [], "release_blockers": []}),
+        json!({"findings": [row("a", true)], "release_blockers": []}),
+        json!({"findings": [row("a", false)], "release_blockers": []}),
+        json!({"findings": [{"id": "a", "triage": {"held": "x"}}], "release_blockers": []}),
+        json!({"findings": [row("a", true), {"id": "b"}], "release_blockers": []}),
+        json!({"findings": [{"id": "a", "held": "x", "held_code": "corrupt"}],
+               "release_blockers": ["a"]}),
+        json!({"findings": [], "release_blockers": ["a"]}),
+        json!({"findings": [row("a", true)], "release_blockers": ["a"]}),
+        json!({"findings": []}),
+        json!({"release_blockers": []}),
+        json!({"error": "campaign findings exited 4"}),
+        json!({"findings": {}, "release_blockers": []}),
+    ] {
+        let resolved = crate::snapshot::resolved(&listing);
+        let root = root_with(status('a', "a", &one, 10, 9), "", listing.clone());
+        let (code, report) = fold([&root], None, NOW);
+        let raised: Vec<String> = flags(&report).into_iter().map(|(_, flag)| flag).collect();
+        if resolved {
+            assert_eq!((code, raised), (0, Vec::new()), "{listing}: resolved");
+        } else {
+            assert!(
+                code > 0 && !raised.is_empty(),
+                "{listing}: the runner keeps this root: {report:#}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1500,6 +1821,210 @@ fn a_build_filter_that_matches_no_root_is_flagged_without_a_root() {
         json!([{"root": null, "flag": "missing",
                 "detail": {"build": two, "error": "no root names the build"}}])
     );
+}
+
+#[test]
+fn the_publishers_record_sets_the_exit_code_under_any_build_filter() {
+    let (one, two) = (build('1'), build('2'));
+    let healthy = root(status('a', "a", &one, 10, 9), "");
+    let hosts = || vec![stored(&host('a'), &record(&host('a'), NOW), NOW)];
+    let reading = |record: Option<Value>| services::Reading {
+        object: record.map_or(Object::Absent, |record| {
+            Object::Read(record.to_string().into_bytes())
+        }),
+        observed: NOW,
+    };
+    let judged = |record: Option<Value>, only: Option<&str>| {
+        let mut report = Report::new(only, NOW);
+        report.add(&healthy);
+        report.publisher(&reading(record));
+        let (code, document) = report.finish(hosts());
+        let document = serde_json::to_value(&document).expect("the document serializes");
+        assert_eq!(document["exit"], code);
+        (code, document)
+    };
+    let stored_record = |outcome: &str, written: u64, reason: Value| {
+        json!({"format": 1, "written": written, "interval": 60, "head": "a".repeat(40),
+               "outcome": outcome, "reason": reason})
+    };
+    let (code, document) = judged(None, None);
+    assert_eq!((code, &document["flags"]), (0, &json!([])));
+    assert_eq!(document["publisher"]["outcome"], "unknown");
+    let one_interval = stored_record("published", NOW - 60, Value::Null);
+    let (code, document) = judged(Some(one_interval), None);
+    assert_eq!((code, &document["flags"]), (0, &json!([])));
+    assert_eq!(document["publisher"]["outcome"], "published");
+    let stale = stored_record("running", NOW - 241, json!("build"));
+    let refused = stored_record("refused", NOW, json!("the checkout is dirty"));
+    for (record, stale, reason) in [
+        (stale, true, "build"),
+        (refused, false, "the checkout is dirty"),
+    ] {
+        for only in [None, Some(one.as_str())] {
+            let (code, document) = judged(Some(record.clone()), only);
+            assert_eq!(code, 2, "{record}: {document:#}");
+            assert_eq!(
+                document["flags"],
+                json!([{"root": null, "flag": "publisher", "detail": {
+                    "head": "a".repeat(40), "outcome": record["outcome"], "reason": reason,
+                    "stale": stale, "written": record["written"],
+                }}]),
+                "under the build filter {only:?}"
+            );
+        }
+    }
+    let (code, document) = judged(
+        Some(stored_record("published", NOW - 241, Value::Null)),
+        Some(&two),
+    );
+    assert_eq!(code, 2, "a filter that matches no root keeps the flag");
+    assert_eq!(
+        flags(&document),
+        [
+            (Value::Null, "missing".to_owned()),
+            (Value::Null, "publisher".to_owned())
+        ]
+    );
+    let (code, document) = judged(Some(json!({"format": 2})), None);
+    assert_eq!(code, 1, "{document:#}");
+    assert_eq!(
+        document["flags"],
+        json!([{"root": null, "flag": "missing",
+                "detail": object("publisher.json", "its format is not 1")}])
+    );
+    let mut folded = Report::new(None, NOW);
+    folded.add(&healthy);
+    let (_, document) = folded.finish(hosts());
+    let document = serde_json::to_value(&document).expect("the document serializes");
+    assert!(
+        document.get("publisher").is_none(),
+        "a fold that read no record prints no member for it"
+    );
+}
+
+#[test]
+fn a_stale_report_of_the_watch_sets_the_exit_code_under_any_build_filter() {
+    let one = build('1');
+    let healthy = root(status('a', "a", &one, 10, 9), "");
+    let judged = |stored_report: Option<Value>, only: Option<&str>| {
+        let reading = services::Reading {
+            object: stored_report.map_or(Object::Absent, |stored_report| {
+                Object::Read(stored_report.to_string().into_bytes())
+            }),
+            observed: NOW,
+        };
+        let mut report = Report::new(only, NOW);
+        report.add(&healthy);
+        report.watch(&reading);
+        let hosts = vec![stored(&host('a'), &record(&host('a'), NOW), NOW)];
+        let (code, document) = report.finish(hosts);
+        let document = serde_json::to_value(&document).expect("the document serializes");
+        assert_eq!(document["exit"], code);
+        (code, document)
+    };
+    let latest = |interval: Option<u64>, written: u64| {
+        let mut latest = json!({"document": {"flags": ["watch"]}, "previous_seconds": 3.5,
+                                "seconds": 12.75, "written": written});
+        if let Some(interval) = interval {
+            latest["interval"] = json!(interval);
+        }
+        latest
+    };
+    for (stored_report, stale) in [
+        (None, json!("unknown")),
+        (Some(latest(None, 0)), json!("unknown")),
+        (Some(latest(Some(300), NOW - 612)), json!(false)),
+    ] {
+        let (code, document) = judged(stored_report.clone(), None);
+        assert_eq!(
+            (code, &document["flags"]),
+            (0, &json!([])),
+            "{stored_report:?}"
+        );
+        assert_eq!(document["watch"]["stale"], stale, "{stored_report:?}");
+    }
+    for only in [None, Some(one.as_str())] {
+        let (code, document) = judged(Some(latest(Some(300), NOW - 613)), only);
+        assert_eq!(code, 2, "{document:#}");
+        assert_eq!(
+            document["flags"],
+            json!([{"root": null, "flag": "watch",
+                    "detail": {"interval": 300, "seconds": 12.75, "written": NOW - 613}}]),
+            "under the build filter {only:?}"
+        );
+    }
+    let (code, document) = judged(Some(json!(["a report"])), None);
+    assert_eq!(code, 1, "{document:#}");
+    assert_eq!(
+        document["flags"],
+        json!([{"root": null, "flag": "missing",
+                "detail": object("reports/latest.json", "is not a JSON object")}])
+    );
+}
+
+fn read_at(
+    observed: u64,
+    stored_record: &Value,
+    judge: fn(&mut Report<'_>, &services::Reading),
+) -> (u8, Value) {
+    let reading = services::Reading {
+        object: Object::Read(stored_record.to_string().into_bytes()),
+        observed,
+    };
+    let healthy = root(status('a', "a", &build('1'), 10, 9), "");
+    let mut report = Report::new(None, NOW);
+    report.add(&healthy);
+    judge(&mut report, &reading);
+    let hosts = vec![stored(&host('a'), &record(&host('a'), NOW), NOW)];
+    let (code, document) = report.finish(hosts);
+    let document = serde_json::to_value(&document).expect("the document serializes");
+    (code, document)
+}
+
+#[test]
+fn a_publisher_past_its_bound_at_its_own_read_is_flagged_by_that_report() {
+    let written = NOW - 240;
+    let stopped = json!({"format": 1, "written": written, "interval": 60,
+                         "head": "a".repeat(40), "outcome": "published", "reason": null});
+    let (code, document) = read_at(NOW, &stopped, |report, reading| report.publisher(reading));
+    assert_eq!(
+        (code, &document["flags"], &document["publisher"]["stale"]),
+        (0, &json!([]), &json!(false)),
+        "age 240 at the report's start is the bound, 2 * 60 + 120"
+    );
+    let (code, document) = read_at(NOW + 1, &stopped, |report, reading| {
+        report.publisher(reading)
+    });
+    assert_eq!(code, 2, "age 241 at the record's own read: {document:#}");
+    assert_eq!(
+        document["flags"],
+        json!([{"root": null, "flag": "publisher", "detail": {
+            "head": "a".repeat(40), "outcome": "published", "reason": null,
+            "stale": true, "written": written,
+        }}])
+    );
+    assert_eq!(document["publisher"]["stale"], true);
+}
+
+#[test]
+fn a_watch_past_its_bound_at_its_own_read_is_flagged_by_that_report() {
+    let written = NOW - 612;
+    let stopped = json!({"document": {"flags": []}, "interval": 300, "previous_seconds": null,
+                         "seconds": 12.75, "written": written});
+    let (code, document) = read_at(NOW, &stopped, |report, reading| report.watch(reading));
+    assert_eq!(
+        (code, &document["flags"], &document["watch"]["stale"]),
+        (0, &json!([]), &json!(false)),
+        "age 612 at the report's start is the bound, 2 * 300 + 12"
+    );
+    let (code, document) = read_at(NOW + 1, &stopped, |report, reading| report.watch(reading));
+    assert_eq!(code, 2, "age 613 at the record's own read: {document:#}");
+    assert_eq!(
+        document["flags"],
+        json!([{"root": null, "flag": "watch",
+                "detail": {"interval": 300, "seconds": 12.75, "written": written}}])
+    );
+    assert_eq!(document["watch"]["stale"], true);
 }
 
 #[test]

@@ -11,7 +11,9 @@
 //! and the other goes on: behind a line the output refused, the file takes the side's lines through the stop
 //! and the end, and behind a line the file refused, the output still says a `LANDING`. Behind either refusal
 //! the side starts no further trial, says no `TRIAL` and no `RESULT`, and ends at a status other than 0; where
-//! both refused, the side names the file's refusal. A hardware case blocks the file size
+//! both refused, the side names the file's refusal. On the bound volume the side's output takes a line within
+//! two seconds, a working value, or the line is refused: an output that neither takes a line nor refuses it,
+//! as a pipe whose reader stopped reading, is latched as one that refused. A hardware case blocks the file size
 //! signal on its thread, so a record past the file size limit is such a refusal and no signal. The SHA-256 of
 //! `RESULT` is taken over the bytes the file took, as it took them: the record reads no file back, so the digest
 //! names what this side wrote whatever stands at the record's name.
@@ -124,17 +126,46 @@ struct Ahead<'a> {
     ahead_of_stop: &'a Trial,
 }
 
+/// The bound of one line that a case hands an output: two seconds, a working value until the measurement
+/// adopts another. An output that neither takes a line nor refuses it within the bound counts as one that
+/// refused.
+pub(in super::super) const LINE_BOUND: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// The output of a side on the bound volume: a duplicate of this process's descriptor 1, which the side's record
-/// holds and writes a line at a time. A write through the duplicate returns the kernel's error, so a descriptor
-/// that takes no line is a refusal the record latches; standard output's own handle returns success for a
-/// descriptor that is not open for writing, and a line said through it would pass the latch unseen.
+/// holds and writes a line at a time. Each line goes to the descriptor through the soak's bounded line writer,
+/// within [`LINE_BOUND`]: a write returns the kernel's error, and a descriptor that neither takes a line nor
+/// refuses it within the bound returns a timeout, so each is a refusal the record latches. A write with no
+/// bound to a descriptor whose reader stopped reading would hold the thread that owns the controller from its
+/// stop. A line given up at its bound is not known to be absent from the stream: where its write ended just
+/// past the bound, or still stands in the kernel on a descriptor that is no pipe, the line can arrive whole or
+/// in part behind the refusal, and the side has ended at a status other than 0 all the same. Standard output's
+/// own handle returns success for a descriptor that is not open for writing, and a line said through it would
+/// pass the latch unseen.
+pub(super) struct Output(std::os::fd::OwnedFd);
+
+impl Write for Output {
+    /// Hands the descriptor one line of the record, which ends with its newline and is text; any other buffer
+    /// is refused, since the writer behind this one takes a line and ends it itself.
+    fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+        let text = std::str::from_utf8(line).ok();
+        let text = text.and_then(|text| text.strip_suffix('\n'));
+        let text = text.ok_or(std::io::ErrorKind::InvalidInput)?;
+        crate::soak::complain_within(self.0.as_fd(), text, LINE_BOUND)?;
+        Ok(line.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Opens the [`Output`] of a side on the bound volume.
 ///
 /// # Errors
 ///
 /// The failed duplicate: descriptor 1 is closed, or the process has no descriptor left.
-pub(super) fn standard_output() -> std::io::Result<File> {
-    let duplicate = std::io::stdout().as_fd().try_clone_to_owned()?;
-    Ok(File::from(duplicate))
+pub(super) fn standard_output() -> std::io::Result<Output> {
+    Ok(Output(std::io::stdout().as_fd().try_clone_to_owned()?))
 }
 
 impl Record {
@@ -205,7 +236,7 @@ impl Record {
 
     /// Says `line` on the side's output, which takes lines until it refuses one of its own. The line and its
     /// newline go to the output as one buffer, with none of the record's between them: a refused line stands in
-    /// no buffer that a later write or the record's drop would send.
+    /// no buffer of the record that a later write or the record's drop would send.
     fn say(&mut self, line: &str) {
         if self.unsaid.is_some() {
             return;
@@ -248,7 +279,8 @@ impl Record {
     /// `ahead_of_stop`. The line counts under no word of the record's end and nothing is said for it: the word
     /// it carries is the trial's as it stands then, and the trial's own line, which follows behind the stop by
     /// [`trial`](Self::trial), supersedes it. A record that holds this line and no line of the trial behind it
-    /// is of a side whose quiesce did not return, or whose record refused the later line.
+    /// is of a side whose quiesce did not return, whose record refused the later line, or, where the trial
+    /// holds a meeting, of a holder that still waits the window and five seconds behind it ahead of its stop.
     pub(super) fn ahead_of_stop(&mut self, trial: &Trial) {
         self.append(&Ahead {
             ahead_of_stop: trial,

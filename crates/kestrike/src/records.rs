@@ -3,7 +3,12 @@
 //! A slot's generation advances by one each time its record is removed, until it reaches the array's generation limit, so a handle to a removed record never names its successor.
 //! A slot whose generation would pass the array's generation limit retires permanently; the array keeps its construction length.
 //! Construction allocates the entries and the free list once; insert, lookup and removal allocate nothing.
+//! The array has two constructors, one that aborts where the allocator refuses and one that returns the refusal; both read one definition of what a fresh array holds.
 //! Every slot at or above the array's high-water mark has always been free, so a scan over every record stops there.
+
+use std::collections::TryReserveError;
+use std::iter::Rev;
+use std::ops::Range;
 
 pub(crate) struct Records<T> {
     entries: Box<[Entry<T>]>,
@@ -42,17 +47,48 @@ impl<T> Records<T> {
     /// An array of `count` free slots, each retiring once its generation would pass `limit`.
     pub(crate) fn with_generation_limit(count: u32, limit: u64) -> Self {
         Self {
-            entries: (0..count)
-                .map(|_| Entry {
-                    generation: 0,
-                    value: None,
-                })
-                .collect(),
-            free: (0..count).rev().collect(),
+            entries: (0..count).map(|_| Self::fresh()).collect(),
+            free: Self::free_order(count).collect(),
             live: 0,
             high_water: 0,
             limit,
         }
+    }
+
+    /// The array [`with_generation_limit`](Self::with_generation_limit) builds, or the allocator's refusal with nothing kept. Each of the two reservations asks room for exactly `count`, and the array is filled into that room, so the free list holds every slot without growing and the entries become the array's boxed slice as they stand.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of the entries' reservation or of the free list's.
+    pub(crate) fn try_with_generation_limit(
+        count: u32,
+        limit: u64,
+    ) -> Result<Self, TryReserveError> {
+        let (mut entries, mut free) = (Vec::new(), Vec::new());
+        entries.try_reserve_exact(count as usize)?;
+        free.try_reserve_exact(count as usize)?;
+        entries.extend((0..count).map(|_| Self::fresh()));
+        free.extend(Self::free_order(count));
+        Ok(Self {
+            entries: entries.into_boxed_slice(),
+            free,
+            live: 0,
+            high_water: 0,
+            limit,
+        })
+    }
+
+    /// The entry of a slot of a fresh array, which both constructors fill with: free, at generation 0.
+    fn fresh() -> Entry<T> {
+        Entry {
+            generation: 0,
+            value: None,
+        }
+    }
+
+    /// The free list of a fresh array of `count` slots, which both constructors fill with: every slot, the highest first, so the list's last is slot 0 and the first insertion takes it.
+    fn free_order(count: u32) -> Rev<Range<u32>> {
+        (0..count).rev()
     }
 
     /// Starts free slot `slot` at `generation`, at most the array's limit, so a test reaches the limit at its actual width.

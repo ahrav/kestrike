@@ -281,12 +281,13 @@ impl Derived {
                 1 <= self.read_commands && self.read_commands < self.depth,
             ),
             (
-                "read operations cover the request slots",
-                self.read_ops >= self.request_slots,
+                "read operations cover the request slots past the PUT cap",
+                self.read_ops >= self.request_slots.saturating_sub(self.puts),
             ),
             (
-                "response buffers cover two per request and its read-ahead",
-                self.response_buffers >= self.request_slots * (2 + self.read_ahead),
+                "response buffers cover two per slot past the PUT cap and its read-ahead",
+                self.response_buffers
+                    >= self.request_slots.saturating_sub(self.puts) * (2 + self.read_ahead),
             ),
             (
                 "peer shares fit the request slots",
@@ -618,6 +619,7 @@ pub(super) fn storage(derived: &Derived) -> Storage<TestPlatform> {
             read_commands: derived.read_commands as u32,
             read_ahead: derived.read_ahead as u8,
             metadata_commands: METADATA_COMMANDS as u32,
+            write_join: 0,
             metadata_retries: 2,
             clock: crate::storage::TEST_CLOCK,
             feed: crate::storage::TEST_FEED,
@@ -963,12 +965,12 @@ fn every_constraint_refuses_a_derivation_that_breaks_it() {
             "read commands below the table depth",
         ),
         (
-            |d| d.read_ops = d.request_slots - 1,
-            "read operations cover the request slots",
+            |d| d.read_ops = d.request_slots - d.puts - 1,
+            "read operations cover the request slots past the PUT cap",
         ),
         (
-            |d| d.response_buffers -= 1,
-            "response buffers cover two per request and its read-ahead",
+            |d| d.response_buffers = (d.request_slots - d.puts) * (2 + d.read_ahead) - 1,
+            "response buffers cover two per slot past the PUT cap and its read-ahead",
         ),
         (|d| d.peer_requests = 0, "peer shares fit the request slots"),
         (|d| d.batch = 1, "batch of at least two"),
@@ -1029,6 +1031,38 @@ fn production_refuses_a_headroom_target_under_the_floor() {
         }
     );
     assert_eq!(start(&broken).err(), Some(expected));
+}
+
+/// Read operations and response buffers that back the request slots past the PUT cap alone, fewer than the table's slots, break no constraint, and production starts over them. One response buffer fewer breaks the buffers' constraint alone, and production start refuses it with the capacity refusal that names the table, the PUT cap and both counts. A model whose two capacity constraints read the whole request table refuses the first derivation.
+#[test]
+fn production_starts_at_the_slots_past_the_put_cap_and_refuses_one_buffer_short() {
+    let mut backed = putting();
+    backed.read_ops = backed.request_slots - backed.puts;
+    backed.response_buffers = backed.read_ops * (2 + backed.read_ahead);
+    assert!(
+        1 <= backed.read_ops && backed.read_ops < backed.request_slots,
+        "{backed:?}"
+    );
+    assert_eq!(backed.violations(), Vec::<&str>::new(), "{backed:?}");
+    assert!(start(&backed).is_ok(), "{backed:?}");
+
+    let mut short = backed;
+    short.response_buffers -= 1;
+    assert_eq!(
+        short.violations(),
+        ["response buffers cover two per slot past the PUT cap and its read-ahead"],
+        "{short:?}"
+    );
+    let expected = format!(
+        "owner: {:?}",
+        OwnerError::Capacity {
+            slots: short.request_slots as u32,
+            puts: short.puts as u32,
+            read_ops: short.read_ops as u32,
+            buffers: short.response_buffers as u32,
+        }
+    );
+    assert_eq!(start(&short).err(), Some(expected));
 }
 
 #[test]

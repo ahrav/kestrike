@@ -72,7 +72,7 @@ fn storage_sharded(
 /// As [`storage_sharded`], with `block_roots` sequence arena roots and a
 /// search allowance that funds the largest extent, so the storage promises
 /// objects of several extents.
-fn storage_arena(
+pub(super) fn storage_arena(
     units: usize,
     marks: Option<VolumeWatermarks>,
     body_cap: usize,
@@ -1232,14 +1232,17 @@ fn a_poisoned_shard_leaves_more_work_while_a_healthy_shard_can_evict() {
     for &n in &oldest {
         publish_big(&storage, n);
     }
+    // The storage draws its hash keys, so a key's shard is known only from its route. The fill opens with
+    // a key that routes to the healthy shard, chosen as the two oldest are, and goes on in key order.
+    let first = (1..=u8::MAX).find(|&n| !poisoned(n)).unwrap();
+    let mut fill = std::iter::once(first).chain((1..=u8::MAX).filter(|&n| n != first));
     let mut healthy = 0;
-    let mut next = 1;
     while storage.pool_report().unwrap().ledger.unwrap().raw.free != RESERVE {
+        let next = fill.next().unwrap();
         if !oldest.contains(&next) {
             publish_big(&storage, next);
             healthy += usize::from(!poisoned(next));
         }
-        next += 1;
     }
     assert!(
         healthy > 0,
@@ -1640,11 +1643,12 @@ fn headroom_eviction_and_its_reclaim_debit_no_io() {
 /// eight-unit target above the seven free units nine one-unit objects
 /// leave, and the 35-slot target above their 31 free slots, the first
 /// in-flight unit meets the unit target while the slot target stays short;
-/// each headroom stage commits at most one victim, and once free plus
-/// in-flight slots reach the target, further calls remove nothing. Expiry
-/// then retires an expired member although both targets are met.
+/// one headroom stage commits the four victims the slot target takes.
+/// Headroom eviction stops when free plus in-flight slots reach the slot
+/// target. Expiry then retires an expired member although both targets are
+/// met.
 #[test]
-fn headroom_commits_one_victim_per_stage_and_expiry_runs_past_the_targets() {
+fn headroom_commits_victims_up_to_the_slot_target_and_expiry_runs_past_the_targets() {
     let min_free_slots = SLOTS - 5;
     let storage = storage_with(Some(watermarks(8, min_free_slots)));
     for n in 1..=8u8 {
@@ -1653,15 +1657,14 @@ fn headroom_commits_one_victim_per_stage_and_expiry_runs_past_the_targets() {
     super::lookup_tests::publish(&storage, key(99), 5 * 1_000_000_000, &[9; 100]);
     let mut pinned = storage.register().unwrap();
     let protected = pinned.enter().unwrap();
-    let mut evictions = 0;
-    for _ in 0..60 {
-        let report = maintain(&storage);
-        assert!(report.evicted <= 1, "{report:?}");
-        evictions += report.evicted;
+    let first = maintain(&storage);
+    let mut evictions = first.evicted;
+    for _ in 1..60 {
+        evictions += maintain(&storage).evicted;
     }
     // The first victim meets the unit target; the slot target takes four.
     let domain = storage.domain_report().unwrap();
-    assert_eq!(evictions, 4, "{domain:?}");
+    assert_eq!((first.evicted, evictions), (4, 4), "{domain:?}");
     assert_eq!((domain.in_flight, domain.in_flight_units), (4, 4));
     assert_eq!(domain.free_units + domain.in_flight_units, 11);
     assert_eq!(domain.free_slots + domain.in_flight, min_free_slots);
@@ -1961,7 +1964,7 @@ fn a_retired_allowance_of_the_largest_charge_validates_and_one_unit_short_refuse
 }
 
 /// A reservation like [`reserve_big`]'s, cancelled so it retires nothing.
-fn claim_big(storage: &Storage<TestPlatform>) -> Result<(), ReserveError> {
+pub(super) fn claim_big(storage: &Storage<TestPlatform>) -> Result<(), ReserveError> {
     storage
         .reserve(Some(4), Some(100), &mut generous())
         .map(|owner| owner.cancel().unwrap())
@@ -2325,9 +2328,23 @@ fn fragmented(visited: impl Fn(u8) -> bool) -> Storage<TestPlatform> {
     fragmented_with(visited, u64::MAX)
 }
 
+/// For calls that evict, the headroom invariant sets a strict upper bound
+/// on credited units: `low_units + victim`.
+fn within_one_victim(
+    storage: &Storage<TestPlatform>,
+    report: &MaintainReport,
+    victim: u64,
+) -> bool {
+    let domain = storage.domain_report().unwrap();
+    report.evicted == 0
+        || domain.placeable_units.saturating_sub(domain.escrow_units) + domain.in_flight_units
+            < domain.low_units + victim
+}
+
 /// Runs maintenance until the placeable units reach the watermark with no
-/// eviction in flight, checking that no call evicts more than one victim,
-/// and returns the victims evicted.
+/// eviction in flight. Each maintenance report must satisfy
+/// [`within_one_victim`] for 16-unit victims. The function returns the
+/// eviction count for this run.
 fn until_placeable(storage: &Storage<TestPlatform>) -> u64 {
     let before = storage.maintain_totals().evicted;
     for _ in 0..4000 {
@@ -2336,7 +2353,10 @@ fn until_placeable(storage: &Storage<TestPlatform>) -> u64 {
             return storage.maintain_totals().evicted - before;
         }
         let report = maintain(storage);
-        assert!(report.evicted <= 1, "one victim per call: {report:?}");
+        assert!(
+            within_one_victim(storage, &report, 16),
+            "a victim past the watermark: {report:?}"
+        );
     }
     panic!(
         "the placeable units never reached the watermark: {:?}",
@@ -2383,8 +2403,9 @@ fn a_fragmented_watermark_evicts_with_no_waiter_until_placeable_units_reach_it()
 
 /// A three-extent builder promised on the fragmented reproducer refuses
 /// `PayloadFull` and waits, since no free run holds a 63-unit extent.
-/// Funded calls alternate with its retries: each call evicts at most one
-/// victim, and the same builder places every extent once headroom forms the
+/// Funded maintenance calls alternate with builder retries. Each
+/// maintenance report satisfies [`within_one_victim`] for 16-unit victims,
+/// and the same builder places every extent once headroom forms the
 /// runs, with the escrow back to zero.
 #[test]
 fn a_waiting_builder_completes_through_placeable_headroom() {
@@ -2399,7 +2420,10 @@ fn a_waiting_builder_completes_through_placeable_headroom() {
     assert!(builder.waiting());
     for _ in 0..4000 {
         let report = maintain(&storage);
-        assert!(report.evicted <= 1, "one victim per call: {report:?}");
+        assert!(
+            within_one_victim(&storage, &report, 16),
+            "a victim past the watermark: {report:?}"
+        );
         match builder.retry(&mut generous()) {
             Ok(true) => {
                 assert!(builder.is_complete() && !builder.waiting());
@@ -2470,9 +2494,8 @@ fn placeable_eviction_stops_at_the_in_flight_credit_and_resumes_when_a_return_la
         let domain = storage.domain_report().unwrap();
         if domain.free_units > free {
             assert!(domain.placeable_units < domain.low_units, "{domain:?}");
-            assert_eq!(
-                storage.maintain_totals().evicted,
-                evicted + 1,
+            assert!(
+                storage.maintain_totals().evicted > evicted,
                 "the call that landed a return read the volume short"
             );
             return;
@@ -2740,13 +2763,17 @@ fn a_watermark_at_the_placeable_ceiling_keeps_residents_within_the_remainder() {
     super::lookup_tests::publish(&storage, key(2), u64::MAX, &resident(9));
     let domain = storage.domain_report().unwrap();
     assert_eq!((domain.free_units, domain.placeable_units), (1007, 945));
-    assert_eq!(evicted_by(&storage, 1), 1, "945 placeable units fall short");
+    assert_eq!(
+        evicted_by(&storage, 1),
+        2,
+        "945 placeable units fall short, and the first victim's units in flight leave them short"
+    );
 }
 
 /// A storage whose headroom keeps `low_units` free units, one free slot and
 /// a retired allowance of `retired_units`, full of one-unit residents behind
 /// a two-unit one, and the keys of the one-unit residents.
-fn behind_wide(low_units: u64, retired_units: u64) -> (Storage<TestPlatform>, Vec<u8>) {
+pub(super) fn behind_wide(low_units: u64, retired_units: u64) -> (Storage<TestPlatform>, Vec<u8>) {
     let marks = VolumeWatermarks {
         low_units,
         min_free_slots: 1,
@@ -2859,25 +2886,25 @@ fn a_parked_victim_s_units_count_in_the_evicting_call() {
     let totals = storage.maintain_totals();
     assert_eq!(
         (totals.evicted, totals.short_stages, totals.evicted_units),
-        (2, 2, 3)
+        (3, 2, 4),
+        "the second stage takes the two one-unit victims the four-unit watermark lacks"
     );
     drop(protected);
 }
 
-/// A headroom stage that evicts counts one short stage and adds its victim's
+/// A headroom stage that evicts counts one short stage and adds its victims'
 /// own units: the first victim, the oldest resident, spans two units and the
 /// second one unit, so the units total is 3, the victims' own units, above
-/// the victim count, 2. The reserve's free unit holds no two-unit charge, so
-/// with both victims in flight under a pinned reader their three units meet
-/// the three-unit watermark, and both totals keep their values through the
-/// stages after them.
+/// the victim count, 2. The reserve has one free unit; the charge requires two.
+/// The victims' three in-flight units meet the three-unit watermark, so
+/// subsequent headroom stages leave the totals unchanged.
 #[test]
 fn an_evicting_headroom_stage_counts_a_short_stage_and_its_victim_s_units() {
     let (storage, _) = behind_wide(3, u64::MAX);
     let totals = totals_pinned(&storage, 12);
     assert_eq!(
         (totals.evicted, totals.short_stages, totals.evicted_units),
-        (2, 2, 3)
+        (2, 1, 3)
     );
 }
 
@@ -2894,8 +2921,22 @@ fn the_grace_reading_waits_for_in_flight_units_to_cover_the_placeable_shortfall(
     let protected = pinned.enter().unwrap();
     let mut blocked_at = None;
     let mut short_at_two = false;
-    for _ in 0..60 {
-        let report = maintain(&storage);
+    let minimum = storage.maintain_minimum();
+    for call in 0..60 {
+        let report = if call < 2 {
+            storage.maintain.stage.store(
+                MaintainStage::Headroom as usize,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            let report = open(storage.maintain(&mut WorkBudget::new(minimum)));
+            assert_eq!(
+                report.evicted, 1,
+                "the minimum funds one victim: {report:?}"
+            );
+            report
+        } else {
+            maintain(&storage)
+        };
         let Some(domain) = report.domain else {
             continue;
         };
@@ -3150,46 +3191,64 @@ fn a_panicking_domain_read_poisons_the_pool_gate_even_during_unwinding() {
     }
 }
 
+/// The sink receives the expired member first, then the headroom victims
+/// for keys 2 and 3 in that order, each with the fingerprint its key routes
+/// to and the allocation it was published under.
 #[test]
 fn every_removed_member_has_exact_fingerprint_and_incarnation_in_stage_order() {
     let storage = ready(4);
     let expired = super::lookup_tests::publish(&storage, key(1), 2_000_000, &[1; 100]);
-    let headroom = super::lookup_tests::publish(&storage, key(2), u64::MAX, &[2; 100]);
-    for n in 3..=15 {
+    let victims =
+        [2, 3].map(|n| super::lookup_tests::publish(&storage, key(n), u64::MAX, &[n; 100]));
+    for n in 4..=15 {
         publish_big(&storage, n);
     }
-    let expired_fp = storage.route(&key(1)).unwrap().fingerprint();
-    let headroom_fp = storage.route(&key(2)).unwrap().fingerprint();
+    let fingerprint = |n| storage.route(&key(n)).unwrap().fingerprint();
     storage.platform.ticks(&[Some(3_000_000)]);
     storage.maintain.stage.store(
         MaintainStage::Expiry as usize,
         std::sync::atomic::Ordering::Relaxed,
     );
+    let (mut seen, mut count) = ([None; 4], 0);
+    let mut report = MaintainReport::default();
     let before = crate::instrument::allocations();
-    let report = maintain(&storage);
+    let maintained = storage.maintain_into(&mut generous(), &mut report, |member| {
+        seen[count] = Some(member);
+        count += 1;
+    });
     assert_eq!(crate::instrument::allocations(), before);
-    assert_eq!((report.expired, report.evicted), (1, 1));
+    assert_eq!(maintained, Ok(None));
     assert_eq!(
-        report.removed,
+        (report.expired, report.evicted),
+        (1, 2),
+        "three units short of low_units = 4, the expired member and two victims in flight cover the shortfall: {report:?}"
+    );
+    assert_eq!(
+        seen,
         [
             Some(super::RemovedMember {
-                fingerprint: expired_fp,
+                fingerprint: fingerprint(1),
                 allocation: expired
             }),
             Some(super::RemovedMember {
-                fingerprint: headroom_fp,
-                allocation: headroom
+                fingerprint: fingerprint(2),
+                allocation: victims[0]
             }),
+            Some(super::RemovedMember {
+                fingerprint: fingerprint(3),
+                allocation: victims[1]
+            }),
+            None,
         ]
     );
     let mut reader = storage.register().unwrap();
-    for n in [1, 2] {
+    for n in [1, 2, 3] {
         assert!(matches!(
             lookup(&mut reader, &key(n), RETRIES),
             Err(super::LookupError::Missing)
         ));
     }
-    for n in 3..=15 {
+    for n in 4..=15 {
         assert!(lookup(&mut reader, &key(n), RETRIES).is_ok());
     }
 }
@@ -3236,21 +3295,22 @@ fn maintenance_reports_the_exact_successor_after_reclaim_and_slot_reuse() {
         MaintainStage::Headroom as usize,
         std::sync::atomic::Ordering::Relaxed,
     );
+    let mut seen = Vec::with_capacity(2);
+    let mut report = MaintainReport::default();
     let before = crate::instrument::allocations();
-    let report = maintain(&storage);
+    let maintained =
+        storage.maintain_into(&mut generous(), &mut report, |member| seen.push(member));
     assert_eq!(crate::instrument::allocations(), before);
+    assert_eq!(maintained, Ok(None));
     assert_eq!(report.started_in, MaintainStage::Headroom);
     assert_eq!((report.evicted, report.expired), (1, 0));
     assert_eq!(report.held, 1);
     assert_eq!(
-        report.removed,
-        [
-            Some(super::RemovedMember {
-                fingerprint,
-                allocation: successor
-            }),
-            None,
-        ]
+        seen,
+        [super::RemovedMember {
+            fingerprint,
+            allocation: successor
+        }]
     );
     assert!(matches!(
         lookup(&mut reader, &key(1), RETRIES),
@@ -3265,9 +3325,10 @@ fn maintenance_reports_the_exact_successor_after_reclaim_and_slot_reuse() {
 
 /// `maintain_into` writes its caller's report on an open call alone. Over
 /// identical histories that evict, the reports it writes equal the ones
-/// `maintain` returns, removal identities included. A call refused
-/// `BudgetExhausted` or `NotConfigured` and a call on closed storage leave
-/// the caller's report as it arrived.
+/// `maintain` returns, and `maintain_into` invokes the sink
+/// `evicted + expired` times per call. A call refused `BudgetExhausted` or
+/// `NotConfigured` and a call on closed storage leave the caller's report
+/// unchanged.
 #[test]
 fn maintain_into_writes_the_callers_report_on_an_open_call_alone() {
     let history = |in_place: bool| {
@@ -3283,10 +3344,12 @@ fn maintain_into_writes_the_callers_report_on_an_open_call_alone() {
                     return maintain(&storage);
                 }
                 let mut report = MaintainReport::default();
+                let mut removals = 0;
                 assert_eq!(
-                    storage.maintain_into(&mut generous(), &mut report),
+                    storage.maintain_into(&mut generous(), &mut report, |_| removals += 1),
                     Ok(None)
                 );
+                assert_eq!(removals, report.evicted + report.expired, "{report:?}");
                 report
             })
             .collect::<Vec<_>>()
@@ -3297,20 +3360,21 @@ fn maintain_into_writes_the_callers_report_on_an_open_call_alone() {
 
     let storage = ready(2);
     let mut report = MaintainReport::default();
+    let mut removals = 0;
     assert_eq!(
-        storage.maintain_into(&mut WorkBudget::new(0), &mut report),
+        storage.maintain_into(&mut WorkBudget::new(0), &mut report, |_| removals += 1),
         Err(MaintainError::BudgetExhausted)
     );
     assert_eq!(report, MaintainReport::default());
     assert_eq!(
-        storage_with(None).maintain_into(&mut generous(), &mut report),
+        storage_with(None).maintain_into(&mut generous(), &mut report, |_| removals += 1),
         Err(MaintainError::NotConfigured)
     );
     assert_eq!(report, MaintainReport::default());
     storage.close();
     assert!(matches!(
-        storage.maintain_into(&mut generous(), &mut report),
+        storage.maintain_into(&mut generous(), &mut report, |_| removals += 1),
         Ok(Some(_))
     ));
-    assert_eq!(report, MaintainReport::default());
+    assert_eq!((report, removals), (MaintainReport::default(), 0));
 }

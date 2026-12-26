@@ -17,7 +17,7 @@ use super::{Plan, Tape};
 pub(super) const PLAN: &str = "run case\nobject_bytes 64 123 1883 63\nmetadata_bytes 48 48 48 0\n\
                                concurrency 3\nsteady_s 2\nsaturation_s 1\n\
                                workload_sha256 \
-                               082fe64b7cda4fa9d47114636d26eeeb3b52ddc9b2caed573eb4b52154ce8562\n";
+                               fb9e92120ec17a561cee016a1bf84891e86649063cea2a0232cf1c33b83fb221\n";
 
 /// The keys of the load of the cases' workload, and the steady phase's requests at its rate.
 const LOADED: u64 = 12;
@@ -342,13 +342,13 @@ fn the_tape_s_reader_refuses_a_line_out_of_its_written_form_and_a_row_out_of_its
         ),
         (
             "a kind with an upper-case letter",
-            written("\"kind\":\"io2\"", "\"kind\":\"Io2\""),
+            written("\"kind\":\"io2-served\"", "\"kind\":\"Io2\""),
             no_header,
         ),
         (
             "a kind of 33 bytes",
             written(
-                "\"kind\":\"io2\"",
+                "\"kind\":\"io2-served\"",
                 &format!("\"kind\":\"{}\"", "k".repeat(33)),
             ),
             no_header,
@@ -428,6 +428,7 @@ fn the_tape_s_reader_refuses_a_line_out_of_its_written_form_and_a_row_out_of_its
     }
     // A kind of 32 bytes, the most a header names, is read.
     let widest = format!("\"kind\":\"{}\"", "k".repeat(32));
-    let widest = written("\"kind\":\"io2\"", &widest);
+    let widest = written("\"kind\":\"io2-served\"", &widest);
+    assert_ne!(widest, tape, "a kind of 32 bytes stands in the tape");
     assert!(Tape::read(&widest, plan()).is_ok(), "a kind of 32 bytes");
 }

@@ -1,8 +1,8 @@
 //! The cases hold [`contradictions`], [`check_gates`] and [`check`] to the outcomes that
 //! `check_recorded.json` records for each row: a row's record, pinned files and context members
 //! are the recorded base with the row's edits applied, and a row of the whole check runs over the
-//! runbooks' scratch tree with the documents the row names and stand-ins for Cargo, the lister and
-//! the Python command. A recorded outcome is compared as [`spoken`] words it.
+//! runbooks' scratch tree with the documents the row names and stand-ins for Cargo and the lister.
+//! A recorded outcome is compared as [`spoken`] words it.
 
 use std::fs;
 use std::path::Path;
@@ -26,7 +26,7 @@ const RECORDED: &str = include_str!("check_recorded.json");
 const RECEIPTS: &str = include_str!("receipt_recorded.json");
 const RUNBOOK_ROWS: &str = include_str!("runbooks_recorded.json");
 const NO_ROOT: &str = "/nonexistent-check-root";
-const STAND_INS: [&str; 3] = ["cargo", "lister", "python"];
+const STAND_INS: [&str; 2] = ["cargo", "lister"];
 
 /// The library's own sentence for each row whose recorded outcome is a fault of the script: the
 /// sentence names the member read and the step reading it, which a fault's kind leaves open.
@@ -510,7 +510,6 @@ fn ran(
         let planted = planted.expect("a row of the whole check runs over a tree");
         lay(planted, row, runbook_rows);
         let mut sources = built(&planted.root, &planted.tools);
-        assert_eq!(sources.python(), planted.tools.python.as_os_str());
         assert_eq!(sources.cargo(), planted.tools.cargo.as_os_str());
         return whole(row, &planted.root, &mut sources);
     }
@@ -987,7 +986,7 @@ fn a_pinned_file_held_twice_is_a_fault_beside_one_held_once() {
 
 /// A check whose `Sources` stands over another scratch root than its context's is a fault naming
 /// both roots, for an index entry that anchors an action and for a record the keys rule refuses, and
-/// returns before launching a stand-in or Git; over one root, the anchored row starts the Python
+/// returns before launching a stand-in or Git; over one root, the anchored row starts the Cargo
 /// stand-in and Git's listing and gives the recorded report, and the other row gives the recorded
 /// refusal.
 #[test]
@@ -1013,7 +1012,6 @@ fn a_check_over_two_roots_is_a_fault() {
         environ.push(("GIT_TRACE".into(), trace.clone().into_os_string()));
         Sources::new(planted.root.clone(), planted.root.clone(), environ)
             .with_cargo(planted.tools.cargo.clone())
-            .with_python(planted.tools.python.clone())
     };
     let two_roots = crate::text::text!(
         "the sources' root ",
@@ -1039,7 +1037,7 @@ fn a_check_over_two_roots_is_a_fault() {
     assert_eq!(starts(&trace), Vec::<String>::new());
     holds(keyed, &whole(keyed, &one.root, &mut traced(&one)));
     holds(anchored, &whole(anchored, &one.root, &mut traced(&one)));
-    assert!(starts(&one.tools.log).iter().any(|start| start == "python"));
+    assert!(starts(&one.tools.log).iter().any(|start| start == "cargo"));
     let traced_starts = starts(&trace);
     assert!(
         traced_starts.iter().any(|line| line.contains("ls-files")),
@@ -1339,11 +1337,11 @@ fn the_whole_check_reports_the_runbook_check_s_statuses_and_cross_check() {
     assert_eq!(compared, 49);
 }
 
-/// The shims' directory leads `PATH` and holds a `cargo` and a `python3` that log their starts. Over
-/// one laid tree, `Sources` configured with explicit stand-in paths starts no command for the base
-/// record, whose index is empty, and starts the Python stand-in for an index entry that anchors an
-/// action, with the shims' log empty; when configured with the bare names `cargo` and `python3`,
-/// `Sources` starts the shim for that entry, confirming that the log detects `PATH` lookup.
+/// The shims' directory leads `PATH` and holds a `cargo` that logs its start and names a lister that
+/// logs its own. Over one laid tree, `Sources` configured with the stand-in's path starts no command
+/// for the base record, whose index is empty, and starts the Cargo and lister stand-ins for an index
+/// entry that anchors an action, with the shims' log empty; when left with the bare name `cargo`,
+/// `Sources` starts the shims for that entry, confirming that the log detects `PATH` lookup.
 #[test]
 fn a_check_starts_the_stand_ins_alone() {
     let rows = rows();
@@ -1364,19 +1362,7 @@ fn a_check_starts_the_stand_ins_alone() {
     std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700)
         .create(&shims)
         .expect("the shims' directory is made");
-    let tree = object(
-        documents_support::object(RUNBOOK_ROWS)
-            .expect("the runbooks' rows parse")
-            .get("tree"),
-        "the tree",
-    )
-    .clone();
-    let declared: Vec<&str> = items(tree.get("declared"), "the declarations")
-        .iter()
-        .map(|line| word(Some(line), "a declaration"))
-        .collect();
-    let shim = module_stand_ins(&shims, &declared);
-    std::os::unix::fs::symlink(&shim.python, shims.join("python3")).expect("python3 is linked");
+    let shim = module_stand_ins(&shims);
     let mut environ = tracked_tree::environ();
     let path = std::env::join_paths(
         std::iter::once(shims.clone()).chain(
@@ -1392,11 +1378,7 @@ fn a_check_starts_the_stand_ins_alone() {
     let trace = planted.scratch.0.join("git.trace");
     environ.push(("GIT_TRACE".into(), trace.clone().into_os_string()));
     let by_name = || Sources::new(planted.root.clone(), planted.root.clone(), environ.clone());
-    let by_path = || {
-        by_name()
-            .with_cargo(planted.tools.cargo.clone())
-            .with_python(planted.tools.python.clone())
-    };
+    let by_path = || by_name().with_cargo(planted.tools.cargo.clone());
     holds(base, &whole(base, &planted.root, &mut by_path()));
     assert_eq!(starts(&planted.tools.log), Vec::<String>::new());
     assert_eq!(starts(&trace), Vec::<String>::new());
@@ -1407,7 +1389,9 @@ fn a_check_starts_the_stand_ins_alone() {
         "{traced:?}"
     );
     let logged = starts(&planted.tools.log);
-    assert!(logged.iter().any(|start| start == "python"), "{logged:?}");
+    for tool in STAND_INS {
+        assert!(logged.iter().any(|start| start == tool), "{logged:?}");
+    }
     assert!(
         logged
             .iter()
@@ -1416,6 +1400,6 @@ fn a_check_starts_the_stand_ins_alone() {
     );
     assert_eq!(starts(&shim.log), Vec::<String>::new());
     holds(entry, &whole(entry, &planted.root, &mut by_name()));
-    assert_eq!(starts(&shim.log), ["python"]);
+    assert_eq!(starts(&shim.log), logged);
     assert_eq!(starts(&planted.tools.log), logged);
 }

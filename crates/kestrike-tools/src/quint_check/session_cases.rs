@@ -45,9 +45,27 @@ pub(super) fn witness_model(model: Option<&str>) -> Result<&str, Refusal> {
     model.ok_or_else(|| Refusal("session.qnt: witness model is required".into()))
 }
 
+#[rustfmt::skip]
+pub(super) const ACTS: &[(&str, &str)] = &[
+    ("witnessOwnerData", "deliverToOwner"), ("witnessClientData", "deliverToClient"),
+    ("witnessStaleData", "deliverToClient"), ("witnessOwnerStaleData", "deliverToOwner"),
+    ("witnessLose", "lose"), ("witnessDuplicate", "duplicate"), ("witnessReboot", "reboot"),
+    ("witnessRekey", "rekey"), ("witnessReopen", "reopen"),
+];
+
+pub(super) fn reach_action(case: &Case) -> Option<(&str, &'static str)> {
+    let f = case.fields();
+    let unreached = f.invariant.as_deref() == Some("unreached");
+    let reach = f.family == "session" && f.expected == Expected::Violation && unreached;
+    let definition = f.extra.strip_prefix("  val unreached = not(")?;
+    let witness = definition.strip_suffix(")\n")?;
+    let (_, action) = ACTS.iter().find(|(held, _)| reach && *held == witness)?;
+    Some((witness, action))
+}
+
 /// `cases` returns the family's cases for the witness declarations of `model`. A reach case's `after` is
 /// its witness's count in [`LEAST`] less one, so the judge refuses a violation's trace of fewer states
-/// than that count and passes a longer one.
+/// than that count.
 ///
 /// # Errors
 ///

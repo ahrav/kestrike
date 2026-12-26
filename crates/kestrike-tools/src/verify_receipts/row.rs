@@ -8,8 +8,8 @@
 //! the lane's own recipe in a clean scratch copy of `HEAD`, through the read-only path of
 //! `credit` with the receipt the lane's receipt step saved there and the module the judge
 //! names, and decides a record from
-//! `credit`'s refusals alone. A stored run is one that the lane's own evidence holds to the
-//! judged commit, by [`Arm::bound`]. A selection of exact tests it decides itself, behind those
+//! `credit`'s refusals alone. A stored run of the workspace lane or of the Quint lane is one
+//! that the lane's own evidence holds to the judged commit, by [`Arm::bound`]. A selection of exact tests it decides itself, behind those
 //! refusals: each test has an `ok` outcome in the lane's receipt and under the judge's own
 //! target, which the lane's arm reads of the judged commit, by the names that the receipt's
 //! derivation reads from the run under each target.
@@ -28,8 +28,14 @@
 //! that took one such place and ends at exit 2 leaves no file there, nor does a run that a
 //! signal ends as incomplete where its closing comparison of the checkout did not pass. A place that the run
 //! refuses is left as it stood. Words that the tool's argument reader refuses stand ahead of
-//! the run: no place is known then and no file is touched, so a receipt of an earlier run
-//! stays.
+//! the run, and the words that [`asked`] refuses, by their form, by the job's fit to a module
+//! and by a value that names an absolute path, stand ahead of the command's reading of the
+//! place: no place is known then and no file is touched, so a receipt of an earlier run
+//! stays. A refusal behind that reading finds the place cleared,
+//! also where the words alone decide it: words other than the row's own judge, a job no arm
+//! serves, exact tests for an arm that judges records alone, and a ledger or a project file
+//! whose path the tree's reader refuses. A receipt's `key` is equal across two runs of one build of the verifier that each
+//! wrote a receipt of one row at one commit in one mode with one outcome and one detail.
 //!
 //! An [`Arm`] is the interface a lane fills. A further lane is added as one arm in a file of
 //! its own and one item of [`ARMS`], with no change of a standing arm.
@@ -50,14 +56,17 @@ use super::fault::Fault;
 use super::pointer_frozen::frozen_paths;
 use super::pointer_ledgers::{Kind, beside, entry, held};
 use super::pointer_links::{
-    JUDGE_FORM, Judge, Selection, VALUED, assumed, judge, record, sampled, text, texts, valued,
+    JUDGE_FORM, Judge, Selection, VALUED, assumed, judge, record, rooted, sampled, text, texts,
+    valued,
 };
 use super::pointer_sides::{Side, Tree, plain};
 use super::report::{Output, TOOL};
 use super::row_copy::{Scratch, git, git_path, mutated, temporary, tethered};
+use super::row_loom::Loom;
 use super::row_quint::Quint;
 use super::row_receipt::{Outcome, Receipt, absolute, keyed, placed, refusal, written};
-use super::row_workspace::Workspace;
+use super::row_tlc::Tlc;
+use super::row_workspace::{Workspace, first_ended};
 use super::saved::open_evidence;
 use super::starts::STARTUP_FILES;
 use super::unheld::LANE_SCRIPT;
@@ -70,7 +79,7 @@ use crate::json::{self, Integer, Object, Text, Value};
 use crate::process::{self, INTERRUPT};
 use crate::python::hexdigest;
 use crate::selector::REGISTRY;
-use crate::text::is_line_break;
+use crate::text::{is_line_break, text};
 
 #[cfg(test)]
 #[path = "row_tests.rs"]
@@ -102,6 +111,15 @@ const TRACE: &[u8] = b"GIT_TRACE";
 /// The section of the declared test inventory that lists each package's test targets by the
 /// names under which a lane of Cargo's test targets reports them.
 const ORDINARY: &str = "ordinary";
+/// [`STATED`] names the members of `held` in [`formed`], in the same order.
+const STATED: [&str; 5] = [
+    "statement.path",
+    "mutant.path",
+    "mutant.old",
+    "mutant.new",
+    "mutant.expect",
+];
+const STATED_FORM: &str = "a row holds statement.path and mutant.path, each a path below the top with no white space in it, and the texts mutant.old, mutant.new and mutant.expect";
 
 /// The one-line change of a row: `old` stands once in the file at `path`, `new` takes its place
 /// in a scratch copy, and `expect` is the text the row's own check prints when the change
@@ -163,9 +181,10 @@ impl Verdict {
     /// detail `<record>: <job> <code>: <reason>`, a selection of exact tests named by its
     /// package and target. The detail of an incomplete outcome and of a tool failure ends at
     /// the code, and the reason,
-    /// which a lane or a child words by its own run, is what the run says beside it: two
-    /// incomplete runs of one row then hold equal keys, and no path or host of a run stands
-    /// in one or in the detail of a report.
+    /// which a lane or a child words by its own run, is what the run says beside it: the
+    /// receipts of two incomplete runs of one row that each wrote one, in one mode and with
+    /// one code, then hold equal keys, and no path or host of a run stands in one or in the
+    /// detail of a report. A run whose receipt is withheld has no key.
     pub(super) fn ended(judge: &Judge<'_>, outcome: Outcome, code: &str, reason: &str) -> Self {
         let named = format!("{}: {} {code}", judge.subject(), judge.job);
         let (detail, said) = match outcome {
@@ -212,11 +231,13 @@ pub(super) trait Arm {
     /// evidence holds to `commit`, the judged one, so that no receipt names that commit for
     /// a run made at another. The lane's saved receipt is no such thing: its revision is the
     /// word that the receipt step was given, and the receipt that the command derives from
-    /// the evidence names the judged commit whatever tree the lane ran in. So each arm binds
-    /// a stored run by what its lane wrote. The workspace arm compares the commit that the
+    /// the evidence names the judged commit whatever tree the lane ran in. So the workspace arm
+    /// and the Quint arm bind a stored run by what the lane wrote. The workspace arm compares the commit that the
     /// lane records among its pins, a file that the lane's receipt binds. The Quint arm
     /// requires the results in which the lane's runner states its revision, and its lane's
-    /// judge compares that revision for a run of every ending.
+    /// judge compares that revision for a run of every ending. The Loom arm and the TLC arm
+    /// read nothing that their lanes wrote of a tree and refuse none: a stored run of either
+    /// is held to the judged commit by its saved receipt's revision alone.
     /// The command calls it behind the structural check of the evidence, so the tree it reads
     /// holds directories and regular files alone, within that check's count of entries.
     fn bound(&self, commit: &str, evidence: &Path) -> Result<(), Fault>;
@@ -231,6 +252,22 @@ pub(super) trait Arm {
     /// Implementations can override `unstored` to reject a row before [`live`] creates the
     /// scratch copy for [`Arm::recipe`].
     fn unstored(&self) -> Result<(), Fault> {
+        Ok(())
+    }
+
+    /// `search` supplies the search description for `Credited` and `Mismatch` details, read
+    /// from the lane run's `evidence` and `receipt`. `Ok(None)` preserves the verdict and its
+    /// detail. If `search` returns a `Fault`, the caller propagates it.
+    fn search(
+        &self,
+        _evidence: &Path,
+        _receipt: &Value,
+        _clean_tree: bool,
+    ) -> Result<Option<String>, Fault> {
+        Ok(None)
+    }
+
+    fn closing(&self, _run: &Run<'_>) -> Result<(), Fault> {
         Ok(())
     }
 
@@ -265,7 +302,7 @@ pub(super) trait Arm {
 }
 
 /// The arms, one a lane.
-const ARMS: [&dyn Arm; 2] = [&Workspace, &Quint];
+const ARMS: [&dyn Arm; 4] = [&Workspace, &Quint, &Loom, &Tlc];
 
 /// `word` reads the value of one of the command's options as text.
 fn word(value: &OsStr) -> Result<&str, Fault> {
@@ -284,7 +321,8 @@ fn one_line(text: &str) -> String {
 ///
 /// The words lack a ledger, a row or a job, give one of the judge's single words twice, the
 /// module among them, name no one selection, name a module that misfits the job, by
-/// [`Judge::unfit`], are none of [`JUDGE_FORM`], or hold an absolute path, which no key holds.
+/// [`Judge::unfit`], are none of [`JUDGE_FORM`], or hold a value that names an absolute path,
+/// by the one reading of a judge's value ([`rooted`]), which no key holds.
 fn asked(values: &Values) -> Result<Judge<'_>, Fault> {
     let once = |name: &str| match values.all(name) {
         [] => Ok(None),
@@ -323,7 +361,7 @@ fn asked(values: &Values) -> Result<Judge<'_>, Fault> {
     if !asked.whole() {
         return Err(refusal(format!("the command's words are not {JUDGE_FORM}")));
     }
-    match asked.words().into_iter().find(|word| absolute(word)) {
+    match asked.words().into_iter().find(|word| rooted(word)) {
         Some(word) => Err(refusal(format!(
             "the command's words hold an absolute path, {word}, which no receipt's key holds"
         ))),
@@ -713,6 +751,27 @@ pub(super) fn verdict(
     })
 }
 
+fn searched(
+    mut judged: Verdict,
+    assumed: &[&str],
+    search: impl FnOnce() -> Result<Option<String>, Fault>,
+) -> Result<Verdict, Fault> {
+    let credited = judged.outcome == Outcome::Credited;
+    if !(credited || judged.outcome == Outcome::Mismatch) {
+        return Ok(judged);
+    }
+    let Some(search) = search()? else {
+        return Ok(judged);
+    };
+    let assumes: String = assumed.iter().map(|id| format!("; assumes {id}")).collect();
+    let head = judged.detail.strip_suffix(&assumes).filter(|_| credited);
+    judged.detail = match head {
+        Some(head) => format!("{head}; {search}{assumes}"),
+        None => format!("{}; {search}", judged.detail),
+    };
+    Ok(judged)
+}
+
 /// `live` judges the row on one lane run, through the read-only path of `credit` with the
 /// receipt the lane's receipt step saved in the run's evidence: the stored run whose evidence
 /// `stored` names, where the arm binds it to a commit by [`Arm::bound`] behind the
@@ -730,14 +789,17 @@ fn live(
     assumed: &[&str],
     mutated: bool,
 ) -> Result<Verdict, Fault> {
-    let judged_from = |evidence: &Path| {
+    let judged_from = |evidence: &Path, clean_tree: bool| {
         let (job, revision) = (Text::from(run.judge.job), Text::from(run.commit));
         let module = run.judge.module.map(Text::from);
         let saved = named(evidence, "receipt.json");
         let (saved, read_only) = (Some(saved.as_os_str()), true);
         let lane = ("credit", &job, module.as_ref(), evidence, saved, read_only);
         let lane = judged(run.checkout, lane, Vec::new(), &revision, run.environ)?;
-        verdict(run, arm, &lane, assumed, mutated)
+        let judged = verdict(run, arm, &lane, assumed, mutated)?;
+        searched(judged, assumed, || {
+            arm.search(evidence, &lane.receipt, clean_tree)
+        })
     };
     if let Some(evidence) = stored {
         // The arm reads the stored evidence by the names of its entries. The structural check
@@ -746,13 +808,36 @@ fn live(
         // refused before the arm lists a directory of it or looks an entry up.
         open_evidence(evidence, false)?;
         arm.bound(run.commit, evidence)?;
-        return judged_from(evidence);
+        return judged_from(evidence, false);
     }
     arm.unstored()?;
     Scratch::within(run.top, run.environ, run.commit, |copy| {
         let evidence = copy.beside("evidence");
         match arm.recipe(run, copy, &evidence)? {
-            None => judged_from(&evidence),
+            None => {
+                let judged = judged_from(&evidence, true);
+                let failed = match &judged {
+                    Ok(judged) => judged.outcome == Outcome::Failure,
+                    Err(_) => true,
+                };
+                let report = fs::symlink_metadata(named(&evidence, "report.json"));
+                let unreported = report.is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+                if !(failed && unreported) {
+                    return judged;
+                }
+                let tree = copy.tree();
+                let ended = first_ended(tree.parent().unwrap_or(&tree));
+                match judged {
+                    Ok(mut judged) => {
+                        judged.said = format!("{}; {ended}", judged.said);
+                        Ok(judged)
+                    }
+                    Err(fault) => Err(Fault::new(
+                        fault.class(),
+                        text!(fault.reason(), "; ", ended),
+                    )),
+                }
+            }
             Some(reason) => {
                 let stopped = Outcome::Incomplete;
                 Ok(Verdict::ended(run.judge, stopped, "interrupted", &reason))
@@ -772,10 +857,10 @@ fn live(
 /// # Errors
 ///
 /// The commit holds no such file, or the file gives no list that the pointer rule reads.
-fn frozen(run: &Run<'_>) -> Result<(String, bool), Fault> {
-    let beside = beside(run.judge.ledger, "project.yaml");
-    let project = run.judge.project.unwrap_or(&beside);
-    let source = run.side.file(project)?;
+fn frozen(judge: &Judge<'_>, side: &Side<'_>, target: &str) -> Result<(String, bool), Fault> {
+    let beside = beside(judge.ledger, "project.yaml");
+    let project = judge.project.unwrap_or(&beside);
+    let source = side.file(project)?;
     let unfiled = || {
         refusal(format!(
             "the project file {project} is no file of the judged commit"
@@ -790,7 +875,6 @@ fn frozen(run: &Run<'_>) -> Result<(String, bool), Fault> {
     let text = std::str::from_utf8(&source);
     let text = text.map_err(|error| unlisted(format!("it is no UTF-8: {error}")))?;
     let items = frozen_paths(text).map_err(unlisted)?;
-    let target = run.mutant.path;
     let covers = |item: &String| {
         let rest = target.strip_prefix(item.as_str());
         rest.is_some_and(|rest| item.ends_with('/') || rest.is_empty() || rest.starts_with('/'))
@@ -836,6 +920,60 @@ pub(super) fn unexpected(expect: &str) -> Option<&'static str> {
     }
 }
 
+/// `formed` returns the statement's path and the mutant of `row`.
+pub(super) fn formed(row: &Object) -> Result<(&str, Mutant<'_>), String> {
+    let member = |holder: &str, name: &str| match row.get(holder) {
+        Some(Value::Object(holder)) => text(holder, name),
+        _ => None,
+    };
+    let path = |holder: &str| member(holder, "path").filter(|path| plain(path));
+    let held = [
+        path("statement"),
+        path("mutant"),
+        member("mutant", "old"),
+        member("mutant", "new"),
+        member("mutant", "expect"),
+    ];
+    let [
+        Some(statement),
+        Some(path),
+        Some(old),
+        Some(new),
+        Some(expect),
+    ] = held
+    else {
+        let lacked = STATED.iter().zip(&held).filter(|(_, held)| held.is_none());
+        let lacked: Vec<&str> = lacked.map(|(name, _)| *name).collect();
+        return Err(format!("lacks {}: {STATED_FORM}", lacked.join(", ")));
+    };
+    if let Some(why) = unexpected(expect) {
+        return Err(format!("holds a mutant {why}"));
+    }
+    let lines = [(old, STATED[2]), (new, STATED[3])];
+    if let Some((_, member)) = lines.iter().find(|(text, _)| text.contains('\n')) {
+        return Err(format!(
+            "holds a mutant whose {member} holds a line feed: a mutant is one line"
+        ));
+    }
+    if old.is_empty() {
+        return Err(
+            "holds a mutant whose mutant.old is empty, which stands once in no file".to_owned(),
+        );
+    }
+    if old == new {
+        return Err(
+            "holds a mutant whose mutant.new is its mutant.old, so it changes nothing".to_owned(),
+        );
+    }
+    let mutant = Mutant {
+        path,
+        old,
+        new,
+        expect,
+    };
+    Ok((statement, mutant))
+}
+
 /// `stated` reads from `doc`, a verification ledger, the row that `asked` names: its
 /// statement's path, its mutant and the records it assumes.
 ///
@@ -866,27 +1004,7 @@ fn stated<'a>(
     if let Some(differs) = differs {
         return Err(refusal(format!("the judge of the row {id} {differs}")));
     }
-    let member = |holder: &str, name: &str| match row.get(holder) {
-        Some(Value::Object(holder)) => text(holder, name),
-        _ => None,
-    };
-    let path = |holder: &str| member(holder, "path").filter(|path| plain(path));
-    let texts_of = ["old", "new", "expect"].map(|name| member("mutant", name));
-    let (Some(statement), Some(path), [Some(old), Some(new), Some(expect)]) =
-        (path("statement"), path("mutant"), texts_of)
-    else {
-        return Err(refusal(format!(
-            "the row {id} holds no statement path below the top with a mutant of such a path, an old, a new and an expected text"
-        )));
-    };
-    if let Some(why) = unexpected(expect) {
-        return Err(refusal(format!("the row {id} holds a mutant {why}")));
-    }
-    if [old, new].iter().any(|text| text.contains('\n')) {
-        return Err(refusal(format!(
-            "the row {id} holds a mutant whose old or new text holds a line feed: a mutant is one line"
-        )));
-    }
+    let (statement, mutant) = formed(row).map_err(|why| refusal(format!("the row {id} {why}")))?;
     let assumed = assumed(row).ok_or_else(|| {
         refusal(format!(
             "the assumptions of the row {id} are no list of texts"
@@ -902,12 +1020,6 @@ fn stated<'a>(
             "the row {id} assumes a record, which a row of strength sampled alone may"
         )));
     }
-    let mutant = Mutant {
-        path,
-        old,
-        new,
-        expect,
-    };
     Ok((statement, mutant, assumed))
 }
 
@@ -952,18 +1064,21 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
     }
 }
 
-/// `ran` runs the steps of one row's judgment in this order: Git's trace variables, the receipt's place, the command's
-/// words, the one commit, the row of the named ledger, the digests of the row's two files, the
+/// `ran` runs the steps of one row's judgment in this order: Git's trace variables, the command's
+/// words, the receipt's place, the one commit, the row of the named ledger, the digests of the row's two files, the
 /// files that the judged commit holds as regular files and the entries among a package's
 /// sources that Git does not track, the
 /// run's one temporary directory, by [`temporary`], the files of the checker jobs that the
 /// admission reads, the catalog's admission, the judge's record, the project file, the arm's plan, which reads the target of exact
 /// tests of the judged commit and under `--mutant` refuses a mutant run ahead of
-/// any run, the live judgment, the mutant, and the receipt. The place comes first, so a run
-/// that ends at a later step, the refusal of its words by [`asked`] among them, leaves no file
+/// any run, the live judgment, the mutant, and the receipt. The place is taken behind the
+/// command's words: words that [`asked`] refuses reach no place, so no file is touched and a
+/// receipt of an earlier run stays where it stood, as for the words that the tool's argument
+/// reader refuses. A run that takes the place and ends at a later step leaves no file
 /// there; a place that [`placed`] refuses is left as it stood. The tool's argument reader
 /// stands ahead of this function: words that it refuses, an option of another command, an
-/// unknown option and an ambiguous prefix among them, reach no step here, so no place is
+/// unknown option, an ambiguous prefix and an option with no operand among them, reach no step
+/// here, so no place is
 /// known and no file is touched, and a receipt of an earlier run stays where it stood. Every
 /// run installs the signal handlers behind its reading of the receipt's place and of its
 /// words and ahead of its read of the commit that `HEAD` names: so ahead of the opening comparison,
@@ -999,7 +1114,8 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// # Errors
 ///
 /// A request the command refuses: a trace variable of Git's that names a file, ahead of every
-/// other step, so that a file at the receipt's place stays as it stood; the refusals of [`asked`]; a receipt named twice or at no
+/// other step, and the refusals of [`asked`], ahead of the receipt's place, so that a file at
+/// that place stays as it stood; a receipt named twice or at no
 /// path, at a place inside the tree, its Git directories or the evidence, or in or below a
 /// directory that another user owns or can write; an `EVIDENCE`
 /// that is set and empty; a head that names no one commit; a ledger that is no
@@ -1072,6 +1188,9 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
         environ::remove(&mut environ, name);
     }
     let environ = &environ;
+    // The words come ahead of the place: a run whose words are refused has asked for no
+    // judgment, and removes no receipt of an earlier run.
+    let asked = asked(values)?;
     let evidence = environ::get(environ, "EVIDENCE");
     let stored = evidence.filter(|named| !named.is_empty());
     let stored = stored.map(PathBuf::from);
@@ -1085,7 +1204,6 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
         [path] if !path.is_empty() => Some(placed(Path::new(path), &closed)?),
         _ => return Err(refusal("row takes --receipt once, with the path of a file")),
     };
-    let asked = asked(values)?;
     let (ledger, id, job) = (asked.ledger, asked.row, asked.job);
     if evidence.is_some() && stored.is_none() {
         let unset = "EVIDENCE is set and names no directory; unset it to run the lane's recipe";
@@ -1114,11 +1232,17 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
             "the judge selects exact tests, which the arm of the job {job} does not judge"
         )));
     }
-    let filed = |path: &str| {
-        let unfiled = || refusal(format!("{path} is no regular file of the judged commit"));
+    let filed = |path: &str, shown: &str| {
+        let unfiled = || refusal(format!("{shown} is no regular file of the judged commit"));
         side.file(path)?.ok_or_else(unfiled)
     };
-    let (statement_bytes, target) = (filed(statement)?, filed(mutant.path)?);
+    let (statement_bytes, target) = (
+        filed(statement, &format!("the row's statement.path {statement}"))?,
+        filed(
+            mutant.path,
+            &format!("the row's mutant.path {}", mutant.path),
+        )?,
+    );
     let inputs = [
         (statement, hexdigest(&statement_bytes)),
         (mutant.path, hexdigest(&target)),
@@ -1137,7 +1261,7 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     let six = [INVENTORY, REGISTRY, CATALOG, WORKFLOW, LANE_SCRIPT, LOCK];
     let further = [MANIFEST, CENSUS];
     for declared in six.into_iter().chain(further).chain(arm.declared()) {
-        filed(declared)?;
+        filed(declared, declared)?;
     }
     // The sources that the admission reads by their paths in the checkout are the judged
     // commit's alone: an entry among them that Git does not track ends the run ahead of the
@@ -1161,6 +1285,38 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     let mut rooted = environ.clone();
     environ::set(&mut rooted, "TMPDIR", root.clone().into_os_string());
     let environ = &rooted;
+    let (project, covered) = frozen(&asked, &side, mutant.path)?;
+    let mutated = values.flag("--mutant");
+    if mutated {
+        let path = mutant.path;
+        if !covered {
+            return Err(refusal(format!(
+                "no item of frozen_paths of the project file {project} covers the mutant's target {path}"
+            )));
+        }
+        let text = String::from_utf8(target);
+        let text = text.map_err(|_| refusal(format!("{path} is no UTF-8 text")))?;
+        mutant.applied(&text)?;
+    }
+    if let Some(named) = &stored {
+        let shown = named.display();
+        let stands = match fs::metadata(named) {
+            Ok(found) if found.is_dir() => None,
+            Ok(_) => Some("is no directory".to_owned()),
+            Err(error) => Some(format!("cannot be read as a directory: {error}")),
+        };
+        if let Some(why) = stands {
+            return Err(refusal(format!(
+                "EVIDENCE names {shown}, which {why}; name the evidence directory of a stored lane run, or unset EVIDENCE to run the lane's recipe"
+            )));
+        }
+        let saved = fs::symlink_metadata(named.join("receipt.json"));
+        if saved.is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+            return Err(refusal(format!(
+                "EVIDENCE names {shown}, which holds no receipt.json: a stored lane run holds the receipt that the lane's receipt step, {TOOL} credit, saved in its evidence directory"
+            )));
+        }
+    }
     let checkout = Checkout::read(top)?;
     // The admission's judgment of the catalog reads a checker's declaration by its path in
     // the checkout for each checker job that a record names or the workflow credits by
@@ -1168,7 +1324,7 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     // the declared inputs are, ahead of the admission: a copy that the checkout holds and no
     // commit names, or a link there, supplies the tests or the profiles of no admission.
     for declared in checkout.checker_files()? {
-        filed(declared)?;
+        filed(declared, declared)?;
     }
     if let Some(refused) = admission_refusals(&checkout, &root)?.first() {
         let (code, reason) = (refused.code, said(&refused.reason));
@@ -1213,20 +1369,7 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
         mutant,
         reported: None,
     };
-    let (project, covered) = frozen(&run)?;
-    let mutated = values.flag("--mutant");
     let mut stopped = None;
-    if mutated {
-        let path = run.mutant.path;
-        if !covered {
-            return Err(refusal(format!(
-                "no item of frozen_paths of the project file {project} covers the mutant's target {path}"
-            )));
-        }
-        let text = String::from_utf8(target);
-        let text = text.map_err(|_| refusal(format!("{path} is no UTF-8 text")))?;
-        run.mutant.applied(&text)?;
-    }
     // The judge's own target is resolved ahead of the lane's run, which takes the lane's whole
     // time from a clean tree: a target that the judged commit does not hold, or that the
     // lane's run reports under no one name, credits nothing.
@@ -1292,6 +1435,7 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     if judged.outcome != Outcome::Failure {
         keyed(id, &one_line(&judged.detail))?;
         let closing = unmoved(top, environ, &commit).and_then(|()| unnamed(top, environ));
+        let closing = closing.and_then(|()| arm.closing(&run));
         judged = match (closing, INTERRUPT.recorded()) {
             (Ok(()), _) => {
                 compared = true;

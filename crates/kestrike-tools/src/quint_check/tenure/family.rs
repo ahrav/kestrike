@@ -6,7 +6,7 @@ use std::path::Path;
 use super::cases::family_cases;
 use super::head::CONSTANTS;
 use super::replay::replay_declaration;
-use crate::fixtures::case::tenure;
+use crate::fixtures::case::{grouped, module};
 use crate::quint_check::dispatch::Module;
 use crate::quint_check::standbys::reduce::{Names, instance, model};
 use crate::quint_check::{Case, Command, Family, InputTexts, Refusal, Traces, forms};
@@ -30,21 +30,15 @@ pub(super) fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> 
     let f = case.fields();
     let original = model(source, "tenure.qnt")?;
     let text = instance(case, &original, Some(OWN_INIT), Names::TypesApart)?;
-    let given = f
-        .settings
-        .entries()
-        .iter()
-        .map(|(name, value)| (name.as_str(), value.as_str()));
-    let bound = given
-        .chain(CONSTANTS.iter().copied())
-        .find(|&(name, _)| name == "BOUND");
-    let refusal = || Refusal(format!("{}: the tenure constants hold no BOUND", f.name));
-    let (_, bound) = bound.ok_or_else(refusal)?;
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
-    let instance = tenure(bound, &f.extra, &recipe);
+    let extra = format!("{}{}", f.extra, grouped(Some(&recipe)));
+    let bindings = forms::bindings(CONSTANTS, case);
     Ok(vec![
         ("tenure.qnt".into(), text),
-        ("case.qnt".into(), instance),
+        (
+            "case.qnt".into(),
+            module("coreCase", "tenure", &bindings, &extra),
+        ),
     ])
 }
 

@@ -63,7 +63,7 @@ pub(super) fn audit(owner: &TestOwner<'_, '_, '_>, config: &OwnerConfig, reached
     let serve = owner.serve_report();
     let pressure = serve.refused_pressure;
     assert_eq!(
-        pressure.busy + pressure.peer + pressure.table,
+        pressure.busy + pressure.peer + pressure.table + pressure.reads,
         serve.refused_of(super::frame::Status::RequestPressure),
         "{serve:?}"
     );
@@ -82,6 +82,11 @@ pub(super) fn audit(owner: &TestOwner<'_, '_, '_>, config: &OwnerConfig, reached
         }
     }
     let census = owner.census();
+    assert_eq!(
+        owner.live_gets(),
+        census.live() - core.live,
+        "the serve core's GET count is the live records that are no PUT's"
+    );
     if census.live() + census.retired == config.request_slots {
         seen.full_table = true;
         assert!(

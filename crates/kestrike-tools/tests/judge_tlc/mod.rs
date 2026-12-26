@@ -7,5 +7,4 @@ pub(crate) mod fixture;
 mod identity;
 mod logs;
 mod refusals;
-mod replay;
 mod words;

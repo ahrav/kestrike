@@ -7,12 +7,13 @@ use std::path::PathBuf;
 
 use kestrike_tools::gameday::{FILE_LIMIT, Refusal};
 use kestrike_tools::host_stop::{
-    Number, Request, check_reviewed, check_stopped, encoded, steps_tail,
+    Departure, Number, Request, check_reviewed, check_stopped, encoded, kept_outside,
+    package_placed, read_bytes, steps_tail,
 };
 use kestrike_tools::json::{Object, Text, Value};
 use kestrike_tools::python::hexdigest;
 
-use crate::host_stop_support::{bounded, gd2_mut, json, met, scratch, set, value, write};
+use crate::host_stop_support::{bounded, gd2_mut, json, met, object, scratch, set, value, write};
 
 /// The stop request the marks close.
 const STOP: &str = r#"{"instance": "i-h1", "time": 105.0, "identity": "arn:aws:sts::account:assumed-role/gameday-operator/gd2-run"}"#;
@@ -54,8 +55,6 @@ enum Place {
     Inside,
     /// The record stands beside the evidence directory under a name that begins with the directory's.
     Beside,
-    /// The record is not given.
-    None,
     /// The record's path names no file.
     NoRecord,
     /// The abort mark's path names no file.
@@ -65,10 +64,10 @@ enum Place {
 /// The outcome of `check_reviewed` with the abort mark changed by `abort` and the record by
 /// `review`, the record kept at `place`, with the record's digest the outcome must name.
 fn reviewed(
-    abort: fn(&mut Value),
+    abort: impl Fn(&mut Value),
     review: fn(&mut Value),
     place: Place,
-) -> (Result<(String, Number), Refusal>, String) {
+) -> (Result<(String, Number, Departure), Refusal>, String) {
     let scratch = scratch("reviewed");
     let injection = scratch.0.join("evidence/injection");
     std::fs::create_dir_all(&injection).expect("the evidence directory is made");
@@ -97,11 +96,11 @@ fn reviewed(
     if place == Place::NoAbort {
         std::fs::remove_file(&abort_path).expect("the mark goes");
     }
-    let given = (place != Place::None).then_some(path.as_path());
     let found = check_reviewed(
-        given,
+        Some(path.as_path()),
         &abort_path,
         &scratch.0.join("evidence"),
+        &steps(),
         Number::from(NOW),
         &stop(),
         FILE_LIMIT,
@@ -129,10 +128,14 @@ const OTHER: &str =
 const UNPINNED: &str = "injection/abort.json's detail does not end with the digest of the restoration steps its run \
                         printed, so no review can be compared with it";
 /// The sentence that refuses a review of other steps.
-const OTHERS: &str = "the reviewed record names steps other than those the aborted run printed";
+const OTHERS: &str = "the reviewed record names steps other than those the aborted run printed: restore compares the \
+                      record's steps with the text that run printed behind \"GD-2's restoration steps: \", whose \
+                      SHA-256 ends injection/abort.json's detail";
 /// The sentence that refuses a guardrail off its cause.
 const GUARDRAIL: &str = "injection/abort.json names a guardrail without cause guardrail, or none with it, which the \
                          judge refuses";
+
+type Unreviewable = (&'static str, fn(&mut Value), &'static str);
 
 type Refused = (
     &'static str,
@@ -171,13 +174,6 @@ type Stopped = (
 );
 
 const REFUSED: &[Refused] = &[
-    (
-        "no reviewed record",
-        same,
-        same,
-        Place::None,
-        "an abort stands: restore needs --reviewed, the operator's record that GD-2's restoration steps were done",
-    ),
     (
         "a review kept inside DIR",
         same,
@@ -338,7 +334,215 @@ const REFUSED: &[Refused] = &[
         Place::Outside,
         "injection/abort.json is dated before the stop it would close",
     ),
+    (
+        "other steps and an abort dated before the stop",
+        |a| set(a, &["time"], value("104.5")),
+        |r| set(r, &["steps"], value(r#""restart it""#)),
+        Place::Outside,
+        OTHERS,
+    ),
+    (
+        "an abort dated before the stop and a review dated before that abort",
+        |a| set(a, &["time"], value("104.5")),
+        |r| set(r, &["time"], value("104")),
+        Place::Outside,
+        "injection/abort.json is dated before the stop it would close",
+    ),
+    (
+        "an abort dated before the stop and a review dated after restore's start",
+        |a| set(a, &["time"], value("104.5")),
+        |r| set(r, &["time"], value("200.5")),
+        Place::Outside,
+        "injection/abort.json is dated before the stop it would close",
+    ),
+    (
+        "the form's reviewer and an extra key",
+        same,
+        |r| {
+            set(r, &["reviewer"], value(r#""<the reviewer's name>""#));
+            set(r, &["note"], value(r#""x""#));
+        },
+        Place::Outside,
+        "the reviewed record holds the keys ['abort_sha256', 'note', 'reviewer', 'steps', 'time'], not \
+      ['abort_sha256', 'reviewer', 'steps', 'time']",
+    ),
+    (
+        "the form's reviewer between white space, under an abort off the layout",
+        |a| set(a, &["note"], value(r#""x""#)),
+        |r| set(r, &["reviewer"], value(r#"" <the reviewer's name>\t""#)),
+        Place::Outside,
+        "the reviewed record's reviewer is the form's placeholder <the reviewer's name>: fill in the \
+      reviewer's name",
+    ),
 ];
+
+const NEEDS: &str = "an abort stands: restore needs --reviewed, the operator's record that GD-2's restoration steps were done";
+
+fn unreviewed(mark: &[u8], catalog: &str) -> (String, String) {
+    let scratch = scratch("unreviewed");
+    let injection = scratch.0.join("evidence/injection");
+    std::fs::create_dir_all(&injection).expect("the evidence directory is made");
+    let abort_path = injection.join("abort.json");
+    std::fs::write(&abort_path, mark).expect("the mark is written");
+    let refusal = check_reviewed(
+        None,
+        &abort_path,
+        &scratch.0.join("evidence"),
+        catalog,
+        Number::from(NOW),
+        &stop(),
+        FILE_LIMIT,
+    )
+    .expect_err("no record is given");
+    (refusal.message().to_string(), hexdigest(mark))
+}
+
+fn mark_of(steps: &str, change: fn(&mut Value)) -> Vec<u8> {
+    let mut mark = abort_mark();
+    let tail = steps_tail(steps);
+    set(
+        &mut mark,
+        &["detail"],
+        Value::String(Text::from(format!("no stop request was sent{tail}"))),
+    );
+    change(&mut mark);
+    encoded(&mark, &Text::from("abort.json"), FILE_LIMIT).expect("the mark encodes")
+}
+
+#[test]
+fn without_a_record_the_refusal_ends_with_the_form_of_the_record_this_abort_needs() {
+    for steps in [steps(), "say \"start\" \\ then\n \u{b6} wait".to_owned()] {
+        let (sentence, digest) = unreviewed(&mark_of(&steps, same), &steps);
+        let head = format!(
+            "{NEEDS}: a file kept outside the evidence directory that holds, with its reviewer and \
+             its time filled in, {{\"abort_sha256\": \"{digest}\", \"steps\": "
+        );
+        let tail = ", \"reviewer\": \"<the reviewer's name>\", \"time\": <the POSIX second the \
+                    steps were done, from the abort's time 110.25 to the start of the restore that \
+                    reads this record>}";
+        assert!(sentence.starts_with(&head), "{sentence}");
+        assert!(sentence.ends_with(tail), "{sentence}");
+        let written = &sentence[head.len()..sentence.len() - tail.len()];
+        assert_eq!(
+            value(written),
+            Value::String(Text::from(steps.as_str())),
+            "{sentence}"
+        );
+        assert!(written.is_ascii() && !written.contains('\n'), "{written}");
+        let filled = format!(
+            "{}, \"reviewer\": \"the operator\", \"time\": 150.5}}",
+            &sentence[sentence.find('{').expect("the form opens")..sentence.len() - tail.len()]
+        );
+        let mut record = Object::new();
+        record.insert("abort_sha256", Value::String(Text::from(digest)));
+        record.insert("steps", Value::String(Text::from(steps.as_str())));
+        record.insert("reviewer", Value::String(Text::from("the operator")));
+        record.insert("time", value("150.5"));
+        assert_eq!(object(value(&filled)), record, "{filled}");
+    }
+}
+
+#[test]
+fn under_other_steps_in_the_catalog_the_form_asks_for_the_text_the_run_printed() {
+    let (sentence, digest) = unreviewed(&mark_of(&steps(), same), "start the instance");
+    assert_eq!(
+        sentence,
+        format!(
+            "{NEEDS}: a file kept outside the evidence directory that holds, with its reviewer and \
+             its time filled in and its steps copied whole, line breaks included, from the text the \
+             aborted run printed, since the catalog holds other steps now, {{\"abort_sha256\": \"{digest}\", \"steps\": <the \
+             text that run printed behind \"GD-2's restoration steps: \", as a JSON string>, \
+             \"reviewer\": \"<the reviewer's name>\", \"time\": <the POSIX second the steps were \
+             done, from the abort's time 110.25 to the start of the restore that reads this \
+             record>}}"
+        )
+    );
+}
+
+#[test]
+fn without_a_record_a_mark_no_record_can_review_ends_the_sentence_with_its_refusal() {
+    let rows: [Unreviewable; 8] = [
+        (
+            "an abort off the layout",
+            |a| set(a, &["note"], value(r#""x""#)),
+            "injection/abort.json holds the keys ['cause', 'detail', 'guardrail', 'note', 'time'], not \
+             ['cause', 'detail', 'guardrail', 'time']",
+        ),
+        (
+            "cause guardrail with no guardrail",
+            |a| set(a, &["cause"], value(r#""guardrail""#)),
+            GUARDRAIL,
+        ),
+        (
+            "a guardrail with another cause",
+            |a| set(a, &["guardrail"], value(r#""any generation change""#)),
+            GUARDRAIL,
+        ),
+        ("no detail", |a| set(a, &["detail"], Value::Null), UNPINNED),
+        (
+            "a digest cut short",
+            |a| detail(a, |d| d[..d.len() - 1].to_owned()),
+            UNPINNED,
+        ),
+        (
+            "an abort dated before the stop",
+            |a| set(a, &["time"], value("104.5")),
+            "injection/abort.json is dated before the stop it would close",
+        ),
+        (
+            "a digest cut short in an abort dated before the stop",
+            |a| {
+                detail(a, |d| d[..d.len() - 1].to_owned());
+                set(a, &["time"], value("104.5"));
+            },
+            UNPINNED,
+        ),
+        (
+            "a guardrail with another cause in an abort dated before the stop",
+            |a| {
+                set(a, &["guardrail"], value(r#""any generation change""#));
+                set(a, &["time"], value("104.5"));
+            },
+            GUARDRAIL,
+        ),
+    ];
+    let none = "; restore prints no form of that record, since ";
+    for (name, change, reason) in rows {
+        let (sentence, _) = unreviewed(&mark_of(&steps(), change), &steps());
+        assert_eq!(sentence, format!("{NEEDS}{none}{reason}"), "{name}");
+    }
+    let (sentence, _) = unreviewed(b"{", &steps());
+    assert_eq!(
+        sentence,
+        format!("{NEEDS}{none}injection/abort.json is not strict JSON: expected a key at byte 1")
+    );
+    let scratch = scratch("unreviewed-missing");
+    let missing = scratch.0.join("evidence/injection/abort.json");
+    let refused = |limit: u64| {
+        check_reviewed(
+            None,
+            &missing,
+            &scratch.0.join("evidence"),
+            &steps(),
+            Number::from(NOW),
+            &stop(),
+            limit,
+        )
+        .expect_err("no record is given")
+        .message()
+        .to_string()
+    };
+    assert_eq!(
+        refused(FILE_LIMIT),
+        format!("{NEEDS}{none}abort.json cannot be read: No such file or directory")
+    );
+    std::fs::create_dir_all(missing.parent().expect("a parent")).expect("injection/ is made");
+    std::fs::write(&missing, mark_of(&steps(), same)).expect("the mark is written");
+    let over = refused(8);
+    let read = read_bytes(&missing, &Text::from("abort.json"), 8).expect_err("past the limit");
+    assert_eq!(over, format!("{NEEDS}{none}{}", read.message()));
+    assert!(over.contains("8 bytes"), "{over}");
+}
 
 /// A review needs the record of the abort that stands: each other record, abort mark or place is
 /// refused with its sentence, the first of two faults by the order of the checks; an admitted record
@@ -395,12 +599,78 @@ fn after_an_abort_restore_needs_the_reviewed_record_of_that_abort() {
     ];
     for (name, abort, review, place, time) in admitted {
         let (found, digest) = reviewed(abort, review, place);
-        let (sha256, aborted) = found.unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
+        let (sha256, aborted, _) = found.unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
         assert_eq!(
             (sha256, aborted.to_string()),
             (digest, time.to_owned()),
             "{name}"
         );
+    }
+}
+
+/// `check_reviewed` returns `Departure::Unsent` or `Departure::Answered` when the abort detail
+/// starts with the corresponding `Departure::opening()` followed by `; `. It returns
+/// `Departure::Unknown` for every other detail.
+#[test]
+fn an_admitted_record_returns_the_stop_requests_state_the_aborts_detail_opens_with() {
+    let rows = [
+        ("no stop request was sent", Departure::Unsent),
+        (
+            "no stop request was sent; the deadline of 290 s passed",
+            Departure::Unsent,
+        ),
+        (
+            "the stop request was sent and answered",
+            Departure::Answered,
+        ),
+        (
+            "the stop request was sent and answered; Refusal: no stop request was sent; x",
+            Departure::Answered,
+        ),
+        (
+            "a stop request may have left and its outcome is unknown; signal SIGINT",
+            Departure::Unknown,
+        ),
+        (
+            "a stop request may have left and its outcome is unknown: ec2 stop-instances gave no \
+             answer: refused; the stop was not shown within 60 s: the target reads running",
+            Departure::Unknown,
+        ),
+        ("", Departure::Unknown),
+        (
+            "no stop request was sent, by the run's count",
+            Departure::Unknown,
+        ),
+        (
+            "No stop request was sent; the deadline of 290 s passed",
+            Departure::Unknown,
+        ),
+        (
+            " no stop request was sent; the deadline of 290 s passed",
+            Departure::Unknown,
+        ),
+        (
+            "the stop was not shown; no stop request was sent; x",
+            Departure::Unknown,
+        ),
+        (
+            "the stop request was sent and answered: no stop request was sent; x",
+            Departure::Unknown,
+        ),
+    ];
+    for (opening, state) in rows {
+        let whole = format!("{opening}{}", steps_tail(&steps()));
+        let change = |abort: &mut Value| {
+            set(
+                abort,
+                &["detail"],
+                Value::String(Text::from(whole.as_str())),
+            );
+        };
+        let (found, _) = reviewed(change, same, Place::Outside);
+        let (_, _, departure) = found.unwrap_or_else(|refusal| panic!("{opening}: {refusal}"));
+        assert_eq!(departure, state, "{opening}");
+        assert_eq!(departure.left(), state != Departure::Unsent, "{opening}");
     }
 }
 
@@ -536,6 +806,10 @@ fn a_review_through_a_link_a_loop_or_a_pipe_or_an_unreadable_mark_is_refused() {
     symlink(&inside, &outside).expect("the link is made");
     let linked_evidence = scratch.0.join("linked");
     symlink(&evidence, &linked_evidence).expect("the link is made");
+    let kept = scratch.0.join("kept");
+    std::fs::create_dir(&kept).expect("the directory is made");
+    std::fs::write(kept.join("reviewed.json"), json(&record)).expect("the record is written");
+    symlink(&kept, evidence.join("out")).expect("the link is made");
     let loop_a = scratch.0.join("loop-a");
     symlink(scratch.0.join("loop-b"), &loop_a).expect("the link is made");
     symlink(&loop_a, scratch.0.join("loop-b")).expect("the link is made");
@@ -561,10 +835,16 @@ fn a_review_through_a_link_a_loop_or_a_pipe_or_an_unreadable_mark_is_refused() {
         PathBuf::from(std::ffi::OsStr::from_bytes(&bytes))
     };
     let nul = "has a path no file can have: file name contained an unexpected NUL byte";
-    let rows: [(&str, PathBuf, PathBuf, String); 8] = [
+    let rows: [(&str, PathBuf, PathBuf, String); 9] = [
         (
             "a record linked into the evidence directory",
             outside.clone(),
+            evidence.clone(),
+            within.to_owned(),
+        ),
+        (
+            "a record named through a link inside the evidence directory that leads out of it",
+            evidence.join("out/reviewed.json"),
             evidence.clone(),
             within.to_owned(),
         ),
@@ -618,6 +898,7 @@ fn a_review_through_a_link_a_loop_or_a_pipe_or_an_unreadable_mark_is_refused() {
                 Some(&path),
                 &abort_path,
                 &root,
+                &steps(),
                 Number::from(NOW),
                 &stop(),
                 FILE_LIMIT,
@@ -635,6 +916,7 @@ fn a_review_through_a_link_a_loop_or_a_pipe_or_an_unreadable_mark_is_refused() {
         Some(&away),
         &abort_path,
         &evidence,
+        &steps(),
         Number::from(NOW),
         &stop(),
         FILE_LIMIT,
@@ -658,6 +940,88 @@ fn a_review_through_a_link_a_loop_or_a_pipe_or_an_unreadable_mark_is_refused() {
         *refusal.message(),
         "injection/stopped.json is not strict JSON: expected a value at byte 0"
     );
+}
+
+#[test]
+fn an_evidence_directory_named_through_a_link_is_compared_in_both_of_its_spellings() {
+    use std::os::unix::fs::symlink;
+    let scratch = scratch("two-spellings");
+    let resolved = scratch.0.join("evidence");
+    std::fs::create_dir(&resolved).expect("the evidence directory is made");
+    symlink(&scratch.0, scratch.0.join("through")).expect("the link is made");
+    let named = scratch.0.join("through/evidence");
+    std::fs::write(resolved.join("package.json"), b"{}").expect("the copy is written");
+    symlink("package.json", resolved.join("again.json")).expect("the link is made");
+    let away = write(&scratch, "away.json", b"{}");
+    symlink(&away, resolved.join("out.json")).expect("the link is made");
+    let inside = " lies inside the evidence directory, where the judge admits no file outside its \
+                  layout; keep it outside";
+    let through = " is named by a path that leads through an entry of the evidence directory, \
+                   where the judge admits no entry outside its layout; name it by a path that \
+                   stays outside, and remove that entry where the judge's layout does not hold it";
+    std::fs::create_dir(resolved.join("kept")).expect("the entry is made");
+    symlink(&resolved, scratch.0.join("alias")).expect("the link is made");
+    for top in [&resolved, &named] {
+        let refusal = kept_outside(&named, &[(&top.join("out.json"), "the record")])
+            .expect_err("a link inside the directory that leads out of it");
+        assert_eq!(*refusal.message(), format!("the record{inside}").as_str());
+        let refusal = package_placed(&named, &top.join("again.json"))
+            .expect_err("a link inside the directory that leads to its copy");
+        assert_eq!(*refusal.message(), format!("the package{inside}").as_str());
+        package_placed(&named, &top.join("package.json")).expect("the directory's copy");
+        let out = top.join("kept/../../away.json");
+        let refusal = kept_outside(&named, &[(&out, "the record")])
+            .expect_err("a path through an entry of the directory and out of it");
+        assert_eq!(*refusal.message(), format!("the record{through}").as_str());
+        for back in ["kept/../package.json", "kept/../../alias/package.json"] {
+            let refusal = package_placed(&named, &top.join(back))
+                .expect_err("a path through an entry of the directory to its copy");
+            assert_eq!(
+                *refusal.message(),
+                format!("the package{inside}").as_str(),
+                "{back}"
+            );
+        }
+    }
+    kept_outside(&named, &[(&away, "the record")]).expect("a file outside");
+    package_placed(&named, &scratch.0.join("alias/package.json"))
+        .expect("a link outside the directory that leads to its copy");
+}
+
+#[test]
+fn a_path_longer_than_the_system_opens_is_refused_ahead_of_the_prefix_walk() {
+    let scratch = scratch("long-paths");
+    let evidence = scratch.0.join("evidence");
+    std::fs::create_dir_all(evidence.join("kept")).expect("the directories are made");
+    std::fs::write(evidence.join("package.json"), b"{}").expect("the copy is written");
+    let away = write(&scratch, "away.json", b"{}");
+    let padded = |path: &std::path::Path, length: usize| {
+        let name = path.to_str().expect("a case's path is UTF-8");
+        let filler = length - name.len();
+        let steps = "./".repeat(filler / 2) + &"/".repeat(filler % 2);
+        PathBuf::from(format!("/{steps}{}", &name[1..]))
+    };
+    let longest = padded(&away, 4095);
+    assert_eq!(longest.as_os_str().len(), 4095);
+    std::fs::read(&longest).expect("the system opens a path of 4095 bytes");
+    kept_outside(&evidence, &[(&longest, "the record")]).expect("a path of 4095 bytes");
+    let long = padded(&away, 4096);
+    std::fs::read(&long).expect_err("the system opens no path of 4096 bytes");
+    let refused = |what: &str| {
+        format!(
+            "{what} has a path of 4096 bytes, and the system opens a path of at most 4095 bytes"
+        )
+    };
+    for what in ["the operator file", "the snapshot", "the reviewed record"] {
+        let refusal = kept_outside(&evidence, &[(&long, what)]).expect_err("a path of 4096 bytes");
+        assert_eq!(*refusal.message(), refused(what).as_str());
+    }
+    let refusal = package_placed(&evidence, &long).expect_err("a path of 4096 bytes");
+    assert_eq!(*refusal.message(), refused("the package").as_str());
+    let through = padded(&evidence.join("kept/../../away.json"), 4096);
+    let refusal = kept_outside(&evidence, &[(&through, "the record")])
+        .expect_err("a path of 4096 bytes through an entry of the directory");
+    assert_eq!(*refusal.message(), refused("the record").as_str());
 }
 
 /// The end of an abort's detail is the SHA-256 of the steps' UTF-8 bytes, outer white space and a

@@ -4,13 +4,15 @@
 
 use std::fs;
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::checker::{
     Checker, CheckerJudges, checker_declaration, checker_inputs, kani_declaration,
 };
 use super::credit::CheckerAnswers;
 use super::starts::{Limit, Starts};
+use super::test_support::{ROOM, WIDE, no_room, wide};
+use crate::heap::{limited, refusals};
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
 
@@ -40,6 +42,10 @@ impl Checkout {
         self.scratch.0.join("top")
     }
 
+    fn evidence(&self) -> PathBuf {
+        self.scratch.0.join("evidence")
+    }
+
     fn file(&self, below: &str, text: &str) {
         let path = self.top().join(below);
         fs::create_dir_all(path.parent().expect("a file below the top")).expect("its directory");
@@ -50,8 +56,8 @@ impl Checkout {
     /// paths unchanged.
     fn inputs(&self, job: &str) -> Result<Vec<String>, String> {
         let checker = Checker::of(job).expect("a checker job");
-        let inputs =
-            checker_inputs(&self.starts, BRIEF, checker).map_err(|fault| fault.to_string())?;
+        let inputs = checker_inputs(&self.starts, BRIEF, checker, &self.evidence())
+            .map_err(|fault| fault.to_string())?;
         let shown = |path: &PathBuf| {
             let below = path.strip_prefix(self.top()).unwrap_or(path);
             below.display().to_string()
@@ -158,9 +164,13 @@ fn a_declaration_without_tests_binds_the_recipe_the_sorted_patches_and_the_judge
 fn the_verus_kani_and_quint_lanes_bind_the_list_their_judge_prints() {
     let array = Checkout::new("inputs-lists", r#"["Cargo.toml", "quint/board.qnt"]"#);
     let lines = Checkout::new("inputs-lines", "Cargo.toml\nquint/board.qnt\n");
+    let kani = format!(
+        "[judge-kani][committed][--evidence={}]",
+        array.evidence().display()
+    );
     for (checkout, job, started, declaration) in [
         (&array, "verus", "[judge-verus][committed]", None),
-        (&array, "kani", "[judge-kani][committed]", None),
+        (&array, "kani", kani.as_str(), None),
         (
             &lines,
             "quint",
@@ -266,7 +276,7 @@ fn a_declaration_that_cannot_name_its_tests_is_a_fault_of_its_class() {
             checkout.file("verification/rc11/expected.json", declaration);
         }
         let checker = Checker::of("rc11").expect("a checker job");
-        checker_inputs(&checkout.starts, BRIEF, checker)
+        checker_inputs(&checkout.starts, BRIEF, checker, &checkout.evidence())
             .expect_err("the declaration is refused")
             .class()
     };
@@ -421,4 +431,87 @@ fn a_job_with_no_profiles_and_a_job_that_is_no_checker_are_refused_with_no_start
     let undeclared = judges.declaration("workspace").expect_err("no checker job");
     assert_eq!(undeclared.to_string(), "KeyError: 'workspace'");
     assert_eq!(checkout.started(), "");
+}
+
+/// A valid list that a judge prints whose parse finds no room is a crash of the read, which
+/// names the start and the reservation, and not a judge that printed another document: the
+/// paths of `judge-verus committed`, the profiles of `judge-kani profiles` and the cases of
+/// `judge-tlc profile-cases`. Under the thread's limit the reader is refused the one
+/// reservation of the list's wide array, and with the limit lifted the same output is the
+/// list. The control of each is an output that is no JSON ahead of its wide array, which is
+/// the judge's own crash under the limit, on no refused request, and without it.
+#[test]
+fn a_printed_list_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_other_list() {
+    const AMPLE: Limit = Limit::new(NonZeroU32::new(5).unwrap(), 1 << 17);
+    type Answer = fn(&Starts) -> Result<usize, String>;
+    let paths: Answer = |starts| {
+        let verus = Checker::of("verus").expect("a checker job");
+        let inputs = checker_inputs(starts, AMPLE, verus, Path::new("evidence"));
+        inputs
+            .map(|inputs| inputs.len())
+            .map_err(|fault| fault.to_string())
+    };
+    let profiles: Answer = |starts| {
+        let declared = kani_declaration(starts, AMPLE);
+        declared
+            .map(|_| 1)
+            .map_err(|crash| format!("Crash: {crash}"))
+    };
+    let cases: Answer = |starts| {
+        let mut judges = CheckerJudges::new(starts, AMPLE);
+        let cases = judges.profile_cases("tlc", &Value::Null, &Text::from("scheduled"));
+        cases
+            .map(|cases| cases.len())
+            .map_err(|fault| fault.to_string())
+    };
+    let list = |first: &str| wide(first, r#""a""#);
+    let object = |first: &str| format!(r#"{{"pr": {}}}"#, wide(first, r#""a""#));
+    let no_json = "holds NaN, which is no JSON value";
+    type Read = (Result<usize, String>, usize);
+    let held = |answer: Answer, document: &dyn Fn(&str) -> String| -> [Read; 4] {
+        let checkout = Checkout::new("inputs-no-room", &document(r#""a""#));
+        let under = refusals(|| limited(ROOM, || answer(&checkout.starts)));
+        let lifted = refusals(|| answer(&checkout.starts));
+        let checkout = Checkout::new("inputs-no-room-blamed", &document("NaN"));
+        let blamed = refusals(|| limited(ROOM, || answer(&checkout.starts)));
+        [under, lifted, blamed, refusals(|| answer(&checkout.starts))]
+    };
+    let wanted = |started: &str, valid: String, count: usize, blamed: &str| -> [Read; 4] {
+        let room = no_room(&valid);
+        let fault = format!("Crash: {started} printed an output whose read found no room: {room}");
+        let blamed = Err(format!("Crash: {blamed}"));
+        [
+            (Err(fault), 1),
+            (Ok(count), 0),
+            (blamed.clone(), 0),
+            (blamed, 0),
+        ]
+    };
+    let found = [
+        held(paths, &list),
+        held(profiles, &object),
+        held(cases, &list),
+    ];
+    let valid = r#""a""#;
+    let expected = [
+        wanted(
+            "judge-verus committed",
+            list(valid),
+            WIDE,
+            &format!("judge-verus committed printed no list of paths: {no_json}"),
+        ),
+        wanted(
+            "judge-kani profiles",
+            object(valid),
+            1,
+            &format!("judge-kani profiles printed no profiles: {no_json}"),
+        ),
+        wanted(
+            "judge-tlc profile-cases --profile=scheduled",
+            list(valid),
+            WIDE,
+            "judge-tlc profile-cases printed no array of strings",
+        ),
+    ];
+    assert_eq!(found, expected);
 }

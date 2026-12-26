@@ -195,6 +195,7 @@ fn one_live_upload_leaves_the_peers_get_the_reserved_record_of_its_share() {
         busy: 0,
         peer: 1,
         table: 0,
+        reads: 0,
     };
     assert_eq!(
         seen,

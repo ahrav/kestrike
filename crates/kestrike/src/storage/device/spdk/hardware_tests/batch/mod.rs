@@ -4,6 +4,10 @@
 //!
 //! The work line is a checksum of the counted requests in the order of the rows, the same for every order in which the requests end. A row `hit` folds each drawn key, the count of the bytes its get returned and their checksum, so its digest follows the seed, the two counts and the workload's classes and weights. A row `fill` folds each key and the record length of its class, so its digest follows the count of fills and, through the class the pattern draws for each key, the seed, the classes and the weights. A run that is cut, that opens otherwise than its row asks, or in which a request ends otherwise than acknowledged or hit publishes no record.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::cell_unit_test! { $($test)* } };
+}
+
 mod given;
 mod given_tests;
 mod judged;

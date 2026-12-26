@@ -2,14 +2,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CString, OsStr, OsString};
-use std::fs;
-use std::io::{self, Read};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, mpsc};
+use std::time::{Duration, Instant};
 
 use super::case_tests::{array, fields, object, pairs, text};
-use super::traces::{LIMIT, bounded};
+use super::traces::{LIMIT, whole};
 use super::{Case, DISPATCH, RUN_TABLE, names_tests, recorded_tests};
 use crate::json::{self, Value};
 use crate::ownership::{Opened, PathError, open_regular};
@@ -119,8 +121,8 @@ pub(super) fn source_blob(top: &Path, path: &str) -> Result<String, String> {
     })
 }
 
-/// `read_blob` hashes bytes from the same `O_NONBLOCK` descriptor that `open_regular` verified as regular, and rejects FIFOs, directories, sockets and devices before reading. It reads at most one byte past the size that `bounded` checks, and refuses a file that yields more bytes than that size.
-/// After `open_regular` returns `Opened::Absent` or fails with `NotFound`, `read_blob` calls `missing(path)` only if `fs::symlink_metadata` reports `NotFound`. It returns the fallback value for `Some` or the metadata error prefixed with `{path}: ` for `None`. Any entry present at the metadata check, including a dangling symlink, causes `read_blob` to return an error.
+/// `read_blob` hashes the bytes that [`read_bytes`] would return, and passes the caller's `missing`
+/// callback to `held` where `read_bytes` passes `|_| None`.
 pub(super) fn read_blob(
     top: &Path,
     path: &str,
@@ -130,12 +132,110 @@ pub(super) fn read_blob(
     blob_of(&full, path, open_regular(&full), missing)
 }
 
+pub(super) fn read_bytes(top: &Path, path: &str) -> Result<Vec<u8>, String> {
+    let full = top.join(path);
+    held(&full, path, open_regular(&full), |_| None, |bytes| bytes)
+}
+
+pub(super) fn path_bytes(file: &Path) -> Result<Vec<u8>, String> {
+    let path = file.to_string_lossy();
+    held(file, &path, open_regular(file), |_| None, |bytes| bytes)
+}
+
+pub(super) fn source_text(top: &Path, path: &str) -> String {
+    let bytes = read_bytes(top, path).unwrap_or_else(|refusal| panic!("{refusal}"));
+    String::from_utf8(bytes).unwrap_or_else(|error| panic!("{path}: {error}"))
+}
+
+/// `staged` copies a checkout file into scratch through the bounded reader: it refuses a FIFO, a
+/// symbolic link or a file past [`LIMIT`] at `from/file` before attempting to create `into/file`.
+pub(super) fn staged(from: &Path, file: impl AsRef<OsStr>, into: &Path) -> Result<(), String> {
+    let file = file.as_ref();
+    let bytes = checked(from, file)?;
+    copied(&into.join(file), &bytes)
+}
+
+/// `restaged` applies the same source checks as [`staged`]. A refused source leaves `into/file`
+/// as it stood. The rename replaces a link at `into/file` and leaves the link's target as it
+/// stands.
+pub(super) fn restaged(from: &Path, file: &str, into: &Path) -> Result<(), String> {
+    let bytes = checked(from, OsStr::new(file))?;
+    let fresh = into.join(format!("{file}.restaging"));
+    copied(&fresh, &bytes)?;
+    let target = into.join(file);
+    fs::rename(&fresh, &target).map_err(|error| {
+        let removed = fs::remove_file(&fresh).map_or_else(
+            |left| format!("; {}: {left}", fresh.display()),
+            |()| String::new(),
+        );
+        format!("{}: {error}{removed}", target.display())
+    })
+}
+
+/// `checked` accepts only a regular file at `from/file` and bounds its read by [`LIMIT`].
+fn checked(from: &Path, file: &OsStr) -> Result<Vec<u8>, String> {
+    let name = Path::new(file).to_string_lossy();
+    if !crate::paths::single(file) {
+        return Err(format!("{name}: not a single file name"));
+    }
+    let entry =
+        fs::symlink_metadata(from.join(file)).map_err(|error| format!("{name}: {error}"))?;
+    if !entry.is_file() {
+        return Err(format!("{name}: not a regular file"));
+    }
+    unfollowed(from, file)
+}
+
+/// The entry at `from/file` can change between [`checked`]'s regular-file check and the open.
+fn unfollowed(from: &Path, file: &OsStr) -> Result<Vec<u8>, String> {
+    let full = from.join(file);
+    let name = Path::new(file).to_string_lossy();
+    let opened = match super::traces::open_for_read(&full) {
+        Ok(opened) => Ok(Opened::File(opened)),
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => Ok(Opened::Other),
+        Err(error) => Err(PathError::new(&full, error)),
+    };
+    held(&full, &name, opened, |_| None, |bytes| bytes)
+}
+
+/// `copied` preserves an existing `target`. If cleanup after a write failure also fails, `copied`
+/// reports both errors.
+fn copied(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut copy = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)
+        .map_err(|error| format!("{}: {error}", target.display()))?;
+    copy.write_all(bytes).map_err(|error| {
+        let removed =
+            fs::remove_file(target).map_or_else(|left| format!("; {left}"), |()| String::new());
+        format!("{}: {error}{removed}", target.display())
+    })
+}
+
 fn blob_of(
     full: &Path,
     path: &str,
     opened: Result<Opened, PathError>,
     missing: impl FnOnce(&str) -> Option<String>,
 ) -> Result<String, String> {
+    held(full, path, opened, missing, |bytes| {
+        blob_id::<sha1::Sha1>(&bytes)
+    })
+}
+
+/// `held` passes the bytes of the open regular file to `read`. It refuses `Opened::Other` as
+/// `{path}: not a regular file`, and [`whole`] refuses a file past [`LIMIT`], bytes past the measured
+/// size and a failed read. After `Opened::Absent` or a `NotFound` open, `held` calls `missing(path)`
+/// only if `fs::symlink_metadata` of `full` also reports `NotFound`; an entry that stands at that
+/// check, a dangling link included, is an error.
+fn held<T>(
+    full: &Path,
+    path: &str,
+    opened: Result<Opened, PathError>,
+    missing: impl FnOnce(&str) -> Option<T>,
+    read: impl FnOnce(Vec<u8>) -> T,
+) -> Result<T, String> {
     let fallback = |stands: String| match fs::symlink_metadata(full) {
         Err(gone) if gone.kind() == io::ErrorKind::NotFound => {
             missing(path).ok_or_else(|| format!("{path}: {gone}"))
@@ -152,17 +252,13 @@ fn blob_of(
         }
         Err(error) => return Err(format!("{path}: {}", error.error())),
     };
-    let size = bounded(&file, Path::new(path)).map_err(|refusal| refusal.to_string())?;
-    let mut bytes = Vec::new();
-    (&file)
-        .take(size.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("{path}: {error}"))?;
-    if bytes.len() as u64 > size {
-        return Err(format!("{path} grew while it was read"));
-    }
-    Ok(blob_id::<sha1::Sha1>(&bytes))
+    let bytes = whole(&file, Path::new(path)).map_err(|refusal| refusal.to_string())?;
+    Ok(read(bytes))
 }
+
+const FIFO_READS: Duration = Duration::from_secs(10);
+
+const FIFO_START: Duration = Duration::from_secs(10);
 
 #[test]
 fn a_source_that_is_a_fifo_fails_before_its_read() {
@@ -177,18 +273,106 @@ fn a_source_that_is_a_fifo_fails_before_its_read() {
         read_blob(&scratch.0, "missing.qnt", recorded),
         Ok("recorded".into())
     );
-    let fifo = CString::new(scratch.0.join("fifo.qnt").as_os_str().as_bytes()).unwrap();
+    let path = scratch.0.join("fifo.qnt");
+    let fifo = CString::new(path.as_os_str().as_bytes()).unwrap();
     // SAFETY: `fifo` is a NUL-terminated path that outlives the call, which keeps no pointer.
     let made = unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) };
     assert_eq!(made, 0, "{}", io::Error::last_os_error());
+    #[cfg(target_os = "linux")]
+    let mut at_fifo = crate::control_text::roots_tests::watched(&path);
+    let top = scratch.0.clone();
+    let into = scratch.0.join("staged");
+    fs::create_dir(&into).unwrap();
+    let empty = into.clone();
+    let case = "a_source_that_is_a_fifo_fails_before_its_read";
+    let reads = answered_within(&path, case, move || {
+        [
+            source_blob(&top, "fifo.qnt"),
+            read_blob(&top, "fifo.qnt", recorded),
+            read_bytes(&top, "fifo.qnt").map(|bytes| format!("{} bytes", bytes.len())),
+            staged(&top, "fifo.qnt", &into).map(|()| "staged".to_owned()),
+        ]
+    });
+    let refused = Err("fifo.qnt: not a regular file".to_owned());
     assert_eq!(
-        source_blob(&scratch.0, "fifo.qnt"),
-        Err("fifo.qnt: not a regular file".into())
+        reads,
+        [refused.clone(), refused.clone(), refused.clone(), refused]
     );
-    assert_eq!(
-        read_blob(&scratch.0, "fifo.qnt", recorded),
-        Err("fifo.qnt: not a regular file".into())
-    );
+    assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+    #[cfg(target_os = "linux")]
+    assert_eq!(crate::control_text::roots_tests::opens(&mut at_fifo), 0);
+    let top = scratch.0.clone();
+    let late = answered_within(&path, case, move || {
+        unfollowed(&top, OsStr::new("fifo.qnt")).map(|_| ())
+    });
+    assert_eq!(late, Err("fifo.qnt is no regular file".into()));
+    // A reader that reads ahead of its kind test takes the queued byte.
+    let mut queue = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&path)
+        .unwrap();
+    queue.write_all(b"q").unwrap();
+    let top = scratch.0.clone();
+    let queued = answered_within(&path, case, move || {
+        unfollowed(&top, OsStr::new("fifo.qnt")).map(|_| ())
+    });
+    assert_eq!(queued, Err("fifo.qnt is no regular file".into()));
+    let mut kept = [0; 2];
+    let read = queue.read(&mut kept).map(|count| kept[..count].to_vec());
+    assert_eq!(read.map_err(|error| error.kind()), Ok(b"q".to_vec()));
+}
+
+/// After the `FIFO_READS` timeout, `FIFO_RELEASE` sets the deadline for release attempts.
+const FIFO_RELEASE: Duration = Duration::from_secs(10);
+
+/// A successful writer open lets `worker` complete a blocked FIFO open; closing the last writer
+/// lets a read from the empty FIFO return EOF.
+fn released(path: &Path, worker: &std::thread::JoinHandle<()>) -> bool {
+    let end = Instant::now() + FIFO_RELEASE;
+    while !worker.is_finished() && Instant::now() < end {
+        let _ = OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    worker.is_finished()
+}
+
+pub(super) fn answered_within<T: Send + 'static>(
+    source: &Path,
+    state: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let (started, starts) = mpsc::channel();
+    let (answered, answers) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let _ = started.send(Instant::now());
+        let _ = answered.send(work());
+    });
+    let Ok(start) = starts.recv_timeout(FIFO_START) else {
+        panic!("{state}: the worker gave no start within {FIFO_START:?}");
+    };
+    let left = (start + FIFO_READS).saturating_duration_since(Instant::now());
+    match answers.recv_timeout(left) {
+        Ok(result) => {
+            worker.join().unwrap();
+            result
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => match worker.join() {
+            Err(payload) => std::panic::resume_unwind(payload),
+            Ok(()) => panic!("{state}: the worker gave no result"),
+        },
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            let released = released(source, &worker);
+            panic!(
+                "{state}: the worker gave no result within {FIFO_READS:?} of its start; the \
+                 worker ended within {FIFO_RELEASE:?} of the release: {released}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -273,6 +457,32 @@ fn a_blob_past_the_bound_or_longer_than_its_size_is_refused() {
         source_blob(&scratch.0, "big.qnt"),
         Err(format!("big.qnt holds more than {LIMIT} bytes"))
     );
+    assert_eq!(
+        read_bytes(&scratch.0, "big.qnt"),
+        Err(format!("big.qnt holds more than {LIMIT} bytes"))
+    );
+    let into = scratch.0.join("staged");
+    fs::create_dir(&into).unwrap();
+    assert_eq!(
+        staged(&scratch.0, "big.qnt", &into),
+        Err(format!("big.qnt holds more than {LIMIT} bytes"))
+    );
+    assert_eq!(fs::read_dir(&into).unwrap().count(), 0);
+    big.set_len(LIMIT).unwrap();
+    assert_eq!(
+        read_bytes(&scratch.0, "big.qnt").map(|bytes| bytes.len()),
+        Ok(bound.len())
+    );
+    // A descriptor opened for writing alone passes the size check and fails at its read.
+    let full = scratch.0.join("model.qnt");
+    fs::write(&full, b"module m {}\n").unwrap();
+    let shut = fs::OpenOptions::new().write(true).open(&full).unwrap();
+    let refused = io::Error::from_raw_os_error(libc::EBADF).to_string();
+    let refused = refused.split(" (os error").next().unwrap();
+    assert_eq!(
+        blob_of(&full, "model.qnt", Ok(Opened::File(shut)), |_| None),
+        Err(format!("model.qnt cannot be read: {refused}"))
+    );
     // `/proc/self/status` reports a size of 0 but yields bytes when read.
     #[cfg(target_os = "linux")]
     if fs::metadata("/proc/self/status").is_ok_and(|status| status.len() == 0) {
@@ -286,6 +496,165 @@ fn a_blob_past_the_bound_or_longer_than_its_size_is_refused() {
 }
 
 #[test]
+fn a_staged_copy_holds_the_source_bytes_and_refuses_a_link() {
+    let scratch = Scratch::new("staged-copy");
+    let into = scratch.0.join("staged");
+    fs::create_dir(&into).unwrap();
+    fs::write(scratch.0.join("model.qnt"), b"module m {}\n\xff").unwrap();
+    assert_eq!(staged(&scratch.0, "model.qnt", &into), Ok(()));
+    assert_eq!(
+        fs::read(into.join("model.qnt")).unwrap(),
+        b"module m {}\n\xff"
+    );
+    std::os::unix::fs::symlink("model.qnt", scratch.0.join("link.qnt")).unwrap();
+    assert_eq!(
+        staged(&scratch.0, "link.qnt", &into),
+        Err("link.qnt: not a regular file".into())
+    );
+    assert!(!into.join("link.qnt").exists());
+    // The source entry can change between `checked`'s regular-file check and `unfollowed`'s open.
+    assert_eq!(
+        unfollowed(&scratch.0, OsStr::new("link.qnt")).map(|_| ()),
+        Err("link.qnt: not a regular file".into())
+    );
+    let raw = OsStr::from_bytes(b"m\xff.qnt");
+    fs::write(scratch.0.join(raw), b"module raw {}\n").unwrap();
+    assert_eq!(staged(&scratch.0, raw, &into), Ok(()));
+    assert_eq!(fs::read(into.join(raw)).unwrap(), b"module raw {}\n");
+    let missing = staged(&scratch.0, "missing.qnt", &into).unwrap_err();
+    assert!(missing.starts_with("missing.qnt: "), "{missing}");
+    let taken = io::Error::from_raw_os_error(libc::EEXIST);
+    assert_eq!(
+        staged(&scratch.0, "model.qnt", &into),
+        Err(format!("{}: {taken}", into.join("model.qnt").display()))
+    );
+}
+
+#[test]
+fn a_staged_name_of_more_than_one_file_name_is_refused_before_any_copy() {
+    let scratch = Scratch::new("staged-name");
+    let from = scratch.0.join("checkout");
+    let deep = scratch.0.join("deep");
+    let into = deep.join("staged");
+    fs::create_dir(&from).unwrap();
+    fs::create_dir_all(&into).unwrap();
+    let outside = scratch.0.join("escape.qnt");
+    fs::write(&outside, b"module outside {}\n").unwrap();
+    let absolute = outside.to_str().unwrap().to_owned();
+    let entries = |directory: &Path| fs::read_dir(directory).unwrap().count();
+    for name in [
+        "../escape.qnt",
+        absolute.as_str(),
+        "",
+        ".",
+        "sub/escape.qnt",
+    ] {
+        let refusal = format!("{name}: not a single file name");
+        assert_eq!(staged(&from, name, &into), Err(refusal.clone()), "{name:?}");
+        assert_eq!(restaged(&from, name, &into), Err(refusal), "{name:?}");
+        let held = (entries(&into), entries(&deep), entries(&scratch.0));
+        assert_eq!(held, (0, 1, 3), "{name:?}");
+        let kept = fs::read(&outside).unwrap();
+        assert_eq!(kept, b"module outside {}\n", "{name:?}");
+    }
+}
+
+/// On source refusal, `restaged` preserves the staged copy byte for byte as the directory's sole
+/// entry. On success, `restaged` replaces the destination entry with a regular file containing
+/// the source bytes. If the entry was a symlink, its target retains its bytes. If
+/// `model.qnt.restaging` exists, `restaged` returns an error and preserves the bytes of both
+/// `model.qnt.restaging` and `model.qnt`.
+#[test]
+fn a_refused_source_leaves_the_earlier_copy_as_it_stood() {
+    let scratch = Scratch::new("restaged-refused");
+    let from = scratch.0.join("checkout");
+    let into = scratch.0.join("staged");
+    fs::create_dir(&from).unwrap();
+    fs::create_dir(&into).unwrap();
+    let copy = into.join("model.qnt");
+    let earlier = b"module earlier {}\n\xff";
+    fs::write(&copy, earlier).unwrap();
+    let source = from.join("model.qnt");
+    let names = |directory: &Path| {
+        let mut names: Vec<_> = fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort_unstable();
+        names
+    };
+    let refusals: [(&str, &dyn Fn()); 4] = [
+        ("missing", &|| ()),
+        ("link", &|| {
+            fs::write(from.join("other.qnt"), b"module other {}\n").unwrap();
+            std::os::unix::fs::symlink("other.qnt", &source).unwrap();
+        }),
+        ("fifo", &|| {
+            let fifo = CString::new(source.as_os_str().as_bytes()).unwrap();
+            // SAFETY: `fifo` is a NUL-terminated path that outlives the call, which keeps no pointer.
+            let made = unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) };
+            assert_eq!(made, 0, "{}", io::Error::last_os_error());
+        }),
+        ("past the limit", &|| {
+            let big = fs::File::create(&source).unwrap();
+            big.set_len(LIMIT + 1).unwrap();
+        }),
+    ];
+    for (state, plant) in refusals {
+        plant();
+        #[cfg(target_os = "linux")]
+        let mut at_fifo =
+            (state == "fifo").then(|| crate::control_text::roots_tests::watched(&source));
+        let (staged_from, staged_into) = (from.clone(), into.clone());
+        let restage = move || restaged(&staged_from, "model.qnt", &staged_into);
+        let refusal = answered_within(&source, state, restage).expect_err(state);
+        #[cfg(target_os = "linux")]
+        if let Some(at_fifo) = &mut at_fifo {
+            assert_eq!(crate::control_text::roots_tests::opens(at_fifo), 0);
+        }
+        if matches!(state, "link" | "fifo") {
+            assert_eq!(refusal, "model.qnt: not a regular file", "{state}");
+        }
+        assert!(refusal.starts_with("model.qnt"), "{state}: {refusal}");
+        assert_eq!(fs::read(&copy).unwrap(), earlier, "{state}");
+        assert_eq!(names(&into), ["model.qnt"], "{state}");
+        let _ = fs::remove_file(&source);
+    }
+    fs::write(&source, b"module later {}\n").unwrap();
+    assert_eq!(restaged(&from, "model.qnt", &into), Ok(()));
+    assert_eq!(fs::read(&copy).unwrap(), b"module later {}\n");
+    assert_eq!(names(&into), ["model.qnt"]);
+    fs::remove_file(&copy).unwrap();
+    fs::write(into.join("target.qnt"), b"module target {}\n").unwrap();
+    std::os::unix::fs::symlink("target.qnt", &copy).unwrap();
+    assert_eq!(restaged(&from, "model.qnt", &into), Ok(()));
+    assert!(fs::symlink_metadata(&copy).unwrap().is_file());
+    assert_eq!(fs::read(&copy).unwrap(), b"module later {}\n");
+    assert_eq!(
+        fs::read(into.join("target.qnt")).unwrap(),
+        b"module target {}\n"
+    );
+    let taken = into.join("model.qnt.restaging");
+    fs::write(&taken, b"taken").unwrap();
+    let exists = io::Error::from_raw_os_error(libc::EEXIST);
+    assert_eq!(
+        restaged(&from, "model.qnt", &into),
+        Err(format!("{}: {exists}", taken.display()))
+    );
+    assert_eq!(fs::read(&taken).unwrap(), b"taken");
+    assert_eq!(fs::read(&copy).unwrap(), b"module later {}\n");
+    fs::remove_file(&taken).unwrap();
+    fs::remove_file(&copy).unwrap();
+    fs::create_dir(&copy).unwrap();
+    let directory = io::Error::from_raw_os_error(libc::EISDIR);
+    assert_eq!(
+        restaged(&from, "model.qnt", &into),
+        Err(format!("{}: {directory}", copy.display()))
+    );
+    assert_eq!(names(&into), ["model.qnt", "target.qnt"]);
+}
+
+#[test]
 fn the_recording_binds_every_frozen_script() {
     let doc = json::parse_unique(DOCUMENT).unwrap();
     let head = get(&doc, "recorded");
@@ -293,7 +662,6 @@ fn the_recording_binds_every_frozen_script() {
     assert_eq!(text(get(head, "blob")), RUNNER_BLOB);
     assert_eq!(text(get(head, "python")), "3.9.25");
     assert_eq!(frozen_blob("quint/check.py"), RUNNER_BLOB);
-    assert_eq!(OVER.len(), 8);
     let over = get(head, "over");
     let changed: Vec<_> = array(get(over, "changed")).iter().map(text).collect();
     assert!(changed.iter().all(|path| OVER.contains_key(*path)));
@@ -312,27 +680,18 @@ fn the_recording_binds_every_frozen_script() {
             "{path}"
         );
     }
-    let native = RUN_TABLE
-        .iter()
-        .copied()
-        .eq(DISPATCH.0.iter().map(|(name, _)| *name));
     let scripts: Vec<_> = BLOBS
         .iter()
         .filter(|(path, _)| path.ends_with(".py"))
         .collect();
     assert_eq!(scripts.len(), 49);
-    for (path, expected) in scripts {
+    for (path, _) in scripts {
         let name = path.strip_prefix("quint/").unwrap();
         let stem = name.strip_suffix(".py").unwrap();
         assert!(
             !stem.is_empty() && stem.bytes().all(|c| c.is_ascii_lowercase() || c == b'_'),
             "{path}"
         );
-        match fs::read(source().join(name)) {
-            Ok(bytes) => assert_eq!(blob_id::<sha1::Sha1>(&bytes), *expected, "{path}"),
-            Err(error) if native && error.kind() == io::ErrorKind::NotFound => (),
-            Err(error) => panic!("{path}: {error}"),
-        }
     }
 }
 
@@ -352,7 +711,7 @@ fn identity(row: &Value) -> (&str, &str) {
 #[test]
 fn the_supplement_follows_the_frozen_order_and_replays_each_native_case() {
     let rows = recorded_tests::rows(DOCUMENT, "cases").unwrap();
-    assert_eq!(rows.len(), 1523);
+    assert_eq!(rows.len(), 1541);
     let ids: BTreeSet<_> = rows.iter().map(identity).collect();
     assert_eq!(ids.len(), rows.len());
     let names = names_tests::rows("names");

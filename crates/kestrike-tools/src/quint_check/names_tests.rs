@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::{Component, Path};
 use std::sync::LazyLock;
 
@@ -9,9 +10,10 @@ use super::case_tests::{array, count, object, text, texts};
 use super::dispatch::{ORDER, family_names};
 use super::*;
 use crate::json::{self, Object, Value};
+use crate::paths::tests::Scratch;
 
 /// The digest covers the whole text of the names recording, its JSON whitespace included.
-const NAMES_SHA256: &str = "191d76b0f6e908ac09bbe3407a68b6744dc9c5e4ab16a2ff65af638222b33700";
+const NAMES_SHA256: &str = "300730b0502c8b0510520fb27e2d70b7fffcc2c5208a5b18d5e85dac0fc59824";
 
 fn pinned(text: &str) -> Result<&str, String> {
     let whole = crate::python::hexdigest(text.as_bytes());
@@ -61,15 +63,43 @@ pub(super) fn recorded<T>(items: Vec<T>, family: impl Fn(&T) -> &str) -> Vec<T> 
     items.into_iter().filter(|item| !listed(item)).collect()
 }
 
+pub(super) struct Added {
+    pub(super) family: String,
+    pub(super) name: String,
+    /// `after` names a case in the same family, either from the recording or from an earlier
+    /// `added_cases.json` row.
+    pub(super) after: String,
+}
+
+pub(super) static ADDED: LazyLock<Vec<Added>> = LazyLock::new(|| {
+    let document = json::parse_unique(include_str!("added_cases.json")).unwrap();
+    array(object(&document).get("cases").unwrap())
+        .iter()
+        .map(|row| {
+            let member = |key| text(object(row).get(key).unwrap()).to_owned();
+            Added {
+                family: member("family"),
+                name: member("name"),
+                after: member("after"),
+            }
+        })
+        .collect()
+});
+
+pub(super) fn added(name: &str) -> bool {
+    ADDED.iter().any(|case| case.name == name)
+}
+
 static NAMES: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
     let rows = rows("names");
     assert_eq!(
         rows.len(),
-        2723,
+        2741,
         "recorded name count differs from the reviewed count"
     );
     let mut seen = BTreeSet::new();
-    rows.iter()
+    let mut names: Vec<(String, String)> = rows
+        .iter()
         .map(|v| {
             let [family, name] = array(v) else {
                 panic!("expected family and name")
@@ -78,7 +108,21 @@ static NAMES: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
             assert!(seen.insert(name), "duplicate recorded name {name}");
             (text(family).into(), name.into())
         })
-        .collect()
+        .collect();
+    for case in &*ADDED {
+        let name = case.name.as_str();
+        assert!(
+            seen.insert(name),
+            "a recording or an earlier row holds {name}"
+        );
+        let at = names
+            .iter()
+            .position(|(_, recorded)| *recorded == case.after)
+            .unwrap_or_else(|| panic!("{name} stands behind no listed case {}", case.after));
+        assert_eq!(names[at].0, case.family, "{name}");
+        names.insert(at + 1, (case.family.clone(), case.name.clone()));
+    }
+    names
 });
 
 fn source() -> std::path::PathBuf {
@@ -145,6 +189,11 @@ fn module_order_and_registered_cases_follow_recorded_names() {
             .collect::<Vec<_>>(),
         *NAMES
     );
+    for case in &*ADDED {
+        let at = NAMES.iter().position(|(_, name)| *name == case.name);
+        let ahead = at.and_then(|at| at.checked_sub(1)).map(|at| &NAMES[at].1);
+        assert_eq!(ahead, Some(&case.after), "{}", case.name);
+    }
 }
 
 #[test]
@@ -176,23 +225,48 @@ fn the_registry_and_the_models_on_disk_hold_each_listed_count_and_file() {
         for model in &family.models {
             assert!(source().join(model).is_file(), "{model}");
         }
-        let read = read_models(&generated, &family.family);
-        models.push((family.family, family.models, read));
+        let read = READ.get(family.family.as_str()).cloned();
+        models.push((family.family, family.models, read.unwrap_or_default()));
     }
     assert_eq!(own_models(&models), Ok(()));
+    assert_eq!(unread(&source()), Vec::<String>::new());
 }
 
 /// A family's name, the `models` its list entry names and the model files its cases read.
 type Models = (String, Vec<String>, BTreeSet<String>);
 
-/// The model files of a case are its input texts named `*.qnt` other than the generated `case.qnt`.
-fn read_models(cases: &[Case], family: &str) -> BTreeSet<String> {
-    let own = cases.iter().filter(|case| case.fields().family == family);
-    let texts = own.flat_map(|case| DISPATCH.inputs(case, &source()).unwrap());
-    let names = texts.map(|(name, _)| name);
-    names
-        .filter(|name| name != "case.qnt" && name.ends_with(".qnt"))
-        .collect()
+static READ: LazyLock<BTreeMap<String, BTreeSet<String>>> = LazyLock::new(|| {
+    let mut read: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for case in DISPATCH.cases(&source()).unwrap() {
+        let texts = DISPATCH.inputs(&case, &source()).unwrap();
+        let names = texts.into_iter().map(|(name, _)| name);
+        let models = names.filter(|name| name != "case.qnt" && name.ends_with(".qnt"));
+        let family = case.fields().family.clone();
+        read.entry(family).or_default().extend(models);
+    }
+    read
+});
+
+fn unread(directory: &Path) -> Vec<String> {
+    let entries = fs::read_dir(directory).unwrap();
+    let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let models: BTreeSet<String> = names.filter(|name| name.ends_with(".qnt")).collect();
+    let read = |model: &String| READ.values().any(|models| models.contains(model));
+    models.into_iter().filter(|model| !read(model)).collect()
+}
+
+#[test]
+fn a_model_file_that_no_case_of_the_dispatch_reads_is_named() {
+    let dir = Scratch::new("orphan-model");
+    for entry in fs::read_dir(source()).unwrap() {
+        fs::write(dir.0.join(entry.unwrap().file_name()), "").unwrap();
+    }
+    assert_eq!(unread(&dir.0), Vec::<String>::new());
+    fs::write(dir.0.join("orphan.qnt"), "module orphan {}\n").unwrap();
+    fs::write(dir.0.join("orphan.txt"), "").unwrap();
+    fs::create_dir(dir.0.join("below")).unwrap();
+    fs::write(dir.0.join("below/inner.qnt"), "").unwrap();
+    assert_eq!(unread(&dir.0), ["orphan.qnt"]);
 }
 
 /// `own_models` accepts families whose listed models are `.qnt` file names of one path component, each

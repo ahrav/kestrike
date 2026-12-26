@@ -1357,6 +1357,46 @@ fn a_refused_tlc_start_keeps_the_previous_evidence() {
 }
 
 #[cfg(target_os = "linux")]
+#[test]
+fn a_tlc_start_keeps_the_entries_of_a_mount_at_its_old_output_where_mountpoint_fails() {
+    use std::{fs, time::Duration};
+
+    use crate::{
+        judge_tlc::fixture::top, restart::executable, rust_lane::Lane, verify_tlc::capture,
+    };
+
+    let lane = Lane::new();
+    let held = lane.path("evidence/tlc");
+    fs::create_dir_all(&held).unwrap();
+    executable(&lane.bin().join("mountpoint"), "#!/bin/sh\nexit 1\n");
+    let script = "mount -t tmpfs tmpfs \"$HELD\" || exit 0\n\
+                  : > \"$HELD/kept\" || exit 97\n\
+                  code=0\n\
+                  bash scripts/rust-lane.sh tlc pr > /dev/null || code=$?\n\
+                  [ -e \"$HELD/kept\" ] && echo \"kept $code\" || echo \"lost $code\"\n";
+    let mut command = lane.command("unshare");
+    command
+        .args(["--user", "--map-root-user", "--mount", "bash", "-c", script])
+        .current_dir(top())
+        .env("HELD", &held);
+    let run = capture(command, Duration::from_secs(30));
+    if run.out().is_empty() {
+        assert!(
+            std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+            "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {run}"
+        );
+        eprintln!("not run: no tmpfs mounts in a user and mount namespace here: {run}");
+        return;
+    }
+    assert_eq!(run.out(), "kept 2\n", "{run}");
+    let line = format!(
+        "tlc: the old TLC output holds an entry the lane could not remove: {}\n",
+        held.display()
+    );
+    assert!(run.err().ends_with(&line), "{run}");
+}
+
+#[cfg(target_os = "linux")]
 const EARLIER_TLC_RUN: [&str; 14] = [
     "tlc/results.json",
     "results.json",
@@ -1452,7 +1492,7 @@ fn tlc_startup_failure(fail_lock: bool, options: &[&str]) {
 /// record of the earlier run must keep its bytes.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_lane_name_in_capitals_ends_at_the_usage_line_under_an_inherited_nocasematch() {
+fn a_lane_name_or_a_tlc_profile_in_capitals_ends_at_a_usage_line_under_an_inherited_nocasematch() {
     use std::time::Duration;
 
     use crate::judge_tlc::fixture::top;
@@ -1460,7 +1500,12 @@ fn a_lane_name_in_capitals_ends_at_the_usage_line_under_an_inherited_nocasematch
     use crate::rust_lane::Lane;
     use crate::verify_tlc::capture;
 
-    for words in [["TLC", "pr"], ["KANI-COMPARE", "a_harness"]] {
+    const LANES: &str = "usage: rust-lane.sh toolchains|";
+    for (words, usage) in [
+        (["TLC", "pr"], LANES),
+        (["KANI-COMPARE", "a_harness"], LANES),
+        (["tlc", "PR"], "usage: rust-lane.sh tlc pr|scheduled\n"),
+    ] {
         let lane = Lane::new();
         let top = top();
         let (home, evidence) = earlier_tlc_run(&lane);
@@ -1475,10 +1520,7 @@ fn a_lane_name_in_capitals_ends_at_the_usage_line_under_an_inherited_nocasematch
             .env_remove("GITHUB_STEP_SUMMARY");
         let run = capture(command, Duration::from_secs(60));
         assert_eq!(run.code, Some(2), "{words:?}: {run}");
-        assert!(
-            run.err().contains("usage: rust-lane.sh toolchains|"),
-            "{words:?}: {run}"
-        );
+        assert!(run.err().contains(usage), "{words:?}: {run}");
         for name in EARLIER_TLC_RUN {
             assert_eq!(
                 fs::read(evidence.join(name)).ok().as_deref(),

@@ -495,7 +495,19 @@ fn fio_job_prints_the_golden_job_file_of_the_made_workload() {
 
 #[test]
 fn fio_job_prints_the_golden_job_file_of_the_ebs_workload() {
-    let sealed = package().join("../../verification/measurement/targets/workload-ebs.json");
+    sealed_job_is_the_ebs_golden("ebs");
+}
+
+#[test]
+fn fio_job_prints_the_ebs_workload_s_golden_job_file_for_the_nvme_workload() {
+    sealed_job_is_the_ebs_golden("nvme");
+}
+
+fn sealed_job_is_the_ebs_golden(kind: &str) {
+    let name = format!("../../verification/measurement/targets/workload-{kind}.json");
+    let sealed = package().join(name);
+    let read_kind = Workload::read(&read(&sealed)).expect("the sealed workload reads");
+    assert_eq!(read_kind.kind(), kind);
     let workload = sealed.to_str().expect("UTF-8");
     let run = tool(&["fio-job", "--workload", workload]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
@@ -505,6 +517,67 @@ fn fio_job_prints_the_golden_job_file_of_the_ebs_workload() {
     let named = named.expect("a job of the golden file names a digest");
     let expected = held.replace(named, &hexdigest(&read(&sealed)));
     assert_eq!(String::from_utf8(run.stdout).expect("UTF-8"), expected);
+}
+
+#[test]
+fn the_hdd_workload_file_holds_the_figures_its_rules_file_states() {
+    let targets = package().join("../../verification/measurement/targets");
+    let workload = |kind: &str| {
+        let bytes = read(&targets.join(format!("workload-{kind}.json")));
+        Workload::read(&bytes).unwrap_or_else(|refusal| panic!("{kind}: {refusal}"))
+    };
+    let (hdd, ebs) = (workload("hdd"), workload("ebs"));
+    let rules = String::from_utf8(read(&targets.join("value-rules-raw.md"))).expect("UTF-8");
+    let figure = |ahead: &str| -> u64 {
+        let behind = rules.split_once(ahead).map(|(_, behind)| behind);
+        let behind = behind.unwrap_or_else(|| panic!("the rules file holds no: {ahead}"));
+        let written = |c: &char| c.is_ascii_digit() || *c == ',';
+        let digits: String = (behind.chars().take_while(written))
+            .filter(char::is_ascii_digit)
+            .collect();
+        digits
+            .parse()
+            .unwrap_or_else(|_| panic!("no figure behind: {ahead}"))
+    };
+
+    let population =
+        figure("The `hdd` workload file holds the figure the rule gives at the measured W, ");
+    assert_eq!(hdd.population_objects(), population);
+    let writes = figure("so W is ");
+    assert!(rules.contains("so W is 31,501 writes over 60.015 s"));
+    let objects = 3_600 * writes * 2_000 / (60_015 * 9);
+    assert_eq!(
+        (objects, objects / 10_000 * 10_000),
+        (419_908, population),
+        "the objects that 3,600 s hold at 4.5 writes an object and {writes} writes in 60.015 s, and the largest multiple of 10,000 at or below them"
+    );
+    assert!(population <= ebs.population_objects());
+
+    let cap =
+        figure("- `durations.refill_cap_s`: `nvme` takes the `ebs` figure, 1,800. On `hdd` it is ");
+    assert_eq!((hdd.refill_cap_s(), cap), (cap, 3_600 * 3 / 2));
+    let rate =
+        figure("The `hdd` workload file holds the figure the rule gives at the measured rates, ");
+    assert_eq!(hdd.requests_per_second(), rate);
+    assert!(rules.contains("The slower cell decides: half of 145.888 is 72.944"));
+    assert_eq!(rate, 72 / 10 * 10, "72.944 rounded down to a ten");
+    let span = figure("- `volume_gib`: both kinds take the `ebs` figure, ");
+    assert_eq!((hdd.volume_gib(), ebs.volume_gib()), (span, span));
+
+    let own = "the `hdd` workload file differs from the `ebs` file in `population_objects` and `durations.refill_cap_s` as well as in `kind`, `inputs`, `requests_per_second` and `raw_flush`, and holds the `ebs` file's sizes, weights, `volume_gib`, `concurrency`, `miss_share`, other durations and seeds.";
+    assert!(rules.contains(own), "the rules file states: {own}");
+    assert_eq!(hdd.kind(), "hdd");
+    assert_eq!(hdd.object_bytes(), ebs.object_bytes());
+    assert_eq!(hdd.metadata_bytes(), ebs.metadata_bytes());
+    assert_eq!(hdd.weights(), ebs.weights());
+    assert_eq!(hdd.large_object_bytes(), ebs.large_object_bytes());
+    assert_eq!(hdd.concurrency(), ebs.concurrency());
+    assert_eq!(hdd.miss_share(), ebs.miss_share());
+    assert_eq!(
+        (hdd.steady_s(), hdd.saturation_s(), hdd.restart_span_s()),
+        (ebs.steady_s(), ebs.saturation_s(), ebs.restart_span_s())
+    );
+    assert_eq!(hdd.seeds(), ebs.seeds());
 }
 
 #[test]
@@ -7235,10 +7308,19 @@ fn a_stage_that_holds_bytes_or_stands_past_offset_0_is_refused_with_both_names_l
         unlink: unlinked_ahead,
         staged_sync: staged_ahead,
     };
-    for (name, length, offset) in [("prefilled", FOREIGN.len(), 0), ("advanced", 0, 5)] {
+    const HELD: &[u8] = b"a file that stands at the receipt's name ahead of the run\n";
+    for (name, length, offset, present) in [
+        ("prefilled", FOREIGN.len(), 0, false),
+        ("advanced", 0, 5, false),
+        ("prefilled-present", FOREIGN.len(), 0, true),
+        ("advanced-present", 0, 5, true),
+    ] {
         let dir = scratch.path().join(name);
         fs::create_dir(&dir).expect("the directory is made");
         let (path, part) = (dir.join("r.receipt"), dir.join("r.receipt.part"));
+        if present {
+            super::planted(&path, HELD);
+        }
         let mut made = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -7268,7 +7350,13 @@ fn a_stage_that_holds_bytes_or_stands_past_offset_0_is_refused_with_both_names_l
             &FOREIGN[..length],
             "{name}: the stage keeps its bytes and its length"
         );
-        assert_eq!(lookup_error(&path), gone, "{name}: no receipt is linked");
+        if present {
+            let kept = "the receipt's name keeps the file it held";
+            assert_eq!(read(&path), HELD, "{name}: {kept}");
+            fs::remove_file(&path).expect("the held file is removed");
+        } else {
+            assert_eq!(lookup_error(&path), gone, "{name}: no receipt is linked");
+        }
         fs::remove_file(&part).expect("the staging file is removed");
         fs::remove_dir(&dir).expect("the directory is removed");
     }
@@ -7350,6 +7438,7 @@ fn a_regular_stage_that_takes_no_seek_reaches_its_write_and_another_unread_offse
 #[test]
 fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
     use kestrike_tools::tools::measure_judge::published;
+    use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
     let scratch = Bench::new();
     let bytes = WROTE;
@@ -7502,6 +7591,9 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
     );
     assert_eq!(refusal, Err(noted));
     assert_eq!(lookup_error(&part), gone, "the unlink removed the name");
+    let at = fs::symlink_metadata(&path).expect("the symbolic link stands behind the lost unlink");
+    assert!(at.file_type().is_symlink(), "{at:?}");
+    assert_eq!(fs::read_link(&path).expect("the link reads"), part);
     let unlinks: [UnlinkRow; 4] = [
         (
             "lost",
@@ -7653,6 +7745,11 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
     );
     assert_eq!(refusal, Err(crowded));
     assert_eq!(read(&path), FOREIGN, "the foreign receipt entry stays");
+    assert_eq!(
+        read(&part),
+        FOREIGN,
+        "the foreign staging entry stays beside the foreign receipt entry"
+    );
     let badf = "Bad file descriptor (os error 9)";
     let (_, path, part, staged) = room("unwritten");
     drop(staged);
@@ -7699,7 +7796,8 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
     assert_eq!(read(&path), bytes, "the staged file stands written whole");
     assert_eq!(lookup_error(&part), gone, "the staging name is removed");
     let (_, path, part, _) = room("unsyncable");
-    let (_reader, writer) = std::io::pipe().expect("a pipe is made");
+    let (mut reader, writer) = std::io::pipe().expect("a pipe is made");
+    crate::restart::nonblocking(&reader).expect("the reader takes the flag");
     let pipe = fs::File::from(std::os::fd::OwnedFd::from(writer));
     let system = Publication {
         staged_sync: Publication::SYSTEM.staged_sync,
@@ -7715,6 +7813,30 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
         Err(invalid),
         "fio-run's own staged sync syncs the staged handle, here the writer of a pipe, which \
          takes the bytes and refuses the sync, and its refusal stands ahead of the link"
+    );
+    let mut arrived = Vec::new();
+    let patience = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let ended = loop {
+        match reader.read_to_end(&mut arrived) {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock
+                    && std::time::Instant::now() < patience =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            ended => break ended.map(drop).map_err(|error| error.kind()),
+        }
+    };
+    assert_eq!(
+        (arrived.as_slice(), ended),
+        (bytes, Ok(())),
+        "the pipe holds the receipt's bytes once, and every copy of its writer closes behind the \
+         refusal: a child that another case forks holds one until it starts its program"
+    );
+    assert_eq!(
+        read(&part),
+        b"",
+        "the staging entry of another file stays, with no byte written"
     );
     assert_eq!(lookup_error(&path), gone, "no receipt is linked");
     let (dir, path, part, staged) = room("unsearched");

@@ -76,6 +76,21 @@ pub enum EnvError {
     Core { expected: u32, found: u32 },
 }
 
+impl EnvError {
+    /// Whether the refusal came at or behind the call of the native initialization, whose bus probe maps each allowed device and turns its bus mastering on: `Init`, `Timers` and `Core`. `Timers` and `Core` stand behind an initialization that returned 0, so its probe ran. `Init` carries a code and no word on whether the initialization failed ahead of its probe, in it or behind it, so it counts as probed. Every other refusal returns ahead of that call, with no device touched.
+    pub(crate) fn probed(self) -> bool {
+        match self {
+            Self::AlreadyInitialized | Self::Config | Self::PreInit(_) => false,
+            Self::Init(_) | Self::Timers(_) | Self::Core { .. } => true,
+        }
+    }
+}
+
+/// The hugepage directory as the C string the native initialization takes, or `None` for a path that is no UTF-8 or holds a NUL byte, which the initialization refuses as [`EnvError::Config`] ahead of its first step. A caller that refuses a configuration ahead of the environment's stage asks this same question and copies no rule of the encoding.
+pub(crate) fn hugedir(path: &Path) -> Option<CString> {
+    path.to_str().and_then(|dir| CString::new(dir).ok())
+}
+
 /// A finish that stopped short of finalizing the environment, or whose
 /// watchdog had expired when the environment finalizer returned. A refusal
 /// returns the environment live and unchanged, and a later finish with no
@@ -237,9 +252,7 @@ trait EnvSteps {
     /// call, and the reservation that set [`latch`](Self::latch) admitted
     /// this init.
     unsafe fn init(&mut self, opts: &sys::spdk_env_opts) -> (i32, String);
-    /// Writes `log`, the native log an init returned, to the process's
-    /// error stream. The write waits on that stream's reader without
-    /// bound.
+    /// Writes `log`, the native log an init returned, with [`echo`]. Before the shim opens its stream, the write waits on standard error's reader without bound.
     fn replay(&mut self, log: &str);
     /// Runs DPDK's timer subsystem init and returns its result.
     ///
@@ -456,6 +469,9 @@ pub(crate) fn echo(log: &str) {
     let stream = held_stream().cast::<libc::FILE>();
     if stream.is_null() {
         use std::io::Write;
+        if !super::write_signals_blocked() {
+            return;
+        }
         let mut error = std::io::stderr().lock();
         // SAFETY: The C library initializes `stderr` before `main`. This thread releases the lock with `funlockfile` after the last write.
         unsafe { flockfile(stderr) };
@@ -468,6 +484,16 @@ pub(crate) fn echo(log: &str) {
         unsafe { funlockfile(stderr) };
         return;
     }
+    // SAFETY: The shim keeps `stream` open through `echoed`'s call to `funlockfile`.
+    unsafe { echoed(stream, log.split_inclusive('\n')) };
+}
+
+/// `echoed` writes `lines` to `stream` under the stream's lock.
+///
+/// # Safety
+///
+/// `stream` is an open C stream and stays open through the call.
+pub(super) unsafe fn echoed<'a>(stream: *mut libc::FILE, lines: impl Iterator<Item = &'a str>) {
     // SAFETY: The shim must keep `stream` open through `funlockfile`. Each `line` provides `line.len()` readable bytes to `fwrite`. Holding the stream lock through `fflush` prevents other writers using that lock from interleaving output with the echo.
     unsafe {
         flockfile(stream);
@@ -475,7 +501,7 @@ pub(crate) fn echo(log: &str) {
         if __fpending(stream) != 0 {
             libc::fputc(libc::c_int::from(b'\n'), stream);
         }
-        for line in log.split_inclusive('\n') {
+        for line in lines {
             libc::fwrite(line.as_ptr().cast(), 1, line.len(), stream);
         }
         libc::fflush(stream);
@@ -568,11 +594,7 @@ impl Environment {
         reserved: Option<&mut Option<Reservation<'_>>>,
         kept: Option<&mut String>,
     ) -> Result<Self, EnvError> {
-        let dir = config
-            .hugepage_dir
-            .to_str()
-            .and_then(|dir| CString::new(dir).ok())
-            .ok_or(EnvError::Config)?;
+        let dir = hugedir(config.hugepage_dir).ok_or(EnvError::Config)?;
         if config.core >= sys::RTE_MAX_LCORE {
             return Err(EnvError::Config);
         }
@@ -759,7 +781,7 @@ impl Environment {
 
 #[cfg(test)]
 #[path = "env_init_tests.rs"]
-mod init_tests;
+pub(crate) mod init_tests;
 
 #[cfg(test)]
 mod tests {

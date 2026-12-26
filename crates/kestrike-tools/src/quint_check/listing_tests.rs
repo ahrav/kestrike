@@ -83,7 +83,7 @@ fn top() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
 }
 
-const LISTING_SHA256: &str = "bc530e0ff7c241ff528e81e9679516ef4062d5df50a4614861ba0127d6011ae9";
+const LISTING_SHA256: &str = "1edca767ae6bb4c7eb2befaabccbb93fe46c1038367b2a93183a0970e803ce87";
 
 fn recorded_only(listing: Vec<Value>) -> Vec<Value> {
     use crate::quint_check::case_tests::{object, text};
@@ -99,7 +99,7 @@ fn recorded_only(listing: Vec<Value>) -> Vec<Value> {
 fn the_listing_holds_the_frozen_listing_row_by_row() {
     use crate::python::hexdigest;
     use crate::quint_check::case_tests::{array, count, object, text};
-    use crate::quint_check::{recorded_tests, sweep_tests};
+    use crate::quint_check::{names_tests, recorded_tests, sweep_tests};
 
     const RECORD: &str = include_str!("sweep_listing_recorded.json");
     assert_eq!(hexdigest(RECORD.as_bytes()), LISTING_SHA256);
@@ -109,9 +109,14 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
     let projections = recorded_tests::rows(RECORD, "joins").unwrap();
     let digests = recorded_tests::rows(RECORD, "rows").unwrap();
     assert_eq!(projections.len(), 25);
-    assert_eq!(digests.len(), 2723);
+    assert_eq!(digests.len(), 2741);
 
-    let listing = recorded_only(listed(top(), RUN_TABLE).unwrap());
+    let whole = recorded_only(listed(top(), RUN_TABLE).unwrap());
+    let listing: Vec<_> = whole
+        .iter()
+        .filter(|case| !names_tests::added(text_of(object(case), "name")))
+        .collect();
+    assert_eq!(whole.len(), listing.len() + names_tests::ADDED.len());
     let names: Vec<_> = listing
         .iter()
         .map(|case| text_of(object(case), "name"))
@@ -231,7 +236,8 @@ fn a_listing_of_named_cases_holds_the_frozen_rows_of_those_cases() {
     let [_, joined, _] = array(&projections[0]) else {
         panic!("a projection row has a position, name and module");
     };
-    let wanted = [text(joined), "read-safety", "typecheck"].map(OsStr::new);
+    let twin = "fill-run-replacement-reached";
+    let wanted = [text(joined), "read-safety", twin, "typecheck"].map(OsStr::new);
     let recorded: Vec<_> = digests
         .iter()
         .map(|row| {
@@ -252,8 +258,16 @@ fn a_listing_of_named_cases_holds_the_frozen_rows_of_those_cases() {
     let listed: Vec<_> = named
         .iter()
         .map(|case| {
-            let digest = format!("sha256:{}", hexdigest(json::text(case).as_bytes()));
-            (text_of(object(case), "name").to_owned(), digest)
+            let name = text_of(object(case), "name");
+            let frozen = if name == twin {
+                let eight = Value::Integer(8usize.into());
+                assert_eq!(object(case).get("trace"), Some(&eight));
+                recorded_tests::untraced_text(case).expect("a twin at its recipe's length")
+            } else {
+                json::text(case)
+            };
+            let digest = format!("sha256:{}", hexdigest(frozen.as_bytes()));
+            (name.to_owned(), digest)
         })
         .collect();
     let recorded: Vec<_> = recorded
@@ -263,7 +277,10 @@ fn a_listing_of_named_cases_holds_the_frozen_rows_of_those_cases() {
     assert_eq!(listed, recorded);
 
     let fields = recorded_only(listed_fields(top()).unwrap());
-    assert_eq!(fields.len(), digests.len());
+    assert_eq!(
+        fields.len(),
+        digests.len() + crate::quint_check::names_tests::ADDED.len()
+    );
     for case in &named {
         let Value::Object(mut emptied) = case.clone() else {
             panic!("a listed case is an object");
@@ -275,6 +292,9 @@ fn a_listing_of_named_cases_holds_the_frozen_rows_of_those_cases() {
         let field = fields
             .iter()
             .find(|field| text_of(object(field), "name") == name);
+        let stated = field.and_then(|field| object(field).get("stepped"));
+        let stated = stated.expect("the fields form holds the member of its own");
+        emptied.insert("stepped", stated.clone());
         assert_eq!(field, Some(&Value::Object(emptied)), "{name}");
     }
 
@@ -283,4 +303,84 @@ fn a_listing_of_named_cases_holds_the_frozen_rows_of_those_cases() {
         gathered(top(), RUN_TABLE, &Listing::Named(unknown.to_vec())),
         Err(Unlisted::Failed("unknown cases: ['absent', 'nope']".into()))
     );
+}
+
+/// A listing whose read of a model is refused a reservation of its buffer ends with a status
+/// of its own, 3, which is neither success nor the runner's refusal at exit 2: the read says
+/// nothing of the model. The model stands padded past the thread's limit, so the buffer, which
+/// doubles from its first chunk, is refused the one reservation past that limit. Two reads
+/// are held to it: a witness model, which the load of the cases reads, and a source of a join
+/// case, which the listing of the named case's inputs reads. A listing that words the refused
+/// reservation as its refusal exits 2 for each.
+///
+/// The control is a model that is absent, which the runner refuses of its own accord by one
+/// line at exit 2. It runs on this thread behind a read outside any listing that found no
+/// room, so a listing that kept an earlier read's kind would end the refusal with status 3.
+#[test]
+fn a_model_read_that_finds_no_room_ends_the_listing_with_a_status_of_its_own() {
+    use crate::heap::{limited, refusals};
+    use crate::paths::tests::Scratch;
+    const ROOM: usize = 1 << 23;
+    let scratch = Scratch::new("listing-no-room");
+    let models = scratch.0.join("quint");
+    std::fs::create_dir(&models).expect("the models' directory is made");
+    let real =
+        |name: &str| crate::quint_check::sweep_tests::source_text(&top().join("quint"), name);
+    let write = |name: &str, more: &str| {
+        let text = real(name) + more;
+        std::fs::write(models.join(name), text).expect("the model is written");
+    };
+    for entry in std::fs::read_dir(top().join("quint")).expect("the models list") {
+        let name = entry.expect("the models list").file_name();
+        write(name.to_str().expect("a model's name is UTF-8"), "");
+    }
+    let named = words(&["--case", "join-prefix-saturation-safety"]);
+    let listed = |padded: &str| {
+        write(padded, &" ".repeat(ROOM));
+        let ended = refusals(|| limited(ROOM, || run(&scratch.0, &named)));
+        write(padded, "");
+        ended
+    };
+    assert_eq!(listed("mint.qnt"), (3, 1));
+    assert_eq!(listed("joins.qnt"), (3, 1));
+
+    write("joins.qnt", &" ".repeat(ROOM));
+    let joins = models.join("joins.qnt");
+    let unread = limited(ROOM, || crate::quint_check::read_model(&joins));
+    assert!(unread.is_err(), "the read finds no room");
+    std::fs::remove_file(joins).expect("the model is removed");
+    assert_eq!(run(&scratch.0, &named), 2);
+}
+
+#[test]
+fn a_line_table_that_finds_no_room_ends_the_listing_with_the_no_room_status() {
+    use crate::heap::{limited, refusals};
+    use crate::paths::tests::Scratch;
+    const ROOM: usize = 3 << 20;
+    let scratch = Scratch::new("listing-no-table");
+    let models = scratch.0.join("quint");
+    std::fs::create_dir(&models).expect("the models' directory is made");
+    let padded = |name: &str, lines: usize| {
+        let text = std::fs::read_to_string(top().join("quint").join(name));
+        let text = text.expect("the model reads") + &"\n".repeat(lines);
+        std::fs::write(models.join(name), text).expect("the model is written");
+    };
+    for entry in std::fs::read_dir(top().join("quint")).expect("the models list") {
+        let name = entry.expect("the models list").file_name();
+        padded(name.to_str().expect("a model's name is UTF-8"), 0);
+    }
+    let families = [
+        ("standbys.qnt", "standbys-safety"),
+        ("tenure.qnt", "tenure-safety"),
+    ];
+    for (model, case) in families {
+        let named = words(&["--case", case]);
+        padded(model, 140_000);
+        let unroomed = refusals(|| limited(ROOM, || run(&scratch.0, &named)));
+        assert_eq!(unroomed, (NO_ROOM, 1), "{case}");
+        padded(model, 300_000);
+        crate::quint_check::dispatch::no_room();
+        assert_eq!(run(&scratch.0, &named), 2, "{case}: a model past the bound");
+        padded(model, 0);
+    }
 }

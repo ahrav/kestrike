@@ -3,7 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
-use super::coverage::{Planted, declared, framed_argv, steps};
+use super::coverage::{Planted, framed_argv, steps};
 use super::dispatch::{Family, Module};
 use super::{Case, CaseFields, Expected, InputTexts, Refusal, Settings, Traces, forms};
 use crate::fixtures::case::grouped;
@@ -213,7 +213,7 @@ fn bounded(recipe: &[String]) -> Settings {
 }
 
 fn named(name: &str) -> CaseFields {
-    declared("prefix", name.into())
+    forms::declaration("prefix", name.into())
 }
 
 fn changes(mutations: &[(&str, &str)]) -> Vec<(String, String)> {

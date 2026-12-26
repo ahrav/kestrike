@@ -205,6 +205,44 @@ fn metadata_outcome_unloadable() {
 }
 
 #[test]
+fn open_reason_unfit_is_the_code_of_memory_with_limit_and_of_no_other_refused_load() {
+    use LoadRefusal::{
+        Bounds, Entries, Key, Limits, Memory, OtherEncoding, Overlap, Slot, StaleWrite, Units,
+        Unreadable, Unrestorable,
+    };
+    let refusals = [
+        Limits,
+        Memory,
+        Bounds,
+        Key,
+        Slot,
+        Overlap,
+        Units,
+        Entries,
+        StaleWrite,
+        Unreadable,
+        Unrestorable,
+        OtherEncoding,
+    ];
+    let causes = [
+        None,
+        Some(LoadCause::Saved),
+        Some(LoadCause::Limit),
+        Some(LoadCause::Clock),
+    ];
+    for (refusal, cause) in refusals
+        .iter()
+        .flat_map(|refusal| causes.map(|cause| (*refusal, cause)))
+    {
+        let unfit = OpenReason::unloadable(refusal, cause, None) == OpenReason::Unfit;
+        let pair = (refusal, cause) == (Memory, Some(LoadCause::Limit));
+        assert_eq!(unfit, pair, "{refusal:?} {cause:?}");
+    }
+    let words = "OpenReason::Unfit warm plan past the engine budget, cold plan attached";
+    assert_eq!(OpenReason::Unfit.to_string(), words);
+}
+
+#[test]
 fn open_reason_opened_warm() {
     assert_eq!(OpenReason::OpenedWarm.to_string(), "opened warm");
 }
@@ -290,6 +328,7 @@ const ROWS: &[(&str, &str)] = &[
     ("SpdkAttachError::Mappings", "a_restart_attach_over_a_removed_mappings_file_refuses_mappings_before_any_native_call"),
     ("SpdkAttachError::Stale", "a_restart_attach_over_mappings_of_another_boot_behind_its_admission_refuses_stale"),
     ("SpdkAttachError::AlreadyAttached", "duplicate_production_attach_preserves_the_live_pair_before_authentication"),
+    ("SpdkAttachError::OtherController", "a_one_controller_layer_refuses_a_second_address_before_any_native_call_while_the_first_is_attached"),
     ("SpdkAttachError::DeviceLock", "attach_refuses_a_held_device_lock_before_connecting"),
     ("SpdkAttachError::OverflowUser", "the_attach_s_error_tells_an_overflow_user_id_refusal_from_another_owner_s_directory"),
     ("SpdkAttachError::Connect", "spdk_attach_error_connect"),
@@ -301,7 +340,7 @@ const ROWS: &[(&str, &str)] = &[
     ("SpdkAttachError::HostIdMismatch", "host_id_confirmed_before_reservation_command"),
     ("SpdkAttachError::HostIdUnconfirmed", "host_id_confirmed_before_reservation_command"),
     ("SpdkAttachError::KernelBinding", "attach_refuses_a_kernel_bound_controller_before_locking_or_connecting"),
-    ("SpdkAttachError::Unsupplied", "unsupplied_ends_each_nvme_and_hdd_attach_at_the_record_before_get_features_and_the_qpair"),
+    ("SpdkAttachError::Unsupplied", "an_authority_attaches_no_nvme_or_hdd_device_and_with_none_the_nvme_and_st1_records_accept_and_the_cd02_record_ends_unsupplied"),
     ("AttachError::AuthorityBounds", "driver_limits_that_disagree_with_the_serving_bounds_refuse_attach"),
     ("AttachError::AuthoritySession", "a_machine_from_another_session_refuses_attach"),
     ("AttachError::TornDown", "attach_error_torn_down"),
@@ -322,6 +361,7 @@ const ROWS: &[(&str, &str)] = &[
     ("AttachError::Table", "attach_refuses_each_invalid_input_distinctly_and_attaches_once"),
     ("AttachError::VolumeExceedsDevice", "attach_refuses_a_volume_larger_than_the_device"),
     ("AttachError::Envelope", "attach_refuses_each_invalid_input_distinctly_and_attaches_once"),
+    ("AttachError::WriteJoin", "attach_refuses_a_write_join_off_the_unit_or_above_write_max_with_its_reason"),
     ("AttachError::AlreadyAttached", "attach_refuses_each_invalid_input_distinctly_and_attaches_once"),
     ("AttachError::RecoveryLimits", "a_zero_recovery_limit_refuses_at_attach"),
     ("AttachError::NamedSlot", "attach_refuses_a_warm_source_the_prefix_or_the_recovery_limits_cannot_hold"),
@@ -344,7 +384,7 @@ const ROWS: &[(&str, &str)] = &[
     ("AtomicsRefusal::UnitNotGranularityPower", "inconsistent_geometry_refuses_by_name"),
     ("AtomicsRefusal::StripeNotPowerOfTwo", "inconsistent_geometry_refuses_by_name"),
     ("AtomicsRefusal::NoQualifyingRange", "inconsistent_geometry_refuses_by_name"),
-    ("SupplyRefusal::NoMechanism", "no_mechanism_is_s4_of_each_single_reach_row_outside_the_assumed_supplies"),
+    ("SupplyRefusal::NoMechanism", "no_mechanism_is_s4_of_the_hdd_row_on_1d0f_cd02_outside_the_assumed_supplies"),
     ("SupplyRefusal::SharedNamespace", "a_set_sharing_bit_refuses_s3_of_every_single_reach_row_and_ends_the_attach_unsupplied"),
     ("GateRefusal::Unsupported", "a_driver_without_reservations_refuses_unsupported"),
     ("GateRefusal::CommandFailed", "gate_refusal_command_failed"),
@@ -376,7 +416,7 @@ const ROWS: &[(&str, &str)] = &[
     ("LoadRefusal::Slot", "a_duplicate_slot_ends_the_attempt_before_commit"),
     ("LoadRefusal::Overlap", "an_overlapping_restored_extent_refuses_before_any_table_write"),
     ("LoadRefusal::Units", "a_unit_total_above_the_capacity_loads_cold"),
-    ("LoadRefusal::Entries", "a_successor_bounded_by_its_own_slot_count_acknowledges_a_fill_the_next_load_refuses"),
+    ("LoadRefusal::Entries", "a_final_set_past_the_entry_cap_reads_limit_and_one_past_the_capacity_loads"),
     ("LoadRefusal::StaleWrite", "a_torn_unit_loses_only_its_entries_and_raises_the_stale_write_alarm"),
     ("LoadRefusal::Unreadable", "a_failed_read_loses_its_entries_and_raises_the_unreadable_alarm"),
     ("LoadRefusal::Unrestorable", "an_unrestorable_entry_refuses_the_attempt_and_frees_no_unit"),
@@ -388,6 +428,10 @@ const ROWS: &[(&str, &str)] = &[
     ("SingleReachCheck::Records", "single_reach_check_records_reruns_on_an_unread_record"),
     ("SingleReachCheck::Deposed", "single_reach_check_deposed_on_another_owner"),
     ("SingleReachCheck::Reach", "single_reach_check_reach_on_a_record_of_another_reach"),
+    (
+        "SingleReachCheck::PastLimit",
+        "a_single_reach_record_past_the_last_lsn_refuses_in_each_record_step_before_any_write_or_device_call",
+    ),
     ("SingleReachCheck::Fresh", "single_reach_check_fresh_at_e_zero"),
     ("SingleReachCheck::Restart", "single_reach_check_restart_above_e_zero"),
     ("SingleReachCheck::Volume", "single_reach_check_volume_on_a_retired_volume"),
@@ -414,6 +458,10 @@ const ROWS: &[(&str, &str)] = &[
     ("SingleReachCheck::Unconfirmed", "single_reach_check_unconfirmed_on_a_raced_name_under_the_hold"),
     ("SingleReachCheck::Hold", "single_reach_check_hold_on_a_failed_hold_write"),
     ("SingleReachCheck::Release", "single_reach_check_release_on_a_failed_release"),
+    (
+        "OpenReason::Unfit",
+        "open_reason_unfit_is_the_code_of_memory_with_limit_and_of_no_other_refused_load",
+    ),
     ("opened warm", "open_reason_opened_warm"),
     ("opened cold", "open_reason_opened_cold"),
     ("opened fresh", "open_reason_opened_fresh"),
@@ -450,14 +498,15 @@ fn domain(reason: &OpenReason) -> Vec<String> {
         OpenReason::Load(_) => listed::<LoadRefusal>(),
         OpenReason::OwnerLock(_) => vec!["OpenReason::OwnerLock".to_owned()],
         OpenReason::SingleReach(_) => listed::<crate::failover::single_reach::SingleReachCheck>(),
-        OpenReason::Caused(..) | OpenReason::Clocked(..) => Vec::new(),
+        OpenReason::Unfit => vec!["OpenReason::Unfit".to_owned()],
+        OpenReason::Caused(..) | OpenReason::Clocked(..) | OpenReason::Unread(..) => Vec::new(),
         OpenReason::OpenedWarm => vec!["opened warm".to_owned()],
         OpenReason::OpenedCold => vec!["opened cold".to_owned()],
         OpenReason::OpenedFresh => vec!["opened fresh".to_owned()],
     }
 }
 
-fn samples() -> [OpenReason; 19] {
+fn samples() -> [OpenReason; 21] {
     [
         OpenReason::Identity(crate::bind::IdentityError::VolumeId),
         OpenReason::Driver(crate::storage::SpdkAttachError::Config),
@@ -478,6 +527,8 @@ fn samples() -> [OpenReason; 19] {
             LoadRefusal::Unrestorable,
             crate::storage::portable::ClockReason::WriterOrder,
         ),
+        OpenReason::Unfit,
+        OpenReason::Unread(LoadRefusal::Unreadable, None, unread()),
         OpenReason::OpenedWarm,
         OpenReason::OpenedCold,
         OpenReason::OpenedFresh,
@@ -730,6 +781,7 @@ fn printed() -> Vec<(OpenReason, &'static str)> {
         attach(AttachError::Table(TableError::ZeroDepth), "AttachError::Table error=ZeroDepth"),
         attach(AttachError::VolumeExceedsDevice { raw_bytes: 8192, capacity: 4096 }, "AttachError::VolumeExceedsDevice raw_bytes=8192 capacity=4096"),
         attach(AttachError::Envelope(budget), "AttachError::Envelope error=EngineBudgetExceeded { limit: 1, used: 2, requested: 3 }"),
+        attach(AttachError::WriteJoin { write_join: 6144, write_max: 16384 }, "AttachError::WriteJoin write_join=6144 write_max=16384"),
         attach(AttachError::RecoveryLimits { unit: 0 }, "AttachError::RecoveryLimits unit=0"),
         attach(AttachError::NamedSlot { units: 5, metadata_units: 16 }, "AttachError::NamedSlot units=5 metadata_units=16"),
         (OpenReason::Area(AreaRefusal::Unqualified { block: 3 }), "AreaRefusal::Unqualified block=3"),
@@ -749,6 +801,10 @@ fn printed() -> Vec<(OpenReason, &'static str)> {
         metadata(MetadataOutcome::ForeignFormat { slot: Slot::A, version: 2 }, "MetadataOutcome::ForeignFormat slot=A version=2"),
         single(Check::Records(StoreError::Unavailable), "SingleReachCheck::Records error=Unavailable"),
         single(Check::Reach(Reach::Shared), "SingleReachCheck::Reach reach=Shared"),
+        single(
+            Check::PastLimit(crate::failover::restart::tests::past_limit(3)),
+            "SingleReachCheck::PastLimit shard=7 generation=3 session=12884901894 version=5 limit=4294967294",
+        ),
         single(Check::Volume(Trigger::VolumeState), "SingleReachCheck::Volume trigger=VolumeState"),
         single(Check::Exhausted(SessionRefusal::AttemptsExhausted), "SingleReachCheck::Exhausted refusal=AttemptsExhausted"),
         single(Check::Local(Local::Absent), "SingleReachCheck::Local local=Absent"),
@@ -793,9 +849,9 @@ fn every_code_that_carries_a_value_prints_each_field_as_field_value() {
     ];
     let variants = listed.iter().map(|(count, _)| count).sum::<usize>();
     assert_eq!(
-        variants + 4,
+        variants + 5,
         codes().len(),
-        "the listed enums, the owner lock and the three acceptances are every code"
+        "the listed enums, the owner lock, the unfit plan and the three acceptances are every code"
     );
     let mut carrying = listed
         .into_iter()
@@ -809,6 +865,44 @@ fn every_code_that_carries_a_value_prints_each_field_as_field_value() {
     assert_eq!(
         sampled, carrying,
         "one sample for each code that carries a value, in the order of the coded lists"
+    );
+}
+
+fn unread() -> super::Unread {
+    super::Unread {
+        units: 2,
+        first_unit: Some(5),
+        blocks: 3,
+        first_lsn: None,
+        disputed_units: 1,
+        disputed_blocks: 0,
+        second_reads: 4,
+    }
+}
+
+#[test]
+fn an_unread_reason_prints_its_refusal_code_its_cause_and_the_unread_account() {
+    let account = "unread_units=2 first_unread_unit=5 unread_blocks=3 first_unread_lsn=- disputed_units=1 \
+                   disputed_blocks=0 second_reads=4";
+    for (cause, code) in [
+        (None, "LoadRefusal::Unreadable"),
+        (
+            Some(LoadCause::Saved),
+            "LoadRefusal::Unreadable cause=Saved",
+        ),
+    ] {
+        let reason = OpenReason::Unread(LoadRefusal::Unreadable, cause, unread());
+        assert_eq!(reason.to_string(), format!("{code} {account}"));
+    }
+    let located = super::Unread {
+        first_lsn: Some(7),
+        ..unread()
+    };
+    let printed = OpenReason::Unread(LoadRefusal::Units, Some(LoadCause::Limit), located);
+    assert!(
+        (printed.to_string()).starts_with("LoadRefusal::Units cause=Limit unread_units=2 ")
+            && printed.to_string().contains(" first_unread_lsn=7 "),
+        "{printed}"
     );
 }
 

@@ -6,8 +6,10 @@
 //! library's directory: once linked against the library, which the loader
 //! then maps at program start, and once with no library named, which loads
 //! it through `dlopen`. It then reads the library's dynamic section through
-//! `readelf -d` and its symbol table through `nm`. The control case plants a
+//! `readelf -d`, its soname among the entries, and its symbol table through
+//! `nm`. The control case plants a
 //! defect for the constructors' check, for the dynamic section's check, for
+//! the soname's reading, for
 //! the probe's count of its map and for the helper's reading of Cargo's
 //! artifact messages, and shows that each then fails.
 //!
@@ -18,14 +20,14 @@
 
 mod shipped;
 
-use std::fs;
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
-use std::process::{self, Command};
+use std::path::Path;
+use std::process::Command;
 
-/// What a probe prints where it loaded the library, read 1 from the version
+use shipped::output;
+
+/// What a probe prints where it loaded the library, read 2 from the version
 /// call and found no shared SPDK or DPDK library in its map.
-const LOADED: &str = "version 1\nmapped 0\n";
+const LOADED: &str = "version 2\nmapped 0\n";
 
 /// The opening of a shared SPDK or DPDK library's file name.
 const SHARED_NATIVE: [&str; 2] = ["librte_", "libspdk_"];
@@ -45,25 +47,11 @@ const CONSTRUCTORS: [&str; 5] = [
     "mp_hdlr_init_ops_mp_mc",
 ];
 
-/// Runs `command` to its end and returns its standard output.
-///
-/// # Panics
-///
-/// Panics, naming the command, where it does not start, exits other than 0,
-/// with its standard error, or prints bytes that are no UTF-8.
-fn output(command: &mut Command) -> String {
-    let run = command
-        .output()
-        .unwrap_or_else(|error| panic!("{command:?} did not start: {error}"));
-    assert!(
-        run.status.success(),
-        "{command:?} ended with {}: {}",
-        run.status,
-        String::from_utf8_lossy(&run.stderr)
-    );
-    String::from_utf8(run.stdout)
-        .unwrap_or_else(|error| panic!("{command:?} printed no UTF-8: {error}"))
-}
+const CPU_ENTRY: &[&str] = if cfg!(target_arch = "aarch64") {
+    &["spdk_sys_cpu_entry"]
+} else {
+    &[]
+};
 
 /// What `tool` prints for `library` under `flags`, in the C locale, whose
 /// words the checks of a listing read.
@@ -76,62 +64,46 @@ fn listing(tool: &str, flags: &[&str], library: &Path) -> String {
     )
 }
 
-/// Claims a directory of the calling probe's own under the tests' temporary
-/// directory: the first name of this process's id and a count that one
-/// exclusive `create_dir` makes. Test processes that share a target
-/// directory, and the cases of one process, so neither run nor replace each
-/// other's probe, also where two of them hold one process id in two
-/// namespaces.
-fn own_dir() -> PathBuf {
-    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("load");
-    fs::create_dir_all(&scratch).expect("the probes' directory is made");
-    (0u32..)
-        .map(|attempt| scratch.join(format!("{}-{attempt}", process::id())))
-        .find(|claimed| match fs::create_dir(claimed) {
-            Ok(()) => true,
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => false,
-            Err(error) => panic!("{} could not be made: {error}", claimed.display()),
-        })
-        .expect("one of the names is free")
+/// Compiles the probe as `name` with `mode`'s words behind the common ones
+/// and returns what its run prints, as [`shipped::program`] runs it.
+fn probe(library: &Path, name: &str, mode: &[&str]) -> String {
+    let mut compile = Command::new("cc");
+    compile.args(["-std=c11", "-Wall", "-Wextra", "-Werror"]);
+    compile.arg(shipped::crate_dir().join("tests/load/probe.c"));
+    shipped::program(library, "load", name, &mut compile, mode)
 }
 
-/// Compiles the probe as `name` with `mode`'s words behind the common ones
-/// and returns what its run prints.
-///
-/// The run path names the library's directory, so the loader finds the
-/// library there for a needed entry and for a `dlopen` by file name alike.
-/// The loader reads `:` and `$` in a run path as its own syntax, so a
-/// directory whose path holds either is refused. The probe runs with an
-/// empty environment: Cargo gives a test process a library search path that
-/// holds the workspace's own builds, which the loader would search ahead of
-/// a run path. The binary stands in a directory of this call's own
-/// ([`own_dir`]), which a run that passes removes.
-fn probe(library: &Path, name: &str, mode: &[&str]) -> String {
-    let directory = library.parent().expect("the library has a directory");
-    assert!(
-        directory
-            .to_str()
-            .is_some_and(|path| !path.contains([':', '$'])),
-        "{} is no run path the loader reads as one directory",
-        directory.display()
-    );
-    let own = own_dir();
-    let binary = own.join(name);
+/// The preloaded `getauxval` clears `HWCAP_ATOMICS` from `AT_HWCAP`, so the probe's process reads
+/// a capability mask that reports FEAT_LSE as absent.
+#[cfg(target_arch = "aarch64")]
+fn probe_without_atomics(
+    library: &Path,
+    name: &str,
+    mode: &[&str],
+) -> (Option<i32>, String, String) {
+    let mut compile = Command::new("cc");
+    compile.args(["-std=c11", "-Wall", "-Wextra", "-Werror"]);
+    compile.arg(shipped::crate_dir().join("tests/load/probe.c"));
+    let (own, binary) = shipped::compiled(library, "load", name, &mut compile, mode);
+    let preload = own.join("hwcap.so");
+    let hwcap = shipped::crate_dir().join("../spdk-sys/src/cpu_tests/hwcap.c");
     output(
         Command::new("cc")
-            .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])
-            .arg(shipped::crate_dir().join("tests/load/probe.c"))
+            .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-shared"])
+            .args(["-fPIC", "-DHIDDEN=HWCAP_ATOMICS"])
+            .arg(hwcap)
             .arg("-o")
-            .arg(&binary)
-            .arg("-L")
-            .arg(directory)
-            .args(["-Xlinker", "-rpath", "-Xlinker"])
-            .arg(directory)
-            .args(mode),
+            .args([preload.as_os_str(), "-ldl".as_ref()]),
     );
-    let printed = output(Command::new(&binary).env_clear());
-    fs::remove_dir_all(&own).expect("the probe's directory is removed");
-    printed
+    let run = Command::new(&binary)
+        .env_clear()
+        .env("LD_PRELOAD", &preload)
+        .output()
+        .expect("the probe starts");
+    std::fs::remove_dir_all(&own).expect("the program's directory is removed");
+    let [stdout, stderr] =
+        [run.stdout, run.stderr].map(|stream| String::from_utf8_lossy(&stream).into_owned());
+    (run.status.code(), stdout, stderr)
 }
 
 /// The lines of `dynamic`, `readelf -d`'s listing of a shared object, that
@@ -146,9 +118,20 @@ fn foreign_entries(dynamic: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Checks that `symbols`, `nm`'s listing of an object, defines each of
-/// [`CONSTRUCTORS`] in its text, as a line of an address, a type and that
-/// name alone, and names the first it lacks otherwise.
+/// The soname that `dynamic`, `readelf -d`'s listing of a shared object,
+/// states: the name between the brackets of its `(SONAME)` line, and none
+/// where the listing holds no such line. A linker that is given the
+/// object's file records this name as the library a program needs, and the
+/// file's own path where the object states none.
+fn soname(dynamic: &str) -> Option<&str> {
+    let line = dynamic.lines().find(|line| line.contains("(SONAME)"))?;
+    line.split_once('[')?.1.trim_end().strip_suffix(']')
+}
+
+/// `constructors` skips the first field of each `nm` line and requires exactly
+/// two remaining fields: `t` or `T`, followed by the exact symbol name. It
+/// returns `Ok` when `symbols` defines each of [`CONSTRUCTORS`] and
+/// [`CPU_ENTRY`] that way, and names the first missing one otherwise.
 fn constructors(symbols: &str) -> Result<(), String> {
     let defined = |name: &str| {
         symbols.lines().any(|line| {
@@ -158,7 +141,11 @@ fn constructors(symbols: &str) -> Result<(), String> {
                 && fields.next().is_none()
         })
     };
-    match CONSTRUCTORS.iter().find(|name| !defined(name)) {
+    match CONSTRUCTORS
+        .iter()
+        .chain(CPU_ENTRY)
+        .find(|name| !defined(name))
+    {
         None => Ok(()),
         Some(name) => Err(format!("the listing holds no constructor {name}")),
     }
@@ -169,17 +156,18 @@ fn constructors(symbols: &str) -> Result<(), String> {
 mod library {
     use super::{
         ENA_CONSTRUCTOR, LOADED, SHARED_NATIVE, constructors, foreign_entries, listing, probe,
-        shipped,
+        shipped, soname,
     };
 
     /// The shipped library loads at program start and through `dlopen`,
-    /// answers the version call with 1 both times while the process maps no
+    /// answers the version call with 2 both times while the process maps no
     /// shared SPDK or DPDK library, holds no text relocation, needs no shared
-    /// SPDK or DPDK library and defines the five constructors. The check of
+    /// SPDK or DPDK library, states its own file name as its soname and
+    /// defines the five constructors. The check of
     /// a probe's output is one comparison with the closed form, ahead of any
     /// other reading of it.
     #[test]
-    fn the_shipped_library_loads_both_ways_answers_version_1_and_holds_every_constructor() {
+    fn the_shipped_library_loads_both_ways_answers_its_version_and_holds_every_constructor() {
         let library = shipped::library();
         let linked = probe(library, "probe-linked", &["-lkestrike_c"]);
         assert_eq!(linked, LOADED, "the probe linked against the library");
@@ -191,16 +179,20 @@ mod library {
             "readelf listed no needed library, so no dynamic section: {dynamic}"
         );
         assert_eq!(foreign_entries(&dynamic), Vec::<&str>::new());
+        let file = library.file_name().and_then(|name| name.to_str());
+        assert_eq!(soname(&dynamic), file, "the soname in: {dynamic}");
         assert_eq!(constructors(&listing("nm", &[], library)), Ok(()));
     }
 
-    /// Four checks fail on their planted defects. The symbol listing of the
+    /// Five checks fail on their planted defects. The symbol listing of the
     /// shipped library passes the constructors' check, and the same listing
     /// with the ENA constructor's line taken out fails it by that name, also
     /// where a line holds the name with a word behind it. A dynamic section
     /// with a text relocation, as an entry and as a flag, and a needed
     /// shared library of each kind, DPDK and SPDK, gives those four lines as
-    /// foreign and leaves out its needed C library. A probe whose own file
+    /// foreign and leaves out its needed C library. A dynamic section with no
+    /// soname gives none, and one whose soname is another name gives that
+    /// name. A probe whose own file
     /// name opens with either library prefix finds that name in its map and
     /// prints a count other than 0 behind the version call's answer. The
     /// helper's reading of Cargo's artifact messages finds the library in a
@@ -229,11 +221,17 @@ mod library {
         let needed = " 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]";
         let dynamic = [&foreign[..], &[needed]].concat().join("\n");
         assert_eq!(foreign_entries(&dynamic), foreign);
+        assert_eq!(soname(&dynamic), None);
+        let named = " 0x000000000000000e (SONAME)             Library soname: [libplanted.so]";
+        assert_eq!(
+            soname(&format!("{dynamic}\n{named}")),
+            Some("libplanted.so")
+        );
 
         for opening in SHARED_NATIVE {
             let named = probe(library, &format!("{opening}probe"), &["-lkestrike_c"]);
             let mapped = named
-                .strip_prefix("version 1\nmapped ")
+                .strip_prefix("version 2\nmapped ")
                 .and_then(|count| count.trim_end().parse::<u32>().ok());
             assert!(
                 mapped.is_some_and(|count| count > 0),
@@ -254,5 +252,34 @@ mod library {
             "{\"reason\":\"compiler-artifact\",\"filenames\":[]}",
             library
         ));
+    }
+
+    /// The loader runs the library's CPU check when it maps the library, at program start for
+    /// the linked probe and inside `dlopen` for the other.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn a_load_on_a_cpu_without_atomics_ends_the_probe_at_126_with_the_cpu_check_s_line() {
+        let library = shipped::library();
+        for (name, mode) in [
+            ("probe-linked", &["-lkestrike_c"][..]),
+            ("probe-dlopen", &["-DPROBE_DLOPEN", "-ldl"]),
+        ] {
+            let (code, stdout, stderr) = super::probe_without_atomics(library, name, mode);
+            let opening = format!(
+                "{name}: refused: this host's CPU lacks atomics, which the native install in \
+                 this process is compiled for ("
+            );
+            let core = stderr.strip_prefix(&opening).and_then(|rest| {
+                rest.strip_suffix(
+                    "); start it on a host whose CPU has them, or start a build made for this \
+                     host's CPU\n",
+                )
+            });
+            assert!(
+                core.is_some_and(|core| !core.is_empty() && !core.contains([')', '\n'])),
+                "{name} printed {stderr:?}"
+            );
+            assert_eq!((code, stdout.as_str()), (Some(126), ""), "{name}");
+        }
     }
 }

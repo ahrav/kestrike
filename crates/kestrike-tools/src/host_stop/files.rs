@@ -10,6 +10,7 @@
 use std::ffi::{CString, OsStr};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
+use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
@@ -131,6 +132,22 @@ pub trait Files {
     /// `rmdir(2)`.
     fn rmdir(&self, path: &Path) -> io::Result<()> {
         fs::remove_dir(path)
+    }
+
+    /// `file_system` uses `fstatfs(2)` and returns the low 32 bits of `f_type`, the file system
+    /// type magic number for `file`.
+    fn file_system(&self, file: &File) -> io::Result<u32> {
+        let mut found = MaybeUninit::<libc::statfs>::zeroed();
+        // SAFETY: `found` is writable for one `statfs`, and the descriptor is open for the borrow
+        // of `file`.
+        let read = unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) };
+        if read != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the zeroed bytes are a valid `statfs`, which the `fstatfs` that returned 0 has
+        // filled.
+        let found = unsafe { found.assume_init() };
+        Ok(found.f_type as u32)
     }
 
     /// The bytes of the regular file `name`, opened relative to the open `directory`, at most

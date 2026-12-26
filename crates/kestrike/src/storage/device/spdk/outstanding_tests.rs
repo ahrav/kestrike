@@ -995,6 +995,17 @@ pub(crate) fn scripted_device_commanded() -> bool {
     })
 }
 
+/// Scripts the next read of the scripted controller's registers: enabled and ready, with CSTS.CFS set where
+/// `fatal`. A read with nothing scripted reads a disabled controller.
+pub(crate) fn scripted_registers(fatal: bool) {
+    /// CSTS.CFS, the controller's fatal status.
+    const CSTS_CFS: u32 = 1 << 1;
+    let (en, rdy) = super::disk_tests::ready_masks();
+    assert_eq!(rdy & CSTS_CFS, 0, "the ready mask is another bit");
+    let csts = rdy | if fatal { CSTS_CFS } else { 0 };
+    SCRIPT.with_borrow_mut(|script| script.registers.push_back((en, csts)));
+}
+
 pub(crate) fn scripted_attached(address: &str) -> bool {
     super::disk::attached().contains(address)
 }
@@ -1002,4 +1013,9 @@ pub(crate) fn scripted_attached(address: &str) -> bool {
 /// The extended host identifier in the options of the scripted driver's last connect.
 pub(crate) fn scripted_connect_host_id() -> Option<[u8; 16]> {
     SCRIPT.with_borrow(|script| script.connected.as_ref().map(|(id, _)| *id))
+}
+
+/// The accessor returns the `io_queue_requests` option from the scripted driver's last qpair allocation.
+pub(crate) fn scripted_qpair_requests() -> Option<u32> {
+    SCRIPT.with_borrow(|script| script.allocated.map(|(_, requests, _)| requests))
 }

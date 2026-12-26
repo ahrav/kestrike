@@ -9,7 +9,7 @@ use super::super::cell::measure::{UNSTOPPED, clock_us};
 use super::super::cell::owner::Cpus;
 use super::super::cell::pattern::Pattern;
 use super::super::cell::phases::Plan;
-use super::super::cell::shape::dry_checked;
+use super::super::cell::shape::{Arena, dry_checked};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::workload::captured;
@@ -223,7 +223,7 @@ pub(super) fn given(var: Var<'_>, cpus: Cpus) -> Result<Given, String> {
     Reader::held("FILLS", fills <= shape.keys)?;
     let guarded = shape.guard().is_ok_and(|guard| guard.is_some());
     Reader::held("BYTES", row == Row::Fill || guarded)?;
-    dry_checked(&shape)?;
+    dry_checked(&shape, Arena::Cell)?;
     let pattern = Pattern::new(seed, fills, workload.classes(), workload.weights());
     let batch = Batch {
         row,

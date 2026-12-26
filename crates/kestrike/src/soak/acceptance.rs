@@ -12,22 +12,24 @@ use std::time::Duration;
 
 use super::SMOKE;
 use super::bound::{
-    Recorded, SPDK, current_cpu, inspection_arena, owner_lock, recorded, release, torn_down,
+    Recorded, SPDK, current_cpu, inspection_arena, owner_lock, recorded, release, startup_notice,
+    torn_down,
 };
+use super::inputs::{Given, InForce};
 use super::output::{Sink, Threaded, sink};
 use crate::bind::{DeviceLock, Host, NvmeBinding, OwnerLock, format_pci};
 use crate::native::{
     ArenaRegistration, Disarm, DmaPolicy, EnvConfig, Environment, Reserved, Watchdog, pci_address,
 };
 use crate::net::serving::Serving;
-use crate::storage::device::Spdk;
 use crate::storage::device::connect::{
-    Inspected, Within, attach_or_hold, file_size_signal_blocked, parking_reserved,
-    teardown_reserved, teardown_watchdog, unregistered,
+    Inspected, TEARDOWN, TEARDOWN_EXPIRED, Within, attach_or_hold, file_size_signal_blocked,
+    parking_reserved, teardown_watchdog, unregistered,
 };
+use crate::storage::device::{DeviceClaim, Spdk};
 use crate::storage::{
-    DeviceAcceptance, EngineBudget, LinuxPlatform, Named, Native, OpenReport, Provenance,
-    ReservationLimits, SpdkAttachError, SpdkDisk, Unreported,
+    DeviceAcceptance, LinuxPlatform, Named, Native, OpenReport, Provenance, ReservationLimits,
+    SpdkAttachError, SpdkDisk, Unreported,
 };
 
 /// `Accepted` means the driver attached and every supply verdict of its record is accepted. `Refused` covers both an
@@ -104,16 +106,17 @@ pub(super) const CHANGED: &str =
 
 pub(super) const UNREAD: &str = "mappings: the connect read no mappings record";
 
-pub(super) const STOPPED: &str = "SIGTERM: the acceptance mode stopped before it printed a record";
+pub(super) const STOPPED: &str = "the acceptance mode stopped before it printed a record";
+
+fn stopped() -> Unjudged {
+    format!("{}: {STOPPED}", Serving::asked()).into()
+}
 
 pub(super) const UNBLOCKED: &str =
     "SIGXFSZ: the acceptance mode could not block the signal on its owner thread";
 
-/// The deadline of the step's attach and of its stop, each armed for its own phase: the stop's patience, which is
-/// also the admin timeout the attach's commands run under.
+/// Attach and stop each start a separate `PHASE` deadline.
 pub(super) const PHASE: Duration = SMOKE.patience;
-
-const _: () = assert!(PHASE.as_micros() == SPDK.timeout_admin_us as u128);
 
 /// The reservation share allows two registrants and two commands.
 pub(super) fn limits() -> Result<ReservationLimits, String> {
@@ -138,16 +141,53 @@ pub fn limits_as_errors() -> std::io::Result<()> {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Selected<T> {
+    Ran(T),
+    /// `Version` takes precedence over `Help` and `Refused`.
+    Version,
+    /// `Help` requires `words` to contain exactly `--help` or `-h` as its sole element.
+    Help,
+    /// `Refused` stores a lossy string conversion of the second word if the first is `--help` or `-h`, and of the
+    /// first word otherwise.
+    Refused(String),
+}
+
+/// `selected` calls `limits_as_errors` before it reads `words`, and calls `soak` or `acceptance` only when `words`
+/// is empty.
 pub fn selected<T>(
+    words: impl IntoIterator<Item = std::ffi::OsString>,
     selector: Option<&std::ffi::OsStr>,
     soak: impl FnOnce() -> T,
     acceptance: impl FnOnce(&std::ffi::OsStr) -> T,
-) -> std::io::Result<T> {
+) -> std::io::Result<Selected<T>> {
     limits_as_errors()?;
-    Ok(match selector {
-        None => soak(),
-        Some(selector) => acceptance(selector),
+    let words: Vec<std::ffi::OsString> = words.into_iter().collect();
+    if crate::version::asked(&words) {
+        return Ok(Selected::Version);
+    }
+    let mut words = words.into_iter();
+    let Some(first) = words.next() else {
+        return Ok(Selected::Ran(match selector {
+            None => soak(),
+            Some(selector) => acceptance(selector),
+        }));
+    };
+    let help = first == "--help" || first == "-h";
+    Ok(match words.next() {
+        None if help => Selected::Help,
+        Some(second) if help => Selected::Refused(second.to_string_lossy().into_owned()),
+        _ => Selected::Refused(first.to_string_lossy().into_owned()),
     })
+}
+
+/// `helped` returns `(0, None)` when `output` and `printed` both succeed, and [`exit_status`] of their error
+/// otherwise.
+pub fn helped(text: &str) -> (u8, Option<String>) {
+    match output().and_then(|mut out| printed(&mut out, &text)) {
+        Ok(()) => (0, None),
+        Err(undelivered) => exit_status(Err(undelivered)),
+    }
 }
 
 pub(super) fn output() -> Result<Threaded, Unjudged> {
@@ -157,6 +197,7 @@ pub(super) fn output() -> Result<Threaded, Unjudged> {
 
 pub(super) fn ordered<L: std::borrow::Borrow<OwnerLock>>(
     host: &Host,
+    allow_no_iommu: Given<bool>,
     locked: impl FnOnce() -> Result<L, String>,
     open: impl FnOnce(&OwnerLock, Provenance<'_>, Named<'_>, &mut dyn Sink) -> Result<Judged, Unjudged>,
 ) -> Result<Judged, Unjudged> {
@@ -173,25 +214,50 @@ pub(super) fn ordered<L: std::borrow::Borrow<OwnerLock>>(
         instance: &instance,
         boot: &boot,
     };
-    let _serving = Serving::try_installed().map_err(|error| format!("SIGTERM: {error}"))?;
+    let _serving =
+        Serving::try_installed().map_err(|error| format!("the stop signals: {error}"))?;
+    let taken = InForce::acceptance(allow_no_iommu);
+    startup_notice(format_args!("kestrike-soak: {taken}"));
     open(lock, provenance, device, &mut out)
 }
 
-pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged, Unjudged> {
+pub fn device_acceptance(mappings: &Path, allow_no_iommu: Given<bool>) -> Result<Judged, Unjudged> {
     if !file_size_signal_blocked() {
         return Err(UNBLOCKED.into());
     }
     let host = Host::system();
     ordered(
         &host,
+        allow_no_iommu,
         || owner_lock(mappings),
         |lock, provenance, device, out| {
-            opened(&host, lock, provenance, device, allow_no_iommu, out)
+            opened(&host, lock, provenance, device, allow_no_iommu.value, out)
         },
     )
 }
 
-fn opened(
+/// Takes the device claim of `device`'s entry ahead of the step's environment, whose initialization is given the
+/// entry's address: under the device lock the PCI pair the host reads at that address reads as the recorded
+/// pair, and the step's attach then connects under the same lock. A refused claim is the step's refusal, printed
+/// as a refused attach is: a device that took the recorded address, or a lock held elsewhere, ends the step with
+/// no environment initialized.
+///
+/// # Errors
+///
+/// The step's end behind a refused claim: `Judged::Refused` once the refusal is printed, or the print's failure.
+pub(super) fn claimed(
+    host: &Host,
+    provenance: Provenance<'_>,
+    device: Named<'_>,
+    out: &mut dyn Sink,
+) -> Result<DeviceClaim, Result<Judged, Unjudged>> {
+    DeviceClaim::acquire(host, device.entry()).map_err(|error| {
+        let (judged, printed) = reported(out, provenance, device, Err(&error));
+        printed.map(|()| judged)
+    })
+}
+
+pub(super) fn opened(
     host: &Host,
     lock: &OwnerLock,
     provenance: Provenance<'_>,
@@ -199,10 +265,14 @@ fn opened(
     allow_no_iommu: bool,
     out: &mut dyn Sink,
 ) -> Result<Judged, Unjudged> {
+    let claim = match claimed(host, provenance, device, out) {
+        Ok(claim) => claim,
+        Err(ended) => return ended,
+    };
     let allowed = [pci_address(&device.entry().bdf).ok_or("the volume's PCI address")?];
     let core = current_cpu().ok_or("the current CPU")?;
     let limits = limits()?;
-    let arena = inspection_arena(LinuxPlatform, &mut EngineBudget::new(usize::MAX), limits)?;
+    let arena = inspection_arena(LinuxPlatform, limits)?;
     let env = match Environment::initialize(&EnvConfig {
         core,
         hugepage_dir: Path::new("/dev/hugepages"),
@@ -218,7 +288,7 @@ fn opened(
         Ok(registration) => registration,
         Err(error) => {
             let failure = unstepped(
-                format!("registration: {error:?}"),
+                format!("registration: {}", error.refusal()),
                 teardown_watchdog,
                 |watchdog| env.finish(watchdog),
                 || release(arena),
@@ -231,7 +301,7 @@ fn opened(
         lock,
         registration,
         provenance,
-        device,
+        (device, Some(claim)),
         limits,
         out,
         reserved,
@@ -246,13 +316,21 @@ pub(super) enum Deadline {
     Teardown,
 }
 
-pub(super) fn reserved(deadline: Deadline) -> Result<Reserved, String> {
-    match deadline {
-        Deadline::Attach | Deadline::Stop => {
-            parking_reserved(PHASE, "the acceptance step outlived its deadline")
+impl Deadline {
+    pub(super) fn bound(self) -> Duration {
+        match self {
+            Self::Attach | Self::Stop => PHASE,
+            Self::Teardown => TEARDOWN,
         }
-        Deadline::Teardown => teardown_reserved(),
     }
+}
+
+pub(super) fn reserved(deadline: Deadline) -> Result<Reserved, String> {
+    let expired = match deadline {
+        Deadline::Attach | Deadline::Stop => "the acceptance step outlived its deadline",
+        Deadline::Teardown => TEARDOWN_EXPIRED,
+    };
+    parking_reserved(deadline.bound(), expired)
 }
 
 /// The final checkpoint of a phase's deadline: `Ok` when the phase returned inside it. A deadline that passed, by
@@ -375,7 +453,7 @@ pub(super) fn step<N: Native>(
     lock: &OwnerLock,
     mut registration: ArenaRegistration<'_>,
     provenance: Provenance<'_>,
-    device: Named<'_>,
+    (device, claim): (Named<'_>, Option<DeviceClaim>),
     limits: ReservationLimits,
     out: &mut dyn Sink,
     reserve: impl Fn(Deadline) -> Result<Reserved, String>,
@@ -383,7 +461,7 @@ pub(super) fn step<N: Native>(
     let teardown = reserve(Deadline::Teardown)?;
     let teardown = move || Ok(teardown.begin());
     if Serving::requested() {
-        return refused(registration, Err(STOPPED.into()), teardown);
+        return refused(registration, Err(stopped()), teardown);
     }
     let phases =
         reserve(Deadline::Attach).and_then(|attaching| Ok((attaching, reserve(Deadline::Stop)?)));
@@ -392,10 +470,10 @@ pub(super) fn step<N: Native>(
         Err(error) => return refused(registration, Err(Unjudged::Error(error)), teardown),
     };
     let attaching = attaching.begin();
-    let mut claim = None;
+    let mut share = None;
     let within = Within {
         deadline: &attaching,
-        claim: &mut claim,
+        claim: &mut share,
     };
     let attached = attach::<N>(
         host,
@@ -404,14 +482,14 @@ pub(super) fn step<N: Native>(
         provenance,
         device.entry(),
         limits,
-        within,
+        (within, claim),
     );
-    inside(attaching, "attach", &mut claim)?;
+    inside(attaching, "attach", &mut share)?;
     if attached.is_err() {
-        claim = None;
+        share = None;
     }
     let (judged, printed) = if Serving::requested() {
-        (Judged::Refused, Err(STOPPED.into()))
+        (Judged::Refused, Err(stopped()))
     } else {
         let attached = attached.as_ref().map(|disk| disk.acceptance());
         reported(out, provenance, device, attached)
@@ -421,7 +499,7 @@ pub(super) fn step<N: Native>(
     };
     let stopping = stopping.begin();
     let stopped = disk.stop(registration, SMOKE.patience, &stopping, teardown);
-    inside(stopping, "stop", &mut claim).map_err(|error| joined(&printed, error))?;
+    inside(stopping, "stop", &mut share).map_err(|error| joined(&printed, error))?;
     let watchdog = stopped.map_err(|error| joined(&printed, error))?;
     Ok(Stepped {
         judged,
@@ -437,11 +515,11 @@ pub(super) fn attach<'l, N: Native>(
     provenance: Provenance<'_>,
     nvme: &NvmeBinding,
     limits: ReservationLimits,
-    within: Within<'_>,
+    claimed: (Within<'_>, Option<DeviceClaim>),
 ) -> Result<Inspected<'l, N>, SpdkAttachError> {
     attach_or_hold(registration, |registration| {
         let read = (provenance, nvme);
-        SpdkDisk::<N>::inspect_within(host, lock, registration, SPDK, read, limits, within)
+        SpdkDisk::<N>::inspect_within(host, lock, registration, SPDK, read, limits, claimed)
     })
 }
 

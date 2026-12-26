@@ -162,7 +162,7 @@ fn activated(report: &Report) -> Vec<(Tenure, u64)> {
     let activations = report.evidence.activations.iter();
     let of_shard = activations.filter(|(of, ..)| of.get() == SHARD);
     of_shard
-        .map(|(_, tenure, host)| (*tenure, host.get()))
+        .map(|(_, tenure, host, _)| (*tenure, host.get()))
         .collect()
 }
 
@@ -204,6 +204,63 @@ fn taken(report: &Report) -> Vec<(u32, u64)> {
     taken
 }
 
+/// One turn of a tenure's serving duties that names `Exit::Stopped` where its duties acknowledged a key and named
+/// no exit of their own: a turn that acknowledges and ends its tenure.
+fn acknowledging_turn_ends(serving: &mut super::super::Serving<'_>) -> Option<crate::host::Exit> {
+    let exit = actors::duties(serving);
+    let duties = serving.duties.as_ref();
+    let acknowledged = duties.is_some_and(|duties| !duties.acknowledged().is_empty());
+    if exit.is_some() || !acknowledged {
+        return exit;
+    }
+    serving.duty_exit = Some(crate::host::Exit::Stopped);
+    serving.duty_exit.clone()
+}
+
+/// The control of the acknowledgment loop's reading, which `Fleet::successive_deposed` takes "acknowledged
+/// nothing" from. s0's boot tenure holds the INVALIDATE of object 1, and the turn whose duties adopt that coverage
+/// write's commit names an exit as well. The loop reads that turn's acknowledgments ahead of the break on its
+/// exit: it answers that the INVALIDATE was acknowledged and records its event once. A loop that breaks on the
+/// exit first reads nothing of that turn and answers that nothing was acknowledged.
+#[test]
+fn a_turn_that_acknowledges_the_held_invalidate_and_names_an_exit_reads_as_acknowledged() {
+    use super::super::{Event, hold};
+    use super::driven::driven;
+    use crate::host::Exit;
+    driven(
+        &Config::host_loss(1),
+        (&[0], &[]),
+        |_| {},
+        |mut fleet| {
+            let serving = fleet.live[0].as_mut().expect("a live tenure");
+            let world = &mut fleet.fleet.cells[0].world;
+            assert!(
+                duties_opened(serving, &mut actors::duties),
+                "the duties' open"
+            );
+            assert_eq!(hold(serving, 1), Ok(true), "the hold removed object 1");
+            let before = world.events.len();
+            let acknowledged = duties_acknowledged(world, serving, 1, &mut |_, serving| {
+                acknowledging_turn_ends(serving)
+            });
+            assert_eq!(
+                serving.duty_exit,
+                Some(Exit::Stopped),
+                "the acknowledging turn named the exit"
+            );
+            assert!(
+                acknowledged,
+                "the turn that named the exit acknowledged the held INVALIDATE"
+            );
+            let tenure = Some(serving.tenure);
+            let recorded = (world.events[before..].iter())
+                .filter(|event| matches!(event, Event::Invalidate { n: 1, tenure: of } if *of == tenure))
+                .count();
+            assert_eq!(recorded, 1, "the INVALIDATE's event, once");
+        },
+    );
+}
+
 #[test]
 fn an_isolated_old_owners_deposed_tenures_meet_reservation_conflict_and_acknowledge_nothing() {
     isolated_on(1);
@@ -215,8 +272,19 @@ pub(super) fn isolated_on(root: u64) {
     let deposed = &report.degraded.successive.deposed;
     let shards: Vec<u32> = deposed.iter().map(|of| of.shard).collect();
     assert_eq!(shards, [1, 2, 3]);
-    // s0's deposed tenure held its INVALIDATE first, and its coverage write met the successor's fence; s1's and s2's
+    // s0's deposed tenure held its INVALIDATE first: its duties read the shard record, which names its successor,
+    // and its authority withdrew on the recorded holder, with no request on a coverage page. s1's and s2's
     // offered their FILL first, whose device command met Reservation Conflict.
+    let first = &deposed[0];
+    let shard = Shard::new(first.shard).expect("a shard number");
+    let paged =
+        (first.requests.iter()).any(|(key, _)| matches!(key, Key::Page(of, _) if *of == shard));
+    assert_eq!(
+        (first.withdrawal, paged),
+        (Some(Cause::RecordedHolder), false),
+        "{first:?}"
+    );
+    assert_eq!(first.sent_on(Key::Shard(shard)), (1, 0), "{first:?}");
     for (at, of) in deposed.iter().enumerate() {
         assert_eq!(
             (of.published, of.acknowledged, of.changed()),
@@ -579,7 +647,7 @@ fn page_fences(report: &Report, shard: u32) -> &[u64] {
 /// The tenure shard number `shard` activated after its first, from `report`'s activations.
 fn successor_of(report: &Report, shard: u32) -> Tenure {
     let mut activated = (report.evidence.activations.iter()).filter(|(at, ..)| at.get() == shard);
-    let (_, tenure, _) = activated.nth(1).expect("the shard's second activation");
+    let (_, tenure, _, _) = activated.nth(1).expect("the shard's second activation");
     *tenure
 }
 
@@ -618,6 +686,7 @@ fn stale_view_of(isolated: &Report) -> Report {
             version: first.map(|first| stored[first]),
             closed: (next.g, next.a),
             roll_due: false,
+            fenced: false,
         };
         let exit = crate::host::Exit::Deposed;
         (report.duties.exits).push((of.shard, of.tenure, exit, records));
@@ -907,9 +976,44 @@ pub(super) fn third_host_on(root: u64) {
     assert_eq!(warm(&report), [H5, third]);
     let all = of_shard(&report);
     assert!(
-        all.iter().all(|of| of.takeover && served(of).is_some()),
+        all.iter()
+            .all(|of| of.takeover && (of.host == H5 || of.host == third)),
         "{all:?}"
     );
+    let serving: Vec<u64> = (all.iter())
+        .filter(|of| served(of).is_some())
+        .map(|of| of.host)
+        .collect();
+    assert_eq!(serving, [H5, third], "{all:?}");
+    let marked = |predecessor: u64| {
+        (report.recon.outcomes.iter())
+            .find(|row| {
+                use crate::failover::zone_loop::plan::Step;
+                let fenced = matches!(row.step, Step::ReleaseAttach { shard, host } if (shard.get(), host.get()) == (SHARD, predecessor));
+                fenced && row.advanced()
+            })
+            .map(|row| row.round)
+            .expect("the fence's mark of the predecessor's entry on s2")
+    };
+    for (predecessor, successor) in [(H0, H5), (H5, third)] {
+        let marked = marked(predecessor);
+        let of_successor: Vec<&Incarnation> = (all.iter().copied())
+            .filter(|of| of.host == successor)
+            .collect();
+        let (taken, waited) = of_successor
+            .split_last()
+            .expect("the successor's takeovers");
+        assert!(
+            !waited.is_empty()
+                && waited.iter().all(|of| {
+                    of.round <= marked && matches!(of.ending, Ending::Refused { .. })
+                })
+                && served(taken).is_some()
+                && taken.round > marked,
+            "host {successor}'s takeovers of s2 end with no tenure while its step 1 waits for the fence's mark of host \
+             {predecessor}'s entry at round {marked}, and the takeover after the mark serves: {of_successor:?}"
+        );
+    }
     let owners: Vec<u64> = owners(&report).iter().map(|(owner, _)| *owner).collect();
     let mut changes = owners.clone();
     changes.dedup();
@@ -1059,6 +1163,15 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         alter(&mut report);
         unrun(&report)
     };
+    // The texts the isolated cell's two witnesses fail by, as a record that cites this control states them.
+    let (conflict, offered) = (
+        "witness reservation-conflict missing",
+        "witness deposed-offered missing",
+    );
+    assert_eq!(
+        (hosts::RESERVATION_CONFLICT, hosts::DEPOSED_OFFERED),
+        (conflict, offered)
+    );
     assert_eq!(
         missing(&isolated, &|r| {
             for of in &mut r.degraded.successive.deposed {
@@ -1131,7 +1244,7 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         let shard = r.degraded.successive.deposed[0].shard;
         let mut activated =
             (r.evidence.activations.iter_mut()).filter(|(at, ..)| at.get() == shard);
-        let (_, tenure, _) = activated.nth(1).expect("s0's second activation");
+        let (_, tenure, _, _) = activated.nth(1).expect("s0's second activation");
         let was = super::degraded::fence_of(*tenure);
         tenure.a += 2;
         let fence = super::degraded::fence_of(*tenure);
@@ -2007,9 +2120,13 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
     let row = rows.find(|(shard, host, ..)| (*shard, *host) == (SHARD, H0));
     let (_, _, tenure, from) = row.expect("the zone log's row of H0's restart of s2");
     (tenure.a, *from) = (tenure.a + 2, *from + 1);
+    let failed = |judged: Option<Verdict>| judged.and_then(|verdict| verdict.rule());
     assert_eq!(
-        hosts::expected(&unadmitted).rule(),
-        Some(oracles::SUCCESSIVE_MINTED),
+        (
+            failed(hosts::zone_outcome(&unadmitted)),
+            failed(oracles::degraded(&unadmitted))
+        ),
+        (Some(hosts::NO_BUMP), Some(oracles::SUCCESSIVE_MINTED)),
         "a restart whose record history holds no version at the count it read"
     );
     // One of H0's two waits, s0's, logged as a standby's wait: the other alone does not reach the witness.
@@ -2077,7 +2194,7 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
                 let host = crate::failover::records::Host::new(H5).expect("H5");
                 r.evidence
                     .activations
-                    .insert(at, (shard, interrupted, host));
+                    .insert(at, (shard, interrupted, host, BringUp::Rising));
             }),
             Some(oracles::SUCCESSIVE_INTERRUPTED)
         );
@@ -2106,7 +2223,7 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         missing(&third, &|r| {
             r.evidence
                 .activations
-                .retain(|(of, _, host)| of.get() != SHARD || host.get() != H5);
+                .retain(|(of, _, host, _)| of.get() != SHARD || host.get() != H5);
             let recoveries = &mut r.shards[hosts::TAKEN].recoveries;
             recoveries.retain(|of| of.host.get() != H5);
             let incarnations = &mut r.degraded.restarts.incarnations;
@@ -2229,7 +2346,9 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
                 a: returned.a + 2,
                 ..returned
             };
-            r.evidence.activations.push((shard, other, host));
+            r.evidence
+                .activations
+                .push((shard, other, host, BringUp::Served));
         };
         assert_eq!(
             judged_after(&stopped, &twice),
@@ -2835,7 +2954,7 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
         let mut unactivated = isolated.clone();
         let returned = served(&isolated.degraded.restarts.incarnations[takeover]);
         let activations = &mut unactivated.evidence.activations;
-        activations.retain(|(of, tenure, _)| !(of.get() == at && Some(*tenure) == returned));
+        activations.retain(|(of, tenure, _, _)| !(of.get() == at && Some(*tenure) == returned));
         assert_eq!(activations.len() + 1, isolated.evidence.activations.len());
         assert!(refused(&unactivated), "shard {at}");
         assert!(
@@ -2856,7 +2975,7 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
         if let Ending::Tenure { tenure, .. } = &mut taken.ending {
             tenure.g = other.get();
         }
-        for (of, tenure, _) in &mut unrecorded.evidence.activations {
+        for (of, tenure, _, _) in &mut unrecorded.evidence.activations {
             if of.get() == at && *tenure == returned {
                 tenure.g = other.get();
             }
@@ -3137,7 +3256,9 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
         alter(&mut again, &mut bumped);
         versions.push(bumped);
         r.degraded.restarts.incarnations.push(again);
-        r.evidence.activations.push((shard, tenure, host));
+        r.evidence
+            .activations
+            .push((shard, tenure, host, BringUp::Served));
         let recoveries = &mut r.shards[hosts::TAKEN].recoveries;
         let mut recovered = *recoveries.last().expect("H5's recovery");
         recovered.tenure = tenure;
@@ -3230,7 +3351,9 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
         bumped.attempts += 1;
         versions.push(bumped);
         reread(r, SHARD);
-        r.evidence.activations.push((shard, tenure, host));
+        r.evidence
+            .activations
+            .push((shard, tenure, host, BringUp::Served));
         let recoveries = &mut r.shards[hosts::TAKEN].recoveries;
         let mut recovered = *recoveries.last().expect("H5's recovery");
         recovered.tenure = tenure;
@@ -3483,7 +3606,7 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
             renamed(&mut version.owner);
             version.standby.iter_mut().for_each(renamed);
         }
-        for (of, _, host) in &mut r.evidence.activations {
+        for (of, _, host, _) in &mut r.evidence.activations {
             if *of == shard {
                 renamed(host);
             }
@@ -3613,9 +3736,9 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
         let incarnations = hollow.degraded.restarts.incarnations.iter_mut();
         let taken = incarnations
             .into_iter()
-            .filter(|of| of.shard == SHARD && of.takeover)
+            .filter(|of| of.shard == SHARD && of.takeover && served(of).is_some())
             .nth(at)
-            .expect("a takeover of s2");
+            .expect("a serving takeover of s2, behind H5's takeovers stopped while its step 1 waits for the fence's mark of H0's entry");
         taken.commands.clear();
         taken.returned = None;
         for (key, sent) in &mut taken.sent {
@@ -3644,8 +3767,8 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
     let crashed = third.hosts.fired[1].expect("the crash of H5");
     let mut late = third.clone();
     let mut takeovers = late.degraded.restarts.incarnations.iter_mut();
-    let first = takeovers.find(|of| of.shard == SHARD && of.takeover);
-    let first = first.expect("H5's takeover of s2");
+    let first = takeovers.find(|of| of.shard == SHARD && of.takeover && served(of).is_some());
+    let first = first.expect("H5's serving takeover of s2, behind its takeovers stopped while its step 1 waits for the fence's mark of H0's entry");
     assert!(first.round <= crashed);
     first.round = crashed + 1;
     assert_eq!(unrun(&late), Some(hosts::THIRD_HOST));
@@ -3872,6 +3995,19 @@ fn each_successive_cell_has_its_own_identity_and_name() {
     assert_ne!(earlier.identity, returning.identity());
     let stopped = replay(&returning, &earlier).unwrap_err();
     assert!(matches!(stopped, Stopped::Identity { .. }), "{stopped:?}");
+    for tag in [
+        b"fleet-v110-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail"
+            .as_slice(),
+        b"fleet-v111-a-takeover-waits-for-the-fence-mark-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail",
+    ] {
+        let earlier = Recording {
+            identity: returning.identity_tagged(tag),
+            tape: vec![0xff; 3],
+        };
+        assert_ne!(earlier.identity, returning.identity());
+        let stopped = replay(&returning, &earlier).unwrap_err();
+        assert!(matches!(stopped, Stopped::Identity { .. }), "{stopped:?}");
+    }
     // A recording of the stale-view cell under the tag `fleet-v59-witnesses`, whose deposed log holds no count of the
     // owner's Reports around the offer, is refused by its identity before its tape is read, an unreadable tape
     // included.
@@ -4126,12 +4262,14 @@ fn first_elsewhere(r: &mut Report) {
 fn third_activation(r: &mut Report) {
     let shard = s0(r);
     let mut activations = (r.evidence.activations.iter()).filter(|(of, ..)| of.get() == shard);
-    let (at, tenure, host) = *activations.nth(1).expect("s0's second activation");
+    let (at, tenure, host, _) = *activations.nth(1).expect("s0's second activation");
     let next = Tenure {
         a: tenure.a + 2,
         ..tenure
     };
-    r.evidence.activations.push((at, next, host));
+    r.evidence
+        .activations
+        .push((at, next, host, BringUp::Served));
 }
 
 /// s0's takeover on its boot host H0, with its store actor, its returned target, the record versions at its attempt
@@ -4328,7 +4466,7 @@ fn each_shard_of_the_isolated_owner_activates_its_boot_tenure_and_then_one_succe
     for shard in [1, 2, 3] {
         let of_shard = (isolated.evidence.activations.iter()).filter(|(at, ..)| at.get() == shard);
         let activated: Vec<_> = of_shard
-            .map(|(_, tenure, host)| (*tenure, host.get()))
+            .map(|(_, tenure, host, _)| (*tenure, host.get()))
             .collect();
         let boot = oracles::seeded_boot_of(&isolated, shard).expect("a seeded boot tenure");
         let [first, (next, host)] = activated[..] else {
@@ -4649,6 +4787,19 @@ fn prewritten(
         ..first
     };
     records.insert(at, earlier);
+    let read = records[at - 1];
+    if read.owner == first.owner {
+        let renamed = ShardRecord {
+            standby: earlier.standby,
+            ..read
+        };
+        records[at - 1] = renamed;
+        for of in &mut r.degraded.restarts.incarnations {
+            if of.shard == shard && of.replied == Some(read) {
+                of.replied = Some(renamed);
+            }
+        }
+    }
     let stored = r.evidence.shard_versions.iter_mut();
     let (_, versions) = (stored.into_iter())
         .find(|(of, _)| of.get() == shard)

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-standby-nomination-starts-one-takeover-takeover-at-the-mark",
+  "kind": "contract-change",
+  "changed": "The invariant, the transition, the reference and the tests of standby-nomination-starts-one-takeover. A waiting standby's process started the takeover at the takeover fence's mark only from a refused attempt that it held itself, so a standby whose process started again between the fence's End and the mark started none: the fenced owner parks on a healthy host, no nomination forms, and the shard stayed down. The mark of the owner that the shard record names now starts the takeover, with or without an attempt.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standby-nomination-starts-one-takeover",
+    "reason": "The invariant states the rule in the clause that begins \"AT-THE-MARK\". host::standby_tests::a_standby_started_again_inside_the_fence_takes_over_at_its_first_role_read_of_the_mark starts the process again ahead of the mark and behind it; host::standby_tests::a_mark_starts_no_takeover_of_an_unenrolled_or_unnamed_host_or_behind_another_owner holds the four readings that start none; host::standby_tests::a_takeover_at_the_mark_whose_owner_leaves_the_record_ahead_of_its_write_commits_nothing changes the owner between step 1 and the compare-and-swap."
+  }
+}

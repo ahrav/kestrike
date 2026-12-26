@@ -92,8 +92,116 @@ fn the_contract_step_fails_a_run_that_selects_no_case() {
     }
 }
 
+const RAN: &str = "     Running unittests src/lib.rs (target/debug/deps/kestrike-0a1b)\n\
+                   \x20    Running tests/net_unit.rs (target/debug/deps/net_unit-6a7b)\n\
+                   \x20    Running tests/failover_unit.rs (target/debug/deps/failover_unit-8c9d)\n\
+                   \x20    Running tests/storage_unit.rs (target/debug/deps/storage_unit-0e1f)\n\
+                   \x20    Running tests/cell_unit.rs (target/debug/deps/cell_unit-2a3b)\n";
+
 fn row(process: &str, kib: i64) -> String {
-    format!("{process}\texit 0\t{kib}\n")
+    format!("{process}\texit 0\t{kib}\t{kib}\n")
+}
+
+fn tree_row(process: &str, tree: i64, own: i64) -> String {
+    format!("{process}\texit 0\t{tree}\t{own}\n")
+}
+
+#[test]
+fn the_peak_bound_fails_on_an_empty_list_of_processes_where_the_script_s_list_passes() {
+    let Some(host) = tool::host() else { return };
+    let script = lane_script();
+    let bound = cut(&script, &["peak_bound"]);
+    let listed = &first(r"(?m)^UNIT_TEST_PROCESSES=\([^()]+\)$", &script)[0];
+    let record = [
+        "kestrike-0a1b",
+        "net_unit-6a7b",
+        "failover_unit-8c9d",
+        "storage_unit-0e1f",
+        "cell_unit-2a3b",
+    ]
+    .map(|process| row(process, 1024))
+    .concat();
+    for (processes, code, said) in [
+        (listed, 0, None),
+        (
+            "UNIT_TEST_PROCESSES=()",
+            1,
+            Some("scripts/rust-lane.sh lists no test process in UNIT_TEST_PROCESSES\n"),
+        ),
+    ] {
+        let lane = Lane::new();
+        made(&lane.path("evidence"));
+        new_file(&lane.path("evidence/peak-rss.txt"), record.as_bytes());
+        let fixture = lane.path("workspace");
+        tool::stand_in_peak(&fixture, &host, None);
+        let mut bash = lane.command("bash");
+        bash.current_dir(fixture).args(["-c", &format!(
+            "fail() {{ echo \"$1\"; exit 1; }}\nsummary() {{ :; }}\nLIBRARY_PEAK_MIB=64\nLIBRARY_TREE_PEAK_MIB=128\n{processes}\n{bound}\npeak_bound\n"
+        )]);
+        let judged = lane.run(bash);
+        assert_eq!(
+            (judged.code, judged.stderr.as_str()),
+            (Some(code), ""),
+            "{processes}: {judged:?}"
+        );
+        if let Some(said) = said {
+            assert_eq!(judged.stdout, said, "{processes}");
+        }
+    }
+}
+
+#[test]
+fn each_setting_that_credit_reads_is_read_only_behind_its_declaration_and_each_listed_write_ends_the_script()
+ {
+    let script = lane_script();
+    let group = [
+        "LIBRARY_PEAK_MIB",
+        "LIBRARY_TREE_PEAK_MIB",
+        "UNIT_TEST_PROCESSES",
+    ];
+    for (name, write) in [
+        ("CONTRACT_CASE", "printf -v CONTRACT_CASE x"),
+        ("LIBRARY_PEAK_MIB", "(( LIBRARY_PEAK_MIB += 1 ))"),
+        ("LIBRARY_TREE_PEAK_MIB", "LIBRARY_TREE_PEAK_MIB\\\n=1"),
+        ("UNIT_TEST_PROCESSES", "UNIT_TEST_PROCESSES[0]=x"),
+        ("MOUNT_CASE", "read -r MOUNT_CASE <<< x"),
+    ] {
+        let declared = format!("\n{name}=");
+        assert_eq!(script.matches(&declared).count(), 1, "{name}");
+        let from = script.find(&declared).expect("the declaration") + 1;
+        let mut block = String::new();
+        let mut lines = script[from..].lines();
+        let mut open = false;
+        let locked = lines.by_ref().find(|line| {
+            block.push_str(line);
+            block.push('\n');
+            let other = group
+                .iter()
+                .any(|other| line.starts_with(&format!("{other}=")));
+            let first = block.lines().count() == 1;
+            open = (open || ((first || other) && line.ends_with('('))) && *line != ")";
+            let kept = first || open || *line == ")";
+            !(kept || other || line.starts_with('#'))
+        });
+        let locked = locked.unwrap_or_else(|| panic!("{name}: no line behind the declaration"));
+        let words: Vec<&str> = locked.split(' ').collect();
+        assert!(
+            words[0] == "readonly" && words[1..].contains(&name),
+            "{name}: {locked}"
+        );
+        let lane = Lane::new();
+        let mut bash = lane.command("bash");
+        bash.env("LC_ALL", "C").args([
+            "-c",
+            &format!("set -Eeuo pipefail\n{block}{write}\necho survived\n"),
+        ]);
+        let ran = lane.run_within(bash, Duration::from_secs(30));
+        assert!(
+            ran.code != Some(0) && !ran.stdout.contains("survived"),
+            "{name}: {ran:?}"
+        );
+        assert!(ran.stderr.contains("readonly variable"), "{name}: {ran:?}");
+    }
 }
 
 #[test]
@@ -105,6 +213,15 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
         .parse()
         .expect("a count in MiB");
     let processes = &first(r"(?m)^UNIT_TEST_PROCESSES=\([^()]+\)$", &script)[0];
+    let tree_mib: i64 = first(r"(?m)^LIBRARY_TREE_PEAK_MIB=(\d+)$", &script)[1]
+        .parse()
+        .expect("a count in MiB");
+    assert_eq!(
+        (mib, tree_mib),
+        (4096, 7168),
+        "the lane script holds a test process to 4096 MiB and its tree's largest process to 7168"
+    );
+    let tree_at = tree_mib.checked_mul(1024).expect("the bound fits in KiB");
     let at = mib.checked_mul(1024).expect("the bound fits in KiB");
     let over = at.checked_add(1).expect("one more KiB fits");
     let half = at / 2;
@@ -112,7 +229,8 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
     let net = |kib| row("net_unit-6a7b", kib);
     let failover = |kib| row("failover_unit-8c9d", kib);
     let storage = |kib| row("storage_unit-0e1f", kib);
-    let within = net(half) + &failover(half) + &storage(half);
+    let cell = |kib| row("cell_unit-2a3b", kib);
+    let within = net(half) + &failover(half) + &storage(half) + &cell(half);
     let other = row("sim_worker-4e5f", 1024);
     let valid = lib(at) + &within;
     let mut invalid = valid.clone().into_bytes();
@@ -124,6 +242,31 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
             0,
         ),
         ("the bound", Some(valid.clone().into_bytes()), 0),
+        (
+            "a tree over the process's bound and at the tree's",
+            Some((tree_row("kestrike-0a1b", tree_at, half) + &within).into_bytes()),
+            0,
+        ),
+        (
+            "a tree one KiB over the tree's bound",
+            Some((tree_row("kestrike-0a1b", tree_at + 1, half) + &within).into_bytes()),
+            1,
+        ),
+        (
+            "a row with no own peak",
+            Some((format!("kestrike-0a1b\texit 0\t{half}\n") + &within).into_bytes()),
+            1,
+        ),
+        (
+            "an own peak above its tree's",
+            Some((tree_row("kestrike-0a1b", half, half + 1) + &within).into_bytes()),
+            1,
+        ),
+        (
+            "an own peak beside a signal's end",
+            Some((format!("kestrike-0a1b\tsignal 9\t{half}\t{half}\n") + &within).into_bytes()),
+            1,
+        ),
         (
             "one KiB over the bound",
             Some((lib(over) + &within).into_bytes()),
@@ -141,32 +284,71 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
         ),
         (
             "net_unit at the bound",
-            Some((lib(half) + &net(at) + &failover(half) + &storage(half)).into_bytes()),
+            Some(
+                (lib(half) + &net(at) + &failover(half) + &storage(half) + &cell(half))
+                    .into_bytes(),
+            ),
             0,
         ),
         (
             "net_unit over the bound",
-            Some((lib(half) + &net(over) + &failover(half) + &storage(half)).into_bytes()),
+            Some(
+                (lib(half) + &net(over) + &failover(half) + &storage(half) + &cell(half))
+                    .into_bytes(),
+            ),
             1,
         ),
         (
             "failover_unit at the bound",
-            Some((lib(half) + &net(half) + &failover(at) + &storage(half)).into_bytes()),
+            Some(
+                (lib(half) + &net(half) + &failover(at) + &storage(half) + &cell(half))
+                    .into_bytes(),
+            ),
             0,
         ),
         (
             "failover_unit over the bound",
-            Some((lib(half) + &net(half) + &failover(over) + &storage(half)).into_bytes()),
+            Some(
+                (lib(half) + &net(half) + &failover(over) + &storage(half) + &cell(half))
+                    .into_bytes(),
+            ),
             1,
         ),
         (
             "storage_unit at the bound",
-            Some((lib(half) + &net(half) + &failover(half) + &storage(at)).into_bytes()),
+            Some(
+                (lib(half) + &net(half) + &failover(half) + &storage(at) + &cell(half))
+                    .into_bytes(),
+            ),
             0,
         ),
         (
             "storage_unit over the bound",
-            Some((lib(half) + &net(half) + &failover(half) + &storage(over)).into_bytes()),
+            Some(
+                (lib(half) + &net(half) + &failover(half) + &storage(over) + &cell(half))
+                    .into_bytes(),
+            ),
+            1,
+        ),
+        (
+            "cell_unit at the bound",
+            Some(
+                (lib(half) + &net(half) + &failover(half) + &storage(half) + &cell(at))
+                    .into_bytes(),
+            ),
+            0,
+        ),
+        (
+            "cell_unit over the bound",
+            Some(
+                (lib(half) + &net(half) + &failover(half) + &storage(half) + &cell(over))
+                    .into_bytes(),
+            ),
+            1,
+        ),
+        (
+            "no row of cell_unit",
+            Some((lib(half) + &net(half) + &failover(half) + &storage(half) + &other).into_bytes()),
             1,
         ),
         (
@@ -176,17 +358,19 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
         ),
         (
             "no row of net_unit",
-            Some((lib(half) + &failover(half) + &storage(half) + &other).into_bytes()),
+            Some(
+                (lib(half) + &failover(half) + &storage(half) + &cell(half) + &other).into_bytes(),
+            ),
             1,
         ),
         (
             "no row of failover_unit",
-            Some((lib(half) + &net(half) + &storage(half) + &other).into_bytes()),
+            Some((lib(half) + &net(half) + &storage(half) + &cell(half) + &other).into_bytes()),
             1,
         ),
         (
             "no row of storage_unit",
-            Some((lib(half) + &net(half) + &failover(half) + &other).into_bytes()),
+            Some((lib(half) + &net(half) + &failover(half) + &cell(half) + &other).into_bytes()),
             1,
         ),
         ("an empty record", Some(vec![]), 1),
@@ -210,11 +394,12 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
         if let Some(data) = &data {
             new_file(&lane.path("evidence/peak-rss.txt"), data);
         }
+        new_file(&lane.path("evidence/run.txt"), RAN.as_bytes());
         let fixture = lane.path("workspace");
         tool::stand_in_peak(&fixture, &host, None);
         let mut bash = lane.command("bash");
         bash.current_dir(fixture).args(["-c", &format!(
-            "fail() {{ echo \"$1\"; exit 1; }}\nsummary() {{ echo \"${{1#- }}\"; }}\nLIBRARY_PEAK_MIB={mib}\n{processes}\n{bound}\npeak_bound\n"
+            "fail() {{ echo \"$1\"; exit 1; }}\nsummary() {{ echo \"${{1#- }}\"; }}\nLIBRARY_PEAK_MIB={mib}\nLIBRARY_TREE_PEAK_MIB={tree_mib}\n{processes}\n{bound}\npeak_bound\n"
         )]);
         let judged = lane.run(bash);
         assert_eq!(
@@ -226,11 +411,11 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
             &lane,
             "peak-rss.txt",
             data.as_deref(),
-            "peak-rss.txt the receipt binds",
+            "peak-rss.txt that the receipt binds",
         );
-        let mut reason = format!(
-            "the library's test process has no peak within its bound of {mib} MiB in the peak-rss.txt the receipt binds"
-        );
+        let mut reason =
+            "no peak-rss.txt that the receipt binds shows each library test process within its bounds"
+                .to_string();
         if code != 0 && data.is_some() {
             let said = judged
                 .stdout

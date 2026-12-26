@@ -327,7 +327,9 @@ impl Fleet<'_> {
     /// here, under the exit's label, and the core's next start carries a greater incarnation and that label, so
     /// no period runs under the incarnation of a process that ended. A child started here, for a standby's wait,
     /// an unnamed host's wait or a nominated standby's takeover, runs no `begin` and publishes no `Starting`
-    /// status: the fleet runs those periods through `host::stand_by`. The Starting-order oracle holds such a
+    /// status: the fleet runs a named standby's periods through the standby branch of `begin`
+    /// (`host::incarnation::standby`) and an unenrolled attached host's through `host::stand_by`. The
+    /// Starting-order oracle holds such a
     /// start to a greater incarnation than every start of its supervisor ahead of it and to no open hand-over;
     /// its clauses on a `Starting` status and on the role read behind it read the incarnations that run their
     /// role read through `begin`.
@@ -1043,7 +1045,10 @@ pub(super) fn kill_witnesses(report: &Report) -> Vec<(bool, &'static str)> {
     let swept = (shard.recoveries.last()).is_some_and(|recovery| {
         recovery.after_crash && recovery.sweep.is_some() && own(recovery.host)
     });
-    let served = recovered && swept && shard.activated.iter().all(|(_, host)| own(*host));
+    let served = recovered && swept && {
+        let activated = report.activated(shard.placement.shard);
+        activated.iter().all(|(_, host)| own(*host))
+    };
     vec![
         (handed, FINAL_HANDED_OVER),
         (successor && served, SUPERVISED_RESTART),

@@ -267,6 +267,25 @@ pub(super) fn framed(
     bindings: &str,
     frame: fn(Option<&[&str]>) -> String,
 ) -> Result<InputTexts, Refusal> {
+    framed_with(
+        case,
+        source,
+        family,
+        bindings,
+        frame,
+        super::dispatch::read_model,
+    )
+}
+
+/// `framed_with` follows [`framed`]'s contract using the supplied model reader.
+pub(super) fn framed_with(
+    case: &Case,
+    source: &Path,
+    family: &str,
+    bindings: &str,
+    frame: fn(Option<&[&str]>) -> String,
+    read: impl FnOnce(&Path) -> Result<String, Refusal>,
+) -> Result<InputTexts, Refusal> {
     instance_as(
         case,
         source,
@@ -274,6 +293,7 @@ pub(super) fn framed(
         &format!("{family}Case"),
         bindings,
         frame,
+        read,
     )
 }
 
@@ -286,16 +306,22 @@ pub(super) fn instance_as(
     main: &str,
     bindings: &str,
     frame: fn(Option<&[&str]>) -> String,
+    read: impl FnOnce(&Path) -> Result<String, Refusal>,
 ) -> Result<InputTexts, Refusal> {
     let file = format!("{family}.qnt");
-    let joined = paths::join(source.as_os_str().as_bytes(), file.as_bytes());
-    let path = PathBuf::from(OsString::from_vec(paths::pure_bytes(&joined)));
-    let text = mutate(case, super::dispatch::read_model(&path)?)?;
+    let path = pure_joined(source, &file);
+    let text = mutate(case, read(&path)?)?;
     let f = case.fields();
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();
     let extra = f.extra.clone() + &frame(Some(&recipe));
     let instance = fixtures::case::module(main, family, bindings, &extra);
     Ok(vec![(file, text), ("case.qnt".into(), instance)])
+}
+
+/// `pure_joined` strips `.` components before the model reader receives the path.
+pub(super) fn pure_joined(base: &Path, tail: impl AsRef<OsStr>) -> PathBuf {
+    let joined = paths::join(base.as_os_str().as_bytes(), tail.as_ref().as_bytes());
+    PathBuf::from(OsString::from_vec(paths::pure_bytes(&joined)))
 }
 
 pub(super) fn setting<'c>(case: &'c Case, name: &str, default: &'c str) -> &'c str {

@@ -61,7 +61,7 @@ pub(super) fn tables(directory: &Path) -> (Vec<Table>, Vec<String>) {
             failures.push(format!("{label}: no regular *.json file"));
             continue;
         }
-        match read_table(&path, &label) {
+        match read_table(directory, Path::new(&name), &label) {
             Ok(table) => read.push(table),
             Err(refused) => failures.extend(refused),
         }
@@ -121,7 +121,14 @@ pub(super) fn walk(directory: &Path, root: &Path, kind: Kind) -> Vec<String> {
 }
 
 fn walked(kind: Kind) {
-    let failures = walk(&tables_directory(), &top(), kind);
+    holds(&tables_directory(), &top(), kind);
+}
+
+/// Fails unless the walk of `kind` over the tables of `directory` and the documents under `root`
+/// prints no failure. The failure's first line holds the count of the walk's failures, and each
+/// line behind it one of them.
+fn holds(directory: &Path, root: &Path, kind: Kind) {
+    let failures = walk(directory, root, kind);
     assert!(
         failures.is_empty(),
         "{} failures:\n{}",
@@ -130,9 +137,15 @@ fn walked(kind: Kind) {
     );
 }
 
+/// Fails unless every word row of the tables of `directory` holds on the documents under `root`.
+/// The case runs it over the checkout, and a control over a copy whose document it changed.
+pub(super) fn word_rows_hold(directory: &Path, root: &Path) {
+    holds(directory, root, Kind::Words);
+}
+
 #[test]
 fn every_word_row_of_the_tables_holds() {
-    walked(Kind::Words);
+    word_rows_hold(&tables_directory(), &top());
 }
 
 #[test]

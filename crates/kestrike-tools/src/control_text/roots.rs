@@ -22,13 +22,14 @@ use crate::classes::compiled;
 use crate::fixtures::close;
 use crate::ownership::{self, PathError};
 use crate::rust_text::{Lexeme, code, lexemes};
+use crate::rust_tokens::shebang_end;
 use crate::text::{LONE_RETURN, lone_return, newlines};
 #[cfg(target_os = "linux")]
 use crate::verify_receipts::{DESCRIPTORS, open_followed, reopened};
 
 use super::declarations::{Depths, balanced, enclosed, outermost};
 use super::generated;
-use super::walk::Walk;
+use super::walk::{Walk, interpreter_runs_on, run_on};
 
 pub(super) const LIMIT: u64 = 8 << 20;
 /// The byte order mark, which Rust drops from the start of a source file.
@@ -68,23 +69,37 @@ fn readable(held: File, _: &Metadata) -> io::Result<File> {
     Ok(held)
 }
 
+/// `spelled` accepts the kernel's path for `held` only if its device and inode numbers match
+/// `entry`, the status of `held`: the kernel writes ` (deleted)` behind the path of a held entry
+/// whose name is removed.
+#[cfg(target_os = "linux")]
+fn spelled(held: &File, entry: &Metadata) -> Option<PathBuf> {
+    let link = Path::new(DESCRIPTORS).join(held.as_raw_fd().to_string());
+    let spelled = std::fs::read_link(link).ok()?;
+    let named = std::fs::symlink_metadata(&spelled).ok()?;
+    ((named.dev(), named.ino()) == (entry.dev(), entry.ino())).then_some(spelled)
+}
+
+/// The package's descriptor anchors the containment check to the directory opened at `under`, and
+/// the kernel spells both paths. A package the caller spells otherwise than the kernel does, as
+/// in a case-folding directory, therefore contains its includes. If another directory replaces
+/// the held package at `under`, `included` rejects includes from the replacement.
 #[cfg(target_os = "linux")]
 fn included(path: &Path, under: &Path, step: impl FnOnce()) -> Option<File> {
+    let package = held(under).ok()?;
     let held = held(path).ok()?;
     step();
     let entry = held.metadata().ok()?;
     if !entry.is_file() || entry.nlink() == 0 {
         return None;
     }
-    let resolved = Path::new(DESCRIPTORS).join(held.as_raw_fd().to_string());
-    let resolved = std::fs::read_link(resolved).ok()?;
-    if !resolved.starts_with(under.canonicalize().ok()?) {
+    let resolved = spelled(&held, &entry)?;
+    let spelling = spelled(&package, &package.metadata().ok()?)?;
+    if !resolved.starts_with(spelling) {
         return None;
     }
-    let named = std::fs::symlink_metadata(&resolved).ok()?;
-    if (named.dev(), named.ino()) != (entry.dev(), entry.ino()) {
-        return None;
-    }
+    // Dropping `package` frees a descriptor slot for `readable`.
+    drop(package);
     readable(held, &entry).ok()
 }
 
@@ -182,8 +197,7 @@ fn decoded(mut file: File, path: &Path) -> Result<String, PathError> {
     close(file).and(read).map_err(|e| PathError::new(path, e))?;
     if bytes.len() as u64 > LIMIT {
         let words = format!("the file holds more than {LIMIT} bytes");
-        let error = io::Error::new(io::ErrorKind::FileTooLarge, words);
-        return Err(PathError::new(path, error));
+        return Err(generated::too_large(path, words));
     }
     String::from_utf8(bytes).map_err(|_| {
         let words = "stream did not contain valid UTF-8";
@@ -491,12 +505,18 @@ impl Siblings {
             if self.charged > LIMIT {
                 let words =
                     format!("the root includes sibling files of more than {LIMIT} bytes in all");
-                let error = io::Error::new(io::ErrorKind::FileTooLarge, words);
-                return Err(PathError::new(&self.root, error));
+                return Err(generated::too_large(&self.root, words));
             }
         }
-        let read = found.map(|body| {
+        if self.strict && found.as_deref().is_some_and(interpreter_runs_on) {
+            return Err(run_on(&file));
+        }
+        let read = found.map(|mut body| {
             let returned = lone_return(&body);
+            // The compiler discards an interpreter line at the head of an included file.
+            let line = shebang_end(&body);
+            let start = body[..line].find('#').unwrap_or(line);
+            body.replace_range(start..line, &" ".repeat(line - start));
             let text = closed(&body);
             let coded = text.as_deref().filter(|_| self.strict).map(code);
             Rc::new(Sibling {
@@ -550,7 +570,6 @@ impl Siblings {
         let mut whole = String::new();
         let mut inserted = Vec::new();
         let mut copied = 0;
-        let mut bytes = text.len() as u64;
         for found in INCLUDE.captures_iter(text) {
             let call = found.get_match();
             if masked.as_bytes()[call.end() - 1] != b';' {
@@ -591,20 +610,26 @@ impl Siblings {
                 let error = io::Error::new(io::ErrorKind::InvalidData, words);
                 return Err(PathError::new(&self.root, error));
             }
-            bytes = bytes
-                .saturating_sub(call.len() as u64)
-                .saturating_add(body.len() as u64);
-            if bytes > LIMIT {
-                let words = format!("the root holds more than {LIMIT} bytes with its includes");
-                let error = io::Error::new(io::ErrorKind::FileTooLarge, words);
-                return Err(PathError::new(&self.root, error));
+            let gap = &text[copied..call.start()];
+            let built = whole.len().saturating_add(gap.len());
+            if built.saturating_add(body.len()) as u64 > LIMIT {
+                return Err(self.over_limit());
             }
-            whole.push_str(&text[copied..call.start()]);
+            whole.push_str(gap);
             inserted.push((whole.len()..whole.len() + body.len(), file));
             whole.push_str(body);
             copied = call.end();
         }
-        whole.push_str(&text[copied..]);
+        let tail = &text[copied..];
+        if whole.len().saturating_add(tail.len()) as u64 > LIMIT {
+            return Err(self.over_limit());
+        }
+        whole.push_str(tail);
         Ok((whole, inserted))
+    }
+
+    fn over_limit(&self) -> PathError {
+        let words = format!("the root holds more than {LIMIT} bytes with its includes");
+        generated::too_large(&self.root, words)
     }
 }

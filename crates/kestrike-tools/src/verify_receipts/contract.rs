@@ -23,9 +23,9 @@ use std::process::{Child, Output, Stdio};
 
 use super::fault::Fault;
 use super::records::{keyed, malformed, records_of};
-use super::register::{Files, register_rows, try_strict_json};
+use super::register::{Files, try_strict_json};
 use super::report::Refusal;
-use super::shared::{Crash, READ_LIMIT};
+use super::shared::{Crash, READ_LIMIT, nonblank};
 use crate::environ::{Environ, get, remove, set};
 use crate::json::{Object, Text, Unfit, Value};
 use crate::research_artifacts::{Entry, tree_entries};
@@ -54,12 +54,17 @@ fn beside(byte: Option<&u8>) -> bool {
     byte.is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
 }
 
+/// `names_record` requires a nonblank `changed` string for either kind of match.
 /// `names_record` returns `true` when the `property_action` of `row` is an object whose `reference`
 /// equals `name` by [`python::equal`]. Otherwise it returns whether the `changed` text of `row`
 /// holds `name` at a code point boundary with no ASCII letter, ASCII digit or `-` in the byte
 /// before the match or in the byte after it.
 #[must_use]
 pub fn names_record(row: &Object, name: &Text) -> bool {
+    let Some(Value::String(changed)) = row.get("changed").filter(|changed| nonblank(changed))
+    else {
+        return false;
+    };
     let named = Value::String(name.clone());
     if let Some(Value::Object(action)) = row.get("property_action")
         && action
@@ -68,9 +73,6 @@ pub fn names_record(row: &Object, name: &Text) -> bool {
     {
         return true;
     }
-    let Some(Value::String(changed)) = row.get("changed") else {
-        return false;
-    };
     let (changed, name) = (changed.as_bytes(), name.as_bytes());
     let starts = |at: usize| changed.get(at).is_none_or(|byte| byte & 0xc0 != 0x80);
     (0..=changed.len().saturating_sub(name.len())).any(|at| {
@@ -320,16 +322,9 @@ pub(super) fn bound_blob(
     printed.ok_or_else(|| Crash::new(unreadable()))
 }
 
-/// `held_json` reads `held`, the bytes of a file of a commit's tree or of the working tree, as
-/// UTF-8 through [`strict_json`](super::register::strict_json) with the [`READ_LIMIT`] bound, by
-/// [`try_held_json`]. Its error is the reason the file is unreadable, a reservation the
-/// allocator refuses among them.
-pub(super) fn held_json(held: &[u8]) -> Result<Value, String> {
-    try_held_json(held).unwrap_or_else(|unfit| Err(unfit.to_string()))
-}
-
-/// `try_held_json` reads what [`held_json`] reads, in one parse, through [`try_strict_json`].
-/// The inner result is [`held_json`]'s for every file whose read finds room.
+/// `try_held_json` reads `held`, the bytes of a file of a commit's tree or of the working tree,
+/// as UTF-8 through [`try_strict_json`] with the [`READ_LIMIT`] bound, in one parse. The inner
+/// error is the reason the file is no such document.
 ///
 /// # Errors
 ///
@@ -386,7 +381,8 @@ fn base_invariants(catalog: &Value, fuzz: &[Text]) -> Result<HashMap<Text, Value
 /// `base_contract` returns a `Crash` [`Fault`] when a Git child cannot run, when `base` names no
 /// commit, when the commit shares no history with `HEAD`, when the tree, the catalog or the
 /// inventory cannot be read, when either file exceeds [`READ_LIMIT`] bytes, contains invalid
-/// UTF-8 or fails `strict_json`, and when the catalog fails [`records_of`] or holds an item
+/// UTF-8 or is no strict JSON, when the parse of either finds no room, which the crash says
+/// with the reservation, and when the catalog fails [`records_of`] or holds an item
 /// the shape rule fails: that crash ends in `record`, the item's name and the sentence of the
 /// failed rule. It returns a `UnicodeDecodeError` [`Fault`] when Git prints a commit id
 /// containing invalid UTF-8.
@@ -440,7 +436,10 @@ pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base
             return Err(refused(LISTED_TWICE.to_owned()));
         }
         let bytes = bound_blob(top, environ, commit, name, entry)?;
-        held_json(&bytes).map(Some).map_err(refused)
+        match try_held_json(&bytes) {
+            Ok(read) => read.map(Some).map_err(refused),
+            Err(unfit) => Err(refused(unfit.to_string())),
+        }
     };
     let mut invariants = HashMap::new();
     if let Some(catalog) = held(CATALOG)? {
@@ -472,22 +471,22 @@ pub struct Compared {
 }
 
 /// `contract_command` returns no refusal, null report members and the notice when `base` is
-/// `None`. With a base it reads [`base_contract`], reads the register `verification/intake` under
-/// `top` through [`register_rows`] with a sink that drops each refusal, and returns the refusals
-/// and changes of [`contract_judgment`] with the commit compared. `fuzz` names the fuzz lanes of
+/// `None`. With a base, `contract_command` calls [`base_contract`] and returns the refusals
+/// and changes from [`contract_judgment`] for the caller's register snapshot `rows`, along with the compared commit. `fuzz` names the fuzz lanes of
 /// the tree's inventory, under which the shape rule judges the records of `catalog`; the base's
 /// records are judged under the base's own.
 ///
 /// # Errors
 ///
-/// `contract_command` propagates a [`Fault`] from [`base_contract`] and from
-/// [`contract_judgment`].
+/// `contract_command` propagates a [`Fault`] from [`base_contract`]
+/// and from [`contract_judgment`].
 pub fn contract_command(
     top: &Path,
     catalog: &Value,
     base: Option<&OsStr>,
     environ: &Environ,
     fuzz: &[Text],
+    rows: &Files,
 ) -> Result<Compared, Fault> {
     let mut extra = Object::new();
     let Some(base) = base else {
@@ -500,9 +499,7 @@ pub fn contract_command(
         });
     };
     let base = base_contract(top, base, environ)?;
-    let (rows, _) = register_rows(&top.join(REGISTER), &mut |_, _| {});
-    let (refusals, changes) =
-        contract_judgment(catalog, &rows, &base.invariants, &base.rows, fuzz)?;
+    let (refusals, changes) = contract_judgment(catalog, rows, &base.invariants, &base.rows, fuzz)?;
     let changes = changes
         .into_iter()
         .map(|change| {

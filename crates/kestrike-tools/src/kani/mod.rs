@@ -7,14 +7,16 @@
 //! [`declaration::batches`] cuts, each one `cargo kani` process with files `kani.argv`, `kani.txt` and
 //! `kani.exit` for a profile of one batch and `kani-N.*` for batch N of a profile of several. The lane
 //! writes the run record [`RUN_RECORD`] as the batches run ([`run::record_run`]), and
-//! [`judge::derive`] judges the evidence directory: the identity, the manifests, the source surface,
-//! the cargo configuration, the listing, the run record and each batch, in that order, and derives the
+//! [`judge::derive`] judges the evidence directory: the identity, the manifests, the dependency
+//! record [`built::LISTED`], the source surface, the cargo configuration, the listing, the run
+//! record and each batch, in that order, and derives the
 //! report and the receipt. A refusal carries the judge's exit code: 1 an outcome mismatch, 2 a tool
 //! failure or drift, 3 an interrupted run.
 //!
 //! Every path the judge reads is under the checkout's top or the evidence directory its starter
 //! names, and the judge trusts both: it reads, hashes and writes them by name.
 
+pub mod built;
 pub mod command;
 pub mod compare;
 pub mod declaration;
@@ -27,7 +29,9 @@ pub mod surface;
 pub(crate) mod top;
 
 pub use declaration::{Declaration, Harness, batch_files, batches, declaration, profile_cases};
-pub use surface::{COMPILED, GIT_SECONDS, MANIFESTS, compiled_sources};
+pub use surface::{
+    COMPILED, GIT_SECONDS, MANIFESTS, PACKAGES, build_sources, compiled_sources, packages,
+};
 
 #[cfg(target_os = "linux")]
 pub(crate) fn bounded(
@@ -70,6 +74,25 @@ pub const ACTIONS: [&str; 5] = ["begin", "remaining", "batch", "timeout", "compl
 /// The three files each batch writes: its command, one argument per line, its output and its exit
 /// code.
 pub const KINDS: [&str; 3] = ["argv", "txt", "exit"];
+
+pub const HEAD_WORDS: usize = 6;
+
+/// `command_head` returns the first words of each `cargo kani` command the lane runs for
+/// `package`: the library target, with each harness named exactly.
+pub fn command_head(package: &str) -> [String; HEAD_WORDS] {
+    ["cargo", "kani", "-p", package, "--lib", "--exact"].map(str::to_owned)
+}
+
+/// `stated_head` renders [`command_head`] for `package` as one line of a refusal.
+pub fn stated_head(package: &dyn std::fmt::Display) -> String {
+    command_head(&package.to_string()).join(" ")
+}
+
+/// A refusal of a batch's command quotes this many of its leading words.
+pub const BATCH_QUOTE: usize = HEAD_WORDS + 3;
+
+/// A refusal of a comparison arm's command quotes this many of its leading words.
+pub const ARM_QUOTE: usize = HEAD_WORDS + 1;
 
 /// `compared` gives the CBMC version and the field-sensitivity size [`COMPARED`] records for the Kani
 /// release `kani`, or `None` for a release it does not record.

@@ -112,7 +112,7 @@ const fn optional(names: &'static [&'static str]) -> Opt {
 /// line to standard error and returns 2 where that write succeeds.
 ///
 /// The caller trusts the checkout at `top`: the checks build the lister from it with Cargo and start
-/// the lister, the Python command and Git's listing of the tracked files there, each under the limit of
+/// the lister and Git's listing of the tracked files there, each under the limit of
 /// the `Sources`, and `judge` starts the tool `verify-receipts` of this process's image, [`IMAGE`],
 /// on the resolved `top` at most once for each lane whose paths and pins pass the lane's checks, under
 /// [`LANE_TIMEOUT`]. The lane's pins bind the verifier's judgment since it reads the catalog and the
@@ -287,7 +287,7 @@ fn commanded(
     )?;
     let what = Text::from("acceptance record");
     let data = hit_gate::read_file(&path("--record", RECORD), Form::Text, &what, None)?;
-    let record = hit_gate::parse(&data, &what)?;
+    let record = hit_gate::parse_unique(&data, &what)?;
     match word {
         "check" => {
             let (gates, unrun) = check(&record, &ctx)?;
@@ -310,7 +310,7 @@ fn commanded(
         .get("--inputs")
         .expect("the reader requires `--inputs` of `judge`");
     let raw = hit_gate::read_file(Path::new(given), Form::Text, &what, None)?;
-    let inputs = hit_gate::parse(&raw, &what)?;
+    let inputs = hit_gate::parse_unique(&raw, &what)?;
     let (record_sha256, inputs_sha256) =
         (Text::from(hexdigest(&data)), Text::from(hexdigest(&raw)));
     drop((data, raw));
