@@ -125,14 +125,15 @@
 //!   readings and its reservation given back, and reaches no stage:
 //!   nothing is mapped, and the environment, whose probe maps, enables
 //!   and resets each device the inventory names, is given no address. The
-//!   read acquires nothing. Over the native binding it is a directory
-//!   read of `/sys/class/iommu` and DPDK's read of VFIO's module
-//!   parameter `enable_unsafe_noiommu_mode`: it opens no VFIO container,
-//!   group or device and no PCI resource, changes no driver binding and
-//!   writes no entry of the host. It refuses nothing the registration
-//!   would admit, since both ask the one rule
-//!   ([`DmaMode::select`](super::dma::DmaMode::select)). It admits what
-//!   the registration can still refuse: the environment chooses the
+//!   read acquires nothing. Over the native binding it is a read of the
+//!   calling thread's mount table, by which no mount covers the kernel's
+//!   IOMMU class, a directory read of that class, `/sys/class/iommu`, and
+//!   DPDK's read of VFIO's module parameter `enable_unsafe_noiommu_mode`:
+//!   it opens no VFIO container, group or device and no PCI resource,
+//!   changes no driver binding and writes no entry of the host. It
+//!   refuses nothing the registration would admit, since both ask the one
+//!   rule ([`DmaMode::select`](super::dma::DmaMode::select)). It admits
+//!   what the registration can still refuse: the environment chooses the
 //!   effective address mode, and VFIO's parameter can change between the
 //!   two reads, so the registration's own check of the mode stands.
 //!

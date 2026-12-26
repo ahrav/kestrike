@@ -2377,8 +2377,10 @@ fn a_dma_policy_that_admits_no_address_mode_refuses_the_start_ahead_of_every_sta
     assert_eq!(refused, forbidden);
     assert_eq!(ended.release, Ok(ReleaseReport::default()));
     // The port back in the IOMMU posture: VA, a guest IOMMU, VFIO out of no-IOMMU mode.
-    let fake = &process.stages.fake;
-    fake.observe(IovaMode::Va, Some(true), Some(false));
+    process
+        .stages
+        .fake
+        .observe(IovaMode::Va, Some(true), Some(false));
     let (second, log) = process.served(None, None);
     second
         .body
@@ -2411,8 +2413,10 @@ fn a_dma_policy_that_admits_no_address_mode_refuses_the_start_ahead_of_every_sta
 fn a_posture_the_start_s_first_read_admits_is_still_held_to_the_registration_s_rule() {
     let mut process = Process::new();
     // A guest IOMMU and VFIO out of no-IOMMU mode, which admit VA, under an environment that chose PA.
-    let fake = &process.stages.fake;
-    fake.observe(IovaMode::Pa, Some(true), Some(false));
+    process
+        .stages
+        .fake
+        .observe(IovaMode::Pa, Some(true), Some(false));
     let (ended, log) = process.start(None, None, &config(), |dataplane, _| {
         (Returned::Transport(dataplane.transport), ())
     });
@@ -2427,6 +2431,50 @@ fn a_posture_the_start_s_first_read_admits_is_still_held_to_the_registration_s_r
     assert_eq!(released(ended.release), release);
     assert_eq!(downs(&log), release);
     assert_eq!(process.unmaps(), 1, "the arena unmaps once");
+}
+
+/// The start reads the host's posture behind its earlier checks alone. On
+/// a host whose posture the start's policy forbids, an unreadable core
+/// and an invalid arena configuration each end the start with their own
+/// error, and so does a second start in a process whose one environment
+/// an earlier start spent: none of the three reads as the posture's
+/// refusal, and none calls a stage.
+///
+/// The case rejects a start that reads the posture ahead of its
+/// reservation, of its core's read or of its configuration's validation:
+/// on this host each of the three starts would then end with the
+/// posture's refusal.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_forbidden_posture_is_read_behind_the_reservation_the_core_and_the_configuration() {
+    let mut process = Process::new();
+    process.stages.fake.physical();
+    let (coreless, log) = process.served(None, Some(Plant::Coreless));
+    assert_eq!(coreless.body, Err(StartError::Core));
+    assert_eq!(log, [], "an unreadable core calls no stage");
+    let mut invalid = config();
+    invalid.arena.pools = &[];
+    let (unconfigured, log) = process.start(None, None, &invalid, |dataplane, _| {
+        (Returned::Transport(dataplane.transport), ())
+    });
+    let no_pools = StartError::Config(BufferConfigError::NoPools);
+    assert_eq!(unconfigured.body, Err(no_pools));
+    assert_eq!(log, [], "an invalid configuration calls no stage");
+    // A start under the IOMMU posture spends the process's one environment, and the port then stands in the forbidden posture again.
+    process
+        .stages
+        .fake
+        .observe(IovaMode::Va, Some(true), Some(false));
+    let (served, _) = process.served(None, None);
+    served.body.expect("the IOMMU posture is admitted");
+    released(served.release);
+    process.stages.fake.physical();
+    let (second, log) = process.served(None, None);
+    assert_eq!(second.body, Err(StartError::Second));
+    assert_eq!(log, [], "a second start calls no stage");
 }
 
 /// Each refused release stage ends the release there with the stage, its

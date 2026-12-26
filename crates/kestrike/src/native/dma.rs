@@ -48,7 +48,7 @@ pub struct DmaPolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DmaObserved {
     /// Whether the kernel's IOMMU class lists a guest IOMMU unit; `None`
-    /// when the class cannot be read.
+    /// when the class cannot be read or a mount covers it.
     pub guest_iommu: Option<bool>,
     /// VFIO's no-IOMMU mode as observed; `None` when it could not be read.
     pub vfio_no_iommu: Option<bool>,
@@ -177,14 +177,15 @@ pub(crate) trait DmaPort {
 /// The production [`DmaPort`]: the native calls of the initialized
 /// environment. Two of its readers need no environment and read no state of
 /// one, so a start calls them ahead of its environment's stage
-/// ([`DmaObserved::read`]): [`guest_iommu`](DmaPort::guest_iommu), a
-/// directory read of the kernel's IOMMU class, and
-/// [`vfio_no_iommu`](DmaPort::vfio_no_iommu), DPDK's read of one byte of
-/// VFIO's module parameter `enable_unsafe_noiommu_mode`. Where that
+/// ([`DmaObserved::read`]). [`guest_iommu`](DmaPort::guest_iommu) reads the
+/// calling thread's mount table, by which no mount covers the kernel's
+/// IOMMU class, and then that class's directory.
+/// [`vfio_no_iommu`](DmaPort::vfio_no_iommu) is DPDK's read of one byte of
+/// VFIO's module parameter `enable_unsafe_noiommu_mode`: where the
 /// parameter does not open, other than as absent, or gives no byte, DPDK
 /// writes one line to its log, which ahead of the environment is the
-/// process's standard error. Every other call needs the initialized
-/// environment.
+/// process's standard error. The other calls into DPDK and SPDK need the
+/// initialized environment.
 pub(crate) struct NativeDma;
 
 /// A DPDK result: zero, or -1 with the error number in `rte_errno`.

@@ -80,7 +80,7 @@ pub const PORT_READ_INTERVAL_US: u64 = 1_000_000;
 /// A stage of a hosted start: the bring-up's own, and the three the runtime adds around them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
-    /// The polling thread itself: the operating system refused it, its core is unreadable, or it is allowed a CPU at or above the native environment's limit on a core's number and none below it. A refusal of the bring-up that names none of its stages reads as this stage as well, with the bring-up's error as its cause: beside the unreadable core, a DMA policy that admits no address mode on the host's posture, which the bring-up refuses ahead of its arena.
+    /// The polling thread itself: the operating system refused it, its core is unreadable, or it is allowed a CPU at or above the native environment's limit on a core's number and none below it. A host posture that the start's DMA policy does not admit, which the bring-up refuses ahead of its arena, reads as this stage as well: that refusal names none of the bring-up's stages, as the unreadable core names none, and the stage's cause holds the bring-up's error.
     Thread,
     /// A stage of the dataplane's bring-up.
     Dataplane(bringup::Stage),
@@ -643,7 +643,7 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///     Err(StartError::Stage(refusal))
 ///         if refusal.stage == Stage::Thread && matches!(refusal.cause, Failure::Dataplane(_)) =>
 ///     {
-///         println!("the start refused its polling thread: {:?}", refusal.cause);
+///         println!("the start was refused ahead of every stage of its bring-up: {:?}", refusal.cause);
 ///         return;
 ///     }
 ///     // A stage refused behind the thread's carries the start's `release`. A refusal that returns
