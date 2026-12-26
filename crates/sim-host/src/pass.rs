@@ -241,9 +241,9 @@ mod tests {
         )
         .expect("the commit record");
         let dir = crate::state::roots(&state).join(kept.campaign());
-        std::fs::create_dir_all(dir.join("confirm")).expect("the confirm directory");
+        crate::file::private_dir(&dir.join("confirm")).expect("the confirm directory");
         std::fs::write(dir.join("sweep.json"), "{}").expect("the sweep state");
-        std::fs::write(dir.join("confirm/confirmed"), "5").expect("the cursor");
+        crate::file::replace(&dir.join("confirm/confirmed"), b"5").expect("the cursor");
         let mut earlier = kept.clone();
         earlier.stints = observed_stint;
         let observation = crate::snapshot::Observation {

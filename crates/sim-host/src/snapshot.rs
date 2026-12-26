@@ -268,22 +268,32 @@ pub fn suspects(list: &Path, length: u64, halt: Halt) -> Result<Suspects, String
     })
 }
 
-/// The count in `confirm/confirmed`, 0 when the file is absent.
-pub fn confirmed(root: &Path) -> Result<u64, String> {
+pub fn cursor(root: &Path) -> Result<Option<Vec<u8>>, String> {
+    let confirm = root.join("confirm");
+    match file::existing_private_dir(&confirm) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{}: {error}", confirm.display())),
+    }
+    let path = confirm.join("confirmed");
+    let shown = |error: std::io::Error| format!("{}: {error}", path.display());
+    let Some(file) = file::open_plain(&path).map_err(shown)? else {
+        return Ok(None);
+    };
+    if let Some(refusal) = file::shared(&file.metadata().map_err(shown)?) {
+        return Err(format!("{} {refusal}", path.display()));
+    }
+    let mut bytes = Vec::new();
+    file.take(COUNT_BOUND + 1)
+        .read_to_end(&mut bytes)
+        .map_err(shown)?;
+    Ok(Some(bytes))
+}
+
+/// `count` parses the bytes that [`cursor`] returned; `None` counts 0.
+pub fn count(root: &Path, cursor: Option<Vec<u8>>) -> Result<u64, String> {
     let path = root.join("confirm/confirmed");
-    let bytes = file::open_plain(&path)
-        .and_then(|opened| {
-            opened
-                .map(|file| {
-                    let mut bytes = Vec::new();
-                    file.take(COUNT_BOUND + 1)
-                        .read_to_end(&mut bytes)
-                        .map(|_| bytes)
-                })
-                .transpose()
-        })
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    match bytes {
+    match cursor {
         None => Ok(0),
         Some(bytes) if bytes.len() as u64 > COUNT_BOUND => Err(format!(
             "{} holds more than {COUNT_BOUND} bytes",
@@ -294,6 +304,11 @@ pub fn confirmed(root: &Path) -> Result<u64, String> {
             .parse::<u64>()
             .map_err(|_| format!("{} holds no count", path.display())),
     }
+}
+
+/// The count in `confirm/confirmed`, 0 when the file is absent.
+pub fn confirmed(root: &Path) -> Result<u64, String> {
+    count(root, cursor(root)?)
 }
 
 /// `arrays` returns `Some((findings, release_blockers))` when both
@@ -695,7 +710,9 @@ mod tests {
         let taken = |confirmed: Option<u64>| {
             let path = root_dir.join("confirm/confirmed");
             match confirmed {
-                Some(count) => std::fs::write(&path, count.to_string()).expect("a count"),
+                Some(count) => {
+                    crate::file::replace(&path, count.to_string().as_bytes()).expect("a count")
+                }
                 None => assert!(!path.exists(), "no count is stored yet"),
             }
             let snapshot = super::take(&state, "i-0123abcd", &observed, Some(600), Halt::OnStop)
@@ -724,7 +741,71 @@ mod tests {
         let (moved, envelope) = taken(Some(2));
         assert_eq!(envelope["commit"], other.as_str());
         assert_ne!(moved, two, "a new commit alone is a new snapshot to upload");
+        let cursor = root_dir.join("confirm/confirmed");
+        crate::file::replace(&cursor, b"3").expect("a count of every line");
+        std::fs::set_permissions(&cursor, std::os::unix::fs::PermissionsExt::from_mode(0o620))
+            .expect("a cursor its group can write");
+        let refused = super::take(&state, "i-0123abcd", &observed, Some(600), Halt::OnStop)
+            .expect_err("a cursor its group can write counts every line as confirmed");
+        assert_eq!(
+            refused,
+            format!(
+                "{} is writable by its group or other users",
+                cursor.display()
+            )
+        );
         std::fs::remove_dir_all(&state).expect("cleanup");
+    }
+
+    #[test]
+    fn a_cursor_that_another_user_can_write_or_a_linked_confirm_directory_is_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = scratch("cursor");
+        let root = dir.join("root");
+        let confirm = root.join("confirm");
+        assert_eq!(super::confirmed(&root), Ok(0), "no confirm directory");
+        crate::file::private_dir(&confirm).expect("the confirm directory");
+        let cursor = confirm.join("confirmed");
+        crate::file::replace(&cursor, b"3").expect("the cursor");
+        assert_eq!(super::confirmed(&root), Ok(3));
+        let mode = |path: &std::path::Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+                .expect("its mode");
+        };
+        for shared in [0o620, 0o602] {
+            mode(&cursor, shared);
+            assert_eq!(
+                super::confirmed(&root),
+                Err(format!(
+                    "{} is writable by its group or other users",
+                    cursor.display()
+                )),
+                "mode {shared:o}"
+            );
+        }
+        mode(&cursor, 0o600);
+        mode(&confirm, 0o770);
+        assert_eq!(
+            super::confirmed(&root),
+            Err(format!(
+                "{0}: {0} is writable by its group or other users",
+                confirm.display()
+            ))
+        );
+        mode(&confirm, 0o700);
+        let another = dir.join("another");
+        std::fs::rename(&confirm, &another).expect("the directory moves aside");
+        for target in [another.clone(), dir.join("absent")] {
+            std::os::unix::fs::symlink(&target, &confirm).expect("a link at confirm");
+            assert_eq!(
+                super::confirmed(&root),
+                Err(format!("{0}: {0} is not a directory", confirm.display())),
+                "a link to {}",
+                target.display()
+            );
+            std::fs::remove_file(&confirm).expect("the link");
+        }
+        std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]
@@ -912,17 +993,20 @@ mod tests {
             "a dangling link"
         );
         let root = dir.join("root");
-        std::fs::create_dir_all(root.join("confirm")).expect("a confirm directory");
+        crate::file::private_dir(&root.join("confirm")).expect("a confirm directory");
+        let write = |text: &str| {
+            crate::file::replace(&root.join("confirm/confirmed"), text.as_bytes())
+                .expect("a count");
+        };
         assert_eq!(super::confirmed(&root), Ok(0));
-        std::fs::write(root.join("confirm/confirmed"), "7\n").expect("a count");
+        write("7\n");
         assert_eq!(super::confirmed(&root), Ok(7));
-        std::fs::write(root.join("confirm/confirmed"), "x").expect("a damaged count");
+        write("x");
         assert!(super::confirmed(&root).is_err());
         let padded = |spaces: usize| format!("7{}", " ".repeat(spaces));
-        std::fs::write(root.join("confirm/confirmed"), padded(63)).expect("a 64-byte count");
+        write(&padded(63));
         assert_eq!(super::confirmed(&root), Ok(7));
-        std::fs::write(root.join("confirm/confirmed"), padded(64) + "junk")
-            .expect("a count past 64 bytes");
+        write(&(padded(64) + "junk"));
         assert!(super::confirmed(&root).is_err(), "a count past 64 bytes");
         std::fs::remove_file(root.join("confirm/confirmed")).expect("the count");
         std::os::unix::fs::symlink(&sentinel, root.join("confirm/confirmed")).expect("a link");

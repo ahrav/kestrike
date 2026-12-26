@@ -66,9 +66,13 @@ impl Fixture {
         let record = "the record of the build to retire";
         let build = crate::file::sha256(record.as_bytes());
         let started = state.join("started");
+        // The `history` file lets tests vary the `findings` response
+        // independently of the `dispose` response.
         let script = format!(
-            "#!/bin/sh\necho \"$@\" >> '{}'\n{body}\n",
-            started.display()
+            "#!/bin/sh\necho \"$@\" >> '{}'\nif [ \"$1\" = findings ] && [ -f '{1}' ]; then cat \
+             '{1}'; exit 0; fi\n{body}\n",
+            started.display(),
+            state.join("history").display()
         );
         let program = build::campaign(&state, &build);
         crate::file::private_dir(&build::archive(&state, &build)).expect("the build's directory");
@@ -127,14 +131,33 @@ impl Fixture {
             disposal: disposal.map(|(root, finding)| Disposal {
                 root: root.into(),
                 finding: finding.into(),
+                dispositions: 0,
             }),
         }
     }
 
+    fn history(&self, finding: &str, dispositions: &Value) {
+        let listing = json!({
+            "findings": [{"id": finding, "resolved": false, "dispositions": dispositions}],
+            "release_blockers": [],
+        });
+        std::fs::write(self.state.join("history"), listing.to_string()).expect("the history");
+    }
+
+    /// The default `history` lists the finding with zero dispositions, the
+    /// count [`Fixture::options`] names.
     fn run(&self, disposal: Option<(&str, &str)>) -> (Result<u8, String>, String, String) {
+        let history = self.state.join("history");
+        let default = disposal.filter(|_| self.state.is_dir() && !history.exists());
+        if let Some((_, finding)) = default {
+            self.history(finding, &json!([]));
+        }
         let options = self.options(disposal);
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let ended = retire(&options, INSTANCE, &mut out, &mut err);
+        if default.is_some() {
+            std::fs::remove_file(&history).expect("the history");
+        }
         let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("a text stream");
         (ended, text(out), text(err))
     }
@@ -665,9 +688,94 @@ fn each_end_of_dispose_gives_its_exit_and_both_streams_are_passed_on() {
             confirm.display(),
             fixture.assigned
         );
-        assert_eq!(fixture.started(), [call], "{end}: dispose starts once");
+        let listing = format!("findings --state {}", confirm.display());
+        assert_eq!(
+            fixture.started(),
+            [listing, call],
+            "{end}: dispose starts once, behind one listing"
+        );
         fixture.remove();
     }
+}
+
+#[test]
+fn a_history_that_differs_from_the_count_of_the_call_exits_15_and_starts_no_dispose() {
+    let fixture = Fixture::new("retire-history", "echo 'the disposition'");
+    let campaign = key('1', INSTANCE);
+    fixture.record(
+        Some(&fixture.copy),
+        None,
+        &[root('1', INSTANCE, &fixture.build)],
+    );
+    let confirm = fixture.confirm_state(&campaign);
+    let listing = format!("findings --state {}", confirm.display());
+    let blocker = json!({"number": 1, "decision": "release-blocker"});
+    let resolved = json!({"number": 2, "decision": "resolved"});
+    let mut listings = Vec::new();
+    // The call names zero dispositions. The first history models a blocker
+    // recorded after the operator's listing, the second a `resolved` that
+    // an earlier call appended behind it.
+    for (grown, held) in [(json!([blocker]), 1), (json!([blocker, resolved]), 2)] {
+        fixture.history("f1", &grown);
+        let (ended, out, err) = fixture.run(Some((&campaign, "f1")));
+        listings.push(listing.clone());
+        assert_eq!(
+            ended,
+            Ok(EXIT_HISTORY),
+            "a resolved behind {held} entries the call does not name clears a decision nobody \
+             read"
+        );
+        assert_eq!(out, "");
+        assert_eq!(
+            err,
+            format!(
+                "sim-host retire: finding f1 of root {campaign} holds {held} dispositions and \
+                 the call names 0; no disposition was written\n"
+            )
+        );
+        assert_eq!(fixture.started(), listings, "dispose started");
+    }
+    for (listed, cause) in [
+        (
+            json!({"findings": [], "release_blockers": []}),
+            "holds no one row of finding f1",
+        ),
+        (
+            json!({"findings": [{"id": "f1", "dispositions": []},
+                                {"id": "f1", "dispositions": []}],
+                   "release_blockers": []}),
+            "holds no one row of finding f1",
+        ),
+        (
+            json!({"findings": [{"id": "f1", "resolved": false}], "release_blockers": []}),
+            "holds no dispositions of finding f1",
+        ),
+        (
+            json!({"findings": [{"id": "f1", "dispositions": 0}], "release_blockers": []}),
+            "holds no dispositions of finding f1",
+        ),
+        (
+            json!({"findings": [{"id": "f1", "dispositions": []}]}),
+            "printed no findings and release_blockers arrays",
+        ),
+    ] {
+        std::fs::write(fixture.state.join("history"), listed.to_string()).expect("the listing");
+        let (ended, out, err) = fixture.run(Some((&campaign, "f1")));
+        listings.push(listing.clone());
+        let refusal = ended.expect_err("a listing that shows no history of the finding");
+        assert!(refusal.ends_with(cause), "{listed}: {refusal}");
+        assert_eq!((out.as_str(), err.as_str()), ("", ""), "{listed}");
+        assert_eq!(fixture.started(), listings, "{listed}: dispose started");
+    }
+    fixture.history("f1", &json!([]));
+    let (ended, out, _) = fixture.run(Some((&campaign, "f1")));
+    assert_eq!(
+        (ended, out.as_str()),
+        (Ok(0), "the disposition\n"),
+        "the history the call names"
+    );
+    assert_eq!(fixture.started().len(), listings.len() + 2);
+    fixture.remove();
 }
 
 struct Full;
@@ -692,6 +800,7 @@ fn a_dispose_whose_output_cannot_be_passed_on_keeps_its_exit_and_names_the_strea
         &[root('1', INSTANCE, &fixture.build)],
     );
     fixture.confirm_state(&campaign);
+    fixture.history("f1", &json!([]));
     let options = fixture.options(Some((&campaign, "f1")));
     let mut err = Vec::new();
     let ended = retire(&options, INSTANCE, &mut Full, &mut err);
@@ -706,7 +815,11 @@ fn a_dispose_whose_output_cannot_be_passed_on_keeps_its_exit_and_names_the_strea
             && err.lines().count() == 1,
         "one line says that the disposition dispose printed was not passed on: {err}"
     );
-    assert_eq!(fixture.started().len(), 1, "dispose starts once");
+    assert_eq!(
+        fixture.started().len(),
+        2,
+        "dispose starts once, behind one listing"
+    );
     fixture.remove();
 }
 
@@ -751,17 +864,28 @@ fn a_dispose_that_cannot_start_exits_10_and_names_the_failed_start() {
         None,
         &[root('1', INSTANCE, &fixture.build)],
     );
-    fixture.confirm_state(&campaign);
+    let confirm = fixture.confirm_state(&campaign);
     let program = build::campaign(&fixture.state, &fixture.build);
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o644))
         .expect("no execute bit");
     let (ended, out, err) = fixture.run(Some((&campaign, "f1")));
+    let refusal = ended.expect_err("a listing that cannot start");
+    assert!(
+        refusal.starts_with("campaign findings did not start: "),
+        "{refusal}"
+    );
+    assert_eq!((out.as_str(), err.as_str()), ("", ""));
+    let checked = moved(&fixture.state, &fixture.build, INSTANCE).expect("the checks pass");
+    let args = checked.dispose_args(&campaign, "f1").expect("the call");
+    assert!(confirm.is_dir());
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let ended = disposed(&program, &args, &mut out, &mut err);
+    let err = String::from_utf8(err).expect("a text stream");
     assert_eq!(
-        ended,
-        Ok(10),
+        ended, 10,
         "a refusal with exit 2 would say that the build's files failed their check"
     );
-    assert_eq!(out, "");
+    assert_eq!(out, b"");
     assert!(
         err.starts_with("sim-host retire: campaign dispose did not start: ")
             && err.ends_with("; the outcome of the write is unknown\n")
@@ -783,7 +907,7 @@ fn a_root_whose_confirmed_lines_have_no_confirm_state_is_named_with_the_count() 
     );
     let confirm = fixture.state.join("roots").join(&campaign).join("confirm");
     crate::file::private_dir(&confirm).expect("the root's confirm directory");
-    std::fs::write(confirm.join("confirmed"), "2").expect("a count of two lines");
+    crate::file::replace(&confirm.join("confirmed"), b"2").expect("a count of two lines");
     let (ended, out, _) = fixture.run(None);
     assert_eq!(
         ended,
@@ -802,6 +926,52 @@ fn a_root_whose_confirmed_lines_have_no_confirm_state_is_named_with_the_count() 
         "a count read as 0 would give the root the listing of no finding"
     );
     assert_eq!(fixture.started(), Vec::<String>::new());
+    fixture.remove();
+}
+
+#[test]
+fn the_listings_of_one_call_stay_under_one_total_and_a_root_past_it_names_both_figures() {
+    let fixture = Fixture::new("retire-total", NO_FINDINGS);
+    let roots = ['1', '2', '3'].map(|digit| root(digit, INSTANCE, &fixture.build));
+    fixture.record(Some(&fixture.copy), None, &roots);
+    let states = ['1', '2', '3'].map(|digit| fixture.confirm_state(&key(digit, INSTANCE)));
+    // The stand-in prints 38 bytes for each root.
+    let one = 38;
+    let checked = moved(&fixture.state, &fixture.build, INSTANCE).expect("the checks pass");
+    let (document, complete) = listed(&checked, 3 * one);
+    assert!(complete, "three listings at their total");
+    assert_eq!(document["roots"].as_array().map(Vec::len), Some(3));
+    std::fs::remove_file(fixture.state.join("started")).expect("the log");
+    let (document, complete) = listed(&checked, one + one - 1);
+    assert!(
+        !complete,
+        "a document that left two roots out reads as complete"
+    );
+    let past = |held: u64| {
+        json!(format!(
+            "the listings of this call hold {held} bytes with this root's, past their total of \
+             {}: resolve the roots listed ahead of it and list again",
+            one + one - 1
+        ))
+    };
+    let rows = document["roots"].as_array().expect("the rows");
+    assert_eq!(rows.len(), 3, "every root keeps its row");
+    assert!(rows[0]["listing"].is_object() && rows[0]["error"].is_null());
+    for row in &rows[1..] {
+        assert_eq!(
+            (&row["error"], &row["listing"]),
+            (&past(2 * one), &Value::Null),
+            "a listing kept past the total"
+        );
+    }
+    assert_eq!(
+        fixture.started(),
+        states[..2]
+            .iter()
+            .map(|state| format!("findings --state {}", state.display()))
+            .collect::<Vec<_>>(),
+        "a child started for a root behind the one that passed the total"
+    );
     fixture.remove();
 }
 

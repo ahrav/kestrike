@@ -120,6 +120,18 @@ pub(crate) fn stamp(meta: &fs::Metadata) -> Stamp {
 /// A file whose metadata is unchanged since its last digest is not read
 /// again.
 fn digest(path: &Path, bound: u64) -> Result<String, String> {
+    digest_with(path, bound, |file, length| {
+        file::sha256_open(&mut std::io::Read::take(file, length))
+    })
+}
+
+/// `digest_with` passes `hash` the open file and its byte length from the
+/// initial metadata check.
+fn digest_with(
+    path: &Path,
+    bound: u64,
+    hash: impl FnOnce(&fs::File, u64) -> std::io::Result<String>,
+) -> Result<String, String> {
     let shown = || path.display().to_string();
     let failed = |error: std::io::Error| format!("{}: {error}", shown());
     let missing = || format!("{} is missing", shown());
@@ -129,7 +141,7 @@ fn digest(path: &Path, bound: u64) -> Result<String, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(missing()),
         Err(error) => return Err(failed(error)),
     }
-    let mut file = file::open_plain(path)
+    let file = file::open_plain(path)
         .map_err(failed)?
         .ok_or_else(missing)?;
     let meta = file.metadata().map_err(failed)?;
@@ -149,17 +161,53 @@ fn digest(path: &Path, bound: u64) -> Result<String, String> {
     {
         return Ok(digest);
     }
-    let digest = file::sha256_open(&mut file).map_err(failed)?;
+    let digest = hash(&file, meta.len()).map_err(failed)?;
     let after = file.metadata().map_err(failed)?;
-    if self::stamp(&after) == stamp
-        && let Ok(mut digests) = DIGESTS.lock()
-    {
+    if self::stamp(&after) != stamp {
+        return Err(format!("{} changed while it was read", shown()));
+    }
+    if let Ok(mut digests) = DIGESTS.lock() {
         digests.insert(path.to_owned(), (stamp, digest.clone()));
     }
     Ok(digest)
 }
 
+/// `archive_mode` returns an error unless `dir/archive` has mode 0700, the
+/// mode `campaign` requires of an archive directory.
+fn archive_mode(dir: &Path) -> Result<(), String> {
+    let archive = dir.join("archive");
+    let mode = fs::symlink_metadata(&archive)
+        .map_err(|error| format!("{}: {error}", archive.display()))?
+        .permissions()
+        .mode()
+        & 0o7777;
+    if mode != 0o700 {
+        return Err(format!(
+            "{} has mode {mode:o}, and campaign takes an archive directory of mode 700 alone; \
+             chmod 700 cures a directory of this user",
+            archive.display()
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) const HELD_CURE: &str = "chmod go-w cures a directory of this user, and a link or another \
+                                    user's directory gives way to a directory of this user";
+
+fn held(dir: &Path) -> Result<(), String> {
+    for held in [dir.to_owned(), dir.join("archive")] {
+        match file::existing_private_dir(&held) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("{}: {error}; {HELD_CURE}", held.display()));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn check(dir: &Path, build: &str, campaign: &str) -> Result<(), String> {
+    held(dir)?;
     if digest(&dir.join("archive/build"), 1 << 20)? != build {
         return Err(format!(
             "the archive in {} is not build {build}",
@@ -185,6 +233,7 @@ pub fn verify(state: &Path, build: &str, campaign: &str) -> Result<(), String> {
 /// record. A root names only its build, so this is the check before a
 /// root's binary runs.
 pub fn verify_recorded(state: &Path, build: &str) -> Result<Commit, String> {
+    held(&dir(state, build))?;
     let path = record(state, build);
     let bytes = file::read_sole(&path, 1 << 20)
         .map_err(|error| format!("{}: {error}", path.display()))?
@@ -591,7 +640,7 @@ pub fn fetch(bucket: &Bucket, state: &Path, commit: &Commit, reserve: u64) -> Re
     // A tree whose archive build record and binary match the commit record
     // needs only its own record; replacing that file alone keeps the
     // archive and binary that a running sweep or confirm uses.
-    if check(&final_path, build, &commit.campaign).is_ok() {
+    if check(&final_path, build, &commit.campaign).is_ok() && archive_mode(&final_path).is_ok() {
         let bytes = serde_json::to_vec_pretty(commit).map_err(|error| error.to_string())?;
         let path = record(state, build);
         return file::replace(&path, &bytes)
@@ -627,6 +676,7 @@ pub fn fetch(bucket: &Bucket, state: &Path, commit: &Commit, reserve: u64) -> Re
         fs::remove_dir(&unpacked).map_err(|error| error.to_string())?;
         executable(&staging.join("campaign"))?;
         check(&staging, build, &commit.campaign)?;
+        archive_mode(&staging)?;
         probe(&staging, bucket.halt)?;
         let record = serde_json::to_vec_pretty(commit).map_err(|error| error.to_string())?;
         file::replace(&staging.join("record.json"), &record).map_err(|error| error.to_string())?;
@@ -653,7 +703,9 @@ pub fn fetch(bucket: &Bucket, state: &Path, commit: &Commit, reserve: u64) -> Re
 
 pub fn absent(state: &Path, commit: &Commit) -> Option<String> {
     match verify_recorded(state, &commit.build) {
-        Ok(recorded) if recorded.campaign == commit.campaign => None,
+        Ok(recorded) if recorded.campaign == commit.campaign => {
+            archive_mode(&dir(state, &commit.build)).err()
+        }
         Ok(_) => Some(format!(
             "builds/{}/record.json names another campaign binary",
             commit.build
@@ -858,6 +910,172 @@ mod tests {
         }
         crate::file::replace(&record, &bytes).expect("the commit record");
         assert_eq!(super::verify_recorded(&state, &build), Ok(commit));
+        fs::remove_dir_all(&state).expect("cleanup");
+    }
+
+    fn build_on_disk(state: &std::path::Path) -> (String, super::Commit) {
+        let build = crate::file::sha256(b"record");
+        let archive = super::archive(state, &build);
+        crate::file::private_dir(&archive).expect("the archive directory");
+        crate::file::replace(&archive.join("build"), b"record").expect("the build record");
+        crate::file::replace(&super::campaign(state, &build), b"binary").expect("the binary");
+        let commit = super::Commit {
+            format: 1,
+            commit: "a".repeat(40),
+            build: build.clone(),
+            campaign: crate::file::sha256(b"binary"),
+        };
+        let bytes = serde_json::to_vec(&commit).expect("the commit record");
+        crate::file::replace(&super::record(state, &build), &bytes).expect("the commit record");
+        (build, commit)
+    }
+
+    #[test]
+    fn a_build_directory_that_another_user_can_write_or_a_linked_archive_is_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let state = scratch("build-directories");
+        let (build, commit) = build_on_disk(&state);
+        assert_eq!(super::verify_recorded(&state, &build), Ok(commit.clone()));
+        let tree = super::dir(&state, &build);
+        let archive = super::archive(&state, &build);
+        for shared in [&tree, &archive] {
+            fs::set_permissions(shared, fs::Permissions::from_mode(0o775)).expect("the mode");
+            let named = format!(
+                "{0}: {0} is writable by its group or other users; {1}",
+                shared.display(),
+                super::HELD_CURE
+            );
+            assert_eq!(super::verify_recorded(&state, &build), Err(named));
+            assert!(!super::installed(&state, &commit));
+            fs::set_permissions(shared, fs::Permissions::from_mode(0o700)).expect("the mode");
+            assert_eq!(super::verify_recorded(&state, &build), Ok(commit.clone()));
+        }
+        let moved = state.join("moved");
+        fs::rename(&archive, &moved).expect("the archive moves aside");
+        std::os::unix::fs::symlink(&moved, &archive).expect("a link at the archive");
+        let refusal = super::verify_recorded(&state, &build)
+            .expect_err("a linked archive with a matching build record is admitted");
+        assert!(
+            refusal.starts_with(&format!("{}: ", archive.display())),
+            "{refusal}"
+        );
+        fs::remove_dir_all(&state).expect("cleanup");
+    }
+
+    #[test]
+    fn a_fetch_writes_no_record_through_a_linked_build_directory() {
+        let state = scratch("build-linked");
+        let (build, commit) = build_on_disk(&state);
+        let tree = super::dir(&state, &build);
+        let outside = state.join("outside");
+        fs::rename(&tree, &outside).expect("the tree moves outside builds");
+        fs::remove_file(outside.join("record.json")).expect("the record leaves");
+        std::os::unix::fs::symlink(&outside, &tree).expect("a link at the build");
+        let halted =
+            crate::store::Bucket::new("bucket").halted_by(Halt::At(std::time::Instant::now()));
+        let fetched = super::fetch(&halted, &state, &commit, 0);
+        assert!(fetched.is_err(), "a halted store supplies no build");
+        let mut entries: Vec<_> = fs::read_dir(&outside)
+            .expect("the outside directory")
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
+        entries.sort();
+        assert_eq!(
+            entries,
+            ["archive", "campaign"],
+            "the repair wrote through the link"
+        );
+        fs::remove_dir_all(&state).expect("cleanup");
+    }
+
+    #[test]
+    fn a_file_that_changes_under_its_read_gives_no_digest() {
+        use std::io::Write as _;
+        let dir = scratch("digest-changed");
+        let path = dir.join("campaign");
+        crate::file::replace(&path, b"binary").expect("the file");
+        let read = |file: &fs::File, length: u64| {
+            crate::file::sha256_open(&mut std::io::Read::take(file, length))
+        };
+        let changed = Err(format!("{} changed while it was read", path.display()));
+        // Backdating the modification time makes the same-length rewrite
+        // detectable even on filesystems with coarse timestamps.
+        let rewritten = super::digest_with(&path, 1 << 20, |file, length| {
+            let digest = read(file, length)?;
+            let mut writer = fs::OpenOptions::new().write(true).open(&path)?;
+            writer.write_all(b"BINARY")?;
+            writer.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))?;
+            Ok(digest)
+        });
+        assert_eq!(
+            rewritten, changed,
+            "the digest of bytes that were replaced behind the hash"
+        );
+        let grown = super::digest_with(&path, 1 << 20, |file, length| {
+            let digest = read(file, length)?;
+            fs::OpenOptions::new()
+                .append(true)
+                .open(&path)?
+                .write_all(b" and more")?;
+            Ok(digest)
+        });
+        assert_eq!(
+            grown, changed,
+            "the digest of a file that grew behind the hash"
+        );
+        let stable = crate::file::sha256(b"BINARY and more");
+        assert_eq!(
+            super::digest_with(&path, 1 << 20, read),
+            Ok(stable.clone()),
+            "a file that stands still"
+        );
+        let cached = super::digest_with(&path, 1 << 20, |_, _| {
+            Err(std::io::Error::other("an unchanged file is read again"))
+        });
+        assert_eq!(cached, Ok(stable));
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn an_archive_directory_of_another_mode_than_700_counts_as_absent_and_gets_no_record_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let state = scratch("archive-mode");
+        let (build, commit) = build_on_disk(&state);
+        assert_eq!(super::absent(&state, &commit), None);
+        let archive = super::archive(&state, &build);
+        let record = super::record(&state, &build);
+        let kept = fs::read(&record).expect("the commit record");
+        let halted =
+            crate::store::Bucket::new("bucket").halted_by(Halt::At(std::time::Instant::now()));
+        for mode in [0o750, 0o755, 0o500] {
+            fs::set_permissions(&archive, fs::Permissions::from_mode(mode)).expect("the mode");
+            assert_eq!(
+                super::absent(&state, &commit),
+                Some(format!(
+                    "{} has mode {mode:o}, and campaign takes an archive directory of mode 700 \
+                     alone; chmod 700 cures a directory of this user",
+                    archive.display()
+                )),
+                "a tree that campaign refuses counts as installed, so no fetch replaces it"
+            );
+            assert_eq!(
+                super::verify_recorded(&state, &build),
+                Ok(commit.clone()),
+                "mode {mode:o}: a root's binary reads no archive"
+            );
+            fs::remove_file(&record).expect("the record leaves");
+            assert!(
+                super::fetch(&halted, &state, &commit, 0).is_err(),
+                "mode {mode:o}: a halted store supplies no build"
+            );
+            assert!(
+                !record.exists(),
+                "mode {mode:o}: the tree got a record and no archive that campaign takes"
+            );
+            crate::file::replace(&record, &kept).expect("the commit record");
+        }
+        fs::set_permissions(&archive, fs::Permissions::from_mode(0o700)).expect("the mode");
+        assert_eq!(super::absent(&state, &commit), None);
         fs::remove_dir_all(&state).expect("cleanup");
     }
 

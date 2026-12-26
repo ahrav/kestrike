@@ -230,11 +230,16 @@ fn disposed(state: &Path, text: String) -> String {
     };
     let mut changed = false;
     for row in listing["findings"].as_array_mut().into_iter().flatten() {
-        let held = row["id"]
+        let evidence = row["id"]
             .as_str()
-            .is_some_and(|id| disposition(state, id).exists());
-        if held {
+            .and_then(|id| fs::read_to_string(disposition(state, id)).ok());
+        if let Some(evidence) = evidence {
             row["resolved"] = json!(true);
+            if let Some(entries) = row["dispositions"].as_array_mut() {
+                let number = entries.len() + 1;
+                entries.push(json!({"number": number, "decision": "resolved",
+                                    "evidence": evidence}));
+            }
             changed = true;
         }
     }
@@ -279,6 +284,8 @@ fn archive(case: &Path, args: &[String]) -> u64 {
                 "opt_level": std::env::var("CARGO_PROFILE_DEV_OPT_LEVEL").ok()}),
     );
     fs::create_dir_all(&output).expect("the archive directory");
+    fs::set_permissions(&output, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .expect("the archive directory's mode");
     fs::write(output.join("build"), build_record(case, &head)).expect("the build record");
     fs::write(output.join("worker"), "worker").expect("the worker");
     0
@@ -462,7 +469,8 @@ fn confirm(case: &Path, root: &Path, index: usize, code: u64) -> u64 {
     if code == 0 || backlog {
         let dir = root.join("confirm");
         sim_host::file::private_dir(&dir.join("state")).expect("the confirm directory is created");
-        fs::write(dir.join("confirmed"), window.to_string()).expect("confirmed is written");
+        sim_host::file::replace(&dir.join("confirmed"), window.to_string().as_bytes())
+            .expect("confirmed is written");
     }
     if code == 0 {
         let dispatch =

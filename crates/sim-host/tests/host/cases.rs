@@ -308,6 +308,14 @@ pub const CASES: &[(&str, fn())] = &[
         a_binary_that_others_can_write_blocks_the_stint_by_its_path_and_is_fetched_again,
     ),
     (
+        "a_build_directory_that_others_can_write_blocks_the_stint_by_its_path_and_is_fetched_again",
+        a_build_directory_that_others_can_write_blocks_the_stint_by_its_path_and_is_fetched_again,
+    ),
+    (
+        "an_archive_directory_of_another_mode_blocks_the_stint_by_its_path_and_is_fetched_again",
+        an_archive_directory_of_another_mode_blocks_the_stint_by_its_path_and_is_fetched_again,
+    ),
+    (
         "every_stint_sweeps_through_a_store_outage_and_the_stored_objects_match_after",
         every_stint_sweeps_through_a_store_outage_and_the_stored_objects_match_after,
     ),
@@ -4400,6 +4408,11 @@ fn fetch_calls(case: &Case, build: &str) -> Vec<u64> {
 fn a_fetch_of_the_installed_build_id_waits_for_the_confirm_that_runs_from_its_tree() {
     let case = Case::new("same-id-behind-confirm");
     let (runner, build, binary) = named_again_beside_a_confirm(&case, 3000);
+    case.wait_for("the wait behind the confirm in the health record", |case| {
+        case.health_now()["fetch_error"]
+            .as_str()
+            .is_some_and(|error| error.contains("waits for a confirm to end"))
+    });
     let program = sim_host::build::campaign(&case.state(), &build);
     case.wait_for("the named binary on disk", |_| {
         fs::read(&program).is_ok_and(|bytes| bytes == binary)
@@ -4464,33 +4477,94 @@ fn a_stop_ends_the_wait_of_a_fetch_and_leaves_the_tree_in_place() {
     );
 }
 
-fn a_binary_that_others_can_write_blocks_the_stint_by_its_path_and_is_fetched_again() {
-    let case = Case::new("shared-binary");
+fn refused_and_fetched_again(
+    name: &str,
+    damage: impl FnOnce(&Path, &str) -> String,
+) -> (Case, String) {
+    let case = Case::new(name);
     let build = case.install("one");
     case.assign(&build, &["a"], 1);
     let runner = case.start();
     case.wait_for("a stint", |case| !case.events("sweep", "exit").is_empty());
-    let program = sim_host::build::campaign(&case.state(), &build);
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o775)).expect("its mode");
-    let refusal = format!(
-        "{} is writable by its group or other users",
-        program.display()
-    );
-    case.wait_for("the refused binary in the health record", |case| {
+    let lacking = sim_host::file::sha256(b"a build the bucket lacks");
+    case.put("current.json", commit(&lacking).to_string().as_bytes());
+    case.wait_for("the failed fetch of the build the bucket lacks", |case| {
+        case.health_now()["fetch_error"]
+            .as_str()
+            .is_some_and(|error| error.contains(&lacking))
+    });
+    let refusal = damage(&case.state(), &build);
+    case.wait_for("the refusal in the health record", |case| {
         let health = case.health_now();
         health["phase"] == "blocked" && health["reason"] == refusal.as_str()
     });
     let swept = case.events("sweep", "start").len();
     assert_eq!(case.build("one"), build);
+    case.assign(&build, &["a"], 1);
     case.wait_for("a sweep of the build fetched again", |case| {
         case.events("sweep", "start").len() > swept
     });
     stop(runner);
-    let mode = fs::metadata(&program)
-        .expect("the binary")
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o7777, 0o755, "the binary the fetch put in place");
+    (case, build)
+}
+
+fn mode_and_inode(path: &Path) -> (u32, u64) {
+    let meta = fs::symlink_metadata(path).expect("the entry");
+    (meta.permissions().mode() & 0o7777, meta.ino())
+}
+
+fn a_binary_that_others_can_write_blocks_the_stint_by_its_path_and_is_fetched_again() {
+    let mut installed = 0;
+    let (case, build) = refused_and_fetched_again("shared-binary", |state, build| {
+        let program = sim_host::build::campaign(state, build);
+        installed = mode_and_inode(&program).1;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o775)).expect("its mode");
+        format!(
+            "{} is writable by its group or other users",
+            program.display()
+        )
+    });
+    let (mode, inode) = mode_and_inode(&sim_host::build::campaign(&case.state(), &build));
+    assert_eq!(mode, 0o755, "the binary the fetch put in place");
+    assert_ne!(inode, installed, "the fetch left the refused file in place");
+}
+
+fn a_build_directory_that_others_can_write_blocks_the_stint_by_its_path_and_is_fetched_again() {
+    let mut installed = 0;
+    let (case, build) = refused_and_fetched_again("shared-build-directory", |state, build| {
+        let dir = sim_host::build::dir(state, build);
+        installed = mode_and_inode(&dir).1;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o775)).expect("its mode");
+        format!(
+            "{0}: {0} is writable by its group or other users; chmod go-w cures a directory of \
+             this user, and a link or another user's directory gives way to a directory of \
+             this user",
+            dir.display()
+        )
+    });
+    let (mode, inode) = mode_and_inode(&sim_host::build::dir(&case.state(), &build));
+    assert_eq!(mode, 0o700, "the directory the fetch put in place");
+    assert_ne!(
+        inode, installed,
+        "the fetch left the refused directory in place"
+    );
+}
+
+fn an_archive_directory_of_another_mode_blocks_the_stint_by_its_path_and_is_fetched_again() {
+    let mut installed = 0;
+    let (case, build) = refused_and_fetched_again("archive-mode", |state, build| {
+        let archive = sim_host::build::archive(state, build);
+        installed = mode_and_inode(&archive).1;
+        fs::set_permissions(&archive, fs::Permissions::from_mode(0o755)).expect("its mode");
+        format!(
+            "{} has mode 755, and campaign takes an archive directory of mode 700 alone; chmod \
+             700 cures a directory of this user",
+            archive.display()
+        )
+    });
+    let (mode, inode) = mode_and_inode(&sim_host::build::archive(&case.state(), &build));
+    assert_eq!(mode, 0o700, "the archive directory the fetch put in place");
+    assert_ne!(inode, installed, "the fetch left the archive in place");
 }
 
 fn root_of(case: &Case, build: &str) -> Option<String> {
@@ -9986,7 +10060,8 @@ fn a_failed_wait_for_watch_cycles_holds_the_watchs_standard_error() {
     );
 }
 
-const UNRESOLVED: &str = r#"{"findings":[{"id":"f1","resolved":false}],"release_blockers":[]}"#;
+const UNRESOLVED: &str =
+    r#"{"findings":[{"id":"f1","resolved":false,"dispositions":[]}],"release_blockers":[]}"#;
 
 struct Retiring {
     case: Case,
@@ -10031,7 +10106,7 @@ fn retire_command(case: &Case, build: &str, disposal: Option<(&str, &str)>) -> C
         build,
     ];
     if let Some((root, finding)) = disposal {
-        args.extend(["--root", root, "--finding", finding]);
+        args.extend(["--root", root, "--finding", finding, "--dispositions", "0"]);
     }
     case.command(&args)
 }
@@ -10048,10 +10123,16 @@ fn listed_roots(listed: &Output) -> Value {
     document["roots"].clone()
 }
 
-fn old_root_row(old: &str, resolved: bool) -> Value {
+fn old_root_row(old: &str, evidence: Option<&str>) -> Value {
+    let dispositions: Vec<Value> = evidence
+        .map(|evidence| json!({"number": 1, "decision": "resolved", "evidence": evidence}))
+        .into_iter()
+        .collect();
     json!([{
         "campaign": old, "confirmation": "idle", "pending": false,
-        "listing": {"findings": [{"id": "f1", "resolved": resolved}], "release_blockers": []},
+        "listing": {"findings": [{"id": "f1", "resolved": evidence.is_some(),
+                                  "dispositions": dispositions}],
+                    "release_blockers": []},
     }])
 }
 
@@ -10069,7 +10150,7 @@ fn retire_lists_a_moved_builds_root_disposes_one_finding_and_lists_it_resolved()
     assert_eq!(
         document,
         json!({"build": first, "assigned": second, "instance": "i-0000000a",
-               "roots": old_root_row(&old, false)}),
+               "roots": old_root_row(&old, None)}),
         "the document names the build the host moved to and the old root's open finding"
     );
     let root = case.state().join("roots").join(&old);
@@ -10104,8 +10185,26 @@ fn retire_lists_a_moved_builds_root_disposes_one_finding_and_lists_it_resolved()
     );
     assert_eq!(
         listed_roots(&retire(&case, &first, None)),
-        old_root_row(&old, true),
+        old_root_row(&old, Some(&evidence)),
         "the old root's listing shows the disposed finding resolved"
+    );
+    let repeated = retire(&case, &first, Some((&old, "f1")));
+    assert_eq!(
+        repeated.status.code(),
+        Some(15),
+        "a repeat that names the history from before the first call appends again: {repeated:?}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&repeated.stderr),
+        format!(
+            "sim-host retire: finding f1 of root {old} holds 1 dispositions and the call names \
+             0; no disposition was written\n"
+        )
+    );
+    assert_eq!(
+        case.events("dispose", "start").len(),
+        1,
+        "the repeat started a dispose"
     );
     drop(kept);
     case.wait_for("the deletion of the old root", |case| !recorded(case, &old));
@@ -10131,7 +10230,7 @@ fn retire_writes_nothing_once_the_copy_in_force_names_the_build_again() {
     );
     assert_eq!(
         listed_roots(&retire(&case, &first, None)),
-        old_root_row(&old, false)
+        old_root_row(&old, None)
     );
     case.assign(&first, &["a"], 1);
     case.wait_for("the copy in force to name build one again", |case| {
@@ -10180,6 +10279,7 @@ fn moved_state(case: &Case) -> (String, String, PathBuf) {
         .expect("state.json");
     let confirm = state.join("roots").join(&old).join("confirm").join("state");
     sim_host::file::private_dir(&confirm).expect("the old root's confirm state");
+    fs::write(case.dir.join("findings.json"), UNRESOLVED).expect("an unresolved finding");
     (first, old, confirm)
 }
 
