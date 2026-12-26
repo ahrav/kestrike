@@ -44,13 +44,19 @@ writes `/var/run/clockbound/shm0` and takes no lock, so no build of the vendor's
 
 Build with the tool, from a checkout of this repository on an AArch64 Linux host with rustup, Rust 1.99.0
 and its target `aarch64-unknown-linux-musl`: `bash scripts/tool.sh clock-daemon-build <dir>`, where `<dir>`
-is a name that is free. The tool makes the directory, runs the commands of the recipe below in it and ends
-at the first that fails. It ends ahead of every fetch where the patch of this directory has another SHA-256
+is a name that is free and whose whole path holds no white space. The tool makes the directory, runs the
+commands of the recipe below in it and ends at the first that fails. It starts `git` without the variables
+that name another repository (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` and
+`GIT_OBJECT_DIRECTORY`). It ends ahead of every fetch where the patch of this directory has another SHA-256
 than the one the tool holds, and ahead of the patch and the build where the fetched commit has another tree.
-It prints two lines: `built`, with the executable's SHA-256 and its path, and `table`, with the SHA-256 of
-the entry of `AUDITED_WRITERS`. It exits 0 where the two are equal. Where they differ it exits 1 behind the
-two lines: that executable is not the audited one, and it is not installed. The tool gives each `git` step
-ten minutes and the build one hour.
+It prints two lines on standard output: `built`, with the executable's SHA-256 and its path, and `table`,
+with the SHA-256 of the entry of `AUDITED_WRITERS`. It exits 0 where the two are equal. Where they differ it
+prints the `built` line alone on standard output, writes the `table` line to standard error and exits 1:
+that executable is not the audited one, and it is not installed. The tool gives each `git` step
+ten minutes and the build one hour. A SIGINT, SIGTERM or SIGHUP ends the step that runs, and the tool exits 1.
+Behind every end but exit 0, see that no `cargo` of `<dir>` and no compiler it started still runs, and
+remove `<dir>`: the tool ends the program it started and leaves the programs which that one started, and an
+executable that was refused or not judged can stand at the path that a passing run names.
 
 The recipe is the reference for what the tool runs, and a case holds the two to one another. It is the
 commands below, typed in this order in one `bash` shell on an AArch64 Linux host with
@@ -153,7 +159,7 @@ two `stlrh` of the executable:
 | 8 | A usable segment is kept, and the new process goes on from the generation it finds. A process that ended in the middle of an update leaves an odd generation, which stays odd while the next update writes. A stop and a kill end the writer between two instructions, so what it leaves is a prefix of its stores. |
 | 9 | From 65,535 the generation steps to 2, and never to 0. |
 | 10 | `repr(C)`, little-endian: magic 8 bytes, size 4, version 2, generation 2 at offset 14, then the 64-byte body. The generation is one aligned half-word, which one store writes whole. |
-| 11 | 32,767 even values at ten updates a second come round in about 55 minutes. A reader that stalls for a multiple of that time between its two header reads would accept a mixed body. The reader therefore fails a sample that took longer than one second, on AArch64 and on x86-64. |
+| 11 | 32,767 even values at ten updates a second come round in about 55 minutes. A reader that stalls for a multiple of that time between its two header reads would accept a mixed body. The reader therefore accepts no body from a sample that took longer than one second, on AArch64 and on x86-64. |
 | 12 | `ShmWriter::new` opens the file without truncation (`29a648`) and takes the lock without waiting (`29a674`), ahead of its first read (`29a6d0`), the wipe (`29a7f0` on), the mapping (`29a904`) and the version's store (`29a978`). Where the lock is refused, the code closes the file and returns, and the process ends. The descriptor stands in the writer's own structure. The lock belongs to the open file and falls when the process ends, behind its last store. |
 | 13 | The type is `EXEC`, with no interpreter and no dynamic section. The process maps three files: the executable, the segment and `/dev/vmclock0`. |
 
@@ -161,7 +167,7 @@ Outside the audit: the values the daemon writes, a file that another program wri
 
 A newer kernel may copy a header byte by byte, so a header read may take the generation's two bytes from
 two stores. The generation steps from 65,535 to 2 and skips 0, so its low byte can repeat behind 127
-updates. A sample takes at most one second, in which the daemon updates about ten times, so the low byte
+updates. A sample whose body the reader accepts takes at most one second, in which the daemon updates about ten times, so the low byte
 does not repeat inside a sample, and equal low
 bytes in the two header reads come from one store. A reader that looks at the low byte alone accepts every
 sample that the real reader accepts. For that reader herd7's `aarch64.cat` reads `Never` for a mixed body
@@ -357,7 +363,7 @@ change nothing.
 | `the segment` and `is not read` | No regular file stands at the segment's path: the daemon made none, or a link or an entry of another kind stands there. The inspector follows no link at that path. | Read `ls -l /run/kestrike-clock`. Remove a link or another entry at `shm0` and restart the daemon's unit, which makes the file. |
 | `--pid needs a process id above zero`, `is not opened`, `stat is not read` or `has ended` | No living process answers as the main process of the daemon's unit. | The first read of this list. |
 | `changed while the executable was read` | The daemon started again, or the file at the segment's path changed, while the inspector read the executable. | Nothing: the unit asks again. Where it stands at every asking, the daemon does not stay up: the first read of this list. |
-| another sentence that holds `is not read`, `states no effective user`, `the boot id has another form` or `does not read back as written` | The inspector could not read a file of the process or the kernel's boot id. It reads them as root, through `/proc`. | Run the record's unit as it is shipped, with no drop-in that changes its user or its view of `/proc`. |
+| another sentence that holds `is not read`, `are not read`, `states no effective user`, `the boot id has another form` or `does not read back as written` | The inspector could not read a file of the process or the kernel's boot id. It reads them as root, through `/proc`. | Run the record's unit as it is shipped, with no drop-in that changes its user or its view of `/proc`. |
 
 Until the record stands, a reader on AArch64 trusts no reading: a start of a volume whose entries carry a
 deadline is held, and its state is kept.

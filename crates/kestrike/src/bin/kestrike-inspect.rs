@@ -106,8 +106,6 @@ mod clock_probe {
     //! reader opens no path. A path that opens as a pipe is refused by the kind of the opened descriptor, ahead of
     //! the first line: the word ends 2 at once with a sentence on standard error that names the input and with no
     //! line on standard output. The reader reads no pipe.
-    //! Every other kind of file is handed to the reader, a device among them, and is read as an owner's reader
-    //! reads it.
 
     use std::ffi::{OsStr, OsString};
     use std::fs::{File, OpenOptions};
@@ -464,10 +462,8 @@ mod clock_probe {
     /// each open the function tries, in order, each beside `O_NONBLOCK`, under which the open of a FIFO with no
     /// writer returns at once. The input is `None` where every open fails, as for an absent file.
     ///
-    /// A FIFO is refused, by the kind of the opened descriptor and never by the path's, with a sentence that names
-    /// the input as `named`: the reader's positioned reads
-    /// take no pipe. Every other kind is admitted. An admitted descriptor is set to wait again, so the reads the
-    /// reader makes through it are the reads an owner's reader makes.
+    /// `admitted` returns an error naming `named` when the opened descriptor's metadata identifies a FIFO. It
+    /// admits a descriptor of every other kind and clears `O_NONBLOCK` on it.
     fn admitted(path: &Path, named: &str, flags: &[libc::c_int]) -> Result<Option<File>, String> {
         let open = |flags: &libc::c_int| {
             OpenOptions::new()
