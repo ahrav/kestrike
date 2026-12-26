@@ -71,6 +71,7 @@ impl Locked<'_> {
     /// - `receipt: <path>: a receipt that does not exist yet needs a directory whose file system makes a file with
     ///   no name (O_TMPFILE): <error>; create the file first, which the run then opens and empties, or name a
     ///   directory of another file system` when creating the unnamed file fails with `EOPNOTSUPP` or `EISDIR`.
+    /// - `<path> has no room for a first line: <error>` when [`room`] returns an error for a regular file.
     /// - `receipt: publishing <path>: <error>` when the link at the receipt name fails with an error other than
     ///   `EEXIST`.
     pub fn open_receipt(&self, path: &Path, inputs: &InForce) -> Result<Receipt, String> {
