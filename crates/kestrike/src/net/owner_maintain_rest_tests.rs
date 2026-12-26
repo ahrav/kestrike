@@ -1,22 +1,32 @@
-//! An expiry inside the maintenance stage's rest.
+//! The maintenance stage's rest: an expiry that waits it out, and the follower's wake that ends it.
 //!
 //! The maintenance stage rests `MAINTAIN_REST_US` microseconds of turn time after the storage
 //! reported no more work. A successful owner-forwarded invalidation clears the rest deadline, which
 //! `owner_tests::the_turn_runs_funded_maintenance_and_rests_when_the_storage_is_done` checks. Changes the owner
 //! does not forward, an expiry among them, wait out the rest; lookups refuse an object from its deadline on.
 //!
-//! The test starts an owner whose `maintain_work` is the storage's `maintain_minimum()` over a storage with one
+//! The expiry test starts an owner whose `maintain_work` is the storage's `maintain_minimum()` over a storage with one
 //! published object, lets the object expire inside a rest and reads it with a GET: the GET is refused, the turns
 //! that serve it make no maintenance call, and a lookup after them still answers `Expired`.
+//!
+//! The wake test turns one scene of a wire PUT in three arms. A fill's departed record stays until a maintenance
+//! call finds no follower observing it, and the call of the fill's last turn finds a parked GET still observing.
+//! The wake visit that observes the fill as ended and takes the last follower the owner parked on it out of the
+//! parked table clears the rest deadline, so the call of the wake's own turn frees the record.
+
+use std::cell::Cell;
 
 use super::fetch::{Outcome, Releases};
-use super::frame::Status;
+use super::frame::{Kind, Status};
 use super::link::{Faults, LinkEnd, network};
-use super::owner::{Bundle, Keys, Owner, OwnerConfig};
+use super::owner::{Bundle, Keys, MAINTAIN_REST_US, Owner, OwnerConfig};
 use super::owner_tests::{
     Mux, OWNER, PRINCIPALS, TestOwner, client, drive, entries, key, open, payload, pool,
 };
 use super::packet::PacketPool;
+use super::parked::End;
+use super::put_tests::{Scene, cancel, error, ready_upload, request, rested, scene};
+use crate::index::ShardIndex;
 use crate::storage::owner_fixture::{
     Device, SimControl, TestPlatform, arena, publish_until, set_clock, storage,
 };
@@ -163,5 +173,140 @@ fn a_get_of_an_object_that_expired_inside_the_rest_is_refused_without_a_maintena
         looked_up,
         Err(LookupError::Expired),
         "the object is still held and refused as Expired"
+    );
+}
+
+/// The key [`ready_upload`] uploads.
+const UPLOADED: u8 = 5;
+
+// A BEGIN received two turns behind a fill's last turn lies inside the rest that turn's call set.
+const _: () = assert!(2 * TURN_US < MAINTAIN_REST_US);
+
+/// What an arm of [`fill_ends`] reads behind its fill's last turn.
+#[derive(Debug, PartialEq)]
+struct Observed {
+    /// Maintenance calls of the next turn, which wakes the follower where a GET is parked.
+    calls: u64,
+    /// How that turn's visit took the parked GET out of the table, where one was parked.
+    left: Option<End>,
+    /// Whether the fill's record reads free at that turn's end.
+    freed: bool,
+    /// The answer to a BEGIN of the key that the owner receives one turn later.
+    begin: (Kind, Option<Status>),
+}
+
+/// One scene of a wire PUT whose fill ends while the maintenance stage rests. Peer 1's upload reaches READY, and
+/// where `followed` one GET of its key from peer 0 parks behind it. The fill then publishes its one fragment where
+/// `publishes`, and otherwise ends by its uploader's CANCEL. The fill's last turn releases the PUT, which ends the
+/// rest, and its maintenance call finds no more work and rests again: that call frees an unfollowed fill's record
+/// and keeps a followed one, which the parked GET still observes. The next turn takes the follower out, and a
+/// BEGIN of the key arrives one turn later. The scene's audit holds every turn to one maintenance call at most.
+fn fill_ends(followed: bool, publishes: bool) -> Observed {
+    let mut observed = None;
+    scene(&PRINCIPALS, |mut scene| {
+        let counted = Cell::new(scene.owner.report().maintained);
+        scene.audit = Some(Box::new(move |owner| {
+            let made = owner.report().maintained - counted.replace(owner.report().maintained);
+            assert!(made <= 1, "a turn made {made} maintenance calls");
+        }));
+        // The upload's fill takes the first record of the storage's one fill table.
+        let record = |scene: &Scene<'_, '_>| scene.storage.fill_row(ShardIndex(0), 0).record;
+        let free = record(&scene);
+        let object = payload(100, 73);
+        let (at, serial) = ready_upload(&mut scene, &object);
+        assert_ne!(record(&scene), free, "the upload's fill holds the record");
+        if followed {
+            let get = scene.get(0, request(1, 1), UPLOADED);
+            scene.inject(0, &get);
+            scene.turns(1);
+            assert_eq!(scene.owner.parked_count(), 1, "the GET parked");
+        }
+        rested(&mut scene);
+        if publishes {
+            let (header, body) = scene.fragment(at, serial, &object, 0);
+            scene.inject_edited(1, &header, &body, |_| {});
+        } else {
+            let stop = scene.frame(1, Kind::PutCancel, at, UPLOADED, cancel(serial));
+            scene.inject(1, &stop);
+        }
+        // The fill's last turn is the CANCEL's own, or the turn behind the fragment's, where its write's end publishes.
+        scene.turns(1 + u64::from(publishes));
+        assert_eq!(
+            scene.owner.maintain_rest_until_us(),
+            Some((scene.turn - 1) * TURN_US + MAINTAIN_REST_US),
+            "the fill's last turn made its maintenance call, which found no more work"
+        );
+        assert_eq!(
+            (record(&scene) == free, scene.owner.parked_count()),
+            (!followed, u32::from(followed)),
+            "that call frees an unfollowed fill's record and keeps the record a parked GET observes"
+        );
+        let ended = scene.owner.report().maintained;
+        scene.turns(1);
+        assert_eq!(
+            scene.owner.parked_count(),
+            0,
+            "the next turn takes the follower out"
+        );
+        let (calls, freed) = (
+            scene.owner.report().maintained - ended,
+            record(&scene) == free,
+        );
+        let left = scene.owner.parked_view().ends.last().map(|(_, end)| *end);
+        // The upload's own answers leave the link ahead of the BEGIN's.
+        scene.replies(1);
+        let begin = scene.frame(1, Kind::PutBegin, request(2, 1), UPLOADED, |_| {});
+        scene.inject(1, &begin);
+        scene.turns(1);
+        let answers = scene.replies(1);
+        assert_eq!(answers.len(), 1, "{answers:?}");
+        observed = Some(Observed {
+            calls,
+            left,
+            freed,
+            begin: (answers[0].kind, error(&answers[0])),
+        });
+    });
+    observed.expect("the scene ran")
+}
+
+/// The wake visit that observes a fill as ended and takes the last follower the owner parked on it clears the rest
+/// deadline, so that turn's own maintenance call frees the fill's departed record. With no GET parked, the turn
+/// behind a cancelled fill makes no call, its record already free, and a BEGIN of the key is admitted. With one
+/// GET parked, the turn of its wake makes one call and frees the record: behind a fill that ended by its uploader's
+/// CANCEL, where the visit ends the GET with the fill's `Missing`, and behind a fill that published, where the
+/// visit acquires the read. A record left through the rest refuses the BEGIN `InProgress` behind the cancelled
+/// fill. Behind the published fill the BEGIN is admitted either way, since a publication revokes its record's
+/// association.
+#[test]
+fn the_wake_that_takes_an_ended_fills_last_follower_ends_the_maintenance_rest() {
+    let admitted = (Kind::PutAuthority, None);
+    assert_eq!(
+        [
+            fill_ends(false, false),
+            fill_ends(true, false),
+            fill_ends(true, true)
+        ],
+        [
+            Observed {
+                calls: 0,
+                left: None,
+                freed: true,
+                begin: admitted
+            },
+            Observed {
+                calls: 1,
+                left: Some(End::Ended(Status::Missing)),
+                freed: true,
+                begin: admitted
+            },
+            Observed {
+                calls: 1,
+                left: Some(End::Woke),
+                freed: true,
+                begin: admitted
+            },
+        ],
+        "an unfollowed cancelled fill, a followed cancelled fill and a followed published fill"
     );
 }

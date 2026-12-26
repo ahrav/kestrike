@@ -8544,8 +8544,8 @@ fn resting() -> (Storage<TestPlatform>, OwnerConfig) {
     (storage, config)
 }
 
-/// Turns until the maintenance stage rests.
-fn rested(scene: &mut Scene<'_, '_>) {
+/// Turns until the maintenance stage rests through the scene's next two turns.
+pub(super) fn rested(scene: &mut Scene<'_, '_>) {
     for _ in 0..400 {
         if scene
             .owner
