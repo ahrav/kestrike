@@ -7,7 +7,7 @@ use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Wrap};
 
 use crate::state::App;
-use crate::tui::text::{clip_left, fit, width};
+use crate::tui::text::{clip_left, fit, prefix, width};
 use crate::tui::theme::Theme;
 
 /// Marks the selected row of a table, so the selection shows without
@@ -93,6 +93,29 @@ pub(super) fn fill(
         shown += 1;
     }
     shown
+}
+
+/// The longest head of `text` that, with `…` behind it, takes at most `room`
+/// rows of a paragraph word-wrapped to `width` columns; `None` where the
+/// mark alone takes more. The cut stands between grapheme clusters. A head
+/// that grows by a column never takes fewer rows, so the longest that fits
+/// is found by halving.
+pub(super) fn head(text: &str, room: usize, width: usize) -> Option<String> {
+    let cut = |columns: usize| format!("{}…", prefix(text, columns));
+    let fits = |columns: usize| rows(&Line::from(cut(columns)), width) <= room;
+    if !fits(0) {
+        return None;
+    }
+    let (mut kept, mut over) = (0, self::width(text));
+    while kept < over {
+        let middle = kept + (over - kept).div_ceil(2);
+        if fits(middle) {
+            kept = middle;
+        } else {
+            over = middle - 1;
+        }
+    }
+    Some(cut(kept))
 }
 
 /// `lines` kept within `height` rows of `width` columns. When they take

@@ -5,7 +5,9 @@ use ratatui::layout::{Constraint, Rect};
 use ratatui::text::{Line, Text};
 use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, TableState, Wrap};
 
-use super::panes::{SELECTED, bound, fill, selection, table_rows, window_note};
+use super::panes::{
+    SELECTED, bound, fill, head, rows, rows_of, selection, table_rows, window_note,
+};
 use crate::state::{App, Derived, Tab};
 use crate::tui::theme::Theme;
 
@@ -61,6 +63,9 @@ pub(super) fn signal_table(
     );
 }
 
+/// What the detail pane ends in where it cannot hold a signal whole.
+const MORE: &str = "more in `campaign-monitor check --json`";
+
 pub(super) fn signals(
     frame: &mut Frame,
     list: Rect,
@@ -93,36 +98,48 @@ pub(super) fn signals(
                 ))
                 .style(t.muted),
                 Line::from(""),
-                Line::from(signal.detail.clone()),
             ];
-            if !signal.subjects.is_empty() {
-                lines.push(Line::from(""));
-                lines.push(
-                    Line::from(format!("subjects ({}):", signal.subjects.len())).style(t.heading),
+            let detail = Line::from(signal.detail.clone());
+            let room = height.saturating_sub(rows_of(&lines, width));
+            if rows(&detail, width) > room {
+                // The detail is one paragraph, and `bound` drops a line
+                // whole: the pane would hold the notice under blank rows
+                // and none of the sentence. Its head takes the rows the
+                // notice leaves.
+                let notice = Line::from(MORE).style(t.muted);
+                let kept = head(
+                    &signal.detail,
+                    room.saturating_sub(rows(&notice, width)),
+                    width,
                 );
-                let total = signal.subjects.len();
-                let blocks = signal
-                    .subjects
-                    .iter()
-                    .map(|subject| vec![Line::from(format!("  {subject}"))]);
-                let shown = fill(&mut lines, blocks, total, height, width);
-                if shown < total {
+                lines.extend(kept.map(Line::from));
+                lines.push(notice);
+            } else {
+                lines.push(detail);
+                if !signal.subjects.is_empty() {
+                    lines.push(Line::from(""));
                     lines.push(
-                        Line::from(format!(
-                            "  {} more; `campaign-monitor check --json` lists all",
-                            total - shown
-                        ))
-                        .style(t.muted),
+                        Line::from(format!("subjects ({}):", signal.subjects.len()))
+                            .style(t.heading),
                     );
+                    let total = signal.subjects.len();
+                    let blocks = signal
+                        .subjects
+                        .iter()
+                        .map(|subject| vec![Line::from(format!("  {subject}"))]);
+                    let shown = fill(&mut lines, blocks, total, height, width);
+                    if shown < total {
+                        lines.push(
+                            Line::from(format!(
+                                "  {} more; `campaign-monitor check --json` lists all",
+                                total - shown
+                            ))
+                            .style(t.muted),
+                        );
+                    }
                 }
             }
-            Text::from(bound(
-                lines,
-                height,
-                width,
-                "more in `campaign-monitor check --json`",
-                t,
-            ))
+            Text::from(bound(lines, height, width, MORE, t))
         }
         None => Text::from("no signals"),
     };

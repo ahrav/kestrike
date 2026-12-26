@@ -830,6 +830,50 @@ fn detail_panes_count_the_attempts_subjects_and_findings_they_cannot_show() {
     }
 }
 
+/// The inner rows of the pane whose top border holds `title`.
+fn pane<'a>(shown: &'a str, title: &str) -> Vec<&'a str> {
+    shown
+        .lines()
+        .skip_while(|line| !line.contains(title))
+        .skip(1)
+        .take_while(|line| !line.starts_with('└'))
+        .collect()
+}
+
+/// At 80x24 the Signals detail pane holds seven rows of 78 columns. A
+/// failure group's detail takes five behind the three rows of its heading,
+/// so the pane cannot hold it: its head takes the three rows above the
+/// notice. A pane that drops the detail whole holds the notice under blank
+/// rows and none of the sentence.
+#[test]
+fn a_signal_detail_longer_than_its_pane_stands_as_its_head_above_the_notice() {
+    let mut app = app(vec![job(0, "get", "violation")], findings());
+    app.tab = Tab::Signals;
+    let row = app
+        .signals()
+        .iter()
+        .position(|signal| signal.detector == "failure-group")
+        .unwrap();
+    app.selections[Tab::Signals.index()] = row;
+    let detail = app.signals()[row].detail.clone();
+    let shown = screen(&app, 80, 24);
+    let rows = pane(&shown, " detail ");
+    assert_eq!(rows.len(), 7, "{shown}");
+    assert!(rows[3].contains(&detail[..70]), "{shown}");
+    assert!(
+        rows[5].trim_end_matches(['│', ' ']).ends_with('…'),
+        "{shown}"
+    );
+    assert!(
+        rows[6].contains("more in `campaign-monitor check --json`"),
+        "{shown}"
+    );
+    let shown = screen(&app, 120, 40);
+    let whole = pane(&shown, " detail ").concat();
+    assert!(whole.contains("<text>`."), "{shown}");
+    assert!(!whole.contains('…'), "{shown}");
+}
+
 #[test]
 fn the_minimum_size_overview_keeps_whole_fact_counts() {
     let mut jobs: Vec<Value> = (0..12).map(|n| job(n, "get", "pass")).collect();
