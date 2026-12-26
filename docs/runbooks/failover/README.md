@@ -955,7 +955,7 @@ systemctl show -p InvocationID --value kestrike-reconciler &&
   new=$(sudo -u {reconciler_user} mktemp -- {directory_file}.new.XXXXXXXX) &&
   sudo -u {reconciler_user} sh -c 'jq -f "$2" -- "$1" > "$3" 2> /dev/null' sh {directory_file} {directory_edit} "$new" &&
   echo "prepared $new"
-# 4. The check, its standard error in a new file of the operator's own. Go on only behind exit 0 and a first line of this step's edit alone; for a unit stopped on exit 2 over a directory file that fails a check, behind exit 2, a count of 1 and the "uncompared" line that names that file and the journal's error, run this part again with --uncompared and go on behind its exit 0.
+# 4. The check, its standard error in a new file of the operator's own. Go on only behind exit 0 and a first line that names this step's edit alone ahead of the count of listed hosts; for a unit stopped on exit 2 over a directory file that fails a check, behind exit 2, a count of 1 and the "uncompared" line that names that file and the journal's error, run this part again with --uncompared and go on behind its exit 0.
 refusal=$(mktemp) &&
   checked=$(sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler check --config {config} --candidate "$new" 2> "$refusal")
 echo "exit $? candidate lines $(grep -c '^kestrike-reconciler: candidate ' -- "$refusal")"

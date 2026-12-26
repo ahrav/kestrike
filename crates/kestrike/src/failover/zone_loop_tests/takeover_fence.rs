@@ -2983,6 +2983,7 @@ fn an_unrecorded_instance_listed_beside_the_owner_s_alarms_foreign_ahead_of_its_
 
 #[test]
 fn a_marked_predecessor_that_lists_beside_a_wide_record_alarms_fence_and_takes_no_detach() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     let (mut cell, owner) = fenced_cell();
     let standby = cell.shard(1).standby;
     cell.lose(owner.get());

@@ -185,6 +185,7 @@ pub const UNWINDOWED: &str =
 /// The fault of an incarnation whose store lane came from its start with a job outstanding: the duties are
 /// built over an idle lane alone.
 pub const OUTSTANDING: &str = "incarnation: the store lane started with a job outstanding";
+pub const UNCOMPOSED: &str = "next start: a request intake with no composition";
 
 /// The run an incarnation publishes as, and the link it publishes to.
 pub struct Announce<'l> {
@@ -1003,7 +1004,9 @@ pub struct Serving {
     pub capture: Option<(CaptureConfig, EngineBudget)>,
     /// The cap of a roll at the tenure's bound (`Duties::rolling`). A roll starts only under a capture policy, so
     /// without `capture` this cap ends no tenure.
-    pub roll: Option<Deadline>,
+    ///
+    /// The tuple stores the roll cap and the `least_us` of `Duties::rolling` in microseconds.
+    pub roll: Option<(Deadline, u64)>,
     /// The key planned requests are sealed under and the cap of each requested exit (`Duties::requesting`). A
     /// request drains only under a capture policy: without `capture` an accepted request resumes before any
     /// drain stage.
@@ -1015,6 +1018,9 @@ pub struct Serving {
     /// ending status either: a park behind such a tenure publishes the `Starting` status as parked, with the
     /// exit's label and no entry or target.
     pub status_us: Option<u64>,
+    /// The duties run the start admission of each planned same-host restart under `next_start`
+    /// (`Duties::composing`). A request intake requires `next_start`.
+    pub next_start: Option<Box<dyn super::duties::Composes>>,
 }
 
 /// A started lane and the duties built over it, in the two places their caller keeps outside the build's unwind
@@ -1033,20 +1039,25 @@ fn unserved(
     bounds: &Bounds,
     mut engine: EngineBudget,
     arena: bool,
-) -> Option<Exit> {
+) -> Result<usize, Exit> {
     if serving.periods.within(bounds).is_err() {
-        return Some(Exit::Fault(UNWINDOWED.to_owned()));
+        return Err(Exit::Fault(UNWINDOWED.to_owned()));
     }
     if let Err(refused) = serving.bounds.admitted() {
-        return Some(Exit::Fault(format!("suffix {refused:?}")));
+        return Err(Exit::Fault(format!("suffix {refused:?}")));
+    }
+    if serving.next_start.is_none() && serving.requests.is_some() {
+        return Err(Exit::Fault(UNCOMPOSED.to_owned()));
     }
     let Some((config, headroom)) = serving.capture else {
-        return CaptureRefusal::of_arena(arena).map(uncaptured);
+        return CaptureRefusal::of_arena(arena).map_or(Ok(0), |refused| Err(uncaptured(refused)));
     };
-    match CapturePolicy::new(config, 0, &mut engine) {
-        Ok(policy) => CaptureRefusal::of(&policy, headroom, arena).map(uncaptured),
-        Err(refused) => Some(uncaptured(refused)),
-    }
+    let ahead = engine.used();
+    let policy = CapturePolicy::new(config, 0, &mut engine).map_err(uncaptured)?;
+    let refused = CaptureRefusal::of(&policy, headroom, arena);
+    refused.map_or(Ok(engine.used().saturating_sub(ahead)), |refused| {
+        Err(uncaptured(refused))
+    })
 }
 
 fn uncaptured(refused: impl fmt::Debug) -> Exit {
@@ -1083,6 +1094,7 @@ where
         roll,
         requests,
         status_us,
+        next_start,
     } = serving;
     let duties = built.insert(Duties::over(
         gates, started, records, plane, bounds, periods,
@@ -1095,11 +1107,14 @@ where
         duties.set_capturing(policy, headroom).map_err(uncaptured)?;
         *budget = charged;
     }
-    if let Some(deadline) = roll {
-        duties.set_rolling(deadline);
+    if let Some((deadline, least_us)) = roll {
+        duties.set_rolling(deadline, least_us);
     }
     if let Some((key, deadline)) = requests {
         duties.set_requesting(key, deadline);
+    }
+    if let Some(next) = next_start {
+        duties.set_composing(next);
     }
     if let Some(status_us) = status_us {
         duties.set_linked(Linked {
@@ -1595,7 +1610,8 @@ where
         // no store request is issued and nothing connects; the refused open's line is offered and its caller
         // told at the common end, and the client and the transport return.
         let arena = attachment.storage.has_sequence_arena();
-        if let Some(fault) = unserved(&serving, &inputs.bounds(), *budget, arena) {
+        let side = unserved(&serving, &inputs.bounds(), *budget, arena);
+        if let Err(fault) = side.clone() {
             // No phase takes the serving clock of periods that were refused, and none builds a fencer over the
             // device's connect: the clock and then the connect, never called, drop here through `discarded`,
             // each inside an unwind boundary of its own, beside the uncalled step, and an unwind of any of the
@@ -1770,9 +1786,18 @@ where
             }
             at
         };
+        let mut stated = budget.stating(side.unwrap_or(0));
         let brought = bring_up(
-            gate, *tenure, attachment, endpoint, budget, None, rising, handover,
+            gate,
+            *tenure,
+            attachment,
+            endpoint,
+            &mut stated,
+            None,
+            rising,
+            handover,
         );
+        *budget = stated.stating(0);
         let owner = match brought {
             Ok(owner) => owner,
             Err(unbrought) => {

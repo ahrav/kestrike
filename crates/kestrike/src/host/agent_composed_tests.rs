@@ -26,7 +26,7 @@ use super::link::{Inbound, Link, Status};
 use super::recover::{Recovery, Role, Signals, role, stand_by};
 use super::recover_tests::{Identity, restarted_over};
 use super::serve::loop_tests::{
-    CLIENT_END, OWNER_END, Rounds, Stage, TestOwner, staged_by, staged_over,
+    CLIENT_END, OWNER_END, ROUND_US, Rounds, Stage, TestOwner, staged_by, staged_over,
 };
 use super::serve::tests::warm_volume_certified;
 use super::{Exit, HostGate};
@@ -48,6 +48,8 @@ use crate::failover::sim::host;
 use crate::failover::takeover::tests::{
     c_host, c_pair, fence_owner, holder_of, instance_of, stored_c,
 };
+use crate::failover::withhold::W_US;
+use crate::net::ownership::ActivatedEpoch;
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
 use crate::storage::EngineBudget;
 use crate::storage::ServingClock;
@@ -223,7 +225,16 @@ fn linked_duties<'w>(
     records: Records<'w>,
     link: &'w Link,
 ) -> Duties<'w, Shared, MemLog, TestPlatform> {
-    let client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
+    linked_duties_over(stage, stage.store.clone(), records, link)
+}
+
+fn linked_duties_over<'w, S: Store>(
+    stage: &Stage<'w>,
+    store: S,
+    records: Records<'w>,
+    link: &'w Link,
+) -> Duties<'w, S, MemLog, TestPlatform> {
+    let client = Client::open(store, MemLog::default()).unwrap();
     Duties::new(
         (
             &HostGate::qualified(),
@@ -817,6 +828,183 @@ fn the_control_whose_preempt_misses_the_predecessor_fails_the_isolation_case() {
     assert!(
         !served_by_both(&isolated).is_empty(),
         "the control serves an object from both tenures after the preempt"
+    );
+}
+
+#[derive(Clone)]
+struct Failing {
+    store: Shared,
+    reads_fail: Rc<Cell<bool>>,
+}
+
+impl Store for Failing {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        match self.reads_fail.get() {
+            true => Err(Unavailable),
+            false => self.store.read(key),
+        }
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> StoreOutcome {
+        self.store.write(key, write)
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.store.namespace()
+    }
+}
+
+const DISPLACED_READ_US: u64 = 12_000_000;
+
+struct Displaced {
+    exit: Exit,
+    named: (Host, Option<Host>),
+    gets: Vec<(u64, Fetched, usize)>,
+}
+
+fn displaced_with_failing_store_reads() -> Displaced {
+    let volume = warm_volume_certified(0);
+    let store = volume.0.clone();
+    staged_over(volume, |mut stage| {
+        let (mut owner, mut standby) = agents(&store);
+        let reads_fail = Rc::new(Cell::new(false));
+        let failing = Failing {
+            store: stage.store.clone(),
+            reads_fail: Rc::clone(&reads_fail),
+        };
+        let mut duties = linked_duties_over(&stage, failing, records(), owner.link);
+        let apart = registry();
+        {
+            let (table, mut copy) = (stage.registry.borrow(), apart.borrow_mut());
+            copy.entries = table.entries.clone();
+            copy.rtype = table.rtype;
+        }
+        let media = stage.media.clone();
+        let turns = Cell::new(0);
+        let taken_at = Cell::new(None::<u64>);
+        let mut serving = None::<Status>;
+        let mut to_owner = Vec::<Vec<u8>>::new();
+        let gets = RefCell::new(Vec::<(u64, Fetched, usize)>::new());
+        let pending = RefCell::new(None::<(u64, RequestId, Vec<u8>)>);
+        let (served, _) = stage.serve_until(
+            |rounds, turn, stop| {
+                let Some(taken) = taken_at.get() else {
+                    return;
+                };
+                if turn % 30 == 0 {
+                    rounds.skip.set(rounds.skip.get() + 400 * H);
+                }
+                let now = turn * ROUND_US + rounds.skip.get();
+                let mut pending = pending.borrow_mut();
+                if let Some((sent, id, bytes)) = pending.as_mut()
+                    && let Some(outcome) = rounds.fetched(*id, bytes)
+                {
+                    gets.borrow_mut()
+                        .push((*sent - taken, outcome, bytes.len()));
+                    *pending = None;
+                }
+                if now >= taken + DISPLACED_READ_US {
+                    if pending.is_none() {
+                        stop.store(true, Ordering::Release);
+                    }
+                } else if pending.is_none()
+                    && let Ok(id) = rounds.try_get(1)
+                {
+                    *pending = Some((now, id, Vec::new()));
+                }
+            },
+            |a: &mut TestOwner<'_>, now| {
+                turns.set(turns.get() + 1);
+                let exit = duties.turn(a, now);
+                let Some(status) = serving else {
+                    exchange(&mut owner, &mut standby, now, turns.get() > 20);
+                    if standby.nominations.get() > 0 {
+                        fence_owner(&store);
+                        let taken = succeed(&store, &media, &apart, &mut standby);
+                        assert_eq!(taken.exit, Exit::Stopped, "C took over");
+                        reads_fail.set(true);
+                        let record = shard_now(&store);
+                        let epoch = ActivatedEpoch::new(2 * record.attempts).unwrap();
+                        serving = Some(Status {
+                            tenure: Some((record.generation, epoch)),
+                            report_age_us: Some(0),
+                            read_age_us: Some(0),
+                            ..Status::idle(shard(), volume_id(), run(3), Phase::Serving)
+                        });
+                        taken_at.set(Some(now));
+                    }
+                    return exit;
+                };
+                let statuses: Vec<Status> = owner.link.status.take().into_iter().collect();
+                let out = owner.agent.turn(
+                    now,
+                    Inputs {
+                        statuses: &statuses,
+                        heartbeats: &slices(&to_owner),
+                        clock: clock(now),
+                        ..Inputs::NONE
+                    },
+                );
+                for (_, message) in &out.messages {
+                    assert!(owner.link.inbox.deliver(*message));
+                }
+                let at = standby.now.get().max(now);
+                standby.now.set(at);
+                let records = [shard_now(&store)];
+                let placement = placement();
+                let turned = standby.agent.turn(
+                    at,
+                    Inputs {
+                        statuses: &[status],
+                        heartbeats: &slices(&beats_to(&out, c_host())),
+                        sync: Some(Synced {
+                            records: &records,
+                            placement: &placement,
+                        }),
+                        clock: clock(at),
+                        ..Inputs::NONE
+                    },
+                );
+                to_owner = beats_to(&turned, a_host());
+                exit
+            },
+        );
+        let record = shard_now(&store);
+        Displaced {
+            exit: served.exit,
+            named: (record.owner, record.standby),
+            gets: gets.into_inner(),
+        }
+    })
+}
+
+#[test]
+fn a_displaced_owner_that_no_record_names_answers_misses_once_its_read_is_older_than_the_withhold()
+{
+    let row = displaced_with_failing_store_reads();
+    assert_eq!(row.exit, Exit::Stopped);
+    assert_eq!(row.named, (c_host(), None), "the record names A nowhere");
+    let bytes = |from: u64, to: u64| {
+        let sent = (row.gets.iter()).filter(|(sent, ..)| (from..to).contains(sent));
+        sent.filter(|(_, outcome, bytes)| *outcome == Fetched::Complete && *bytes > 0)
+            .count()
+    };
+    assert!(
+        bytes(W_US / 2, W_US) > 0,
+        "A serves its hits behind the takeover"
+    );
+    let later: Vec<_> = (row.gets.iter())
+        .filter(|(sent, ..)| *sent >= W_US)
+        .collect();
+    assert!(
+        (later.iter()).all(|(_, outcome, bytes)| {
+            *bytes == 0 && matches!(outcome, Fetched::Missing | Fetched::Failed(_))
+        }),
+        "each GET sent the withhold's age behind the takeover hands out no byte: {later:?}"
+    );
+    assert!(
+        !later.is_empty(),
+        "GETs sent behind that age had their outcome"
     );
 }
 

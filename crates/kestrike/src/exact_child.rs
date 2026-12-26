@@ -117,6 +117,19 @@ impl ExactChild {
     }
 }
 
+pub(crate) fn default_action(signal: libc::c_int) {
+    let open = crate::net::serving::only(signal);
+    // SAFETY: `SIG_DFL` selects the kernel's default action for `signal` alone, `open` is an initialized set,
+    // and a null old mask is valid.
+    unsafe {
+        assert_ne!(libc::signal(signal, libc::SIG_DFL), libc::SIG_ERR);
+        assert_eq!(
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut()),
+            0
+        );
+    }
+}
+
 /// `on_standard_error` restores descriptor 2 before returning `body`'s value or panic payload, so subsequent writes to
 /// descriptor 2 reach the original standard error. The saved copy is close-on-exec and released on every path; a failed
 /// swap or restore makes `on_standard_error` panic. The caller must reserve descriptor 2 for the redirection because
