@@ -80,12 +80,6 @@ fn spelled(held: &File, entry: &Metadata) -> Option<PathBuf> {
     ((named.dev(), named.ino()) == (entry.dev(), entry.ino())).then_some(spelled)
 }
 
-/// A reason in the reader's own words for a sibling file it does not read, where no system
-/// call gave one.
-fn worded(reason: &str) -> io::Error {
-    io::Error::other(reason)
-}
-
 /// The package's descriptor anchors the containment check to the directory opened at `under`, and
 /// the kernel spells both paths. A package the caller spells otherwise than the kernel does, as
 /// in a case-folding directory, therefore contains its includes. If another directory replaces
@@ -104,17 +98,21 @@ fn included(path: &Path, under: &Path, step: impl FnOnce()) -> io::Result<File> 
     step();
     let entry = held.metadata()?;
     if !entry.is_file() {
-        return Err(worded("the entry is no regular file"));
+        return Err(io::Error::other("the entry is no regular file"));
     }
     if entry.nlink() == 0 {
-        return Err(worded("the entry has no link left"));
+        return Err(io::Error::other("the entry has no link left"));
     }
-    let resolved = spelled(&held, &entry)
-        .ok_or_else(|| worded("the resolved name names another entry than the one held"))?;
-    let spelling = spelled(&package, &package.metadata()?)
-        .ok_or_else(|| worded("the package's name no longer names the directory held for it"))?;
+    let resolved = spelled(&held, &entry).ok_or_else(|| {
+        io::Error::other("the resolved name names another entry than the one held")
+    })?;
+    let spelling = spelled(&package, &package.metadata()?).ok_or_else(|| {
+        io::Error::other("the package's name no longer names the directory held for it")
+    })?;
     if !resolved.starts_with(spelling) {
-        return Err(worded("the file resolves outside the package of its root"));
+        return Err(io::Error::other(
+            "the file resolves outside the package of its root",
+        ));
     }
     // Dropping `package` frees a descriptor slot for `readable`.
     drop(package);
@@ -125,7 +123,9 @@ fn included(path: &Path, under: &Path, step: impl FnOnce()) -> io::Result<File> 
 fn included(path: &Path, under: &Path, step: impl FnOnce()) -> io::Result<File> {
     let resolved = path.canonicalize()?;
     if !resolved.starts_with(under.canonicalize()?) {
-        return Err(worded("the file resolves outside the package of its root"));
+        return Err(io::Error::other(
+            "the file resolves outside the package of its root",
+        ));
     }
     let file = File::options()
         .read(true)
@@ -167,9 +167,9 @@ pub(super) fn sibling_with(
 pub(super) fn sibling_text(mut file: File, read: &mut u64) -> io::Result<String> {
     let entry = file.metadata()?;
     if !entry.is_file() {
-        return Err(worded("the entry is no regular file"));
+        return Err(io::Error::other("the entry is no regular file"));
     }
-    let over = || worded(&format!("the file holds more than {LIMIT} bytes"));
+    let over = || io::Error::other(format!("the file holds more than {LIMIT} bytes"));
     if entry.len() > LIMIT {
         return Err(over());
     }
@@ -182,7 +182,7 @@ pub(super) fn sibling_text(mut file: File, read: &mut u64) -> io::Result<String>
         return Err(over());
     }
     let text = std::str::from_utf8(&bytes);
-    let text = text.map_err(|_| worded("the file holds bytes outside UTF-8"))?;
+    let text = text.map_err(|_| io::Error::other("the file holds bytes outside UTF-8"))?;
     Ok(text.strip_prefix(MARK).unwrap_or(text).to_owned())
 }
 
