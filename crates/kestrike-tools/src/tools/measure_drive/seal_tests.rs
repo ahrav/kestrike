@@ -82,7 +82,13 @@ fn scan(text: &str) -> Result<(), String> {
         }
         _ => "",
     };
-    let before = |at: usize| at.checked_sub(1).map_or("", word);
+    // The word directly ahead of entry `at`, where it stands in that entry's own group, and no
+    // word where it does not: the table holds no entry for a closing bracket, so the entry ahead
+    // of a group's first is the group and the one ahead of a group's follower is the group's last.
+    let ahead = |at: usize| {
+        let joined = |ahead: &usize| entries[*ahead].group() == entries[at].group();
+        at.checked_sub(1).filter(joined).map_or("", word)
+    };
     let stems: Vec<&str> = DRIVER.map(|name| name.trim_end_matches(".rs")).to_vec();
     let binds = |at: usize| {
         let name = word(at);
@@ -91,14 +97,14 @@ fn scan(text: &str) -> Result<(), String> {
         }
         // The segment the import names, which stands ahead of `as` where the import renames it,
         // and the name that segment stands under: the one ahead of its `::` or of its braces.
-        let segment = if before(at) == "as" { at - 2 } else { at };
+        let segment = if ahead(at) == "as" { at - 2 } else { at };
         let group = entries[segment].group();
-        let under = match before(segment) {
+        let under = match ahead(segment) {
             "::" => segment.checked_sub(2),
             _ => group.and_then(|open| open.checked_sub(2)),
         };
         // The name the segment stands under, where that name opens the path.
-        let root = under.filter(|root| before(*root) != "::").map(word);
+        let root = under.filter(|root| ahead(*root) != "::").map(word);
         let module = match (word(segment), root) {
             ("self", _) => group.is_some(),
             (module, Some("std" | "core")) => MODULES.contains(&module),
@@ -126,7 +132,7 @@ fn scan(text: &str) -> Result<(), String> {
         let name = word(at);
         if !ident(at) {
             let named = at > 0 && ident(at - 1) && entries[at - 1].group() == entry.group();
-            if name == "::" && !(named && !KEYWORDS.contains(&before(at))) {
+            if name == "::" && !(named && !KEYWORDS.contains(&ahead(at))) {
                 return refused("a path that opens with ::");
             }
             continue;
@@ -143,14 +149,10 @@ fn scan(text: &str) -> Result<(), String> {
         if name == "super" && word(at + 1) == "::" && !stems.contains(&word(at + 2)) {
             return refused("a path under super outside the driver's own files");
         }
-        let joined = |next: usize| entries.get(next).map(Entry::group) == Some(entry.group());
+        let joined = entries.get(at + 1).map(Entry::group) == Some(entry.group());
         // A `.` or a `::` ahead of the name continues a path only where it stands in the name's
-        // own group: the table holds no entry for a closing bracket.
-        let ahead = at
-            .checked_sub(1)
-            .filter(|ahead| joined(*ahead))
-            .map_or("", word);
-        let opens = joined(at + 1) && word(at + 1) == "::" && !matches!(ahead, "::" | ".");
+        // own group.
+        let opens = joined && word(at + 1) == "::" && !matches!(ahead(at), "::" | ".");
         let lower = name.starts_with(|first: char| !first.is_ascii_uppercase());
         let held = ROOTS.contains(&name) || PRIMITIVES.contains(&name) || imported.contains(&name);
         if opens && lower && !held {
