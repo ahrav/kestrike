@@ -196,7 +196,10 @@ fn each_record_the_store_would_refuse_is_refused_before_any_request() {
         least: 24,
     });
     let format = StoreError::Codec(CodecError::Version);
-    let single = creation(Reach::Instance);
+    let single = ShardRecord {
+        generation: record().generation,
+        ..creation(Reach::Instance)
+    };
     let ceiling = 7 * (1 << 19) - 1;
     let over = |entries| StoreError::Codec(CodecError::Coverage { entries, ceiling });
     let rows = [
