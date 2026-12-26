@@ -3909,10 +3909,12 @@ fn three_resends_around_a_fresh_fragment_keep_their_positions() {
                 scene.inject_edited(1, &header, &body, |_| {});
             }
             scene.polls(1);
+            // The owner's final comparison is the first conflicting resend. Flipping fragment 1 makes fragments 0 and 1 the two comparisons.
+            let expected = if flipped == Some(1) { 2 } else { 3 };
             assert_eq!(
                 resend_comparisons(),
-                compared + 3,
-                "the three resends were compared"
+                compared + expected,
+                "flipped {flipped:?}: each resend up to the first conflict was compared"
             );
             let replies = scene.replies(1);
             let errors: Vec<_> = replies.iter().filter_map(error).collect();
@@ -6527,8 +6529,8 @@ fn the_put_core_charges_exactly_the_bytes_it_allocates() {
     let wider = PutCore::charge(&config, (peers, slots), limits.fragments + 1).unwrap();
     assert_eq!(
         wider - charge,
-        config.puts as usize * 24,
-        "each lane holds 24 bytes of evidence per fragment"
+        config.puts as usize * 16,
+        "each lane holds a 16-byte digest per fragment"
     );
 }
 

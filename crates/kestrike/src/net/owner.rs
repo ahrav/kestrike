@@ -67,7 +67,7 @@ use super::namespace::{Operation, Route};
 use super::packet::{PacketLease, PacketPool};
 use super::parked::{Entry, FollowConfig, Parked, ParkedReport, joined_status};
 use super::permit::PutPermits;
-use super::put::{Departed, Put, PutConfig, PutCore, PutLimits, Verdict};
+use super::put::{Departed, Put, PutConfig, PutCore, PutLimits};
 use super::requests::{RequestId, RequestTable};
 use super::serve::{
     Asker, ChunkInput, FragmentDigest, GetOutcome, Manifest, Out, READ_ANSWER_US, ReadEnd,
@@ -3254,7 +3254,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         })
     }
 
-    /// The outcome of each present datagram of `group`, `None` for an absent one. `accept_data` completes authentication attempts for parsed frames before calling `compare_resends` or `take_data`.
+    /// The outcome of each present datagram of `group`, `None` for an absent one. `accept_data` completes the group's authentication attempts before it calls `take_data` for any admitted frame.
     #[inline(never)]
     fn accept_data(
         &mut self,
@@ -3327,37 +3327,20 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 checked[i] = Some(self.admit_put_data(verified));
             }
         }
-        let verdicts = self.compare_resends(&group, &checked);
         let mut outcomes = [None; DATA_GROUP];
         for (at, entry) in group.into_iter().enumerate() {
             if let (Some((lease, _)), Some(checked)) = (entry, checked[at]) {
                 outcomes[at] =
-                    Some(checked.and_then(|admitted| {
-                        self.take_data(admitted, lease, verdicts[at], now_us)
-                    }));
+                    Some(checked.and_then(|admitted| self.take_data(admitted, lease, now_us)));
             }
         }
         outcomes
     }
 
-    fn compare_resends(
-        &mut self,
-        group: &[Option<(PacketLease<'m>, Received)>; DATA_GROUP],
-        checked: &[Option<Result<AdmittedData, DropReason>>; DATA_GROUP],
-    ) -> [Option<Verdict>; DATA_GROUP] {
-        let frames = std::array::from_fn(|at| {
-            let (session, header, _) = checked[at].as_ref()?.as_ref().ok()?;
-            let (lease, _) = group[at].as_ref()?;
-            Some((*session, header, &lease.bytes()[HEADER_LEN..]))
-        });
-        self.put.compare_resends(&self.requests, frames)
-    }
-
     fn take_data(
         &mut self,
-        (session, header, _): AdmittedData,
+        (session, header): AdmittedData,
         lease: PacketLease<'m>,
-        verdict: Option<Verdict>,
         now_us: u64,
     ) -> Result<(), DropReason> {
         declined(self.put.data(
@@ -3365,7 +3348,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             &mut self.serve,
             (session, &header),
             lease,
-            verdict,
             now_us,
         ))
     }
@@ -3655,7 +3637,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         Ok(())
     }
 
-    /// Admits one authenticated PUT DATA frame to its session and checks its body crc, returning the session, the header and that crc, or the reason of the first step that refuses.
     fn admit_put_data(
         &mut self,
         verified: Result<Authenticated<'_, '_>, AuthError>,
@@ -3669,7 +3650,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .frame()
             .check_body(self.crc)
             .map_err(|_| DropReason::Body)?;
-        Ok((session, frame.header(), frame.frame().body_crc()))
+        Ok((session, frame.header()))
     }
 
     fn reply(&mut self, step: Bootstrap) -> bool {
@@ -5703,8 +5684,7 @@ fn parse_reason(error: super::frame::FrameError) -> DropReason {
     }
 }
 
-/// A PUT DATA fragment the session table admitted: its session, header and body crc.
-type AdmittedData = (Admitted, Header, u32);
+type AdmittedData = (Admitted, Header);
 
 /// A handler's or the PUT core's acceptance, or [`DropReason::Declined`].
 fn declined(accepted: bool) -> Result<(), DropReason> {
