@@ -131,11 +131,14 @@
 //!   each parked GET. An answer and the peer's request frames take the
 //!   peer's pacing tokens in turn: a START, a fragment, a COMPLETE or an
 //!   ERROR of the peer that finds no token behind an answer is owed the
-//!   peer's next one, the peer's next answer stands aside once for it, and
-//!   a frame that the transport then leaves unsent is owed the token
-//!   again. A request frame that finds no token behind another request
-//!   frame is owed nothing, so neither a transfer nor the answers hold the
-//!   other back for the transfer's length. A pacer
+//!   peer's next one. The answer that reaches that token first stands
+//!   aside, and the poll's reply rounds end where they come back to it, so
+//!   the poll's request frames take the token; a frame that the transport
+//!   then leaves unsent is owed the token again. The answer stands aside
+//!   once: where no request frame takes the token in that poll, the answer
+//!   takes it in a later one. A request frame that finds no token behind
+//!   another request frame is owed nothing, so neither a transfer nor the
+//!   answers hold the other back for the transfer's length. A pacer
 //!   that frees no more of the peer's frames in a capped retry wait than
 //!   its parked GETs draw answers there, by its rate or by a burst that
 //!   caps what one poll can spend, therefore leaves a ready START or ERROR
@@ -145,10 +148,9 @@
 //!   frees fewer tokens inside a reader's ladder than the peer's ready
 //!   request frames and its parked GETs' answers both need there, one of
 //!   them ends by its reader's wait on a healthy owner. A reply of another
-//!   kind that the ring queues ahead takes its token ahead of both. Where
-//!   the same poll stages another peer's reply behind an answer that stood
-//!   aside, that answer takes the token after all and the frame is owed
-//!   the one behind it. Start refuses no pacer for this: the bound rests
+//!   kind that the ring queues ahead takes its token ahead of both, and a
+//!   frame that was owed the token stays owed the next. Start refuses no
+//!   pacer for this: the bound rests
 //!   on the readers' ladders and on the frames their requests draw, and
 //!   the owner's configuration holds neither.
 //!
@@ -179,10 +181,10 @@
 //! - A turn that unwinds inside a wake's acquisition drops the GET's
 //!   follower with the unwind, behind its take out of the table: the owner
 //!   holds the GET parked no longer, and no read is bound to it. The
-//!   owner's next observation of the unwind empties the answer the reply
-//!   ring still queues for it, a later frame of it draws none, and the GET
-//!   ends `TimedOut` at its deadline unless an ending of its reader's comes
-//!   first.
+//!   owner's next turn ends it with the status of its read admission,
+//!   `OwnerUnavailable` behind an unwound turn, as it ends the GETs that
+//!   still stand parked; the end empties the answer the reply ring still
+//!   queues for it.
 //! - A pending fill, a busy gate or a short work budget at the fill's
 //!   observation or at the acquisition leaves the GET parked for a later
 //!   visit. Every other refusal there, and a refusal of the joined read,
@@ -291,7 +293,8 @@ pub struct ParkedReport {
     /// Parked GETs a wake visit ended: by the producer's terminal, the
     /// observation's or the acquisition's refusal, the read's refusal
     /// (`ForeignLease` before the acquisition or the read's own after it),
-    /// or the wake-time admission and deadline checks.
+    /// or the wake-time admission and deadline checks; and GETs a wake ended
+    /// behind a turn that unwound inside their acquisition.
     pub ended: u64,
     /// Followers detached because their own request ended first.
     pub detached: u64,

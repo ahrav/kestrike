@@ -1,6 +1,7 @@
 use crate::storage::EngineBudget;
 
-use super::frame::{Header, Kind};
+use super::datagram::PeerId;
+use super::frame::{Header, Kind, Status};
 use super::get_retry_wait_tests::owner_poll as sent;
 use super::requests::{RequestId, RequestTable};
 use super::serve::{Answer, GetOutcome, Manifest, ReadEnd, ServeConfig, WireRequest};
@@ -493,8 +494,8 @@ fn a_chunk_behind_the_one_that_ended_the_wait_restarts_no_receipt_interval() {
 }
 
 /// A core whose pacer holds one token for a peer and frees one in each
-/// millisecond, with a GET of four fragments admitted and its whole object
-/// delivered, so its START and its fragments stand ready.
+/// millisecond, with a GET of four fragments of peer 0 admitted and its
+/// whole object delivered, so its START and its fragments stand ready.
 fn paced() -> (Core<Chunk>, Header) {
     let config = ServeConfig {
         rate_per_sec: 1_000,
@@ -511,15 +512,21 @@ fn paced() -> (Core<Chunk>, Header) {
     (core, request)
 }
 
-/// Queues the PARKED answer of another wire request of the same session,
-/// as the owner does for a GET frame of a request it holds parked.
-fn parked_answer(core: &mut Core<Chunk>) -> Answer {
+/// Queues the PARKED answer of another wire request of `peer` under the
+/// session's epoch, as the owner does for a GET frame of a request it
+/// holds parked.
+fn answer_of(core: &mut Core<Chunk>, peer: u16) -> Answer {
     let parked = get(6, 0, 4);
     let asked = WireRequest {
         epoch: session(4).epoch,
-        id: parked.request,
+        request: parked.request,
     };
-    (core.serve).queue_parked(session(4).peer, asked, parked.key)
+    (core.serve).queue_parked(PeerId(peer), asked, parked.key)
+}
+
+/// [`answer_of`] for peer 0, the peer of [`paced`]'s GET.
+fn parked_answer(core: &mut Core<Chunk>) -> Answer {
+    answer_of(core, 0)
 }
 
 /// An answer and a request frame of one peer take its pacing tokens in
@@ -559,24 +566,132 @@ fn a_parked_requests_answers_and_its_peers_request_frames_take_the_pacers_tokens
 /// A request frame that left on the turn it was owed and that the
 /// transport left unsent is owed the peer's next token again: the poll
 /// behind the refused one sends the START and not the answer that stands
-/// queued, and the answer takes the token behind it. A core that dropped
-/// the turn at the refund would send the answer first.
+/// queued, and the answer takes the token behind it. The START takes its
+/// owed token behind an answer that stood aside for it in the first row,
+/// and with no answer queued in the second, where the answer is queued
+/// behind the refused poll. A core that dropped the turn at the refund
+/// would send the answer first in both rows, and one that kept it only
+/// behind an answer that stood aside would in the second.
 #[test]
 fn a_request_frame_that_the_transport_leaves_keeps_the_turn_it_was_owed() {
-    let (mut core, _) = paced();
+    for answer_ahead in [true, false] {
+        let (mut core, _) = paced();
+        let _ = parked_answer(&mut core);
+        let first = sent(&mut core, 0);
+        if answer_ahead {
+            let _ = parked_answer(&mut core);
+        }
+        let mut left = Vec::new();
+        let taken = core.poll(1_000, 64, |frames| {
+            left.extend(frames.map(|out| (out.header.kind, out.header.index)));
+            0
+        });
+        if !answer_ahead {
+            let _ = parked_answer(&mut core);
+        }
+        let again = sent(&mut core, 1_000);
+        let behind = sent(&mut core, 2_000);
+        assert_eq!(
+            (first, (left, taken), again, behind),
+            (vec![PARKED], (vec![START], 0), vec![START], vec![PARKED]),
+            "the START that was owed the second token and that the transport left goes out at the next poll ahead of the queued answer, which takes the token behind it; an answer queued ahead of the refused poll: {answer_ahead}"
+        );
+    }
+}
+
+/// An answer stands aside once, so a turn that no frame takes holds no
+/// answer back. The GET whose START was owed the peer's next token is
+/// cancelled, which ends it with no frame. The answer queued behind the
+/// cancel stands aside at the next poll, where nothing leaves, and takes
+/// the token at the poll behind it. A core whose mark stood until a request
+/// frame spent a token would send that peer no answer again.
+#[test]
+fn an_answer_stands_aside_once_for_a_frame_that_went_away() {
+    let (mut core, request) = paced();
     let _ = parked_answer(&mut core);
     let first = sent(&mut core, 0);
-    let _ = parked_answer(&mut core);
-    let mut left = Vec::new();
-    let taken = core.poll(1_000, 64, |frames| {
-        left.extend(frames.map(|out| (out.header.kind, out.header.index)));
-        0
-    });
-    let again = sent(&mut core, 1_000);
-    let behind = sent(&mut core, 2_000);
+    let cancel = Header {
+        kind: Kind::Cancel,
+        status: Status::Cancelled as u16,
+        ..request
+    };
+    core.cancel(session(4), &cancel, 0);
+    let queued = parked_answer(&mut core);
+    let aside = sent(&mut core, 1_000);
+    let later = sent(&mut core, 1_000);
     assert_eq!(
-        (first, (left, taken), again, behind),
-        (vec![PARKED], (vec![START], 0), vec![START], vec![PARKED]),
-        "the START that was owed the second token and that the transport left goes out at the next poll ahead of the queued answer, which takes the token behind it"
+        (first, queued, aside, later),
+        (vec![PARKED], Answer::Queued, vec![], vec![PARKED]),
+        "behind the cancel of the GET that was owed the token, the queued answer stands aside for one poll and leaves at the next"
+    );
+}
+
+/// Another peer's reply staged behind an answer that stood aside brings no
+/// reply round back to that answer ahead of the request frames. Peers 0
+/// and 1 each have an answer queued at every poll, peer 0 has its GET's
+/// frames ready, and both pacers free their tokens in the same polls. The
+/// second poll starts at peer 0: its answer stands aside, peer 1's answer
+/// is staged behind it, and the START takes peer 0's token. Peer 0's
+/// tokens go to its answer and its request frames in turn, whatever peer 1
+/// sends. A core whose reply round came back to the answer would send it
+/// at the second poll and give the frames each third token.
+#[test]
+fn another_peers_reply_takes_no_owed_token_back_for_the_answer_that_stood_aside() {
+    let (mut core, _) = paced();
+    let mut polls = Vec::new();
+    for poll in 0..4 {
+        let _ = (answer_of(&mut core, 0), answer_of(&mut core, 1));
+        let mut sent = Vec::new();
+        core.poll(poll * 1_000, 64, |frames| {
+            frames
+                .map(|out| sent.push((out.peer.0, out.header.kind)))
+                .count()
+        });
+        polls.push(sent);
+    }
+    let answers = |first: u16| vec![(first, Kind::Parked), (1 - first, Kind::Parked)];
+    assert_eq!(
+        polls,
+        [
+            answers(0),
+            vec![(1, Kind::Parked), (0, Kind::Start)],
+            answers(0),
+            vec![(1, Kind::Parked), (0, Kind::Data)],
+        ],
+        "each poll's frames by peer: peer 0's answer and its request frames take its tokens in turn beside peer 1's answers"
+    );
+}
+
+/// A reply of another kind spends its token ahead of an owed request frame
+/// and leaves the frame owed. Behind the answer that took the first token,
+/// a GET frame of the live request under another key draws a refusal, and
+/// an answer is queued behind it. The refusal takes the second token, the
+/// START the third while the answer stands aside, and the answer the
+/// fourth. A core whose refusal ended the owed turn would send the answer
+/// third and, with a refusal between every two answers, never the START.
+#[test]
+fn a_refusal_ahead_of_an_answer_leaves_the_request_frame_owed_its_token() {
+    let (mut core, request) = paced();
+    let _ = parked_answer(&mut core);
+    let first = sent(&mut core, 0);
+    let conflicting = Header {
+        key: [8; 32],
+        ..request
+    };
+    let refused = core.get(session(4), &conflicting, 0);
+    let queued = parked_answer(&mut core);
+    let polls = [1_000, 2_000, 3_000].map(|now| sent(&mut core, now));
+    assert!(
+        matches!(refused, GetOutcome::Refused(Status::ConflictingRequest))
+            && queued == Answer::Queued,
+        "premise: the ring queues a refusal and, behind it, an answer: {refused:?}, {queued:?}"
+    );
+    assert_eq!(
+        (first, polls),
+        (
+            vec![PARKED],
+            [vec![(Kind::Error, 0)], vec![START], vec![PARKED]]
+        ),
+        "the refusal takes the token behind the first answer, the owed START the next, and the queued answer the one behind it"
     );
 }

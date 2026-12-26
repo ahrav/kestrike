@@ -16,7 +16,7 @@
 //! - A logical end stops every send except a queued ERROR at once and drops every retained chunk no device reads. The request keeps its table slot and peer share, draining, until three conditions hold together: its ERROR, if any, was sent or cleared by a matching CANCEL or the session's retirement; every device reference to its chunks returned; and the caller's drain predicate proves its read drained.
 //! - GET, ACK and CANCEL name a peer's wire ID, which the namespace resolves. [`GetOutcome::Read`] returns the namespace's table handle for subsequent read events and drain checks.
 //! - GET bound: `gets` equals the namespace's live GET records, active and draining, since [`ServeCore::get`] admits each one and [`ServeCore::release_drained`] releases each one. A fresh GET is admitted only while `gets` stands below the read-backed count the core was created with, and each live GET record is charged against that count until its release. At that count a GET the namespace has room for is refused `RequestPressure` under [`PressureRefusals::reads`], settled as every pressure refusal is; a GET the namespace itself refuses keeps the namespace's refusal and its cause.
-//! - A PARKED answer identifies only its frame's wire request, key and session in the peer's reply ring. [`ServeCore::queue_parked`] queues one when its caller took a GET frame for a request it holds parked, unless the peer's ring still queues that request's answer, which then answers the frame too: a ring queues one answer at most for a request. [`ServeCore::answer_read`] queues one for a request that waits on its read. The core starts none on a timer. It stages under its peer's pacer and the egress shaper, and binds no manifest: sending it, dropping it at a full ring with the count, or emptying it at a matching CANCEL, at the request's end or wake, at the chunk or read end that ends its wait on its read, or at the session's retirement changes no request. An answer and its peer's request frames take the peer's pacing tokens in turn. A request frame that finds no token behind an answer is owed the peer's next one, and the peer's next answer then stands aside once, unsent; a frame that left on that turn and that the transport leaves unsent is owed the next token again. Where a reply round comes back to that answer in the same poll, behind another peer's reply, the answer takes the token and the frame is owed the one behind it. A request frame that finds no token behind another request frame or another reply is owed nothing, so a transfer that its pacer limits holds no answer of its peer back for its length.
+//! - A PARKED answer identifies only its frame's wire request, key and session in the peer's reply ring. [`ServeCore::queue_parked`] queues one when its caller took a GET frame for a request it holds parked, unless the peer's ring still queues that request's answer, which then answers the frame too: a ring queues one answer at most for a request. [`ServeCore::answer_read`] queues one for a request that waits on its read. The core starts none on a timer. It stages under its peer's pacer and the egress shaper, and binds no manifest: sending it, dropping it at a full ring with the count, or emptying it at a matching CANCEL, at the request's end or wake, at the chunk or read end that ends its wait on its read, or at the session's retirement changes no request. An answer and its peer's request frames take the peer's pacing tokens in turn. A request frame that finds no token behind an answer is owed the peer's next one: the answer that reaches that token first stands aside, unsent, and the poll's reply rounds end where they come back to it, so the request frames of that poll take the token; a frame that left on that turn and that the transport leaves unsent is owed the next token again. The answer stands aside once: where no request frame takes the token in that poll, the answer takes it in a later one, so a turn that no frame takes holds no answer back. A reply of another kind spends its token ahead of both and leaves an owed turn standing. A request frame that finds no token behind another request frame is owed nothing, so a transfer that its pacer limits holds no answer of its peer back for its length.
 //! - A cached terminal answers duplicates with a matching session and fingerprint while `now_us < max(deadline_us, end_us) + linger_us`, with the expiry addition saturating. Fresh admission clears the row and advances the watermark; session retirement clears both.
 //! - Bounded idle work: every request with a frame to send has its ready bit set; each unended request's due time is at most its deadline and, while it waits on receipt, its retry time, an ended request's due time is `u64::MAX`, and `tick_due_us` is at most every due time; a slot's ended bit is set exactly while it holds an ended request; a reply round runs only while a ring entry is queued, and a peer's busy bit is set exactly while its ring queues an entry, so a round jumps from an empty ring to the next peer whose ring queues one. A poll with no ready bit set reads only the ready count, a poll whose ready requests have nothing to send clears each of their bits once, and a data round visits a request whose peer is out of pacing tokens at most once per poll; a tick before its bound returns at once, and otherwise visits only requests whose due time has passed, which includes every request whose deadline or retry is due; a drain release visits only ended requests whose holding bit is clear, since an ended request keeps a chunk exactly while its holding bit is set; a reap visits only requests whose holding bit is set, which every request keeping a passed or ended chunk a device reads has, and a reap with no holding bit set reads only the holder count.
 
@@ -53,9 +53,9 @@ pub const DATA_BURST: usize = 8;
 
 /// A value of [`ServeCore::turns`]: a PARKED answer spent the peer's last pacing token.
 const ANSWERED: u8 = 1;
-/// A value of [`ServeCore::turns`]: a request frame of the peer found no pacing token behind that answer, so the peer's next token is a request frame's and its next PARKED answer stands aside once.
+/// A value of [`ServeCore::turns`]: a request frame of the peer found no pacing token behind that answer, so the peer's next token is a request frame's, and the PARKED answer that reaches it first stands aside.
 const OWED: u8 = 2;
-/// A value of [`ServeCore::turns`]: a PARKED answer stood aside for the owed frame. A request frame that spends the peer's next token leaves on the owed turn; an answer that reaches the token first takes it.
+/// A value of [`ServeCore::turns`]: a PARKED answer stood aside for the owed frame, once. A request frame that spends the peer's next token leaves on the owed turn; where none does in that poll, the answer takes the token in a later one.
 const YIELDED: u8 = 3;
 
 const _: () = assert!(DATA_BURST <= u8::MAX as usize);
@@ -172,7 +172,9 @@ enum Terminal {
     Put(PutReply),
     /// INVALIDATED for the inclusive interval `(low, high)`.
     Invalidated(u64, u64),
+    /// PARKED for a request the owner holds parked behind a fill.
     Parked,
+    /// PARKED for a request that waits on its read: the frame [`Parked`](Self::Parked) sends, staged, shared and emptied as that one is.
     Reading,
 }
 
@@ -320,10 +322,10 @@ pub(super) struct Asker {
 }
 
 /// A request as its frames name it: the epoch of the session they come under and the request's wire ID. A later session of the peer can reuse a wire ID, so the two together name one request of a peer. They are integers of one width, and the type keeps a caller from passing them in the other order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub(super) struct WireRequest {
     pub(super) epoch: u64,
-    pub(super) id: u64,
+    pub(super) request: u64,
 }
 
 /// One request being served.
@@ -467,10 +469,10 @@ impl<C: Chunk> Serve<C> {
 
 impl<C> Serve<C> {
     /// The request as its frames name it.
-    fn wire(&self) -> WireRequest {
+    fn asked(&self) -> WireRequest {
         WireRequest {
             epoch: self.epoch,
-            id: self.request,
+            request: self.request,
         }
     }
 
@@ -621,7 +623,7 @@ pub struct ServeCore {
     put_results: u32,
     /// One bit per peer, set exactly while the peer's ring queues an entry, so a reply round visits only those peers.
     reply_busy: Box<[u64]>,
-    /// Each peer's pacing turn between its PARKED answers and its request frames: zero, [`ANSWERED`], [`OWED`] or [`YIELDED`]. A request frame that finds no token behind an answer is owed the peer's next one, and one that finds none behind another request frame or another reply is owed nothing, so answers and request frames take a slow pacer's tokens in turn.
+    /// Each peer's pacing turn between its PARKED answers and its request frames: zero, [`ANSWERED`], [`OWED`] or [`YIELDED`]. A request frame that finds no token behind an answer is owed the peer's next one, and one that finds none behind another request frame is owed nothing, so answers and request frames take a slow pacer's tokens in turn. A reply of another kind spends its token ahead of both and leaves an owed turn standing.
     turns: Box<[u8]>,
     /// The first peer the next reply round visits.
     reply_cursor: u16,
@@ -985,7 +987,7 @@ impl ServeCore {
         let turn = &mut self.turns[usize::from(peer)];
         if answer && *turn == OWED {
             *turn = YIELDED;
-            return Step::Paced;
+            return Step::Aside;
         }
         // A terminal reply carries no body. While requests stage first, replies leave `egress_need` bytes in the bucket, so the waiting request's credit accumulates across polls.
         let bytes = wire_bytes(0);
@@ -998,7 +1000,12 @@ impl ServeCore {
             return Step::Throttled;
         }
         pacer.spend();
-        *turn = if answer { ANSWERED } else { 0 };
+        // An answer takes the turn. A reply of another kind ends an answer's turn and leaves a turn that a request frame is owed.
+        if answer {
+            *turn = ANSWERED;
+        } else if *turn == ANSWERED {
+            *turn = 0;
+        }
         let taken = self.shaper.take(now_us, bytes);
         debug_assert!(taken, "the shaper admits the bytes it reported ready");
         self.pass_reply(peer);
@@ -1285,7 +1292,7 @@ impl ServeCore {
             table: None,
             peer,
             epoch: asked.epoch,
-            request: asked.id,
+            request: asked.request,
             key,
             terminal,
             first: false,
@@ -1308,7 +1315,7 @@ impl ServeCore {
                 self.replies[at].is_some_and(|reply| {
                     matches!(reply.terminal, Terminal::Parked | Terminal::Reading)
                         && reply.epoch == asked.epoch
-                        && reply.request == asked.id
+                        && reply.request == asked.request
                         && reply.key == *key
                 })
             })
@@ -1367,25 +1374,13 @@ impl ServeCore {
         }
     }
 
-    /// Empties the PARKED answer that request `id`'s peer's ring still queues for it, if any, so the ring passes the entry without a send. The owner calls it where it holds the request parked no longer and the request goes on: at the wake that starts its read, and behind a wake's acquisition that unwound.
+    /// Records that request `id`'s parked wait ended in a read at `now_us`: empties the PARKED answer its peer's ring still queues for it, if any, and restarts its progress clock.
     #[inline]
-    pub(super) fn clear_answer<C, F>(&mut self, requests: &Requests<C, F>, id: RequestId) {
-        if let Some(serve) = requests.serve(id) {
-            let key = serve.fingerprint.key;
-            self.clear_parked(serve.peer, serve.wire(), &key);
-        }
-    }
-
-    /// Restarts request `id`'s progress clock at `now_us`, as its parked wait ends in a read.
-    #[inline]
-    pub fn restart_progress<C: Chunk, F>(
-        &mut self,
-        requests: &mut Requests<C, F>,
-        id: RequestId,
-        now_us: u64,
-    ) {
+    pub fn woke<C: Chunk, F>(&mut self, requests: &mut Requests<C, F>, id: RequestId, now_us: u64) {
         if let Some(serve) = requests.serve_mut(id) {
             serve.progress_us = now_us;
+            let (peer, asked, key) = (serve.peer, serve.asked(), serve.fingerprint.key);
+            self.clear_parked(peer, asked, &key);
         }
     }
 
@@ -1722,7 +1717,7 @@ impl ServeCore {
         if now_us < due || now_us >= serve.deadline_us || !serve.awaits_read() {
             return None;
         }
-        let (peer, asked, key) = (serve.peer, serve.wire(), serve.fingerprint.key);
+        let (peer, asked, key) = (serve.peer, serve.asked(), serve.fingerprint.key);
         let answer = self.queue_answer(peer, asked, key, Terminal::Reading);
         if answer == Answer::Queued {
             serve.answered_us = now_us;
@@ -1736,7 +1731,7 @@ impl ServeCore {
             return;
         }
         let key = serve.fingerprint.key;
-        self.clear_parked(serve.peer, serve.wire(), &key);
+        self.clear_parked(serve.peer, serve.asked(), &key);
         if serve.answered_us >= serve.progress_us {
             serve.progress_us = now_us;
         }
@@ -1861,7 +1856,7 @@ impl ServeCore {
             return;
         }
         serve.error_due = status;
-        let (peer, asked, key) = (serve.peer, serve.wire(), serve.fingerprint.key);
+        let (peer, asked, key) = (serve.peer, serve.asked(), serve.fingerprint.key);
         self.clear_parked(peer, asked, &key);
         let terminal = Terminal::Error(status.unwrap_or(Status::Cancelled));
         self.mark(id);
@@ -2115,12 +2110,13 @@ impl ServeCore {
         taken
     }
 
-    /// Stages each peer's oldest reply, one per peer per round while its pacer has a token, until `budget` frames are staged, one round stages none, or the shaper throttles a reply; the next poll then starts at the throttled peer.
+    /// Stages each peer's oldest reply, one per peer per round while its pacer has a token, until `budget` frames are staged, one round stages none, or the shaper throttles a reply; the next poll then starts at the throttled peer. The rounds also end where the cursor comes back to the first peer whose PARKED answer stood aside, with the next poll starting there, so no reply staged behind that answer brings a round back to it ahead of the poll's request frames.
     #[inline(always)]
     fn stage_replies(&mut self, now_us: u64, budget: usize) {
         let peers = self.reply_heads.len() as u16;
         // Visits since the round last staged or passed an entry, counting the peers with an empty ring that the round steps over; a round ends after `peers` such visits.
         let mut idle = 0;
+        let mut aside = None;
         // One reply per ready peer per round, so a peer out of pacing tokens holds back only its own replies.
         while self.staged.len() < budget && self.queued > 0 && idle < peers {
             let mut peer = self.reply_cursor;
@@ -2142,10 +2138,18 @@ impl ServeCore {
                 idle += skipped as u16;
                 peer = busy;
             }
+            if aside == Some(peer) {
+                self.reply_cursor = peer;
+                break;
+            }
             self.reply_cursor = if peer + 1 >= peers { 0 } else { peer + 1 };
             match self.stage_reply(peer, now_us) {
                 Step::Sent | Step::Passed => idle = 0,
                 Step::Idle | Step::Paced => idle += 1,
+                Step::Aside => {
+                    idle += 1;
+                    aside = aside.or(Some(peer));
+                }
                 Step::Throttled => {
                     // This visit staged nothing, so the next poll starts here.
                     self.reply_cursor = peer;
@@ -2209,7 +2213,7 @@ impl ServeCore {
                         throttled = true;
                         break 'round;
                     }
-                    Step::Idle | Step::Passed => {
+                    Step::Idle | Step::Passed | Step::Aside => {
                         self.unmark(slot);
                         break;
                     }
@@ -2907,6 +2911,8 @@ enum Step {
     Throttled,
     /// A reply round's ring passed an emptied entry.
     Passed,
+    /// A reply round's PARKED answer stood aside for a request frame that its peer's turn owes a token.
+    Aside,
 }
 
 /// `frame` builds the header from `staged.source` and borrows DATA payloads from the request's retained chunks. Missing chunks produce an empty payload, which encoding rejects; a source whose request left the table yields a header of its kind with a zero request and key.

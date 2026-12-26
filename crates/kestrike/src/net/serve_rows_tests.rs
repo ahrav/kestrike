@@ -263,7 +263,7 @@ fn a_queued_answer_of_another_session_answers_no_frame() {
             crate::net::datagram::PeerId(0),
             WireRequest {
                 epoch,
-                id: request.request,
+                request: request.request,
             },
             request.key,
         )
@@ -304,8 +304,8 @@ fn a_queued_answer_of_another_session_answers_no_frame() {
 #[test]
 fn a_queued_answer_of_another_request_or_key_answers_no_frame() {
     let (mut core, _) = built(0);
-    let mut queue = |id, key| {
-        let asked = WireRequest { epoch: 4, id };
+    let mut queue = |request, key| {
+        let asked = WireRequest { epoch: 4, request };
         (core.serve).queue_parked(crate::net::datagram::PeerId(0), asked, [key; 32])
     };
     assert_eq!(
@@ -325,8 +325,8 @@ fn a_queued_answer_of_another_request_or_key_answers_no_frame() {
 fn a_queued_answer_is_found_where_the_rings_queue_wraps() {
     let (mut core, _) = built(0);
     let peer = crate::net::datagram::PeerId(0);
-    let queue = |core: &mut Core<Chunk>, id| {
-        (core.serve).queue_parked(peer, WireRequest { epoch: 4, id }, [1; 32])
+    let queue = |core: &mut Core<Chunk>, request| {
+        (core.serve).queue_parked(peer, WireRequest { epoch: 4, request }, [1; 32])
     };
     let width = u64::from(CONFIG.replies);
     for request in 1..width {
