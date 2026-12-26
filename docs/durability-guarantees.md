@@ -8,7 +8,9 @@ the limit of a tenure's captures. A row restates what its cited places say and d
 promise that the places do not make.
 The cited places were read at commit `d81861065cc02f5f9662d1d5e73a7bd9537af1cf`, for the device kind `ebs`.
 One change adds this record, `docs/storage-assumptions.md` and the section of decisions that names them, so a
-citation of one of the three resolves in the tree that holds the citing text. Every other place
+citation of one of the three resolves in the tree that holds the citing text. The start conditions of a roll
+over a record that names no standby, which the limit of a tenure's captures states from `roll_starts` and
+`standby_met`, are later than the commit above and resolve in that tree as well. Every other place
 resolves at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
 `docs/storage-assumptions.md` to that rule, and `bash scripts/tool.sh record-places moved` reports each
 quotation that stands on no line of its path in the working tree.
@@ -524,7 +526,7 @@ The places differ on three more points.
   returns `Step::Capture` on a later clock input before the deadline in `FillsStopped` if it has not yet asked
   for capture (`crates/kestrike/src/failover/planned/machine.rs`, `Planned::draining`:
   "(State::FillsStopped, Input::Clock(_)) if !self.capturing =>"; `refusal`:
-  "then `standby` for a record without" "the required standby."; `budgeted`:
+  "ExitKind::Transfer { target } => record.standby == Some(target),"; `budgeted`:
   "ExitKind::Transfer { .. } => 2,"; `Step::Capture`:
   "Start a capture pass with the planned-restart and fill-stopped flags set, and Publish its checkpoint.").
   When a shard and volume view submitted after the ledger accepts the transfer request returns both records,
@@ -1195,16 +1197,15 @@ object's absence is accounted to it.
   is pending; a roll that starts may resume the tenure before withdrawal
   (`crates/kestrike/src/host/duties_roll.rs`, `roll_start`:
   "if let Some((request, received_us, views, cap)) = roll.accepted {"; `perform`: "owner.resume(reason);").
-  Two start conditions are that a record read names a standby and the duties' read
-  names that record's checkpoint and cut (`crates/kestrike/src/host/duties.rs`, the module's documentation:
-  "Duties built through both [`Duties::capturing`] and [`Duties::rolling`] then roll the tenure"
-  "once a record read names a standby and the duties' read names that record's checkpoint and cut").
-  ROLL-START gives further conditions of the roll's start, the tenure's own suffix in the viewed record and
-  room for the restart's bump among them
+  Two start conditions are that a record read meets the planned machine's standby condition and the duties'
+  read names that record's checkpoint and cut. A record meets the standby condition where it names a standby
+  or reads `Instance` or `Attached` reach. A record that meets it by its reach alone starts a roll only once
+  the tenure's open is the roll's least period old and the duties hold a composition of the next start
+  (`crates/kestrike/src/host/duties_roll.rs`, `roll_starts`, with `standby_met` of the planned machine).
+  `roll_starts` also asks the tenure's own suffix in the viewed record and room in that record for the
+  restart's bump and for one attempt behind it. ROLL-START names the tenure that rolls
   (`crates/kestrike/src/host/duties_roll.rs`, the module's invariants:
-  "ROLL-START: a roll starts only for a serving tenure with a capture policy and an idle capture pass, at `Opened`"
-  "with the log reopen settled, when a view that read the volume record and the shard record shows the tenure's own suffix, a named"
-  "standby and room in `E` and `g` for the restart's bump, and the duties' read names that view's checkpoint and").
+  "ROLL-START: a roll starts only for a serving tenure with a capture policy and an idle capture pass, at `Opened`").
   A tenure whose log stayed closed rolls under a rule of its own, with the reopen still owed, and each such
   roll follows one exhaustion of the tenure's checkpoint slots (the same invariants:
   "CLOSED-LOG ROLL: a tenure whose log stayed closed since its open, with the reopen still owed, rolls when the view"
