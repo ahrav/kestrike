@@ -4381,7 +4381,7 @@
             "net::driver_tests::session_limits::a_put_its_session_ended_behind_an_accepted_datagram_shows_nothing_and_the_next_refusal_opens",
             "net::driver_tests::session_limits::a_request_of_the_generation_before_or_at_the_last_value_shows_the_policy_nothing_put_or_get",
             "net::driver_tests::session_limits::the_same_ending_under_the_generation_of_its_admission_shows_the_lost_session_or_the_silence",
-            "net::driver_tests::sessions::a_get_cancelled_behind_its_first_frame_opens_no_session_and_a_get_its_wait_ends_opens_one",
+            "net::driver_tests::sessions::a_get_cancelled_short_of_the_floor_behind_its_first_frame_opens_no_session_and_a_get_its_wait_ends_opens_one",
             "net::driver_tests::sessions::a_get_cancelled_unsent_leaves_a_later_gets_silence_to_open_a_session",
             "net::driver_tests::sessions::a_get_its_session_ends_inside_a_turns_offers_opens_in_that_turn",
             "net::driver_tests::sessions::a_put_its_session_ends_inside_a_turns_offers_sets_the_silence_deadline_in_that_turn",
@@ -8201,6 +8201,8 @@
             "interface::a_c_and_a_cpp_program_link_the_shipped_library_and_read_the_header_s_numbers_back",
             "interface::the_root_holds_one_guarded_call_for_each_call_the_header_declares",
             "interface::the_header_s_fetch_ladder_numbers_are_the_engine_s_own",
+            "interface::each_member_of_a_put_is_named_in_the_comment_ahead_of_its_record",
+            "interface::the_header_s_list_of_wire_statuses_is_the_engine_s_own",
             "interface::the_first_program_stays_alive_or_ends_as_the_header_s_table_asks",
             "interface::control_each_check_fails_on_its_planted_defect"
           ]
