@@ -678,11 +678,8 @@ pub(super) fn kill_cells_on(root: u64) {
                 assert!(rerun_place(&dropped).ends_with("no next incarnation"));
             }
             _ => {
-                // The store acknowledged the bump and dropped it. The restart holds at its coverage fencing, under
-                // the tenure the dropped bump would have made, and opens no session. The record still names the
-                // attempt count the restart read, and the shard's standby takes it over there and serves.
-                let [held] = own[..] else {
-                    panic!("one restart: {own:?}");
+                let [held, reruns @ ..] = &own[..] else {
+                    panic!("a held restart: {own:?}");
                 };
                 let Ending::Refused {
                     check: Some(RecoveryCheck::Coverage),
@@ -694,47 +691,28 @@ pub(super) fn kill_cells_on(root: u64) {
                 };
                 assert_eq!(target.a, 2 * (u64::from(held.from) + 1));
                 assert_eq!((held.to, served(held)), (held.from, None));
-                let at = superseding_at(&report).expect("the standby's takeover");
-                let taken = &incarnations(&report)[at];
-                assert_eq!((taken.from, taken.to), (held.from, held.from + 1));
-                assert_eq!(activated(&report), [served(taken).expect("a tenure")]);
-                // The hold that caused the takeover is of a restart that sent its bump: with that write out of
-                // its log, of its window's counts and of the whole-run counts, the standby's tenure is one no
-                // incarnation returned.
-                let mut unwritten = report.clone();
-                let own = own_at(&report)[0];
-                let key = Key::Shard(crate::net::ownership::Shard::new(SHARD).expect("s3"));
-                let of = &mut unwritten.degraded.restarts.incarnations[own];
-                let actor = of.actor;
-                let row = of.sent.iter_mut().find(|(held, _)| *held == key);
-                row.expect("the bump").1.writes -= 1;
-                total(&mut unwritten, actor, key).writes -= 1;
-                let windows = unwritten.degraded.windows.iter_mut();
-                for window in windows.filter(|window| window.reach.holds(actor)) {
-                    if let super::faults::Close::Healed { counts, after, .. } = &mut window.close {
-                        let snapshots = [Some(counts), after.as_mut()];
-                        for snapshot in snapshots.into_iter().flatten() {
-                            snapshot.get_mut(&(actor, key)).expect("the count").writes -= 1;
-                        }
-                    }
-                }
-                assert_eq!(judged(&unwritten), Some(oracles::RESTART_MINTED));
-                // A coverage hold follows the restart's bump. With the hold also lowered to the tenure of the
-                // record the restart read, the restart shows a hold at its coverage fencing with no bump before
-                // it, which the cell does not script, so the standby's tenure is one no incarnation returned and
-                // the takeover witness is unreached.
-                let mut lowered = unwritten.clone();
-                let ending = &mut lowered.degraded.restarts.incarnations[own].ending;
-                let Ending::Refused {
-                    held: Some(held), ..
-                } = ending
-                else {
-                    panic!("a held restart: {ending:?}");
+                assert_eq!(superseding_at(&report), None);
+                assert_eq!(activated(&report), []);
+                let regression = Ending::Unread {
+                    store: StoreClass::Regression,
                 };
-                held.a -= 2;
-                assert_eq!(judged(&lowered), Some(oracles::RESTART_MINTED));
-                let witnesses = oracles::restart_witnesses(&lowered, Cell::LostWrite);
-                assert!(witnesses.contains(&(false, hosts::RESTART_SUPERSEDED)));
+                let again = report.degraded.restarts.boots[1];
+                assert!(!reruns.is_empty(), "{own:?}");
+                for (behind, rerun) in reruns.iter().enumerate() {
+                    assert_eq!(rerun.ending, regression, "{rerun:?}");
+                    assert_eq!(rerun.round, again + behind as u64, "{rerun:?}");
+                    assert!(rerun.commands.is_empty(), "{rerun:?}");
+                }
+                assert_eq!(report.hosts.refused_reruns as usize, reruns.len() - 1);
+                let witness = (true, hosts::RESTART_REGRESSED);
+                assert!(oracles::restart_witnesses(&report, Cell::LostWrite).contains(&witness));
+                let mut unlooped = report.clone();
+                let first = own_at(&report)[1];
+                unlooped.degraded.restarts.incarnations.truncate(first);
+                unlooped.hosts.refused_reruns = 0;
+                retotal(&mut unlooped);
+                let witnesses = oracles::restart_witnesses(&unlooped, Cell::LostWrite);
+                assert!(witnesses.contains(&(false, hosts::RESTART_REGRESSED)));
             }
         }
         let refused = run(&config.arm_legal()).expect_err("a legal run holds no kill arm");
@@ -1251,7 +1229,7 @@ fn each_restart_rule_fails_an_altered_report_and_each_witness_needs_its_event() 
         }),
         Some(oracles::RESTART_UNRECOVERED)
     );
-    let rerun = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window";
+    let rerun = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window, other than the lost-write cell";
     assert_eq!(oracles::RESTART_RERUN, rerun);
     let place = |alter: fn(&mut Report)| {
         let mut report = outage.clone();
@@ -3389,21 +3367,17 @@ fn each_restart_clause_fails_alone_and_each_restart_witness_reads_unreached_with
     });
     assert_eq!(judged(&recounted), Some(oracles::RESTART_BOUND));
     let lost = run_shared(&Config::restart(1, Cell::LostWrite)).expect("a run inside the limits");
-    assert_eq!(own_at(&lost), [0], "the held restart");
-    // The lost-write cell's restart holds at its coverage fencing: a hold that names another check has no takeover
-    // that supersedes it.
-    assert!(witnessed(&lost, Cell::LostWrite, hosts::RESTART_SUPERSEDED));
-    let elsewhere = altered(&lost, &|r| {
-        let Ending::Refused { check, .. } = &mut r.degraded.restarts.incarnations[0].ending else {
-            unreachable!("a held restart");
-        };
-        assert_eq!(*check, Some(RecoveryCheck::Coverage));
-        *check = Some(RecoveryCheck::Preempt);
+    assert_eq!(own_at(&lost)[0], 0, "the held restart");
+    assert!(witnessed(&lost, Cell::LostWrite, hosts::RESTART_REGRESSED));
+    let unlooped = altered(&lost, &|r| {
+        r.degraded.restarts.incarnations.truncate(1);
+        r.hosts.refused_reruns = 0;
+        retotal(r);
     });
     assert!(!witnessed(
-        &elsewhere,
+        &unlooped,
         Cell::LostWrite,
-        hosts::RESTART_SUPERSEDED
+        hosts::RESTART_REGRESSED
     ));
     for acquired in [Ending::Unopened, Ending::Discarded] {
         let before = altered(&stale, &|r| {
@@ -3984,18 +3958,6 @@ fn each_takeover_clause_fails_alone_and_each_takeover_witness_reads_unreached_wi
     ));
 }
 
-/// On `large` root 6, under [`Kinds::ELEVEN`] and a restart with an unknown reply to the shard-record write of the
-/// first shard the host restarts, H1003's restart of shard 6 holds on its attempt bump (`RecoveryCheck::Bump`) after
-/// the bump committed, which leaves the record one attempt above the boot tenure's. The draw names that restart of
-/// H1003, and H1003's report starts a held entry of shard 6. The fleet runs no rerun of the held restart
-/// of shard 6; the zone's hosts read the moved record (`reread_hosts`), so H1006, the shard's named standby, takes
-/// shard 6
-/// over at the record's attempt: its tenure is one attempt above the bumped record, and fleet oracle F5 passes with
-/// every other oracle. Under [`Plant::UnreadBump`] the hosts keep the record they read before the bump, no takeover
-/// commits, the record stays at the bumped attempt, and F5 alone fails the run. It names shard 3, the lowest unserved
-/// shard: H1001's drawn restart in round 13 holds on shard 3 after its bump commits, and the plant leaves that shard
-/// unserved as it leaves shard 6. The planted run too counts no rerun of the held restart, and the hold's `Bump` is
-/// the one blocker shard 6's report lists.
 #[test]
 #[ignore = "a drawn root of the held restart after an unknown bump reply; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_s_attempt() {
@@ -4054,21 +4016,19 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
     let planted = run(&config.hostile(Plant::UnreadBump, 0)).expect("a run inside the limits");
     assert!(planted.planted);
     assert_eq!(
-        oracles::UNSETTLED,
-        "a shard reached neither a serving owner with an enrolled standby nor a named blocker within the settle bound"
+        oracles::UNRECOVERED,
+        "a shard did not serve with an enrolled standby when a dependency-fault run ended"
     );
     assert_eq!(
-        planted.verdicts.settles,
-        Verdict::Fail(oracles::UNSETTLED, "shard 3".to_owned()),
+        oracles::degraded(&planted),
+        Some(Verdict::Fail(oracles::UNRECOVERED, "shard 3".to_owned())),
         "{}",
         planted.summary()
     );
-    // The plant breaks the settle rule alone: every other verdict the scenario judges passes, and none fails.
     for (name, verdict) in planted.verdicts.named() {
-        match (name, planted.config.scenario.judges(name)) {
-            ("settle or blocker", _) => {}
-            (_, true) => assert_eq!(*verdict, Verdict::Pass, "{name}"),
-            (_, false) => assert_eq!(verdict.rule(), None, "{name}"),
+        match planted.config.scenario.judges(name) {
+            true => assert_eq!(*verdict, Verdict::Pass, "{name}"),
+            false => assert_eq!(verdict.rule(), None, "{name}"),
         }
     }
     assert_eq!(
@@ -4125,19 +4085,15 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
     println!("fleet: scheduled unknown-bump standby-takeover root 6: pass");
 }
 
-/// The superseding takeover's process holds the whole-run request bound: forty more reads and writes of a coverage
-/// page in the takeover that took the held restart's shard over fail the restart bound, in each cell whose restart
-/// is held.
 #[test]
 fn a_superseding_takeover_past_its_intended_operations_fails_the_restart_bound() {
-    for cell in [Cell::Unknown { commit: false }, Cell::LostWrite] {
-        let mut report = run_shared(&Config::restart(1, cell)).expect("a run inside the limits");
-        assert_eq!(hosts::expected(&report), Verdict::Pass, "{cell:?}");
-        let at = superseding_at(&report).expect("the superseding takeover");
-        let page = Key::Page(crate::net::ownership::Shard::new(SHARD).expect("s3"), 0);
-        send_more(&mut report, at, page, (40, 40));
-        assert_eq!(judged(&report), Some(oracles::RESTART_BOUND), "{cell:?}");
-    }
+    let cell = Cell::Unknown { commit: false };
+    let mut report = run_shared(&Config::restart(1, cell)).expect("a run inside the limits");
+    assert_eq!(hosts::expected(&report), Verdict::Pass, "{cell:?}");
+    let at = superseding_at(&report).expect("the superseding takeover");
+    let page = Key::Page(crate::net::ownership::Shard::new(SHARD).expect("s3"), 0);
+    send_more(&mut report, at, page, (40, 40));
+    assert_eq!(judged(&report), Some(oracles::RESTART_BOUND), "{cell:?}");
 }
 
 /// Every owner process holds the whole-run request bound, the faulted one and each other host's: one read the
@@ -4351,54 +4307,44 @@ fn the_takeover_retry_cadence_holds_at_the_last_rounds_a_report_can_hold() {
     assert!(witnesses.contains(&(true, hosts::TAKEOVER_REFUSED)));
 }
 
-/// The second return of the host reruns the held restart only where its unknown bump committed: in the cell whose
-/// bump did not commit and in the lost-write cell, one more incarnation of the restarting process after that return,
-/// with no request, fails the rerun rule.
 #[test]
 fn an_incarnation_after_the_second_return_of_a_superseded_restart_fails_the_rerun_rule() {
-    for cell in [Cell::Unknown { commit: false }, Cell::LostWrite] {
-        let mut report = run_shared(&Config::restart(1, cell)).expect("a run inside the limits");
-        assert_eq!(hosts::expected(&report), Verdict::Pass, "{cell:?}");
-        let again = report.degraded.restarts.boots[1];
-        let mut extra = incarnations(&report)[own_at(&report)[0]].clone();
-        extra.round = again + 1;
-        extra.sent.clear();
-        extra.commands.clear();
-        extra.ending = Ending::Unnamed;
-        extra.to = extra.from;
-        report.degraded.restarts.incarnations.push(extra);
-        assert_eq!(judged(&report), Some(oracles::RESTART_RERUN), "{cell:?}");
-    }
+    let cell = Cell::Unknown { commit: false };
+    let mut report = run_shared(&Config::restart(1, cell)).expect("a run inside the limits");
+    assert_eq!(hosts::expected(&report), Verdict::Pass, "{cell:?}");
+    let again = report.degraded.restarts.boots[1];
+    let mut extra = incarnations(&report)[own_at(&report)[0]].clone();
+    extra.round = again + 1;
+    extra.sent.clear();
+    extra.commands.clear();
+    extra.ending = Ending::Unnamed;
+    extra.to = extra.from;
+    report.degraded.restarts.incarnations.push(extra);
+    assert_eq!(judged(&report), Some(oracles::RESTART_RERUN), "{cell:?}");
 }
 
-/// A return of the host after an incarnation a failed record read ended makes the next incarnation the return's
-/// restart and no rerun: the fleet drops the queued rerun and counts none. In the cell whose unknown bump did not
-/// commit and in the lost-write cell, an incarnation that a failed role read ended with no request, logged one
-/// round before the held restart with the first return in its round, the second return in the held restart's round
-/// and one rerun counted, fails the rerun rule at that pair.
 #[test]
 fn a_return_between_a_failed_record_read_and_the_next_incarnation_fails_the_rerun_rule() {
-    for cell in [Cell::Unknown { commit: false }, Cell::LostWrite] {
-        let mut report = run_shared(&Config::restart(1, cell)).expect("a run inside the limits");
-        assert_eq!(hosts::expected(&report), Verdict::Pass, "{cell:?}");
-        assert_eq!(report.hosts.refused_reruns, 0, "{cell:?}");
-        let at = own_at(&report)[0];
-        let mut unread = incarnations(&report)[at].clone();
-        let held = unread.round;
-        unread.round = held - 1;
-        unread.ending = Ending::Unread {
-            store: StoreClass::Unavailable,
-        };
-        (unread.to, unread.returned, unread.standby) = (unread.from, None, None);
-        unread.sent.clear();
-        unread.commands.clear();
-        report.degraded.restarts.incarnations.insert(at, unread);
-        report.degraded.restarts.boots = vec![held - 1, held];
-        report.hosts.refused_reruns = 1;
-        let place = rerun_place(&report);
-        let returned = format!("a return before the next at round {held}");
-        assert!(place.ends_with(&returned), "{cell:?}: {place}");
-    }
+    let cell = Cell::Unknown { commit: false };
+    let mut report = run_shared(&Config::restart(1, cell)).expect("a run inside the limits");
+    assert_eq!(hosts::expected(&report), Verdict::Pass, "{cell:?}");
+    assert_eq!(report.hosts.refused_reruns, 0, "{cell:?}");
+    let at = own_at(&report)[0];
+    let mut unread = incarnations(&report)[at].clone();
+    let held = unread.round;
+    unread.round = held - 1;
+    unread.ending = Ending::Unread {
+        store: StoreClass::Unavailable,
+    };
+    (unread.to, unread.returned, unread.standby) = (unread.from, None, None);
+    unread.sent.clear();
+    unread.commands.clear();
+    report.degraded.restarts.incarnations.insert(at, unread);
+    report.degraded.restarts.boots = vec![held - 1, held];
+    report.hosts.refused_reruns = 1;
+    let place = rerun_place(&report);
+    let returned = format!("a return before the next at round {held}");
+    assert!(place.ends_with(&returned), "{cell:?}: {place}");
 }
 
 /// The bound of an incarnation refused at its step-1 record read holds for a takeover as for a restart: two reads

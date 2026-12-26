@@ -7418,3 +7418,32 @@ fn a_wave_restart_of_a_shard_waits_for_the_release_of_the_action_on_the_owner_it
     assert_eq!(unreleased_rows(&gate), released.admitted);
     assert_eq!(rebuilds(&gate, &world), Ok(()));
 }
+
+#[test]
+fn a_restart_held_at_a_device_check_grades_a_refused_restart_from_its_sealed_entry_and_halts_the_gate()
+ {
+    use crate::failover::restart::{Check, Failed};
+    let mut world = solo();
+    let mut gate = super::gate();
+    let restart = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
+    assert_eq!((restart.host, restart.shard.0), (host(1), shard(1)));
+    world.later(1);
+    let record = world.records[&shard(1)];
+    let run = crate::host::link::tests::run(7);
+    let check = Check::FirstReport(Failed(None));
+    let last = crate::host::agent::tests::refused_final(&record, run, check);
+    let held = last.entry.expect("the refusal's entry");
+    let sealed = held.encode().and_then(|bytes| VolumeEntry::decode(&bytes));
+    assert_eq!(sealed, Ok(held));
+    world.entries.insert(shard(1), held);
+    assert_eq!(
+        grade(&restart, &world.observation(), &bounds()),
+        Grade::Unhealthy(Reason::RestartRefused)
+    );
+    let halted = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (halted.state, halted.reason),
+        (State::Halted, Some(Reason::RestartRefused))
+    );
+    assert!(gate.unreleased().any(|kept| kept.id == restart.id));
+}

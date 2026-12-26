@@ -59,8 +59,8 @@ use crate::failover::report::{
 use crate::failover::retire::Target;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
-pub const VERSION: u16 = 7;
-const _: () = assert!(crate::failover::report::SCHEMA == 7 && ENTRY_LEN == 535 && VERSION == 7);
+pub const VERSION: u16 = 8;
+const _: () = assert!(crate::failover::report::SCHEMA == 7 && ENTRY_LEN == 535 && VERSION == 8);
 pub const REQUEST_MAX: usize = 128;
 pub const INBOX: usize = 8;
 
@@ -75,11 +75,11 @@ const PRESENT: u8 = TENURE | TARGET | REPORT_AGE | READ_AGE | ENTRY | SAMPLED;
 
 const TARGET_LEN: usize = 8 + 8 + 4;
 pub const STATUS_LEN: usize = status_len(VERSION);
-pub const READS: (u16, u16) = (6, 7);
+pub const READS: (u16, u16) = (7, 8);
 
 const fn status_len(version: u16) -> usize {
     let entry = match version {
-        6 => ENTRY_6,
+        7 => ENTRY_6,
         _ => ENTRY_7,
     };
     HEADER + 3 + 4 + 4 + 8 + VOLUME + 12 + TARGET_LEN + 6 * 8 + entry
@@ -591,7 +591,7 @@ pub fn decode(bytes: &[u8]) -> Result<Message, LinkError> {
 fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
     let version = u16::from_be_bytes([body.bytes[0], body.bytes[1]]);
     let endings = match version {
-        6 => &ENDINGS[..ENDINGS_6],
+        7 => &ENDINGS[..ENDINGS_6],
         _ => &ENDINGS[..],
     };
     let phase = usize::from(body.u8())
@@ -626,7 +626,7 @@ fn status(body: &mut In<'_>) -> Result<Status, LinkError> {
     let (io, completions, pending) = (body.u64(), body.u64(), body.u64());
     let sampled_us = body.optional(presence & SAMPLED != 0)?;
     let entry = match version {
-        6 => entry::<ENTRY_6>(body, presence & ENTRY != 0)?,
+        7 => entry::<ENTRY_6>(body, presence & ENTRY != 0)?,
         _ => entry::<ENTRY_7>(body, presence & ENTRY != 0)?,
     };
     Ok(Status {

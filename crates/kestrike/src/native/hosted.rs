@@ -286,7 +286,8 @@ use super::dma::DmaPolicy;
 use super::env::{Environment, Reservation};
 use super::watchdog::Supervisor;
 use crate::bind::{
-    HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, OwnerLock, Trusted,
+    Alias, HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, Misplaced,
+    OtherDirectory, OwnerLock, Trusted,
 };
 use crate::host::keys::PrincipalKeys;
 use crate::net::driver::INVALIDATED_INBOX;
@@ -325,7 +326,11 @@ pub use runtime::{
     StartError, StopReport, start,
 };
 use runtime::{Observer, Rig, Wire};
-use trust::{client_inventory, held_by, outside_proc, owned, private, trust};
+#[cfg(test)]
+pub(crate) use trust::{UNFOLLOWED, WALKED};
+use trust::{
+    client_inventory, elsewhere, held_by, outside_proc, owned, pinned, private, trust, two_mounts,
+};
 
 /// The usage line of every refused command line.
 pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --shard <number> --principal <n> --endpoint <n> --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n>\n       kestrike-client --version\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --slots caps the client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
@@ -692,9 +697,14 @@ pub(crate) fn credential(words: &Start) -> Result<Credential, String> {
     let refused = |refused: &dyn Display| format!("--key-file: {refused}");
     let directory = words.key_file.parent();
     let directory = directory.ok_or_else(|| refused(&"the path names no directory"))?;
-    private(&Host::system(), directory, trust()?).map_err(|error| refused(&error))?;
-    let keys = PrincipalKeys::load(&words.key_file, &[words.principal], &[])
-        .map_err(|error| refused(&format_args!("{error:?}")))?;
+    let admitted =
+        private(&Host::system(), directory, trust()?).map_err(|error| refused(&error))?;
+    let principals = [words.principal];
+    let keys = match (admitted.held, HeldDirectory::split(&words.key_file)) {
+        (Ok(held), Ok((_, name))) => PrincipalKeys::load_in(&held, name, &principals, &[]),
+        _ => PrincipalKeys::load(&words.key_file, &principals, &[]),
+    };
+    let keys = keys.map_err(|error| refused(&format_args!("{error:?}")))?;
     keys.with_view(|view| {
         let key = view.entries.first();
         let key = key.and_then(|entry| <[u8; 32]>::try_from(entry.key).ok());
@@ -1071,22 +1081,31 @@ impl Record {
         trusted: Trusted,
     ) -> Result<(BTreeMap<String, String>, String), Unread> {
         let unmade = |why: String| Unread::Unmade(format!("the {name} record {why}"));
-        // For `InvalidData`, `ruled` distinguishes a non-regular file (the rule never ran), an owner or mode rejection, and an admitted file whose length exceeds `RECORD_BYTES`.
         let mut ruled = None;
         let admitted = |entry: &std::fs::Metadata| {
             let admits = owned(entry, trusted);
             ruled = Some((admits, entry.len(), held_by(entry)));
             admits
         };
-        let opened = state.regular(OsStr::new(name), false);
-        let opened = opened.map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound => Unread::Absent,
-            std::io::ErrorKind::InvalidData => unmade("is no regular file".to_owned()),
-            _ => unmade(format!("could not be read: {error}")),
-        })?;
-        let bytes = Mappings::read_opened(&opened, RECORD_BYTES, admitted);
-        let bytes = bytes.map_err(|error| match (error.kind(), ruled) {
-            (std::io::ErrorKind::InvalidData, None) => unmade("is no regular file".to_owned()),
+        let bytes = Mappings::read_bytes_in(state, OsStr::new(name), RECORD_BYTES, admitted);
+        let bytes = bytes.map_err(|error| Self::unread(name, &error, ruled))?;
+        let text = String::from_utf8(bytes);
+        let text = text.map_err(|_| unmade("holds bytes that are no UTF-8".to_owned()))?;
+        Self::pairs(&text).map_err(unmade)
+    }
+
+    pub(crate) fn unread(
+        name: &str,
+        error: &std::io::Error,
+        ruled: Option<(bool, u64, String)>,
+    ) -> Unread {
+        let unmade = |why: String| Unread::Unmade(format!("the {name} record {why}"));
+        match (error.kind(), ruled) {
+            (std::io::ErrorKind::NotFound, None) => Unread::Absent,
+            (std::io::ErrorKind::InvalidData, None) => match Misplaced::of(error) {
+                Some(cause) => unmade(format!("could not be read: {cause}")),
+                None => unmade("is no regular file".to_owned()),
+            },
             (std::io::ErrorKind::InvalidData, Some((false, _, held_by))) => unmade(format!(
                 "is to be a file that root or this user owns and no other user can write: {held_by}"
             )),
@@ -1099,10 +1118,7 @@ impl Record {
                 "held {len} bytes when it was opened, and the read took another count"
             )),
             _ => unmade(format!("could not be read: {error}")),
-        })?;
-        let text = String::from_utf8(bytes);
-        let text = text.map_err(|_| unmade("holds bytes that are no UTF-8".to_owned()))?;
-        Self::pairs(&text).map_err(unmade)
+        }
     }
 
     /// `pairs` returns the pairs of a record's `text` and the key of its last pair.
@@ -1766,11 +1782,14 @@ fn failed_at(refused: &StartError) -> String {
     }
 }
 
-fn file_fault(error: &MappingsError) -> String {
+pub(crate) fn file_fault(error: &MappingsError) -> String {
     match error {
         MappingsError::Io(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-            "the file is no regular file, is longer than a mappings file may be, was read short of its first length, or holds bytes that are no UTF-8"
-                .to_owned()
+            match Misplaced::of(error) {
+                Some(cause) => format!("the file cannot be read: {cause}"),
+                None => "the file is no regular file, is longer than a mappings file may be, was read short of its first length, or holds bytes that are no UTF-8"
+                    .to_owned(),
+            }
         }
         MappingsError::Io(error) => format!("the file cannot be read: {error}"),
         MappingsError::Format(field) => {
@@ -1780,7 +1799,9 @@ fn file_fault(error: &MappingsError) -> String {
             "the file holds no line of the format this build reads and writes".to_owned()
         }
         MappingsError::Instance => "the file was written on another instance".to_owned(),
-        MappingsError::Boot => "the file was written during another boot".to_owned(),
+        MappingsError::Boot => {
+            "the boot identity the record names differs from the one this host reads now".to_owned()
+        }
     }
 }
 
@@ -1797,9 +1818,15 @@ fn stale(words: &Start, refused: &StartError) -> Option<String> {
             "the mappings: {file:?}: {written}; `kestrike-bind` writes this file when it binds this host's network device: "
         ));
     }
-    told("boot").then(|| {
+    if told("boot") {
+        let differs = file_fault(&MappingsError::Boot);
+        return Some(format!(
+            "the mappings: {file:?}: {differs}; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them: "
+        ));
+    }
+    told("host").then(|| {
         format!(
-            "the mappings: {file:?}: the record names another boot of this host than the present one; this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them: "
+            "the host: its instance and boot identities could not be read as `kestrike-bind` reads them: the board asset tag's file or the boot ID's is unreadable or stands under a mount, or the mount table is unreadable; the mappings {file:?} were held against no identity: "
         )
     })
 }
@@ -2176,17 +2203,18 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
     u8::from(!ok)
 }
 
-/// The state directory `state` names, admitted as [`private`] and held
-/// open, so each record of the step is reached through one descriptor,
-/// with the rule of trust it was admitted by.
+/// The state directory `state` names, admitted as [`private`], with the
+/// rule of trust it was admitted by. The step uses the descriptor checked
+/// by [`private`] to reach every record.
 fn held(state: &Path) -> Result<(HeldDirectory, Trusted), String> {
     let trusted = trust()?;
-    private(&Host::system(), state, trusted)?;
-    let held = HeldDirectory::open(state).map_err(|error| error.to_string())?;
+    let admitted = private(&Host::system(), state, trusted)?;
+    let held = admitted.held.map_err(|error| error.to_string())?;
     Ok((held, trusted))
 }
 
-/// Takes the lock of `directory`, which a refusal names as `what`. Where
+/// Takes the lock of `held`, the directory the step's walk judged at
+/// `directory`, which a refusal names as `what`. Where
 /// another holder has it, the lock is tried again every [`LOCK_TURN`] until
 /// it is free or `wait` has passed. Each try comes back at once, so the
 /// wait ends at its bound, and a wait of zero is one try.
@@ -2195,20 +2223,30 @@ fn held(state: &Path) -> Result<(HeldDirectory, Trusted), String> {
 ///
 /// The line of a lock another holder kept for the whole of `wait`, and of
 /// a lock that cannot be taken, which is not tried again.
-fn taken(directory: &Path, what: &str, wait: Duration) -> Result<OwnerLock, String> {
+fn taken(
+    held: &HeldDirectory,
+    directory: &Path,
+    what: &str,
+    wait: Duration,
+) -> Result<OwnerLock, String> {
     let began = Instant::now();
     loop {
-        let held = match OwnerLock::acquire(directory) {
+        let waited = match OwnerLock::acquire_held(held, directory) {
             Ok(lock) => return Ok(lock),
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => began.elapsed(),
-            Err(error) => {
-                return Err(format!("{what}: taking the lock `{LOCK_NAME}`: {error}"));
-            }
+            Err(error) => return Err(format!("{what}: {}", unlocked(directory, &error))),
         };
-        let Some(left) = wait.checked_sub(held).filter(|left| !left.is_zero()) else {
+        let Some(left) = wait.checked_sub(waited).filter(|left| !left.is_zero()) else {
             return Err(format!("another holder has the lock of {what}"));
         };
         std::thread::sleep(left.min(LOCK_TURN));
+    }
+}
+
+fn unlocked(directory: &Path, error: &std::io::Error) -> String {
+    match OtherDirectory::of(error) {
+        Some(other) => elsewhere(directory, other),
+        None => format!("taking the lock `{LOCK_NAME}`: {error}"),
     }
 }
 
@@ -2276,33 +2314,47 @@ pub(crate) fn admitted_on(
         return Err(format!("--state names no directory: {:?}", words.state));
     }
     let trusted = trust()?;
-    private(host, &words.state, trusted).map_err(|refused| format!("--state: {refused}"))?;
+    let state =
+        private(host, &words.state, trusted).map_err(|refused| format!("--state: {refused}"))?;
     if let Err(error) = found {
         return Err(format!("--state: {:?}: {error}", words.state));
     }
     let directory = words.mappings.parent();
     let directory = directory.ok_or("--mappings names no directory")?;
-    let parent = private(host, directory, trusted)
+    let bound = private(host, directory, trusted)
         .map_err(|refused| format!("the mappings' directory: {refused}"))?;
-    // WORDS: the mappings file's own entry is held to the proc rule here, ahead of both locks. The records are removed under the locks and ahead of the entry's open, so a refusal there would cost them.
-    outside_proc(host, &parent.join(MAPPINGS_NAME))
-        .map_err(|refused| format!("--mappings: {refused}"))?;
+    // `outside_proc` checks the mappings entry by name before either lock is acquired, so a refusal leaves the records intact.
+    let entry = bound.path.join(MAPPINGS_NAME);
+    outside_proc(host, &entry).map_err(|refused| format!("--mappings: {refused}"))?;
     // RECORDS: a `check` holds the state directory's lock and a `stop` holds none, so only the state directory's lock is waited for. A mappings' directory that is another directory has a lock neither of them takes, and a holder of it, a binding or another client's start, refuses this start at once; where the two are one directory its lock is the state directory's.
-    let one = std::fs::metadata(&words.state)
-        .map_err(|error| format!("the state directory: {error}"))
-        .and_then(|state| {
-            let one = HeldDirectory::open(directory).and_then(|held| held.is(&state));
-            one.map_err(|error| format!("the mappings' directory: {error}"))
-        })?;
-    let patience = if one { wait } else { Duration::ZERO };
-    let lock = taken(directory, "the mappings' directory", patience)?;
-    // Where the state directory is the mappings' own, its lock is the one this start holds already: the lock's own directory decides it.
-    let shared = std::fs::metadata(&words.state).and_then(|state| lock.directory().is(&state));
-    let own = match shared {
-        Ok(true) => None,
-        Ok(false) => Some(taken(&words.state, "the state directory", wait)?),
-        Err(error) => return Err(format!("the state directory: {error}")),
+    let state = state.held;
+    let state = state.map_err(|error| format!("the state directory: {error}"))?;
+    let bound = bound
+        .held
+        .and_then(|held| Ok((held.alias_of(&state)?, held)));
+    let (alias, bound) = bound.map_err(|error| format!("the mappings' directory: {error}"))?;
+    let one = match alias {
+        Alias::Other => false,
+        Alias::Same => true,
+        Alias::Mounts(bound, state) => {
+            return Err(two_mounts(&words.state, state, directory, bound));
+        }
     };
+    let patience = if one { wait } else { Duration::ZERO };
+    let lock = taken(&bound, directory, "the mappings' directory", patience)?;
+    let own = match one {
+        false => Some(taken(&state, &words.state, "the state directory", wait)?),
+        true => {
+            // `taken` checked the mappings' path. Sharing its lock requires `words.state` to reach the same directory.
+            let reached = lock.is_at(&words.state);
+            reached.map_err(|error| match OtherDirectory::of(&error) {
+                Some(other) => format!("the state directory: {}", elsewhere(&words.state, other)),
+                None => format!("the state directory: {error}"),
+            })?;
+            None
+        }
+    };
+    let pin = pinned(&lock, &entry).map_err(|refused| format!("--mappings: {refused}"))?;
     let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
     let kept = crate::bind::sweep(state, &RECORDS);
     if !kept.is_empty() {
@@ -2330,13 +2382,16 @@ pub(crate) fn admitted_on(
     }
     // RECORDS: the mappings file chooses the devices, so it is held to the directories' rule of owner and mode, on the descriptor whose bytes are decoded: the rule judges the file the read opened, whatever file the entry names before or behind that open.
     let mut ruled = None;
-    let mappings = lock.mappings_where(|entry| {
+    let admit = |entry: &std::fs::Metadata| {
         #[cfg(test)]
         JUDGED.with_borrow_mut(|judged| judged.iter_mut().for_each(|judged| judged(entry)));
         let admits = owned(entry, trusted);
         ruled = (!admits).then(|| held_by(entry));
         admits
-    });
+    };
+    let mappings = pin
+        .map_err(MappingsError::Io)
+        .and_then(|pin| OwnerLock::mappings_of(&pin, admit));
     let named = &words.mappings;
     if let Some(held_by) = ruled {
         return Err(format!(
@@ -2623,22 +2678,26 @@ fn unended(state: &HeldDirectory, trusted: Trusted) -> String {
 /// ahead of the refusal's line on the error stream. Returns the step's
 /// status: 0 once `out` took the line whole and flushed, 1 where it did
 /// not.
-fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn Write) -> u8 {
+pub(crate) fn checked(
+    state: &Path,
+    counts: &mut dyn FnMut() -> Option<Free>,
+    out: &mut dyn Write,
+) -> u8 {
     // STATUS: a start keeps the state directory's lock until its process exits, so the lock in this step's hands puts the host's count behind that exit. The lock is tried once: the step answers at once, and a start beside it waits for the lock in its place.
     let lock = trust()
-        .and_then(|trusted| private(&Host::system(), state, trusted).map(|_| trusted))
+        .and_then(|trusted| Ok((private(&Host::system(), state, trusted)?, trusted)))
         .map_err(|refused| (refused, "check:state"))
-        .and_then(|trusted| {
-            let lock = OwnerLock::acquire(state).map_err(|error| match error.kind() {
+        .and_then(|(admitted, trusted)| {
+            let lock = admitted
+                .held
+                .and_then(|held| OwnerLock::acquire_held(&held, state));
+            let lock = lock.map_err(|error| match error.kind() {
                 std::io::ErrorKind::WouldBlock => (
                     "another holder has the lock: a start of this client has not exited, or another check runs"
                         .to_owned(),
                     "check:running",
                 ),
-                _ => (
-                    format!("taking the lock `{LOCK_NAME}`: {error}"),
-                    "check:state",
-                ),
+                _ => (unlocked(state, &error), "check:state"),
             })?;
             Ok((lock, trusted))
         });
@@ -2729,7 +2788,7 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
                 return 1;
             }
             let reply = admitted_state(&state)
-                .and_then(|trusted| words::asked(&state, trusted, &line, ask.wait()))
+                .and_then(|(held, trusted)| words::asked(&held, &state, trusted, &line, ask.wait()))
                 .and_then(|reply| said(&format!("{reply}\n")).map(|()| reply));
             match reply {
                 // A word exits by its reply: 0 where the step passed, which a first word of `ok`, whole, says.
@@ -2749,7 +2808,7 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
                 return 1;
             }
             let status = admitted_state(&state)
-                .and_then(|trusted| words::asked(&state, trusted, "status", TOLD));
+                .and_then(|(held, trusted)| words::asked(&held, &state, trusted, "status", TOLD));
             let reason = words::check(status.as_deref().ok(), seed, cycle, (threads, gets));
             // The verdict's line goes out first; why no status was read follows on the error stream.
             let written = said(&result(reason));
@@ -2768,11 +2827,16 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
 /// program's directories, and returns the rule of owner it was admitted
 /// by, which the word holds the socket to: the socket a word connects to
 /// is an entry of a directory no other user can change, and itself one of
-/// root's or of this user's.
-fn admitted_state(state: &Path) -> Result<Trusted, String> {
+/// root's or of this user's. `admitted_state` returns an open handle to
+/// the same directory it checked.
+fn admitted_state(state: &Path) -> Result<(HeldDirectory, Trusted), String> {
     let admitted =
-        trust().and_then(|trusted| private(&Host::system(), state, trusted).map(|_| trusted));
-    admitted.map_err(|refused| format!("--state: {refused}"))
+        trust().and_then(|trusted| Ok((private(&Host::system(), state, trusted)?, trusted)));
+    let (admitted, trusted) = admitted.map_err(|refused| format!("--state: {refused}"))?;
+    let held = admitted
+        .held
+        .map_err(|error| format!("{state:?}: {error}"))?;
+    Ok((held, trusted))
 }
 
 /// Writes `line`, which ends with its line feed, through a duplicate of

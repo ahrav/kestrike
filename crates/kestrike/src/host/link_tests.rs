@@ -627,16 +627,16 @@ fn a_retried_older_nomination_leaves_the_newer_witness_queued() {
 }
 
 #[test]
-fn a_version_7_status_decodes_the_end_labels_of_schema_7_and_refuses_an_ended_exit() {
+fn a_version_8_status_decodes_the_end_labels_of_schema_7_and_refuses_an_ended_exit() {
     use crate::failover::report::{
         ENTRY_6, ENTRY_7, EndedExit, Exit, ExitOperation, ExitStatus, VolumeEntry,
     };
     let status = full(Phase::Serving, Some(Ended::Rerun));
     let entry = status.entry.unwrap();
     let sealed = encoded(&Message::Status(Box::new(status)));
-    assert_eq!(sealed[..2], 7_u16.to_be_bytes());
+    assert_eq!(sealed[..2], 8_u16.to_be_bytes());
     let mut former = sealed[..sealed.len() - ENTRY_7].to_vec();
-    former[..2].copy_from_slice(&6_u16.to_be_bytes());
+    former[..2].copy_from_slice(&7_u16.to_be_bytes());
     former.extend(entry.encode_as::<ENTRY_6>().unwrap());
     let same = Message::Status(Box::new(status));
     assert_eq!(decode(&former), Ok(same.clone()));
@@ -680,17 +680,17 @@ fn a_message_for_a_process_is_written_under_the_version_of_its_last_status() {
     let status = full(Phase::Standby, None);
     let sealed = encoded(&Message::Status(Box::new(status)));
     let mut earlier = sealed[..sealed.len() - ENTRY_7].to_vec();
-    earlier[..2].copy_from_slice(&6_u16.to_be_bytes());
+    earlier[..2].copy_from_slice(&7_u16.to_be_bytes());
     earlier.extend(status.entry.unwrap().encode_as::<ENTRY_6>().unwrap());
     assert_eq!(decode(&earlier), Ok(Message::Status(Box::new(status))));
-    assert_eq!((version_of(&earlier), version_of(&sealed)), (Ok(6), Ok(7)));
+    assert_eq!((version_of(&earlier), version_of(&sealed)), (Ok(7), Ok(8)));
     let witness = Revalidated {
         shard: Shard::new(7).unwrap(),
         target: target(3, 2, 4),
         until_us: 0x0102_0304_0506_0708,
     };
     let request = Request::new(&[0xAB, 0xCD, 0xEF]).unwrap();
-    for version in [6_u16, 7] {
+    for version in [7_u16, 8] {
         let low = version.to_be_bytes()[1];
         let mut nominate = vec![0, low, 2];
         nominate.extend(7_u32.to_be_bytes());
@@ -737,7 +737,7 @@ fn the_link_s_label_tables_and_status_length_change_only_with_its_version() {
                   Stopped Rerun Held Deposed Retire Refused Retired Fault RoleChanged Takeover";
     assert_eq!(
         (VERSION, STATUS_LEN, labels.join(" ").as_str()),
-        (7, 3 + 3 + 4 + 4 + 8 + 22 + 12 + 20 + 6 * 8 + 535, pinned),
+        (8, 3 + 3 + 4 + 4 + 8 + 22 + 12 + 20 + 6 * 8 + 535, pinned),
         "a label table or the status length of the link changed: the link's version moves with it, and this pin \
          moves with the version"
     );
