@@ -1723,7 +1723,7 @@ fn a_committed_transfer_keeps_its_slot_until_a_standby_is_enrolled_again() {
 #[test]
 fn each_admission_clause_refuses_alone_and_its_hold_clears_with_no_operator_action() {
     type Spoil = fn(&mut World);
-    let cases: [(&str, Spoil, State, Reason); 21] = [
+    let cases: [(&str, Spoil, State, Reason); 22] = [
         (
             "standby enrolling",
             |world| {
@@ -1813,6 +1813,12 @@ fn each_admission_clause_refuses_alone_and_its_hold_clears_with_no_operator_acti
             |world| world.entry(1).serving = Some(Serving::Recovering),
             State::Held,
             Reason::OwnerNotServing,
+        ),
+        (
+            "own host unhealthy",
+            |world| world.unhealthy.push(host(1)),
+            State::Held,
+            Reason::HostUnhealthy,
         ),
         (
             "own shard serving under the phase parked",

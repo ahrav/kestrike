@@ -200,7 +200,7 @@ version word is answered ahead of the parse.
   file and checks no other value. It reads the `format` of each of its three
   files ahead of that file's shape, the configuration's first, then the
   candidate's, then the compared file's: a file of another format reads
-  `configuration file: format N, expected 1` behind the configuration's
+  `configuration file: format N, expected 2` behind the configuration's
   path, and `format N, expected 2` for a directory file, behind
   `failed a check of the directory file: ` for the candidate and at the end
   of the `uncompared` line for the compared file. A file with no `format`
@@ -1206,8 +1206,10 @@ such a run's end. A stop that outlasts `TimeoutStopSec` leaves
 
 ## Configuration file
 
-One JSON object, `"format": 1`. An unknown field is refused by name, and
-so is a `null` in place of any field's value.
+One JSON object, `"format": 2`. An unknown field is refused by name, and
+so is a `null` in place of any field's value. A file of format 1, which
+states `replacement`, is refused by its format, and a file of format 2 that
+still states `replacement` is refused as an unknown field, by that name.
 
 | Field | Meaning |
 | --- | --- |
@@ -1221,7 +1223,6 @@ so is a `null` in place of any field's value.
 | `directory` | The absolute path of the fleet directory file, which holds no control character, such as a line feed. `run` and `check` print this path in their lines. |
 | `report_period_us` | The host report producers' sealing period. |
 | `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. `window` is above the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`: a file with `report_period` 100000, `report_deadline` 1000000, `clock_error` 0 and `window` 1500000 is refused with `zone configuration refused: Bounds(WindowTooShort { window: 1500000, needed_above: 2000000 })`. A `window` that an earlier build admitted can be refused where `report_deadline` is above `report_period`: raise it here and at the owners before the new executable starts. A longer `window` also lengthens the time in which a displaced owner on a path with no device fence can answer. |
-| `replacement` | The replacement volume layout: `units`, `slots`, `slot_units`, `entries`. Its delta region, `units` less 9 and less `slots` times `slot_units`, holds 6 blocks or more, the fewest over which any suffix bounds are admitted. The load refuses a smaller region as `zone configuration refused: Layout(TooFewDeltaBlocks { units, least })`, where `least` is the smallest `units` that passes this check for the same slots. The load reads no owner's suffix bounds: an owner's bounds need a region at or above their step and above their margin, so size `units` for the widest bounds an owner of the zone runs, within the prefix and the payload the volume holds. |
 
 Every other field of `ZoneConfig` in
 `crates/kestrike/src/failover/zone_loop/config.rs` but `controller` may be
@@ -1244,8 +1245,7 @@ the check, wherever it names one.
 zone configuration refused: Tick: `tick_us` must be at most `report_period_us`
 ```
 
-The owners' bounds and the replacement layout print their own refusal
-behind `owner` and `replacement`, as
+The owners' bounds print their own refusal behind `owner`, as
 ``zone configuration refused: Bounds(Zero(Window)): `owner` refused: Zero(Window)``.
 A line that names `population_cap` beside a file with no such field
 names the directory file's shard count, which an absent `population_cap`
@@ -1333,7 +1333,24 @@ permissions), since it holds keys. It lists `version`, `zone`, `zone_hold`,
 lowercase hexadecimal digits): the report key and the planned-request key of
 every listed host, and no other kind of key. A file of format 1, which holds
 report keys alone, is refused by its format. Its
-`zone` must be the configuration's. The directory checks of
+`zone` must be the configuration's. A shard's `layout` (`units`, `slots`,
+`slot_units`, `entries`) is the layout of its standing volumes, and a
+replacement of a lost volume takes it. The load holds each layout to the
+floor of a recorded layout and no further: it does not check that a volume of
+the layout can be created. A layout can be created where its delta region,
+`units` less 9 and less `slots` times `slot_units`, holds 6 blocks or more,
+the fewest over which any suffix bounds are admitted, and its prefix fits a
+volume. The load reads no owner's suffix bounds either: an owner's bounds need
+a region at or above their step and above their margin, so size `units` for
+the widest bounds an owner of the shard runs, within the prefix and the
+payload the volume holds. A shard whose layout passes the floor and cannot be
+created starts and serves. Where its active volume is then lost, the loop
+makes no replacement: its replace step ends each tick with the alarm
+`Step(Layout(TooFewDeltaBlocks { units, least }))`, or the layout's other
+refusal, the tick counts it under `zones.events.errors.layout`, and the shard
+stays on its lost volume. The operator then restates the shard's `layout` in a
+directory file of a higher `version`, once the owner's plan is changed with
+it, and `install` puts it in place. The directory checks of
 `zone_loop::directory` apply. An error about the file quotes none of its
 text: a parse error names the line and column, and for a missing or repeated
 field its name, so an unknown field is refused by its line and column; a
@@ -2557,7 +2574,7 @@ delay.
 
 `status.sealed` starts with the four bytes `RSTS` and, in the two bytes
 behind them, its schema as a big-endian number:
-`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 7` for schema 7. A
+`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 8` for schema 8. A
 build seals one schema, the `schema` of the
 `crates/kestrike/src/failover/report/status_contract.json` it ships, and a
 reader built for one schema accepts that schema alone: it refuses a status
@@ -2735,6 +2752,7 @@ columns read this way:
 | `.part.events.begun.fence` | rises by at least 1 | 1 | - | - | - | `fence-overdue` (page) | the count since the run began. One document shows no rise: see **rises by** | none: the document prints the count and no shard | RB-retirement step F1: find what stops the fence |
 | `.part.events.begun.foreign` | rises by at least 1 | 1 | - | - | - | `fence-foreign` (page) | the count since the run began. One document shows no rise: see **rises by** | none: the document prints the count and no shard | RB-retirement step F1: find what stops the fence |
 | `.part.events.begun.unserved` | rises by at least 1 | 1 | - | - | - | `shard-unserved` (page) | the count since the run began. One document shows no rise: see **rises by** | `.shards[] \| select(.unserved_past) \| .shard`; a shard that serves again prints `unserved_past` false and keeps its counted time in `unserved_us` | RB-shard-unserved step 1: name the shards |
+| `.part.events.refused.flag` | rises by at least 1 | 1 | - | - | - | `report-label` (ticket) | the count since the run began. One document shows no rise: see **rises by** | none: the document prints the count and no host. The unit's journal names the host the loop asked, `report of host <h>: refused (Flag)`, until its closing line for that host | decision table of RB-route-deploy: read the count, the silent hosts and the gate, name the host from the journal's line, and follow the runbook's escalation for the return of a host whose build seals a label outside its schema's tables, which is marked TBD - BLOCKS EXECUTION |
 | `.part.events.refused.schema` | rises by at least 1 | 1 | - | - | - | `report-schema` (ticket) | the count since the run began. One document shows no rise: see **rises by** | none: the document prints the count and no host. The unit's journal names the host the loop asked, `report of host <h>: refused (Schema { found: <s> })`, until its closing line for that host | decision table of RB-route-deploy: read the count and the gate, then record an observation during a wave that changes the report schema; outside such a wave, name the host from the journal's line first, and follow the runbook's escalation for the return of a host outside the format set, which is marked TBD - BLOCKS EXECUTION |
 | `.part.events.refused.tag` | rises by at least 1 | 1 | - | - | - | `report-forged` (page) | the count since the run began. One document shows no rise: see **rises by** | none: the document prints the count and no host. The unit's journal names the host the loop asked, `report of host <h>: refused (Tag)`, until its closing line for that host | decision table of RB-route-telemetry: record the count with the tick, then RB-control-plane step F1 (compare the keys), which reads the host from the journal |
 | `.part.flags.instances` | is one of [false] | 6 | - | - | - | `instances-unread` (ticket) | the condition on this tick. The row needs 6 accepted statuses in a row that meet it: read 5 more documents one tick apart, or read what the service printed on the earlier ticks from status line: `complete=<sources>` | the zone's instance listing | decision table of RB-route-control-plane: read complete.instances and verdicts, then RB-control-plane step 1 |

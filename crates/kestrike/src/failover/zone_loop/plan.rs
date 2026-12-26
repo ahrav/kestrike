@@ -334,7 +334,7 @@ use crate::failover::records::{
     ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
-    Gauge, Health as HostHealth, HeldShape, HostReport, Metadata, Phase as OwnerPhase,
+    ClockTrust, Gauge, Health as HostHealth, HeldShape, HostReport, Metadata, Phase as OwnerPhase,
     RecordedRole, RecoveryCheck, RecoveryKind, RecoveryOutcome, VolumeEntry, Withdrawal,
     held_tenure,
 };
@@ -496,7 +496,8 @@ impl ShardPlan {
                 | Blocker::ReplacementExhausted
                 | Blocker::QuorumUnreachable
                 | Blocker::RestartHeld
-                | Blocker::ForeignVolume,
+                | Blocker::ForeignVolume
+                | Blocker::StandbyStalled,
             ) => false,
         };
         if named && foreign(&records.active, records.record.shard) {
@@ -578,6 +579,7 @@ pub struct Context<'a> {
     pub overdue: &'a BTreeSet<(VolumeId, u32)>,
     /// `ZoneLoop::silent` supplies the survey's silent shards.
     pub silent: &'a BTreeSet<Shard>,
+    pub orphaned: &'a BTreeSet<Shard>,
     pub slots: &'a Slots,
     /// The census slots that held an in-flight unit behind the loop's last survey that read a census: the slots
     /// that survey counted and those the loop reserved behind it (UNITS). Empty for a loop that has read no
@@ -1116,6 +1118,7 @@ struct Zone<'a> {
     stuck: &'a BTreeSet<(VolumeId, u32)>,
     overdue: &'a BTreeSet<(VolumeId, u32)>,
     silent: &'a BTreeSet<Shard>,
+    orphaned: &'a BTreeSet<Shard>,
     slots: &'a Slots,
     units: &'a [(Shard, Host, Target)],
     withheld: &'a BTreeMap<Shard, Host>,
@@ -1199,6 +1202,7 @@ impl<'a> Zone<'a> {
             stuck: context.stuck,
             overdue: context.overdue,
             silent: context.silent,
+            orphaned: context.orphaned,
             slots: context.slots,
             units: context.units,
             withheld: context.withheld,
@@ -1774,12 +1778,28 @@ impl<'a> Zone<'a> {
         records: &ShardRecords,
         host_side: Option<Blocker>,
     ) -> Option<Blocker> {
-        match self.quorum_unreachable(&records.record) {
-            true => self
-                .standby_side(records)
-                .or(Some(Blocker::QuorumUnreachable)),
-            false => host_side,
+        let record = &records.record;
+        if self.quorum_unreachable(record) {
+            let named = self.standby_side(records);
+            return named.or(Some(Blocker::QuorumUnreachable));
         }
+        if self.orphaned(records) {
+            return Some(Blocker::StandbyStalled);
+        }
+        host_side
+    }
+
+    fn orphaned(&self, records: &ShardRecords) -> bool {
+        let record = &records.record;
+        if self.verdict(record.owner) != HostEvidence::Lost {
+            return false;
+        }
+        let standby = record.standby.and_then(|standby| self.hosts.get(&standby));
+        let live = standby.filter(|view| view.verdict == HostEvidence::Live);
+        let report = live.and_then(|view| view.report.as_ref());
+        let untrusted =
+            report.is_some_and(|report| report.host.detector.clock == Some(ClockTrust::Untrusted));
+        untrusted || self.orphaned.contains(&record.shard)
     }
 
     fn fence_capped(&self, records: &ShardRecords) -> bool {
@@ -4508,7 +4528,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.recall(&observation, (started_us, now_us));
         let stuck = self.stuck(&observation, now_us);
         let overdue = self.overdue(&observation, now_us);
-        let silent = self.silent(&observation, now_us);
+        let (silent, orphaned) = self.silent(&observation, now_us);
         let failed = self.slots(&observation, now_us);
         let withheld = super::deploy::held(self.deploy.as_ref(), &observation);
         let moving = self.moving();
@@ -4569,6 +4589,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             stuck: &stuck,
             overdue: &overdue,
             silent: &silent,
+            orphaned: &orphaned,
             slots: &memory.slots,
             units: &memory.units,
             withheld: &withheld,
