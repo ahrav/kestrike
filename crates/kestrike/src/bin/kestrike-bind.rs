@@ -1023,8 +1023,10 @@ fn earlier_record_slip(unmet: EarlierRecord, arguments: &Arguments) -> Option<Sl
             ),
             format!(
                 "leave the record {record} in place and run no bind and no release on this \
-                 refusal; where the read of the record and its devices that RB-bind-volume gives \
-                 shows each device on vfio-pci, the bind of this boot stands and nothing is due; \
+                 refusal; the bind of this boot stands, and nothing is due, only where no bind of \
+                 this boot over this directory was killed, ended with no line of its own, or \
+                 printed Unrestored or mappings failed, and the read of the record and its \
+                 devices that RB-bind-volume gives shows each device on vfio-pci; \
                  otherwise escalate with this output to the owner of the host's bindings"
             ),
         ),
@@ -1032,7 +1034,8 @@ fn earlier_record_slip(unmet: EarlierRecord, arguments: &Arguments) -> Option<Sl
             format!(
                 "the record {record} is of an earlier boot and names other devices than this \
                  command: another volume or kind, another serial than the one this bind looks up, \
-                 which is the --serial or, with none, the volume ID's vol form, another ENI, or a \
+                 which is the --serial or, with none, the volume ID's vol form, a controller \
+                 whose serial comes from the other of those two sources, another ENI, or a \
                  volume or an ENI that only one of the two names"
             ),
             format!(
@@ -2209,7 +2212,7 @@ mod tests {
         assert_eq!(unit_setting(UNIT, "Service", "Restart"), Ok("on-failure"));
         assert_eq!(
             unit_setting(UNIT, "Service", "RestartPreventExitStatus"),
-            Ok("2")
+            Ok("2 126")
         );
         let ending = UNIT.replace(
             "StartLimitIntervalSec=infinity",

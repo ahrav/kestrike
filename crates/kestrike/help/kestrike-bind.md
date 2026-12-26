@@ -43,6 +43,9 @@ the text, the tool exits 1, and writes `kestrike-bind: the help text:
 
 `--version` or `-V`, at any place on the command line, a value's place
 included, answers ahead of `--help` and of every other argument and check.
+One command line takes neither answer: where the first word is
+`--earlier-boot`, each of `--help`, `-h`, `--version` and `-V`, at any
+place, exits 2 with the usage line and no answer.
 It prints `kestrike-bind <revision>` on standard output, then one line for
 each format this build of the tool reads or writes,
 `family=<name> reads=<low>-<high> writes=<low>-<high>`, and exits 0. Every
@@ -1000,7 +1003,12 @@ ID other than this boot's, and the devices of the command, which are the
 volume under its `--kind`, with the serial the bind looks up, which is
 the `--serial` or, where the command gives none, the volume ID's `vol`
 form, and the ENI, each by its ID, with no volume and no ENI on one side
-alone. Ahead of every lock of a device and with the record kept, it
+alone. The recorded controller takes its serial from the command's
+source as well: a record of a controller whose serial is stated admits a
+command with `--serial` alone, and a record of one that reports the
+volume ID a command with none, so a directly attached `hdd` disk and an
+`hdd` EBS volume of one serial text do not stand for each other. Ahead of
+every lock of a device and with the record kept, it
 refuses with `Mappings(Io(..))` of kind `NotFound` where the directory
 holds no record, as ahead of a first bind and behind a release, with
 `EarlierRecord(ThisBoot)` where the record holds this boot's ID, and
@@ -1039,10 +1047,13 @@ its own record, as `Unrestored` does at every bind. Where the write of
 the earlier boot's record fails, the tool prints
 `mappings failed: <error>; device now <device>`, with that write's error
 and the bind's refusal in `<error>` and the device at the address this
-run resolved. Where that write failed ahead of its rename, the bind's
-own record stands, of this boot and over devices on their kernel
-drivers, and each later run of this boot with the option refuses with
-`EarlierRecord(ThisBoot)`. A run that a kill ends leaves the record of
+run resolved. Where that write failed ahead of its rename, the record
+that stood at the record's name ahead of it stands. That is the bind's
+own record, of this boot and over devices on their kernel drivers, where
+the `mappings` step had put it there, and each later run of this boot
+with the option refuses with `EarlierRecord(ThisBoot)`. It is the record
+of the earlier boot where the `mappings` step had failed ahead of its own
+rename, and the next run with the option binds over it. A run that a kill ends leaves the record of
 the earlier boot or the record of its own bind, which the next boot
 reads as one of an earlier boot. The same holds behind a power cut on
 XFS and on ext4 with its journal and its write barriers, where a rename
@@ -1091,8 +1102,9 @@ reaches this far for each kind a bind takes:
   extended host identifiers or without room for its reservation share,
   and prints no S3 line beside that refusal.
 - `nvme`, and `hdd` on an `st1` volume (PCI pair `1d0f:8061`): it
-  judges S1, S2 and, of S3, `shared_namespace=`, and S4 reads the
-  label at open in every build. A verdict of `accepted` states that
+  judges S1, S2 and, of S3, `shared_namespace=`, and its S4 line names
+  the label that an owner reads at its open, in every build: the mode
+  reads no label. A verdict of `accepted` states that
   the four supplies judged the device. It does not state that a build
   serves it: no shipped build serves either.
 - `hdd` on a directly attached disk (PCI pair `1d0f:cd02`): it judges

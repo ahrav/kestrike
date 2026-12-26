@@ -23,7 +23,9 @@
 # with exit 2 starts it again.
 #
 # No run of this unit reads the processes that hold the volume's namespace. Enable it only on a host where, from
-# the boot until this unit reads active, only the units that name it in Requisite= open that namespace.
+# the boot until this unit reads active, only the units that name it in Requisite= open that namespace and no
+# hosted client starts.
+# The deployment holds the volume's type and its Multi-Attach setting fixed while this unit is enabled.
 
 [Unit]
 Description=Kestrike bind of the cache devices that the record of the earlier boot names
@@ -44,9 +46,10 @@ EnvironmentFile=/etc/kestrike/bind.env
 ExecStart=/usr/local/bin/kestrike-bind --earlier-boot --wc-manifest ${KESTRIKE_BIND_WC_MANIFEST} --state-dir ${KESTRIKE_BIND_STATE_DIR} --volume ${KESTRIKE_BIND_VOLUME} --kind ${KESTRIKE_BIND_KIND} $KESTRIKE_BIND_SERIAL $KESTRIKE_BIND_ENI $KESTRIKE_BIND_OPTIONS
 # kestrike-bind exits 1 for every refusal of a bind, so each of them starts the unit again inside the start
 # limit, 60 seconds behind the end of the run. Exit 2 is a command line the tool refuses, which the environment
-# file's author corrects.
+# file's author corrects. Exit 126 is the CPU check's refusal of this build on this host's processor. Neither
+# changes between two starts, so neither takes a restart.
 Restart=on-failure
-RestartPreventExitStatus=2
+RestartPreventExitStatus=2 126
 RestartSec=60
 # kestrike-bind ignores SIGTERM from ahead of its first check, so a run that passes TimeoutStartSec= ends by
 # SIGKILL once TimeoutStopSec= has passed as well. The 1800 seconds are a chosen value: a host whose bind can

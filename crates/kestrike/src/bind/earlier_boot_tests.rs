@@ -588,6 +588,30 @@ fn a_publication_and_an_earlier_record_s_write_that_both_fail_report_both_and_ke
 }
 
 #[test]
+fn a_publication_and_an_earlier_record_s_write_that_both_fail_ahead_of_their_rename_keep_the_earlier_record()
+ {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    rebooted(&fixture, &binder, (true, false));
+    let manifest = Fixture::manifest_of(&binder.host);
+    let request = volume(DeviceRequest::ebs(VOLUME), &manifest);
+    let both = [
+        (RecordStep::Create, Scripted::Errno(libc::EIO)),
+        (RecordStep::Create, Scripted::Errno(libc::ENOSPC)),
+    ];
+    let (refused, _) = scripted_run(&both, |_| {}, || earlier(&binder, &request));
+    let step = matches!(&refused, Err(BindError::Step { step: "mappings", error: Some(error), .. })
+        if error.kind() == kind_of(libc::ENOSPC));
+    assert!(step, "{refused:?}");
+    assert_eq!(
+        (recorded(&binder), drivers(&fixture)),
+        (standing(BOOT, BDF), kernel_drivers())
+    );
+    let next = earlier(&binder, &request);
+    assert_eq!(next.ok().map(|(cleared, _)| cleared).as_deref(), Some(BOOT));
+}
+
+#[test]
 fn an_unwind_at_each_step_of_the_publication_leaves_the_earlier_record_or_the_bind_s_own() {
     for (index, step) in WRITE.into_iter().enumerate() {
         let fixture = Fixture::new(4096);
@@ -770,6 +794,59 @@ fn a_command_with_no_serial_binds_nothing_over_a_record_of_a_stated_serial() {
         );
     }
     assert_eq!(stated, 2, "premise: the rows of a stated serial");
+}
+
+#[test]
+fn a_record_of_one_hdd_row_binds_nothing_for_a_command_of_the_other_row_under_the_same_serial_text()
+{
+    type Row = (&'static str, u16, Option<&'static str>);
+    const SERIAL: &str = "vol0123456789abcdef0";
+    let direct: Row = ("Amazon EC2 NVMe Instance Storage", 0xcd02, Some(SERIAL));
+    let ebs: Row = ("Amazon Elastic Block Store", 0x8061, None);
+    for (case, recorded, later) in [
+        ("the direct disk, then the EBS controller", direct, ebs),
+        ("the EBS controller, then the direct disk", ebs, direct),
+    ] {
+        let fixture = Fixture::new(4096);
+        let retype = |(model, device, _): Row| {
+            fixture.file("sys/class/nvme/nvme1/model", &format!("{model:<40}\n"));
+            let id = format!("0x{device:04x}\n");
+            fixture.file(&format!("sys/bus/pci/devices/{BDF}/device"), &id);
+        };
+        let hdd = |(_, _, serial): Row| DeviceRequest {
+            kind: DeviceKind::Hdd,
+            volume: VOLUME,
+            serial,
+        };
+        retype(recorded);
+        let binder = new_binder(&fixture);
+        let manifest = Fixture::manifest_of(&binder.host);
+        let first = binder.bind(&volume(hdd(recorded), &manifest));
+        first.expect("premise: the controller carries the serial under the recorded row");
+        let stale = record(&binder).expect(case);
+        binder.release(&[]).expect(case);
+        fs::write(mappings_path(&binder.state_dir), &stale).unwrap();
+        boot_id(&fixture, LATER_BOOT);
+        retype(later);
+        let logs = kernel_logs(&binder);
+        let refused = earlier(&binder, &volume(hdd(later), &manifest));
+        assert!(
+            matches!(
+                refused,
+                Err(BindError::EarlierRecord(EarlierRecord::Devices))
+            ),
+            "{case}: {refused:?}"
+        );
+        assert_eq!(
+            (
+                record(&binder),
+                kernel_logs(&binder),
+                observed(&fixture, BDF).0.as_deref()
+            ),
+            (Some(stale), logs, Some("nvme")),
+            "{case}"
+        );
+    }
 }
 
 #[test]
