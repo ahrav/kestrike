@@ -459,20 +459,25 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let data = encoded(&Value::Object(mark), &what, self.cx.mark_bound())
             .map_err(|refusal| Fault::Refusal(refusal.message().clone()))?;
         let name = spent.file_name().expect("a spent mark has a name");
-        let written = publish(self.cx.files, &within(approvals), name, &data);
-        let stands = match &written {
-            Ok(()) => Some("is spent by "),
-            Err(Unwritten::Failed { .. } | Unwritten::Stalled) => None,
-            Err(_) => Some("may be spent by "),
-        };
-        self.spent = stands.map(|stands| {
+        let clause = |stands: &str| {
             text!(
                 "; the approval ",
                 stands,
                 &what,
                 ", and where that mark stands another run needs the owner's new approval",
             )
-        });
+        };
+        self.spent = Some(clause("may be spent by "));
+        let written = publish(self.cx.files, &within(approvals), name, &data);
+        self.spent = match &written {
+            Ok(()) => Some(clause("is spent by ")),
+            Err(Unwritten::Failed { .. } | Unwritten::Stalled | Unwritten::Removed { .. }) => None,
+            Err(
+                Unwritten::MayStand { .. }
+                | Unwritten::RemovalUnsynced { .. }
+                | Unwritten::Stands { .. },
+            ) => Some(clause("may be spent by ")),
+        };
         match written {
             Ok(()) => Ok(()),
             Err(Unwritten::Failed {
@@ -930,10 +935,10 @@ fn halt_text(halt: Halt) -> Text {
 
 fn spent_sentence(spent: &Path) -> Text {
     text!(
-        "the approval is spent: ",
+        "the approval admits no run: an entry stands at ",
         Text::from_os(spent.as_os_str()),
-        " stands, the mark of a run under it, and a second run needs the owner's new approval, \
-         which names another evidence directory",
+        ", the name of its spent mark, and a run needs the owner's new approval, which names \
+         another evidence directory",
     )
 }
 

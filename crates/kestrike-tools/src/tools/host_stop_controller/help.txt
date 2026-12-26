@@ -115,8 +115,10 @@ The snapshot directory, written by the store's reader:
      `roles.json`; a failure before it counts as written is a
      refusal. The run makes, locks, syncs and removes `injection/` through the evidence directory it opened in step
      1 and writes each mark through the directory its lock holds, so a path whose links change behind step 1 moves
-     none of them to another directory. A spent mark that is not known to stand synced is such a failure, and one whose name another run took
-     first reads as a spent approval. A refusal behind a spent mark that stands or may stand ends with that mark's
+     none of them to another directory. A spent mark that is not known to stand synced is such a failure, and one whose name another entry took
+     first reads as an approval that admits no run: the controller reads that an entry stands at the name, and no
+     more. A spent mark whose write a failure cut behind its link is named as one that may stand, and one whose
+     removal was synced leaves the approval unspent. A refusal behind a spent mark that stands or may stand ends with that mark's
      path in place of `nothing written`. A run that holds the lock attempts to remove `injection/` again and to sync
      DIR before it frees the
      lock, and names `injection/` as possibly standing where either fails. A run that never held it, since another

@@ -369,25 +369,14 @@ fn a_failure_before_the_roles_mark_stands_is_a_refusal_that_removes_injection() 
             output.contains("before roles.json stood"),
             "{name}: {output}"
         );
-        let spent = case.scratch.0.join("evidence.spent");
-        let ending = format!(
-            " is removed; the approval is spent by {}, and where that mark stands another run \
-             needs the owner's new approval\n",
-            spent.display()
-        );
+        let ending = format!(" is removed{}\n", super::spent_clause(&case));
         assert!(output.ends_with(&ending), "{name}: {output}");
         assert!(!output.contains("aborted on"), "{name}: {output}");
         let (calls, printed) = (case.log().len(), output.len());
         let code = case.run();
         let output = case.output();
         assert_eq!(code, 2, "{name}: {output}");
-        let again = format!(
-            "host-stop-controller: refused: the approval is spent: {} stands, the mark of a run \
-             under it, and a second run needs the owner's new approval, which names another \
-             evidence directory; nothing written\n",
-            spent.display()
-        );
-        assert_eq!(output[printed..], again, "{name}");
+        assert_eq!(output[printed..], super::spent_line(&case), "{name}");
         assert_eq!(
             case.log().len(),
             calls,

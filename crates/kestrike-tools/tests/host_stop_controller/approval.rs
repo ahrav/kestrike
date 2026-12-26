@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 
 use kestrike_tools::gameday::FILE_LIMIT;
@@ -11,22 +11,9 @@ use kestrike_tools::host_stop::{gd2_of, read_operator};
 use kestrike_tools::json::{Text, Value};
 
 use super::plane::{CALLER, STATUS};
-use super::steps::{Step, links};
-use super::{COPY, Case, guardrails, listing, member, set, text_of};
+use super::steps::{Step, errno, links, syncs};
+use super::{COPY, Case, guardrails, listing, member, set, spent, spent_line, text_of};
 use crate::host_stop_support::{START, met, remove, value};
-
-fn spent(case: &Case) -> PathBuf {
-    case.scratch.0.join("evidence.spent")
-}
-
-fn spent_line(case: &Case) -> String {
-    format!(
-        "host-stop-controller: refused: the approval is spent: {} stands, the mark of a run under \
-         it, and a second run needs the owner's new approval, which names another evidence \
-         directory; nothing written\n",
-        spent(case).display()
-    )
-}
 
 fn aborted_ahead_of_the_stop(label: &str) -> Case {
     let mut case = Case::new(label);
@@ -205,6 +192,97 @@ fn a_spent_mark_that_cannot_be_looked_up_or_linked_ends_the_run_before_the_roles
     );
     assert!(case.stops().is_empty(), "{}", case.output());
     assert!(!spent(&case).exists(), "a link that failed left no mark");
+}
+
+fn fail_the_sync_behind_the_spent_marks_link(case: &Case) {
+    let (mut linked, mut failed) = (false, false);
+    case.plant(Box::new(move |_, step| {
+        if links(step, "evidence.spent") {
+            linked = true;
+        } else if linked && !failed && syncs(step) {
+            failed = true;
+            return Some(errno(libc::EIO));
+        }
+        None
+    }));
+}
+
+#[test]
+fn each_end_of_the_spent_marks_write_names_what_stands() {
+    let mut case = Case::new("approval-taken");
+    let (mark, mut taken) = (spent(&case), false);
+    case.plant(Box::new(move |_, step| {
+        if !taken && links(step, "evidence.spent") {
+            taken = true;
+            fs::write(&mark, b"another run's mark\n").expect("the name is taken");
+        }
+        None
+    }));
+    case.assert_refused(
+        &[CALLER, STATUS],
+        "Refusal: the approval admits no run: an entry stands at ",
+    );
+    assert!(case.stderr().ends_with(" is removed; nothing written\n"));
+    assert!(case.stops().is_empty(), "{}", case.output());
+
+    let mut case = Case::new("approval-stands");
+    fail_the_sync_behind_the_spent_marks_link(&case);
+    case.fail_once(
+        libc::EACCES,
+        |step| matches!(step, Step::Unlink(name) if *name == "evidence.spent"),
+    );
+    let may_be = format!(
+        "; the approval may be spent by {}, and where that mark stands another run needs the \
+         owner's new approval\n",
+        spent(&case).display()
+    );
+    case.assert_refused(
+        &[CALLER, STATUS],
+        " is removed; the approval may be spent by ",
+    );
+    assert!(case.stderr().ends_with(&may_be), "{}", case.stderr());
+    assert!(spent(&case).exists() && case.stops().is_empty());
+
+    let mut case = Case::new("approval-removed");
+    fail_the_sync_behind_the_spent_marks_link(&case);
+    case.assert_refused(
+        &[CALLER, STATUS],
+        "so the mark is removed: Input/output error",
+    );
+    assert!(
+        case.stderr().ends_with(" is removed; nothing written\n"),
+        "{}",
+        case.stderr()
+    );
+    assert!(!spent(&case).exists(), "the mark's removal was synced");
+    assert_eq!(
+        case.run(),
+        0,
+        "the approval admits its run: {}",
+        case.output()
+    );
+
+    let mut case = Case::new("approval-panic");
+    let mut linked = false;
+    case.plant(Box::new(move |_, step| {
+        if links(step, "evidence.spent") {
+            linked = true;
+        } else if linked && syncs(step) {
+            linked = false;
+            panic!("a planted panic behind the spent mark's link");
+        }
+        None
+    }));
+    let code = case.run();
+    assert_eq!(code, 2, "{}", case.output());
+    let may_be = format!(
+        "; the approval may be spent by {}, and where that mark stands another run needs the \
+         owner's new approval\n",
+        spent(&case).display()
+    );
+    assert!(case.stderr().ends_with(&may_be), "{}", case.stderr());
+    assert!(spent(&case).exists() && case.stops().is_empty());
+    assert_eq!(listing(&case.evidence), [COPY], "{}", case.output());
 }
 
 #[test]

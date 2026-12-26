@@ -577,11 +577,29 @@ impl Case {
     }
 }
 
+pub(crate) fn spent(case: &Case) -> PathBuf {
+    let beside = case
+        .scratch
+        .0
+        .canonicalize()
+        .expect("the scratch directory resolves");
+    beside.join("evidence.spent")
+}
+
 pub(crate) fn spent_clause(case: &Case) -> String {
     format!(
         "; the approval is spent by {}, and where that mark stands another run needs the owner's \
          new approval",
-        case.scratch.0.join("evidence.spent").display()
+        spent(case).display()
+    )
+}
+
+pub(crate) fn spent_line(case: &Case) -> String {
+    format!(
+        "host-stop-controller: refused: the approval admits no run: an entry stands at {}, the \
+         name of its spent mark, and a run needs the owner's new approval, which names another \
+         evidence directory; nothing written\n",
+        spent(case).display()
     )
 }
 
