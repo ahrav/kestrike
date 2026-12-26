@@ -1372,6 +1372,20 @@ fn an_act_acknowledged_ahead_of_its_journal_block_s_write_is_owed_once_the_block
 }
 
 #[test]
+fn a_second_watch_on_a_thread_is_refused_and_the_first_stays_until_its_guard_drops() {
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let watch = |ordinal| Watch::of(&dir, &base, (ordinal, KEYS), None, Box::new(|| ())).unwrap();
+    let (first, second) = (watch(1), watch(2));
+    let standing = watching(first);
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| watching(second)));
+    assert!(refused.is_err(), "a second watch is refused");
+    assert_eq!(super::instants::watched(), Some(1), "the first watch stays");
+    drop(standing);
+    assert_eq!(super::instants::watched(), None);
+}
+
+#[test]
 fn a_turn_with_no_watch_builds_no_view_and_the_serving_turn_reads_the_watch_once() {
     super::instants::turned(|| unreachable!("no watch is installed on this thread"));
     let source = include_str!("owner.rs");

@@ -26,6 +26,7 @@ use super::super::cell::measure::{
 use super::super::cell::ops::Op;
 use super::super::cell::owner::{Cpus, OpenRecord, Opened, Refused, Shape};
 use super::super::cell::rules::Composition;
+use super::super::cell::said::Deferred;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::{Systemd, unit_name};
 use super::hold::{self, Arming, Header, WRITES, Writes};
@@ -1014,6 +1015,7 @@ fn tenure(
         }
     };
     let guard = AbortOnUnwind;
+    let unwound = Deferred::begin();
     let parting = hand.looked();
     let readying = std::cell::RefCell::new(None);
     let ready_dir = std::cell::RefCell::new(Some(Readying::held(&lock)));
@@ -1084,6 +1086,7 @@ fn tenure(
     reported(&mut rig.started);
     let idle = rig.idle();
     drop(rig);
+    drop(unwound);
     drop(guard);
     let stopped = tenure_stopped_by(idle, &tenured.stopped, (env, arena), |(env, arena)| {
         finish(env, arena)

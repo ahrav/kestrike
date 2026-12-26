@@ -39,7 +39,7 @@ use crate::storage::{
     Refusal, ReservationLimits, ServingAuthority,
 };
 
-const WATCHDOG: Duration = Duration::from_secs(60);
+pub(super) const WATCHDOG: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Unstopped {

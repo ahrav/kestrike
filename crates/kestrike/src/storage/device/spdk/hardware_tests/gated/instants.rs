@@ -820,9 +820,16 @@ impl Drop for Watching {
 
 /// `watching` installs `watch` for the tenure that runs next on the calling thread, which holds no other watch.
 pub(crate) fn watching(watch: Watch) -> Watching {
-    let standing = WATCH.replace(Some(watch));
-    debug_assert!(standing.is_none(), "the thread already holds a watch");
+    WATCH.with_borrow_mut(|held| {
+        assert!(held.is_none(), "the thread already holds a watch");
+        *held = Some(watch);
+    });
     Watching(std::marker::PhantomData)
+}
+
+#[cfg(test)]
+pub(super) fn watched() -> Option<u64> {
+    WATCH.with_borrow(|watch| watch.as_ref().map(|watch| watch.ordinal))
 }
 
 /// `turned` hands the thread's watch the turn that `turn` builds. With no watch installed it reads [`WATCH`] and
