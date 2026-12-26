@@ -6255,7 +6255,7 @@ fn a_cancelled_upload_its_owner_can_publish_ends_unknown_behind_its_cancel_s_res
     assert_eq!(turns, expected);
 }
 
-/// A give-up's settlement ends at its cutoff whatever the transport does: the give-up, and one retry interval for each send its CANCEL's ladder holds. A BEGIN no owner answers is resent to the limit, and the transport takes each BEGIN and then no CANCEL, so every poll offers the CANCEL again and its count of sends never passes the limit. The tick at the cutoff ends the upload `Unknown`, under a caller's deadline far behind it, and no later poll offers a frame.
+/// A give-up's settlement ends at its cutoff whatever the transport does: the tick of the give-up, and one retry interval for each send its CANCEL's ladder holds. A BEGIN no owner answers is resent to the limit, and the transport takes each BEGIN and then no CANCEL, so every poll offers the CANCEL again and its count of sends never passes the limit. The retry that finds the resends spent is served a quarter interval late, and the cutoff counts from that tick. The owner's AUTHORITY crosses the first CANCEL the transport left: the CANCEL stays due and carries the serial from then on. The tick at the cutoff ends the upload `Unknown`, under a caller's deadline far behind it, and no later poll offers a frame.
 #[test]
 fn a_give_up_whose_cancel_the_transport_never_takes_ends_unknown_at_its_cutoff() {
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
@@ -6272,20 +6272,36 @@ fn a_give_up_whose_cancel_the_transport_never_takes_ends_unknown_at_its_cutoff()
         assert_eq!(sent(&mut core, &mut requests, now), [Kind::PutBegin]);
         core.handed(&mut requests, (PeerId(0), wire), true, true);
     }
-    // The give-up stands at 4000, and its cutoff four intervals on.
-    for now in (4_000..8_000).step_by(500) {
+    // The retry due at 4000 is served at 4250: the give-up stands at that tick, and its cutoff four intervals behind it.
+    core.tick(&mut requests, 4_250);
+    assert_eq!(
+        core.wake(&requests),
+        (true, Some(8_250)),
+        "the CANCEL is due, and the cutoff is the core's next time"
+    );
+    let mut offered = Vec::new();
+    for now in (4_250..8_250).step_by(500) {
         core.tick(&mut requests, now);
-        assert_eq!(
-            (
-                sent(&mut core, &mut requests, now),
-                core.outcome(&requests, id)
-            ),
-            (vec![Kind::PutCancel], None),
-            "the CANCEL is offered at {now} and the transport takes none"
-        );
+        let mut frames = Vec::new();
+        core.poll(&mut requests, now, 8, |_, header| {
+            frames.push((header.kind, header.allocation));
+            true
+        });
+        offered.push((frames, core.outcome(&requests, id)));
         core.handed(&mut requests, (PeerId(0), wire), true, false);
+        if now == 4_250 {
+            // The owner's AUTHORITY crosses the CANCEL the transport left: the upload learns its serial, and the CANCEL stays due.
+            let authority = reply(id, &requests, Kind::PutAuthority, |_| {});
+            assert!(core.receive(&mut requests, SESSION, &authority, 4_500));
+        }
     }
-    let after: Vec<_> = [8_000, 9_000]
+    let mut expected = vec![(vec![(Kind::PutCancel, 0)], None)];
+    expected.extend(vec![(vec![(Kind::PutCancel, 5)], None); 7]);
+    assert_eq!(
+        offered, expected,
+        "every poll ahead of the cutoff offers the CANCEL, with the serial once it is learned"
+    );
+    let after: Vec<_> = [8_250, 9_250]
         .map(|now| {
             core.tick(&mut requests, now);
             (
@@ -6297,7 +6313,7 @@ fn a_give_up_whose_cancel_the_transport_never_takes_ends_unknown_at_its_cutoff()
     assert_eq!(after, vec![(vec![], Some(UploadOutcome::Unknown)); 2]);
 }
 
-/// The CANCEL of a give-up keeps its count and its spacing whatever reply of the owner crosses it. With no resend allowed, the one PUT CANCEL leaves at the give-up, and a reply that is no terminal arrives half an interval later: an AUTHORITY for an upload whose BEGIN went unanswered, or a READY for a prepared upload of two fragments whose PREPARE went unanswered. The core takes the reply and the CANCEL is not due again: one CANCEL leaves in all, and the upload ends `Unknown` one interval behind the give-up, under a deadline far behind it.
+/// The CANCEL of a give-up keeps its count and its spacing whatever reply of the owner crosses it. With no resend allowed, the one PUT CANCEL leaves at the give-up, and a reply that is no terminal arrives half an interval later: an AUTHORITY for an upload whose BEGIN went unanswered, or a READY for a prepared upload of two fragments whose PREPARE went unanswered. The core takes the reply and the CANCEL is not due again: one CANCEL leaves in all, and the upload ends `Unknown` one interval behind the give-up, under a deadline far behind it. The crossing AUTHORITY still did its own work: behind it a refusal that names no serial is dropped, and one that names the serial the AUTHORITY brought settles the upload `Failed`.
 #[test]
 fn a_reply_that_crosses_a_give_up_s_cancel_sends_no_second_cancel() {
     for crossing in [Kind::PutAuthority, Kind::PutReady] {
@@ -6316,13 +6332,13 @@ fn a_reply_that_crosses_a_give_up_s_cancel_sends_no_second_cancel() {
         if crossing == Kind::PutReady {
             let authority = reply(id, &requests, Kind::PutAuthority, |_| {});
             assert!(core.receive(&mut requests, SESSION, &authority, 10));
-            assert_eq!(core.prepare(&mut requests, id, 0, 8192, TTL_MS), Ok(()));
+            assert_eq!(core.prepare(&mut requests, id, 0, 2 * 8192, TTL_MS), Ok(()));
             assert_eq!(sent(&mut core, &mut requests, 10), [Kind::PutPrepare]);
             give_up_us = 1_010;
         }
         let late = reply(id, &requests, crossing, |reply| {
             if crossing == Kind::PutReady {
-                reply.grant = 64;
+                reply.grant = reply.count;
             }
         });
         let mut seen = Vec::new();
@@ -6350,6 +6366,24 @@ fn a_reply_that_crosses_a_give_up_s_cancel_sends_no_second_cancel() {
             ],
             "{crossing:?}"
         );
+        if crossing == Kind::PutAuthority {
+            // The AUTHORITY set the serial and the phase: a refusal that names no serial is dropped, and one that names the serial settles the `Unknown` upload.
+            let refusal = |serial| {
+                reply(id, &requests, Kind::PutError, |reply| {
+                    reply.allocation = serial;
+                    reply.status = Status::Contended as u16;
+                })
+            };
+            let (unnamed, named) = (refusal(0), refusal(5));
+            let end_us = give_up_us + 2_000;
+            assert!(!core.receive(&mut requests, SESSION, &unnamed, end_us));
+            assert_eq!(core.outcome(&requests, id), Some(UploadOutcome::Unknown));
+            assert!(core.receive(&mut requests, SESSION, &named, end_us));
+            assert_eq!(
+                core.outcome(&requests, id),
+                Some(UploadOutcome::Failed(Status::Contended))
+            );
+        }
     }
 }
 
