@@ -53,7 +53,7 @@ use crate::directory::SUCCESSION;
 use crate::sources::{Failures, Marks, NoReports, Noted, Refused, STORE, Sources};
 use crate::state::{LockedState, StateError, Watermarks};
 use crate::status::DirectoryRead;
-use crate::{cli, directory, signal, status};
+use crate::{check, cli, directory, signal, status};
 
 /// How a run ended.
 #[derive(Debug)]
@@ -114,24 +114,8 @@ pub fn wall_us() -> u64 {
         .map_or(0, micros)
 }
 
-struct Refusal {
-    read: DirectoryRead,
-    text: String,
-}
-
-fn read_directory(path: &Path, zone: Zone) -> Result<Keyed, Refusal> {
-    let keyed = directory::read_keyed(path).map_err(|error| Refusal {
-        read: DirectoryRead::failed(&error),
-        text: error.to_string(),
-    })?;
-    if keyed.0.zone() != zone {
-        let found = keyed.0.zone().0;
-        return Err(Refusal {
-            read: DirectoryRead::Check("Zone".to_owned()),
-            text: format!("zone {found}, the configuration's zone is {}", zone.0),
-        });
-    }
-    Ok(keyed)
+fn read_directory(path: &Path, zone: Zone) -> Result<Keyed, check::Unread> {
+    check::read(path, zone)
 }
 
 fn name_admitted(
@@ -316,13 +300,13 @@ where
         let wall_us = wall();
         let (read, keys, refused) = match read_directory(&directory_path, zone) {
             Ok((directory, keys)) => (Ok(directory), Some(keys), None),
-            Err(refusal) => (Err(Unreachable), None, Some(refusal)),
+            Err(unread) => (Err(Unreachable), None, Some(unread)),
         };
         let tick = zone_loop.tick(read, sources, now_us);
         let (failed, lost) = (sources.failures.take(), faults());
-        let (directory_read, refused) = match refused {
-            Some(Refusal { read, text }) => (read, Some(text)),
-            None => (DirectoryRead::observed(tick.survey.observation()), None),
+        let directory_read = match &refused {
+            Some(unread) => DirectoryRead::failed(unread),
+            None => DirectoryRead::observed(tick.survey.observation()),
         };
         let report_failed = || {
             let number = tick.survey.status().tick;

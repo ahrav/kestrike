@@ -38,6 +38,7 @@ use kestrike::failover::zone_loop::status::{ShardState, ShardStatus, ZoneStatus}
 use kestrike::storage::store::StoreError;
 use serde_json::{Map, Value, json};
 
+use crate::check;
 use crate::directory::DirectoryError;
 use crate::file::FileError;
 use crate::part;
@@ -210,7 +211,11 @@ pub enum DirectoryRead {
 }
 
 impl DirectoryRead {
-    pub fn failed(error: &DirectoryError) -> Self {
+    pub fn failed(unread: &check::Unread) -> Self {
+        let error = match unread {
+            check::Unread::Zone { .. } => return Self::Check("Zone".to_owned()),
+            check::Unread::File(error) => error,
+        };
         match error {
             DirectoryError::File(FileError::Io(error)) => Self::Unread(error.kind()),
             DirectoryError::File(check) => Self::Check(format!("{check:?}")),

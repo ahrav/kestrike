@@ -23,6 +23,7 @@ use kestrike::storage::store::StoreError;
 use serde_json::{Value, json};
 
 use super::{Context, DirectoryRead, JSON, Run, SEALED, Unread, document, line, name, publish};
+use crate::check;
 use crate::directory::DirectoryError;
 use crate::file::FileError;
 use crate::fixture::Scratch;
@@ -335,13 +336,21 @@ fn directory_read_states_the_admitted_version_the_refusing_check_or_the_kind_of_
         ),
     ];
     for (error, check) in failures {
+        let unread = check::Unread::File(error);
         assert_eq!(
-            members(&DirectoryRead::failed(&error)),
+            members(&DirectoryRead::failed(&unread)),
             refused(check),
-            "{error:?}"
+            "{unread:?}"
         );
     }
-    let denied = DirectoryError::File(FileError::Io(io::ErrorKind::PermissionDenied.into()));
+    let foreign = check::Unread::Zone {
+        config: Zone(1),
+        file: Zone(2),
+    };
+    assert_eq!(members(&DirectoryRead::failed(&foreign)), refused("Zone"));
+    let denied = check::Unread::File(DirectoryError::File(FileError::Io(
+        io::ErrorKind::PermissionDenied.into(),
+    )));
     assert_eq!(
         members(&DirectoryRead::failed(&denied)),
         (

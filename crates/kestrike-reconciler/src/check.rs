@@ -87,7 +87,7 @@ impl fmt::Display for Refused {
     }
 }
 
-fn read(path: &Path, zone: Zone) -> Result<Keyed, Unread> {
+pub(crate) fn read(path: &Path, zone: Zone) -> Result<Keyed, Unread> {
     let keyed = directory::read_keyed(path).map_err(Unread::File)?;
     let file = keyed.0.zone();
     if file != zone {
