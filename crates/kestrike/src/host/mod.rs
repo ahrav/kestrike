@@ -168,6 +168,8 @@ pub use serve::{
 #[cfg(test)]
 mod agent_composed_tests;
 #[cfg(test)]
+mod agent_hosts_tests;
+#[cfg(test)]
 mod agent_restart_tests;
 #[cfg(test)]
 pub(crate) mod exit_tests;
@@ -175,6 +177,8 @@ pub(crate) mod exit_tests;
 pub(crate) mod fencer_tests;
 #[cfg(test)]
 mod first_end_tests;
+#[cfg(test)]
+mod held_shape_key_tests;
 #[cfg(test)]
 mod inputs_tests;
 #[cfg(test)]

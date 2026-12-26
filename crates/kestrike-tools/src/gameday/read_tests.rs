@@ -272,16 +272,15 @@ fn a_file_past_the_limit_is_refused_before_it_is_read_and_one_that_grows_before_
     );
 }
 
-/// The read of `/proc/self/status` with a size above its content passes the growth check: without the
-/// sync it returns the bytes, and with it the sync fails (`fsync` of a file of `/proc` reads `EINVAL`),
-/// so the refusal holds the sync's words and the remedy that `EINVAL` names.
 #[test]
 fn a_sync_follows_a_whole_read_and_its_failure_names_the_sync() {
-    let file = File::open("/proc/self/status").expect("the status opens");
+    let held = fs::read("/proc/self/cmdline").expect("the command line reads");
+    let size = u64::try_from(held.len()).expect("a length fits a u64");
+    let file = File::open("/proc/self/cmdline").expect("the command line opens");
     let what = Text::from("x");
-    let read = read_sized(&file, 1 << 20, &what, None).expect("the status reads");
-    assert!(read.starts_with(b"Name:"), "the bytes of the status");
-    let file = File::open("/proc/self/status").expect("the status opens");
+    let read = read_sized(&file, size, &what, None).map_err(|refusal| refusal.to_string());
+    assert_eq!(read, Ok(held), "the bytes of the command line");
+    let file = File::open("/proc/self/cmdline").expect("the command line opens");
     let synced = Cell::new(false);
     let sync = |file: &File| {
         synced.set(true);
@@ -293,12 +292,36 @@ fn a_sync_follows_a_whole_read_and_its_failure_names_the_sync() {
         read_at: &|_, _, _| panic!("a read past the cache follows a failed sync"),
     };
     assert_eq!(
-        read_sized(&file, 1 << 20, &what, Some(&after)).map_err(|refusal| refusal.to_string()),
+        read_sized(&file, size, &what, Some(&after)).map_err(|refusal| refusal.to_string()),
         Err("x cannot be read and synced: Invalid argument; its file system serves no read past the \
              page cache (O_DIRECT), so seal the evidence on one that does"
             .to_owned())
     );
     assert!(synced.get(), "the system's sync ran");
+}
+
+#[test]
+fn a_read_that_ends_ahead_of_the_measured_size_is_refused_ahead_of_the_sync() {
+    let scratch = direct_scratch("gameday-shrunk");
+    let path = scratch.0.join("short.json");
+    fs::write(&path, "12345").expect("written");
+    let what = Text::from("short");
+    let unreached = SyncSteps {
+        sync: &|_| panic!("a sync follows a short read"),
+        direct: &|_| panic!("the flag is set after a short read"),
+        read_at: &|_, _, _| panic!("a read past the cache follows a short read"),
+    };
+    let read = |size: u64, sync: Option<&SyncSteps<'_>>| {
+        let file = File::open(&path).expect("the file opens");
+        read_sized(&file, size, &what, sync).map_err(|refusal| refusal.to_string())
+    };
+    for sync in [None, Some(&unreached)] {
+        assert_eq!(
+            read(6, sync),
+            Err("short shrank while it was read".to_owned())
+        );
+    }
+    assert_eq!(read(5, None), Ok(b"12345".to_vec()));
 }
 
 /// A failed close stands in place of the read's outcome, a refusal included; a close that succeeds keeps

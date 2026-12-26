@@ -318,6 +318,16 @@ fn reopened(pin: &File) -> io::Result<File> {
     Ok(file)
 }
 
+pub(crate) fn regular(path: &Path) -> io::Result<File> {
+    let named = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let pin = opened(None, &named, 0)?;
+    if !pin.metadata()?.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    reopened(&pin)
+}
+
 /// The bytes of the regular file at the absolute `path`, at most `limit` of them, under the rule `access` names.
 ///
 /// # Errors
@@ -327,14 +337,7 @@ fn reopened(pin: &File) -> io::Result<File> {
 /// [`FileError::NotRegular`], [`FileError::Owner`], [`FileError::Writable`], [`FileError::Shared`],
 /// [`FileError::TooLarge`], or [`FileError::Io`] for a failed open, metadata read or read.
 pub fn read(path: &Path, limit: u64, access: Access) -> Result<Vec<u8>, FileError> {
-    if !path.is_absolute() {
-        return Err(FileError::Relative);
-    }
-    let named = CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| FileError::Io(io::ErrorKind::InvalidInput.into()))?;
-    let pin = opened(None, &named, 0).map_err(FileError::Io)?;
-    checked(&pin, access)?;
-    bytes(&pin, limit)
+    read_held(path, limit, access).map(|(_, bytes)| bytes)
 }
 
 /// `read_passed` returns [`read`]'s bytes and [`passed`]'s walk, from the one walk that opened the file
@@ -374,15 +377,35 @@ fn checked(pin: &File, access: Access) -> Result<Place, FileError> {
 }
 
 fn bytes(pin: &File, limit: u64) -> Result<Vec<u8>, FileError> {
+    held(pin, limit).map(|(_, bytes)| bytes)
+}
+
+fn held(pin: &File, limit: u64) -> Result<(File, Vec<u8>), FileError> {
     let file = reopened(pin).map_err(FileError::Io)?;
     let mut bytes = Vec::new();
-    file.take(limit.saturating_add(1))
+    (&file)
+        .take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(FileError::Io)?;
     if bytes.len() as u64 > limit {
         return Err(FileError::TooLarge(limit));
     }
-    Ok(bytes)
+    Ok((file, bytes))
+}
+
+pub(crate) fn read_held(
+    path: &Path,
+    limit: u64,
+    access: Access,
+) -> Result<(File, Vec<u8>), FileError> {
+    if !path.is_absolute() {
+        return Err(FileError::Relative);
+    }
+    let named = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| FileError::Io(io::ErrorKind::InvalidInput.into()))?;
+    let pin = opened(None, &named, 0).map_err(FileError::Io)?;
+    checked(&pin, access)?;
+    held(&pin, limit)
 }
 
 /// serde's message prefix for each data error that quotes a value of the file, with the words that stand for it.

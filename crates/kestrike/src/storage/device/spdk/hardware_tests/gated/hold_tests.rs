@@ -1329,8 +1329,17 @@ fn a_record_that_left_its_name_or_its_length_takes_no_further_line() {
         assert_eq!(refused, Err(GONE), "cut {cut}");
         assert_eq!(control.accepted(Operation::Write), 1, "cut {cut}");
         assert!(writes.borrow().latched() && held.lost(), "cut {cut}");
+        let bytes = held.geometry().capacity;
+        let mut relayed =
+            Relayed::over(Capped::new(held, bytes).unwrap_or_else(|_| panic!("a cap")));
+        let word = relayed.loss_word().expect("the relay's word");
+        assert_eq!(
+            (relayed.lost(), word.is_lost(), control.gone()),
+            (true, false, false),
+            "cut {cut}: the relay's loss query reads the record's latch, and its word reads the inner driver's alone"
+        );
         control.set_quiesce(QuiesceMode::Reset);
-        assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
+        assert_eq!(relayed.quiesce(), QuiesceStatus::Stopped);
     }
 }
 

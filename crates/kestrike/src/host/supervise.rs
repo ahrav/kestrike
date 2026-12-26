@@ -78,7 +78,9 @@
 //!   the first. A status of the ended incarnation that the agent receives after the end and that renews the
 //!   agent's silence clock starts the agent's count again
 //!   at that receipt, which shortens the silence the agent reads from then on and leaves the bound's interval
-//!   as it was. The run-behind bound covers ends whose silence the agent counts. The agent exempts a `Parked`
+//!   as it was. The final status of a hold on a `collided` or `metadata-failed` load latches at the agent and
+//!   leaves the agent's count as it stood. The run-behind bound covers ends whose silence the agent counts. The
+//!   agent exempts a `Parked`
 //!   or `Closing` row only while its receipt is fresh, and reads a held end as a hold. The agent's count ends at
 //!   the successor's first status only among the first eight starts since the shard's last `Serving` status
 //!   (HOST-HEALTH), so the sum bounds the silence of those restarts. The sum holds for one restart: a

@@ -964,9 +964,9 @@ fn a_running_host_whose_key_changes_reads_silent_until_both_sides_hold_the_new_k
     );
     assert_eq!(
         key_change(100, 130),
-        Some(140),
+        None,
         "the owner's first heartbeat under the new key arrives at 135, behind three empty windows, and the \
-         running owner is nominated"
+         standby, which hears the silent owner again, nominates nothing"
     );
     assert_eq!(
         key_change(140, 100),

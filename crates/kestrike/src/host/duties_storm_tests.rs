@@ -9,9 +9,12 @@ use crate::storage::{CacheVersion, Decision, FillPublishError, ReceiveError, Wri
 /// All tenures share one parse of the catalog's entry-scoped report rows.
 static ROWS: LazyLock<EntryRows> = LazyLock::new(entry_rows);
 
-/// `entries` must contain at least one entry and preserve publication order within one tenure. When
-/// `entries.store.unknown` stays constant throughout a tenure, every time window has zero gain, so
-/// `store-unknown-rate` stays silent.
+/// `entries` must contain at least one entry and preserve publication order within one tenure. The rows are judged
+/// for a monitor whose first report of the writer boot carries the tenure's first entry, so each tenure count's
+/// first reading is its baseline. For that monitor, when `entries.store.unknown` stays constant throughout the
+/// tenure, every time window has zero gain, so `store-unknown-rate` stays silent. A monitor that holds the writer's
+/// report one sequence below with no entry of the tenure counts that first reading from zero, and no case here
+/// judges it.
 fn firing(entries: &[VolumeEntry]) -> Vec<(&'static str, usize)> {
     let (counted, timed) = &*ROWS;
     let timed: Vec<(&str, &str)> = (timed.iter())
@@ -850,7 +853,7 @@ struct Told {
 
 #[test]
 fn a_payload_unit_that_fails_every_write_is_handed_out_again_and_fails_each_fill_of_its_command() {
-    let unit = crate::storage::warm_sim::PREFIX + 20;
+    let unit = crate::storage::warm_sim::prefix() + 20;
     let under = |write_join: u32| {
         let _staged = staged(4, write_join);
         crate::storage::warm_sim::MARKS.with(|cell| cell.set(Some((22, 4, 16))));
