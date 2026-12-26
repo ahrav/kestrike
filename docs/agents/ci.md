@@ -668,15 +668,16 @@ Pull requests and pushes to `main` run, in dependency order:
    runs that build under the environment of its test process. Neither
    package holds a build script or a procedural macro, so the variable
    changes no unit of theirs. In three runs of the step's text from an
-   empty target directory, at two Cargo jobs and four test threads on
-   four CPUs of an aarch64 host of 32 CPUs (Neoverse V2), outside a runner
-   service's cgroup, the four commands took 22 seconds each time (21.8 to
-   21.9); the step's 2 minutes hold five times that. The figure is an
-   aarch64 host's, and neither x64 runner class of the lane is measured.
+   empty target directory, on an aarch64 host of 32 CPUs (Neoverse V2),
+   at two Cargo jobs and four test threads in a cgroup with a four-CPU
+   quota, a 16 GiB memory maximum and no swap, the four commands took 22
+   seconds each time (22.2 to 22.5); the step's 2 minutes hold five
+   times that. The figure is an aarch64 host's, and neither x64 runner
+   class of the lane is measured.
    The census tool's check ahead of `clippy` gave the step both minutes,
-   so the lane's deadlines still sum to 298 minutes. No pre-push row
-   starts the four commands: run them before pushing a change under
-   `campaign-perf/` or to that sealed file.
+   so the step adds nothing to the sum of the lane's deadlines. No
+   pre-push row starts the four commands: run them before pushing a
+   change under `campaign-perf/` or to that sealed file.
 
    The protocol contract case's target directory holds nothing the
    build steps built, so where that directory is empty the `contract`
