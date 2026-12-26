@@ -1335,7 +1335,9 @@ true where the tenure's stop reads clean and the environment's teardown succeede
 cycle: the parting's read of the block node is a read under the successor's reservation, which the device
 refuses. The start's release, or the cell's `stop`, hands the device back, as behind any refused gated open.
 So a record passes with `handed_back` false, and the owner's own exit is 1 there. An exit of 0 of
-`returned_start` judges the record alone: the caller confirms the hand-back by a `stop` that exits 0 before
+`returned_start` judges the record alone. A `stop` behind a returned start exits 1, as behind any refused
+open: the last start's end record reads failed and an open record of the cycle stands. The caller confirms
+the hand-back by a state directory that holds no mappings record, as the step `wipe` states, before
 it detaches the volume or wipes the state directory. The owner's end record reads failed, as behind any
 refused open, whatever the owner's exit.
 
@@ -1650,8 +1652,9 @@ open, a record that already names a successor session, a held lock, and a ledger
 ### fill and check on the successor
 
 Both take `KESTRIKE_CELL_EVENT=successor` with `KESTRIKE_CELL_PEER_OPEN`, `KESTRIKE_CELL_PEER_LEDGER` and
-`KESTRIKE_CELL_BOUNDARY`, the three copies. A gated `start` and its owner take no event: they refuse the word
-as before. The cell's usage text states what `check` holds the record to and what rule 6 reads. In short, with
+`KESTRIKE_CELL_BOUNDARY`, the three copies. A gated `start` and its owner refuse the event `successor` and a
+peer variable with exit 2, the start ahead of its launch and the owner ahead of its tenure record.
+The cell's usage text states what `check` holds the record to and what rule 6 reads. In short, with
 each refusal an exit of 2 ahead of any connect, and each `check:6` the event arm's reading where rules 1 to 3
 pass, since the control arm judges rules 1 to 3 alone:
 
@@ -1772,7 +1775,8 @@ same names and bytes.
   try that a refused bind left: its `cell-start.<n>` stands for this run and cycle, with no
   `cell-tenure.<n>` and no `cell-open.<n>`. So a caller may ask a start whose bind was refused again, and a
   restart behind a start that entered a tenure and left no accepted takeover, another restart among them,
-  is refused. `successor_start` holds no rule on the starts ahead of it, so it may be asked again behind a
+  is refused. `successor_start` reads no record of the starts ahead of it beyond what every gated start
+  reads, so it may be asked again behind a
   refused bind of its own as well.
   `successor_restart` judges the start its launch made as `successor_start` does, and exits 1 as well where
   the record's `behind`, `boot_id` and `tries` differ from what the state directory's records hold.
