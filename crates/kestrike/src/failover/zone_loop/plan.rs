@@ -304,8 +304,8 @@
 //!   operator hold of the last admitted directory.
 //! - `Zone::fences` plans the owner's `End` only when the record's named standby reads `Live` and the report the loop
 //!   holds for it carries its nomination (`Zone::nominated`): an entry at the record's own tenure `(g, 2E)`, role
-//!   `Standby`, the shard and its active volume, whose last recovery attempt is a takeover refused `Unfenced`, at a
-//!   known age no older than the zone's silent window. A takeover attempt nominates the record's
+//!   `Standby`, `named` true, the shard and its active volume, whose last recovery attempt is a takeover refused
+//!   `Unfenced`, at a known age no older than the zone's silent window. A takeover attempt nominates the record's
 //!   predecessor only when the entry's reported tenure matches `held_tenure(Target::of(record))`, the tenure of the
 //!   `(g, owner, E)` the standby's takeover aimed at. The same nomination requirement applies to `Live`, `Conflict`,
 //!   `Unknown` and `Lost` owners. The `Detach` and the mark follow the ended entry. While the deposed host's entry on

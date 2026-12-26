@@ -64,8 +64,10 @@ receipt to record it. No later retry records it: the create step returns the
 volume a `Created` receipt records and calls no provider (`create_at` in `failover/reconcile.rs`), and a receipt
 keeps its generation and attempt or raises them and keeps the volume an attempt recorded (`Receipt::succeeds` in
 `failover/loss.rs`). The first volume counts as unnamed while it lists impaired or lost, as a displaced volume
-does, and it counts beside the loss of its own shard too: a shard's own volumes are its active volume and the
-volume its pending receipt records (`judge` in `zone_loop/observe.rs`). The loop then latches that shard's
+does, and it counts beside the loss of its own shard too, once that shard's receipt reads other than `Issued`: a
+shard's own volumes are its active volume, the volume its pending receipt records and, while that receipt reads
+`Issued`, the one volume whose `Provisioning` record names the shard (`judge` in `zone_loop/observe.rs`). The loop
+then latches that shard's
 pending receipt held (`hold_due` in `zone_loop/plan.rs`) and waits on it (`replace` in `zone_loop/replace.rs`),
 so the flip that would raise the shard record to the token's generation waits for the release of that hold.
 Steps 2 to 4 therefore take such a volume once its shard's receipt has moved past its token, whatever generation
