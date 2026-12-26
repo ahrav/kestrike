@@ -1676,7 +1676,8 @@ fn retiring_keeps_the_first_failure_noted_past_the_bound_first() {
 /// nothing else: a duplicate and a stale copy count as their own
 /// deliveries, a truncated datagram counts once, an injected datagram
 /// counts, and a lost datagram and one the ring missed count none. The
-/// end's count of drawn frames holds the missed datagram with the delivered.
+/// end's count of drawn frames holds the missed datagram with the delivered,
+/// and under each fault it is the row's deliveries: none where both sends are lost.
 #[test]
 fn delivered_counts_each_lease_a_receive_hands_back() {
     let pool = test_pool(16, 1).unwrap();
@@ -1731,8 +1732,8 @@ fn delivered_counts_each_lease_a_receive_hands_back() {
                 got += receive(&mut far);
             }
         }
-        let report = net.borrow().report(1);
-        assert_eq!((got, report.delivered), (expected, expected), "{faults:?}");
+        let seen = [got, net.borrow().report(1).delivered, far.rx_drawn()];
+        assert_eq!(seen, [expected; 3], "{faults:?}");
     }
     let (_, mut far, net) = network(8, 8384, 5, [Faults::default(); 2]);
     net.borrow_mut().inject(1, b"injected");
