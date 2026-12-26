@@ -67,7 +67,7 @@ use super::namespace::{Operation, Route};
 use super::packet::{PacketLease, PacketPool};
 use super::parked::{Entry, FollowConfig, Parked, ParkedReport, joined_status};
 use super::permit::PutPermits;
-use super::put::{Departed, Put, PutConfig, PutCore, PutLimits, Retag, Verdict};
+use super::put::{Departed, Put, PutConfig, PutCore, PutLimits};
 use super::requests::{RequestId, RequestTable};
 use super::serve::{
     Asker, ChunkInput, FragmentDigest, GetOutcome, Manifest, Out, READ_ANSWER_US, ReadEnd,
@@ -324,6 +324,8 @@ pub enum DropReason {
     Vacant,
     /// It carries the transport's truncation flag, which the frame parse refuses first.
     Truncated,
+    /// The parser returns `FrameError::Version` when the frame's version field differs from [`VERSION`](super::VERSION).
+    Version,
     /// It fails another frame parse check, or its ownership body does not decode.
     Malformed,
     /// The key ring refuses the datagram under its peer's key at one of the checks [`AuthError`] names: principal,
@@ -385,7 +387,7 @@ pub struct OwnerReport {
     /// datagram out of this count.
     pub get_datagrams: u64,
     /// Refused frames of packed datagrams by the reason of the first check each failed, indexed by [`DropReason`]:
-    /// `Malformed`, `Unauthenticated` or `Session`. Receive refusals by reason are
+    /// `Version`, `Malformed`, `Unauthenticated` or `Session`. Receive refusals by reason are
     /// `dropped_by[r] + packed_dropped_by[r]`.
     pub packed_dropped_by: [u64; DropReason::COUNT],
     /// Session-admitted frames whose wire generation names another operation's
@@ -1434,7 +1436,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         transport: T,
         receive: &'m PacketPool<'a>,
         budget: &mut EngineBudget,
-        nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), EntropyError>,
+        mut nonce: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
     ) -> Result<Self, Box<Refused<'s, 'a, P, D, T>>> {
         let refuse = |error, bundle, transport| {
             Err(Box::new(Refused {
@@ -1585,10 +1587,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             {
                 return Err(OwnerError::Batch);
             }
-            nonce_from(nonce).map_err(OwnerError::Entropy)
+            let boot = nonce_from(&mut nonce).map_err(OwnerError::Entropy)?;
+            let key = nonce_from(&mut nonce).map_err(OwnerError::Entropy)?;
+            if key == boot {
+                return Err(OwnerError::Entropy(EntropyError::Repeated));
+            }
+            Ok((boot, key))
         }));
-        let nonce = match filled {
-            Ok(Ok(nonce)) => nonce,
+        let (nonce, resend_key) = match filled {
+            Ok(Ok(drawn)) => drawn,
             Ok(Err(error)) => return refuse(error, bundle, transport),
             Err(payload) => {
                 let _ = contain(move || drop(bundle));
@@ -1634,7 +1641,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 fragments,
                 write_cap,
             };
-            let put = PutCore::new(config.put, &limits, &requests, &mut staged)?;
+            let put = PutCore::new(config.put, &limits, resend_key, &requests, &mut staged)?;
             Ok((sessions, requests, serve, put))
         });
         let (sessions, requests, serve, put) = match built {
@@ -3247,7 +3254,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         })
     }
 
-    /// The outcome of each present datagram of `group`, `None` for an absent one. `accept_data` completes authentication attempts for parsed frames before calling `compare_resends` or `take_data`.
+    /// The outcome of each present datagram of `group`, `None` for an absent one. `accept_data` completes the group's authentication attempts before it calls `take_data` for any admitted frame.
     #[inline(never)]
     fn accept_data(
         &mut self,
@@ -3320,42 +3327,20 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 checked[i] = Some(self.admit_put_data(verified));
             }
         }
-        let verdicts = self.compare_resends(&group, &checked);
         let mut outcomes = [None; DATA_GROUP];
         for (at, entry) in group.into_iter().enumerate() {
             if let (Some((lease, _)), Some(checked)) = (entry, checked[at]) {
                 outcomes[at] =
-                    Some(checked.and_then(|admitted| {
-                        self.take_data(admitted, lease, verdicts[at], now_us)
-                    }));
+                    Some(checked.and_then(|admitted| self.take_data(admitted, lease, now_us)));
             }
         }
         outcomes
     }
 
-    fn compare_resends(
-        &mut self,
-        group: &[Option<(PacketLease<'m>, Received)>; DATA_GROUP],
-        checked: &[Option<Result<AdmittedData, DropReason>>; DATA_GROUP],
-    ) -> [Option<Verdict>; DATA_GROUP] {
-        let frames = std::array::from_fn(|at| {
-            let (session, header, crc) = checked[at].as_ref()?.as_ref().ok()?;
-            let (lease, _) = group[at].as_ref()?;
-            Some((*session, header, &lease.bytes()[HEADER_LEN..], *crc))
-        });
-        let retag = Retag {
-            ring: &self.ring,
-            endpoint: self.config.endpoint,
-            crc: self.crc,
-        };
-        self.put.compare_resends(&self.requests, &retag, frames)
-    }
-
     fn take_data(
         &mut self,
-        (session, header, _): AdmittedData,
+        (session, header): AdmittedData,
         lease: PacketLease<'m>,
-        verdict: Option<Verdict>,
         now_us: u64,
     ) -> Result<(), DropReason> {
         declined(self.put.data(
@@ -3363,7 +3348,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             &mut self.serve,
             (session, &header),
             lease,
-            verdict,
             now_us,
         ))
     }
@@ -3653,7 +3637,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         Ok(())
     }
 
-    /// Admits one authenticated PUT DATA frame to its session and checks its body crc, returning the session, the header and that crc, or the reason of the first step that refuses.
     fn admit_put_data(
         &mut self,
         verified: Result<Authenticated<'_, '_>, AuthError>,
@@ -3667,7 +3650,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .frame()
             .check_body(self.crc)
             .map_err(|_| DropReason::Body)?;
-        Ok((session, frame.header(), frame.frame().body_crc()))
+        Ok((session, frame.header()))
     }
 
     fn reply(&mut self, step: Bootstrap) -> bool {
@@ -5077,6 +5060,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return Err(OwnerRekeyError::Rekey(RekeyError::Busy { census }));
         }
         let nonce = nonce_from(nonce).map_err(OwnerRekeyError::Entropy)?;
+        if self.put.keyed_by(&nonce) {
+            return Err(OwnerRekeyError::Entropy(EntropyError::Repeated));
+        }
         self.sessions
             .rekey(&mut self.ring, entries, epoch, nonce, census)
             .map_err(OwnerRekeyError::Rekey)?;
@@ -5690,16 +5676,15 @@ fn parsed_put_data<'l>(
         .ok_or(DropReason::Kind)
 }
 
-/// The drop reason of a frame parse refusal: the truncation flag, which the parse checks first, or any other check.
 fn parse_reason(error: super::frame::FrameError) -> DropReason {
     match error {
         super::frame::FrameError::Truncated => DropReason::Truncated,
+        super::frame::FrameError::Version { .. } => DropReason::Version,
         _ => DropReason::Malformed,
     }
 }
 
-/// A PUT DATA fragment the session table admitted: its session, header and body crc.
-type AdmittedData = (Admitted, Header, u32);
+type AdmittedData = (Admitted, Header);
 
 /// A handler's or the PUT core's acceptance, or [`DropReason::Declined`].
 fn declined(accepted: bool) -> Result<(), DropReason> {
