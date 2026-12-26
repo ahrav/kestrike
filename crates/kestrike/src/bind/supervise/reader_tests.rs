@@ -34,13 +34,18 @@ fn end(incarnation: u64, at_us: u64, waited: Waited, label: Option<Ended>) -> Fi
 }
 
 /// Over a record with an end and a later start, the reader returns that start and that end with its exit
-/// label: the newest of each by their order in the bytes. A line of another kind whose text holds the words of
+/// label: the newest of each by their order in the bytes. The record opens with the start and the end of an
+/// earlier boot, whose incarnation and time are greater than those of every line behind them: the record
+/// holds no mark between two boots' lines, so a reader that took the line with the greatest time or the
+/// greatest incarnation would return that boot's lines. A line of another kind whose text holds the words of
 /// an end, and the part of an end behind the last line feed, are no end. A reader that read the text of a
 /// `line` would return the stop that text holds, and one that took the part behind the last line feed would
 /// return the end of incarnation 1120.
 #[test]
 fn the_reader_returns_the_newest_start_and_the_newest_end_with_its_exit_label() {
     let record = concat!(
+        "start volume=vol-0a incarnation=9000 at_us=900000 pid=31 started=5 command=/bin/owner run\n",
+        "end volume=vol-0a incarnation=9000 at_us=910000 exit=6 label=fault\n",
         "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=/bin/owner run --config c\n",
         "line volume=vol-0a incarnation=7 at_us=110 text=end volume=vol-0a incarnation=7 at_us=1 exit=0 label=stopped\n",
         "end volume=vol-0a incarnation=7 at_us=120 exit=4 label=held\n",

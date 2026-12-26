@@ -217,8 +217,10 @@ fn a_refused_command_line_or_configuration_ends_both_words_with_status_2_ahead_o
 
 /// `status` prints the newest start and the newest end of the record in the configuration's state directory
 /// and ends with status 0, beside a holder of the supervisor's lock; where no record stands it ends with
-/// status 1 and one line. A `status` that took the supervisor's lock would be refused beside a running
-/// supervisor.
+/// status 1 and one line. The record opens with an earlier boot's start and end, whose incarnation and time
+/// are the greatest of the record: the newest lines are the last ones. A `status` that took the supervisor's
+/// lock would be refused beside a running supervisor, and one that printed the lines of the greatest time or
+/// incarnation would print the earlier boot's.
 #[test]
 fn status_prints_the_record_s_newest_start_and_end_and_fails_where_no_record_stands() {
     let (files, state, config) = lab_host("supervise-status", None);
@@ -233,6 +235,8 @@ fn status_prints_the_record_s_newest_start_and_end_and_fails_where_no_record_sta
     );
     assert_eq!(out, b"");
     let record = concat!(
+        "start volume=vol-0a incarnation=9000 at_us=900000 pid=31 started=5 command=owner run\n",
+        "end volume=vol-0a incarnation=9000 at_us=910000 exit=0 label=stopped\n",
         "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=owner run\n",
         "end volume=vol-0a incarnation=7 at_us=120 signal=9 label=none\n",
         "start volume=vol-0a incarnation=1120 at_us=1130 pid=43 started=12 command=owner run\n",
