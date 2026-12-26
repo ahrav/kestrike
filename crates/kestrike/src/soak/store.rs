@@ -106,7 +106,7 @@ use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::device::{Exclusion, Unattached, exclusion, unattached};
 use crate::storage::store::{
-    Client, FileLog, ITEM_LIMIT, Item, Key, Linked, Outcome, Refusal, Regression, Store,
+    Client, FileLog, ITEM_LIMIT, Instance, Item, Key, Linked, Outcome, Refusal, Regression, Store,
     StoreError, Unavailable, UnreadFormat, Version, Watermark, WatermarkLog, Write,
 };
 use crate::storage::{OpenReason, Session};
@@ -357,6 +357,8 @@ impl std::ops::Deref for Locked<'_> {
 pub(super) struct LocalStore {
     dir: HeldDir,
     owner: u32,
+    /// The identity of `dir`, which [`Store::instance`] reports.
+    instance: Instance,
     /// SETTLED-READ: each key whose current slot this store put on the device, by a completed write-back or by its
     /// own committed write, while every later read of the key returned a record and every later write committed.
     settled: BTreeMap<Key, (u64, Version)>,
@@ -372,12 +374,14 @@ pub(super) struct LocalStore {
 impl LocalStore {
     /// # Errors
     ///
-    /// [`DirectoryLock::of`]'s.
+    /// The error of the read of the directory's metadata, and [`DirectoryLock::of`]'s.
     fn over(dir: HeldDir, owner: u32) -> io::Result<Self> {
+        let held = dir.0.metadata()?;
         let locked = DirectoryLock::of(&dir)?;
         Ok(Self {
             dir,
             owner,
+            instance: Instance::directory(held.dev(), held.ino()),
             settled: BTreeMap::new(),
             unnamed: BTreeSet::new(),
             unsynced: BTreeSet::new(),
@@ -815,10 +819,20 @@ impl Store for LocalStore {
         self.read_settled(key).map_err(|_| Unavailable)
     }
 
-    /// One class-wide value. The locked state directory is the soak store's instance boundary, and the watermark,
+    /// One value for the whole class of file stores. It tells a file store's records from a production table's,
+    /// whose namespace is the table instance's own, and tells no two store directories apart: [`Store::instance`]
+    /// does that, by the directory, for the reads that a client over this store value writes on. The watermark,
     /// active-volume and owner checks of [`session`] refuse a record from another directory below its mark.
     fn namespace(&self) -> Namespace {
         NAMESPACE
+    }
+
+    /// The store directory's device and inode, the pair DIRECTORY-LOCK compares: one value for each store value
+    /// over the directory, one after another under that lock, and another value for each other directory that
+    /// exists beside it. A client over `Shared`, the test and measure builds' handle on one store value, or over a
+    /// wrapper around it keeps the trait's default and is told apart by the namespace alone.
+    fn instance(&self) -> Instance {
+        self.instance
     }
 
     /// A create writes the first slot through the crate's atomic writer and commits once [`LocalStore::admits`]
@@ -946,12 +960,10 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
     #[cfg(test)]
     behind(Admission::State);
     let named = lock.directory().anchored().join(STORE_DIR);
-    let shared = || {
-        format!(
-            "soak store: {} is not a private directory of this user; {PRIVATE_STORE}",
-            lock.state_dir().join(STORE_DIR).display()
-        )
-    };
+    let shown = lock.state_dir().join(STORE_DIR);
+    let shown = shown.display();
+    let shared =
+        || format!("soak store: {shown} is not a private directory of this user; {PRIVATE_STORE}");
     let refused_open = |error: io::Error| match error.raw_os_error() {
         Some(libc::ELOOP | libc::ENOTDIR) => shared(),
         _ => failed(error),
@@ -963,8 +975,7 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                     return Err(format!(
-                        "soak store: an entry took {} behind this run's first open of that name",
-                        lock.state_dir().join(STORE_DIR).display()
+                        "soak store: an entry took {shown} behind this run's first open of that name"
                     ));
                 }
                 Err(error) => return Err(failed(error)),
@@ -980,26 +991,25 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
     };
     #[cfg(test)]
     behind(Admission::Store);
-    let other_mount = || {
-        format!(
-            "soak store: {} stands on another mount than the state directory",
-            lock.state_dir().join(STORE_DIR).display()
-        )
-    };
+    let other_mount =
+        || format!("soak store: {shown} stands on another mount than the state directory");
     if !lock.directory().shares_mount(&dir.0).map_err(failed)? {
         return Err(other_mount());
     }
-    let meta = dir.0.metadata().map_err(failed)?;
-    // A directory removed behind its open reads as empty and keeps its owner and mode; its link count is 0.
-    if meta.nlink() == 0 {
-        return Err(format!(
-            "soak store: the directory this run holds at {} was removed",
-            lock.state_dir().join(STORE_DIR).display()
-        ));
-    }
-    if meta.uid() != owner || meta.mode() & 0o077 != 0 {
-        return Err(shared());
-    }
+    let private = || {
+        let meta = dir.0.metadata().map_err(failed)?;
+        // A directory removed behind its open reads as empty and keeps its owner and mode; its link count is 0.
+        if meta.nlink() == 0 {
+            return Err(format!(
+                "soak store: the directory this run holds at {shown} was removed"
+            ));
+        }
+        if meta.uid() != owner || meta.mode() & 0o077 != 0 {
+            return Err(shared());
+        }
+        Ok(())
+    };
+    private()?;
     if !lock.directory().shares_mount(&state.0).map_err(failed)? {
         let seen = HeldDir::open(&state.at(STORE_DIR)).map_err(failed)?;
         let [above, seen, held] = [&state, &seen, &dir].map(|at| Place::of(&at.0));
@@ -1018,10 +1028,13 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
         let mut entries = std::fs::read_dir(dir.itself()).map_err(failed)?;
         if entries.next().transpose().map_err(failed)?.is_some() {
             return Err(format!(
-                "soak store: {} holds an entry at the open behind its create",
-                lock.state_dir().join(STORE_DIR).display()
+                "soak store: {shown} holds an entry at the open behind its create"
             ));
         }
+        #[cfg(test)]
+        behind(Admission::Listed);
+        // `private()` catches removal or a change to group access after the listing and before sync.
+        private()?;
     }
     Mappings::sync_directory_of(&named).map_err(failed)?;
     Ok((dir, owner))
@@ -1048,6 +1061,8 @@ pub(super) enum Admission {
     /// `Opened` marks the point after `held_dir` opens the store name and before it reads the opened directory.
     Opened,
     Store,
+    /// `Listed` marks the point after `held_dir` lists the store directory it created.
+    Listed,
 }
 
 /// A step and what a test runs once behind it.
@@ -1180,10 +1195,10 @@ pub(super) fn reach(nvme: &NvmeBinding) -> Reach {
     }
 }
 
-/// `open_held` obtains the run's session for `nvme.volume` from the store under `lock`. The kind check and the
-/// recorded identity's serial rule, the driver's checks before its connect, run before the store directory is
-/// created and before any store file is opened. A first run creates the shard record
-/// with the [`reach`] of `nvme`; every run compares the record's reach with it ahead of the bump.
+/// `open_held` obtains the run's session for `nvme.volume` from the store under `lock`. The driver's checks of the
+/// record before its connect (the kind, the recorded identity's serial rule, the namespace ID and the geometry)
+/// run before the store directory is created and before any store file is opened. A first run creates the shard
+/// record with the [`reach`] of `nvme`; every run compares the record's reach with it ahead of the bump.
 pub(super) fn open_held(
     lock: &mut OwnerLock,
     held: Hold,
@@ -2565,3 +2580,7 @@ pub(super) mod tests;
 #[cfg(test)]
 #[path = "store_placement_tests.rs"]
 mod placement_tests;
+
+#[cfg(test)]
+#[path = "store_instance_tests.rs"]
+mod instance_tests;

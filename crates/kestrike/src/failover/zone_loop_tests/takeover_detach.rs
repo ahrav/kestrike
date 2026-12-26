@@ -364,7 +364,7 @@ fn a_released_reservation_leaves_the_predecessor_no_command_once_its_fence_detac
     let bounds = cell.bounds.bounds();
     let verdict = poll(
         &holder,
-        Target::of(&record),
+        (record.shard, Target::of(&record)),
         a_pair,
         seq,
         Ok(&report),

@@ -47,10 +47,33 @@ pub(in super::super) struct Corpus {
 
 impl Corpus {
     pub(in super::super) fn new(input: &[(String, String)], prune: bool) -> Self {
-        let files = input
-            .iter()
-            .filter(|(path, _)| !sources::excluded(path))
-            .map(|(path, text)| index::parse(path, text))
+        let scanned = || input.iter().filter(|(path, _)| !sources::excluded(path));
+        let mut definitions = index::Definitions::new();
+        for (_, text) in scanned() {
+            index::definitions(text, &mut definitions);
+        }
+        loop {
+            let mut grew = false;
+            let names: Vec<String> = definitions.keys().cloned().collect();
+            for name in names {
+                let reached: Vec<String> = definitions[&name]
+                    .iter()
+                    .filter_map(|word| definitions.get(word))
+                    .flatten()
+                    .cloned()
+                    .collect();
+                let words = definitions.entry(name).or_default();
+                let held = words.len();
+                words.extend(reached);
+                grew |= words.len() > held;
+            }
+            if !grew {
+                break;
+            }
+        }
+        let definitions = std::sync::Arc::new(definitions);
+        let files = scanned()
+            .map(|(path, text)| index::parse(path, text, &definitions))
             .collect();
         Self::of(files, input, prune)
     }
@@ -746,12 +769,23 @@ impl Corpus {
     /// import in either file makes the imported name visible in both.
     fn imported_beside(&self, file: usize, site: &Site, name: &str) -> bool {
         let group = self.group(file, &site.inline);
-        self.events().any(|(other, at, event)| {
-            matches!(event, Event::PathImport { name: imported, block: None, .. } if imported == name)
-                && other != file
-                && self.same_root(file, other)
-                && (self.group(other, &at.inline) == group
-                    || self.includes_at(other, &at.inline, file, &site.inline))
+        let path = &self.files[file].path;
+        self.files.iter().enumerate().any(|(other, source)| {
+            if other == file || !self.same_root(file, other) {
+                return false;
+            }
+            let inline = group.strip_prefix(self.modules[&source.path].as_str());
+            let includes = source
+                .include_modules
+                .iter()
+                .any(|(target, _)| target == path);
+            (inline.is_some() || includes)
+                && source.found.iter().any(|(at, event)| {
+                    matches!(event, Event::PathImport { name: imported, block: None, .. } if imported == name)
+                        && !self.pruned[other][at.owner]
+                        && (inline == Some(at.inline.as_str())
+                            || self.includes_at(other, &at.inline, file, &site.inline))
+                })
         })
     }
 

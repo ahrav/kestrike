@@ -16,6 +16,11 @@ mod scratch;
 #[path = "../src/bind/local_fs.rs"]
 mod local_fs;
 
+#[path = "support/file_size_limit.rs"]
+mod file_size_limit;
+
+use file_size_limit::capped;
+
 #[path = "support/version.rs"]
 #[allow(
     dead_code,
@@ -103,11 +108,11 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "`local-ipv4s` also stands for a metadata address that is not the interface's one address inside its subnet or that the device does not carry, and `addr_assign_type` for a MAC that is not the device's permanent one.",
         "A bare kind or operating system error names none: `Lock(Kind(PermissionDenied))` stands, among others, for a device lock directory that its group or other users can reach.",
         "A remedy that gives a release command names `--other-state-dir` for each other owner's state directory beside the binding's own `--state-dir`",
-        "a symbolic link or behind more links than the kernel follows, a directory, below an entry that is no directory or named with a trailing separator,",
+        "a symbolic link or behind more links than the kernel follows, a directory or another entry that is no regular file, below an entry that is no directory or named with a trailing separator,",
         "RB-bind-volume step 3 routes the line of a kept entry, which names the step unless its cause is that the mount of the entry or of its directory could not be read: that line ends at its cause. The line of a failed sweep names no entry and no step.",
         "Behind a bind or a release that took the state directory's lock, the tool prints `owner lock: <report>` on standard error",
         "The lines stand ahead of a refusal's line and also beside a `bound` or `released` line or the line of a release that cleared the record of an earlier boot, and the exit status is the bind's or the release's with them or without.",
-        "while another error of its open, `fstat` or read prints `Manifest(\"file\")` alone",
+        "while another error of its open, file system type read, `fstat` or read prints `Manifest(\"file\")` alone and a manifest on a file system type outside the list prints `Manifest(\"file system\")` alone",
         "A `patch` that ends in a carriage return, which a last line with no line feed behind it can hold, passes the parser and fails the bind at its `mappings` step, before any driver write: the record would not read back as written.",
         "For the state directory, and for every entry on the way to it, the kernel must report a local file system type: tmpfs, ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs.",
         "The manifest must be a regular file on one of those file system types: the tool refuses with `Manifest(\"file system\")` a manifest on another type, and with `Manifest(\"file\")` a path that names a symbolic link, a FIFO, a directory or a device, and a manifest whose open, file system type read, `fstat` or read fails.",
@@ -527,39 +532,6 @@ fn a_refused_help_write_exits_one() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Sets the child's `SIGXFSZ` to its default action, unblocked, under a soft
-/// file size limit of `bytes`, so a regular-file write starting at the limit
-/// raises `SIGXFSZ`.
-fn capped_at(command: &mut Command, bytes: u64) -> &mut Command {
-    use std::os::unix::process::CommandExt;
-    // SAFETY: The pre-exec closure uses stack-local storage for the resource
-    // limit and signal set and returns `std::io::Error::last_os_error()` on
-    // setup failure.
-    unsafe {
-        command.pre_exec(move || {
-            let mut limit = std::mem::zeroed::<libc::rlimit>();
-            let mut set = std::mem::zeroed::<libc::sigset_t>();
-            let set_up = libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) == 0
-                && {
-                    limit.rlim_cur = bytes;
-                    libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == 0
-                }
-                && libc::signal(libc::SIGXFSZ, libc::SIG_DFL) != libc::SIG_ERR
-                && libc::sigemptyset(&mut set) == 0
-                && libc::sigaddset(&mut set, libc::SIGXFSZ) == 0
-                && libc::sigprocmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut()) == 0;
-            match set_up {
-                true => Ok(()),
-                false => Err(std::io::Error::last_os_error()),
-            }
-        })
-    }
-}
-
-fn capped(command: &mut Command) -> &mut Command {
-    capped_at(command, 0)
-}
-
 /// A failed diagnostic write preserves the exit status for the original
 /// error. Under a file size limit of 0 bytes with `SIGXFSZ` at its default
 /// action, help on a regular file exits 1 with its failure line and an
@@ -579,7 +551,7 @@ fn a_refused_line_keeps_the_exit_status() {
             .unwrap()
     };
     let help: [&OsStr; 3] = ["--state-dir".as_ref(), state.as_os_str(), "--help".as_ref()];
-    let output = capped(command(&help).current_dir(&dir).stdout(file("help")))
+    let output = capped(command(&help).current_dir(&dir).stdout(file("help")), 0)
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -596,7 +568,7 @@ fn a_refused_line_keeps_the_exit_status() {
     assert!(stderr.ends_with('\n'), "{stderr}");
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
     assert!(fs::read(dir.join("help")).unwrap().is_empty());
-    let status = capped(command(&help).current_dir(&dir).stdout(full()))
+    let status = capped(command(&help).current_dir(&dir).stdout(full()), 0)
         .stderr(file("help-error"))
         .status()
         .unwrap();
@@ -630,14 +602,14 @@ fn a_refused_line_keeps_the_exit_status() {
                     alias.as_ref(),
                 ],
             ] {
-                let output = capped(command(args).current_dir(&dir).stderr(refuse()))
+                let output = capped(command(args).current_dir(&dir).stderr(refuse()), 0)
                     .output()
                     .unwrap();
                 assert_eq!(output.status.code(), Some(2), "{stderr}: {args:?}");
                 assert!(output.stdout.is_empty(), "{stderr}: {args:?}");
             }
         }
-        let status = capped(command(&bind).current_dir(&dir).stderr(refuse()))
+        let status = capped(command(&bind).current_dir(&dir).stderr(refuse()), 0)
             .status()
             .unwrap();
         assert_eq!(status.code(), Some(1), "{stderr}: {status:?}");
@@ -678,7 +650,7 @@ fn a_refused_cause_or_remedy_line_keeps_the_exit_status() {
     for (bytes, kept) in [(0, ""), (bound, first.as_str())] {
         let name = format!("slip-{bytes}");
         let file = fs::File::create(dir.join(&name)).unwrap();
-        let status = capped_at(command(&args).current_dir(&dir).stderr(file), bytes)
+        let status = capped(command(&args).current_dir(&dir).stderr(file), bytes)
             .status()
             .unwrap();
         assert_eq!(status.code(), Some(2), "limit {bytes}: {status:?}");

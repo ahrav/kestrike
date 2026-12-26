@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use super::record::{CELL, Place, read};
-use super::source::{commit, committed, in_tree, standing};
+use super::source::{commit, committed, in_tree, resolved, standing};
 use crate::text::escaped;
 use crate::tools::no_python::{Start, Tree, entered, is_object_id};
 
@@ -52,7 +52,7 @@ fn named(start: Start<'_>, name: &str, commits: &[(usize, String)]) -> Result<St
         }
         [_, (line, _), ..] => {
             return Err(format!(
-                "{name}:{line}: a second commit follows the words \"read at commit\""
+                "{name}:{line}: a second code span follows the words \"read at commit\""
             ));
         }
     };
@@ -74,23 +74,29 @@ fn source<'a>(commit: Option<&'a str>, path: &'a str) -> Source<'a> {
     (commit.filter(|_| !IN_TREE.contains(&path)), path)
 }
 
+/// `blobs` lists the tree of each commit of `declared` once and returns the object id of each
+/// cited file that the listing of its commit holds.
+///
+/// # Errors
+///
+/// `blobs` propagates errors from `entered` and [`resolved`].
 fn blobs<'a>(
     start: Start<'_>,
+    declared: &[&'a str],
     cited: &[Source<'a>],
 ) -> Result<HashMap<Source<'a>, String>, String> {
     let mut ids = HashMap::new();
-    for run in cited.chunk_by(|one, next| one.0 == next.0) {
-        let Some(commit) = run.first().and_then(|source| source.0) else {
-            continue;
-        };
+    for &commit in declared {
         let listed = entered(start, Tree::Commit(commit))?;
-        let listed: HashMap<&[u8], &[u8]> = listed
-            .iter()
-            .filter_map(|(path, id)| Some((path.as_slice(), id.as_deref()?)))
-            .collect();
-        for source in run {
-            if let Some(id) = listed.get(source.1.as_bytes()) {
-                ids.insert(*source, String::from_utf8_lossy(id).into_owned());
+        for source in cited.iter().filter(|source| source.0 == Some(commit)) {
+            let path = source.1.as_bytes();
+            let at = listed.binary_search_by(|(held, _)| held.as_slice().cmp(path));
+            if let Ok(at) = at
+                && let Some(id) = &listed[at].1
+            {
+                let id = String::from_utf8_lossy(id).into_owned();
+                resolved(start, commit, source.1, &id)?;
+                ids.insert(*source, id);
             }
         }
     }
@@ -131,7 +137,11 @@ pub(super) fn judged(
             cited.entry(source).or_default().push((at, slot));
         }
     }
-    let ids = blobs(start, &cited.keys().copied().collect::<Vec<_>>())?;
+    let mut declared: Vec<&str> = commits.iter().flatten().map(String::as_str).collect();
+    declared.sort_unstable();
+    declared.dedup();
+    let sources: Vec<Source<'_>> = cited.keys().copied().collect();
+    let ids = blobs(start, &declared, &sources)?;
     let mut found: Vec<Vec<Option<Vec<usize>>>> = records
         .iter()
         .map(|record| vec![None; record.places.len()])

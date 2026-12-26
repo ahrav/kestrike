@@ -5,7 +5,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ use super::bounded::{Unfinished, Watch, unfinished, until, within};
 use super::children::{self, Output, Patience, Starts, Step};
 use super::image::{Image, Taken};
 use super::inputs::Inputs;
-use super::record::{self, Collected, Facts, Held, Outcome};
+use super::record::{self, Collected, Facts, Held, Opened, Outcome};
 use super::state::{self, JOB, Locked, RECEIPT, RECORD, SAMPLES, State, TARGETS, WORKLOAD};
 use crate::measure::fio;
 use crate::measure::input;
@@ -58,6 +58,9 @@ const ASKED: Patience = Patience {
 const SHOWN_MAX_BYTES: usize = 64;
 /// The admission counts one second of prefill for each `PREFILL_GIB_PER_S` GiB of the span.
 pub(super) const PREFILL_GIB_PER_S: u64 = 4;
+const SYS: &str = "/sys";
+pub(super) const THROUGH: &str = "write through";
+const REPORT_MAX_BYTES: u64 = 64;
 
 pub(super) const USAGE: &str = "usage: measure-raw
 One raw-mode measure of a cell: the steps of measure-judge fio-run, then the judgement of
@@ -126,7 +129,17 @@ run meets as a refusal ahead of the device's open and of every start of fio, and
 empty; opens the device for reading and writing,
 the access fio's prefill takes, with no byte written, requires the opened file to be a block
 device or a regular file, closes it, and refuses a device that does not open so, with the
-device's name, that access and the error of the open; starts the
+device's name, that access and the error of the open; where the workload's rates.raw_flush is
+false and the opened file is a block device, reads the device's write-cache report,
+queue/write_cache below /sys/dev/block/<major>:<minor>, the whole disk's for a partition, and
+refuses a report that is anything but the one line write through, with the report's path and
+what it holds or the error of its read: such a run flushes no write, so it times durable
+writes only on a device with no volatile write cache. The report is the kernel's reading of
+the queue: a write to that file changes the reading and leaves the device's cache as it is,
+so the caller leaves the report as the driver set it, and a report that reads write through
+is a condition of durable writes that this command checks and no proof of them. A regular
+file is asked for no report;
+starts the
 fio program with the one word --version, the null device as standard input and the state
 directory it holds as the working directory, waits up to 10
 seconds for its exit 0, and refuses a program whose standard output is anything but the one
@@ -314,7 +327,9 @@ the command requires cell-record
 to hold the file it wrote, moves it to cell-record.withdrawn and removes it there where it is
 still that file. Whatever that removal returns, it removes its own file at cell-record.tmp the
 same way. Behind both removals it syncs the directory, says that the installed entry is removed
-again, and exits 1. Where a removal or that sync fails in turn, or the withdrawal stops ahead of
+again, and exits 1. Where the removal of cell-record.tmp alone fails, it says that the installed
+entry is removed again and names cell-record.tmp as not removed. Where the removal of
+cell-record or that sync fails in turn, or the withdrawal stops ahead of
 that sync, it says that cell-record may stand, and it names cell-record.tmp where that file's
 removal failed. Where the unlink of cell-record.withdrawn fails, it syncs the directory behind
 the move, and the name it says may stand is cell-record.withdrawn. Where that sync fails in
@@ -393,6 +408,7 @@ struct Bounds {
 }
 
 struct Admitted {
+    opened: Opened,
     kind: String,
     read: Workload,
     workload: Vec<u8>,
@@ -673,7 +689,7 @@ fn standing(inputs: &Inputs) -> Result<(), String> {
     }
 }
 
-fn writable(device: &str) -> Result<(), String> {
+fn writable(device: &str, flushed: bool, sys: &Path) -> Result<Opened, String> {
     let opened = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -685,13 +701,81 @@ fn writable(device: &str) -> Result<(), String> {
              fio's prefill takes: {error}"
         )
     })?;
-    let kind = held
+    let status = held
         .metadata()
-        .map_err(|error| format!("KESTRIKE_CELL_DEVICE {device:?}: {error}"))?
-        .file_type();
-    match kind.is_file() || kind.is_block_device() {
+        .map_err(|error| format!("KESTRIKE_CELL_DEVICE {device:?}: {error}"))?;
+    let kind = status.file_type();
+    let opened = if kind.is_file() {
+        Some(Opened::Regular {
+            dev: status.dev(),
+            ino: status.ino(),
+        })
+    } else {
+        kind.is_block_device().then(|| Opened::Block {
+            rdev: status.rdev(),
+        })
+    };
+    identified(opened, flushed, sys, device)
+}
+
+pub(super) fn identified(
+    opened: Option<Opened>,
+    flushed: bool,
+    sys: &Path,
+    device: &str,
+) -> Result<Opened, String> {
+    match opened {
+        Some(Opened::Block { rdev }) if !flushed => {
+            unflushed(sys, device, rdev).map(|()| Opened::Block { rdev })
+        }
+        Some(opened) => Ok(opened),
+        None => Err(unfit(device)),
+    }
+}
+
+/// When `rates.raw_flush` is false, admission accepts a block device for durable-write timing
+/// only if its write-cache report contains exactly `write through\n`. The report is
+/// `queue/write_cache` of the device's directory below `sys`, or of the whole disk's directory
+/// for a partition.
+///
+/// # Errors
+///
+/// Errors name `device` and the path checked. A failed partition check or report read includes
+/// the I/O error; a cache-mode mismatch includes the text read from the report.
+pub(super) fn unflushed(sys: &Path, device: &str, rdev: u64) -> Result<(), String> {
+    let node = sys.join(format!(
+        "dev/block/{}:{}",
+        libc::major(rdev),
+        libc::minor(rdev)
+    ));
+    let needs = format!(
+        "rates.raw_flush of the workload is false, and a run that flushes no write times \
+         durable writes only where that report, the kernel's reading of the cache as the \
+         device's driver set it, reads {THROUGH:?}"
+    );
+    let unread = |path: &Path, error: io::Error| {
+        format!(
+            "KESTRIKE_CELL_DEVICE {device:?}: its write-cache report {path:?} does not read: \
+             {error}; {needs}"
+        )
+    };
+    let part = node.join("partition");
+    let disk = match part.try_exists() {
+        Ok(true) => node.join(".."),
+        Ok(false) => node,
+        Err(error) => return Err(unread(&part, error)),
+    };
+    let report = disk.join("queue/write_cache");
+    let mut held = String::new();
+    File::open(&report)
+        .and_then(|file| file.take(REPORT_MAX_BYTES).read_to_string(&mut held))
+        .map_err(|error| unread(&report, error))?;
+    match held.strip_suffix('\n') == Some(THROUGH) {
         true => Ok(()),
-        false => Err(unfit(device)),
+        false => Err(format!(
+            "KESTRIKE_CELL_DEVICE {device:?}: its write-cache report {report:?} holds {held:?}; \
+             {needs}"
+        )),
     }
 }
 
@@ -921,7 +1005,7 @@ fn surveyed(
         None => (None, fio::MEASURES.to_vec()),
     };
     let locked = Locked::of(Path::new(inputs.state()))?;
-    writable(inputs.device())?;
+    let opened = writable(inputs.device(), read.raw_flush(), Path::new(SYS))?;
     released(inputs.fio(), &locked.home(), watch, asking)?;
     let top = std::path::absolute(top)
         .map_err(|error| format!("the top {top:?} gives no absolute path: {error}"))?;
@@ -934,6 +1018,7 @@ fn surveyed(
         return Err(format!("signal {signal} arrived ahead of the run"));
     }
     Ok(Admitted {
+        opened,
         kind: read.kind().to_owned(),
         workload_sha256: read.sha256().to_owned(),
         job_sha256: sha256::hex(job.as_bytes()),
@@ -1012,6 +1097,7 @@ impl Admitted {
     ) -> (Collected, Result<(), String>) {
         let (output, job) = (at(SAMPLES), at(JOB));
         let held = Held {
+            opened: self.opened,
             workload: &self.read,
             job_sha256: &self.job_sha256,
             device: inputs.device(),
