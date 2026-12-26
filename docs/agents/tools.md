@@ -3366,7 +3366,7 @@ SHA-256 of the file. A refusal is one line on standard output and exit 1. `measu
 `crates/kestrike-tools/src/qualified_envelope/writer.rs` holds the line, which the receipt verifier
 compares with an ASan envelope's `native.archives_sha256`.
 The word `unheld FILE` reads `FILE`, the workspace lane's `unheld.txt`, and the declaration `MOUNT_CASE` of
-`scripts/rust-lane.sh` in the working directory, and prints nothing where the declaration lists twenty-five
+`scripts/rust-lane.sh` in the working directory, and prints nothing where the declaration lists thirty-one
 tests, each once, and `FILE` holds the lines `test <case> ... ok` and `body ran <case>` once each for
 every listed case and no further line of a case, in any outcome, or line that starts with `body ran `.
 It holds a listed name to the form of a test's path, two or more words of ASCII
@@ -3460,7 +3460,7 @@ status and leaves `EVIDENCE` as it stands.
 | 1 | `lane-read check-record`: the same | `cargo check reported N kestrike library artifacts` on standard error |
 | 1 | `lane-read loom-crate`: none or several crates hold the module's target | `Loom module M declares target T, which N crates of the inventory hold` on standard error |
 | 1 | `lane-read other-features`: the listing `PART` holds no package line | `the listing names no package` on standard output |
-| 1 | `lane-read unheld`: the first gap, in this order | One line on standard output: `scripts/rust-lane.sh names no MOUNT_CASE, the cases that mount`; `MOUNT_CASE lists N cases that mount, not twenty-five`, or `MOUNT_CASE lists 1 case that mounts, not twenty-five` for one name; `MOUNT_CASE lists 'NAME', which is no exact name of a test`; `MOUNT_CASE lists NAME twice`; `the case NAME did not run its body and pass once outside the hold`, for the first listed case of which either line stands no times or more than once; `unheld.txt holds N outcome and body lines, more than one of each for each of the M cases that mount`, where the lines of a case in any outcome and the lines that start with `body ran ` number other than two for each listed case |
+| 1 | `lane-read unheld`: the first gap, in this order | One line on standard output: `scripts/rust-lane.sh names no MOUNT_CASE, the cases that mount`; `MOUNT_CASE lists N cases that mount, not thirty-one`, or `MOUNT_CASE lists 1 case that mounts, not thirty-one` for one name; `MOUNT_CASE lists 'NAME', which is no exact name of a test`; `MOUNT_CASE lists NAME twice`; `the case NAME did not run its body and pass once outside the hold`, for the first listed case of which either line stands no times or more than once; `unheld.txt holds N outcome and body lines, more than one of each for each of the M cases that mount`, where the lines of a case in any outcome and the lines that start with `body ran ` number other than two for each listed case |
 | 1 | `lane-read unheld-kept`: the first of these | One line on standard error behind `lane-read: `: `the digest '<operand>' is not 64 lowercase hexadecimal digits`; `<file>: [Errno N] <the system's text>` for a failed open, a link at the last component among them, for a directory and for a failed read; `<file>: it is no regular file`; `<file>: /proc/thread-self/fd does not resolve, which the read needs`, and with the same close `does not open as a directory (<error>)`, `is no directory of a procfs` and `did not give its filesystem's type (<error>)`; `<file>: the entry of its descriptor in /proc/thread-self/fd names another file`; `<file>: it holds more than 1073741824 bytes`; `<file> holds bytes of the SHA-256 <digest>, not <SHA256>`; on a system other than Linux, `the word unheld-kept needs Linux` |
 | 1 | `lane-read evidence`: a refusal that keeps `PATH` as it stands | One sentence on standard output, and on standard error what the word's Git children and its search wrote; a kind other than `lane`, `run` and `join`, a relative `PATH`, a `NAME` that is no single entry's name, or a system other than Linux, is one line on standard error behind `lane-read: ` and nothing on standard output |
 | 3 | `lane-read evidence run`: `PATH` holds `shards` | One sentence on standard output, which the lane writes to `failure.txt` under `PATH` |
@@ -3576,10 +3576,10 @@ lane's inline program under Python 3.9.25 over evidence directories, inventories
 [The lane's reads](#the-lanes-reads). The tool opens `failure.txt` as the receipt verifier opens a file
 of the evidence: the evidence directory as it is spelled, then the name on that directory's descriptor
 with no link followed, an entry that is no regular file held without a read; on Linux that open reads
-`/proc/self/fd`. It reads the file up to 1,073,741,824 bytes, the verifier's `READ_LIMIT`, and prints a
+`/proc/thread-self/fd`. It reads the file up to 1,073,741,824 bytes, the verifier's `READ_LIMIT`, and prints a
 reason of at most 65,536 bytes: a longer one prints cut at the last whole character inside that bound,
 without the white space around it, and behind it the mark
-` [the reason is cut here: failure.txt holds N bytes, and the summary prints its first 65536]`.
+` [the reason is cut here: failure.txt holds N bytes, and the summary prints at most its first 65536]`.
 A `failure.txt` that is a symbolic link, a FIFO, a socket or another entry that is no regular file, or
 that holds more than the verifier's limit, ends the summary with exit 1, where the program read a link's
 target as the reason, read a

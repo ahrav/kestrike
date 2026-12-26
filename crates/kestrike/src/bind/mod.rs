@@ -513,14 +513,14 @@ pub(crate) use eni::ENA_PCI;
 pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
 #[cfg(test)]
 pub(crate) use group::{GroupError, vfio_request};
-pub use held_directory::reaches_held;
 pub(crate) use held_directory::{
-    Alias, HeldDirectory, Misplaced, OPEN_RETRIES, Place, opened_path, past_pin, reopened_regular,
+    Alias, Misplaced, OPEN_RETRIES, Place, opened_path, past_pin, reopened_regular,
 };
 #[cfg(test)]
 pub(crate) use held_directory::{
     CALLS, EXCHANGE_ERRNO, INTERRUPTED, PINNED, UNEXAMINED, UNREAD, UNREPORTED,
 };
+pub use held_directory::{HeldDirectory, reaches_held};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
