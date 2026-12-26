@@ -1665,11 +1665,13 @@ mod runs {
         let syntax = json!({ "outcome": "refused", "check": "Syntax" });
         assert_eq!(document["directory_read"], syntax, "{document}");
         let file = scratch.path().join("directory.json");
-        let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
-        assert!(
-            log.contains("directory.json: missing field `format`"),
-            "{log}"
-        );
+        let line_of = |document: &Value, text: &str| {
+            let (tick, file) = (&document["tick"], file.display());
+            let line = format!("kestrike-reconciler: tick {tick}: directory file {file}: {text}");
+            let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+            assert!(log.lines().any(|printed| printed == line), "{line}: {log}");
+        };
+        line_of(&document, "missing field `format` at line 1 column 2");
         scratch.directory(|directory| directory["version"] = json!(2));
         let admitted = await_line(&scratch, broken + 1, |line| {
             line.contains("states=Initial:1,Unobserved:1")
@@ -1719,6 +1721,16 @@ mod runs {
         assert_eq!(document["verdicts"], Value::Null, "{document}");
         let version = json!({ "outcome": "refused", "succession": "Version" });
         assert_eq!(document["directory_read"], version, "{document}");
+        let rule = "the loop admits that listing and its report and request keys at its `version`, or a higher \
+                    `version` that keeps every host it listed, with its instance and zone, and every retired host \
+                    retired";
+        line_of(
+            &document,
+            &format!(
+                "refused by succession (Version) over the directory last admitted, so the tick read no store \
+                 record; {rule}"
+            ),
+        );
         fs::remove_file(&file).unwrap();
         let mut at = refused + 1;
         let document = loop {
@@ -1732,6 +1744,7 @@ mod runs {
         let absent = json!({ "outcome": "unread", "kind": "NotFound" });
         assert_eq!(document["directory_read"], absent, "{document}");
         assert_eq!(document["directory_version"], Value::Null, "{document}");
+        line_of(&document, "No such file or directory (os error 2)");
         child.signal(libc::SIGTERM);
         assert_eq!(exit_code(&mut child), Some(0));
         assert_eq!(admissions(), both);

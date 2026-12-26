@@ -90,7 +90,13 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   tick after which the store client reads withdrawn ends it with exit 3. A
   directory file that fails a check during a run, or names another zone,
   leaves that tick's shards `Unobserved` and names the failed check on
-  standard error. The loop admits a reread directory when it repeats the
+  standard error, behind the tick's number and ahead of the tick's status
+  line, as
+  `tick 7: directory file <path>: missing field `format` at line 1 column 2`.
+  A file that the tick could not open or read prints the error in the same
+  place, as
+  `tick 7: directory file <path>: No such file or directory (os error 2)`.
+  The loop admits a reread directory when it repeats the
   one it last admitted, with the same listing (hosts, shards, `zone_hold`
   and `host_roles_max`) and the same report and request keys at the same
   `version`, or its successor: a higher `version` that keeps every host it
@@ -100,9 +106,13 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   the report state of each host whose report key changed. A request key
   change alone keeps the host's report state. Otherwise the tick reads `Unobserved` with
   source `Succession`, reads no store record, and names the refusal on
-  standard error by its check, and its host where it has one, as
-  `refused by succession (Version)` or
-  `refused by succession (Departed(Host(13)))`. The loop keeps the
+  standard error, behind the tick's number and the tick's status line, by
+  its check, and its host where it has one, as
+  `tick 7: directory file <path>: refused by succession (Version) ...` or
+  `refused by succession (Departed(Host(13)))`. The number in each of these
+  lines is the `tick` of the document that the same tick published, so a
+  line and a document of one run belong together where the two numbers are
+  equal, wherever the line stands in the journal. The loop keeps the
   directory it last admitted, so every later tick is refused the same way
   until the file is one the loop admits. Raise
   `version` with every edit; a restart starts the chain again from the file
@@ -1250,7 +1260,7 @@ The files:
   file ([Commands](#commands)); `Syntax`, `Format` or `Value` for a check
   of its shape; and the listing refusal in the journal's form, as
   `MissingKey(Host(12))`. The member holds a name and a host or shard
-  number, and the journal's line of the same tick holds the line, the
+  number, and the journal's line of the same `tick` holds the line, the
   column or the field ([Directory file](#directory-file)). The tick takes
   `observed_at_us` ahead of its read of the directory file: a file that
   stands at the path when the stamp is taken, or one that replaces it

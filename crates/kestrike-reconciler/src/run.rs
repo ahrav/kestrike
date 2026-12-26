@@ -328,7 +328,9 @@ where
             let number = tick.survey.status().tick;
             if let Some(refused) = &refused {
                 let shown = directory_path.display();
-                cli::report(format_args!("directory file {shown}: {refused}"));
+                cli::report(format_args!(
+                    "tick {number}: directory file {shown}: {refused}"
+                ));
             }
             let mut lost = lost.as_ref();
             for failed in &failed {
@@ -400,8 +402,9 @@ where
         }
         if let DirectoryRead::Succession(refusal) = &directory_read {
             cli::report(format_args!(
-                "directory file {}: refused by succession ({refusal:?}) over the directory last admitted, so the tick \
-                 read no store record; {SUCCESSION}",
+                "tick {}: directory file {}: refused by succession ({refusal:?}) over the directory last admitted, \
+                 so the tick read no store record; {SUCCESSION}",
+                tick.survey.status().tick,
                 directory_path.display()
             ));
         }
