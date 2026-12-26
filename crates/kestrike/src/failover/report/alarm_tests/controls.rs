@@ -414,6 +414,12 @@ pub(crate) fn replacement_issued() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
 }
 
+/// The created receipts a zone counts on the last status of the row's window: one that still stands, and none behind
+/// a replacement that completed inside the window.
+pub(crate) fn replacement_created_past_window() -> Twin<u32> {
+    Twin { fault: 1, clean: 0 }
+}
+
 /// One shard lost at its last generation, and none.
 pub(crate) fn replacement_exhausted() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
@@ -815,7 +821,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 80] = [
+    let rows: [(&'static str, Build); 81] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1000,6 +1006,17 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             let issued = replacement_issued().pick(f);
             zones(span(row), |_, z| {
                 z.receipts[slot(RECEIPTS, ReceiptCount::Issued)] = issued
+            })
+        }),
+        ("replacement_created_past_window", |row, f| {
+            let created = replacement_created_past_window();
+            let last = span(row) - 1;
+            // The clean twin's replacement completes inside the window: the zone counts its receipt created on
+            // every status but the first and the last. The first status counts none, so the history opens on
+            // a clean tick, which the inconclusive-tick case takes as the row's clean reading.
+            zones(span(row), |at, z| {
+                let stands = f || (0 < at && at < last);
+                z.receipts[slot(RECEIPTS, ReceiptCount::Created)] = created.pick(stands)
             })
         }),
         ("replacement_exhausted", |row, f| {

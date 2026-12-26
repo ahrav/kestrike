@@ -1018,6 +1018,23 @@ fn the_status_builder_gives_the_status_rows() {
         ),
         controls::replacement_issued()
     );
+    let created = |flipped: bool| {
+        let records = survey::records(|r| {
+            let receipt = survey::receipt(&r.record, false);
+            let made = crate::failover::records::VolumeId::new("vol-0e").unwrap();
+            let phase = crate::failover::loss::Phase::Created(made);
+            if flipped {
+                r.record.generation = receipt.request.generation;
+            }
+            r.receipt = Some(crate::failover::loss::Receipt { phase, ..receipt });
+        });
+        one(protected, Some(records)).receipts[controls::slot(RECEIPTS, ReceiptCount::Created)]
+    };
+    assert_eq!(
+        twin(created(false), created(true)),
+        controls::replacement_created_past_window(),
+        "a created receipt counts until the flip raises its shard record to its generation"
+    );
     let lost = |health| {
         let records = survey::records(|r| r.judgement.health = Some(health));
         one(protected, Some(records)).volumes

@@ -7857,7 +7857,7 @@ fn a_retirement_request_beside_a_lost_volume_plans_no_replacement() {
 }
 
 /// The `Replace` steps of `plan`, as shard numbers.
-fn replaced_shards(plan: &Plan) -> Vec<u32> {
+pub(super) fn replaced_shards(plan: &Plan) -> Vec<u32> {
     let replace = |step: &Step| match *step {
         Step::Replace { shard, .. } => Some(shard.get()),
         _ => None,

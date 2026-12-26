@@ -1888,7 +1888,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 80);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 81);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -2222,6 +2222,17 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
         hold("host-silent"),
         hold("fresh-held-zone-host"),
         hold("fresh-held-operator"),
+        hold("replacement-created-past-window"),
+        (
+            "replacement-created-past-window",
+            "zones.flags.zone-host",
+            true.into(),
+        ),
+        (
+            "replacement-created-past-window",
+            "zones.flags.operator",
+            true.into(),
+        ),
         ("retirement-parked-fresh", "entries.role", "standby".into()),
         (
             "retirement-parked-fresh",
@@ -4270,7 +4281,10 @@ fn record_fed() -> Vec<String> {
 }
 
 /// For the record-fed status rows tested here, the store guard preserves the firing state across a store-false tick
-/// that reports the clean value: the row fires once, and twice without its completeness guards.
+/// that reports the clean value: the row fires once, and twice without its completeness guards. Inside a run one
+/// record short of a window of two or more, the same tick moves the run's count neither way: the row fires on the
+/// record behind it and on none before. A clean tick that read its store in that place ends the run, so as many
+/// records behind it as stood before it raise nothing.
 /// `each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone` tests each guard of a row with more than one.
 #[test]
 fn each_record_fed_status_row_holds_an_inconclusive_tick() {
@@ -4311,6 +4325,21 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
             0,
             "{signal}: a clean tick whose store flag reads false leaves a quiet row silent"
         );
+        if let Some(n) = records_to_fire(row).filter(|&n| n >= 2) {
+            let n = usize::try_from(n).unwrap();
+            let (short, last) = (&control[..n - 1], &control[n - 1..n]);
+            let (on, at) = firing_times(row, &[short, &gap[..], last].concat());
+            assert_eq!(
+                on,
+                [at[n]],
+                "{signal}: a store-incomplete clean tick inside a run moves its count neither way"
+            );
+            assert_eq!(
+                fired(row, &[short, &whole[..], short].concat()).len(),
+                0,
+                "{signal}: a clean tick inside a run ends it"
+            );
+        }
         let again = row[AGAIN]["reports"].as_u64().unwrap_or(1);
         let clean = vec![whole; usize::try_from(again).unwrap()].concat();
         let ended = [control.clone(), clean, control.clone()].concat();
@@ -4344,7 +4373,7 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
         assert_eq!(fired(&unguarded, &steps).len(), 2, "{signal} unguarded");
         covered.push(row["id"].as_str().unwrap());
     }
-    assert_eq!(covered.len(), 21, "{covered:?}");
+    assert_eq!(covered.len(), 22, "{covered:?}");
     for signal in unread {
         let rows = catalog["rows"].as_array().unwrap();
         let row = rows.iter().find(|row| row["signal"] == signal).unwrap();

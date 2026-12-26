@@ -931,6 +931,7 @@
     }
    ],
    "alarms": [
+    "replacement-created-past-window",
     "replacement-held"
    ],
    "status": "DRAFT",

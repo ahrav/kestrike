@@ -2105,7 +2105,7 @@
   {"case": "the_committed_recovery_guide_routes_a_clock_refusal_by_its_cause_and_holds_the_line_it_cannot_join_blocked",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"row": "Revision"}],
-   "equals": "59"},
+   "equals": "60"},
   {"case": "the_committed_recovery_guide_routes_a_clock_refusal_by_its_cause_and_holds_the_line_it_cannot_join_blocked",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"row": "Decision authority"}],
@@ -3659,5 +3659,9 @@
   {"case": "the_committed_standby_capacity_guide_reads_a_named_standby_the_listing_omits_as_enrolling",
    "document": "crates/kestrike/src/failover/zone_loop/plan.rs",
    "region": [{"after": "fn omitted("}, {"before": "\n    }\n"}],
-   "count": {"(attached(standby) && self.listed(records, standby) == Some(false)).then_some(standby)": 1}}
+   "count": {"(attached(standby) && self.listed(records, standby) == Some(false)).then_some(standby)": 1}},
+  {"case": "the_committed_recovery_guide_leaves_the_created_receipts_row_to_the_procedure_it_names",
+   "document": "docs/runbooks/failover/RB-route-recovery.md",
+   "region": [{"row": "Applies to / excludes"}],
+   "in": ["`replacement-held`, `replacement-created-past-window` and `volume-unnamed` name their procedures directly."]}
 ]}

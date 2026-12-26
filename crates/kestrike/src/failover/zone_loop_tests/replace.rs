@@ -26,7 +26,7 @@ use crate::storage::store::{Key, Tracked};
 
 use super::actuate::{After, Cell, Faults, Hook, plant_volume, reconciler_client, shard, stored};
 use super::observe::{S, condition, entry, error, in_use, volume};
-use super::survey::state_of;
+use super::survey::{replaced_shards, state_of};
 use super::wide_record::{NARROW_END, chain_ending_at};
 use super::world::{AttachFault, Event, Provisioner, UNITS};
 
@@ -1702,6 +1702,106 @@ fn a_loop_rebuilt_inside_each_settle_time_fires_replacement_issued_and_one_run_k
     assert_eq!(fired_on_parts("replacement-issued", &rebuilt[..window]), 1);
     assert_eq!(fired_on_parts("replacement-issued", &rebuilt), 1);
     assert_eq!(fired_on_parts("replacement-issued", &once), 0);
+}
+
+/// REPLACE's unit rule beside the row `replacement-created-past-window`, at `replacements_inflight_max = 1`. The
+/// listing takes shard 1's loss back while its receipt stands created, and shard 2's volume then reads lost alone.
+/// Each round builds the status of the cell's clock time and then surveys and actuates at that same time; the clock
+/// moves behind the actuation. In every round the receipt stays created and unheld, the plan's one `Replace`
+/// step is shard 1's, shard 2 reads `Replacing` at `Open` with no blocker and no receipt, and the status counts
+/// the one created receipt under no hold. The row fires on the status that fills its window and on none before.
+/// Shard 1's step waits `Unconfirmed` and then raises the fence's alarm for good, and `fence-overdue` fires once,
+/// on the status behind the first alarm: with the rounds ahead of the first status, that is as many rounds
+/// behind the create as the fence's bound holds ticks. The clean twin's loss stands and the provider refuses
+/// its replacement's first two attach requests: the third attaches the volume, the statuses count the receipt up
+/// to the round whose actuation flips the shard, inside the window, and count none behind it, and neither row
+/// fires.
+#[test]
+fn a_created_receipt_whose_loss_the_listing_took_back_fires_replacement_created_past_window_and_a_flip_keeps_it_silent()
+ {
+    use crate::failover::report::alarm_tests::controls::{self, Twin};
+    use crate::failover::report::alarm_tests::{fired_on_parts, window_of};
+    use crate::failover::report::status::{RECEIPTS, ReceiptCount};
+    const ROW: &str = "replacement-created-past-window";
+    let window = window_of(ROW);
+    let created_at = at(RECEIPTS, ReceiptCount::Created);
+    let mut one_created = [0; RECEIPTS.len()];
+    one_created[created_at] = 1;
+
+    let (mut cell, lost) = lost_zone();
+    assert_eq!(cell.bounds.config().replacements_inflight_max, 1);
+    let made = created(&mut cell);
+    cell.fixture.world.volume(volume(1), in_use());
+    cell.fixture.world.volume(volume(2), error());
+    let waits = (ShardState::Replacing { phase: Phase::Open }, None);
+    let lead = (1..=8)
+        .find(|_| state_of(cell.tick().0.plan(), 2) == waits)
+        .expect("shard 2's loss confirms behind the take-back");
+    let (mut stuck, mut alarmed) = (Vec::new(), None);
+    for tick in 0..window + 1 {
+        let part = part_of(&mut cell);
+        let (survey, outcomes) = cell.tick();
+        let held = receipt(&cell, 1).unwrap();
+        let stands = (held.attempt, held.phase, held.held, held.released);
+        assert_eq!(
+            stands,
+            (1, Phase::Created(made), false, false),
+            "tick {tick}"
+        );
+        assert_eq!(replaced_shards(survey.plan()), [1], "tick {tick}");
+        assert_eq!(state_of(survey.plan(), 2), waits, "tick {tick}");
+        assert_eq!(receipt(&cell, 2), None, "tick {tick}");
+        assert_eq!(part.receipts, one_created, "status {tick}");
+        let holds = part.flags.warm_up || part.flags.zone_host || part.flags.operator;
+        assert!(part.flags.store && !holds, "status {tick}");
+        match replace_verdict(&outcomes) {
+            Some(Verdict::Wait(Reason::Unconfirmed)) => assert_eq!(alarmed, None, "tick {tick}"),
+            Some(Verdict::Alarm(Reason::Fence)) => _ = alarmed.get_or_insert(tick),
+            other => panic!("tick {tick}: {other:?}"),
+        }
+        stuck.push(part);
+    }
+    assert!(!flipped(&cell, &lost));
+    let paged = alarmed.expect("the fence's alarm") + 1;
+    let bound = cell.bounds.fence_us() / cell.bounds.config().tick_us;
+    assert_eq!(u64::try_from(lead + paged), Ok(bound));
+    assert!(paged <= window, "{paged}");
+
+    let (mut cell, lost) = lost_zone();
+    let made = created(&mut cell);
+    let refused = [AttachFault::Refuse; 2];
+    cell.fixture.world.faults.attach.extend(refused);
+    let (mut completed, mut flip) = (Vec::new(), None);
+    for _ in 0..window {
+        completed.push(part_of(&mut cell));
+        cell.tick();
+        if flip.is_none() && flipped(&cell, &lost) {
+            flip = Some((completed.len(), attach_requests(&cell, made)));
+        }
+    }
+    let stood = (completed.iter())
+        .take_while(|part| part.receipts == one_created)
+        .count();
+    assert_eq!(flip, Some((stood, refused.len() + 1)), "at the flip");
+    assert!(cell.fixture.world.faults.attach.is_empty());
+    assert!(stood < window, "{stood}");
+    for (status, part) in completed.iter().enumerate().skip(stood) {
+        assert_eq!(part.receipts, [0; RECEIPTS.len()], "status {status}");
+    }
+
+    let twin = Twin {
+        fault: stuck[window - 1].receipts[created_at],
+        clean: completed[window - 1].receipts[created_at],
+    };
+    assert_eq!(twin, controls::replacement_created_past_window());
+    assert_eq!(fired_on_parts(ROW, &stuck[..window - 1]), 0);
+    assert_eq!(fired_on_parts(ROW, &stuck[..window]), 1);
+    assert_eq!(fired_on_parts(ROW, &stuck), 1);
+    assert_eq!(fired_on_parts(ROW, &completed), 0);
+    assert_eq!(fired_on_parts("fence-overdue", &stuck[..paged]), 0);
+    assert_eq!(fired_on_parts("fence-overdue", &stuck[..=paged]), 1);
+    assert_eq!(fired_on_parts("fence-overdue", &stuck), 1);
+    assert_eq!(fired_on_parts("fence-overdue", &completed), 0);
 }
 
 /// The confirming read's raise write leaves the receipt unchanged. The next settling read commits the raise. The
