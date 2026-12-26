@@ -510,3 +510,68 @@ fn a_marker_whose_write_fails_is_told_as_a_store_that_a_further_run_can_take_the
     remove(&twin_state);
     remove(&state);
 }
+
+type Copy = Vec<(std::ffi::OsString, Vec<u8>)>;
+
+fn copied(state: &Path) -> Copy {
+    let entries = std::fs::read_dir(state.join("soak-store")).unwrap();
+    let copy = entries.map(|entry| {
+        let entry = entry.unwrap();
+        (entry.file_name(), std::fs::read(entry.path()).unwrap())
+    });
+    copy.collect()
+}
+
+fn restored(state: &Path, copy: &Copy) {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let store = state.join("soak-store");
+    for entry in std::fs::read_dir(&store).unwrap() {
+        std::fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+    std::fs::remove_dir(&store).unwrap();
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&store)
+        .unwrap();
+    for (name, bytes) in copy {
+        let mut options = std::fs::OpenOptions::new();
+        let file = options.write(true).create_new(true).mode(0o600);
+        let mut file = file.open(store.join(name)).unwrap();
+        std::io::Write::write_all(&mut file, bytes).unwrap();
+    }
+}
+
+#[test]
+fn a_store_restored_from_an_older_copy_is_refused_until_the_copy_behind_its_last_open_is_restored()
+{
+    let (device, table, state, mut lock, format) = formatted("shared-older-copy", 1);
+    let older = copied(&state);
+    for _ in 0..2 {
+        let again = run(&mut lock, &device, &table);
+        assert_eq!(again.failure, None, "{again:?}");
+    }
+    let last = copied(&state);
+    let none = label_text("none", None);
+    restored(&state, &older);
+    refused_unchanged(&mut lock, &device, &table, MetadataOutcome::StaleSession);
+    let marked = std::fs::read_to_string(label_path(&state)).unwrap();
+    assert_eq!(marked, none, "the refusal marks the older copy");
+    refused_unchanged(&mut lock, &device, &table, MetadataOutcome::OtherDevice);
+    let mut early = older.clone();
+    for (name, bytes) in &mut early {
+        if name == "label" {
+            *bytes = none.clone().into_bytes();
+        }
+    }
+    restored(&state, &early);
+    for _ in 0..2 {
+        refused_unchanged(&mut lock, &device, &table, MetadataOutcome::OtherDevice);
+    }
+    restored(&state, &last);
+    let opened = run(&mut lock, &device, &table);
+    assert_eq!(opened.failure, None, "{opened:?}");
+    assert!(opened.code("opened cold"), "{opened:?}");
+    assert_eq!((opened.format, opened.attempts), (Some(format), 4));
+    drop(lock);
+    remove(&state);
+}
