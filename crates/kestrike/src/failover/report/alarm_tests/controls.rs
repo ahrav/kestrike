@@ -537,6 +537,13 @@ pub(crate) fn fence_overdue() -> Twin<[u32; 2]> {
     }
 }
 
+pub(crate) fn shard_unserved() -> Twin<[u32; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
 /// One self-suspecting host, and none.
 pub(crate) fn self_suspect_zone() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
@@ -813,7 +820,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 80] = [
+    let rows: [(&'static str, Build); 81] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1106,13 +1113,19 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("fence_foreign", |row, f| {
             let counts = fence_foreign().pick(f);
             zones(span(row), |at, z| {
-                z.events.alarms[slot(ALARMS, Alarmed::Foreign)] = counts[(at as usize).min(1)]
+                z.events.begun[slot(ALARMS, Alarmed::Foreign)] = counts[(at as usize).min(1)]
             })
         }),
         ("fence_overdue", |row, f| {
             let counts = fence_overdue().pick(f);
             zones(span(row), |at, z| {
-                z.events.alarms[slot(ALARMS, Alarmed::Fence)] = counts[(at as usize).min(1)]
+                z.events.begun[slot(ALARMS, Alarmed::Fence)] = counts[(at as usize).min(1)]
+            })
+        }),
+        ("shard_unserved", |row, f| {
+            let counts = shard_unserved().pick(f);
+            zones(span(row), |at, z| {
+                z.events.begun[slot(ALARMS, Alarmed::Unserved)] = counts[(at as usize).min(1)]
             })
         }),
         ("attach_failed", |row, f| {

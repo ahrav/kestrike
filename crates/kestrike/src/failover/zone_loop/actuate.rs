@@ -431,8 +431,7 @@ pub enum Reclaim {
     DetachUnknown,
     /// `Reconciler::release_attach` recorded the ended entry gone.
     Gone,
-    /// `Reconciler::record_standby` succeeded on a volume record the survey read with `MAX_EVENTS` entries and no
-    /// live entry of the host, so the write removed a gone entry to make room for the new one.
+    /// The step's write succeeded on a volume record the survey read with `MAX_EVENTS` entries.
     Removed,
 }
 
@@ -1027,6 +1026,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let (surveyed_us, started_us) = self.admits(survey, now_us)?;
         self.actuated = survey.status().tick;
         self.page_zero.clear();
+        let surveyed = (self.actuated, surveyed_us);
         self.settle_marks(gate);
         let Ok(view) = &survey.observation().zone else {
             return Ok(Vec::new());
@@ -1180,7 +1180,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 },
                 _ => verdict,
             };
-            self.count(step, verdict, reply, reclaim);
+            self.count(surveyed, step, verdict, reply, reclaim);
             if matches!(step, Step::Replace { .. }) {
                 if budget.calls < calls {
                     self.called.insert(shard, now_us);
@@ -1259,7 +1259,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Some(reason) => Verdict::Alarm(reason),
                 None => self.failed(ReconcileError::Conflict),
             };
-            self.count(step, verdict, None, None);
+            self.count(surveyed, step, verdict, None, None);
             lines.push(Outcome {
                 step,
                 verdict,
@@ -1277,7 +1277,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if rows.any(|of| alarmed(of) || closed(of)) {
                 continue;
             }
-            self.count(step, verdict, None, None);
+            self.count(surveyed, step, verdict, None, None);
             lines.push(Outcome {
                 step,
                 verdict,
@@ -1395,13 +1395,23 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Each counts the step's result, which includes a result another loop's write already satisfied. `replace`
     /// counts its own decisions, creates and attach records; each `Reconciler` step's error counts where the step
     /// returns it (`ZoneLoop::failed`), a store read's error and a `Conflict` the step turns into a wait included.
+    /// `at` identifies the tick and the time of the survey passed to `actuate`.
     fn count(
         &mut self,
+        at: (u64, u64),
         step: Step,
         verdict: Verdict,
         reply: Option<AttachReply>,
         reclaim: Option<Reclaim>,
     ) {
+        let reason = match verdict {
+            Verdict::Alarm(Reason::Foreign) => Some(Alarmed::Foreign),
+            Verdict::Alarm(Reason::Fence) => Some(Alarmed::Fence),
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            (self.telemetry).alarmed((reason, step.shard()), at, true);
+        }
         let events = &mut self.telemetry.events;
         match (step, verdict) {
             (Step::Reserve { .. }, Verdict::Advance) => events.reserved(Ok(())),
@@ -1432,11 +1442,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Reclaim::Gone => Reclaimed::Gone,
                 Reclaim::Removed => Reclaimed::Removed,
             });
-        }
-        match verdict {
-            Verdict::Alarm(Reason::Foreign) => events.alarmed(Alarmed::Foreign),
-            Verdict::Alarm(Reason::Fence) => events.alarmed(Alarmed::Fence),
-            _ => {}
         }
     }
 
@@ -2259,7 +2264,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if !slotted && read.value().enrolled(host).is_none() {
             return (Verdict::Wait(Reason::Moved), None);
         }
-        let seq = match requestable(read.value(), shard, host, instance, named) {
+        let displaces = slotted && !named && tenure.standby.is_some();
+        let seq = match requestable(read.value(), shard, host, instance, named || displaces) {
             Ok(seq) => seq,
             Err(refused) => return (refused.verdict(), None),
         };
@@ -2287,7 +2293,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let (settle_us, stuck_us) = (config.attach_settle_us, config.attach_stuck_us);
         if let Some(requested) = self.requests.get(&(volume, seq)) {
             let waited = now_us.saturating_sub(requested.last_us);
-            let ends = tenure.standby != Some(host);
+            let ends = tenure.standby != Some(host) && read.value().enrolled(host).is_none();
             let window = ends && now_us.saturating_sub(requested.first_us) >= stuck_us;
             if window || waited < requested.wait_us(settle_us, stuck_us) {
                 return (Verdict::Wait(Reason::Settling), None);

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 53 |
+| Revision | 54 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -940,8 +940,8 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
 - **Action:** detach the attachment: `TBD - BLOCKS EXECUTION` (no production command sends `DetachVolume`;
   `VolumeActions` in `crates/kestrike-aws/src/ec2/actions.rs` has no production caller).
 - **Expected invariant:** no other attachment of the volume changes. Behind step F1, once the zone loop's
-  listings omit the instance, its next fenced end or mark of the displaced host proceeds and `fence-foreign` stops
-  rising.
+  listings omit the instance, its next fenced end or mark of the displaced host proceeds and
+  `part.events.alarms.foreign` stands still.
 - **Timeout:** `{detach_wait}`.
 - **Deviation:** the listing keeps the attachment: escalate to `{escalation_provider}`.
 - **Retry or reconcile:** reread the listing before a second detach.
@@ -971,10 +971,12 @@ loop warms up. Two other
 parts of the loop give the same two reasons: the fence of a loss flip, over the volume that the flip displaces, and
 the check of a replacement volume (`failover/zone_loop/replace.rs`). `ZoneLoop::count` in
 `failover/zone_loop/actuate.rs` reads no source: it counts each step alarm of either reason in the zone's status
-(`zones.events.alarms.foreign`, `zones.events.alarms.fence`). `fence-foreign` and `fence-overdue` each fire once when
-their count rises from one status to the next, and again only behind a status whose count did not rise. The counts
-are the zone's, so while one shard raises a count on every tick, the start of the same alarm on another shard fires
-nothing: step F1 reads every shard of the zone.
+(`zones.events.alarms.foreign`, `zones.events.alarms.fence`), and those two counts rise on each tick on which the
+alarm stands. `fence-foreign` and `fence-overdue` read two other counts, `zones.events.begun.foreign` and
+`zones.events.begun.fence`. Each rises by one when a shard's alarm of that reason begins, behind 30 ticks on which
+that shard raised none, and by one more for each hour the alarm stands. A row fires on each rise, also while another
+shard's alarm stands. The counts are the zone's and name no shard, and shards whose alarms begin on one tick raise
+one page together: step F1 reads every shard of the zone.
 
 ### Step F1: Find what stops the fence
 
@@ -1121,7 +1123,9 @@ nothing: step F1 reads every shard of the zone.
     records included. Read them again after one tick of the zone loop; the count stops rising.
   - An end held back: the host keeps its attachment, the standby's takeover waits, and the loop sends the end on the
     first tick behind the cause. The standby's instance missing: its attachment is gone while its entry reads live, and
-    the loop attaches no enrolled standby again; attaching it is `TBD - BLOCKS EXECUTION`, so escalate to
+    the loop requests it again where that entry binds the directory's instance (LISTED-STANDBY in
+    `failover/zone_loop/actuate.rs`); the end, and behind an ended entry the mark, goes on once the listing shows
+    the instance. Where that request is withheld or does not land, escalate to
     `{escalation_owner}` with the row and the volume record. A standby whose directory row names another host's
     instance: escalate to `{escalation_owner}` with that row and the volume record; the end goes on once the row
     names the standby's own instance and the listing shows it. A full record: go to
