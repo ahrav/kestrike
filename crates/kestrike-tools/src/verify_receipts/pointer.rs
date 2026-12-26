@@ -28,7 +28,7 @@ use super::pointer_sides::{Tree, plain};
 use super::pointer_standing as standing;
 use super::quint_cases::{Listed, Runner};
 use super::report::{Refusal, TOOL};
-use super::row::{reported, unexpected};
+use super::row::{formed, reported, unexpected};
 use super::row_loom::{LOOM, library};
 use super::row_tlc::TLC;
 use super::shared::nonblank;
@@ -287,6 +287,7 @@ fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Optio
         Some(Value::Object(mutant)) => text(mutant, "expect").and_then(unexpected),
         _ => None,
     };
+    let unformed = formed(row).err();
     let reason = if named.ledger != ledger.path {
         format!("its judge names the ledger {}, not its own", named.ledger)
     } else if named.row != id {
@@ -295,6 +296,8 @@ fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Optio
         format!("its judge names the project file {project}, which is no file of the tree")
     } else if let Some(why) = unexpected {
         format!("the command row takes no rejection by its mutant.expect: it holds a mutant {why}")
+    } else if let Some(why) = unformed {
+        format!("the command row gives no verdict on the row: it {why}")
     } else {
         match named.selection {
             Selection::Record(linked) if held != Some(job) => format!(

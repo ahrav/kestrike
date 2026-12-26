@@ -16,7 +16,7 @@ use super::super::checker::{Checker, QUINT};
 use super::super::command::judged;
 use super::super::evidence::named;
 use super::super::pointer::WORKSPACE;
-use super::super::pointer_links::{Judge, Selection};
+use super::super::pointer_links::{Judge, Selection, judge_of};
 use super::super::pointer_sides::Tree;
 use super::super::row_loom::LOOM;
 use super::super::row_receipt::Outcome;
@@ -634,4 +634,79 @@ fn a_credited_or_mismatched_verdict_states_the_arm_s_search_and_no_other_outcome
         let reason = refused.err().expect("no verdict").reason().to_string();
         assert_eq!(reason, "the lane run states no effective search");
     }
+}
+
+/// The refusal names the missing row member or identifies `mutant.old` or `mutant.new` as
+/// the field containing a line feed.
+#[test]
+fn a_row_is_refused_with_the_name_of_each_member_it_lacks_or_that_holds_two_lines() {
+    let judge = "scripts/tool.sh verify-receipts row --ledger l.json --row r --job workspace --record unit-one";
+    let asked = judge_of(judge).expect("a judge of the form");
+    let row = |members: &str| {
+        let doc = format!(r#"{{"rows": [{{"id": "r", "judge": "{judge}"{members}}}]}}"#);
+        json::parse(&doc).expect("the ledger is JSON")
+    };
+    let refused = |members: &str| match stated(&row(members), &asked) {
+        Ok(_) => panic!("a row with the members `{members}` was read"),
+        Err(refused) => refused.reason().to_string(),
+    };
+    let mutant = r#""mutant": {"path": "t.rs", "old": "a", "new": "b", "expect": "c"}"#;
+    let whole = format!(r#", "statement": {{"path": "s.md"}}, {mutant}"#);
+    let form = "a row holds statement.path and mutant.path, each a path below the top, and the texts mutant.old, mutant.new and mutant.expect";
+    for (members, lacked) in [
+        (
+            String::new(),
+            "statement.path, mutant.path, mutant.old, mutant.new, mutant.expect",
+        ),
+        (
+            r#", "statement": {"path": "s.md"}"#.to_owned(),
+            "mutant.path, mutant.old, mutant.new, mutant.expect",
+        ),
+        (
+            format!(r#", "statement": "s.md", {mutant}"#),
+            "statement.path",
+        ),
+        (
+            format!(r#", "statement": {{"path": "/s.md"}}, {mutant}"#),
+            "statement.path",
+        ),
+        (
+            whole.replace(r#""expect""#, r#""expected""#),
+            "mutant.expect",
+        ),
+        (whole.replace(r#""c""#, "7"), "mutant.expect"),
+        (
+            whole.replace(r#""old": "a", "new": "b""#, r#""old": 1"#),
+            "mutant.old, mutant.new",
+        ),
+    ] {
+        assert_eq!(
+            refused(&members),
+            format!("the row r lacks {lacked}: {form}")
+        );
+    }
+    for (member, two_lines) in [
+        ("mutant.old", whole.replace(r#""a""#, r#""a\nA""#)),
+        ("mutant.new", whole.replace(r#""b""#, r#""b\n""#)),
+    ] {
+        assert_eq!(
+            refused(&two_lines),
+            format!(
+                "the row r holds a mutant whose {member} holds a line feed: a mutant is one line"
+            )
+        );
+    }
+    let doc = row(&whole);
+    let Ok((statement, mutant, assumed)) = stated(&doc, &asked) else {
+        panic!("a row that holds the five members was refused");
+    };
+    let read = (
+        statement,
+        mutant.path,
+        mutant.old,
+        mutant.new,
+        mutant.expect,
+    );
+    assert_eq!(read, ("s.md", "t.rs", "a", "b", "c"));
+    assert!(assumed.is_empty(), "{assumed:?}");
 }

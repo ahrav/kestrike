@@ -107,6 +107,15 @@ const TRACE: &[u8] = b"GIT_TRACE";
 /// The section of the declared test inventory that lists each package's test targets by the
 /// names under which a lane of Cargo's test targets reports them.
 const ORDINARY: &str = "ordinary";
+/// [`STATED`] names the members of `held` in [`formed`], in the same order.
+const STATED: [&str; 5] = [
+    "statement.path",
+    "mutant.path",
+    "mutant.old",
+    "mutant.new",
+    "mutant.expect",
+];
+const STATED_FORM: &str = "a row holds statement.path and mutant.path, each a path below the top, and the texts mutant.old, mutant.new and mutant.expect";
 
 /// The one-line change of a row: `old` stands once in the file at `path`, `new` takes its place
 /// in a scratch copy, and `expect` is the text the row's own check prints when the change
@@ -871,6 +880,50 @@ pub(super) fn unexpected(expect: &str) -> Option<&'static str> {
     }
 }
 
+/// `formed` returns the statement's path and the mutant of `row`.
+pub(super) fn formed(row: &Object) -> Result<(&str, Mutant<'_>), String> {
+    let member = |holder: &str, name: &str| match row.get(holder) {
+        Some(Value::Object(holder)) => text(holder, name),
+        _ => None,
+    };
+    let path = |holder: &str| member(holder, "path").filter(|path| plain(path));
+    let held = [
+        path("statement"),
+        path("mutant"),
+        member("mutant", "old"),
+        member("mutant", "new"),
+        member("mutant", "expect"),
+    ];
+    let [
+        Some(statement),
+        Some(path),
+        Some(old),
+        Some(new),
+        Some(expect),
+    ] = held
+    else {
+        let lacked = STATED.iter().zip(&held).filter(|(_, held)| held.is_none());
+        let lacked: Vec<&str> = lacked.map(|(name, _)| *name).collect();
+        return Err(format!("lacks {}: {STATED_FORM}", lacked.join(", ")));
+    };
+    if let Some(why) = unexpected(expect) {
+        return Err(format!("holds a mutant {why}"));
+    }
+    let lines = [(old, STATED[2]), (new, STATED[3])];
+    if let Some((_, member)) = lines.iter().find(|(text, _)| text.contains('\n')) {
+        return Err(format!(
+            "holds a mutant whose {member} holds a line feed: a mutant is one line"
+        ));
+    }
+    let mutant = Mutant {
+        path,
+        old,
+        new,
+        expect,
+    };
+    Ok((statement, mutant))
+}
+
 /// `stated` reads from `doc`, a verification ledger, the row that `asked` names: its
 /// statement's path, its mutant and the records it assumes.
 ///
@@ -901,27 +954,7 @@ fn stated<'a>(
     if let Some(differs) = differs {
         return Err(refusal(format!("the judge of the row {id} {differs}")));
     }
-    let member = |holder: &str, name: &str| match row.get(holder) {
-        Some(Value::Object(holder)) => text(holder, name),
-        _ => None,
-    };
-    let path = |holder: &str| member(holder, "path").filter(|path| plain(path));
-    let texts_of = ["old", "new", "expect"].map(|name| member("mutant", name));
-    let (Some(statement), Some(path), [Some(old), Some(new), Some(expect)]) =
-        (path("statement"), path("mutant"), texts_of)
-    else {
-        return Err(refusal(format!(
-            "the row {id} holds no statement path below the top with a mutant of such a path, an old, a new and an expected text"
-        )));
-    };
-    if let Some(why) = unexpected(expect) {
-        return Err(refusal(format!("the row {id} holds a mutant {why}")));
-    }
-    if [old, new].iter().any(|text| text.contains('\n')) {
-        return Err(refusal(format!(
-            "the row {id} holds a mutant whose old or new text holds a line feed: a mutant is one line"
-        )));
-    }
+    let (statement, mutant) = formed(row).map_err(|why| refusal(format!("the row {id} {why}")))?;
     let assumed = assumed(row).ok_or_else(|| {
         refusal(format!(
             "the assumptions of the row {id} are no list of texts"
@@ -937,12 +970,6 @@ fn stated<'a>(
             "the row {id} assumes a record, which a row of strength sampled alone may"
         )));
     }
-    let mutant = Mutant {
-        path,
-        old,
-        new,
-        expect,
-    };
     Ok((statement, mutant, assumed))
 }
 
@@ -1135,11 +1162,17 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
             "the judge selects exact tests, which the arm of the job {job} does not judge"
         )));
     }
-    let filed = |path: &str| {
-        let unfiled = || refusal(format!("{path} is no regular file of the judged commit"));
+    let filed = |path: &str, shown: &str| {
+        let unfiled = || refusal(format!("{shown} is no regular file of the judged commit"));
         side.file(path)?.ok_or_else(unfiled)
     };
-    let (statement_bytes, target) = (filed(statement)?, filed(mutant.path)?);
+    let (statement_bytes, target) = (
+        filed(statement, &format!("the row's statement.path {statement}"))?,
+        filed(
+            mutant.path,
+            &format!("the row's mutant.path {}", mutant.path),
+        )?,
+    );
     let inputs = [
         (statement, hexdigest(&statement_bytes)),
         (mutant.path, hexdigest(&target)),
@@ -1158,7 +1191,7 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     let six = [INVENTORY, REGISTRY, CATALOG, WORKFLOW, LANE_SCRIPT, LOCK];
     let further = [MANIFEST, CENSUS];
     for declared in six.into_iter().chain(further).chain(arm.declared()) {
-        filed(declared)?;
+        filed(declared, declared)?;
     }
     // The sources that the admission reads by their paths in the checkout are the judged
     // commit's alone: an entry among them that Git does not track ends the run ahead of the
