@@ -720,6 +720,16 @@ pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
     recorded_serial(state)
 }
 
+/// `attached_volume` returns `Ok(None)` for every mappings record that `recorded_serial` accepts.
+///
+/// # Errors
+///
+/// `attached_volume` returns `Err` for a missing mappings record and for a record that `recorded_serial` refuses.
+pub(crate) fn attached_volume(state: &Path) -> Result<Option<String>, String> {
+    recorded_serial(state)?.ok_or("the mappings record: none stands")?;
+    Ok(None)
+}
+
 fn parsed(text: &str) -> Result<Mappings, MappingsError> {
     use std::io::Write;
     let mut image = super::tools::anonymous(libc::MFD_CLOEXEC).map_err(MappingsError::Io)?;
@@ -1642,6 +1652,10 @@ impl Record {
     }
 
     pub(crate) fn of_another_kind(&self) -> Option<Self> {
+        None
+    }
+
+    pub(crate) fn of_one_host(&self) -> Option<Self> {
         None
     }
 

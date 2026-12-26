@@ -4,9 +4,11 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::super::cell::binding::Host;
-use super::super::cell::boundary::{self, BOUNDARY, Last, Record, Silent, celled, instant};
-use super::super::cell::channel::{Call, outcome};
+use super::super::cell::binding::{Host, OwnerLock};
+use super::super::cell::boundary::{
+    self, BOUNDARY, Excluded, Last, PROVIDER_CODE, Probe, Record, Silent, celled, instant,
+};
+use super::super::cell::channel::{Call, Replied, Reply, outcome};
 use super::super::cell::commands::{
     self, Var, answering, last_open, outside_state, own_euid, roomed, stated_as, told,
 };
@@ -21,8 +23,16 @@ use super::super::cell::rules::Opening;
 use super::super::cell::state;
 use super::super::cell::tools::Printed;
 use super::commands::usage;
-use super::crash::filled;
+use super::crash::{filled, sessioned};
+use crate::failover::attachments::InstanceId;
+use crate::failover::bounds::Bounds;
+use crate::failover::reconcile::{Binding, ReconcileError, Reconciler, StandbyGate};
+use crate::failover::records::{
+    ERA, Layout, MIN_SLOTS, ShardRecord, VolumeId, VolumeRecord, prefix_floor, slot_units,
+};
+use crate::soak::STORE_DIR;
 use crate::storage::recovery::Session;
+use crate::storage::store::{Key, StoreError};
 
 pub(super) const KIND: &str = "boundary";
 pub(super) const FORMER: &str = "FORMER";
@@ -31,6 +41,12 @@ pub(super) const ASKED: &str = "DETACH_ASKED";
 pub(super) const DETACHED: &str = "DETACHED";
 pub(super) const LISTED: [&str; 2] = ["LISTED_FIRST", "LISTED_SECOND"];
 pub(super) const SESSION: &str = "SUCCESSOR_SESSION";
+pub(super) const ATTACH_ASKED: &str = "ATTACH_ASKED";
+pub(super) const CODE: &str = "ATTACH_CODE";
+pub(super) const VOLUME: &str = "ATTACH_VOLUME";
+pub(super) const COPY: &str = "cell-refused-store";
+const COPY_ENTRIES: usize = 1 << 10;
+const COPY_BYTES: u64 = 1 << 24;
 const RESERVE: usize = 8;
 
 fn failed(why: &str) -> i32 {
@@ -180,12 +196,14 @@ pub(super) fn marking(
         successor: (words.successor, None),
         last_acknowledged,
         invalidated,
-        asked: words.asked,
-        detached: words.detached,
-        at: words.at,
-        marked,
-        listened,
-        ledger: None,
+        excluded: Excluded::Listing {
+            asked: words.asked,
+            detached: words.detached,
+            at: words.at,
+            marked,
+            listened,
+            ledger: None,
+        },
         replies: Vec::new(),
         silent: None,
         former_end: None,
@@ -200,7 +218,7 @@ pub(super) fn marking(
     }
 }
 
-type Acknowledged = (Option<Last>, Vec<(u64, u64)>, Option<Book>);
+type Acknowledged = (Option<Last>, Vec<(u64, u64)>, Option<(Ledger, Book)>);
 
 fn acknowledged(dir: &Path, exercise: &Exercise) -> Result<Acknowledged, String> {
     let found = |what: &str| match std::fs::symlink_metadata(dir.join(LEDGER)) {
@@ -228,12 +246,424 @@ fn acknowledged(dir: &Path, exercise: &Exercise) -> Result<Acknowledged, String>
         }),
         (Some(_), None) => return Err("the ledger's modification time is unread".to_owned()),
     };
-    Ok((last, invalidations(&ledger), Some(book)))
+    let invalidated = invalidations(&ledger);
+    Ok((last, invalidated, Some((ledger, book))))
 }
 
 fn invalidations(ledger: &Ledger) -> Vec<(u64, u64)> {
     let invalidated = ledger.lines.iter().filter(|line| line.op == Op::Invalidate);
     invalidated.map(|line| (line.key, line.version)).collect()
+}
+
+pub(super) struct Refusal {
+    former: String,
+    successor: String,
+    asked: String,
+    volume: String,
+}
+
+pub(super) fn refusal(var: Var<'_>) -> Result<Refusal, String> {
+    let reader = Reader(var);
+    let formed = |short: &str, form: &dyn Fn(&str) -> bool| {
+        let word = reader.text(short)?;
+        Reader::held(short, form(&word)).map(|()| word)
+    };
+    let successor = formed(SUCCESSOR, &celled)?;
+    let asked = formed(ATTACH_ASKED, &instant)?;
+    formed(CODE, &|code| code == PROVIDER_CODE)?;
+    let volume = formed(VOLUME, &|volume| VolumeId::new(volume).is_some())?;
+    let former = boundary::instance().ok_or("this host's instance ID is unread")?;
+    Reader::held(SUCCESSOR, former != successor)?;
+    Ok(Refusal {
+        former,
+        successor,
+        asked,
+        volume,
+    })
+}
+
+struct Copied {
+    name: std::path::PathBuf,
+    held: std::fs::File,
+}
+
+fn directory(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)
+}
+
+fn made(path: &Path, above: &std::fs::Metadata) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    std::fs::DirBuilder::new().mode(0o700).create(path)?;
+    let held = directory(path)?;
+    let meta = held.metadata()?;
+    let own = (meta.uid(), meta.dev()) == (above.uid(), above.dev());
+    let private = meta.mode() & 0o7777 == 0o700;
+    let empty = std::fs::read_dir(commands::pinned(&held))?.next().is_none();
+    match own && private && empty {
+        true => Ok(held),
+        false => Err(std::io::ErrorKind::InvalidData.into()),
+    }
+}
+
+impl Copied {
+    fn of(state: &Path) -> Result<Self, String> {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+        let failed = |error: std::io::Error| format!("the copy of the store: {:?}", error.kind());
+        let above = std::fs::metadata(state).map_err(failed)?;
+        let name = state.join(format!("{COPY}.{}", std::process::id()));
+        let held = made(&name, &above).map_err(failed)?;
+        let copy = Self { name, held };
+        #[cfg(test)]
+        if let Some(swap) = MADE.take() {
+            swap(&copy.name);
+        }
+        let to = made(&copy.root().join(STORE_DIR), &above).map_err(failed)?;
+        let to = commands::pinned(&to);
+        let from = directory(&state.join(STORE_DIR)).map_err(failed)?;
+        let from = commands::pinned(&from);
+        let entries = std::fs::read_dir(&from).map_err(failed)?;
+        for entry in entries.take(COPY_ENTRIES + 1).enumerate() {
+            let (at, name) = (entry.0, entry.1.map_err(failed)?.file_name());
+            let unfit = || {
+                format!(
+                    "the copy of the store: {} is no regular file of at most {COPY_BYTES} bytes among at most {COPY_ENTRIES} entries",
+                    name.display()
+                )
+            };
+            if at == COPY_ENTRIES {
+                return Err(unfit());
+            }
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(from.join(&name))
+                .map_err(failed)?;
+            if !file.metadata().map_err(failed)?.is_file() {
+                return Err(unfit());
+            }
+            let mut bytes = Vec::new();
+            let read = file.take(COPY_BYTES + 1).read_to_end(&mut bytes);
+            if read.map_err(failed)? as u64 > COPY_BYTES {
+                return Err(unfit());
+            }
+            let mut copied = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(to.join(&name))
+                .map_err(failed)?;
+            copied.write_all(&bytes).map_err(failed)?;
+            copied.sync_all().map_err(failed)?;
+        }
+        Ok(copy)
+    }
+
+    fn root(&self) -> std::path::PathBuf {
+        commands::pinned(&self.held)
+    }
+
+    fn removed(&self) -> std::io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let root = self.root();
+        for entry in std::fs::read_dir(&root)? {
+            let entry = entry?;
+            match entry.file_type()?.is_dir() {
+                true => std::fs::remove_dir_all(root.join(entry.file_name()))?,
+                false => std::fs::remove_file(root.join(entry.file_name()))?,
+            }
+        }
+        let (named, held) = (
+            std::fs::symlink_metadata(&self.name)?,
+            self.held.metadata()?,
+        );
+        match (named.dev(), named.ino()) == (held.dev(), held.ino()) {
+            true => std::fs::remove_dir(&self.name),
+            false => Err(std::io::ErrorKind::InvalidData.into()),
+        }
+    }
+}
+
+impl Drop for Copied {
+    fn drop(&mut self) {
+        if let Err(error) = self.removed() {
+            told(format_args!(
+                "the copy of the store stays at {}: {:?}",
+                self.name.display(),
+                error.kind()
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+type Swap = Box<dyn FnOnce(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static MADE: std::cell::Cell<Option<Swap>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) struct Asked {
+    pub(super) answer: Result<(), ReconcileError>,
+    pub(super) laid: bool,
+    reach: &'static str,
+}
+
+pub(super) fn asked_standby(
+    state: &Path,
+    (successor, volume): (&str, &str),
+    lay: bool,
+) -> Result<Asked, String> {
+    let copy = Copied::of(state)?;
+    let shown = |what: &str, error: &dyn std::fmt::Debug| format!("the copy's {what}: {error:?}");
+    let lock = OwnerLock::acquire(&copy.root());
+    let lock = lock.map_err(|error| shown("owner lock", &error.kind()))?;
+    let (mut client, (shard, ..)) = crate::soak::gated_client(&lock.0)?;
+    let read = client.read::<ShardRecord>(Key::Shard(shard));
+    let record = *read.map_err(|error| shown("shard record", &error))?.value();
+    let (active, owner) = (record.active, record.owner);
+    if active.as_str() != volume {
+        return Err(format!(
+            "the copy's shard record names the active volume {}, and the refused attach names {volume}",
+            active.as_str()
+        ));
+    }
+    let mut reconciler = Reconciler::new(client);
+    let laid = match reconciler.read::<VolumeRecord>(Key::Volume(active)) {
+        Ok(_) => false,
+        Err(StoreError::Absent) => lay,
+        Err(error) => return Err(shown("volume record", &error)),
+    };
+    if laid {
+        let layout = floor_layout().ok_or("the laid volume record's layout")?;
+        let written = (reconciler.provision(active, layout).map(drop))
+            .and_then(|()| reconciler.record_attach(active, owner, ERA).map(drop));
+        written.map_err(|error| shown("laid volume record", &error))?;
+    }
+    let standby = owner.get().checked_add(1);
+    let standby = standby.and_then(crate::failover::records::Host::new);
+    let standby = standby.ok_or("a host beside the store's owner")?;
+    let binding = Binding {
+        instance: InstanceId::new(successor).ok_or("the successor's instance ID")?,
+        unbound: &[],
+        listing: None,
+    };
+    let bounds = Bounds::new(2, 1, 10_000_000, 10, 100_000, 0);
+    let bounds = bounds.map_err(|error| shown("bounds", &error))?;
+    let gate = StandbyGate::qualified();
+    let answer = reconciler.record_standby(&gate, shard, active, standby, ERA, &bounds, &binding);
+    Ok(Asked {
+        answer: answer.map(drop),
+        laid,
+        reach: record.reach.word(),
+    })
+}
+
+pub(super) fn standby_refused(state: &Path, words: (&str, &str)) -> Result<bool, String> {
+    let (successor, _) = words;
+    let asked = asked_standby(state, words, true)?;
+    match asked.answer {
+        Err(ReconcileError::SingleReach) => Ok(asked.laid),
+        Ok(()) => Err(format!(
+            "the product took the standby of {successor}: the store's shard record is of {} reach",
+            asked.reach
+        )),
+        Err(other) => Err(format!(
+            "the product refused the standby of {successor} for another cause: {other:?}"
+        )),
+    }
+}
+
+fn floor_layout() -> Option<Layout> {
+    let entries = 1;
+    Some(Layout {
+        units: prefix_floor(MIN_SLOTS, entries)?,
+        slots: u32::try_from(MIN_SLOTS).ok()?,
+        slot_units: u32::try_from(slot_units(entries)).ok()?,
+        entries: u32::try_from(entries).ok()?,
+    })
+}
+
+pub(crate) fn refused_command(var: Var<'_>) -> i32 {
+    let caller = (0, (own_euid(), &Host::system()));
+    match stated_as(var, caller) {
+        Ok(exercise) => {
+            let seams = (&answering as Listening<'_>, commands::remote);
+            refusing(var, &exercise, 0, seams, &mut Printed)
+        }
+        Err(why) => usage(&why),
+    }
+}
+
+fn silence(dir: &Path, listening: Listening<'_>, silent: bool) -> Result<Option<Silent>, String> {
+    Ok(match silent {
+        false => None,
+        true if listening(dir)? => Some(Silent::Unanswered),
+        true => Some(Silent::Ended),
+    })
+}
+
+pub(super) fn refusing<C: Call>(
+    var: Var<'_>,
+    exercise: &Exercise,
+    owner: u32,
+    (listening, connect): (
+        Listening<'_>,
+        impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+    ),
+    out: &mut impl Write,
+) -> i32 {
+    let (exercise, hold) = match held(exercise, owner) {
+        Ok(held) => held,
+        Err(why) => return usage(&why),
+    };
+    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    let admitted = match locked(base, "refused") {
+        Ok(admitted) => admitted,
+        Err(exit) => return exit,
+    };
+    let taken = refusal(var).and_then(|words| {
+        let workload = exercise.snapshot()?;
+        let (pattern, _) = exercise.shaped(&workload, None)?;
+        let (last, opening) = last_open(&exercise, &workload)?;
+        let attached = super::super::cell::binding::attached_volume(dir)?;
+        if attached.as_deref() != Some(words.volume.as_str()) {
+            let name = Reader::name(VOLUME);
+            return Err(format!(
+                "{name}: the volume of attached reach that the state directory's mappings record names"
+            ));
+        }
+        Ok((words, pattern, last, opening))
+    });
+    let (words, pattern, last, opening) = match taken {
+        Ok(taken) => taken,
+        Err(why) => return usage(&why),
+    };
+    let session = match accepted(last, &opening) {
+        Ok(session) => session,
+        Err(why) => return failed(&why),
+    };
+    let (last_acknowledged, _, ledger) = match acknowledged(dir, &exercise) {
+        Ok(read) => read,
+        Err(why) => return usage(&why),
+    };
+    let first = ledger.and_then(|(ledger, book)| Some((*filled(&ledger).first()?, book)));
+    let Some(((key, version), mut book)) = first else {
+        return usage("the ledger holds no fill to ask the former owner for");
+    };
+    let name = record_name(KIND, last);
+    match state::read(dir, &name) {
+        Ok(None) => {}
+        Ok(Some(_)) => return usage(&format!("{name} already stands")),
+        Err(error) => return failed(&format!("{name}: {:?}", error.kind())),
+    }
+    let class = pattern.class(key);
+    let ahead = (book.room(Op::Fill, key, version, session))
+        .and_then(|()| standby_refused(dir, (&words.successor, &words.volume)))
+        .and_then(|laid| match listening(dir)? {
+            true => Ok(laid),
+            false => Err("nobody listens at the owner's socket".to_owned()),
+        })
+        .and_then(|laid| {
+            let mut call = connect(&exercise, &pattern, &opening)?;
+            let get = Request {
+                op: Op::Get,
+                key,
+                version: 0,
+                class,
+            };
+            let reply = call.call(get)?;
+            sessioned(&reply, session)?;
+            match &reply.replied {
+                Replied::Hit {
+                    bytes,
+                    judged_error: false,
+                    ..
+                } if pattern.intact(key, version, bytes) => Ok((laid, call)),
+                Replied::Miss if opening.open == Opened::Cold => Ok((laid, call)),
+                other => Err(format!(
+                    "the owner does not hold key {key} at version {version} ahead of the fill: it answers {}",
+                    outcome(Op::Get, other).word()
+                )),
+            }
+        });
+    let (laid, call) = match ahead {
+        Ok(ahead) => ahead,
+        Err(why) => return failed(&why),
+    };
+    let probe = Probe {
+        key,
+        version,
+        seq: None,
+    };
+    let record = Record {
+        run: base.run.clone(),
+        cycle: base.cycle,
+        former: (words.former, session),
+        successor: (words.successor, None),
+        last_acknowledged,
+        invalidated: Vec::new(),
+        excluded: Excluded::Refused {
+            asked: words.asked.clone(),
+            volume: words.volume.clone(),
+            laid,
+            probe,
+        },
+        replies: Vec::new(),
+        silent: None,
+        former_end: None,
+    };
+    match state::lodged_first(dir, &name, record.line().as_bytes()) {
+        Ok(()) => {}
+        Err(error) if state::replaced(&error) => return usage(&format!("{name} already stands")),
+        Err(error) => return failed(&format!("{name}: {:?}", error.kind())),
+    }
+    let mut seq = None;
+    let mut served = |op: Op, reply: &Reply| {
+        sessioned(reply, session)?;
+        let read = outcome(op, &reply.replied);
+        match &reply.replied {
+            Replied::Acked if read == Outcome::Acked => {
+                seq = Some(book.append(Op::Fill, key, version, session)?.seq);
+                Ok(read)
+            }
+            Replied::Hit { bytes, .. }
+                if read == Outcome::Hit && !pattern.intact(key, version, bytes) =>
+            {
+                Ok(Outcome::Mismatched)
+            }
+            _ => Ok(read),
+        }
+    };
+    let answered = asked(Ok(call), &pattern, (key, version), &mut served)
+        .and_then(|(replies, silent)| Ok((replies, silence(dir, listening, silent)?)));
+    let (replies, silent) = match answered {
+        Ok(asked) => asked,
+        Err(why) => return failed(&why),
+    };
+    let record = Record {
+        excluded: Excluded::Refused {
+            asked: words.asked,
+            volume: words.volume,
+            laid,
+            probe: Probe { seq, ..probe },
+        },
+        replies,
+        silent,
+        ..record
+    };
+    let line = record.line();
+    let published = state::publish(dir, &name, line.as_bytes());
+    drop((book, admitted, hold));
+    match published {
+        Ok(()) => printed(out, &line),
+        Err(error) => failed(&format!("{name}: {:?}", error.kind())),
+    }
 }
 
 pub(crate) fn probe_command(var: Var<'_>) -> i32 {
@@ -251,7 +681,9 @@ pub(super) type Listening<'l> = &'l dyn Fn(&Path) -> Result<bool, String>;
 
 fn unprobed(record: Record, session: u64, opened: u64) -> Result<Record, String> {
     let own = boundary::instance().is_some_and(|cell| cell == record.former.0);
-    let why = if !own {
+    let why = if !record.taken_over() {
+        "it states a refused successor, which takes no probe"
+    } else if !own {
         "it names another former cell than this host"
     } else if record.former.1 != opened {
         "it names another former session than the last start's open"
@@ -319,9 +751,15 @@ pub(super) fn probing<C: Call>(
             "the ledger holds no fill at or below the boundary to ask the former owner for",
         );
     };
+    let mut read = |op: Op, reply: &Reply| Ok(outcome(op, &reply.replied));
     let heard = listening(dir);
     let asked = match &heard {
-        Ok(true) => asked(connect(&exercise, &pattern, &opening), &pattern, key),
+        Ok(true) => asked(
+            connect(&exercise, &pattern, &opening),
+            &pattern,
+            key,
+            &mut read,
+        ),
         Ok(false) => Ok((Vec::new(), true)),
         Err(why) => Err(why.clone()),
     };
@@ -347,14 +785,16 @@ pub(super) fn probing<C: Call>(
         Ok(closed) => closed,
         Err(error) => return failed(&format!("the ledger: {:?}", error.kind())),
     };
-    let record = Record {
-        ledger: Some(closed),
+    let mut record = Record {
         successor: (record.successor.0, Some(session)),
         replies,
         silent,
         former_end,
         ..record
     };
+    if let Excluded::Listing { ledger, .. } = &mut record.excluded {
+        *ledger = Some(closed);
+    }
     let (name, line) = (record_name(KIND, last), record.line());
     let publish = || state::publish(dir, &name, line.as_bytes());
     let published = publish().or_else(|_| publish());
@@ -386,10 +826,13 @@ fn unanswered(error: &str) -> bool {
     texts.contains(&error) || error.starts_with("the channel: ")
 }
 
+type Judge<'j> = &'j mut dyn FnMut(Op, &Reply) -> Result<Outcome, String>;
+
 fn asked<C: Call>(
     connected: Result<C, String>,
     pattern: &Pattern,
     (key, version): (u64, u64),
+    judge: Judge<'_>,
 ) -> Result<(Vec<(Op, Outcome)>, bool), String> {
     let mut replies = Vec::new();
     let silent = |why: String, replies: Vec<(Op, Outcome)>| match unanswered(&why) {
@@ -408,7 +851,7 @@ fn asked<C: Call>(
             class: pattern.class(key),
         };
         match call.call(request) {
-            Ok(reply) => replies.push((op, outcome(op, &reply.replied))),
+            Ok(reply) => replies.push((op, judge(op, &reply)?)),
             Err(why) => return silent(why, replies),
         }
     }

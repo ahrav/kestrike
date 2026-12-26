@@ -3089,7 +3089,13 @@ pub(crate) fn filled_by<C: Call>(
         let (last, opening) = last_open(exercise, &workload)?;
         clean(&exercise.base.state, last, &opening, &exercise.base)?;
         let peer = peer(exercise)?;
-        super::boundary::read(exercise)?;
+        let marked = super::boundary::read(exercise)?;
+        if marked.is_some_and(|record| !record.taken_over()) {
+            let name = Reader::name(super::boundary::BOUNDARY);
+            return Err(format!(
+                "{name}: fill takes no record of a refused successor"
+            ));
+        }
         let peered = peer.as_ref().map(beside);
         let pattern = successor_pattern(pattern, &opening, peered)?;
         let header = exercise.header();
@@ -3421,7 +3427,8 @@ pub(crate) fn checked<'p, C: Call>(
         let peer = peer(exercise)?;
         let marked = super::boundary::read(exercise)?;
         // With a takeover boundary, `check` judges a successor by the peer's ledger before the successor's own fill writes a pattern record.
-        if !stands && opening.open != Opened::Refused && marked.is_none() {
+        let inherits = marked.as_ref().is_some_and(|record| record.taken_over());
+        if !stands && opening.open != Opened::Refused && !inherits {
             return Err(format!(
                 "the owner of start {last} opened and no pattern record stands"
             ));

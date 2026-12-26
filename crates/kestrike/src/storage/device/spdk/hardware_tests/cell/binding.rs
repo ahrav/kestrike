@@ -842,6 +842,20 @@ pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
     mappings_serial(state, exercised)
 }
 
+pub(crate) fn attached_volume(state: &Path) -> Result<Option<String>, String> {
+    let mut volume = None;
+    let read = mappings_serial(state, |mappings| {
+        let serial = exercised(mappings)?;
+        let nvme = volume_alone(mappings)?;
+        let reach = bind::identity_reach(nvme.kind, nvme.pci);
+        let attached = reach == crate::failover::records::Reach::Attached;
+        volume = attached.then(|| nvme.volume.clone());
+        Ok(serial)
+    })?;
+    read.ok_or("the mappings record: none stands")?;
+    Ok(volume)
+}
+
 fn parsed(text: &str) -> Result<Mappings, MappingsError> {
     Mappings::parsed(text)
 }
@@ -1693,6 +1707,12 @@ impl Record {
     pub(crate) fn of_another_kind(&self) -> Option<Self> {
         let mut other = self.0.clone();
         other.nvme.as_mut()?.kind = DeviceKind::Nvme;
+        Some(Self(other))
+    }
+
+    pub(crate) fn of_one_host(&self) -> Option<Self> {
+        let mut other = self.0.clone();
+        other.nvme.as_mut()?.kind = DeviceKind::Hdd;
         Some(Self(other))
     }
 

@@ -269,6 +269,9 @@ Optional:
                              fill and check refuse another word with exit 2, and stop reads no arm
   KESTRIKE_CELL_PEER_OPEN, KESTRIKE_CELL_PEER_LEDGER
                              the peer's open record and ledger, with the event successor and no other;
+                             a successor takes no peer beside the boundary record of a refused
+                             successor, stated below, and is refused with neither a peer nor a
+                             boundary record;
                              fill and check refuse a peer whose open record names another run or
                              cycle than this cell's open record;
                              a successor's event arm reads check:6 wherever its check reaches rule 6
@@ -326,7 +329,32 @@ Optional:
                              former's first unrecorded act. A check behind this cell's own fill owes
                              none, so the first check alone shows what the former acknowledged; the
                              report's missed_fills counts the missed and excused keys too. fill reads
-                             the record's form, run and cycle alone
+                             the record's form, run and cycle alone, and exits 2 on a record of the
+                             second form.
+                             The record has a second form, which the gated case refused leaves on the
+                             owner's host of a volume of attached reach: excluded_by reads refused and
+                             store reads one-host; refusals holds the provider's error code VolumeInUse
+                             with the instant the attach was asked and the volume, and the product's
+                             variant SingleReach; probe names the key and the version of the fill the
+                             case asked for and the seq of the ledger line it appended behind the
+                             acknowledgment, or null; the successor's session is null; and the record
+                             holds neither the detach, the listings nor the invalidations. check takes
+                             it with the event successor and no peer, on the owner's own cell, and
+                             exits 2 where it is given beside a peer, is another text than
+                             cell-boundary.<ordinal> of the last start in the state directory, names
+                             another run, cycle or former cell than this cell's and this host, a
+                             successor session, another code or another variant, or holds no reply and
+                             no word silent; where the state directory's mappings record names another
+                             volume, states no volume of attached reach or does not stand; behind a
+                             gated open; and where a record of the first form is given with no peer.
+                             Behind it rule 6 judges the owner's service: it reads check:6 unless the
+                             two replies are an acknowledged fill and a hit, the judged open stands
+                             under the record's former session, the ledger holds at the probe's seq a
+                             fill of the probe's key and version under that session, and no ledger
+                             line stands under a later session; a record that states silent reads
+                             check:6-silent. While the ledger lacks the probe's line check refills no
+                             key. Rules 1 to 3 judge the owner as a check with no event does, and
+                             check prints no line INVALIDATED
   KESTRIKE_ALLOW_NO_IOMMU=1  on a host with no guest IOMMU. Behind a stop that exits 1 there, reboot the
                              host before the next bind.
 Set by start for the owner alone:
@@ -594,6 +622,12 @@ impl Exercise {
         let event = Event::parse(reader.set("EVENT")?.as_deref()).ok_or(Reader::name("EVENT"))?;
         let arm = Arm::parse(reader.set("ARM")?.as_deref()).ok_or(Reader::name("ARM"))?;
         let successor = event == Event::Successor;
+        let boundary = super::boundary::BOUNDARY;
+        let boundary = match (successor, reader.set(boundary)?) {
+            (true, Some(record)) => Some(Reader(&once(record)).path(boundary)?),
+            (_, None) => None,
+            (false, Some(_)) => return Err(Reader::name(boundary)),
+        };
         let peer = match (
             successor,
             reader.set("PEER_OPEN")?,
@@ -604,16 +638,11 @@ impl Exercise {
                 Reader(&once(ledger)).path("PEER_LEDGER")?,
             )),
             (false, None, None) => None,
+            (true, None, None) if boundary.is_some() => None,
             (true, None, _) | (false, Some(_), _) => return Err(Reader::name("PEER_OPEN")),
             (true, Some(_), None) | (false, None, Some(_)) => {
                 return Err(Reader::name("PEER_LEDGER"));
             }
-        };
-        let boundary = super::boundary::BOUNDARY;
-        let boundary = match (successor, reader.set(boundary)?) {
-            (true, Some(record)) => Some(Reader(&once(record)).path(boundary)?),
-            (_, None) => None,
-            (false, Some(_)) => return Err(Reader::name(boundary)),
         };
         Ok(Self {
             base,
@@ -1765,6 +1794,7 @@ pub(crate) fn judged_under(
     };
     history.history_under(arm)?;
     let admitted = history.admitted();
+    let witnessed = boundary.is_none_or(|boundary| boundary.witnessed(&ledger));
     let keys = usize::try_from(pattern.keys).map_err(|_| "the pattern's keys")?;
     let mut fills = vec![None::<u64>; keys];
     for line in &ledger.lines {
@@ -1835,7 +1865,7 @@ pub(crate) fn judged_under(
             unanswered = (0..keys).filter(|&key| missed(key)).count() as u64;
         }
         let tail = ledger.lines.last().map(|line| line.session);
-        let own = (open.session).filter(|own| admitted && rises(tail, *own));
+        let own = (open.session).filter(|own| admitted && witnessed && rises(tail, *own));
         let missed: Vec<(u64, u64)> = (0..pattern.keys)
             .filter(|&key| own.is_some() && answers[key as usize] == Answer::Miss)
             .filter_map(|key| Some((key, fills[key as usize]?)))

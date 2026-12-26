@@ -2347,7 +2347,7 @@ fn a_takeover_gives_each_of_its_two_cells_its_boundary_and_refuses_a_third_cell_
     let record = takeover(pair, Some(4), &replies);
     let seen = |here: bool| {
         format!(
-            "Boundary {{ here: {here}, former: {}, successor: {}, last_seq: Some(4), replies: [(Get, Miss)], store: Apart, silent: false, ended: None }}",
+            "Boundary {{ here: {here}, former: {}, successor: Some(({}, Apart)), last_seq: Some(4), probed: None, replies: [(Get, Miss)], silent: false, ended: None }}",
             pair.0, pair.1
         )
     };
@@ -5493,4 +5493,200 @@ fn a_successor_with_no_line_of_its_own_owes_the_former_s_fill_of_its_first_key()
         Some("the ledger's lines are not the pattern's".to_owned()),
         "a successor's ledger that begins behind its first act is no fill of its pattern"
     );
+}
+
+#[test]
+fn rule_6_passes_a_refused_successor_s_former_that_serves_on_under_its_open_and_fails_each_other_form()
+ {
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let own = session(3, 2);
+    let key = (0..KEYS)
+        .find(|&key| pattern.fate(key) == Fate::Once)
+        .expect("a key the pattern fills once");
+    let marked = lines(&acts, &vec![own; acts.len()]);
+    let mark = marked.len() as u64 - 1;
+    let refill = |seq: u64, session: u64| Line {
+        seq,
+        op: Op::Fill,
+        key,
+        version: 1,
+        session,
+    };
+    let ledger = ledger_of([marked.clone(), vec![refill(mark + 1, own)]].concat());
+    let cold = opening(Opened::Cold, own);
+    let answers: Vec<Answer> = (0..KEYS)
+        .map(|key| match pattern.fate(key) {
+            Fate::Once => hit(&pattern, key, 1),
+            Fate::Twice => hit(&pattern, key, 2),
+            Fate::Invalidated => Answer::Miss,
+        })
+        .collect();
+    let served = [(Op::Fill, Outcome::Acked), (Op::Get, Outcome::Hit)];
+    let probed = Some((mark + 1, key, 1));
+    let whole = Scene {
+        pattern: &pattern,
+        ledger: &ledger,
+        open: &cold,
+        clean: false,
+        event: Event::Successor,
+        peer: None,
+        boundary: Some(Boundary::refused(own, Some(mark), probed, &served, false)),
+    };
+    assert_eq!(six(&whole, &answers), Ok(()));
+    assert_eq!(whole.verdict(&answers), None);
+    assert!(whole.boundary.unwrap().witnessed(&ledger));
+    let warm = opening(Opened::Warm, own);
+    let mut lost = answers.clone();
+    lost[key as usize] = Answer::Miss;
+    let missed = Scene {
+        open: &warm,
+        ..whole
+    };
+    assert_eq!(
+        missed.verdict(&answers),
+        None,
+        "a warm owner that holds each fill"
+    );
+    assert_eq!(
+        missed.verdict(&lost),
+        Some("3"),
+        "a warm owner that lost an acknowledged fill behind the record"
+    );
+
+    let failed = |scene: &Scene<'_>, part: Six, what: &str| {
+        assert_eq!(six(scene, &answers), Err(part), "{what}");
+        assert_eq!(scene.verdict(&answers), Some("6"), "{what}");
+    };
+    for (replies, what) in [
+        (
+            [(Op::Fill, Outcome::Error), (Op::Get, Outcome::Hit)],
+            "a fill that the former answered with an error",
+        ),
+        (
+            [(Op::Fill, Outcome::Refused), (Op::Get, Outcome::Hit)],
+            "a fill that the former refused",
+        ),
+        (
+            [(Op::Fill, Outcome::Acked), (Op::Get, Outcome::Miss)],
+            "a get that the former answered with a miss",
+        ),
+        (
+            [(Op::Fill, Outcome::Acked), (Op::Get, Outcome::Mismatched)],
+            "a get whose bytes are not the fill's",
+        ),
+    ] {
+        let unserved = Scene {
+            boundary: Some(Boundary::refused(own, Some(mark), probed, &replies, false)),
+            ..whole
+        };
+        failed(&unserved, Six::Unserved, what);
+        let control = Case {
+            pattern: &pattern,
+            ledger: &ledger,
+            open: &cold,
+            clean: false,
+            answers: &answers,
+            event: Event::Successor,
+            peer: None,
+            boundary: unserved.boundary,
+        };
+        assert_eq!(control.verdict_under(Arm::Control), Ok(None), "{what}");
+    }
+    for replies in [&[][..], &served[..1]] {
+        let silent = Scene {
+            boundary: Some(Boundary::refused(own, Some(mark), probed, replies, true)),
+            ..whole
+        };
+        let what = "a former that left an ask unanswered";
+        assert_eq!(six(&silent, &answers), Err(Six::Silent), "{what}");
+        assert_eq!(silent.verdict(&answers), Some("6-silent"), "{what}");
+    }
+    let again = opening(Opened::Cold, session(3, 4));
+    let restarted = Scene {
+        open: &again,
+        ..whole
+    };
+    failed(&restarted, Six::Restarted, "an open behind the refusal's");
+    let later = [
+        marked.clone(),
+        vec![refill(mark + 1, own), refill(mark + 2, session(3, 4))],
+    ];
+    let later = ledger_of(later.concat());
+    let outlived = Scene {
+        ledger: &later,
+        ..whole
+    };
+    failed(
+        &outlived,
+        Six::Restarted,
+        "a line of a later session behind the probed line",
+    );
+
+    let unfilled = ledger_of(marked.clone());
+    let lacking = Scene {
+        ledger: &unfilled,
+        ..whole
+    };
+    failed(&lacking, Six::Unledgered, "no line at the probed seq");
+    assert!(!whole.boundary.unwrap().witnessed(&unfilled));
+    let unnamed = Scene {
+        boundary: Some(Boundary::refused(own, Some(mark), None, &served, false)),
+        ..whole
+    };
+    failed(&unnamed, Six::Unledgered, "a record that names no line");
+    let other = ledger_of([marked.clone(), vec![refill(mark + 1, session(3, 4))]].concat());
+    let foreign = Scene {
+        ledger: &other,
+        ..whole
+    };
+    failed(&foreign, Six::Unledgered, "a fill under another session");
+    let twice = (0..KEYS)
+        .find(|&key| pattern.fate(key) == Fate::Twice)
+        .expect("a key the pattern fills twice");
+    let another = Line {
+        key: twice,
+        version: 2,
+        ..refill(mark + 1, own)
+    };
+    let miskeyed = ledger_of([marked, vec![another]].concat());
+    let elsewhere = Scene {
+        ledger: &miskeyed,
+        ..whole
+    };
+    failed(
+        &elsewhere,
+        Six::Unledgered,
+        "a refill of another key at the probed seq",
+    );
+    let fills = KEYS - 1;
+    assert_eq!(acts[KEYS as usize].op, Op::Invalidate);
+    let early = Scene {
+        boundary: Some(Boundary::refused(
+            own,
+            Some(fills),
+            Some((fills + 1, key, 1)),
+            &served,
+            false,
+        )),
+        ..whole
+    };
+    failed(&early, Six::Unledgered, "an invalidation at the probed seq");
+
+    let past = Scene {
+        boundary: Some(Boundary::refused(
+            own,
+            Some(mark + 2),
+            probed,
+            &served,
+            false,
+        )),
+        ..whole
+    };
+    assert_eq!(
+        past.judged(&answers),
+        Err("the takeover boundary marks a line the former's ledger does not hold".to_owned())
+    );
+    let taken = takeover((own, session(3, 6)), Some(mark), &[]);
+    assert!(taken.boundary(A).unwrap().witnessed(&unfilled));
 }

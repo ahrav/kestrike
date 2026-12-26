@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
-use super::super::boundary::{INSTANCE, Last, Record, Silent, boundary, read};
+use super::super::boundary::{Excluded, INSTANCE, Last, Record, Silent, boundary, read};
 use super::super::commands::{ledgered, peer};
 use super::super::exercise::{
     composed, composing, open_record, opening, record_name, start_record, successor_pattern,
@@ -74,17 +74,19 @@ fn marked_at(cell: &Cell, at: usize, replies: &[(Op, Outcome)]) -> Record {
             .filter(|line| line.op == Op::Invalidate)
             .map(|line| (line.key, line.version))
             .collect(),
-        asked: "2026-12-24T09:59:58Z".to_owned(),
-        detached: "2026-12-24T10:00:00Z".to_owned(),
-        at: [
-            "2026-12-24T10:05:00Z".to_owned(),
-            "2026-12-24T10:10:00Z".to_owned(),
-        ],
-        marked: "2026-12-24T10:10:05Z".to_owned(),
-        listened: true,
-        ledger: Some(
-            super::super::boundary::closed(&cell.exercise.peer.as_ref().unwrap().1).unwrap(),
-        ),
+        excluded: Excluded::Listing {
+            asked: "2026-12-24T09:59:58Z".to_owned(),
+            detached: "2026-12-24T10:00:00Z".to_owned(),
+            at: [
+                "2026-12-24T10:05:00Z".to_owned(),
+                "2026-12-24T10:10:00Z".to_owned(),
+            ],
+            marked: "2026-12-24T10:10:05Z".to_owned(),
+            listened: true,
+            ledger: Some(
+                super::super::boundary::closed(&cell.exercise.peer.as_ref().unwrap().1).unwrap(),
+            ),
+        },
         replies: replies.to_vec(),
         silent: None,
         former_end: None,
@@ -95,13 +97,14 @@ const LOST: &str = "Exit::Rerun(ControllerEvent): DeviceRequest";
 
 /// A record of a former owner that nobody heard at `mark` and at `probe`, whose end record states `cause` and bears the instant `at`.
 fn ended_by(record: Record, cause: Option<&str>, at: &str) -> Record {
-    Record {
-        listened: false,
+    let mut record = Record {
         replies: Vec::new(),
         silent: Some(Silent::Ended),
         former_end: Some((cause.map(str::to_owned), at.to_owned())),
         ..record
-    }
+    };
+    *record.listened_mut() = false;
+    record
 }
 
 fn resulted(cell: &Cell, mem: &mut Mem) -> Value {
@@ -110,7 +113,7 @@ fn resulted(cell: &Cell, mem: &mut Mem) -> Value {
     super::tagged(&out, "RESULT").expect("the check's result")
 }
 
-fn given(cell: &mut Cell, record: &Record) -> PathBuf {
+pub(super) fn given(cell: &mut Cell, record: &Record) -> PathBuf {
     let dir = cell
         .exercise
         .workload
@@ -126,7 +129,7 @@ fn given(cell: &mut Cell, record: &Record) -> PathBuf {
     path
 }
 
-fn judged(cell: &Cell, mem: &mut Mem) -> (i32, Option<(bool, String)>, Vec<Value>) {
+pub(super) fn judged(cell: &Cell, mem: &mut Mem) -> (i32, Option<(bool, String)>, Vec<Value>) {
     let (exit, out) = cell.check(&seen("b1", true), Some(mem));
     let result = super::tagged(&out, "RESULT").map(|result| {
         let reason = result["reason_code"].as_str().unwrap().to_owned();
@@ -139,7 +142,7 @@ fn judged(cell: &Cell, mem: &mut Mem) -> (i32, Option<(bool, String)>, Vec<Value
     (exit, result, invalidated)
 }
 
-fn failed(rule: &str) -> Option<(bool, String)> {
+pub(super) fn failed(rule: &str) -> Option<(bool, String)> {
     Some((false, format!("check:{rule}")))
 }
 
@@ -308,10 +311,10 @@ fn a_boundary_of_another_run_cycle_session_or_pair_of_cells_is_refused_ahead_of_
     type Change = fn(&mut Record);
     let changes: [(&str, Change); 10] = [
         ("another ledger length", |record| {
-            record.ledger.as_mut().unwrap().0 += 1;
+            record.ledger_mut().as_mut().unwrap().0 += 1;
         }),
         ("another ledger digest", |record| {
-            record.ledger.as_mut().unwrap().1 = "0".repeat(64);
+            record.ledger_mut().as_mut().unwrap().1 = "0".repeat(64);
         }),
         ("another run", |record| record.run = "other-run".to_owned()),
         ("another cycle", |record| record.cycle = 9),
@@ -323,7 +326,7 @@ fn a_boundary_of_another_run_cycle_session_or_pair_of_cells_is_refused_ahead_of_
         }),
         ("no successor session", |record| {
             record.successor.1 = None;
-            record.ledger = None;
+            *record.ledger_mut() = None;
             record.replies.clear();
         }),
         ("the two cells in each other's place", |record| {
@@ -637,7 +640,7 @@ fn a_former_the_product_ended_on_its_device_s_loss_passes_and_the_result_says_wh
     ] {
         let (mut cell, mut mem) = taken_over(Opened::Warm, true);
         let mut record = ended_by(probed(&cell, &[]), Some(LOST), at);
-        record.asked = asked.to_owned();
+        *record.asked_mut() = asked.to_owned();
         record.last_acknowledged.as_mut().unwrap().at = acknowledged.to_owned();
         given(&mut cell, &record);
         let result = resulted(&cell, &mut mem);
@@ -744,9 +747,10 @@ fn a_silent_former_reads_check_6_silent_where_its_end_is_another_than_the_loss_o
         }),
         (
             "an owner that listened at mark and was gone at probe",
-            &|record| Record {
-                listened: true,
-                ..ended_by(record, Some(LOST), "2026-12-24T10:00:03Z")
+            &|record| {
+                let mut record = ended_by(record, Some(LOST), "2026-12-24T10:00:03Z");
+                *record.listened_mut() = true;
+                record
             },
         ),
     ];
@@ -770,13 +774,13 @@ fn a_silent_former_reads_check_6_silent_where_its_end_is_another_than_the_loss_o
 fn a_former_that_died_and_left_no_end_record_reads_check_6_silent() {
     for listened in [false, true] {
         let (mut cell, mut mem) = taken_over(Opened::Warm, true);
-        let record = Record {
-            listened,
+        let mut record = Record {
             replies: Vec::new(),
             silent: Some(Silent::Ended),
             former_end: None,
             ..probed(&cell, &[])
         };
+        *record.listened_mut() = listened;
         given(&mut cell, &record);
         let result = resulted(&cell, &mut mem);
         assert_eq!(
