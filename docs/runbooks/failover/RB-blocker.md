@@ -153,7 +153,14 @@ status), in either case built from the same process's recovery status for this v
   shard of the zone unread (`assess` in `failover/zone_loop/plan.rs`; the state is
   `ShardState::LossUnconfirmed` in `zone_loop/status.rs`); read the volume's state and status as
   [RB-correlated-hold](RB-correlated-hold.md) step 1 does, read-only, and do not assume the loss will be confirmed.
-  The next document still reads `LossUnconfirmed` after those reads: no step of this procedure confirms or
+  Read `complete.store` in this document and in the next one. Where either reads false, the row is no unresolved
+  evidence yet: the loop decides a lone loss only on the second of two ticks in a row that each read every shard,
+  and the service guide gives that wait by the share of such ticks
+  ([Store reads](../../agents/reconciler.md#store-reads)): 420 ticks on average where one tick in twenty reads
+  every shard. Take the unread shards by the `store-unread` row of the store guide
+  ([RB-route-store](RB-route-store.md)) and keep this ticket open beside it.
+  The next document still reads `LossUnconfirmed` after those reads, and both documents read `complete.store`
+  true: no step of this procedure confirms or
   refutes a loss; escalate to `{escalation_owner}` with the row and the volume's state and status, and stop. The
   blocker `LossUnconfirmed` under state `StandbyUnknown` or `NoCandidate` is another case
   (`Blocker::LossUnconfirmed`): the named standby's host, or for `NoCandidate` the one host the shard's start may
