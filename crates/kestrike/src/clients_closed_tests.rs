@@ -660,22 +660,25 @@ fn optional_forms(manifest: &str, refused: &mut Vec<String>) -> Vec<(String, boo
     let mut entries: Vec<(String, bool)> = Vec::new();
     let lines = manifest.lines().map(str::trim);
     for line in lines.filter(|line| !line.starts_with('#')) {
-        if let Some(header) = line.strip_prefix('[') {
+        if line.starts_with('[') {
             found.append(&mut entries);
-            let header = header.trim_start_matches('[');
-            let header = header.split(']').next().unwrap_or("").trim();
-            let kept = |table: &str| {
+            let names: Vec<&str> = (words(line).unwrap_or_default().into_iter())
+                .filter(|word| !["[", ".", "]"].contains(word))
+                .collect();
+            let kept = |table: &&&str| {
                 let table = table.replace('_', "-");
                 table.ends_with("dependencies") && !table.ends_with("dev-dependencies")
             };
-            table = match header.rsplit_once("dependencies.") {
-                Some((ahead, key)) if kept(&format!("{ahead}dependencies")) => {
-                    entries.push((key.trim_matches('"').to_owned(), false));
-                    Some(Some(key.trim_matches('"').to_owned()))
-                }
-                Some(_) => None,
-                None => kept(header).then_some(None),
+            let at = if names.first() == Some(&"target") {
+                2
+            } else {
+                0
             };
+            table = names.get(at).filter(kept).map(|_| {
+                let key = names.get(at + 1)?.trim_matches('"').to_owned();
+                entries.push((key.clone(), false));
+                Some(key)
+            });
             continue;
         }
         let (Some(owner), Some((key, _))) = (&table, line.split_once('=')) else {
@@ -1376,7 +1379,7 @@ fn a_pinned_optional_dependency_in_another_form_fails_the_form_rule() {
     let other = |features: &str, key: &str| {
         format!("{MANIFEST}: the features {features} enable {key} by an entry other than dep:{key}")
     };
-    let rows: [(&str, &str, Vec<String>); 11] = [
+    let rows: [(&str, &str, Vec<String>); 12] = [
         (
             SERDE,
             "serde = { version = \"1.0\", features = [\"derive\"] }\n",
@@ -1434,6 +1437,13 @@ fn a_pinned_optional_dependency_in_another_form_fails_the_form_rule() {
             SERDE,
             "serde.version = \"1.0\"\nserde.optional = true\n",
             Vec::new(),
+        ),
+        (
+            MEASURE,
+            "measure = [\"dep:serde\", \"dep:serde_json\"]\n\n\
+             [target.'cfg(not(target_os = \"dependencies.example\"))'.dependencies]\n\
+             serde = \"1.0\"\n",
+            vec![behind("serde")],
         ),
     ];
     for (from, to, expected) in rows {

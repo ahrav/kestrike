@@ -58,6 +58,10 @@ fn one_code(print: impl Fn(&Cause) -> String) -> Result<(), &'static str> {
             Cause::Open(OpenReason::Attach(AttachError::Closed)),
             "AttachError::Closed",
         ),
+        (
+            Cause::Open(OpenReason::Unfit),
+            "OpenReason::Unfit warm plan past the engine budget, cold plan attached",
+        ),
         (Cause::Exit(Exit::Retired), "Exit::Retired"),
         (Cause::Exit(Exit::Stopped), "Exit::Stopped"),
         (Cause::Exit(Exit::Deposed), "Exit::Deposed"),

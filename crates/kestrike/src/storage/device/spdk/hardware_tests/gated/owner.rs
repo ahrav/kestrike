@@ -45,17 +45,19 @@ use super::super::cell::binding::{WAITS, ended_code, retire_code};
 use super::super::cell::cap::Capped;
 use super::super::cell::channel::{Desk, Server, Stamp};
 use super::super::cell::commands::{self, Put, told};
-use super::super::cell::device::Spdk;
+use super::super::cell::device::{Spdk, requested};
 use super::super::cell::exercise::{CHECKPOINT_US_PER_LIMIT_S, DRAIN_US_PER_LIMIT_S};
 use super::super::cell::measure::Stopped;
 use super::super::cell::ops::{Ops, Outcome};
 use super::super::cell::owner::{CellRig, Cut, FORM, MARKED, Opened, Refused, Shape, variant};
 use super::super::cell::shape::Planner;
 use super::super::cell::state;
+use super::clock::{self, Provider, Source};
 use super::endings;
 use super::ops::{Memory, Wire};
 use super::relay::Relayed;
 use super::sizing::{self, INTERVALS, Pattern, Sized, Wide};
+use super::successor::{Stated, Taking};
 use crate::bind::FreshRecords;
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::InstanceId;
@@ -74,8 +76,9 @@ use crate::failover::single_reach::SingleReachCheck;
 use crate::host::cause::Cause;
 use crate::host::duties::{Open, Periods};
 use crate::host::fallback::Fallback;
+use crate::host::fencer::{Admit, Admitted, Connect, Connected, Kept};
 use crate::host::incarnation::{
-    self, Announce, Composition, Device, Fell, Held, Incarnated, Opening, Point, incarnate,
+    self, Announce, Composition, Device, Fell, Held, Incarnated, Opening, Point, Single, incarnate,
 };
 use crate::host::link::Status;
 use crate::host::recover::Role;
@@ -85,14 +88,14 @@ use crate::net::link::Faults;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 use crate::net::{Keys, OwnerConfig, PacketPool};
 use crate::storage::checkpoint::SuffixBounds;
-use crate::storage::device::spdk::connect::ConnectError;
+use crate::storage::device::spdk::connect::{Compared, ConnectError, FreshAdmission};
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::recovery::suffix::SuffixLimits;
 use crate::storage::store::{Client, ITEM_LIMIT, Key, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    BootClock, BufferArena, CaptureConfig, Disk, DomainReport, EngineBudget, OpenReason, PoolKind,
-    ReservationLimits, ServingAuthority, ServingClock, SpdkAttachError, Storage,
+    BootClock, BufferArena, CaptureConfig, CommandTable, Disk, DomainReport, EngineBudget,
+    OpenReason, PoolKind, ReservationLimits, ServingAuthority, ServingClock, SpdkAttachError,
+    Storage,
 };
 
 const START_FORM: u64 = 1;
@@ -106,7 +109,7 @@ const VIEW_US: u64 = 50_000;
 const LISTING_US: u64 = 1_000_000;
 const STORE_DEADLINE_US: u64 = 5_000;
 const LISTING_DEADLINE_US: u64 = 5_000;
-const TIME_CEILING_NS: u64 = 1_000_000;
+pub(crate) const TIME_CEILING_NS: u64 = 1_000_000;
 const PACED_UNIT_NS: u64 = 100_000;
 /// The least report and preempt timeout the tenure admits, in microseconds of the turn clock. A tenure over a driver
 /// whose limits fall below that minimum returns a `bounds` refusal before writing to the store.
@@ -196,9 +199,27 @@ pub(crate) trait Inside<'a, R: CellRig<'a>> {
 
     fn unwrap(&mut self, disk: Capped<Self::Inner>) -> R::Disk;
 
+    fn single(&self, _rig: &R) -> Option<crate::bind::NvmeBinding> {
+        None
+    }
+
     /// `laid` tells the adapter the layout of the volume record that the tenure's sizing read, once,
     /// ahead of the tenure's first driver. The device adapter takes nothing from it.
     fn laid(&mut self, _layout: &Layout) {}
+
+    /// The rig stops the driver that `returned` yields in `Ok`, and contains the table it yields in `Err`.
+    /// The tenure passes the `Opening::Refused` cause in `_refused`, or `None` otherwise.
+    #[expect(
+        clippy::result_large_err,
+        reason = "an outstanding table comes back by value for the rig to contain"
+    )]
+    fn returned(
+        &mut self,
+        disk: Relayed<Self::Inner>,
+        _refused: Option<&Cause>,
+    ) -> Result<Relayed<Self::Inner>, CommandTable<'a, Self::Inner>> {
+        Ok(disk)
+    }
 }
 
 /// The device rig's adapter hands the rig's capped driver to the cache unchanged.
@@ -260,6 +281,11 @@ impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
     fn unwrap(&mut self, disk: Capped<SpdkDisk<'l>>) -> Capped<SpdkDisk<'l>> {
         disk
     }
+
+    fn single(&self, rig: &Spdk<'a, 'l>) -> Option<crate::bind::NvmeBinding> {
+        let mapped = rig.lock.0.mappings().ok()?.nvme?;
+        (crate::bind::identity_reach(mapped.kind, mapped.pci) != Reach::Shared).then_some(mapped)
+    }
 }
 
 pub(crate) fn admitted(authority: &ServingAuthority, pair: Pair) -> Result<Pair, Refused> {
@@ -273,6 +299,34 @@ pub(crate) fn admitted(authority: &ServingAuthority, pair: Pair) -> Result<Pair,
 /// calls `Publisher` on its own thread or its scoped writer thread, passing `/proc/thread-self/fd/<fd>` for the
 /// directory its owner lock holds.
 pub(crate) type Publisher<'p> = dyn Fn(&Path, &str, &[u8], Put) -> io::Result<()> + Sync + 'p;
+
+pub(crate) trait Reaching {
+    fn connector<'c, D: 'c>(
+        connect: impl FnOnce(Option<Kept>) -> Connected<D> + 'c,
+    ) -> impl Connect<D> + 'c;
+}
+
+pub(crate) struct Networked;
+
+pub(crate) struct Alone;
+
+impl Reaching for Networked {
+    fn connector<'c, D: 'c>(
+        connect: impl FnOnce(Option<Kept>) -> Connected<D> + 'c,
+    ) -> impl Connect<D> + 'c {
+        move || connect(None)
+    }
+}
+
+impl Reaching for Alone {
+    fn connector<'c, D: 'c>(
+        connect: impl FnOnce(Option<Kept>) -> Connected<D> + 'c,
+    ) -> impl Connect<D> + 'c {
+        Admitted(move |kept| {
+            connect(Some(kept)).map(|(disk, pair)| (disk, pair, Compared::assumed()))
+        })
+    }
+}
 
 /// `boot_ticks` reads `CLOCK_BOOTTIME` in nanoseconds.
 pub(crate) fn boot_ticks() -> Option<u64> {
@@ -298,6 +352,7 @@ pub(crate) struct Gated<'g> {
     /// The command's limit in seconds, which sets the drain window and the checkpoint deadline.
     pub(crate) limit_s: u64,
     pub(crate) patience_us: u64,
+    pub(crate) ceiling_ns: u64,
     /// The serving turn calls `opened` when the open record's writer reports success and the socket listens.
     pub(crate) opened: &'g dyn Fn(),
     /// The serving turn takes requests from the socket only while `intake` returns true.
@@ -310,6 +365,8 @@ pub(crate) struct Gated<'g> {
     /// The creator of the file of the tenure's endings record, where the start's words arm that record.
     /// `None` leaves it off: the serving turn then builds no line and creates no file.
     pub(crate) endings: Option<&'g endings::Create<'g>>,
+    pub(crate) successor: Option<&'g Taking>,
+    pub(crate) clock: Source<'g>,
 }
 
 impl Gated<'_> {
@@ -477,6 +534,7 @@ struct Scope<'d> {
     pattern: (u64, u64),
     publish: &'d Publisher<'d>,
     launch: Option<String>,
+    clock: Provider,
     /// `kept` latches when a start-record publish fails with an entry at the staging name. While that entry stands,
     /// `written` returns `AlreadyExists` before calling the publisher on a later start-record attempt.
     kept: AtomicBool,
@@ -557,12 +615,22 @@ impl Scope<'_> {
         format!("cell-open.{}", self.ordinal)
     }
 
+    fn succeeded(&self, line: Option<&str>) -> Result<(), String> {
+        let Some(line) = line else {
+            return Ok(());
+        };
+        let name = super::successor::record_name(self.ordinal);
+        (self.written(&name, line.as_bytes(), Put::Replacing))
+            .map_err(|error| format!("successor record {:?}", error.kind()))
+    }
+
     fn line(
         &self,
         open: Opened,
         code: &str,
         session: Option<(u64, u64)>,
         fallback: Option<&str>,
+        stated: Option<&clock::Stated>,
     ) -> String {
         let mut value = json!({
             "open": open.word(),
@@ -582,12 +650,21 @@ impl Scope<'_> {
         if let Some(launch) = &self.launch {
             value["launch"] = launch.clone().into();
         }
+        if let Some((clock, load)) = self.clock.members(open, stated) {
+            (value["clock"], value["load"]) = (clock, load);
+        }
         format!("{value}\n")
     }
 
-    fn accepted(&self, open: Opened, code: &str, session: (u64, u64)) -> Result<(), String> {
-        let line = self.line(open, code, Some(session), None);
-        let spare = self.line(Opened::Refused, "record", None, None);
+    fn accepted(
+        &self,
+        open: Opened,
+        code: &str,
+        session: (u64, u64),
+        stated: &clock::Stated,
+    ) -> Result<(), String> {
+        let line = self.line(open, code, Some(session), None, Some(stated));
+        let spare = self.line(Opened::Refused, "record", None, None, None);
         let (line, spare) = self.offered.get_or_init(|| (line, spare));
         let mut publish =
             |_: &Path, name: &str, bytes: &[u8], form: Put| self.written(name, bytes, form);
@@ -612,7 +689,8 @@ impl Scope<'_> {
     /// note includes the removal error kind when removal fails.
     fn refused(&self, code: &str, fallback: Option<&str>) -> (Recorded, Option<String>) {
         let name = self.name();
-        let line = self.line(Opened::Refused, code, self.read.get().copied(), fallback);
+        let read = self.read.get().copied();
+        let line = self.line(Opened::Refused, code, read, fallback, None);
         let stays = format!("{name} holds another writer's entry, which stays");
         let reclaimed = (self.offered.get()).filter(|_| !self.foreign.load(Ordering::Acquire));
         let removal = reclaimed.and_then(|(accepted, spare)| {
@@ -775,6 +853,7 @@ where
         pattern: (gated.seed, gated.keys),
         publish: gated.publish,
         launch: gated.launch.clone(),
+        clock: gated.clock.provider,
         kept: AtomicBool::new(false),
         taken: AtomicBool::new(false),
         unsettled: AtomicBool::new(false),
@@ -783,7 +862,14 @@ where
         offered: OnceLock::new(),
         read: OnceLock::new(),
     };
-    let mut tenured = match opened(rig, inside, gated, &scope) {
+    let taking = gated.successor;
+    let (instance, pair) = (gated.local.binding.instance.clone(), gated.pair);
+    let single = inside.single(rig);
+    let opened = match single {
+        None => opened::<_, _, Networked>(rig, inside, gated, &scope, None),
+        single => opened::<_, _, Alone>(rig, inside, gated, &scope, single),
+    };
+    let mut tenured = match opened {
         Ok(mut tenured) => {
             if let Some((accepted, _)) = scope.offered.get() {
                 let (record, note) = scope.stands(accepted);
@@ -793,12 +879,25 @@ where
             tenured
         }
         Err(ending) => {
+            let line = taking.map(|taking| {
+                taking.line(&Stated {
+                    run: &scope.run,
+                    cycle: scope.cycle,
+                    ordinal: scope.ordinal,
+                    instance: &instance,
+                    pair,
+                    open: Opened::Refused.word(),
+                    code: &ending.code,
+                    session: None,
+                })
+            });
+            let lodged = scope.succeeded(line.as_deref()).err();
             let (record, written) = scope.refused(&ending.code, ending.fallback);
             Tenured {
                 open: Opened::Refused,
                 code: ending.code,
                 reason: ending.reason,
-                ended: joined(ending.record, written),
+                ended: joined(joined(ending.record, lodged), written),
                 stopped: ending.stopped,
                 installed: 0,
                 record,
@@ -991,7 +1090,7 @@ pub(super) fn fills_held(buffers: u32, storage: &Storage<TestPlatform>) -> Resul
 fn prepared(
     gated: &Gated<'_>,
     scope: &Scope<'_>,
-    sized: &Sized,
+    (sized, reach): (&Sized, Reach),
     (bounds, limits, arena): (Bounds, ReservationLimits, &BufferArena<TestPlatform>),
 ) -> Result<Prepared<impl Store + Send + use<>, impl WatermarkLog + Send + use<>>, Ending> {
     let lock = gated.local.lock;
@@ -1002,8 +1101,14 @@ fn prepared(
         Ok(true) => return Err(Ending::named("store")(MARKED.to_owned())),
         Err(cut) => return Err(Ending::named("store")(cut.what)),
     }
+    if let Some(taking) = gated.successor {
+        let start = (scope.run.as_str(), scope.cycle, scope.ordinal);
+        let admitted = taking.admitted(lock, &gated.local.binding, (&scope.dir, start));
+        admitted.map_err(Ending::named(super::successor::CARRIED))?;
+    }
     let (mut client, (shard, host, namespace)) =
         crate::soak::gated_client(lock).map_err(Ending::named("store"))?;
+    let host = gated.successor.map_or(host, |_| super::successor::host());
     let binding = &gated.local.binding;
     let volume = VolumeId::new(&binding.volume).ok_or_else(|| Ending::clean("binding"))?;
     let instance = InstanceId::new(&binding.instance).ok_or_else(|| Ending::clean("binding"))?;
@@ -1018,7 +1123,9 @@ fn prepared(
         (scope.start(named, seeded, Value::Null)).map_err(Ending::named("record"))
     };
     let carried = |layout| {
-        sizing::storage(gated.shape, gated.pattern, layout).map_err(Ending::named("sizing-storage"))
+        sizing::storage(gated.shape, gated.pattern, layout)
+            .map(|storage| gated.clock.provider.contracted(storage))
+            .map_err(Ending::named("sizing-storage"))
     };
     let (named, seeded, built) = match client.read::<ShardRecord>(Key::Shard(shard)) {
         Ok(read) => {
@@ -1038,7 +1145,11 @@ fn prepared(
             started(&[], false)?;
             let storage = carried(&sized.layout)?;
             pooled(arena, &storage)?;
-            let seeded = seed(&mut client, records((shard, &holder, namespace), sized))?;
+            let (record, volume) = records((shard, &holder, namespace), sized);
+            if reach != Reach::Shared {
+                client.admit_single_reach_creates();
+            }
+            let seeded = seed(&mut client, (ShardRecord { reach, ..record }, volume))?;
             started(&seeded, false)?;
             (false, seeded, Some(storage))
         }
@@ -1048,7 +1159,8 @@ fn prepared(
         .map_err(|error| Ending::clean(store_code(&error)))?;
     scope.noted(&record);
     let ours = matches!(role, Role::Fresh | Role::Restart);
-    if ours && record.reach != Reach::Shared {
+    let ours = ours || gated.successor.is_some();
+    if ours && record.reach != reach {
         let check = SingleReachCheck::Reach(record.reach);
         let refused = Exit::Refused(Refusal::SingleReach(check));
         return Err(Ending::clean(exit_code(&refused)));
@@ -1273,15 +1385,17 @@ pub(super) fn receive_buffers(config: &OwnerConfig) -> u32 {
     windows.max(24).saturating_add(RECEIVE_RESERVE)
 }
 
-fn opened<'a, R, W>(
+fn opened<'a, R, W, K>(
     rig: &mut R,
     inside: &mut W,
     gated: Gated<'_>,
     scope: &Scope<'_>,
+    single: Option<crate::bind::NvmeBinding>,
 ) -> Result<Tenured, Ending>
 where
     R: CellRig<'a>,
     W: Inside<'a, R>,
+    K: Reaching,
 {
     let gate = HostGate::qualified();
     let Checked {
@@ -1315,6 +1429,10 @@ where
         gated.stop.store(true, Ordering::Release);
         return Err(Ending::clean("clock"));
     }
+    let reach = single.as_ref().map_or(Reach::Shared, |mapped| {
+        crate::bind::identity_reach(mapped.kind, mapped.pci)
+    });
+    let provider = (gated.clock.open)().map_err(Ending::named("clock-provider"))?;
     let Prepared {
         client,
         holder,
@@ -1325,7 +1443,7 @@ where
         seeded,
         storage,
         sized_on,
-    } = prepared(&gated, scope, &sized, (bounds, limits, arena))?;
+    } = prepared(&gated, scope, (&sized, reach), (bounds, limits, arena))?;
     // The pool is built behind the sizing: for a role that owns, its checks held the PUT cap to the arena's receive-write buffers, so the pool's bytes follow a cap the rig carries.
     let config = endpoint(gated.shape, arena);
     let packets = crate::net::owner_tests::packet_arena(receive_buffers(&config), 16_384);
@@ -1392,6 +1510,7 @@ where
             None => Ok(()),
         }
     };
+    let tap = gated.successor.map(Taking::tap);
     let connect = || {
         let issued = inside.borrow().issued(&**rig.borrow(), pair);
         let barring = match LocalSource::local(lock).map(|record| record.pair()) {
@@ -1408,7 +1527,7 @@ where
         match started {
             Ok(capped) => {
                 let capped = inside.borrow_mut().wrap(capped, pair);
-                Ok((Relayed::over(capped), pair))
+                Ok((Relayed::tapped(capped, tap), pair))
             }
             Err(refused) => {
                 let stop = match (refused.unproven, refused.stop) {
@@ -1426,10 +1545,43 @@ where
             }
         }
     };
+    let bound = || SpdkAttachError::Authority(AdmissionError::Binding);
+    let locked = move || lock.mappings().ok().and_then(|mappings| mappings.nvme);
+    let connect = K::connector(|kept: Option<Kept>| {
+        let entry = match &kept {
+            Some(Kept::Admission(admission)) => Some(admission.entry()),
+            Some(Kept::Built(built)) => Some(built),
+            None => None,
+        };
+        if entry.is_some_and(|entry| locked().as_ref() != Some(entry)) {
+            *barred.borrow_mut() = Some(Ending::clean("binding"));
+            return Err(ConnectError::Attach(bound()));
+        }
+        connect()
+    });
+    let single = single.map(|mapped| {
+        let (entry, depth) = (mapped.clone(), planner.table_depth);
+        let admit: Admit<'_> = Box::new(move |_| {
+            if locked().as_ref() != Some(&entry) {
+                return Err(bound());
+            }
+            let record = LocalSource::local(lock)
+                .map_err(|_| SpdkAttachError::Authority(AdmissionError::Record))?;
+            let authority = crate::bind::AttachAuthority::of(record, entry.clone());
+            Ok(FreshAdmission::of(authority, requested(depth)))
+        });
+        Single { mapped, admit }
+    });
     let mut plane = crate::failover::sim::Plane {
         listed: BTreeMap::from([(holder.volume, vec![holder.instance.as_str().to_owned()])]),
         down: 0,
     };
+    let mut client = client;
+    if let Some(taking) = gated.successor {
+        let held = (&mut client, &gated.local);
+        let waited = taking.enrolled((lock, pair), &inputs, held, (arena, &turns));
+        waited.map_err(|(code, why)| clocked(Ending::named(code)(why)))?;
+    }
     let mut status = RecoveryStatus::NO_ATTEMPT;
     let Some(started) = turns.read() else {
         return Err(Ending::clean("clock"));
@@ -1472,6 +1624,9 @@ where
         receive: &receive,
     };
     let link = Rc::new(crate::host::link::Link::default());
+    if let Some(taking) = gated.successor {
+        taking.planted(&link, shard);
+    }
     let (mut discarded, mut recovery, mut unprinted) =
         (std::io::sink(), std::io::sink(), std::io::sink());
     let mut budget = EngineBudget::new(planner.budget);
@@ -1489,6 +1644,10 @@ where
     // `release`, the caller's stop of the custody, set it, so an exit that parks ends its park before the first
     // role read.
     let halt = AtomicBool::new(false);
+    let captured = CaptureConfig {
+        time_ceiling_ns: gated.ceiling_ns,
+        ..CAPTURE
+    };
     let incarnation = Composition {
         announce: Announce {
             link: &link,
@@ -1508,12 +1667,13 @@ where
             connect,
             arena,
             clock: &turns,
+            single,
         },
         clock: Box::new(BootClock::default()),
         recovery: &mut status,
         attachment: Attachment {
             storage,
-            clock: ScriptedClock::trusted(),
+            clock: provider,
             depth: planner.table_depth,
             tick: planner.tick,
         },
@@ -1523,10 +1683,11 @@ where
             plane: None,
             bounds: BOUNDS,
             periods,
-            capture: Some((CAPTURE, EngineBudget::unlimited())),
+            capture: Some((captured, EngineBudget::unlimited())),
             roll: None,
             requests: None,
             status_us: None,
+            next_start: None,
         },
         stop: &halt,
         // A standby's wait here ends at its first view period, since the park stores `halt`: no detector window
@@ -1608,6 +1769,7 @@ where
         turns.now()
     };
     let accepted: Cell<Option<Accepted>> = Cell::new(None);
+    let refused_for: RefCell<Option<Cause>> = RefCell::new(None);
     let opened = |open: &Opening| {
         let session = |g: &ShardGeneration, a: &ActivatedEpoch| {
             (g.get(), session_of(g.get() as u32, a.get()))
@@ -1617,7 +1779,8 @@ where
             Opening::Warm(g, a) => Some((Opened::Warm, false, session(g, a))),
             Opening::Cold(g, a) => Some((Opened::Cold, false, session(g, a))),
             Opening::Fresh(g, a) => Some((Opened::Cold, true, session(g, a))),
-            Opening::Refused(_) => {
+            Opening::Refused(cause) => {
+                *refused_for.borrow_mut() = Some(cause.clone());
                 halt.store(true, Ordering::Release);
                 None
             }
@@ -1640,7 +1803,13 @@ where
             .then(|| crate::storage::contain(gated.clock_us).unwrap_or(None))
             .flatten();
         let released = match held {
-            Held::Driver { disk, .. } => stop(disk),
+            Held::Driver { disk, .. } => {
+                let returned = (inside.borrow_mut()).returned(disk, refused_for.borrow().as_ref());
+                match returned {
+                    Ok(disk) => stop(disk),
+                    Err(table) => kept(&rig, table, "returned-write"),
+                }
+            }
             Held::Table { table, .. } => kept(&rig, table, "fencer-table"),
             Held::Volume { kept: volume, .. } => {
                 // A drain that unwound ahead of its first close has no progress to name.
@@ -1681,18 +1850,20 @@ where
         }
     };
     let (incarnated, write) = std::thread::scope(|threads| {
-        let (submit, submitted) = mpsc::channel::<(u64, Accepted)>();
+        let waiting = Cell::new(gated.successor.is_some_and(Taking::waits));
+        let (submit, submitted) = mpsc::channel::<(u64, Accepted, Option<String>, clock::Stated)>();
         let (report, reported) = mpsc::channel::<Result<(), String>>();
         let seeded_here = &seeded;
         let writer = move || {
-            let Ok((turn_us, (open, fresh, session))) = submitted.recv() else {
+            let Ok((turn_us, (open, fresh, session), succeeded, stated)) = submitted.recv() else {
                 return;
             };
             let first = json!({"cause": "time-ceiling", "turn_us": turn_us});
             let code = open_code(open, fresh);
             let written = crate::storage::contain(|| {
                 (scope.start(named, seeded_here, first))
-                    .and_then(|()| scope.accepted(open, &code, session))
+                    .and_then(|()| scope.succeeded(succeeded.as_deref()))
+                    .and_then(|()| scope.accepted(open, &code, session, &stated))
             });
             let panicked = || "open record writer panicked".to_owned();
             let written = written.unwrap_or_else(|_| Err(panicked()));
@@ -1812,7 +1983,24 @@ where
                             let named = checkpoint.is_some_and(|named| named.session == session.1);
                             if named && !turns.failed() && serving.wire.ready() {
                                 observed.set(Some(now));
-                                *write = match submit.send((now, (open, fresh, session))) {
+                                let line = gated.successor.map(|taking| {
+                                    taking.line(&Stated {
+                                        run: &scope.run,
+                                        cycle: scope.cycle,
+                                        ordinal: scope.ordinal,
+                                        instance: &gated.local.binding.instance,
+                                        pair,
+                                        open: open.word(),
+                                        code: &open_code(open, fresh),
+                                        session: Some(session),
+                                    })
+                                });
+                                let stated = clock::Stated::of(
+                                    &owner.volume_report().clock,
+                                    &owner.recovery_report(),
+                                );
+                                let accepted = (now, (open, fresh, session), line, stated);
+                                *write = match submit.send(accepted) {
                                     Ok(()) => Write::Running,
                                     Err(_) => Write::Done(Err("open record writer".to_owned())),
                                 };
@@ -1850,7 +2038,9 @@ where
                         hook();
                     }
                 });
-                halt.store(true, Ordering::Release);
+                if !waiting.replace(false) {
+                    halt.store(true, Ordering::Release);
+                }
                 true
             },
         );
@@ -1891,6 +2081,11 @@ where
             (barred.borrow_mut().take(), released),
             (fallback, unpublished, handed.get()),
         );
+        let taken = || gated.successor?.refusal(&status, turns.now());
+        let ending = Ending {
+            reason: ending.reason.or_else(taken),
+            ..ending
+        };
         let Write::Done(Err(why)) = write else {
             return Err(clocked(ending));
         };
@@ -2077,7 +2272,9 @@ impl Serving<'_, '_> {
                 at_us,
                 host_time: (gated.timed)(),
             });
+            let refused_as = self.wire.take_refused_as();
             if let Some(server) = self.server.as_mut() {
+                server.stating(refused_as);
                 server.ended(outcome, verified, stamp);
             }
             if let Some(record) = self.endings.as_mut()

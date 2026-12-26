@@ -353,7 +353,7 @@ fn steady_state_upload_calls_allocate_nothing() {
     });
 }
 
-const SESSION: Admitted = Admitted {
+pub(super) const SESSION: Admitted = Admitted {
     peer: PeerId(0),
     epoch: 1,
     caps: Caps {
@@ -371,7 +371,7 @@ fn sent(core: &mut UploadCore<'_>, requests: &mut ClientRequests<'_>, now_us: u6
     kinds
 }
 
-fn reply(
+pub(super) fn reply(
     id: RequestId,
     requests: &ClientRequests<'_>,
     kind: Kind,
@@ -400,15 +400,17 @@ fn reply(
 
 #[test]
 fn a_full_receipt_awaits_the_result_with_its_retry_armed() {
+    let shared = arena(3);
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let mut budget = EngineBudget::new(1 << 20);
+    let slots = sources(&shared, 3, &mut budget).unwrap();
     let mut requests =
         ClientRequests::new(RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
     let config = UploadConfig {
         retry_us: 1_000,
         attempts: 3,
     };
-    let mut core = UploadCore::new(config, Box::default(), &mut requests, &mut budget).unwrap();
+    let mut core = UploadCore::new(config, slots, &mut requests, &mut budget).unwrap();
     let id = core
         .put(
             &mut requests,
@@ -434,6 +436,15 @@ fn a_full_receipt_awaits_the_result_with_its_retry_armed() {
     let ready = reply(id, &requests, Kind::PutReady, |reply| reply.grant = 3);
     assert!(!core.receive(&mut requests, elsewhere, &ready, 30));
     assert!(core.receive(&mut requests, SESSION, &ready, 30));
+    let object = payload(3 * 8192, 31);
+    for (index, piece) in (0..).zip(object.chunks(8192)) {
+        assert_eq!(core.supply(&mut requests, id, index, piece), Ok(8192));
+    }
+    assert_eq!(
+        staged(&mut core, &mut requests, 8).len(),
+        3,
+        "a send takes every fragment ahead of the full receipt"
+    );
     let full = reply(id, &requests, Kind::PutAck, |reply| {
         reply.index = 3;
         reply.grant = 3;
@@ -546,16 +557,17 @@ fn a_reply_naming_another_key_is_ignored() {
         Err(SupplyRefused::NotReady),
         "a READY for another key opens nothing"
     );
-    let foreign = reply(id, &requests, Kind::PutResult, |reply| reply.key = key(7));
-    assert!(!core.receive(&mut requests, SESSION, &foreign, 50));
-    assert_eq!(core.outcome(&requests, id), None);
     let ready = reply(id, &requests, Kind::PutReady, |_| {});
-    assert!(core.receive(&mut requests, SESSION, &ready, 60));
+    assert!(core.receive(&mut requests, SESSION, &ready, 50));
     assert_eq!(
         core.supply(&mut requests, id, 0, &[0; 8192]),
         Err(SupplyRefused::Slots),
         "the matching READY opens input, which this slotless core then refuses for space"
     );
+    // A ready upload takes the RESULT that names its key, so the key alone turns this one away.
+    let foreign = reply(id, &requests, Kind::PutResult, |reply| reply.key = key(7));
+    assert!(!core.receive(&mut requests, SESSION, &foreign, 60));
+    assert_eq!(core.outcome(&requests, id), None);
 }
 
 /// After AUTHORITY binds a serial, a serial-0 refusal may answer an earlier BEGIN, so the bound attempt keeps waiting for its own terminal. That holds for the refusal's status whatever it is, `UnknownOutcome` apart: a table-pressure refusal and the `ConflictingRequest` the owner answers a frame that conflicts with its record both decide nothing.
@@ -934,6 +946,7 @@ fn a_device_held_piece_below_the_receipt_keeps_its_slot() {
         core.supply(&mut requests, id, 1, &object[8192..16384]),
         Ok(8192)
     );
+    assert_eq!(staged(&mut core, &mut requests, 8).len(), 2);
     let hold = core.slots()[0].piece().unwrap().hold().unwrap();
     let ack = reply(id, &requests, Kind::PutAck, |reply| {
         reply.index = 2;
@@ -1234,6 +1247,7 @@ fn a_parked_slot_below_the_base_leaves_the_wanted_index_at_the_held_run() {
     let piece = |index: usize| &object[index * 8192..(index + 1) * 8192];
     assert_eq!(core.supply(&mut requests, id, 0, piece(0)), Ok(8192));
     assert_eq!(core.supply(&mut requests, id, 1, piece(1)), Ok(8192));
+    assert_eq!(staged(&mut core, &mut requests, 8).len(), 2);
     let reading = core
         .slots()
         .iter()
@@ -1300,10 +1314,13 @@ fn the_last_slot_names_the_index_after_the_held_run_or_its_first_gap() {
     };
     refused(&mut core, &mut requests, 5, 3);
     assert_eq!(core.supply(&mut requests, id, 3, piece(3)), Ok(8192));
+    // A send takes each held fragment ahead of the receipt that passes it: fragments 0 to 3 and 7 here, fragment 4 below.
+    assert_eq!(staged(&mut core, &mut requests, 8).len(), 5);
     let ack = receipt(&requests, 1);
     assert!(core.receive(&mut requests, SESSION, &ack, 40));
     refused(&mut core, &mut requests, 6, 4);
     assert_eq!(core.supply(&mut requests, id, 4, piece(4)), Ok(8192));
+    assert_eq!(staged(&mut core, &mut requests, 8).len(), 1);
     let ack = receipt(&requests, 3);
     assert!(core.receive(&mut requests, SESSION, &ack, 50));
     assert_eq!(core.supply(&mut requests, id, 6, piece(6)), Ok(8192));
@@ -1344,6 +1361,7 @@ fn out_of_order_pieces_are_held_once_and_freed_by_their_receipt() {
         Err(SupplyRefused::Index),
         "a held repeat is refused before the slot shortage"
     );
+    assert_eq!(staged(&mut core, &mut requests, 8).len(), 4);
     let ack = reply(id, &requests, Kind::PutAck, |reply| {
         reply.index = 2;
         reply.grant = 64;
@@ -1377,6 +1395,7 @@ fn an_ack_arms_the_wake_before_the_next_tick() {
         "READY arms the retry that asks a stalled grant for a fresh READY"
     );
     assert_eq!(core.supply(&mut requests, id, 0, &object), Ok(8192));
+    assert_eq!(staged(&mut core, &mut requests, 8).len(), 1);
     let full = reply(id, &requests, Kind::PutAck, |reply| {
         reply.index = 1;
         reply.grant = 64;
@@ -1753,6 +1772,11 @@ fn source_slots_keep_every_live_fragment_under_random_schedules() {
                         );
                     }
                     if got.is_ok() {
+                        assert_eq!(
+                            core.data(&mut requests, 1, |_, _, _, _| true),
+                            1,
+                            "a send takes the supplied fragment, seed {seed} step {step}"
+                        );
                         let upload = &mut uploads[pick];
                         let base = upload.base;
                         upload.supplied.retain(|&at| at >= base);
@@ -1771,8 +1795,8 @@ fn source_slots_keep_every_live_fragment_under_random_schedules() {
                         reply.grant = index + 9;
                     });
                     let accepted = core.receive(&mut requests, SESSION, &ack, step);
-                    // A full receipt keeps taking ACKs: each one proves the owner live while the RESULT is awaited.
-                    assert_eq!(accepted, !upload.decided);
+                    // A full receipt keeps taking ACKs: each one proves the owner live while the RESULT is awaited. No upload takes a receipt above the fragments it sent with no gap, which end at its wanted index, since a send takes each fragment at its supply.
+                    assert_eq!(accepted, !upload.decided && index <= upload.wanted());
                     if accepted {
                         upload.base = upload.base.max(index);
                         upload.received = upload.base >= upload.count;
@@ -4167,8 +4191,8 @@ fn sealed_data_frames_authenticate_with_their_slot_bytes() {
 }
 
 /// Seeded random turns of two uploads over twelve slots, against a model of which fragments occupy a slot (one the receipt has not passed, or one a device still holds) and which are due (supplied and unsent, refused by the transport, or a receipt hole not yet resent).
-/// A supply succeeds exactly when the fragment is new and a slot is free, with the last free slot reserved for the lowest fragment at or above the receipt base that the upload holds no slot for; each DATA frame is its upload's lowest due fragment below the grant, with that fragment's bytes; a turn stops short only when no upload has one; the wake reports due DATA exactly when the model has some; and the bytes under a device hold stay fixed until it ends.
-/// Once both uploads are receipted and every hold ends, every slot is free and both uploads retire.
+/// A supply succeeds exactly when the fragment is new and a slot is free, with the last free slot reserved for the lowest fragment at or above the receipt base that the upload holds no slot for; each DATA frame is its upload's lowest due fragment below the grant, with that fragment's bytes; a turn stops short only when no upload has one; a receipt is taken exactly when its index lies at or below the fragments that count as sent from fragment 0 with no gap; the wake reports due DATA exactly when the model has some; and the bytes under a device hold stay fixed until it ends.
+/// Once every hold ends, the caller supplies what each upload lacks, a send takes it and the owner receipts it; with both uploads receipted and published, every slot is free and both uploads retire.
 #[test]
 fn random_turns_keep_slot_custody_with_the_model() {
     const SLOTS: u32 = 12;
@@ -4238,6 +4262,11 @@ fn random_turns_keep_slot_custody_with_the_model() {
         let mut held: [std::collections::BTreeSet<u32>; 2] = Default::default();
         let mut due: [std::collections::BTreeSet<u32>; 2] = Default::default();
         let mut guarded: [std::collections::BTreeSet<u32>; 2] = Default::default();
+        // The fragments that count as sent: a send took the frame, and no report of its first send left unsent took that back. A receipt is taken at or below the lowest index outside the set.
+        let mut counted: [std::collections::BTreeSet<u32>; 2] = Default::default();
+        let unbroken = |counted: &std::collections::BTreeSet<u32>| {
+            (0..).find(|index| !counted.contains(index)).unwrap()
+        };
         let lowest = |due: &[std::collections::BTreeSet<u32>; 2],
                       base: &[u32; 2],
                       grant: &[u32; 2],
@@ -4314,7 +4343,8 @@ fn random_turns_keep_slot_custody_with_the_model() {
                             "seed {seed} turn {turn}"
                         );
                         due[upload].remove(&header.index);
-                        staged.push((upload, header.index, slot));
+                        let first = counted[upload].insert(header.index);
+                        staged.push((upload, header.index, slot, first));
                         true
                     });
                     if staged.len() < budget {
@@ -4325,13 +4355,16 @@ fn random_turns_keep_slot_custody_with_the_model() {
                     }
                     // The transport refuses a random suffix of the turn, and the device takes a reference to about half of the frames it took.
                     let refused = staged.len() - rng.below(staged.len() as u64 + 1) as usize;
-                    for &(upload, index, slot) in &staged[refused..] {
+                    for &(upload, index, slot, first) in &staged[refused..] {
                         core.unsent(&mut requests, slot);
                         due[upload].insert(index);
+                        if first {
+                            counted[upload].remove(&index);
+                        }
                     }
                     staged.truncate(refused);
                     let take = rng.next_u64();
-                    for (at, (upload, index, slot)) in staged.into_iter().enumerate() {
+                    for (at, (upload, index, slot, _)) in staged.into_iter().enumerate() {
                         let piece = core.slots()[usize::from(slot)].piece().unwrap();
                         assert_eq!(
                             piece.bytes(),
@@ -4357,20 +4390,27 @@ fn random_turns_keep_slot_custody_with_the_model() {
                 }
                 _ => {
                     let next = (base[upload] + rng.below(3) as u32).min(grant[upload]);
-                    base[upload] = next;
-                    grant[upload] = (next + 8).min(COUNT);
                     let mask = rng.below(1 << 6);
                     let ack = Header {
                         allocation: 5,
                         index: next,
-                        grant: grant[upload],
+                        grant: (next + 8).min(COUNT),
                         offset: mask,
                         ..manifest_reply(Kind::PutAck, wire, key(6 + upload as u8), COUNT * 8192)
                     };
-                    let _ = core.receive(&mut requests, SESSION, &ack, turn);
+                    let taken = next <= unbroken(&counted[upload]);
+                    assert_eq!(
+                        core.receive(&mut requests, SESSION, &ack, turn),
+                        taken,
+                        "seed {seed} turn {turn}: a receipt is taken at or below the fragments sent with no gap"
+                    );
                     // A named hole is due again once per slot: the guard outlasts the test.
                     let named = 64 - mask.leading_zeros();
-                    if named > 0 {
+                    if taken {
+                        base[upload] = next;
+                        grant[upload] = (next + 8).min(COUNT);
+                    }
+                    if taken && named > 0 {
                         for &index in held[upload].range(next..=next + named) {
                             let rel = index - next;
                             let hole = rel == 0 || mask & 1 << (rel - 1) == 0;
@@ -4391,14 +4431,38 @@ fn random_turns_keep_slot_custody_with_the_model() {
             );
         }
         holds.clear();
+        // Each round the caller supplies the fragment each receipt base waits for, a send takes every due fragment, and the owner receipts what each upload sent with no gap. While every slot is full, the upload that took the last one holds its base fragment, so each round passes a fragment.
+        for _ in 0..2 * COUNT {
+            core.tick(&mut requests, 1_000);
+            for (upload, &(id, _)) in ids.iter().enumerate() {
+                if let Some(index) = (base[upload]..COUNT).find(|at| !held[upload].contains(at))
+                    && core
+                        .supply(&mut requests, id, index, fragment(upload, index))
+                        .is_ok()
+                {
+                    held[upload].insert(index);
+                }
+            }
+            core.data(&mut requests, SLOTS as usize, |_, header, _, _| {
+                counted[usize::from(header.request != ids[0].1)].insert(header.index);
+                true
+            });
+            for (upload, &(_, wire)) in ids.iter().enumerate() {
+                base[upload] = unbroken(&counted[upload]);
+                let receipt = Header {
+                    allocation: 5,
+                    index: base[upload],
+                    grant: (base[upload] + 8).min(COUNT),
+                    ..manifest_reply(Kind::PutAck, wire, key(6 + upload as u8), COUNT * 8192)
+                };
+                assert!(
+                    core.receive(&mut requests, SESSION, &receipt, 1_000),
+                    "seed {seed}"
+                );
+            }
+        }
+        assert_eq!(base, [COUNT; 2], "seed {seed}: both uploads are receipted");
         for (upload, (id, wire)) in ids.iter().enumerate() {
-            let done = Header {
-                allocation: 5,
-                index: COUNT,
-                grant: COUNT,
-                ..manifest_reply(Kind::PutAck, *wire, key(6 + upload as u8), COUNT * 8192)
-            };
-            assert!(core.receive(&mut requests, SESSION, &done, 1_000));
             let result = Header {
                 allocation: 5,
                 ..manifest_reply(Kind::PutResult, *wire, key(6 + upload as u8), COUNT * 8192)
@@ -5811,14 +5875,20 @@ fn put_resends_hold_at_zero_and_at_the_largest_limit() {
     }
 }
 
-/// A staged control frame the transport leaves untaken returns its send to the count and is due again, and a READY, an ACK, an ACK of every fragment and a cancel each restart the count.
+/// A staged control frame the transport leaves untaken returns its send to the count and is due again, and a READY, an ACK, an ACK of every fragment and a cancel each restart the count. A send takes both fragments behind the READY, so each ACK is a receipt of fragments sent.
 #[test]
 fn an_untaken_put_send_returns_its_count_and_a_reply_resets_it() {
+    let shared = arena(2);
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let mut budget = EngineBudget::new(1 << 20);
+    let slots = sources(&shared, 2, &mut budget).unwrap();
     let mut requests =
         ClientRequests::new(RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
-    let mut core = limited_core(&mut requests, 1_000, 5);
+    let config = UploadConfig {
+        retry_us: 1_000,
+        attempts: 5,
+    };
+    let mut core = UploadCore::new(config, slots, &mut requests, &mut budget).unwrap();
     let id = core
         .put(&mut requests, SESSION, key(6), CacheVersion(0), 0, u64::MAX)
         .unwrap();
@@ -5855,6 +5925,11 @@ fn an_untaken_put_send_returns_its_count_and_a_reply_resets_it() {
         Some(0),
         "put-retry-reply-reset: READY restarts the count"
     );
+    let object = payload(2 * 8192, 39);
+    for (index, piece) in (0..).zip(object.chunks(8192)) {
+        assert_eq!(core.supply(&mut requests, id, index, piece), Ok(8192));
+    }
+    assert_eq!(staged(&mut core, &mut requests, 8).len(), 2);
     let mut now = 1_030;
     for (event, index) in [("ACK", 1), ("ACK of every fragment", 2)] {
         now += 1_001;

@@ -428,6 +428,7 @@ where
             connect,
             arena,
             clock: fencing,
+            single: None,
         },
         clock: Box::new(BootClock::default()),
         recovery: &mut recovery,
