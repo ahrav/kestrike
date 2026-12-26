@@ -960,7 +960,7 @@ fn standby_alone<C: Connect<SimDisk>>(
         ),
         (&link, run(2)),
         (&fixed, &unbound),
-        (&mut client, &local),
+        (&mut client, &mut fresh_tests::plane(), &local),
         device,
         Box::new(ZeroClock),
         &mut status,

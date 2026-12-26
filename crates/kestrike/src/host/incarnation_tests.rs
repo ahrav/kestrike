@@ -775,7 +775,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     };
     let recorder = Recorder::new(&world.store);
     let client = Client::open(recorder.clone(), log).unwrap();
-    let (mut local, mut plane) = (world.local(), fresh_tests::plane());
+    let (mut local, mut plane) = (world.local(), fresh_tests::plane_of(&holder));
     let (mut refusals, mut status) = (Refusals::default(), recovery);
     let recorded = (world.store.0.borrow())
         .current(&Key::Volume(holder.volume))

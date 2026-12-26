@@ -80,6 +80,16 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/lane.rs",
+     "symbol": "pub(crate) fn admits_transfer",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/loss.rs",
+     "symbol": "pub(crate) fn marks_written",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/reconcile.rs",
      "symbol": "pub struct StandbyGate",
      "sha256": null
@@ -122,6 +132,11 @@
     {
      "path": "crates/kestrike/src/failover/restart.rs",
      "symbol": "pub fn run",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/reclaim.rs",
+     "symbol": "pub(super) fn detach_reaches",
      "sha256": null
     },
     {
@@ -1021,6 +1036,11 @@
    "file": "docs/runbooks/failover/RB-handoff.md",
    "kind": "procedure",
    "actions": [
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/reclaim.rs",
+     "symbol": "pub(super) fn detach_reaches",
+     "sha256": null
+    },
     {
      "path": "crates/kestrike/src/failover/planned/machine.rs",
      "symbol": "pub fn requested",
@@ -1969,6 +1989,11 @@
    "kind": "procedure",
    "actions": [
     {
+     "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
+     "symbol": "pub(crate) fn resumes",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/rollout/formats.rs",
      "symbol": "pub fn compatible",
      "sha256": null
@@ -2770,7 +2795,7 @@
     },
     {
      "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
-     "symbol": "fn name_foreign",
+     "symbol": "pub(super) fn name_foreign",
      "sha256": null
     },
     {

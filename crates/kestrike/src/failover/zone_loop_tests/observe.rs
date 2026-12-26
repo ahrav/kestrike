@@ -76,6 +76,10 @@ pub(super) fn error() -> VolumeCondition {
     condition(ListedVolumeState::Error, VolumeStatus::Impaired)
 }
 
+pub(super) fn unvalued() -> VolumeCondition {
+    condition(ListedVolumeState::InUse, VolumeStatus::InsufficientData)
+}
+
 pub(crate) fn period() -> NonZeroU64 {
     NonZeroU64::new(REPORT_PERIOD_US).unwrap()
 }
@@ -407,7 +411,7 @@ fn records(observation: &Observation, at: usize) -> &ShardRecords {
     records.unwrap().as_ref().unwrap()
 }
 
-fn verdict(observation: &Observation, number: u64) -> HostEvidence {
+pub(super) fn verdict(observation: &Observation, number: u64) -> HostEvidence {
     let hosts = &zone(observation).hosts;
     let view = hosts.iter().find(|view| view.entry.host == host(number));
     view.unwrap().verdict

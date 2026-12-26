@@ -292,6 +292,7 @@ mod verification {
             entries: 0,
         };
         ShardRecords {
+            receipt_version: None,
             record: ShardRecord {
                 active: lost,
                 generation: beside.generation,

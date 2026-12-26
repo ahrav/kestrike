@@ -790,13 +790,18 @@ of the run's first line, 60 s at a report period of 10 s).
 
 The silent window also has to exceed the longest age that a standing refusal
 can have when the loop acts on it: two detector windows of the zone's agents,
-the longest local record read of a standby, the wait of the standby's last
-status for the seal and the part of the report gap above one report period
-and one tick period. This is a condition of liveness and makes no end safer.
-Where it fails, every refusal can be too old at its first read, so a lost
-owner is never fenced, and `fence-overdue` does not show it. The service
-cannot read the agents' detector window and checks nothing here: an operator
-compares the two in [step 4 of
+the longest local record read of a standby, the time from the sample of the
+standby's last status to the seal, up to twice `STALE_US` (6 s) and one turn
+of the agent, the part of the report gap above one report period and one tick
+period, and the time from the survey to the end's last reading of the clock,
+less than one tick period. This is a condition of liveness and makes no end
+safer. Where it fails, every refusal can be too old when the loop acts on it,
+so a lost owner is never fenced. `fence-overdue` does not show it where the
+age at the seal, with the time the loop has held the report, is past the
+silent window at the survey. Where only the gap's part or the time to the end
+takes the age past, the loop counts the wait and the row fires at its bound.
+The service cannot read the agents' detector window and checks nothing here:
+an operator compares the two in [step 4 of
 RB-activation](../runbooks/failover/RB-activation.md#step-4-the-service-has-a-report-source).
 
 The standby's agent says at the seal whether the nomination still stands
@@ -809,25 +814,27 @@ with one difference: where the quorum of the probers has lapsed, the
 nomination stands while the probe cycle that reached the quorum holds, the
 host reads itself healthy, its clock is trusted, neither the agent's own
 suspicion of the owner nor a vote that still counts needs a second observer
-class, and no healthy heartbeat of the owner reached the agent within about
-one detector window (`Watch::hears`). It is a reading alone: it mints no
-witness and starts no takeover. A vote that reads the owner alive, a
-detector window that reads it alive and an unobserved window each end the
-cycle, and the owner's heartbeats turn the suspicion gray, which one
-observer class does not nominate on. The reading therefore ends with the
-owner's first healthy heartbeat where the quorum has lapsed, and about two
-detector windows behind its return where the quorum stands, later where
-messages are lost. The owner keeps its attach on every report sealed from
-then on.
+class, and the owner is not heard (`Watch::heard_within_return`). The owner is
+heard while its newest heartbeat reads healthy and fewer than two empty
+detector windows stand behind it, or as many as a heartbeat's delivery bound
+spans, whatever its progress. The reading mints no witness and starts no
+takeover. A vote that reads the owner alive, a detector window that reads it
+alive and an unobserved window each end the cycle, and the owner's heartbeats
+turn the suspicion gray, which one observer class does not nominate on.
 
-For an owner whose suspicion is silent the reading ends sooner, and a new
-witness is refused with it (`Watch::nomination`). From the first healthy
-heartbeat that the agent's detector admits under the suspicion, the detector
-declines the nomination for `dwell` plus `exit_windows` windows of its
-`DetectBounds`, while the owner's newest heartbeat reads healthy and fewer
-than two empty windows stand behind it, or as many as a heartbeat's delivery
-bound spans. Past that span a silent suspicion that still stands nominates
-again.
+An owner that is heard again ends the reading, and a new witness is refused
+with it, by a rule that `Watch::nomination` asks ahead of the count of votes.
+From the first healthy heartbeat that the agent's detector admits under a
+silent suspicion, the detector declines the nomination for `dwell` plus
+`exit_windows` windows of its `DetectBounds`, while the owner is heard by that
+same function. The owner keeps its attach on every report sealed in that time.
+Past that span a silent suspicion that still stands nominates again:
+heartbeats that arrive in every other window hold it silent, since its exit
+needs `exit_windows` windows in a row. A standing quorum then ends the owner,
+heard or not. Under a lapsed quorum the owner keeps its attach on every report
+sealed while it is heard. Once it falls silent, the reading comes back at the
+close of the second empty window behind its last heartbeat, or of as many as
+the delivery bound spans.
 
 Two limits stay. An owner that is heard again behind the seal, or so shortly
 ahead of it that the reading still stands, is ended on that report. A
@@ -838,8 +845,11 @@ passes the silent window.
 The silent window bounds the age that the loop counts. The attempt's real age
 at the end's last reading of the clock can exceed it by up to one report
 period and one tick period, while each read of the report source returns the
-newest sealed report. The end's last reads and its write follow that reading
-and are not counted, so neither figure is a deadline for the write.
+newest sealed report. A pause of the agent between the clock reading that it
+hands to `Agent::turn` and the delivery of that turn's report adds its length
+to the real age and is in no term: the seal dates the attempt by that
+reading. The end's last reads and its write follow the end's reading and are
+not counted, so neither figure is a deadline for the write.
 
 Behind the owner's ended entry the end of another displaced host needs the
 standby's refusal alone, with an age or without one, in a report that names
@@ -847,6 +857,26 @@ its host the standby and whose gap the loop measured. An agent of a build
 that seals the age always leaves that bound alone on an owner's end: an owner
 that is heard again can then be ended until the counted age passes the silent
 window.
+
+An End, a mark or a gone write whose reply never came can still commit. The
+loop writes that volume's record back unchanged ahead of the steps of its
+next actuation, and again until one write-back commits or finds the record
+moved, so the write in flight loses its condition (`ZoneLoop::settle_marks`
+in `crates/kestrike/src/failover/zone_loop/reclaim.rs`). A new run does this
+once for the last write that an ended run left in a takeover fence. It notes
+that debt at the shard's own first read of the shard record and of the
+active volume's record, for a shard the directory lists
+(`ZoneLoop::owe_mark`). A lookup that reads a volume's record for the count
+of impaired volumes notes no debt, and a new run owes none beside an owner
+whose attach is live.
+
+The write that completes a takeover fence waits `detach_settle_us` from the
+first survey behind the last listing that showed a host marked by then
+(LAST-MARK in the same file). A listing of a discarded survey counts as
+well, and so does one read before the loop knew of the mark.
+A gone write on a volume whose record names another shard than the one that
+asks waits so too, whoever owns the asking shard: the fence that it can
+complete is the named shard's.
 
 At ticks of 21.007 s the gap adds 1.007 s to the nomination's age. A gap of
 at most one report period and one tick period adds nothing. The loop reads
@@ -1097,9 +1127,11 @@ Two readings wait on a tick that leaves a shard unread:
   the whole reading). A volume that left state `error`
   counts by that listing's judgement at once (LOST-CARRIED in
   `crates/kestrike/src/failover/report/status/build.rs`). The row fires
-  again at each status whose count is above the last one read, so a loss
-  that begins while another volume counts as lost raises a page of its
-  own.
+  again at each status whose count is above the last one read. A loss that
+  begins while another volume counts as lost raises that page where it
+  raises the count: two losses that begin on one status raise one page,
+  and one that takes the place of a volume that stopped counting raises
+  none.
 
 The share of ticks that leave a shard unread grows with the zone. As an
 example, where each send is lost independently with one chance in 1,000 and
@@ -2295,7 +2327,9 @@ The files:
   standby: no other host can take it over. The shard's entry in
   `part.rows` tells the two apart: beside the state `Protected`, `standby`
   reads `unneeded` on a shard of single reach alone. For a shard that
-  `part.omitted` counts, read `reach` in the shard's record.
+  `part.omitted` counts, read `reach` in the shard's record. Outside the
+  loop's warm-up a shard of single reach reads `LossUnconfirmed` in the
+  place of `Protected` while its owner's host does not answer.
 
   While this service has no source of host reports, no host reads live.
   No `Shared` shard then reads `Protected`: one with a healthy, enrolled
@@ -2539,7 +2573,9 @@ generation, a loss confirmed on an earlier tick reads `ReplacementHeld`
 still counts another impaired volume, and `LossUnconfirmed` on a tick
 that counts none. A retirement request reads `RetirementRequested` first,
 and a receipt of a later generation reads `ReplacementHeld` while it is
-held and `Replacing` while it is not, whatever the tick counts. A read the
+held and `Replacing` while it is not, whatever the tick counts; an unheld one
+over an active volume that reads available, with no named spare that awaits
+its flip, leaves the shard the state its own records give it. A read the
 store did not answer, a withdrawn store client and a census that does not
 decode count as no answer: they hold warm-up until a tick on which the
 store answers, and after such a tick they do not restore the hold.
@@ -2736,8 +2772,8 @@ columns read this way:
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `.part.blockers["attach-closed"]` | > 0 | 1 | `.part.flags["warm-up"]` true | `.part.flags.store` false | - | `attach-closed` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | `.shards[] \| select(.blocker == "AttachClosed") \| {shard, closed}` | RB-attach-slots step 1: name the bound |
 | `.part.blockers["census-full"]` | > 0 | 1 | `.part.flags["warm-up"]` true | `.part.flags.store` false | - | `census-refused-full` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | `.shards[] \| select(.blocker == "CensusFull") \| .shard` | RB-census step 1: read the census |
-| `.part.blockers["quorum-unreachable"]` | > 0 | 1 | - | `.part.flags.store` false; `.part.flags.reports` false; `.part.flags.instances` false | - | `quorum-unreachable` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | `.shards[] \| select(.blocker == "QuorumUnreachable") \| .shard` | RB-blocker.md, a lost owner whose standby cannot gather a quorum, step Q1: read the premise |
-| `.part.blockers["replacement-exhausted"]` | > 0 | 1 | - | `.part.flags.store` false | - | `replacement-exhausted` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | `.shards[] \| select(.blocker == "ReplacementExhausted") \| .shard` | decision table of RB-route-recovery: read the shard row's state, then RB-correlated-hold step X1 (an exhausted generation) |
+| `.part.blockers["quorum-unreachable"]` | > 0 | 1 | - | `.part.flags.store` false; `.part.flags.reports` false; `.part.flags.instances` false | - | `quorum-unreachable` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands, and again at each later one whose count is above the last one read. One document shows no rise | `.shards[] \| select(.blocker == "QuorumUnreachable") \| .shard` | RB-blocker.md, a lost owner whose standby cannot gather a quorum, step Q1: read the premise |
+| `.part.blockers["replacement-exhausted"]` | > 0 | 1 | - | `.part.flags.store` false | - | `replacement-exhausted` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands, and again at each later one whose count is above the last one read. One document shows no rise | `.shards[] \| select(.blocker == "ReplacementExhausted") \| .shard` | decision table of RB-route-recovery: read the shard row's state, then RB-correlated-hold step X1 (an exhausted generation) |
 | `.part.blockers["standby-silent"]` | > 0 | 1 | - | `.part.flags.store` false; `.part.flags.reports` false; `.part.flags.instances` false | - | `standby-silent` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | `.shards[] \| select(.blocker == "StandbySilent") \| .shard` | decision table of RB-route-standby-capacity: read the shard rows whose blocker reads StandbySilent, each shard record's standby and active volume, then the last report of that standby's host; an observation |
 | `.part.blockers["store-unavailable"]` | > 0 | 6; again after 30 clear | - | - | - | `store-unread` (ticket) | the condition on this tick. The row needs 6 accepted statuses in a row that meet it: read 5 more documents one tick apart, or read what the service printed on the earlier ticks from status line: `blockers=StoreUnavailable:<n>` | `.shards[] \| select(.blocker == "StoreUnavailable") \| {shard, source, error, ticks}` | decision table of RB-route-store: read the shard rows with source Store, then a record that does not decode, or RB-store-degraded for failed reads |
 | `.part.budgets.attempts` | used / limit >= 0.9 | 1 | - | `.part.flags.store` false | - | `budget-attempts` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | none: the gauge names no shard | decision table of RB-route-ownership: record the gauge with the tick and escalate |
@@ -2768,9 +2804,9 @@ columns read this way:
 | `.part.needs.fresh` | > 0 | 3 | `.part.flags["warm-up"]` true | `.part.flags.store` false | `.part.flags.operator` true | `fresh-held-operator` (ticket) | the condition on this tick. The row needs 3 accepted statuses in a row that meet it: read 2 more documents one tick apart | near: `.shards[] \| select(.state == "Enrolling" and .need == "Fresh")`; a row in another state prints no `need` | decision table of RB-route-standby-capacity: read holds.operator, then RB-zone-hold |
 | `.part.owners_ended` | > 0 | 3 | - | `.part.flags.store` false | - | `owner-attach-ended` (ticket) | the condition on this tick. The row needs 3 accepted statuses in a row that meet it: read 2 more documents one tick apart | none: the document prints the count and no shard | decision table of RB-route-recovery: record the count with the tick; an observation, and during a handoff the operator is running RB-handoff (a transfer to an ended target) |
 | `.part.owners_lost_unfenced` | > 0 | 6; again after 36 clear | - | `.part.flags.store` false; `.part.flags.instances` false | - | `owner-lost-unfenced` (ticket) | the condition on this tick. The row needs 6 accepted statuses in a row that meet it: read 5 more documents one tick apart | none: the document prints the count and `.part.owners_lost_unfenced_replaced`, and no shard | decision table of RB-route-ownership: record both counts with the tick, then step U1 (record the reading and escalate); an observation |
-| `.part.receipts.held` | > 0 | 1 | - | `.part.flags.store` false | - | `replacement-held` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | near: `.shards[] \| select(.state == "ReplacementHeld")`; a held receipt behind a retirement request reads `RetirementRequested`, and a row can read `ReplacementHeld` with no receipt | RB-correlated-hold step 1: list the zone's impaired and lost volumes |
+| `.part.receipts.held` | > 0 | 1 | - | `.part.flags.store` false | - | `replacement-held` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands, and again at each later one whose count is above the last one read. One document shows no rise | near: `.shards[] \| select(.state == "ReplacementHeld")`; a held receipt behind a retirement request reads `RetirementRequested`, and a row can read `ReplacementHeld` with no receipt | RB-correlated-hold step 1: list the zone's impaired and lost volumes |
 | `.part.receipts.issued` | > 0 | 90 | - | `.part.flags.store` false | - | `replacement-issued` (ticket) | the condition on this tick. The row needs 90 accepted statuses in a row that meet it: read 89 more documents one tick apart | no shard: the count is the zone's, and naming the counted shards takes each shard's receipt from the store | decision table of RB-route-recovery: record the count with the document's tick, then read each shard's receipt twice, `create_settle_us` apart |
-| `.part.stale_serving` | > 0 | 1 | - | `.part.flags.store` false | - | `stale-serving` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | none: the document prints the count and `.part.stale_oldest_us`, and no host or shard | decision table of RB-route-ownership: record both fields with the tick, then RB-blocker step V1 (compare the host with the record) |
+| `.part.stale_serving` | > 0 | 1 | - | `.part.flags.store` false | - | `stale-serving` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands, and again at each later one whose count is above the last one read. One document shows no rise | none: the document prints the count and `.part.stale_oldest_us`, and no host or shard | decision table of RB-route-ownership: record both fields with the tick, then RB-blocker step V1 (compare the host with the record) |
 | `.part.standby.past` | > 0 | 1 | `.part.flags["warm-up"]` true | `.part.flags.store` false | - | `no-standby-past-target` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | `.part.rows[] \| select(.standby == "past") \| .shard` (at most 32 rows; `.part.omitted` counts the rest) | decision table of RB-route-standby-capacity: read the shard row's exposure_us, overdue, state and blocker, then step G1 |
 | `.part.store.alarm` | is one of ["regression","checkpoint","log"] | 1 | - | - | - | `store-regression-reconciler` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | the service's store client: `.client` and `.store_alarm`; an `Unobserved` row's `error` names a key only as `Regression(Value(...))` and a shard only as `Regression(Checkpoint(...))`, and `Log` and `Withdrawn` name none | decision table of RB-route-store: read the firing, the stopped run's last ClientWithdrawn line, then client and store_alarm |
 | `.part.store.alarm` | is one of ["namespace"] | 1 | - | - | - | `store-instance-change-reconciler` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | the service's store client: `.client` and `.store_alarm` | decision table of RB-route-store: read the stopped run's last ClientWithdrawn line, then client and store_alarm, then RB-store-degraded step R1 |
@@ -2778,7 +2814,7 @@ columns read this way:
 | `.part.tick` | no new status is accepted | - | - | - | - | `status-absent` (ticket) | its own age: `observed_at_us`, the service's wall clock at the tick's start, against the reader's clock. The row needs one accepted status of the zone, and fires once more than 60 s pass behind the last one on the evaluator's clock | the zone and the service: `.observed_at_us` is the document's wall-clock time | RB-control-plane step 1: tell an outage from a stopped service |
 | `.part.tick` | no new status is accepted | - | - | - | - | `status-late` (ticket) | its own age: `observed_at_us`, the service's wall clock at the tick's start, against the reader's clock. The row needs one accepted status of the zone, and fires once more than 20 s pass behind the last one on the evaluator's clock | the zone and the service: `.observed_at_us` is the document's wall-clock time | RB-control-plane step 1: tell an outage from a stopped service; beside a unit that is active, its section on a late status |
 | `.part.unnamed_volumes` | > 0 | 3 | - | `.part.flags.store` false; `.part.flags.volumes` false | - | `volume-unnamed` (ticket) | the condition on this tick. The row needs 3 accepted statuses in a row that meet it: read 2 more documents one tick apart | none: no shard names the volume, and the document prints no id of the stranded volume | RB-volume-unnamed step 1: find the stranded volume |
-| `.part.volumes.lost` | > 0 | 1 | - | `.part.flags.store` false | - | `volume-lost` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | near: a shard row's `state` is a clue (`Replacing`, `ReplacementHeld`, `LossUnconfirmed`, `ReplacementExhausted`, `RetirementRequested` in front of a lost volume, `VolumeImpaired` where the count is carried, or `Protected` or `Initial` for a retained loss), and a counted shard can read a state with no sign of loss; the shard record's `active:` line names the volume, and the document prints no id of the lost volume | decision table of RB-route-device: read the shard rows' state, then step G1 (the zone's volumes joined with their status checks) |
+| `.part.volumes.lost` | > 0 | 1 | - | `.part.flags.store` false | - | `volume-lost` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands, and again at each later one whose count is above the last one read. One document shows no rise | near: a shard row's `state` is a clue (`Replacing`, `ReplacementHeld`, `LossUnconfirmed`, `ReplacementExhausted`, `RetirementRequested` in front of a lost volume, `VolumeImpaired` where the count is carried, or `Protected` or `Initial` for a retained loss), and a counted shard can read a state with no sign of loss; the shard record's `active:` line names the volume, and the document prints no id of the lost volume | decision table of RB-route-device: read the shard rows' state, then step G1 (the zone's volumes joined with their status checks) |
 
 ## Failed reads
 
