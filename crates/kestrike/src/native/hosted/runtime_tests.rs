@@ -110,7 +110,7 @@ pub(crate) struct Gate {
     asked: Mutex<(u64, u64)>,
     /// The cut a case armed: which of the owner's replies to a get of [`KEY`] the driver's transport withholds, and what it passed and withheld.
     cut: Mutex<Cut>,
-    /// Whether the driver's transport answers the next INVALIDATE it is offered with an uncertain post: it hands the frame to the link, reports no frame taken, and sets the frame aside.
+    /// Whether the driver's transport answers the next INVALIDATE it is offered with an uncertain post: it hands the frame to the link, counts the frame in the prefix it returns, and sets the frame aside.
     uncertain: AtomicBool,
     /// The INVALIDATE frames the driver's transport handed to the link.
     invalidates: AtomicUsize,
@@ -190,11 +190,6 @@ struct Cutting<'t, D> {
 }
 
 impl<D> Cutting<'_, D> {
-    /// Whether the send that just returned its prefix set aside the frame behind it.
-    fn set_aside(&self) -> bool {
-        self.poisoned
-    }
-
     /// The first half of the reclaim, as the burst's cleanup: the device returns the header buffer it finished with.
     fn tx_returns(&mut self) {
         self.gate.returns.fetch_add(1, Ordering::SeqCst);
@@ -299,7 +294,7 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
             let header = Message::decode(0, 0, 0, datagram.header).header;
             header.is_some_and(|header| header.kind == Kind::Invalidate)
         };
-        // The uncertain post: the link gets the frame, the send reports no frame taken, and the transport stands poisoned with that frame set aside.
+        // The uncertain post: the link gets the frame, the send counts it as the one frame of its prefix, and the transport stands poisoned with that frame set aside.
         if batch.first().is_some_and(invalidates)
             && self.gate.uncertain.swap(false, Ordering::SeqCst)
         {
@@ -311,7 +306,7 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
             self.gate.invalidates.fetch_add(1, Ordering::SeqCst);
             self.gate.requests.fetch_add(1, Ordering::SeqCst);
             self.poisoned = true;
-            return Ok(0);
+            return Ok(1);
         }
         let taken = self.end.send(batch)?;
         self.spent = one && taken > 0;
@@ -733,7 +728,7 @@ fn link_start(
                 let refused = serve(
                     &early,
                     shell,
-                    OnLoan::plain(&mut end),
+                    OnLoan::new(&mut end),
                     parts(),
                     &mut budget,
                     fixed,
@@ -746,7 +741,7 @@ fn link_start(
                 let refused = serve(
                     &charged,
                     shell,
-                    OnLoan::plain(&mut end),
+                    OnLoan::new(&mut end),
                     parts(),
                     &mut budget,
                     spent,
@@ -769,8 +764,7 @@ fn link_start(
             let served = serve(
                 &charged,
                 shell,
-                OnLoan::new(&mut cutting, Cutting::set_aside)
-                    .halved(Cutting::tx_returns, Cutting::service),
+                OnLoan::new(&mut cutting).halved(Cutting::tx_returns, Cutting::service),
                 parts(),
                 &mut budget,
                 fixed,
@@ -1528,7 +1522,7 @@ fn a_budget_short_of_the_polling_side_s_storage_refuses_the_body_at_its_memory_s
         let refused = serve(
             &charged,
             &shell,
-            OnLoan::plain(&mut end),
+            OnLoan::new(&mut end),
             parts(),
             &mut short,
             fixed,
@@ -1546,7 +1540,7 @@ fn a_budget_short_of_the_polling_side_s_storage_refuses_the_body_at_its_memory_s
         let refused = serve(
             &charged,
             &shell,
-            OnLoan::plain(&mut end),
+            OnLoan::new(&mut end),
             parts(),
             &mut exact,
             fixed,
@@ -1604,7 +1598,7 @@ fn the_silent_transport_holds_the_reserve_to_the_ring_of_the_port_it_stands_in_f
         let pool = Err((Stage::Driver, pool));
 
         end.set_ring(16);
-        let over_link = OnLoan::plain(&mut end);
+        let over_link = OnLoan::new(&mut end);
         let refused = serve(
             &charged,
             &shell,
@@ -1620,7 +1614,7 @@ fn the_silent_transport_holds_the_reserve_to_the_ring_of_the_port_it_stands_in_f
         let refused = serve(
             &charged,
             &shell,
-            OnLoan::plain(&mut silent),
+            OnLoan::new(&mut silent),
             parts(),
             &mut budget,
             fixed,
@@ -1635,7 +1629,7 @@ fn the_silent_transport_holds_the_reserve_to_the_ring_of_the_port_it_stands_in_f
         let served = serve(
             &charged,
             &shell,
-            OnLoan::plain(&mut silent),
+            OnLoan::new(&mut silent),
             parts(),
             &mut budget,
             fixed,
@@ -3789,9 +3783,9 @@ fn an_acknowledged_invalidate_fences_version_zero_and_its_interval_and_two_early
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// An invalidate whose one INVALIDATE met an uncertain post is not offered again. The driver's transport hands the frame to the link, reports no frame taken and sets the frame aside, as the port's burst does with a post its device may have taken. The owner gets that one frame and answers it, so the ticket reads `Acknowledged` with one INVALIDATE on the link and no late result: one ticket, one purge at the owner.
+/// An invalidate whose one INVALIDATE met an uncertain post is not offered again. The driver's transport hands the frame to the link, counts it in the prefix it returns and sets the frame aside, as the port's burst does with a post its device may have taken. The owner gets that one frame and answers it, so the ticket reads `Acknowledged` with one INVALIDATE on the link and no late result: one ticket, one purge at the owner.
 ///
-/// The case rejects a runtime that passes the transport's count of zero on to the engine, which reads the frame as not sent and offers the invalidate again under a new request number: the owner then gets two INVALIDATE frames for one ticket.
+/// The case rejects a loan that hands the engine a count without the frame its transport set aside: the engine reads the frame as not sent and offers the invalidate again under a new request number, and the owner then gets two INVALIDATE frames for one ticket.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3986,9 +3980,9 @@ fn two_invalidates_meet_a_frame_set_aside(gate: &Gate, handle: &Handle) {
     );
 }
 
-/// A SEND REPORTS WHAT THE DEVICE MAY HOLD, for the send behind a frame set aside: two invalidates of two keys start in one turn, and the transport answers the first INVALIDATE it is offered with an uncertain post and refuses the second while that frame stands set aside. The loan reports the first taken and the second refused: the turn's reclaim settles the frame, a later turn offers the second again, and each ticket reads `Acknowledged` behind one INVALIDATE on the link.
+/// A SEND REPORTS WHAT THE DEVICE MAY HOLD, for the send behind a frame set aside: two invalidates of two keys start in one turn, and the transport answers the first INVALIDATE it is offered with an uncertain post and refuses the second while that frame stands set aside. The loan hands the driver the first as taken and the second as refused: the turn's reclaim settles the frame, a later turn offers the second again, and each ticket reads `Acknowledged` behind one INVALIDATE on the link.
 ///
-/// The case rejects a loan that reads a refused send as the one that set its frame aside and reports it taken: the second INVALIDATE then reaches no link, and its ticket ends at its deadline.
+/// The case rejects a loan that hands the driver a refused send as a taken one: the second INVALIDATE then reaches no link, and its ticket ends at its deadline.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4167,7 +4161,7 @@ impl<'a> Datagrams<'a> for Counting<'_> {
 fn a_loan_makes_one_reclaim_behind_a_turn_whatever_the_count_of_polls_that_asked() {
     let reclaims = std::cell::Cell::new(0);
     let mut counting = Counting(&reclaims);
-    let loan = OnLoan::plain(&mut counting);
+    let loan = OnLoan::new(&mut counting);
     loan.reclaim_owed();
     assert_eq!(reclaims.get(), 0, "no poll asked");
     let mut polled = &loan;
