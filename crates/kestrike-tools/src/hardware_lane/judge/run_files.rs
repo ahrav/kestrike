@@ -31,7 +31,9 @@
 //! `exit`: a role started twice under one episode, which a sweep refuses and the lane's `run` does
 //! not, leaves both runs' events in the log, and each run's receipt has a defect where the other
 //! run ended the case with another status, while a second event of the same status keeps the
-//! credit. The log must also hold the event the receipt's case records under `end`, so an exit
+//! credit of a receipt judged alone; in a judgment of several receipts such an event is another
+//! attempt of the case, which the last paragraph refuses. The log must also hold the event the
+//! receipt's case records under `end`, so an exit
 //! event of another run of the role does not stand for the receipt's own: a receipt whose `end` is
 //! null, as a role with no observer directory writes it, has a defect beside any log. The reads
 //! hold a receipt's exit events to the log and its transcripts to the receipt.
@@ -89,18 +91,26 @@
 //! append to one log, and their receipts can stand under one artifacts directory, as one sweep
 //! lays them, or under more, each beside a log that holds the run's events, as roles that ran on
 //! two hosts can be handed over. The reads therefore compare no directory and no log's identity.
-//! In one judgment, the log each receipt is held to must hold the exit event of every recorded
-//! case of every receipt of the judgment, equal in every member, and not of its own receipt
-//! alone: [`Judgment::apart`] gives a reason for each receipt whose log lacks one. A receipt whose
-//! own files leave a defect takes no part. Receipts under one directory read one log, which holds
-//! each one's own exit events by the reads above, so a receipt alone and a set under one directory
-//! are judged by those reads alone. An owner's receipt of one run and a client's of another, each
-//! whole beside its own run's log under one episode name, are not credited together: each log
-//! holds the other role's exit event of its own run, at another reading of the clock, and not the
-//! event the other receipt records. A rerun under the first run's episode whose roles append to
-//! the first run's log is not told apart; nor is a log written or joined by hand; and a receipt
-//! handed over beside a copy of the log that does not hold another role's exit event, as a copy
-//! cut ahead of it or kept to its own role's lines, is refused, though its run was whole.
+//! In a judgment of two receipts or more, [`Judgment::apart`] gives a reason for each receipt
+//! whose own files leave no defect and that fails one of three checks. Each exit event it records
+//! must hold a host and a reading of the monotonic clock, which the lane's observer writes into
+//! every event: two runs of the same course differ in nothing else that the reads compare. The
+//! log it is held to must hold the exit event of every recorded case of every such receipt, equal
+//! in every member, and not of its own receipt alone. And that log must hold no other exit event
+//! of the episode, profile, role and case of a recorded one that does not equal it, as another
+//! attempt of the case leaves one. A receipt whose own files leave a defect takes no part.
+//! Receipts under one directory read one log, which holds each one's own exit events by the reads
+//! above, so a set under one directory is judged by those reads alone where that log holds one
+//! attempt and does not change between the reads, as a receipt alone always is. An owner's
+//! receipt of one run and a client's of another, each whole beside its own run's log under one
+//! episode name, are not credited together: each log holds the other role's exit event of its own
+//! run, at another reading of the clock, and not the event the other receipt records. A rerun
+//! under the first run's episode whose roles append to the first run's log is not told apart
+//! where the other attempt left no exit event of the judged role and case; a whole pair whose log
+//! later took another attempt is refused; nor is a log written or joined by hand told apart; and
+//! a receipt handed over beside a copy of the log that does not hold another role's exit event,
+//! as a copy cut ahead of it or kept to its own role's lines, is refused, though its run was
+//! whole.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -264,9 +274,9 @@ impl Whole {
     /// The receipt of the role `role` whose recorded cases `cases` left no defect beside the log
     /// that gave `events`.
     fn of(role: Text, cases: &[Value], events: Events) -> Self {
-        let ends = cases.iter().filter_map(|case| {
-            let id = shape::string(member(case, "id")).ok()?;
-            Some((id.clone(), member(case, "end").clone()))
+        let ends = cases.iter().map(|case| {
+            let (id, end) = (member(case, "id"), member(case, "end"));
+            (str_of(id), end.clone())
         });
         let own = events.exits.into_iter().map(|(_, event)| event);
         Self {
@@ -281,48 +291,123 @@ impl Whole {
 impl Judgment {
     /// `apart` returns the reasons the receipts of this judgment whose own files left no defect are
     /// not receipts of one run, and none where they are, but for a whole run handed over as the
-    /// third limit below states it. The log each such receipt was held to must hold the exit event
-    /// of every recorded case of every such receipt, equal in every member by Python's `==`, and
-    /// not of its own receipt alone. A receipt whose log lacks one has one reason, which names its
-    /// role, its log, and the role and the case of the first event the log lacks. The receipts are
-    /// taken in the order of their roles' names, for the reasons and for the first event alike, and
-    /// a receipt's cases in the receipt's order. So for one set of receipts whose files left no
-    /// defect, the reasons do not depend on the order in which the receipts were read. Which
-    /// receipts are in that set can depend on it: a pair of transcripts that two receipts of one
-    /// directory claim is decided by the reading order, as [`defect`] states, and the receipt read
-    /// second has the defect. Two receipts of one role, of which the pass ahead of these reads
-    /// leaves none, keep the order they were read in.
+    /// limits below state it. Fewer than two such receipts give no reason. Each of two or more
+    /// has at most one reason, the first of three:
+    ///
+    /// 1. A case of its own whose recorded exit event holds no text `host` or no `monotonic_ns`
+    ///    that is an integer of the observer's 64 unsigned bits. The lane's observer writes both
+    ///    into every event, and two runs of the same course differ in nothing else that these
+    ///    reads compare, so an event without them ties its receipt to no run. The check asks that
+    ///    the two members stand and does not show that the lane wrote them.
+    /// 2. A recorded exit event of any such receipt that the log this receipt was held to does not
+    ///    hold, equal in every member by Python's `==`: the log must hold the exit event of every
+    ///    recorded case of every such receipt, and not of its own receipt alone.
+    /// 3. A recorded exit event of any such receipt beside which that log holds another exit event
+    ///    of the same `episode`, `profile`, `role` and `case` that does not equal it: the log holds
+    ///    more than one attempt of that case, and the receipts may be of two. Events that equal the
+    ///    recorded one, as a repeated line does, are no second attempt.
+    ///
+    /// A reason names its receipt's role and, by its kind, the case, or the log with the role and
+    /// the case of the first event the log lacks or holds twice. The receipts are taken in the
+    /// order of their roles' names, for the reasons and for the first event alike, and a receipt's
+    /// cases in the receipt's order. So for one set of receipts whose files left no defect, the
+    /// reasons do not depend on the order in which the receipts were read. Which receipts are in
+    /// that set can depend on it: a pair of transcripts that two receipts of one directory claim
+    /// is decided by the reading order, as [`defect`] states, and the receipt read second has the
+    /// defect. Two receipts of one role, of which the pass ahead of these reads leaves none, keep
+    /// the order they were read in.
     ///
     /// No directory and no log's identity is compared. Receipts under one directory read one log,
     /// which holds each one's own exit events by [`defect`], and receipts under two directories
-    /// are of one run where each log holds the run's events. A rerun under the first run's episode
-    /// whose roles append to the first run's log is not told apart; nor is a log written or joined
-    /// by hand; and a receipt handed over beside a copy of the log that does not hold another
-    /// role's exit event, as a copy cut ahead of it or kept to its own role's lines, is refused,
-    /// though its run was whole.
+    /// are of one run where each log holds the run's events. Each receipt reads its log on its
+    /// own and under no lock, so a log that changes between two reads can give a reason. A rerun
+    /// under the first run's episode whose roles append to the first run's log is not told apart
+    /// where the other attempt left no exit event of the judged role and case; a whole pair whose
+    /// log later took another attempt is refused; nor is a log written or joined by hand told
+    /// apart; and a receipt handed over beside a copy of the log that does not hold another role's
+    /// exit event, as a copy cut ahead of it or kept to its own role's lines, is refused, though
+    /// its run was whole.
     pub(super) fn apart(&self) -> Vec<Text> {
         let mut whole: Vec<&Whole> = self.whole.iter().collect();
+        if whole.len() < 2 {
+            return Vec::new();
+        }
         whole.sort_by(|one, other| one.role.cmp(&other.role));
-        let lacked = |held: &Whole| {
-            let holds = |end: &Value| held.exits.iter().any(|event| equal(event, end));
-            let mut recorded = whole.iter().flat_map(|other| {
+        let recorded = || {
+            whole.iter().flat_map(|other| {
                 let ends = other.ends.iter();
                 ends.map(move |(case, end)| (&other.role, case, end))
-            });
-            let (role, case, _) = recorded.find(|(_, _, end)| !holds(end))?;
+            })
+        };
+        let reason = |held: &Whole| {
+            if let Some((case, _)) = held.ends.iter().find(|(_, end)| !stamped(end)) {
+                return Some(text!(
+                    case,
+                    " records an exit event with no host or no clock reading of its run"
+                ));
+            }
+            let log = &held.log;
+            let holds = |end: &Value| held.exits.iter().any(|event| equal(event, end));
+            if let Some((role, case, _)) = recorded().find(|(_, _, end)| !holds(end)) {
+                return Some(text!(
+                    "the observer's log ",
+                    log,
+                    " does not hold the exit event the receipt of role ",
+                    role,
+                    " records for ",
+                    case
+                ));
+            }
+            let twice = |end: &Value| {
+                let exits = held.exits.iter();
+                exits
+                    .filter(|event| attempt(event, end))
+                    .any(|event| !equal(event, end))
+            };
+            let (role, case, _) = recorded().find(|(_, _, end)| twice(end))?;
             Some(text!(
-                "role ",
-                &held.role,
-                " uncredited by its run's files: the observer's log ",
-                &held.log,
-                " does not hold the exit event the receipt of role ",
+                "the observer's log ",
+                log,
+                " holds more than one attempt: an exit event of role ",
                 role,
-                " records for ",
-                case
+                " for ",
+                case,
+                " other than the one its receipt records"
             ))
         };
-        whole.iter().filter_map(|held| lacked(held)).collect()
+        let reasons = whole.iter().filter_map(|held| {
+            let reason = reason(held)?;
+            let role = &held.role;
+            Some(text!(
+                "role ",
+                role,
+                " uncredited by its run's files: ",
+                reason
+            ))
+        });
+        reasons.collect()
     }
+}
+
+/// Whether the exit event `end` holds the two members by which the lane's observer stamps an event
+/// with its run's host and clock: a text `host`, and a `monotonic_ns` that is an integer of 64
+/// unsigned bits.
+fn stamped(end: &Value) -> bool {
+    let reading = match member(end, "monotonic_ns") {
+        Value::Integer(reading) => {
+            Integer::from(0_u64) <= *reading && *reading <= Integer::from(u64::MAX)
+        }
+        _ => false,
+    };
+    reading && matches!(member(end, "host"), Value::String(_))
+}
+
+/// Whether `event` carries the `episode`, `profile`, `role` and `case` of the exit event `end`, the
+/// four members by which an exit event names the case it ends.
+fn attempt(event: &Value, end: &Value) -> bool {
+    let named = ["episode", "profile", "role", "case"];
+    let same = |key: &&str| equal(member(event, key), member(end, key));
+    named.iter().all(same)
 }
 
 /// What the cases of one receipt are held to: the run directory with its identity, the role the

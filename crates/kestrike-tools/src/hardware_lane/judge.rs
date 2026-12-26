@@ -267,18 +267,23 @@ const OPTIONS: [Opt; 5] = [
 /// records under `start`, or the case's two observations of the released record, one of each name
 /// with the recorded digest, the selection behind that start event and ahead of the release and
 /// both ahead of that exit event, or transcripts of the case that do not print the line of each
-/// of the two observations once with the recorded digest. Behind the reads of every receipt, the
-/// receipts whose files left no defect are held to one run: the log beside each must hold the
-/// exit event of every recorded case of every such receipt, equal in every member, and a receipt
-/// whose log lacks one has one more reason, which names its role, its log and the role and the
-/// case of the first event the log lacks. Those reasons come in the order of the roles' names,
-/// whatever the order of the receipt paths. No directory and no log's identity is compared, so
-/// the receipts of one run credit under one artifacts directory and under two, each with the
-/// run's log beside it. A rerun under the first run's episode whose roles append to the first
-/// run's log is not told apart; nor is a log written or joined by hand; and a receipt handed over
-/// beside a copy of the log that does not hold another role's exit event, as a copy cut ahead of
-/// it or kept to its own role's lines, is refused, though its run was whole. A profile that the
-/// receipts' own values leave uncredited keeps the reasons of [`judge_profile`] alone.
+/// of the two observations once with the recorded digest. Behind the reads of every receipt, two
+/// or more receipts whose files left no defect are held to one run, and each has at most one
+/// more reason, which names its role: a case of its own whose recorded exit event holds no text
+/// `host` or no integer `monotonic_ns`, which the lane's observer writes into every event; a log
+/// beside it that does not hold the exit event of a recorded case of one of those receipts, equal
+/// in every member, by that event's role and case; or a log beside it that holds, for the
+/// episode, profile, role and case of such a recorded event, another exit event that does not
+/// equal it, as another attempt of the case leaves one. Those reasons come in the order of the
+/// roles' names, whatever the order of the receipt paths. No directory and no log's identity is
+/// compared, so the receipts of one run credit under one artifacts directory and under two, each
+/// with the run's log beside it. A rerun under the first run's episode whose roles append to the
+/// first run's log is not told apart where the other attempt left no exit event of the judged
+/// role and case; a whole pair whose log later took another attempt is refused; nor is a log
+/// written or joined by hand told apart; and a receipt handed over beside a copy of the log that
+/// does not hold another role's exit event, as a copy cut ahead of it or kept to its own role's
+/// lines, is refused, though its run was whole. A profile that the receipts' own values leave
+/// uncredited keeps the reasons of [`judge_profile`] alone.
 ///
 /// `judge` writes one line to `out` and returns the corresponding exit code:
 /// `<profile>: credited on platform row <row>` and 0, with the platform row the first receipt's
