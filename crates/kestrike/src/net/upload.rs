@@ -228,7 +228,7 @@ pub struct Upload {
     cursor: Option<u32>,
     due: bool,
     handed: bool,
-    /// Control frames the upload staged since admission or its latest prepare, READY, ACK, full receipt or cancel, less those the transport left untaken, the first send included; 64 bits wide, so it passes any `u32` resend budget without wrapping.
+    /// Control frames the upload staged since admission or its latest prepare, READY, ACK, full receipt or cancel, less those the transport left untaken, the first send included; a READY or an ACK that crosses the CANCEL of a give-up leaves the count. 64 bits wide, so it passes any `u32` resend budget without wrapping.
     sends: u64,
     retry_us: u64,
     deadline_us: u64,
@@ -1134,6 +1134,8 @@ impl<'a> UploadCore<'a> {
         };
         let retry_us = self.config.retry_us;
         let settled = !upload.undecided();
+        // The CANCEL of a give-up keeps its ladder through a reply that is no terminal: whether it is due, its retry time and its count of sends.
+        let ladder = (upload.gave_up).then_some((upload.due, upload.retry_us, upload.sends));
         let mut refused = false;
         match (header.kind, upload.phase) {
             _ if settled && !matches!(header.kind, Kind::PutResult | Kind::PutError) => {
@@ -1237,8 +1239,11 @@ impl<'a> UploadCore<'a> {
                 || upload.fits(header),
             "READY, ACK and RESULT act only on the prepared shape"
         );
+        if let Some(kept) = ladder.filter(|_| upload.undecided()) {
+            (upload.due, upload.retry_us, upload.sends) = kept;
+        }
         self.timers.set(usize::from(id.slot()), upload.timer());
-        // A reply that crosses a sent PUT CANCEL makes the CANCEL due again.
+        // A reply that crosses a caller's sent PUT CANCEL makes the CANCEL due again.
         if upload.due {
             self.marked.set(id.slot());
         }
