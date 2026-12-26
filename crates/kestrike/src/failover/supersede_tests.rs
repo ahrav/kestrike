@@ -1993,7 +1993,8 @@ fn displaced(store: &Shared, next: Successor) -> [Result<VolumeState, ReconcileE
             true => {
                 let trigger = Trigger::Attachment(Mismatch::Duplicate);
                 let target = Target::of(&named);
-                let request = Retirement::new(next.volume, Role::Spare, target, trigger).unwrap();
+                let request =
+                    Retirement::new(shard(), next.volume, Role::Spare, target, trigger).unwrap();
                 step.retire_spare(shard(), &request)
             }
         };
@@ -2221,6 +2222,75 @@ fn a_rerun_over_an_enrolled_volume_record_that_names_its_own_shard_returns_the_a
         [Ok(VolumeState::Retired); 2],
         "once displaced, the enrolled volume whose record names the step's shard retires under either entry"
     );
+}
+
+#[test]
+fn a_rerun_over_an_attached_volume_record_that_names_no_shard_refuses_until_the_operator_s_naming()
+{
+    use crate::failover::evidence::Pair;
+    use crate::failover::identity::Exhid;
+    use crate::failover::reconcile::OperatorRelease;
+    use crate::host::duties::tests::rewrite;
+    for enrolled in [false, true] {
+        let read = populated(Reach::Attached);
+        let next = successor("vol-0c");
+        let store = crashed_before_the_creation(read, next);
+        let at = Key::Volume(next.volume);
+        let unnamed = crate::failover::reconcile_tests::unnamed(next.volume, next.layout);
+        client(&store).create(at, unnamed).unwrap();
+        reconciler(&store)
+            .record_attach(next.volume, next.host, next.era)
+            .unwrap();
+        if enrolled {
+            let bounds =
+                crate::storage::gate_fixture::bounds_of(crate::storage::gate_fixture::limits());
+            rewrite::<VolumeRecord>(&store, at, |held| {
+                let key = held.attach_key(next.host).unwrap();
+                let exhid = Exhid::new([0xE1; 16]).unwrap();
+                let pair = Pair { exhid, key };
+                held.enroll(next.host, pair, &bounds).unwrap().unwrap()
+            });
+        }
+        let held = volume_record(&store, next.volume);
+        assert_eq!(
+            (
+                held.shard,
+                held.pairs.len(),
+                attach_era(&store, next.volume)
+            ),
+            (None, usize::from(enrolled), vec![next.era]),
+            "enrolled {enrolled}, premise: the attached record names no shard"
+        );
+        let before = (commits(&store), store.0.borrow().commit_count(&at));
+        assert_eq!(
+            reconciler(&store).supersede(shard(), ended(b"incarn-9"), next),
+            Err(ReconcileError::Conflict),
+            "enrolled {enrolled}: the rerun returns no attach witness over a record that names no shard"
+        );
+        assert_eq!(
+            (commits(&store), store.0.borrow().commit_count(&at)),
+            before,
+            "enrolled {enrolled}: the refusal writes neither record"
+        );
+        assert_eq!(
+            volume_record(&store, next.volume),
+            held,
+            "enrolled {enrolled}"
+        );
+        reconciler(&store)
+            .name_active(&OperatorRelease::diagnosed(), shard(), next.volume)
+            .unwrap();
+        let rerun = reconciler(&store).supersede(shard(), ended(b"incarn-9"), next);
+        assert_started(&rerun, next);
+        assert_eq!(
+            volume_record(&store, next.volume),
+            VolumeRecord {
+                shard: Some(shard()),
+                ..held
+            },
+            "enrolled {enrolled}: behind the naming the rerun returns the witness and writes nothing"
+        );
+    }
 }
 
 #[test]

@@ -4,8 +4,10 @@
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::text::Text;
 
-use super::controls::{NONE, Tree, VEILED, failed_on, row_on, within, without};
+use super::controls::{NONE, Tree, VEILED, VEILED_WHOLE, failed_on, row_on, within, without};
 use super::read::read_text;
+use super::source::{FRONTMATTER, LIFETIME, PREFIXED, RESERVED};
+use super::texts::joined;
 use super::{cut, document, written};
 
 const GUARD: &str = "if !unsettled.retires {";
@@ -139,12 +141,16 @@ fn a_comment_opener_inside_a_literal_leaves_the_code_behind_it_in_the_reading() 
             "fn f() { let a = b\"//\"; if !unsettled.retires { } }\n",
         ),
         (
+            "raw-bytes.rs",
+            "fn f() { let a = br\"//\\\"; if !unsettled.retires { } }\n",
+        ),
+        (
             "character.rs",
-            "fn f() { let a = ['\"', '/', '\\'']; /* \" */ if !unsettled.retires { } }\n",
+            "fn f() { let a = ['\"', '/', '\\'']; if !unsettled.retires { } /* \" */ }\n",
         ),
         (
             "lifetime.rs",
-            "fn f<'a>(a: &'a str) { if !unsettled.retires { } } // '\n",
+            "fn f<'a>(a: &str) { if !unsettled.retires { } } // '\n",
         ),
     ] {
         tree.write(name, text.as_bytes());
@@ -205,6 +211,130 @@ fn a_rust_file_whose_block_comment_never_closes_is_refused_with_the_comment_s_li
     assert_eq!(tree.row(&row_on("open.rs", whole, &within("fn g()"))), NONE);
 }
 
+#[test]
+fn a_rust_file_with_a_lifetime_the_compiler_refuses_is_refused_with_the_lifetime_s_line() {
+    let tree = Tree::new();
+    for (name, text) in [
+        (
+            "emoji.rs",
+            "fn f() {\n    let a = '\u{1f600}; let gate = The_gate_holds;\n}\n",
+        ),
+        (
+            "digit.rs",
+            "fn f() {\n    let a = '0a; let gate = The_gate_holds;\n}\n",
+        ),
+    ] {
+        let refusal = format!("line 2 opens {LIFETIME}");
+        tree.write(name, text.as_bytes());
+        assert_eq!(tree.document(name), Err(refusal.clone()), "{name}");
+        let row = tree.row(&row_on(name, "[]", &within("The_gate_holds")));
+        failed_on(name, row, &[&refusal]);
+    }
+    for (name, text) in [
+        (
+            "emoji-hash.rs",
+            "fn f() {\n    let a = '\u{1f600}#; let gate = The_gate_holds;\n}\n",
+        ),
+        (
+            "prefix.rs",
+            "fn f() {\n    let a = 'a#; let gate = The_gate_holds;\n}\n",
+        ),
+    ] {
+        let refusal = format!("line 2 opens {PREFIXED}");
+        tree.write(name, text.as_bytes());
+        assert_eq!(tree.document(name), Err(refusal.clone()), "{name}");
+        let row = tree.row(&row_on(name, "[]", &within("The_gate_holds")));
+        failed_on(name, row, &[&refusal]);
+    }
+    for (name, text) in [
+        (
+            "guarded.rs",
+            "fn f() {\n    let a = stringify!(#\"The_gate_holds\"); let gate = The_gate_holds;\n}\n",
+        ),
+        (
+            "hashes.rs",
+            "fn f() {\n    let a = stringify!(##\"The_gate_holds\"#); let gate = The_gate_holds;\n}\n",
+        ),
+    ] {
+        let refusal = format!("line 2 opens {RESERVED}");
+        tree.write(name, text.as_bytes());
+        assert_eq!(tree.document(name), Err(refusal.clone()), "{name}");
+        let row = tree.row(&row_on(name, "[]", &within("The_gate_holds")));
+        failed_on(name, row, &[&refusal]);
+    }
+    for (name, text) in [
+        (
+            "emoji-name.rs",
+            "fn f<'\u{2139}>(x: &'\u{2139} u8) -> &'\u{2139} u8 { let gate = The_gate_holds; x }\n",
+        ),
+        (
+            "raw.rs",
+            "fn f<'r#a>(x: &'r#a u8) { let gate = The_gate_holds; }\n",
+        ),
+        (
+            "named.rs",
+            "fn f<'a>(x: &'a str) { let gate = The_gate_holds; }\n",
+        ),
+        (
+            "closed.rs",
+            "fn f() { let a = '\u{1f600}'; let gate = The_gate_holds; }\n",
+        ),
+        (
+            "number.rs",
+            "fn f() { let a = '0'; let gate = The_gate_holds; }\n",
+        ),
+    ] {
+        tree.write(name, text.as_bytes());
+        let row = tree.row(&row_on(name, "[]", &within("The_gate_holds")));
+        assert_eq!(row, NONE, "{name}");
+    }
+}
+
+#[test]
+fn a_rust_file_that_opens_with_a_frontmatter_block_is_refused_with_the_block_s_line() {
+    let tree = Tree::new();
+    for (name, text, line) in [
+        (
+            "block.rs",
+            "---\nlet gate = The_gate_holds;\n---\nfn main() {}\n",
+            1,
+        ),
+        (
+            "marked.rs",
+            "\u{feff}---\nThe_gate_holds\n---\nfn main() {}\n",
+            1,
+        ),
+        (
+            "shebang.rs",
+            "#!/usr/bin/env cargo\n---cargo\nThe_gate_holds = 1\n---\nfn main() {}\n",
+            2,
+        ),
+        (
+            "below.rs",
+            "\n  \n---\nThe_gate_holds\n---\nfn main() {}\n",
+            3,
+        ),
+        (
+            "inset.rs",
+            "\n  ---\nThe_gate_holds\n---\nfn main() {}\n",
+            2,
+        ),
+        ("open.rs", "---\nThe_gate_holds\nfn main() {}\n", 1),
+    ] {
+        let refusal = format!("line {line} opens {FRONTMATTER}");
+        tree.write(name, text.as_bytes());
+        assert_eq!(tree.document(name), Err(refusal.clone()), "{name}");
+        for keys in [within("The_gate_holds"), without("fn main()")] {
+            failed_on(name, tree.row(&row_on(name, "[]", &keys)), &[&refusal]);
+        }
+        let whole = r#"[{"written": true}]"#;
+        let read = tree.row(&row_on(name, whole, &within("The_gate_holds")));
+        assert_eq!(read, NONE, "{name}");
+    }
+    tree.write("later.rs", b"fn main() { let a = 1\n---\n2; }\n");
+    assert_eq!(tree.row(&row_on("later.rs", "[]", &within("---"))), NONE);
+}
+
 /// The table reader refuses the cut `written` behind another cut, in a row over a document of
 /// another suffix than `.rs`, in an entries row and with another value than `true`. The exported
 /// `cut` refuses it on a text.
@@ -246,6 +376,34 @@ fn the_cut_written_stands_first_in_the_region_of_a_row_over_a_rust_file() {
         cut("// a\n", &cuts),
         Err("cut written: the cut opens the region of a row over a `.rs` document".to_owned())
     );
+}
+
+#[test]
+fn the_cut_written_fails_on_an_empty_file_as_every_cut_that_leaves_an_empty_text() {
+    let tree = Tree::new();
+    tree.write("empty.rs", b"");
+    tree.write("blank.rs", b"\n");
+    let whole = r#"[{"written": true}]"#;
+    failed_on(
+        "empty.rs",
+        tree.row(&row_on("empty.rs", whole, &without(GUARD))),
+        &["cut written: the cut leaves an empty text"],
+    );
+    let read = tree.row(&row_on("blank.rs", whole, &without(GUARD)));
+    assert_eq!(read, NONE);
+}
+
+#[test]
+fn a_flat_reading_counts_a_fragment_in_code_and_none_inside_a_literal_s_content() {
+    let tree = Tree::new();
+    let text = "fn f() {\n    g();\n}\nconst T: &str = \"fn f() { g(); }\";\n";
+    tree.write("code.rs", text.as_bytes());
+    let fragment = "fn f() { g(); }";
+    let document = tree.document("code.rs").expect("the file reads");
+    assert_eq!(joined(&document).matches(fragment).count(), 2);
+    let flat = tree.flat("code.rs").expect("the file reads");
+    assert_eq!(flat.count(fragment), 1);
+    assert_eq!(flat.count("const T: &str = \"fn f()"), 1);
 }
 
 /// `written` returns this crate's source reader with its module comment, which `document`
@@ -303,8 +461,20 @@ fn a_mark_inside_a_literal_s_content_alone_holds_no_place_of_a_code_row() {
             "fn f() { let a = stringify!(\"note\"r\"prefix \\\" if !unsettled.retires {\"); }\n",
         ),
         (
-            "guarded.rs",
-            "fn f() { let a = stringify!(#\"if !unsettled.retires {\"); }\n",
+            "hashed.rs",
+            "fn f() { let a = stringify!(# \"if !unsettled.retires {\"); }\n",
+        ),
+        (
+            "cstring.rs",
+            "fn f() { let a = c\"if !unsettled.retires {\"; }\n",
+        ),
+        (
+            "rawbytes.rs",
+            "fn f() { let a = br#\"if !unsettled.retires {\"#; }\n",
+        ),
+        (
+            "rawc.rs",
+            "fn f() { let a = cr\"if !unsettled.retires {\"; }\n",
         ),
     ] {
         tree.write(name, text.as_bytes());
@@ -393,13 +563,16 @@ fn a_mark_that_holds_a_character_of_code_beside_a_literal_s_content_holds_its_pl
         tree.row(&row_on("held.rs", behind, r#", "starts": "é if""#)),
         &["key starts \"é if\": the region is \"é if !unsettled.retires {\\\"\""],
     );
-    assert_eq!(
+    failed_on(
+        "held.rs",
         tree.row(&row_on(
             "held.rs",
             behind,
-            r#", "equals": "é if !unsettled.retires {\"""#
+            r#", "equals": "é if !unsettled.retires {\"""#,
         )),
-        NONE
+        &[&format!(
+            "key equals \"\\u00e9 if !unsettled.retires {{\\\"\": {VEILED_WHOLE}"
+        )],
     );
 }
 
@@ -459,6 +632,7 @@ fn a_shebang_line_and_a_leading_byte_order_mark_are_no_code() {
         ),
         ("quote.rs", "#!/bin/sh \" the-gate-holds".to_owned()),
         ("marked.rs", "\u{feff}#!/bin/sh the-gate-holds".to_owned()),
+        ("bom.rs", "\u{feff}// the-gate-holds".to_owned()),
     ] {
         tree.write(name, format!("{shebang}\n{body}").as_bytes());
         let blanks = " ".repeat(shebang.chars().count());
@@ -569,4 +743,23 @@ fn a_member_cut_refuses_a_region_that_holds_a_literal_s_content() {
     );
     let whole = format!(r#"[{{"written": true}}, {cuts}]"#);
     assert_eq!(tree.row(&row_on("record.rs", &whole, &within(GUARD))), NONE);
+}
+
+#[test]
+fn a_cells_cut_takes_no_decision_row_from_inside_a_literal_s_content() {
+    let tree = Tree::new();
+    let text = "const TABLE: &str = \"\n| `one` | a | b | c | d\"; const The_gate_holds: u8 = 1;\n";
+    tree.write("table.rs", text.as_bytes());
+    let cell = r#"[{"cells": "one", "cell": 4}]"#;
+    failed_on(
+        "table.rs",
+        tree.row(&row_on("table.rs", cell, &within("The_gate_holds"))),
+        &["cut cells \"one\" cell 4: 0 decision rows lead with it"],
+    );
+    let written = r#"[{"written": true}, {"cells": "one", "cell": 4}]"#;
+    let read = tree.row(&row_on("table.rs", written, &within("The_gate_holds")));
+    assert_eq!(read, NONE);
+    tree.write("code.rs", b"| `one` | a | b | c | \"d\" The_gate_holds\n");
+    let read = tree.row(&row_on("code.rs", cell, &within("The_gate_holds")));
+    assert_eq!(read, NONE);
 }

@@ -435,11 +435,11 @@ impl Approved<'_> {
     /// carries the executable's descriptor in place of the hook.
     pub(crate) fn carried(&self) -> crate::sys::Passed {
         let libraries = self.archive.library_path();
-        let mut command = crate::sys::Passed::from(loader::command(
+        let mut command = loader::command(
             self.program.path(),
             Some(libraries.as_os_str()),
             std::env::vars_os(),
-        ));
+        );
         self.program.carry(&mut command);
         command
     }

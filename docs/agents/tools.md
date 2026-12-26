@@ -693,7 +693,10 @@ and the library `crates/kestrike-tools/src/verus/` is the one implementation of 
 The Kani judge's script and its self-test left the tree with the change
 that made the tool `judge-kani` the one implementation of the Kani judge.
 
-The `quint` lane runs `bash scripts/tool.sh quint-check`. The Rust runner selects all 46
+The `quint` lane runs `bash scripts/tool.sh quint-check`. Ahead of its first case the runner
+holds the program behind `--quint` and the `java` on `PATH` to the versions that
+`verification/quint/expected.json` declares, as [the Quint guide](../../quint/README.md) states.
+The Rust runner selects all 46
 families through `RUN_TABLE` and preserves the declaration order. The `cases` word prints one
 JSON array in that order with case fields, input texts and the projection module for each join
 projection. `cases --fields` prints every case from its declaration alone, with empty `inputs` and a
@@ -731,10 +734,15 @@ run's last state, an added run of the same recipe carries it:
 `watermark-run-refused-drop-keeps-the-adopted-floor` runs the recipe of
 `watermark-run-drop-refused-behind-another-writers-fifth-version`, and
 `crates/kestrike-tools/src/quint_check/watermark.rs` builds its outcome from the recorded run's
-outcome and the terms on the floor, the log's floor and the observation. A change of what the
+outcome and the terms on the floor, the log's floor, the observation and `obs`. A change of what the
 refused drop leaves behind goes to the added run. The family's test file holds each added
-watermark case to the SHA-256 of the input texts its verdict was read on, and passes over the
-model's digest while the model's blob differs from the recorded one, as `compare` does.
+watermark case to a recorded case of the family, which its row of the test's table names. The
+two share their argv, and the added case's fields are the recorded case's apart from its name,
+its `mutations`, `extra` and `recipe`, its `BOUND` setting, which is the recipe's length, and its
+`trace`, which for a violation is that length plus one. The row holds three SHA-256 digests: of
+the model's text behind the case's mutations, of `case.qnt`, which carries `BOUND`, `extra` and
+the recipe, and of the mutations. The test passes over the model's digest while the model's blob
+differs from the recorded one, as `compare` does.
 
 `control` of `crates/kestrike-tools/src/quint_check/recorded_tests.rs` compares the recordings of the
 families that hold one case row and one input row a case, `coverage_recorded.json` and
@@ -913,8 +921,11 @@ that the traces differ and ahead of its first install: a signal recorded by then
 the writer exits with 128 plus the signal's number, and a run past that read publishes every trace or
 exits 1 by its own error. A start whose child the kernel holds past the SIGKILL is reported ten seconds
 later as a start that stayed out. Each start carries a permit that one read takes. The writer reads it
-as it cuts the start: where that read takes the permit, a child that the start forks later ends at its
-permit, ahead of its search, and the writer reports `its permit is taken, so it starts no Quint`.
+as it cuts the start: where that read takes the permit, a child that the start forks later starts no
+Quint. Such a child ends at its permit or at its id report, ahead of its search, or the cut's SIGKILL
+ends it first. Where its read took the permit, the writer reports `the start stayed out behind its cut;
+its permit is taken, so it starts no Quint` for a start that stayed out and for a child that ended at its
+permit, behind the signal it took or the limit, and a stopped group for a child that the cut ended.
 With `--timeout 0` each job stays in
 the writer's process group and the writer keeps the signals' dispositions, so the caller that owns the
 deadline stops the jobs with a signal to the writer's group.
@@ -1007,7 +1018,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/measure_composed/member.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/input.rs` | The member `composition` of a composed workload file, `split` in both: the file's last member, whose text runs from the comma ahead of its key through its closing brace; exactly the four members `retired_units` (an integer from 1 to 4294967295), `invalidate_share` and `replace_share` (each a decimal from 0 to below 1 in 0 to 9 digits, the two summing to at most 1) and `attach_budget_bytes` (a power of two from 2^28 to 2^32); and the text with the member cut, which each hands to its crate's workload reader. Both read each file under `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/fixtures/members/` against the list `expected.txt` there, which states for each file `refused` or `taken` with the SHA-256 of the cut text and the four values: `the_split_takes_and_refuses_each_file_of_the_cell_s_members_fixtures_as_their_list_states` of the tool's `member_tests.rs` and `the_split_takes_and_refuses_each_file_of_the_members_fixtures_as_their_list_states` of the cell's `input_tests.rs`. The list holds no refusal's text, so the two word a refusal each in its own way. |
 | `crates/kestrike-tools/src/tools/measure_composed/tape.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/tape.rs` | The two words of a composed tape's open section, in the row form `[offset,"<word>",key,class,version]`: `invalidate` at version 1 and `replace` at version 2 or above, where the tool writes a replace of the row at index `i` at version `i + 2`. `write` of the tool's module writes them in place of gets of loaded keys, and `Taped::read` of the cell's module takes a row of either word in that written form and hands every other row to the cell's tape reader. The header names the SHA-256 of the whole composed file: the tool writes it, and `of_run` of the cell's `measure.rs` holds a run's tape to it. `the_fixture_workload_s_tape_is_the_cell_s_fixture_tape_byte_for_byte` of the tool's `tape_tests.rs` writes `fixtures/tape.jsonl` of the cell's module from `fixtures/workload.json` at seed 34, and the cell's cases read that tape. |
 | `crates/kestrike-tools/src/tools/measure_composed/third.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/file.rs` | The file `cell-composed` of a composed run, form 1, `FORM` in both: the run line's members `attach_budget_bytes`, `form`, `kind`, `low_units`, `reserve_units`, `retired_units`, `run`, `seed` and `workload_sha256`; a phase line's thirteen members `absent`, `elapsed_us`, `ended`, `evicted`, `history`, `issued`, `maintained`, `open`, `phase`, `refused`, `restarted`, `rows` and `writes_failed`; a mutation's row `[intended_us,start_us,end_us,"<word>",key,bytes,"<outcome>"]`; and the last line of a published file, `{"composed_sha256":"<hex>","samples_sha256":"<hex>"}`, the SHA-256 of the bytes ahead of that line and of the run's `cell-samples`. `seal` of the cell's module writes that line, the case `the_digest_line_names_the_bytes_ahead_of_it_and_the_samples_as_the_sealed_golden_file_holds_them` holds it to `fixtures/composed-sealed.jsonl`, and the tool's `command_tests.rs` judges that file. `Lines` of the cell's module writes the file and `Composed::read` of the tool's module reads it. `the_fixture_s_run_writes_the_samples_and_the_composed_text_of_the_golden_files` of the cell's `run_tests.rs` holds a simulated run to `fixtures/composed.jsonl` and `fixtures/samples.jsonl` byte for byte in the head's tree, and to the run line and five phase lines in the start form's tree, and the cases of the tool's `command_tests.rs` judge those two files. |
-| `crates/kestrike-tools/src/tools/measure_judge.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/io2/characterize.rs` | Four refusals that `fio-run` makes before it starts fio, which the characterization of the kind `io2` makes ahead of its state directory's creation, since it reads each exit of `fio-run` other than 0 as a writer whose end is not proven and keeps its mark of an unproven stop. The three of fio's path and of the mount list, which `fio_named` of the second file makes, it makes once more through `fio_of`, behind that directory's making and ahead of its read of fio's program. A `--fio` whose resolution meets an entry on a mount of type proc of `/proc/self/mountinfo`: `guarded` of the Rust module refuses it by `walked` over the devices of `mount_devices`, and `fio_named` of the second file refuses `KESTRIKE_CELL_FIO` by `through_procfs` over the devices of `procfs_devices`. A mount list that cannot be read: `mounted_procfs` of the Rust module refuses where it cannot open the list, and `fio_listed` of the second file, which `fio_named` hands its read of the list, refuses `KESTRIKE_CELL_FIO` for a read that fails. A mount list of more than 1 MiB, and one that is no regular file: `listed` of the Rust module reads the list through `input::bounded` at `MOUNTS_MAX_BYTES` and refuses a longer one, and `fio_named_by` of the second file reads the list through the cell's `regular`, a reader of regular files with no link followed at the name and the same bound of 1 MiB, by the length the file states at its open and by the bytes the read returns, so `fio_listed` refuses `KESTRIKE_CELL_FIO` for a longer list and for an entry of another type. The Rust module also refuses a list it reads from a file off the procfs at `/proc`, a list of another form than the kernel writes and an entry on a device that no row names, and the second file reads on at all three. A workload whose `rates.miss_share` is 0: `fit` of `crates/kestrike-tools/src/measure/fio.rs`, which `fitted` of the Rust module reaches through `job_file`, refuses a share whose numerator is 0, and `misses_admitted` of the second file refuses a share whose digits are all zeros. No test holds the pair: the cases of `crates/kestrike/src/storage/device/spdk/hardware_tests/io2/characterize_tests.rs` hold the second file's side alone. |
+| `crates/kestrike-tools/src/tools/measure_judge.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/io2/characterize.rs` | Four refusals that `fio-run` makes before it starts fio, which the characterization of the kind `io2` makes ahead of its state directory's creation, since it reads each exit of `fio-run` other than 0 as a writer whose end is not proven and keeps its mark of an unproven stop. The three of fio's path and of the mount list, which `fio_named` of the second file makes, it makes once more through `fio_of`, behind that directory's making and ahead of its read of fio's program. A `--fio` whose resolution meets an entry on a mount of type proc of `/proc/self/mountinfo`: `guarded` of the Rust module refuses it by `walked` over the devices of `mount_devices`, and `fio_named` of the second file refuses `KESTRIKE_CELL_FIO` by `through_procfs` over the devices of `procfs_devices`. A mount list that cannot be read: `mounted_procfs` of the Rust module refuses where it cannot open the list, and `fio_listed` of the second file, which `fio_named` hands its read of the list, refuses `KESTRIKE_CELL_FIO` for a read that fails. A mount list of more than 1 MiB: `listed` of the Rust module reads the list through `input::bounded` at `MOUNTS_MAX_BYTES` and refuses a longer one, and `fio_named_by` of the second file reads the list through the cell's `regular`, a reader of regular files with no link followed at the name and the same bound of 1 MiB, by the length the file states at its open and by the bytes the read returns, so `fio_listed` refuses `KESTRIKE_CELL_FIO` for a longer list. The second file alone checks whether the mount list is a regular file: `regular` refuses an entry of another type, so `fio_listed` refuses `KESTRIKE_CELL_FIO` for it, while the Rust module's reader of the list asks nothing of the file's type: beside the bound of `listed`, `mounted_procfs` opens the list twice and compares the device of each open with the device of `/proc`. Where either differs, the Rust module refuses the list ahead of any read of it; it also refuses a list whose two reads differ (`read_twice`), a list that fails a check of `mount_devices` (a last line with no newline, a row that `mount_row` refuses, a repeated mount id, or no `proc` row on the device of `/proc`) and an entry on a device that no row names, and the second file, whose `fio_named_by` reads the list once, reads on at all four. A workload whose `rates.miss_share` is 0: `fit` of `crates/kestrike-tools/src/measure/fio.rs`, which `fitted` of the Rust module reaches through `job_file`, refuses a share whose numerator is 0, and `misses_admitted` of the second file refuses a share whose digits are all zeros. No test holds the pair: the cases of `crates/kestrike/src/storage/device/spdk/hardware_tests/io2/characterize_tests.rs` hold the second file's side alone. |
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike-tools/src/measure/fio.rs` | The seconds of a workload's timed sections: `timed_s` of `crates/kestrike-tools/src/tools/measure_raw/run.rs` gives three of `durations.steady_s` and two of `durations.saturation_s`, the `runtime=` values of the job file that `jobs` of the measure module prints, each section behind a stonewall. `the_timed_seconds_are_the_runtimes_of_the_job_file` of `crates/kestrike-tools/src/tools/measure_raw/run_tests.rs` sums the `runtime=` lines of `fio::job_file` for the golden workload. The prefill, the job file's first section, writes the span in blocks of 1 MiB and holds no `runtime=`: `prefill_s` of the tool's `run.rs` counts it by the span, one second for each 4 GiB, rounded up, and `the_prefill_s_seconds_are_one_for_each_four_gib_of_the_span_rounded_up` of the same case file reads that section of `fio::job_file` for the golden workload. |
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike-tools/src/measure/fio.rs` | The fio release the raw judge takes, `fio-3.32`: `RELEASE` in both. `judged` of the measure module holds the `fio version` member of fio's output to it, behind fio's run, and `taken` of `crates/kestrike-tools/src/tools/measure_raw/run.rs` holds the one line the fio program writes for `--version` to it, ahead of fio's writes. `the_release_the_command_takes_is_the_one_the_judge_takes` of `crates/kestrike-tools/src/tools/measure_raw/run_tests.rs` gives the judge an output that states another release and reads the judge's refusal, which names the judge's release, and gives it an output that states the tool's release, which the judge reads past. |
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike-tools/src/measure/judge.rs` | The form of a `MEASURE` line: `render` of the judge's `Line` prints `MEASURE {"target": "<kind>.<name>", "value": V, "low": L, "high": H}` with each number as digits alone or as digits, a point and three or six digits. The raw judge prints a latency target as one value of three decimals in all three places and a rate target as whole numbers, and `measured` of `crates/kestrike-tools/src/tools/measure_raw/record.rs` takes a line of exactly that print in the form of its target. `the_judge_s_own_lines_are_taken_for_the_targets_the_run_names` of `crates/kestrike-tools/src/tools/measure_raw/record_tests.rs` reads `crates/kestrike-tools/tests/measure/raw-measures.txt`, the lines the judge's own cases hold its print to. |
@@ -1731,15 +1742,26 @@ The runner reads `--output` and the jar that `--jar` or `TLA_TOOLS_JAR` names in
 form, with empty and `.` components dropped, so a trailing slash or a `.` component names what the
 other components name. It creates the `--output` directory with
 mode 0700 and, where its parent is missing, makes each missing parent in turn and creates it
-again; each failure names the path whose step failed. With no `--output`, it makes the evidence
+again; each failure names the path whose step failed. A parent that is a regular file, or a link
+loop in a parent's place, fails the first creation, so the run ends with the system's error at the
+output path, `Not a directory` for the file. A dangling link in a parent's place ends the run with
+`File exists` at the link. A name that another process takes with another entry than a directory while
+the runner makes the parents ends the run with `File exists` at that name, or with the error of the
+name's status read where that read fails for another reason than a missing target. A missing parent that ends in `..`,
+the output itself included, ends the run with `No such file or directory` and nothing made.
+With no `--output`, it makes the evidence
 directory under the first parent that takes one, of `TMPDIR`, `TEMP` and `TMP` where set to one
 byte or more, then `/tmp`, `/var/tmp`, `/usr/tmp` and the working directory. It keeps a parent
 spelled `.` as written and reads every other parent by its text: a relative parent is joined to
 the working directory where that directory can be read, empty and `.` components are dropped, and
-each `..` is removed with the component before it, so `absent/../made` names `made`. A parent
+each `..` is removed with the component before it, so `absent/../made` names `made`. A leading
+run of `..` components is dropped behind the root and stays in a relative parent that the runner
+could not join to the working directory, and the last parent is then spelled `.`. A parent
 that refuses the directory's creation passes
 the search to the next; a failed draw of random bytes for the name, and a parent where each of
-10,000 drawn names is taken, end the run at that parent. `quint-check` makes its `--output`
+10,000 drawn names is taken, end the run at that parent. Where every parent refuses, the run
+ends with `No usable temporary directory found in [<parents>]`, the parents in the order asked.
+`quint-check` makes its `--output`
 directory, with the default mode, and its evidence directory under these parents through the same
 functions of `crates/kestrike-tools/src/tla_check/command.rs`. A jar whose lookup fails with `ENOENT`,
 `ENOTDIR`, `EBADF` or `ELOOP`, a jar path that holds a NUL byte, and a jar path that names no
@@ -1780,8 +1802,11 @@ writes the error of each variant other than `Interrupted` and `Stream` behind `t
 standard error and exits 1. Its variants:
 
 - `Io`: a system error whose text names its subject, written as the error's own text; class `OSError`.
-- `IoAt`: a system error of an open, read, write, close or start at a path, written `<path>: <error>`;
-  class `OSError`.
+  The search that every scratch parent refused ends as `Io`.
+- `IoAt`: a system error of an operation at a path, an open, read, write, close, start, status
+  read or directory creation among them,
+  written `<path>: <error>`; class `OSError`. A scratch parent whose drawn names are all taken is
+  `IoAt` at that parent.
 - `Step`: a system error of a step on a Java child (`the pipe of <output>`, `the reader of <output>`,
   `the read of <output>`, `the wait for <output>`, `the wait for java`, `the end of java`), or of
   the draw of random bytes for a temporary evidence name (`the draw of a temporary name`), written
@@ -1804,8 +1829,18 @@ standard error and exits 1. Its variants:
 
 `run`, the command's entry, installs process-wide handlers that record SIGHUP, SIGINT and SIGTERM
 and a SIGXFSZ handler that does nothing, as `process::install_handlers` and
-`stream::catch_file_size_signal` state. It blocks the three signals in the calling thread alone
-while the handlers register, so its caller calls it before it starts another thread. The record
+`stream::catch_file_size_signal` state. The process holds one record, which every entry that
+installs the handlers shares. A signal of the three that the process inherited as
+ignored stays ignored and adds nothing to the record. Each installing call registers a further
+recording action for each signal it handles, and an action stays registered while the process
+lives, so one delivered signal raises `Interrupt::deliveries` by the number of registered
+actions: by two in a process that called `run` twice and no other installing entry. A caller that
+reads each rise of the count as one stop request runs one installing entry in its process.
+`run` blocks the three signals in the calling thread alone
+while the handlers register, so its caller calls it before it starts another thread. `run` then
+unblocks the three in the calling thread, those the caller had blocked included, and they stay
+unblocked after `run` returns: a handled signal that was pending at entry is recorded at the
+unblock and ends the run. The record
 keeps the first signal after `run` returns, and a later `run` in the same process ends at that
 signal.
 
@@ -2436,7 +2471,17 @@ top the tools of [The top a tool reads](#the-top-a-tool-reads) end with exit 2 a
 Each entry lists the index with `git --no-literal-pathspecs ls-files --stage -z --full-name -- :/`,
 which reads the whole index from any directory of the work tree, under a relative `GIT_DIR` or
 `GIT_WORK_TREE`, and expands a sparse index. A listing passes only in Git's order: paths ascend by
-their bytes, a path at stage 0 has one record, and the stages of an unmerged path ascend. A path
+their bytes, a path at stage 0 has one record, and the stages of an unmerged path ascend. A record
+at stage 0 whose path extends by `/` the path of a file, a link or a submodule at stage 0 gives no
+verdict, so a commit's tree that holds a file and a directory of one name has none; an index holds
+such a pair where one of the two paths is unmerged, and that pair passes. A record of a commit
+whose name, relative to the deepest directory listed above it or to the tree's top, holds a `/`
+gives no verdict either: Git lists a record for each directory ahead of that directory's entries,
+so such a record stands for a tree entry whose own name holds a `/`. Behind a real directory of
+that prefix such an entry lists as a path below it, so `record-places pinned` and
+`workload-inputs --commit` ask Git's own lookup of `<commit>:<path>` for each path they take from a
+commit's listing, and give no verdict where it fails or names another object. A listing of more
+than 67,108,864 bytes gives no verdict. A path
 with an empty component, `.` or `..` gives no verdict, and so does a commit's listing whose ids
 have another length than the id the entry named: Git then read the name as a ref or an
 abbreviation. Git sends each regular blob in full. The reader keeps the whole blob for the port
@@ -2576,7 +2621,9 @@ and closes on one line, and it refuses:
   that opens line 1;
 - outside a code span and a fenced block, `<` directly ahead of any character but a blank or a tab:
   an HTML element, whose attributes and hidden content a page does not show, or an address in
-  angle brackets;
+  angle brackets. The closed anchor `<a id="..."></a>` that the runbook index
+  (`docs/runbooks/failover/README.md`) admits at a line's start is such an element, so a
+  runbook that a word table names holds none;
 - outside them, `![`, an image, and `$`, since a page can draw the text between two dollar signs as
   math, a code span between them included;
 - a link whose parentheses hold white space, a control character or the line's end ahead of the
@@ -2594,30 +2641,49 @@ and closes on one line, and it refuses:
   quote, or the mark of a block behind more than three spaces or a tab. So the reader refuses a
   `](` whose `[` stands ahead of such a line, or in another cell of its table's row, since a
   page can show the parentheses of that `](` as text. It takes a line as text of its paragraph
-  where the line stands outside a table, holds at most the quote marks of the line that opens
-  that text with the first mark at the same place, and opens its text with a character other than
-  `>` and `#`, with no list mark ahead of white space and with no line of `=`, `-`, `*` or `_`
-  among blanks and tabs; a line that opens with `#` behind such marks also ends the text of
-  its own `[`. Every other line opens a text of its own, and the reader holds the lines below
+  where the line stands outside a table, holds no quote mark or holds each of its quote marks
+  at the place of the same mark of the line that opens that text, counted from the first, and
+  opens its text with a character other than
+  `>`, with no heading mark (one to six `#` ahead of a blank, a tab or the line's end), with no
+  list mark ahead of white space or at the line's end, with no line of `=` or `-` among blanks
+  and tabs and with no three or more `*` or `_` among them; a line that opens with a heading
+  mark behind such marks also ends the text of
+  its own `[`. A `#` ahead of another character, as in `#tag`, and one or two `*` or `_` are
+  text. Every other line opens a text of its own, and the reader holds the lines below
   it to that line's quote marks. Behind a line with a quote mark whose text, behind its list
-  marks, is empty, opens with `#` or is such a line of `=`, `-`, `*` or `_`, the next line that
-  holds text opens one, since a page ends an empty list item, a heading, a thematic break and
-  a line under a heading with the line. Inside a link's parentheses it also
+  marks and the quote marks among them, is empty, opens with a heading mark or is such a line
+  of `=`, `-`, `*` or `_`, the next line that holds text opens one, since a page ends an empty list item,
+  an empty quote, a heading, a thematic break and a line under a heading with the line. The
+  line below a thematic break that opens its line behind at most three spaces opens a text as
+  the line below a heading does, so a quote behind a list mark there keeps its link. Inside a link's parentheses it also
   refuses a backtick, `<`, `$`, `![` and an unescaped `[`, which a page that shows the
   parentheses reads as the opener of a link behind them. It refuses a `](` whose `]` closes a
-  `[` ahead of a closed link where a later `[` of the paragraph stands behind that link, since a
-  page can read the pair as a link around the closed one. It refuses a link whose parentheses
+  `[` ahead of a closed link where a later `[` of the paragraph stands behind that link and no
+  link closes behind that `[`, since a page can read the pair as a link around the closed one. It refuses a link whose parentheses
   nest more than 32 pairs of parentheses, the deepest at which `cmark-gfm` reads a link, since a
   page then reads the `](` as text and can close a `[` ahead of it as a link. A `](` that closes
   no link is text, which the rules of this list read as any other;
 - a line that opens with `[`, behind indentation, quote marks and list marks, and holds no `]`
   behind it or holds `]:` there: a link reference definition, which a page does not show;
-- in a table, from the line above a delimiter row to the next blank line, a row with more cells than
-  the narrowest delimiter-shaped line since the last blank line or fenced block, and a code span
+- outside a code span and a fenced block, a character reference by its form: an unescaped `&`
+  ahead of 1 to 32 letters and digits, of `#` and 1 to 7 digits or of `#x` and 1 to 6
+  hexadecimal digits, closed by `;`. A page shows the character in the place of a reference it
+  knows; the rule goes by the form and refuses an unknown name as well;
+- outside a code span and a fenced block, an unescaped `[` behind `://`, `www.`, `mailto:` or
+  `xmpp:`, in either ASCII case, with no blank, tab, code span or closed link between, since a
+  page can take the `[` into a bare address behind `://` or `www.` and show the parentheses as
+  text. The reader holds `mailto:` and `xmpp:` to the same rule, where a page reads the link;
+- in a table, from the line above a delimiter row to the next blank line or line of quote marks
+  alone, a row with more cells than the narrowest delimiter-shaped line since the last such line
+  or fenced block, and a code span
   or a link's parentheses over a `|` with no backslash directly ahead of it, since a page splits
   a row into cells ahead of its code spans and its links. A page drops the cells behind those of
   the table's delimiter row; a delimiter-shaped row of an open table can make the reader's limit
-  stricter than the page's;
+  stricter than the page's. A delimiter-shaped line holds, behind its leading blanks, tabs and
+  quote marks, a hyphen among `|`, `:`, blanks, tabs, vertical tabs and form feeds alone, and
+  the whole line holds one of `|`, `:`, a vertical tab and a form feed: a
+  page reads hyphens beside a vertical tab or a form feed as a delimiter row of one column. A
+  vertical tab or a form feed ahead of a row's first `|` counts as a cell, as a page counts it;
 - a fenced block whose info string opens with `mermaid`, `geojson`, `topojson`, `stl` or `math`,
   which a page draws, and a fence whose info string holds `&` or a backslash, which a page decodes
   before it reads the block's language;
@@ -2630,6 +2696,24 @@ and closes on one line, and it refuses:
   block, a closing run at another indent than the block's fence, and a line left of the fence of an
   indented block.
 
+The reader reads no indented code block as code, and it refuses a link on each line that a page
+can read as a line of one. For that it keeps the content column of list items, each of which a
+page holds open as well. An item opens at a list mark with text behind it where a page opens one whatever
+stands above: at a bullet or the number 1, at another number below a line that leaves no
+paragraph open (a blank line, a heading, a thematic break, a fenced block's end) or on a line
+that closes an item, and inside an item that the same line opens. An item closes at a line
+whose text stands left of the item's content, at a line whose opening quote marks differ from
+those of the line above, and at a tab ahead of a line's text. A line can be code where its text
+stands behind a tab, or four or more columns behind the content of its innermost open item, its
+quote marks and its own list marks. Such a line is text where it continues a paragraph: the
+line above holds a paragraph's text and the same opening quote marks, and the line holds no
+list mark and no further quote mark. On every other such line the reader refuses a link, and
+below it a `](` whose `[` stands on it. The rule refuses more than a page shows as code: the
+reader holds no item open behind a line that stands left of it, a lazy line of the item's own
+paragraph included, and none for a list mark with no text, so a paragraph four or more columns
+deep under such an item is refused with its link. A writer sets a literal example in a fenced
+block that opens behind at most three spaces.
+
 A rule can refuse a line that a page shows in full; its writer sets the text in a code span or a
 fenced block. The rule for `$` is such a rule: it refuses every dollar sign outside code and reads
 no math. The comment opener is refused inside code as well, so its writer takes it out.
@@ -2640,7 +2724,14 @@ each character of each comment, line and block, doc comments included, of a lead
 mark and of a shebang line, and each line feed kept. A line that opens the file with `#!` ahead of
 `[` is an inner attribute and code. The reader refuses the document with the line of a carriage
 return that no line feed follows, since a line comment runs through it, and with the line that
-opens a block comment, a string or a character literal that never closes. A document of another
+opens a block comment, a string or a character literal that never closes. It also refuses the
+document with the line of the `---` that opens a frontmatter block, which the compiler reads as
+metadata ahead of the file's first token; an opener behind blanks on its line and a block that
+never closes are refused the same way. It refuses the document with the line of a lifetime
+whose name is no identifier, as one that opens with a digit, and of a lifetime directly ahead
+of `#`: the compiler of edition 2024 refuses both, and a character literal of an emoji that
+never closes reads as the first. It refuses the document with the line of a string directly behind
+one or more `#`, a guarded string, which the same edition reserves. A document of another
 kind is read as its file stands, with `\r\n` and `\r` read as `\n`.
 
 A mark of a word row or an entries row stands at a place that holds: a place with a character
@@ -2656,12 +2747,16 @@ opening quote or at a raw string's `r`, and a mark that ends in code behind a li
 inside a destination, an info string or a literal's content alone holds no place. A mark of white
 space alone holds at every place where it stands, inside those texts included. The keys `in`,
 `count`, `order`, `starts` and `ends` and the cuts `after`, `before`, `after_last`, `line`, `row`,
-`step`, `field` and `section` read the places that hold, and a step, a field and a section end at
-a line whose lead holds; a field's item can end sooner, at a separator line, as its cut states. `out` fails on a mark at any place, and `equals` compares the region's
-text. A row that reads a doc comment or the words of a literal opens its region with the cut
+`step`, `field` and `section` read the places that hold, the cut `cells` holds its row's first
+cell to them, and a step, a field and a section end at
+a line whose lead holds; a field's item can end sooner, at a separator line, as its cut states. `out` fails on a mark at any place. `equals` compares the region's
+text, and it fails on a text region whose characters other than white space all stand inside a
+destination, an info string or a literal's content. A row that reads a doc comment or the words of a literal opens its region with the cut
 `{"written": true}` and reads the file as it stands, where every place holds. A hand case reads
 the text `document` gives, and a Rust file as it stands through `written`; the rule of places is
-the row check's.
+the row check's. A hand case that counts a mark in a document's code counts through `flat`,
+which gives the document with its runs of white space joined and counts the places that hold, so
+a fragment inside a literal's content counts for none.
 
 The cuts, each a JSON object:
 
@@ -2690,17 +2785,27 @@ The cuts, each a JSON object:
   that opens with the text;
   `{"cells": "handoff-due", "cell": 4}`: a cell, from 0, of the five of the decision row whose first
   cell is the id in a code span, the row split at each `|` with no backslash directly ahead of it,
-  where one `|` at the row's start and one at its end close no cell.
+  where one `|` at the row's start and one at its end close no cell. Over a `.md` document the
+  cut gives the cell with one backslash removed from directly ahead of each `|`, as a page reads a
+  table's cell ahead of its inline text: the cell `a \| b` is `a | b` for the keys, inside a code
+  span as well. A backslash ahead of that one stays, so the cell `a \\| b` is `a \| b`. The cuts
+  `row` and `line` and every other region give a row as the file spells it. The cut reads a decision row
+  whose first cell holds a place, so a line inside a literal's content of a `.rs` document is no
+  decision row.
 - `{"member": [...]}`: a path into a JSON document, each step a key, an index (negative from the
   end), `{"id": "GD-5"}` for the one element with that `id`, or `"*"` for every element. The cut
   fails on a region that holds a character of a link's destination, of a fence's info string or of
   a literal's content, since the values it gives carry no places; behind the cut `written` it reads
-  a literal's words.
+  a literal's words. Over a `.md` document the cut also fails on a region that holds a backslash:
+  a parse decodes an escape, and a page shows the escape as the document spells it. The rule
+  goes by the backslash alone, so it also refuses an escape that decodes to the character a page
+  shows.
 - `{"after": m}`, `{"before": m}` and `{"after_last": m}`: the text behind the first place of `m`,
   ahead of it, or behind its last place; `{"flat": true}`: the region joined, a list of texts first
   joined by one blank.
 - `{"written": true}`: first in the region of a word row over a `.rs` document, the file as it
-  stands, its comments and the contents of its literals included, for the cuts behind it.
+  stands, its comments and the contents of its literals included, for the cuts behind it. The
+  cut fails on an empty file, as each cut that leaves an empty text does.
 
 A cut by a step, a field, a section, a row or a line reads one line at a time, so a name that holds a
 line feed opens no line. A heading, field, header row, line, decision row or `{"id": X}` that a cut
@@ -2881,18 +2986,20 @@ in the hold of the directory a nonempty `PEAK_RSS_HOLD` names, waits for it, and
 `ru_maxrss` of the runner's `wait4`: the largest resident set among BINARY and the descendants it waited
 for, so a compiler that a test case starts and waits for reads there. `run` also makes a directory of
 mode 0700 under a fresh name in the temporary directory, `TMPDIR` where it is set and not empty and
-`/tmp` otherwise, taken as an absolute path, and an empty file `own` of mode 0600 in it. It sets both
+`/tmp` otherwise, resolved to its canonical path, so that the path names one directory in the runner and in
+BINARY whatever BINARY's working directory, and an empty file `own` of mode 0600 in it. It sets both
 modes through the made entries, so the caller's umask narrows neither. It gives BINARY the file's path
 in `PEAK_RSS_OWN` and the runner's process ID in `PEAK_RSS_RUNNER`, in place of the values an outer
 runner gave. A BINARY that
 writes its own peak there, as 1 to 19 decimal digits of KiB and a line feed, gets a row of four fields,
-`<basename>\t<exit N | signal N>\t<peak KiB>\t<own peak KiB>`. The test executables of the `kestrike`
+`<basename>\t<exit N>\t<peak KiB>\t<own peak KiB>`. The test executables of the `kestrike`
 crate write it from an exit handler, as the `ru_maxrss` of `getrusage(RUSAGE_SELF)`, which counts no
 child, where the runner is their parent (`crates/kestrike/src/own_peak.rs`); a child that inherits the
 two variables has another parent and writes nothing. The figure is the process's own statement of its
 high-water mark when the handler runs: memory it takes behind the handler shows in the first figure
-alone, and the runner holds no second reading of the process without its children. A BINARY that ends
-without running its exit handlers or that carries no such handler leaves the file empty and gets a row
+alone, and the runner holds no second reading of the process without its children. A BINARY that
+writes nothing there, as one that ends ahead of its exit handlers or that carries no writer does, leaves
+the file empty and gets a row
 of three fields, and a BINARY that a signal ends gets a row of three fields whatever the file holds.
 `run` reads the file through the descriptor it made it with and removes the file and the directory;
 content of another form, or a figure above the wait's, gives a row of three fields behind one line on
@@ -2904,12 +3011,16 @@ stays blocked in the tool, it returns 128 plus the signal's number; where BINARY
 and the record opened and closed, it writes no row and exits 1 with `binary basename is not UTF-8`; and a
 refusal before the start (a tab or a line feed in the basename, SIGCHLD ignored, a hold the kernel
 refuses, a start that fails) or a failed wait exits 1 with no row. A record it cannot write leaves
-BINARY's end as the tool's. `check` prints the verdict on RECORD's largest peak under NAME, a regular
+BINARY's end as the tool's: `run` opens the record behind BINARY's end, creates it where the name is
+free, and writes to a regular file or to the null device alone, so a symbolic link at the record's last
+name and an entry of another type are records it cannot write. `check` prints the verdict on RECORD's largest peak under NAME, a regular
 expression of the subset `crates/kestrike-tools/src/peak_rss/pattern.rs` compiles, and exits 0 within
 BOUND_MIB, 1 above it or on a record it refuses, 2 for a NAME outside that subset and 120 where it cannot
 write the verdict line. `check` reads rows of three fields alone and refuses a record that holds a row of
 four, so it judges the records of the build steps, whose Cargo leaves no own peak. `own` reads rows of
-either form, refuses a row whose own peak is above its third field, and judges the rows NAME matches:
+either form, refuses a row whose own peak is above its third field or stands beside another end than
+`exit N` with N from 0 to 255, and
+judges the rows NAME matches:
 it exits 1 where one of them holds no own peak, and names that row; otherwise it holds the greatest own
 peak to BOUND_MIB and the greatest third field, the tree's largest process, to TREE_BOUND_MIB, prints
 both figures with their bounds on one line, and exits 0 where both stand within and 1 where either is
@@ -3912,20 +4023,24 @@ bash scripts/tool.sh record-places moved
 The tool holds the quotations of `docs/durability-guarantees.md` and `docs/storage-assumptions.md` to
 the files they cite. A record names a path in a code span and words of that path in quotation marks,
 and names once the commit its places were read at. `pinned` reads each quotation where the record's
-head says its citation resolves: a quotation of `docs/DECISIONS.md` or of one of the two records in
+head says its citation resolves: a quotation of `docs/DECISIONS.md` or of the other record in
 the working tree, and each other quotation in the tree of the record's commit, from Git's object
-store with replacement objects and lazy fetches off. `moved` reads every quotation in the working tree
+store with replacement objects and lazy fetches off. `pinned` reads commits of the project's
+history: it lists the tree of each commit a record names, holds the listing to the form and the
+order Git writes, and has Git look each cited path up as well, so a path at which the two name
+different objects has no verdict. `moved` reads every quotation in the working tree
 and reports each one that stands on no line of its path there. A quotation behind its own record's
-path is a fault of both readings. `bash scripts/tool.sh record-places -h` states the
+path is a fault of both readings, the cell word `not stated` aside, which is counted as a cell.
+`bash scripts/tool.sh record-places -h` states the
 form of a record, the report's lines, the exit statuses and what a pass leaves unchecked.
 
 The tool holds the two records and one cited file at a time, each of at most 134,217,728 bytes. A
-path of the working tree names no file where a part of it reads `.git`, in either case, once its
-trailing dots and spaces are taken off. A reading holds for a tree that no other process changes
+path of the working tree names no file where a part of it reads `.git` in letters of either case
+once its trailing dots are taken off. A reading holds for a tree that no other process changes
 while it runs.
 
-The case `record_places::the_checkout_s_two_records_pass_pinned` of the test target `tools`, which
-is compiled on Linux alone, starts
+The case `record_places::the_checkout_s_two_records_pass_pinned`, a case of the test target `tools`
+that is itself compiled on Linux alone, starts
 `pinned` on the checkout, so the `workspace` job's suite, whose checkout holds the full history, fails
 a record whose quotation is absent where the record reads it, once that job's workflow is enabled. Until
 then the case runs where an author or a landing check runs that test target. On a host that is not
@@ -3943,6 +4058,40 @@ word the record quotes outside `docs/DECISIONS.md` and the two records, and run 
 the change's own branch is such a commit once it holds the cited files' change, and it stays in
 `main`'s history where the change lands as a merge commit, as the decision under "Landing" in
 `docs/DECISIONS.md` has it.
+
+Where a record's commit moves from one commit to another, read again each row whose cited line, or
+one of the three lines on either side of it, differs between the two commits.
+`git diff -U3 OLD NEW -- PATH` prints those lines for a cited path: a row is read again where a
+line it quotes stands in a hunk, changed or as context. Both readings compare the quoted words alone
+and read no item around a line, so a quoted line that now stands under an item of another name, and
+two quotations side by side whose lines are no longer consecutive, pass `pinned` and `moved`. This
+step is their check.
+
+## The tool workload-inputs
+
+```sh
+bash scripts/tool.sh workload-inputs verification/measurement/targets/workload-KIND.json
+bash scripts/tool.sh workload-inputs --commit COMMIT verification/measurement/targets/workload-KIND.json
+```
+
+The tool checks each row of a workload file's `inputs`: the SHA-256 of the file at the row's `path`
+against the row's `sha256`. The first form reads the working tree of the checkout it is started
+for. The second reads the workload file and each row's file from the tree of the commit `COMMIT`,
+a full object id, through one listing of that tree and one read of each blob, and reads no file
+of the working tree. It prints nothing and exits 0 where every row holds, prints one line for each
+row whose file holds another digest or is absent and exits 1, and exits 2 with one line on
+standard error for a top that is no directory, a workload file or a row it refuses and a file
+whose read fails. The second form also exits 2 for a listed object that Git states as no blob and
+for a path that Git's own lookup in the commit does not give the listed object for. A usage fault
+exits 2 with the whole usage text on standard error, which states
+the form of a row, the two lines and the bounds.
+
+A seal takes its rows at the commit it is made from, so a seal is checked with `--commit` and that
+commit: a pass of the first form holds for the working tree and shows nothing of a commit. Between
+two seals a change to a file that a row names leaves that row off its file until the rows are
+stated again, and no lane and no hook row starts the tool. The cases
+of `tools::workload_inputs::tests` and of `workload_inputs` in the test target `tools` run it over
+trees and repositories they make, and none runs it over the checkout's own workload files.
 
 ## The tool cargo-config
 
@@ -4133,7 +4282,9 @@ The ends:
   that long; the tool itself forks from no other thread while the pipe stands. Where the start has
   not returned at its 10 seconds, the tool attempts SIGKILL for the child's process group through
   the descriptor, which Linux 6.9 and later take, and for the child alone where that attempt fails
-  and no earlier `KILL` went out; a tool that holds no descriptor sends none. The reading and the
+  and no earlier `KILL` went out. A tool that holds no descriptor at that point, or at the reading
+  that finds the starting thread ended, makes one more attempt to open and check one, and a tool
+  that then holds none sends no signal. The reading and the
   `KILL` are two calls, so a child whose `execve` completes between them takes the `KILL` in its
   first instants.
   A pause of the wait of up to 60 seconds for the start's return that fails cuts the launch as
@@ -4153,6 +4304,8 @@ The ends:
   and exits 125, also beside a recorded signal.
   The thread that forked the command lives until the tool has reaped the command or returns, so a
   parent-death signal the command requests is sent at that point and not at the start's return.
+  A thread that starts the command and ends with no answer is the exception: the kernel sends that
+  signal when the thread ends.
 - Exit 125 for a command whose exit the tool did not read: another waiter reaped it, a state reading
   failed, or the reap found it running. The line names the command and its ID. The same exit stands
   for an end that the tool read and could not write to its end file, a write or a close of the file
@@ -4244,7 +4397,10 @@ Behind the `KILL` the wait takes its passes the same way for up to 10 seconds, a
 reaches that bound behind a pass that failed or found a running member, the tool says so and
 exits 125. The 10 seconds count from a clock reading the tool takes directly behind the clearing,
 behind its `KILL` or the attempt that sent none, and ahead of the line it writes about the
-clearing, so the write of that line runs inside them. Every wait reads the
+clearing, so the tool's wait for that line's writer, up to one second, runs inside them. Where the
+clearing sent no `KILL` and the command runs on to that bound, the tool prints
+`deadline: <command> (<ID>) stays unreaped 10 seconds behind the clearing that sent no KILL`.
+Every wait reads the
 monotonic clock. The tool writes each line from a thread of its own and goes on after one second where
 standard error takes no byte. It ignores SIGXFSZ from its start, so a line written to a standard error
 at its file size limit fails with `EFBIG` and the stop goes on; the command starts with SIGXFSZ at its
@@ -4257,7 +4413,11 @@ state reading ahead of the `TERM` fails, no `TERM` goes out and the wait is skip
 `KILL` goes out behind its own reading, the tool prints
 `deadline: the state of <command> (<ID>) was not read ahead of its TERM: <error>; the group got its KILL and no TERM`,
 makes the wait behind the `KILL`, reaps the command and exits 125, at the limit, at a signal and
-behind a drain. A reading ahead of the `KILL` that fails leaves the `KILL` unsent.
+behind a drain. A reading ahead of the `KILL` that fails leaves the `KILL` unsent. A reading inside
+the wait between the `TERM` and the `KILL` that fails ends that wait. Where the `KILL` then goes out behind
+its own reading, the tool prints
+`deadline: the state of <command> (<ID>) was not read inside the grace behind its TERM: <error>; the group got its KILL`
+and makes the wait behind the `KILL` with its passes. It exits 125 on each of these paths.
 
 Each wait reads the clock ahead of each reading of its state. A wait that ends because its bound
 expired ends behind a reading that began with the bound spent, so a line that names a bound follows
@@ -4287,8 +4447,10 @@ that code. The handler writes the record ahead of its stop of the tool. Each of 
 the two waits of the probe ahead of the start, 10 seconds each, the 60 seconds of the launch, the
 limit, 30 seconds of grace and 10
 seconds of reap, or 30 seconds of drain and 10 seconds behind the drain's `KILL`, and up to one second
-for each line the tool writes outside those waits; a line written between a `KILL` and the wait
-behind it runs inside that wait's 10 seconds. A stop that arrives inside the launch ends the tool inside two waits
+for each line the tool writes outside those waits; the tool's wait for the writer of a line that it
+writes between a `KILL` and the wait
+behind it runs inside that wait's 10 seconds. A wait that runs to its bound ends behind one reading that began with the
+bound spent. The length of that reading, and of a reading that began ahead of the bound and ends behind it, stands outside the sum. A stop that arrives inside the launch ends the tool inside two waits
 of 10 seconds, or inside the 30 seconds of grace and the 10 seconds of reap where the command's
 program had started, and with `--end FILE` inside a further wait, for the write and the close of the
 file or for its close alone. The
@@ -4313,7 +4475,8 @@ with a member under another user ID. A `/proc` that refuses a member's record to
 pass, the waits run to their bounds, 30 seconds behind the `TERM` (behind the cut for a child that
 a cut launch hands back) and 10 seconds behind the `KILL`, and the tool exits 125: by the kernel's source a mount
 with `hidepid=1` refuses the record of a process the tool
-may not trace. A `/proc` that leaves such a member out of its listing, as `hidepid=2` does, hides it
+may not trace. The wait behind the `TERM` ends ahead of its 30 seconds at a signal recorded inside a
+drain, and a child that took the `KILL` of a cut launch gets no grace. A `/proc` that leaves such a member out of its listing, as `hidepid=2` does, hides it
 from the pass. No case ran under either mount. No case holds a member that outlasts a `KILL` the
 kernel took: the unit case of that end scripts the pass. A command
 that SIGKILL does not end inside 10 seconds stays unreaped, and the tool says so and exits 125. A tool that
@@ -4553,6 +4716,7 @@ The refusals read
 `native-install: DIRECTORY lists no install record RECORD, so every output stays`,
 `native-install: DIRECTORY is no directory, so every output stays`,
 `native-install: the entry ENTRY is no output, so every output stays: an output is a directory of the file system of DIRECTORY, named by 16 lowercase hexadecimal digits`,
+`native-install: reading the output ENTRY failed, so every output stays: <error>`,
 `native-install: the output ENTRY holds other entries than the regular files bindings.rs, layout.inc, layout_table.rs, so every output stays` and
 `native-install: the install record ENTRY names the output NAME, which DIRECTORY lacks, so every output stays`.
 The rule reads the tree by its names behind the records' open, so an entry of `outputs`
@@ -4787,7 +4951,9 @@ it starts the word `unnamed-outputs` once, with the lock's descriptor closed for
 holds the answer to lines of 16 lowercase hexadecimal digits and removes the directories of
 `outputs` the answer names, and no other. Where the word refuses, the script stops with
 `regenerate.sh: reading the install records failed, so every output stays` behind the word's
-own line, and every output is in place. The header
+own line, and where the answer has another form, with
+``regenerate.sh: native-install unnamed-outputs answered `<answer>`, which is no list of output names, so every output stays``;
+in both cases every output is in place. The header
 digest script keeps each header the compiler names under
 `includedir` as spelled or under its physical path, by the header's path below `includedir`, and
 stops with a message where the compiler names none or where its `sort` of the names fails. The install is the work of the pinned
@@ -4829,7 +4995,8 @@ each read with `EIO`, at the start of the text and behind a whole register text.
 `prefix_tests.rs` stand on directories of their own as well, and four of them take a path of
 the host as their input: the case of the byte list looks up `/x<byte>y` under `/` for each of
 the 67 listed bytes; the case of the names the kernel resolves per process reads `/proc/self/root`,
-`/proc/<pid>/root`, `/proc/thread-self/root`, `/proc/self/fd/<n>` and `/dev/fd/<n>`; the case
+`/proc/<pid>/root`, `/proc/thread-self/root`, `/proc/self/fd/<n>` and `/dev/fd/<n>`, and returns
+ahead of those lookups, with no line, under a scratch root whose path holds a byte outside the list; the case
 of an entry on procfs reads `/proc`, `/proc/self`, `/proc/self/cwd`, `/proc/self/status/under`
 and `/`; and the case of an absent PREFIX under the root directory looks up a name under `/`
 and lists `/root` where the tool admits that PREFIX. The row of `build` over a register whose read fails behind its open, in

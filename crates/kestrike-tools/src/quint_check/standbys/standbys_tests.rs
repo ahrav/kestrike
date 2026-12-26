@@ -864,3 +864,51 @@ fn a_model_whose_read_passes_the_limit_behind_a_smaller_reported_length_is_refus
     let past = "/proc/self/pagemap: the file holds more bytes than its bound";
     assert_eq!(refusal.as_deref(), Some(past));
 }
+
+fn lined(lines: usize) -> String {
+    let blank = "\n".repeat(lines - 3);
+    format!("module stray {{\n  val a = 1\n{blank}}}")
+}
+
+fn split_lines(text: &str) -> Result<usize, String> {
+    let Items { head, found, tail } = items(text, "stray").map_err(|refusal| refusal.0)?;
+    let held: usize = found.iter().map(|item| item.lines.len()).sum();
+    Ok(head.len() + held + tail.len())
+}
+
+#[test]
+fn a_model_of_more_lines_than_the_bound_is_refused_and_the_bound_of_lines_is_split() {
+    let bound = 262_144;
+    let more = "stray: the model holds more than 262144 lines".to_owned();
+    assert_eq!(split_lines(&lined(bound)), Ok(bound));
+    assert_eq!(split_lines(&lined(bound + 1)), Err(more.clone()));
+    assert_eq!(split_lines(&"\n".repeat(bound)), Err(more.clone()));
+    let pruned = prune(&lined(bound + 1), &BTreeSet::new(), "stray", Names::Shared);
+    assert_eq!(pruned.unwrap_err().0, more);
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn the_line_table_asks_for_no_more_than_the_bound_of_slices_and_reports_a_refused_reservation() {
+    let text = lined(6_000_000);
+    // The heap limit rejects line-table allocations larger than 262,144 slices.
+    let full = 262_144 * size_of::<&str>();
+    let split = crate::heap::limited(full, || split_lines(&text));
+    let more = "stray: the model holds more than 262144 lines".to_owned();
+    assert_eq!(split, Err(more));
+    let split = crate::heap::limited(64 * size_of::<&str>(), || split_lines(&lined(100)));
+    let unreserved = "stray: out of memory for the model's lines";
+    assert_eq!(split, Err(unreserved.to_owned()));
+}
+
+#[test]
+fn a_blanked_copy_that_finds_no_room_is_refused_for_the_case_and_noted() {
+    use crate::quint_check::dispatch::unreserved;
+    let long = format!("module stray {{\n  val a = \"{}\"\n}}", "x".repeat(1 << 20));
+    assert_eq!(split_lines(&long), Ok(3));
+    assert!(!unreserved());
+    let split = crate::heap::limited(1 << 19, || split_lines(&long));
+    let unroomed = "stray: out of memory for the model's text";
+    assert_eq!(split, Err(unroomed.to_owned()));
+    assert!(unreserved());
+}

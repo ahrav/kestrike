@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 35 |
+| Revision | 39 |
 | Status | DRAFT |
 | Outcome | Each orphan that carries a token tag and each retired volume is found and proven by its tag and by the store's records, and is deleted under two-person control once the delete step names its command; until then the procedure ends with the proof recorded. A tagged volume left `Provisioning` is found and proven the same way, and joins the retired volumes once its record reads retired: by step 4 under two-person control, which names no command yet, or by [RB-volume-unnamed](RB-volume-unnamed.md) for one that lists impaired or lost. |
 | Applies to / excludes | A cache volume that no volume record or receipt records (an orphan), a tagged volume whose record still reads `Provisioning` as its create wrote it, which no shard record names and no pending receipt records (a volume left `Provisioning`), and a volume whose record reads retired. Excludes a displaced volume still recorded active ([RB-volume-unnamed](RB-volume-unnamed.md)); the retirement of a volume left `Provisioning` that lists impaired or lost, which the same runbook holds, so that such a volume enters here once its record reads retired; and an untagged volume that no volume record holds: neither its tag nor a record ties it to this cache, so step 1 records it and escalates. |
@@ -56,8 +56,8 @@
   `crates/kestrike-aws/src/ec2/actions.rs`), and refuses `Unlisted` where that read fails, with the volume
   recorded in the receipt either way. A complete listing with no volume under the token moves the
   receipt to its next attempt at `Open`; the loop does so only on a second empty listing of the attempt,
-  `create_settle_us` or more after the first, while a direct `Reconciler::create_replacement` acts on the one
-  listing its provider returns. Two or more volumes under the token, one volume that differs in a compared
+  `create_settle_us` or more after the first and in the same run of the loop, since a restart begins the pair
+  again, while a direct `Reconciler::create_replacement` acts on the one listing its provider returns. Two or more volumes under the token, one volume that differs in a compared
   field, and a read that fails leave the receipt `Issued`, and the loop reads again about once per
   `create_settle_us`. The step's result for such a read (`Settle(Ambiguous)` or `Settle(Unread)`) is an outcome
   of the library: no field of `status.json` holds it, so the operator reads the receipt. The read compares
@@ -93,7 +93,7 @@
 - **Effect:** READ-ONLY
 - **Precondition:** the entry conditions.
 - **Target proof:** `{zone_name}` in `{region}`.
-- **Action:** `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name} Name=tag-key,Values=kestrike:create-token --query 'Volumes[].{id:VolumeId,state:State,created:CreateTime,tags:Tags,attachments:Attachments}'`.
+- **Action:** `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name} Name=tag-key,Values=kestrike:create-token --query 'Volumes[].{id:VolumeId,state:State,created:CreateTime,tags:Tags,attachments:Attachments}'`.
   Group the volumes by the tag's value. Then run the same command without the tag filter and set aside the volumes
   the first listing lacks: a shard's first volume carries no token, so a retired first volume shows only here. Each
   of them whose record `volume#<volume id>` reads retired goes to step 2 as a retired candidate. One with no
@@ -101,9 +101,16 @@
   never written or was lost, and neither a tag nor a record tells the two apart. Record its id, its creation time
   and its attachments and escalate to `{escalation_owner}`, who decides by the provider's audit record of its
   creation; it is not deleted here. One recorded short of retired leaves the scan: it is in use, or it is
-  displaced and belongs to [RB-volume-unnamed](RB-volume-unnamed.md). Run both listings as written and add no
-  option to them: `--query` prints the volumes alone, so a listing that `--max-items` cut carries no `NextToken` to
-  show it. For each token value, with one volume under it or more, read the receipt `replacement#<shard>` and
+  displaced and belongs to [RB-volume-unnamed](RB-volume-unnamed.md), or it is the first volume of a create that
+  stopped behind its volume record (`Reconciler::provision_first`): its record reads `Provisioning` and names a
+  shard whose record is absent or names another volume active. No step of this runbook retires that one, and
+  the reconciler's retirement reads the shard record first and finds none while its shard has no record
+  (`StoreError::Absent`): record its id, its volume record and the
+  read of that shard's record and escalate to `{escalation_owner}`. Run both listings as written and add no
+  option to them: each ignores the endpoint URLs that the shell's environment and the profile's configuration set
+  and runs the AWS CLI on `PATH`, as step 2's scan does, so the volumes and the records come from the own
+  endpoints of `{region}`, and `--query` prints the volumes alone, so a listing that `--max-items` cut carries no
+  `NextToken` to show it. For each token value, with one volume under it or more, read the receipt `replacement#<shard>` and
   the shard record `shard#<shard>` of the token's shard ([reading a store record](README.md#reading-a-store-record)),
   with the shard taken from the token as step 2's Target proof reads it: the Deviation's cases turn on those two
   records.
@@ -233,7 +240,7 @@
     The branches below read the receipt's `attempt` and `phase`, which `kestrike-record 'replacement#<shard>'`
     prints in its `attempt:` and `phase:` lines ([reading a store record](README.md#reading-a-store-record)). A
     receipt that cannot be read or decoded stops every volume under the token: escalate to `{escalation_owner}`
-    with the item's `val` and `ver`. A decoded receipt goes by its `phase:` line, which reads `open`, `issued`
+    with the lines its read printed, the `ver:` and `val:` lines among them where the commands printed them. A decoded receipt goes by its `phase:` line, which reads `open`, `issued`
     or `created` with its volume for the phases the branches name `Open`, `Issued` and `Created`:
     - `Created` with the candidate at the token's attempt: the read found the candidate alone under the token
       and the receipt recorded it. Take the volume from the top of this step under the receipt as it reads now.
@@ -247,12 +254,17 @@
     - `Open` at the attempt after the token's: the read listed no volume under the token, and the receipt moved
       past the candidate's token. A volume that lists under that token is an orphan or a volume left
       `Provisioning` by the tests of the Expected invariant.
-    - `Issued` at the token still: no settling read ran, its write did not commit, the read failed, or it
-      listed two or more volumes or one that differs from the volume the adapter's create makes. The receipt
+    - `Issued` at the token still: no settling read ran, its write did not commit, the read failed, it
+      listed two or more volumes or one that differs from the volume the adapter's create makes, or it listed
+      none and the running loop has not confirmed that by a second empty read of the attempt. A restart of
+      the loop begins that confirmation again. The receipt
       does not say which. Stop for every volume under the token and escalate to `{escalation_owner}` with the
       receipt, the shard record and a listing of the region's volumes under the token; no step of this runbook
-      chooses among the volumes. The act that ends this stop records the one volume that the provider's audit
-      record ties to the reconciler's `CreateVolume` under the token, through the create step's two writes: no
+      chooses among the volumes. The stop ends when the receipt leaves `Issued` at the token: a settling read
+      that returns one volume records it through the create step's two writes, and a confirmed empty read moves
+      the receipt to its next attempt. Read the receipt again. The provider's audit record shows which of the
+      token's volumes the reconciler's `CreateVolume` made. Where it ties two or more of them to the reconciler's principal and that token, as after a token
+      EC2 dropped, it singles none of them out, and no record chooses among them: no
       function takes an operator's choice of volume, and the audit read is blocked as in step 5:
       `TBD - BLOCKS EXECUTION`.
   - A candidate with no volume record that any shard record or receipt names: it is no orphan; stop.

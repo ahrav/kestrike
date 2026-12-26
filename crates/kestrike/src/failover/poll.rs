@@ -84,6 +84,7 @@ use crate::failover::records::{
     EventKind, Host, MAX_ATTACHED, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
+use crate::net::ownership::Shard;
 use crate::storage::EndedPreempt;
 
 /// A volume, the host the shard record names for it, and that host's instance. The caller supplies `instance` as
@@ -152,7 +153,8 @@ pub enum Verdict {
 /// Which check runs.
 #[derive(Debug, Clone, Copy)]
 enum Check {
-    Owner(Target, Pair, Option<u32>),
+    /// The owner's poll, for the shard and the `(g, owner, E)` its caller serves under.
+    Owner(Shard, Target, Pair, Option<u32>),
     Spare,
     Fresh,
 }
@@ -211,7 +213,10 @@ enum Seen {
     Unnamed,
 }
 
-/// The owner's poll of the volume it serves under `target`. Its census of the Report admits as non-holding
+/// The owner's poll of the volume it serves for `shard` under `target`; a request the poll issues names that
+/// shard. The poll compares no shard itself: the shard record a caller hands it in `reads` is the one read under
+/// `shard`'s key, which the store's client holds, since it refuses a record that does not name the key it was
+/// read under. Its census of the Report admits as non-holding
 /// registrants the recorded pairs of the volume record in `reads` and each pair that record classes
 /// [`Registration::Ended`] (ENDED-NEVER-RETIRES). RECORDED-HOLDER-HOLD: a parsed Report whose
 /// `ForeignHolder` refusal the volume record cannot refute, a holder the holder resolver validates as a recorded pair
@@ -233,7 +238,7 @@ enum Seen {
 /// [`Registration::Ended`]: crate::failover::records::Registration::Ended
 pub fn poll(
     holder: &Holder,
-    target: Target,
+    (shard, target): (Shard, Target),
     own: Pair,
     attach: Option<u32>,
     report: Result<&Report<'_>, NotSole>,
@@ -276,7 +281,12 @@ pub fn poll(
         Err(refusal) => (Err(refusal.unparsed(recorded(), bounds)), false),
     };
     let judged = if hold { Ok(()) } else { judged };
-    match judge(holder, Check::Owner(target, own, attach), judged, reads) {
+    match judge(
+        holder,
+        Check::Owner(shard, target, own, attach),
+        judged,
+        reads,
+    ) {
         Verdict::Continue | Verdict::Unobserved if hold => Verdict::Withdraw,
         verdict => verdict,
     }
@@ -342,12 +352,13 @@ pub fn fresh(holder: &Holder, reads: &Reads<'_>) -> Verdict {
 }
 
 /// A deposition first, then the first trigger in the order listing, Report, volume record. A spare or fresh check
-/// takes its target from the shard record, so a check without the shard record is unobserved.
+/// takes its target from the shard record, so a check without the shard record is unobserved, and a request it
+/// issues names that record's shard; the owner's names the shard its caller serves.
 #[inline(always)]
 fn judge(holder: &Holder, kind: Check, report: Result<(), NotSole>, reads: &Reads<'_>) -> Verdict {
-    let target = match (kind, reads.shard) {
-        (Check::Owner(target, ..), _) => target,
-        (_, Some(shard)) => Target::of(shard),
+    let (issuing, target) = match (kind, reads.shard) {
+        (Check::Owner(shard, target, ..), _) => (shard, target),
+        (_, Some(shard)) => (shard.shard, Target::of(shard)),
         (_, None) => return Verdict::Unobserved,
     };
     let volume = reads.volume.filter(|record| record.volume == holder.volume);
@@ -361,7 +372,7 @@ fn judge(holder: &Holder, kind: Check, report: Result<(), NotSole>, reads: &Read
         return Verdict::Deposed;
     }
     let request = |trigger: Trigger| {
-        Retirement::new(holder.volume, kind.held(), target, trigger)
+        Retirement::new(issuing, holder.volume, kind.held(), target, trigger)
             .map_or(Seen::Unobserved, Seen::Retire)
     };
     let mut unobserved = false;
@@ -392,7 +403,7 @@ fn judge(holder: &Holder, kind: Check, report: Result<(), NotSole>, reads: &Read
     }
     let standbys = kind.standbys(reads);
     let own = match kind {
-        Check::Owner(_, own, attach) => Some((own, attach)),
+        Check::Owner(_, _, own, attach) => Some((own, attach)),
         Check::Spare | Check::Fresh => None,
     };
     let seen = |found: Option<Contradiction>, none: Seen| match found {
@@ -431,7 +442,7 @@ fn judge(holder: &Holder, kind: Check, report: Result<(), NotSole>, reads: &Read
 fn names(kind: Check, holder: &Holder, shard: &ShardRecord) -> bool {
     let active = || shard.active == holder.volume && shard.owner == holder.host;
     match kind {
-        Check::Owner(target, ..) => Target::of(shard) == target && active(),
+        Check::Owner(_, target, ..) => Target::of(shard) == target && active(),
         Check::Spare => shard
             .spare
             .is_some_and(|(volume, host)| volume == holder.volume && host == holder.host),

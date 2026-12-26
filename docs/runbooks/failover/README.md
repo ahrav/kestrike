@@ -160,7 +160,10 @@ only on the form it can read in full, and every other form is held:
   `<a id="..."></a>` that leads it, and a link only as `[text](destination)`
   with a destination free of spaces, quotes, parentheses, angle brackets,
   backslashes, `%` and `&`: no other tag, no image, no reference link and no
-  link title. A code span is one `check` pairs on one line: a run of
+  link title. A runbook that a word table of the tools crate's cases names
+  holds no anchor either: the tables' reader refuses every tag outside a
+  code span and a fenced block, as the section on the readiness word tables
+  of `docs/agents/tools.md` states. A code span is one `check` pairs on one line: a run of
   backticks, not behind a backslash, up to the next run of that length on
   the line. The page pairs a run with one on a later line of the paragraph
   too, and can show as text what stands between two spans of a line. It
@@ -464,7 +467,7 @@ document holds the zone's fields, among them `tick`, `observed_us`,
 `store_alarm`, `census`, `cap`, `cap_below`, `inflight`, `owed`, `holds`, `verdicts`,
 `complete`, `unnamed_volumes`, `gate` and `part`, and one row per shard under `shards`
 (`shard`, `state` and its fields, `blocker`, `closed`, `target`,
-`exposure_us`, `overdue`, `class`). The state and blocker names are those of
+`exposure_us`, `overdue`, `unserved_us`, `unserved_past`, `class`). The state and blocker names are those of
 `ShardState` and `Blocker` in
 `crates/kestrike/src/failover/zone_loop/status.rs`. A row's `class` is the
 serving class its tick counted for the shard: `Served`, `Recovering`,
@@ -476,7 +479,8 @@ prints none. `owed` is the number of abandons the zone loop owes when the
 tick's survey runs, the loop's own count and no read of the store; the
 reconciler service of this tree actuates no step and prints 0 on every tick
 ([the reconciler guide](../../agents/reconciler.md#status-output) states the
-count). A document carries `owed` from `"format": 6` on. `status.json` prints variant names
+count). A document carries `owed` from `"format": 6` on. It carries
+`unserved_us` and `unserved_past` from `"format": 7` on. `status.json` prints variant names
 (`StoreUnavailable`, `Halted`, `ProgressUnverified`, `Blocked`); the sealed
 status and the alarm rows read the same values as kebab-case labels
 (`store-unavailable`, `halted`, `progress-unverified`, `blocked`). A runbook
@@ -705,13 +709,30 @@ CLI on `PATH` whatever alias or function the shell defines under that name.
 They unset `LC_ALL` with their own names and then export `LC_ALL=C`, with
 `nocasematch` off, so the checks of the reply match ASCII characters alone and
 in their case, and each program the commands start runs under the C locale,
-whatever value, attribute or reference the shell holds under `LC_ALL`.
-Build the decoder in a clean checkout of `main`'s head with
-`cargo build --release -p kestrike --bin kestrike-record`, on a host that holds
-the native SPDK install the crate links (the build stops and names it where it
-is missing), record that checkout's commit (`git rev-parse HEAD`) when it
-builds, put the checkout's `target/release` directory on `PATH`, since the
+whatever value, attribute or reference the shell holds under `LC_ALL`. Build the
+decoder in a clean checkout of `main`'s head: remove the file
+`target/release/kestrike-record` where the checkout holds one, then run
+`cargo build --release -p kestrike --bin kestrike-record --target-dir target`,
+on a host that holds the native SPDK install the crate links (the build stops and
+names it where it is missing). `--target-dir` puts the build under the
+checkout's `target` directory whatever target directory the shell or Cargo's
+configuration names, so behind a build that ends with status 0 a file at
+`target/release/kestrike-record` is the one that build made. Where the build
+fails, or no file stands there behind it, as under a configuration that names a
+build target, stop: correct the configuration and build again. Record that
+checkout's commit (`git rev-parse HEAD`) when it builds, put the checkout's
+`target/release` directory on `PATH`, since the
 commands call the decoder by its name, and record the commit with each decode.
+The recorded commit names the decoder that ran only where that name resolved
+to the built file: the commands run what the shell finds under the bare name,
+a function or an alias of that name or an earlier entry of `PATH` among them.
+So ahead of each decode, in the shell that runs the commands, enter
+`hash -r; type -a kestrike-record`, and go on only where its first line names
+the file `kestrike-record` in that checkout's `target/release` directory;
+record that line with the decode. The line shows what the name resolved to
+when it was entered, and a file replaced behind it is not shown. Where it
+names a function, an alias or another file, the decode is of an unknown
+build: correct the shell or `PATH`, and decode again.
 A decoder older than a record's writer refuses a later format with `Length` or
 `Version`: on either refusal from a build of a commit behind `main`'s head,
 build again from `main`'s head and decode again before the step takes its
@@ -760,7 +781,9 @@ link `ns/time_for_children` under that of the process that starts the owner, who
 that cannot be read, the probe's `time-ns=unreadable` among them, reads the run blocked. An absent `ns/time`
 entry counts as one time namespace only on evidence: where the `ns` directory of the process lists another
 namespace entry and no `time`, which the probe prints for its own process as `time-ns=absent` and the
-operator shows for a compared process by that directory's listing. An `ns` directory that is missing, that
+operator shows for a compared process by that directory's listing. The same evidence reads an absent
+`ns/time_for_children` entry of the process that starts the owner: its `ns` directory lists another namespace
+entry and neither `time` nor `time_for_children`. An `ns` directory that is missing, that
 cannot be listed or that lists no namespace entry reads the run blocked, since a masked or partial `/proc`
 gives the same absence, and the probe prints `time-ns=unreadable` for such a directory of its own. A run
 whose printed link is not shown equal to theirs reads
@@ -884,7 +907,11 @@ lock file the operator file names for one zone's directory file, which an
 edit takes with `flock --nonblock`), tools (`{report_viewer}`) and
 the waits, wave values and controller commands each runbook names. A read step
 runs under a read-only role. A runbook that needs a value the operator file
-does not hold stops at that step.
+does not hold stops at that step. For each role slot of RB-activation's step
+13, the operator file that
+`bash scripts/tool.sh activation-records check --operator FILE` reads holds
+a member under the slot's name: the persons who may sign for the slot, by the
+names they sign with. The tool's help (`-h`) states that member's form.
 
 ## Evidence
 
@@ -1177,15 +1204,17 @@ the service calls none of them. So every step here that drives a reconciler
 write reads `TBD - BLOCKS EXECUTION` until a change adds its command. For a
 gated step that is the change that opens the production gate. Six of the seven
 writes that take no gate take a volume and a shard from their caller as
-separate inputs. `provision_first` and `provision` name the shard on a volume
-record they create, on an absent record alone. Four act on a volume that the
+separate inputs. `provision_first` names the shard on a volume record it
+creates, on an absent record alone. `provision` names the shard on a record
+it creates and on a stored record that names no shard and equals the record
+it creates in every other field. Four act on a volume that the
 store already holds: `retire`, `retire_spare`, `add_spare` and `create_shard`.
 `retire`, `retire_spare` for a volume short of retired and for a volume its
 shard record names in no role, and
 `add_spare` write only where the volume's own record names that shard;
 `create_shard` creates a shard record only under the witness of
 `provision_first` for that shard and volume. For a step that
-drives one of the four it is any change that gives that write a caller outside
+drives one of the six it is any change that gives that write a caller outside
 the zone loop's actuation, an operator's retire command among them, whether
 or not it opens a gate.
 [RB-activation](RB-activation.md) lists the conditions each of those changes

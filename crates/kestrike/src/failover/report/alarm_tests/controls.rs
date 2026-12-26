@@ -410,6 +410,10 @@ pub(crate) fn replacement_held() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
 }
 
+pub(crate) fn replacement_issued() -> Twin<u32> {
+    Twin { fault: 1, clean: 0 }
+}
+
 /// One shard lost at its last generation, and none.
 pub(crate) fn replacement_exhausted() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
@@ -522,6 +526,13 @@ pub(crate) fn fence_foreign() -> Twin<[u32; 2]> {
 
 /// Between successive statuses, `fault` records one new `Fence` step alarm and `clean` records zero.
 pub(crate) fn fence_overdue() -> Twin<[u32; 2]> {
+    Twin {
+        fault: [0, 1],
+        clean: [0, 0],
+    }
+}
+
+pub(crate) fn shard_unserved() -> Twin<[u32; 2]> {
     Twin {
         fault: [0, 1],
         clean: [0, 0],
@@ -804,7 +815,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 78] = [
+    let rows: [(&'static str, Build); 80] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -985,6 +996,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
                 z.receipts[slot(RECEIPTS, ReceiptCount::Held)] = held
             })
         }),
+        ("replacement_issued", |row, f| {
+            let issued = replacement_issued().pick(f);
+            zones(span(row), |_, z| {
+                z.receipts[slot(RECEIPTS, ReceiptCount::Issued)] = issued
+            })
+        }),
         ("replacement_exhausted", |row, f| {
             let exhausted = replacement_exhausted().pick(f);
             let at = Blocker::ReplacementExhausted.position();
@@ -1091,13 +1108,19 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("fence_foreign", |row, f| {
             let counts = fence_foreign().pick(f);
             zones(span(row), |at, z| {
-                z.events.alarms[slot(ALARMS, Alarmed::Foreign)] = counts[(at as usize).min(1)]
+                z.events.begun[slot(ALARMS, Alarmed::Foreign)] = counts[(at as usize).min(1)]
             })
         }),
         ("fence_overdue", |row, f| {
             let counts = fence_overdue().pick(f);
             zones(span(row), |at, z| {
-                z.events.alarms[slot(ALARMS, Alarmed::Fence)] = counts[(at as usize).min(1)]
+                z.events.begun[slot(ALARMS, Alarmed::Fence)] = counts[(at as usize).min(1)]
+            })
+        }),
+        ("shard_unserved", |row, f| {
+            let counts = shard_unserved().pick(f);
+            zones(span(row), |at, z| {
+                z.events.begun[slot(ALARMS, Alarmed::Unserved)] = counts[(at as usize).min(1)]
             })
         }),
         ("attach_failed", |row, f| {

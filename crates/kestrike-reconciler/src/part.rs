@@ -169,6 +169,7 @@ pub fn view(part: &ZonePart) -> Value {
             "attaches": labelled(ATTACHES, &events.attaches),
             "reclaims": labelled(RECLAIMS, &events.reclaims),
             "alarms": labelled(ALARMS, &events.alarms),
+            "begun": labelled(ALARMS, &events.begun),
         },
         "omitted": part.omitted,
         "gate": {

@@ -20,7 +20,10 @@
 //!   read checks the decoded value before the watermark observes it; a create or exact-version write checks the value
 //!   it would write before issuing any request; a replacement receipt, which names its replacement's namespace, is
 //!   checked the same way. Volume records, coverage pages and the standby census carry no namespace, so a client
-//!   checks them against the store instance only through the shard records it reads.
+//!   checks a value of theirs it reads or creates against the store instance only through the shard records it
+//!   reads. Every [`Read`] carries the [`Store::instance`] of the store its client read or wrote it at, whatever
+//!   its record kind, and an exact-version write through a client whose store reports another instance withdraws
+//!   that client before any request.
 //! - MONITORS-OBSERVE: the client counts the outcome of each store request that returns [`StoreError::Unknown`],
 //!   [`StoreError::Unavailable`] or [`StoreError::Refused`], and each result that its failed watermark log write
 //!   turned into [`StoreError::Log`], once, under the record class of the key, in a [`Tally`]. A request counts
@@ -39,7 +42,7 @@ use std::panic::{self, AssertUnwindSafe};
 
 use self::volume_memo::VolumeMemo;
 use super::watermark::{Regression, Watermark, WatermarkLog};
-use super::{Item, Key, Outcome, Refusal, Store, Version, Write};
+use super::{Instance, Item, Key, Outcome, Refusal, Store, Version, Write};
 use crate::failover::flip::{
     FlipRefusal, TenureRefusal, bound, bumped, designated, dropped, flipped, label_committed,
     label_pending, superseded, taken_over, transferred,
@@ -93,8 +96,8 @@ pub enum StoreError {
     /// An earlier cause withdrew the client, and the client refuses each call before contacting the store.
     /// [`Client::alarm`] names the first withdrawal cause.
     Withdrawn,
-    /// The shard record or replacement receipt names another store instance than the store's; the client is
-    /// withdrawn.
+    /// The shard record or replacement receipt names another store instance than the store's, or the read an
+    /// exact-version write conditions on came from another store instance; the client is withdrawn.
     Namespace,
     /// The log failed to record the raised watermark, and the client is withdrawn. On a write the store may hold
     /// the written value, and the call returns no value or witness.
@@ -230,15 +233,18 @@ pub enum Alarm {
     Checkpoint,
     /// The log failed to record a raised watermark, or a batch unwound.
     Log,
-    /// A shard record or replacement receipt named another store instance than the store's.
+    /// A shard record or replacement receipt named another store instance than the store's, or the read an
+    /// exact-version write conditioned on came from another store instance.
     Namespace,
 }
 
 /// A record value at a version: one the client read, or one its own acknowledged create or exact-version write
 /// committed.
 /// Only the client makes one, so every exact-version write the client issues conditions on a value it knows was
-/// current at that version. Reads with matching keys, versions and values compare equal across read and write
-/// origins; only [`Read::naming`] consults the origin.
+/// current at that version. Each carries the instance of the store its client read or wrote it at, and a client
+/// of a store that reports another instance refuses to write on it (NAMESPACE). Reads with matching keys,
+/// versions and values compare equal across read and write origins and across store instances; only
+/// [`Read::naming`] consults the origin.
 #[derive(Clone)]
 pub struct Read<R> {
     key: Key,
@@ -247,6 +253,8 @@ pub struct Read<R> {
     /// For a [`Client::read_sent`] read, `sent_at` holds the serving-clock sample the caller took before sending the
     /// request.
     sent_at: Option<u64>,
+    /// The [`Store::instance`] of the store the client read or wrote the value at.
+    instance: Instance,
 }
 
 impl<R: std::fmt::Debug> std::fmt::Debug for Read<R> {
@@ -1034,6 +1042,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                 version,
                 value,
                 sent_at: None,
+                instance: self.store.instance(),
             },
             raised,
         ))
@@ -1138,7 +1147,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     ///
     /// Before any request: [`StoreError::Withdrawn`] once the client is withdrawn, [`StoreError::Successor`] when
     /// `next` breaks [`Record::succeeds`] against `read`, [`StoreError::Namespace`], which withdraws the client, when
-    /// `next` is a shard record of another store instance, and [`StoreError::Codec`] when `next` does not encode. After
+    /// `next` is a shard record of another store instance or `read` came from another store instance, and
+    /// [`StoreError::Codec`] when `next` does not encode. After
     /// the request: [`StoreError::Refused`] when the store refused the write, [`StoreError::Unknown`] when its outcome
     /// is unknown, and [`StoreError::Regression`] or [`StoreError::Log`] after the store committed it.
     pub fn replace<R: Tracked>(&mut self, read: &Read<R>, next: R) -> Result<Read<R>, StoreError> {
@@ -1181,15 +1191,22 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.exact_one(read, next)
     }
 
-    /// Writes `next` over `read` by an exact-version compare-and-swap on `read`'s version, after the namespace check
-    /// (NAMESPACE) and [`Tracked::lend`], and leaves raised marks in memory for the settle step to persist. Every
-    /// exact-version write goes through it.
+    /// Writes `next` over `read` by an exact-version compare-and-swap on `read`'s version, after the checks of
+    /// `next`'s namespace and of `read`'s store instance (NAMESPACE) and [`Tracked::lend`], and leaves raised marks
+    /// in memory for the settle step to persist. Every exact-version write goes through it, so no writer conditions
+    /// a write to this client's store on a read of another store instance. The read's check refuses what the
+    /// value's check passes: a value that names no namespace, and one of a store whose namespace is one value for
+    /// many instances.
     fn exact_one<R: Tracked>(
         &mut self,
         read: &Read<R>,
         mut next: R,
     ) -> Result<(Read<R>, bool), StoreError> {
         self.namespaced(&next)?;
+        if read.instance != self.store.instance() {
+            self.withdraw(Alarm::Namespace);
+            return Err(StoreError::Namespace);
+        }
         let value = next
             .lend(&read.key, sealed::Loan(()))
             .map_err(StoreError::Codec)?;
@@ -1209,7 +1226,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     ///
     /// [`StoreError::Flip`] before any request when `read` names no spare distinct from its active volume or is at
     /// the last generation, and [`StoreError::Namespace`], which withdraws the client, when `read`'s record names
-    /// another store instance.
+    /// another store instance or `read` came from one.
     pub(crate) fn flip(&mut self, read: &Read<ShardRecord>) -> Result<Flipped, StoreError> {
         self.admit()?;
         let next = flipped(&read.value).map_err(StoreError::Flip)?;
@@ -1280,7 +1297,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     ///
     /// [`StoreError::AttemptsExhausted`] before any request when `n` is
     /// [`ATTEMPTS_MAX`](crate::failover::records::ATTEMPTS_MAX), and [`StoreError::Namespace`], which withdraws the
-    /// client, when `read`'s record names another store instance. `Log` and `Regression` follow a committed write.
+    /// client, when `read`'s record names another store instance or `read` came from one. `Log` and `Regression`
+    /// follow a committed write.
     pub fn bump(&mut self, read: &Read<ShardRecord>) -> Result<Bumped, StoreError> {
         self.admit()?;
         let next = bumped(&read.value)?;
@@ -1298,7 +1316,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// Before any request: [`StoreError::Withdrawn`] after an earlier withdrawal,
     /// [`StoreError::AttemptsExhausted`] when `read` holds `E` at
     /// [`ATTEMPTS_MAX`](crate::failover::records::ATTEMPTS_MAX), [`StoreError::Namespace`], which withdraws the
-    /// client, when the record names another store instance, and [`StoreError::Codec`] for a `read` of
+    /// client, when the record names another store instance or `read` came from one, and [`StoreError::Codec`] for
+    /// a `read` of
     /// [`Reach::Shared`](crate::failover::records::Reach::Shared). Only the single-reach format encodes `binding`.
     /// After the request: [`StoreError::Refused`] when the class reports the write as uncommitted, including when the
     /// exact-version condition fails; [`StoreError::Unknown`] for a write that may have committed; and
@@ -1361,7 +1380,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     ///
     /// Before any request: [`StoreError::Withdrawn`] after an earlier withdrawal, [`StoreError::Stale`] with
     /// [`Stale::Target`] and [`StoreError::AttemptsExhausted`] as [`transferred`] refuses,
-    /// [`StoreError::Namespace`], which withdraws the client, when the record names another store instance, and
+    /// [`StoreError::Namespace`], which withdraws the client, when the record names another store instance or `read`
+    /// came from one, and
     /// [`StoreError::Codec`] for a record the codec cannot encode. After the request: [`StoreError::Refused`] for a
     /// write the class reports uncommitted, its condition included; [`StoreError::Unknown`] for a write that may have
     /// committed, which may still commit after the call returns; and [`StoreError::Log`] and
@@ -1574,6 +1594,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                 version,
                 value,
                 sent_at: None,
+                instance: self.store.instance(),
             },
             raised,
         ))

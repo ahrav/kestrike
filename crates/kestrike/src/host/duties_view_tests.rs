@@ -440,6 +440,64 @@ fn a_later_tenure_in_the_view_ends_the_incarnation_deposed() {
 }
 
 #[test]
+fn a_volume_record_that_loses_its_name_withdraws_a_serving_owner_and_ends_it_deposed_with_no_flip()
+{
+    use super::tests::rewrite;
+    for named in [None, Some(shard())] {
+        staged(|mut stage| {
+            let (mut duties, _) = view_duties(&stage, None);
+            let store = stage.store.clone();
+            let at = Key::Volume(volume_id());
+            let mut renamed = None;
+            let mut ended = None;
+            let (served, _) = stage.serve_until(
+                |_, _, _| {},
+                |owner, now| {
+                    if renamed.is_none() && duties.open == Open::Opened {
+                        rewrite::<VolumeRecord>(&store, at, |held| VolumeRecord {
+                            shard: named,
+                            ..held
+                        });
+                        let commits = store.0.borrow().commit_count(&at);
+                        renamed = Some((now, shard_now(&store), commits));
+                    }
+                    let exit = duties.turn(owner, now);
+                    if exit.is_some() {
+                        ended = Some(owner.authority_report());
+                    }
+                    let served_on = renamed
+                        .as_ref()
+                        .is_some_and(|(at, ..)| now >= at + 8 * TEST_VIEW_US);
+                    exit.or_else(|| served_on.then_some(Exit::Stopped))
+                },
+            );
+            let (_, shard_before, commits) = renamed.expect("the open completed");
+            assert_eq!(
+                shard_now(&stage.store),
+                shard_before,
+                "naming {named:?}: the shard record keeps this tenure"
+            );
+            assert_eq!(
+                stage.store.0.borrow().commit_count(&at),
+                commits,
+                "naming {named:?}: no write of the volume record follows the rename"
+            );
+            if named.is_some() {
+                assert_eq!(served.exit, Exit::Stopped, "the owner serves on");
+                assert_eq!(ended, None, "no duty ended the tenure");
+                return;
+            }
+            assert_eq!(served.exit, Exit::Deposed);
+            let ended = ended.expect("the duty returned the exit");
+            assert_eq!(
+                (ended.state, ended.withdrawal, ended.flip),
+                (State::Withdrawn, Some(Cause::Flipped), None)
+            );
+        });
+    }
+}
+
+#[test]
 fn a_foreign_listing_parks_the_tenure_retired_with_no_write() {
     staged(|mut stage| {
         let listing = Listing::new(&Events::default());

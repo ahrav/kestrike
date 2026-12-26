@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 33 |
+| Revision | 34 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -191,11 +191,14 @@
   is a row whose volume record alone cannot be read or decoded, with the lines its read printed and the
   decoder's message; it
   shows no fresh need, so where its owner does not serve, open [RB-blocker](RB-blocker.md) for it as well. A row
-  whose shard record cannot be read names no owner: where the commands print `read failed`, follow
-  [RB-store-degraded](RB-store-degraded.md) and return here when reads succeed; where they print `key refused`
-  or `no decoder`, the record is unread: correct the key or the decoder's build, and read again; where they print `no item` or
-  `item unreadable`, or the decoder ends with another status than 0, record the printed lines, the `ver:` and
-  `val:` lines among them where the decoder refused the value, and the decoder's message, take no owner from it, and
+  whose shard record cannot be read names no owner: where the commands print `read failed` and the AWS CLI's
+  message on standard error names the store or the read's deadline, follow
+  [RB-store-degraded](RB-store-degraded.md) and return here when reads succeed; where they print `read failed`
+  with any other message, the fault is of the operator's side, a profile that does not resolve or credentials
+  that have expired among them, and where they print `key refused`
+  or `no decoder`, the record is unread: correct the fault, the key or the decoder's build, and read again; where they print `no item` or
+  `item unreadable`, or end behind the `ver:` line with another status than 0, the decoder's or the conversion's, record the printed lines, the `ver:` and
+  `val:` lines among them where the commands printed them, and the decoder's message, take no owner from it, and
   follow [the store guide's record that does not decode](RB-route-store.md#a-record-that-does-not-decode). An
   owner entry that reads `serving` and has not passed the check on `entries.withheld` or `entries.refusal`, or
   whose report does not advance, is not this deviation: whether its owner serves stays pending, and this step

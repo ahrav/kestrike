@@ -48,11 +48,15 @@ static DEVIATION: LazyLock<Value> = LazyLock::new(|| {
         .unwrap_or_else(|error| panic!("the cut of step G1's Deviation reads as JSON: {error}"))
 });
 
-/// `cells_of` strips `line`, trims its leading and trailing `|` characters, cuts the rest at each `|`
-/// whose byte before is no backslash and trims white space from each cell, so `\|` stays inside its
-/// cell, inside a code span too.
+/// `cells_of` preserves a `|` and its immediately preceding backslash in the same cell, even inside
+/// a code span.
 pub(super) fn cells_of(line: &str) -> Vec<String> {
-    let inner = text::strip_str(line).trim_matches('|');
+    let row = text::strip_str(line);
+    let row = row.strip_prefix('|').unwrap_or(row);
+    let inner = match row.strip_suffix('|') {
+        Some(inner) if !inner.ends_with('\\') => inner,
+        _ => row,
+    };
     let bytes = inner.as_bytes();
     let (mut cells, mut start) = (Vec::new(), 0);
     for (at, byte) in bytes.iter().enumerate() {
@@ -120,6 +124,7 @@ fn unspanned(text: &str) -> String {
     let (mut kept, mut at) = (String::with_capacity(text.len()), 0);
     for span in readiness::spans(text) {
         kept.push_str(&text[at..span.start]);
+        kept.push(' ');
         at = span.end;
     }
     kept.push_str(&text[at..]);
@@ -221,8 +226,6 @@ pub(super) fn guides(entries: &[Value]) -> Result<Guides<'_>, String> {
     Ok(guides)
 }
 
-/// `decision_cells` strips the line, trims leading and trailing `|` characters and splits at each
-/// remaining `|`. It returns `None` unless exactly one line matches.
 pub(super) fn decision_cells(text: &str, alarm: &str) -> Option<Vec<String>> {
     let lines: Vec<&str> = table_lines(text)
         .into_iter()
@@ -232,13 +235,7 @@ pub(super) fn decision_cells(text: &str, alarm: &str) -> Option<Vec<String>> {
     let [line] = lines[..] else {
         return None;
     };
-    Some(
-        text::strip_str(line)
-            .trim_matches('|')
-            .split('|')
-            .map(|cell| text::strip_str(cell).to_owned())
-            .collect(),
-    )
+    Some(cells_of(line))
 }
 
 fn first_read(text: &str, alarm: &str) -> String {

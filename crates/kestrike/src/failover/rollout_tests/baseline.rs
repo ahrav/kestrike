@@ -2868,19 +2868,21 @@ fn a_verifying_handoff_leaves_a_recorded_owner_that_names_its_source_host_at_ano
         marked: false,
     };
     let mut gate = Gate::new(bounds());
-    let rebuilt = gate.rebuild([row], [], Handover::owning([earlier]), world.now_us);
+    let taken = gate.rebuild([], [], Handover::owning([earlier]), world.now_us);
+    let rebuilt = gate.rebuild([row], [], None, world.now_us);
     let held: Vec<Kept> = gate.kept().collect();
     assert_eq!(
-        (rebuilt, held),
+        (taken, rebuilt, held),
         (
+            Ok(()),
             Ok(()),
             vec![Kept {
                 marked: true,
                 ..earlier
             }]
         ),
-        "the rebuild takes the handoff of shard 1 from host 1 to host 3, and records host 1 one attempt \
-         below the handoff's admitted tenure"
+        "a later rebuild restores the handoff of shard 1 from host 1 to host 3, and the gate keeps host 1 \
+         one attempt below the handoff's admitted tenure"
     );
     world.later(20);
     world.complete(&row);

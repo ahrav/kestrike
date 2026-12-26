@@ -46,13 +46,13 @@ use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 use crate::fis_support::process::{Running, spawn};
 use crate::pre_push_checks::push::{Run, signal, top};
 use crate::process_support::{Pinned, Stat, marker as read_marker};
-use crate::restart::{bounded, executable};
+use crate::restart::{bounded, bounded_by_work, executable};
 use crate::rust_lane_workflows::workflow::checkout_lane_commands;
 use crate::scratch_support::scratch_root;
 use tree::{EVIDENCE_LIMIT, Tree};
@@ -167,6 +167,15 @@ pub(crate) struct Lane {
     tree: Tree,
     env: Vec<(OsString, OsString)>,
     marker: String,
+}
+
+fn ran(output: Output) -> Run {
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the lane's stream is UTF-8");
+    Run {
+        code: output.status.code(),
+        stdout: text(output.stdout),
+        stderr: text(output.stderr),
+    }
 }
 
 impl Lane {
@@ -361,13 +370,12 @@ impl Lane {
     /// on timeout), or if either stream contains invalid UTF-8.
     pub(crate) fn run_within(&self, command: Command, limit: Duration) -> Run {
         self.owned(&command);
-        let output = bounded(command, limit);
-        let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the lane's stream is UTF-8");
-        Run {
-            code: output.status.code(),
-            stdout: text(output.stdout),
-            stderr: text(output.stderr),
-        }
+        ran(bounded(command, limit))
+    }
+
+    pub(crate) fn run_at_work(&self, command: Command, limit: Duration) -> Run {
+        self.owned(&command);
+        ran(bounded_by_work(command, limit))
     }
 
     /// `start` starts `command` and returns it running; its `wait` returns the exit and both
