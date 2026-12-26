@@ -4369,6 +4369,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let mut plan = plan(&observation, &context);
         super::deploy::withhold(self.deploy.as_ref(), &observation, &mut plan);
+        for row in plan.shards.iter().filter(|row| row.unit == Unit::Waiting) {
+            memory.slots.unit_waits(row.shard);
+        }
         let census = (observation.zone.as_ref().ok()).and_then(|zone| zone.census.as_ref().ok());
         let holders = census.map(|census| {
             let held = plan.units(census).map(|(shard, host, _)| (shard, host));

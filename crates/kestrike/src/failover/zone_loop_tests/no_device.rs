@@ -201,3 +201,32 @@ fn a_pair_enrolled_with_no_attachment_takes_no_designation_and_its_slot_moves_at
     assert_ne!(named, blind);
     cell.clean();
 }
+
+#[test]
+fn a_named_standby_whose_listing_omits_its_attach_once_fails_its_slot_at_the_bound_of_the_first_sighting()
+ {
+    let (mut cell, standby) = named_and_attached();
+    let owner = cell.shard(1).owner;
+    let active = cell.shard(1).active;
+    let mut judged = 0;
+    loop {
+        let omitted = judged == STUCK_TICKS / 2;
+        if omitted {
+            cell.fixture.world.detach(active, instance(standby.get()));
+        }
+        let (survey, _) = round(&mut cell, &[standby]);
+        if omitted {
+            cell.fixture.world.attach(active, instance(standby.get()));
+        }
+        let failed = survey.failed().contains(&(shard(1), standby));
+        let read = verdict(&survey, owner);
+        judged += u64::from(matches!(read, HostEvidence::Live | HostEvidence::Lost));
+        if judged > STUCK_TICKS {
+            assert!(failed, "round {judged}");
+            break;
+        }
+        assert!(!failed, "round {judged}");
+        assert_eq!(slot_host(&cell), Some(standby));
+    }
+    cell.clean();
+}

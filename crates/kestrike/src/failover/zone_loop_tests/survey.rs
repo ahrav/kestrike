@@ -4707,6 +4707,7 @@ fn a_slot_whose_host_waits_stands_through_a_withheld_designation_and_fails_a_bou
     let mut scene = Scene::new(vec![records(1, OWNER, Some(13), displaced)]);
     scene.shards[0].active.volume = volume(1);
     scene.census = census_of(&[(shard_record(1, OWNER, None), 12)]);
+    scene.volumes = vec![listed(volume(1), &[12, 13])];
     let waiting = wait_entry(1, volume(1));
     scene.reports.get_mut(&12).unwrap().entries.push(waiting);
     let mut cell = super::actuate::Cell::new(6, 1);
@@ -4720,6 +4721,34 @@ fn a_slot_whose_host_waits_stands_through_a_withheld_designation_and_fails_a_bou
     scene.reports.get_mut(&12).unwrap().entries.clear();
     let left = [4 * bound_us, 4 * bound_us + 1].map(|at_us| failed(&scene, at_us));
     assert_eq!(left, [vec![], vec![(shard(1), host(12))]]);
+}
+
+#[test]
+fn a_waiting_slot_host_that_a_listing_omits_fails_at_the_attach_bound_and_stays_failed_until_it_is_shown()
+ {
+    let displaced = lineage(&[(host(12), c_pair())]);
+    let mut scene = Scene::new(vec![records(1, OWNER, Some(13), displaced)]);
+    scene.shards[0].active.volume = volume(1);
+    bind(&mut scene.shards[0].active, 12);
+    scene.census = census_of(&[(shard_record(1, OWNER, None), 12)]);
+    let waiting = wait_entry(1, volume(1));
+    scene.reports.get_mut(&12).unwrap().entries.push(waiting);
+    scene.volumes = vec![listed(volume(1), &[12, 13])];
+    let mut cell = super::actuate::Cell::new(6, 1);
+    let bound_us = cell.bounds.config().attach_stuck_us;
+    let mut failed = |scene: &Scene, at_us: u64| {
+        let failed = cell.zone.slots(&scene.observation(), START + at_us);
+        failed.into_iter().collect::<Vec<_>>()
+    };
+    let slot = vec![(shard(1), host(12))];
+    let shown = [0, bound_us + 1].map(|at_us| failed(&scene, at_us));
+    assert_eq!(shown, [vec![], vec![]]);
+    scene.volumes = vec![listed(volume(1), &[13])];
+    let omitted = [2 * bound_us + 1, 2 * bound_us + 2, 2 * bound_us + 3];
+    let omitted = omitted.map(|at_us| failed(&scene, at_us));
+    assert_eq!(omitted, [vec![], slot.clone(), slot]);
+    scene.volumes = vec![listed(volume(1), &[12, 13])];
+    assert_eq!(failed(&scene, 2 * bound_us + 4), vec![]);
 }
 
 #[test]
@@ -4771,6 +4800,33 @@ fn a_slot_s_failure_leaves_with_the_host_s_instance() {
     let mut hosts = scene.listing.hosts.iter_mut();
     hosts.find(|entry| entry.host == host(12)).unwrap().instance = instance(112);
     assert_eq!(failed(&scene, stuck_us + 2), 0);
+}
+
+#[test]
+fn a_named_standby_s_listed_attach_fails_at_the_bound_through_an_unread_listing_and_an_omission() {
+    for bound in [true, false] {
+        let mut active = volume_record();
+        live_attach(&mut active, 16, false);
+        if !bound {
+            active.events.last_mut().unwrap().instance = None;
+        }
+        let mut scene = Scene::new(vec![records(1, OWNER, Some(16), active)]);
+        scene.census = census_of(&[(scene.shards[0].record, 16)]);
+        let mut scene = listed_live(scene);
+        let shown = scene.volumes.clone();
+        let mut cell = super::actuate::Cell::new(6, 1);
+        let stuck_us = cell.bounds.config().attach_stuck_us;
+        let mut failed =
+            |scene: &Scene, at_us| cell.zone.slots(&scene.observation(), START + at_us).len();
+        assert_eq!(failed(&scene, 0), 0, "{bound}");
+        scene.volumes = Vec::new();
+        assert_eq!(failed(&scene, stuck_us / 3), 0, "{bound}");
+        scene.volumes = vec![listed(scene.shards[0].active.volume, &[OWNER])];
+        assert_eq!(failed(&scene, 2 * (stuck_us / 3)), 0, "{bound}");
+        scene.volumes = shown;
+        let read = [stuck_us, stuck_us + 1].map(|at_us| failed(&scene, at_us));
+        assert_eq!(read, [0, 1], "{bound}");
+    }
 }
 
 #[test]
