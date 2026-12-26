@@ -94,6 +94,7 @@ const USAGE: &str = "usage: measure-judge samples --workload FILE --samples FILE
        measure-judge fio-run --workload FILE --shape FILE --devices FILE --fio PATH --job FILE
                              --output FILE --receipt FILE
        measure-judge fio-shape --workload FILE --shape FILE --devices FILE --output FILE
+                               [--receipt FILE]
 The raw- figures are fio's: fio times an operation from its submission on its own clock. Under a
 rate it does not count from the intended issue of an operation that starts late, and its lat_ns
 holds no wait for a free slot of the queue depth. A raw latency line is fio's own percentile value,
@@ -439,7 +440,17 @@ output_sha256 (the output's SHA-256). devices holds one object for each name, in
 file's order: name (the devices file's line), word (the job's filename), and dev, ino, rdev,
 type and length as form 1 states them for its device. An identity is the device number and inode
 of the file, a block device's own number and the file's type; fio-run reads no serial of a device.
-fio-shape reads the names of the devices file alone and no identity of a
+fio-shape takes --receipt FILE, read up to 1 MiB, the receipt of the run that wrote the output.
+With a receipt it refuses, each by its own reason and in this order, a receipt that is malformed
+or of another form than 2, one whose devices are not the devices file's names in their order, one
+whose words do not each read /proc/self/fd/0/N or name one descriptor twice, and one of another
+job text than the workload file, the shape file and the receipt's words derive, all four ahead of
+a read of the output, and one of another output than the bytes read under --output; then it judges
+the output against that job text, and its notes name each device by the devices file's name. With
+no receipt it judges the output against the job text that measure-tape fio-shape-job prints, and
+standard error calls its lines diagnostic: the judge then checks the names alone and nothing of
+the run that wrote the output. The receipt states no cell, and fio-shape compares no
+identity of a
 device. Of an output, fio-shape alone refuses a filename among the global options and a job whose
 groupid is not its section's. It reads past no notice line ahead of the JSON, where measure-judge
 fio reads past those of an unaligned split, since no shape job holds bs_unaligned, and it shares
@@ -488,8 +499,14 @@ and standard error says so.";
 
 enum Word {
     Samples,
-    Fio { receipt: Option<PathBuf> },
-    FioShape { shape: PathBuf, devices: PathBuf },
+    Fio {
+        receipt: Option<PathBuf>,
+    },
+    FioShape {
+        shape: PathBuf,
+        devices: PathBuf,
+        receipt: Option<PathBuf>,
+    },
 }
 
 struct Paths {
@@ -561,7 +578,7 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             return 1;
         }
     };
-    if let Word::Fio { receipt: None } = paths.word {
+    if let Word::Fio { receipt: None } | Word::FioShape { receipt: None, .. } = paths.word {
         let diagnostic = "the output has no receipt, so its lines are diagnostic";
         let _ = writeln!(err, "{NAME}: {:?}: {diagnostic}", paths.input);
     }
@@ -634,15 +651,36 @@ fn judged(paths: &Paths) -> Result<Verdict, String> {
             }
             fio::judge(&workload, &bytes).map_err(|refusal| named_input(refusal.to_string()))?
         }
-        Word::FioShape { shape, devices } => {
+        Word::FioShape {
+            shape,
+            devices,
+            receipt,
+        } => {
             let record = Shape::read(&read(shape, FILE_MAX_BYTES)?)
                 .map_err(|refusal| at_path(shape, refusal.to_string()))?;
             let names = Devices::read(&read(devices, FILE_MAX_BYTES)?)
                 .map_err(|refusal| at_path(devices, refusal.to_string()))?;
             fio::shape_fit(&workload, &record)
                 .map_err(|refusal| format!("{:?} with {shape:?}: {refusal}", paths.workload))?;
+            let bound = match receipt {
+                Some(path) => {
+                    let receipt = ShapeReceipt::read(&read(path, FILE_MAX_BYTES)?);
+                    let opened = receipt.and_then(|receipt| {
+                        let opened = shape_bound(&workload, &record, &names, &receipt)?;
+                        Ok((path, receipt.output, opened))
+                    });
+                    Some(opened.map_err(|reason| at_path(path, reason))?)
+                }
+                None => None,
+            };
             let bytes = read(&paths.input, OUTPUT_MAX_BYTES)?;
-            fio::shape_judge(&workload, &record, &names, None, &bytes)
+            if let Some((path, output, _)) = &bound
+                && *output != sha256::hex(&bytes)
+            {
+                return Err(at_path(path, "the receipt is of another output".to_owned()));
+            }
+            let opened = bound.as_ref().map(|(_, _, opened)| opened);
+            fio::shape_judge(&workload, &record, &names, opened, &bytes)
                 .map_err(|refusal| named_input(refusal.to_string()))?
         }
     };
@@ -716,12 +754,19 @@ fn arguments(args: &[OsString]) -> Result<Invoked, String> {
             }
         }
         Some("fio-shape") => {
-            let names = ["--workload", "--shape", "--devices", "--output"];
-            let [workload, shape, devices, output] = input::flags(rest, names)?;
+            let names = [
+                "--workload",
+                "--shape",
+                "--devices",
+                "--output",
+                "--receipt",
+            ];
+            let [workload, shape, devices, output, receipt] = input::flags(rest, names)?;
             Paths {
                 word: Word::FioShape {
                     shape: required(shape, "--shape")?,
                     devices: required(devices, "--devices")?,
+                    receipt: receipt.map(PathBuf::from),
                 },
                 workload: required(workload, "--workload")?,
                 input: required(output, "--output")?,
@@ -840,16 +885,7 @@ impl RunReceipt {
     fn read(bytes: &[u8]) -> Result<RunReceipt, String> {
         let value =
             reader::parse(bytes).map_err(|fault| format!("the receipt is unreadable: {fault}"))?;
-        let Value::Object(members) = &value else {
-            return Err("the receipt is no JSON object".to_owned());
-        };
-        match members.iter().find(|(key, _)| key == "form") {
-            Some((_, Value::Integer(FORM))) => {}
-            Some((_, Value::Integer(form))) => {
-                return Err(format!("the receipt is of form {form}, not {FORM}"));
-            }
-            _ => return Err("the receipt holds no integer form".to_owned()),
-        }
+        formed(&value, FORM)?;
         let [_, workload, job, arguments, device, output, status] =
             exactly(&value, RECEIPT_KEYS, "the receipt")?;
         let [path, word, dev, ino, rdev, kind, length] =
@@ -864,11 +900,7 @@ impl RunReceipt {
             .iter()
             .map(|word| text(word, "an argument"))
             .collect::<Result<Vec<String>, String>>()?;
-        let kind = match text(kind, "device.type")?.as_str() {
-            "block" => DeviceFileType::Block,
-            "regular" => DeviceFileType::Regular,
-            _ => return Err("the receipt's device.type is neither block nor regular".to_owned()),
-        };
+        let kind = file_type(kind, "device.type")?;
         let (path, word) = (text(path, "device.path")?, text(word, "device.word")?);
         if fio::device_word(&path).as_ref() != Some(&word) {
             return Err("the receipt's device.word is not the word of its device.path".to_owned());
@@ -934,6 +966,115 @@ impl ShapeReceipt {
             devices.join(", "),
             quoted(&self.output),
         )
+    }
+}
+
+fn formed(value: &Value, form: u64) -> Result<(), String> {
+    let Value::Object(members) = value else {
+        return Err("the receipt is no JSON object".to_owned());
+    };
+    match members.iter().find(|(key, _)| key == "form") {
+        Some((_, Value::Integer(found))) if *found == form => Ok(()),
+        Some((_, Value::Integer(found))) => {
+            Err(format!("the receipt is of form {found}, not {form}"))
+        }
+        _ => Err("the receipt holds no integer form".to_owned()),
+    }
+}
+
+fn file_type(value: &Value, at: &str) -> Result<DeviceFileType, String> {
+    match text(value, at)?.as_str() {
+        "block" => Ok(DeviceFileType::Block),
+        "regular" => Ok(DeviceFileType::Regular),
+        _ => Err(format!("the receipt's {at} is neither block nor regular")),
+    }
+}
+
+const SHAPE_RECEIPT_KEYS: [&str; 4] = ["form", "job_sha256", "devices", "output_sha256"];
+const HELD_KEYS: [&str; 7] = ["name", "word", "dev", "ino", "rdev", "type", "length"];
+
+impl ShapeReceipt {
+    fn read(bytes: &[u8]) -> Result<ShapeReceipt, String> {
+        let value =
+            reader::parse(bytes).map_err(|fault| format!("the receipt is unreadable: {fault}"))?;
+        formed(&value, SHAPE_FORM)?;
+        let [_, job, devices, output] = exactly(&value, SHAPE_RECEIPT_KEYS, "the receipt")?;
+        let Value::Array(devices) = devices else {
+            return Err("the receipt's devices are no array".to_owned());
+        };
+        let held = |(at, device): (usize, &Value)| -> Result<HeldDevice, String> {
+            let place = format!("the receipt's devices[{at}]");
+            let [name, word, dev, ino, rdev, kind, length] = exactly(device, HELD_KEYS, &place)?;
+            let member = |key: &str| format!("devices[{at}].{key}");
+            let word = text(word, &member("word"))?;
+            if held_number(&word).is_none() {
+                return Err(format!(
+                    "the receipt's devices[{at}].word {word:?} is no {TABLE}/0/N of a descriptor \
+                     number N"
+                ));
+            }
+            Ok(HeldDevice {
+                name: text(name, &member("name"))?,
+                word,
+                identity: DeviceIdentity {
+                    dev: number(dev, &member("dev"))?,
+                    ino: number(ino, &member("ino"))?,
+                    rdev: number(rdev, &member("rdev"))?,
+                    kind: file_type(kind, &member("type"))?,
+                },
+                length: number(length, &member("length"))?,
+            })
+        };
+        Ok(ShapeReceipt {
+            job: digest(job, "job_sha256")?,
+            devices: (devices.iter().enumerate())
+                .map(held)
+                .collect::<Result<Vec<HeldDevice>, String>>()?,
+            output: digest(output, "output_sha256")?,
+        })
+    }
+}
+
+fn held_number(word: &str) -> Option<u32> {
+    let digits = word.strip_prefix(TABLE)?.strip_prefix("/0/")?;
+    let canonical = digits == "0" || digits.bytes().next().is_some_and(|byte| byte != b'0');
+    match canonical && digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        true => digits.parse().ok(),
+        false => None,
+    }
+}
+
+fn shape_bound(
+    workload: &Workload,
+    shape: &Shape,
+    names: &Devices,
+    receipt: &ShapeReceipt,
+) -> Result<Devices, String> {
+    let (held, named) = (receipt.devices.len(), names.names().len());
+    if held != named {
+        return Err(format!(
+            "the receipt is of other devices: it holds {held}, and the devices file names {named}"
+        ));
+    }
+    let pairs = receipt.devices.iter().zip(names.names());
+    if let Some((at, (device, name))) =
+        (pairs.enumerate()).find(|(_, (held, name))| held.name != **name)
+    {
+        return Err(format!(
+            "the receipt is of other devices: its devices[{at}] is {:?}, and line {} of the \
+             devices file names {name:?}",
+            device.name,
+            at + 1
+        ));
+    }
+    let words: Vec<String> = (receipt.devices.iter())
+        .map(|device| device.word.clone())
+        .collect();
+    let opened = worded(&words)?;
+    let job = fio::shape_job_file(workload, shape, &opened).map_err(|why| why.to_string())?;
+    match receipt.job == sha256::hex(job.as_bytes()) {
+        true => Ok(opened),
+        false => Err("the receipt is of another fio-shape-job text".to_owned()),
     }
 }
 
@@ -1389,7 +1530,7 @@ fn held_word(held: &File) -> String {
 
 fn worded(words: &[String]) -> Result<Devices, String> {
     let lines: String = words.iter().map(|word| format!("{word}\n")).collect();
-    Devices::read(lines.as_bytes()).map_err(|refusal| format!("the held devices: {refusal}"))
+    Devices::read(lines.as_bytes()).map_err(|refusal| format!("the job's file names: {refusal}"))
 }
 
 fn measured(run: &FioRun, fitted: &Fitted<'_>, claim: Claim) -> Result<String, String> {
