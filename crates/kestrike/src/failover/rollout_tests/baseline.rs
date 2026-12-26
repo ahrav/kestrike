@@ -1987,7 +1987,7 @@ fn a_log_replayed_behind_an_install_that_restarts_its_verified_row_s_shard_is_re
 
 /// `Resume` clears the reopened gate's `StoreRegression` halt, and the kept wave admits its release's next
 /// restart behind its canary's full evidence. A copy of the wave's `Rollback` behind the `Resume` returns
-/// `Accepted`, admits nothing and leaves a `Takeover` halt that latched meanwhile.
+/// `Refused(Overtaken)`, admits nothing and leaves a `Takeover` halt that latched meanwhile.
 #[test]
 fn a_resume_restarts_the_kept_wave_and_a_copy_of_its_rollback_installs_nothing_behind_it() {
     let standing = (State::Halted, Some(Reason::StoreRegression));

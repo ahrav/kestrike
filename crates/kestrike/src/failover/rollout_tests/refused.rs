@@ -520,13 +520,14 @@ fn a_refused_tick_answers_a_copy_of_the_carried_rollback_as_any_tick_does() {
     world.omitted.clone_from(&extra);
     world.later(1);
     let renewed = rollback(u64::MAX);
-    let commands = vec![carried, renewed.clone()];
+    let commands = vec![carried.clone(), renewed.clone(), carried];
     let over = tick(&mut reopened, &mut world, commands);
     let refused = Decision::Refused(Reason::Inventory);
+    let overtaken = Decision::Refused(Reason::Overtaken);
     assert_eq!(
         (read(&over), over.decisions),
-        (standing, vec![Decision::Accepted, refused]),
-        "the refused tick answers the carried copy and installs no renewed rollback"
+        (standing, vec![Decision::Accepted, refused, overtaken]),
+        "the refused tick answers the carried copy, installs no renewed rollback and reads the carried one below it"
     );
     assert_eq!(reopened.halt(), Some(Reason::StoreRegression));
     world.omitted.clear();
