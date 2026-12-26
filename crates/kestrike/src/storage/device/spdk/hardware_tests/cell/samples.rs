@@ -320,6 +320,7 @@ impl Samples {
         self.open.is_none()
     }
 
+    #[cfg(test)]
     pub(crate) fn text(&self) -> &str {
         &self.text
     }
