@@ -309,3 +309,26 @@ fn a_blank_volume_s_look_reads_consecutive_places_in_one_command_as_far_as_a_buf
          bytes, each of the 34 blocks goes alone"
     );
 }
+
+#[test]
+fn a_look_s_run_ends_at_the_device_s_capacity() {
+    use super::super::volume_fixture::pools_on;
+    let capacity = 50 * 4096;
+    let small = |store: &Media| {
+        let storage = heap_storage_on(128 << 10, 16 << 10);
+        let arena = pools_on(TestPlatform::heap(4096), (16, BUFFER), (8, BUFFER), BUFFER);
+        started_over(store, under(2), (&storage, &arena))
+    };
+    let blank = Rc::new(std::cell::RefCell::new(vec![0; capacity]));
+    assert_eq!(
+        small(&blank),
+        (OPENED, 7),
+        "a device of 50 blocks under a buffer of four: blocks 4 and 16 alone, blocks 32 to 47 four to a \
+         command, and blocks 48 and 49 in the last one"
+    );
+    let held = Rc::new(std::cell::RefCell::new(vec![0; capacity]));
+    let slot = 131_072 + 68 * 1024;
+    assert_eq!(slot / 4096, 49, "the slot lies in the device's last block");
+    held.borrow_mut()[slot..slot + 8].copy_from_slice(&0x00ba_b10c_u64.to_le_bytes());
+    assert_eq!(small(&held).0, BARRED);
+}
