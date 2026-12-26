@@ -6431,7 +6431,7 @@ fn an_input_whose_claim_is_unknown_is_a_repeat_of_its_own_bytes_alone() {
 }
 
 #[test]
-fn one_panic_site_is_one_key_whatever_its_message() {
+fn one_panic_site_has_one_key_for_each_message_whatever_its_values() {
     session!(case, plan, worker, session);
     let site = "the run panicked at crates/kestrike/src/net/fetch.rs:118:9";
     let other = "the run panicked at crates/kestrike/src/net/fetch.rs:204:13";
@@ -6445,19 +6445,43 @@ fn one_panic_site_is_one_key_whatever_its_message() {
         filed(&session, &left(&session, name, &files)).unwrap().key
     };
     let indexed = |index: u8| format!("{site}: the len is 16 but the index is {index}");
-    assert_eq!(panicked("w0", &indexed(17)), site);
-    assert_eq!(panicked("w1", &indexed(18)), site);
-    assert_eq!(panicked("w2", &format!("{other}: left: 3")), other);
+    let valued = format!("{site}: the len is # but the index is #");
+    assert_eq!(panicked("w0", &indexed(17)), valued);
+    assert_eq!(panicked("w1", &indexed(18)), valued);
+    let refused = ["Ledger", "BudgetExhausted"]
+        .map(|refusal| format!("{site}: a promised extent refused: {refusal}"));
+    assert_eq!(panicked("w2", &refused[0]), refused[0]);
+    assert_eq!(panicked("w3", &refused[1]), refused[1]);
+    let listed = format!("{site}: the extents [#] overlap at #");
+    let two = format!("{site}: the extents [3..9, 0x7f3a..0x7f40] overlap at 9c1e");
+    let three = format!("{site}: the extents [4..8, 12..16, 0x7f3a..0x7f40] overlap at 5");
+    assert_eq!(panicked("w4", &two), listed);
+    assert_eq!(panicked("w5", &three), listed);
+    let lined = format!("{other}: assertion `left == right` failed");
+    let lines = format!("{lined}\n  left: 3\n right: 4");
+    assert_eq!(panicked("w6", &lines), lined);
     let payloads = ["a non-text payload", "left: 3"].map(|text| format!("{unknown}: {text}"));
-    assert_eq!(panicked("w3", &payloads[0]), payloads[0]);
-    assert_eq!(panicked("w4", &payloads[1]), payloads[1]);
-    assert_eq!(
-        keys(&plan.root),
-        [site, other, payloads[0].as_str(), payloads[1].as_str()]
-    );
-    assert_eq!(count(&plan.root, site), Some(2));
-    assert_eq!(input(&plan.root, site), "w0");
-    let stored = plan.root.join("failures").join(id(site));
+    assert_eq!(panicked("w7", &payloads[0]), payloads[0]);
+    assert_eq!(panicked("w8", &payloads[1]), payloads[1]);
+    let stored = [
+        &valued,
+        &refused[0],
+        &refused[1],
+        &listed,
+        &lined,
+        &payloads[0],
+        &payloads[1],
+    ];
+    assert_eq!(keys(&plan.root), stored.map(String::as_str));
+    for (key, counted, first) in [
+        (&valued, 2, "w0"),
+        (&listed, 2, "w4"),
+        (&refused[1], 1, "w3"),
+    ] {
+        assert_eq!(count(&plan.root, key), Some(counted), "{key}");
+        assert_eq!(input(&plan.root, key), first, "{key}");
+    }
+    let stored = plan.root.join("failures").join(id(&valued));
     let kept = std::fs::read_to_string(stored.join("claim")).unwrap();
     assert_eq!(kept, format!("{}\n", indexed(17)));
 }
@@ -6470,6 +6494,7 @@ fn a_root_stored_under_the_earlier_keys_keeps_them_beside_the_new_ones() {
         "worker: input without a claim",
         "the run panicked at crates/kestrike/src/net/fetch.rs:118:9: the len is 16 but the \
          index is 17",
+        "the run panicked at crates/kestrike/src/net/fetch.rs:118:9",
         JUDGED_AT,
         "",
     ];
@@ -6514,7 +6539,9 @@ fn a_root_stored_under_the_earlier_keys_keeps_them_beside_the_new_ones() {
         .collect();
     let fresh = [
         digest_key("i"),
-        "the run panicked at crates/kestrike/src/net/fetch.rs:118:9".to_owned(),
+        "the run panicked at crates/kestrike/src/net/fetch.rs:118:9: the len is # but the index \
+         is #"
+            .to_owned(),
         BYTES.to_owned(),
     ];
     for (filed, key) in filed.iter().zip(&fresh) {

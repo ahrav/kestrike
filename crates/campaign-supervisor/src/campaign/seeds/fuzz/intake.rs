@@ -38,6 +38,7 @@
 //! its output in the staged directory even when a symlink replaces
 //! `failures/` after staging.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -570,23 +571,46 @@ const ESCAPE: &str = "claim: ";
 
 const PANICKED: &str = "the run panicked at ";
 
-/// The key of a panic's claim, `the run panicked at FILE:LINE:COLUMN:
-/// MESSAGE`, ends at the column, so one panic site has one key under
-/// every message.
-fn sited(claim: &str) -> &str {
+/// A panic key uses this marker for message values.
+const VALUE: char = '#';
+
+/// For a claim of the form `the run panicked at FILE:LINE:COLUMN:
+/// MESSAGE`, the key preserves the location and normalizes only the
+/// first line of `MESSAGE`.
+fn sited(claim: &str) -> Cow<'_, str> {
     let located = claim.strip_prefix(PANICKED);
-    let Some((at, _)) = located.and_then(|panic| panic.split_once(": ")) else {
-        return claim;
+    let Some((at, message)) = located.and_then(|panic| panic.split_once(": ")) else {
+        return claim.into();
     };
     let mut parts = at.rsplitn(3, ':');
     let number = |part: Option<&str>| {
         part.is_some_and(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
     };
     let numbered = number(parts.next()) && number(parts.next());
-    match parts.next() {
-        Some(file) if numbered && !file.is_empty() => &claim[..PANICKED.len() + at.len()],
-        _ => claim,
+    if !numbered || parts.next().is_none_or(str::is_empty) {
+        return claim.into();
     }
+    let mut key = claim[..claim.len() - message.len()].to_owned();
+    let mut rest = message.lines().next().unwrap_or_default();
+    let mut valued = None;
+    while let Some(first) = rest.chars().next() {
+        let word = first.is_alphanumeric();
+        let end = rest.find(|next: char| next.is_alphanumeric() != word);
+        let (run, behind) = rest.split_at(end.unwrap_or(rest.len()));
+        rest = behind;
+        match (word && run.contains(char::is_numeric), valued) {
+            (true, Some(length)) => key.truncate(length),
+            (true, None) => {
+                key.push(VALUE);
+                valued = Some(key.len());
+            }
+            (false, _) => {
+                key.push_str(run);
+                valued = valued.filter(|_| !word);
+            }
+        }
+    }
+    key.into()
 }
 
 /// Escapes reserved claim keys so a claim named [`OTHER`] stays distinct
@@ -595,7 +619,8 @@ fn sited(claim: &str) -> &str {
 /// claim that starts with [`ESCAPE`] is escaped too, so it stays distinct
 /// from an escaped claim.
 fn claimed(claim: &str) -> String {
-    let text = key(sited(claim.strip_suffix('\n').unwrap_or(claim)));
+    let sited = sited(claim.strip_suffix('\n').unwrap_or(claim));
+    let text = key(&sited);
     let reserved = [ESCAPE, "worker: ", "libfuzzer: "];
     if text == OTHER || reserved.iter().any(|prefix| text.starts_with(prefix)) {
         key(&format!("{ESCAPE}{text}")).to_owned()

@@ -1785,7 +1785,7 @@ A failed worker is filed under one key, the first of these that applies:
 
 | Key | The worker left |
 | --- | --- |
-| the claim's text, cut at 256 bytes of its JSON form; a panic's claim, `the run panicked at <file>:<line>:<column>: <message>`, ends behind its column; a claim that is the text `other`, or starts with `claim: `, `worker: ` or `libfuzzer: `, is keyed `claim: ` and its text, cut alike | `first-failure.claim`: a violation, a harness defect or a panic that the worker judged and kept; or, with that file missing or empty, the worker's line `fuzz: audited and tore down <target>: <claim>; <count> teardowns; retained <kept>` for the failure |
+| the claim's text, cut at 256 bytes of its JSON form; a panic's claim, `the run panicked at <file>:<line>:<column>: <message>`, is keyed through the first line of its message, with `#` in place of each value; a claim that is the text `other`, or starts with `claim: `, `worker: ` or `libfuzzer: `, is keyed `claim: ` and its text, cut alike | `first-failure.claim`: a violation, a harness defect or a panic that the worker judged and kept; or, with that file missing or empty, the worker's line `fuzz: audited and tore down <target>: <claim>; <count> teardowns; retained <kept>` for the failure |
 | `worker: input without a claim: <SHA-256 of the input>` | `first-failure.input`, no claim in `first-failure.claim` and no such line for the input |
 | `libfuzzer: crash in <place>: <error type>`, held to 256 bytes of its JSON form by a cut of the place, so the error type stays whole | a `crash-` file that libFuzzer wrote, and a report in the process's output that names that file, a place and an error type |
 | `libfuzzer: timeout in <place>: <error type>`, cut alike | a `timeout-` file that libFuzzer wrote, and such a report |
@@ -1806,10 +1806,18 @@ defect names the run's stop ahead of the identity, and has no identity
 where the run recorded no violation. A violation that its feed's end cut
 names the identity behind its obligation.
 
-A panic's message can hold values of its input, so one panic site is one
-key whatever its message says, and `failures/ID/claim` keeps the whole
-text of the first. A panic at `an unknown location` keeps its message in
-its key.
+A panic's message can hold values of its input, so its key holds the
+first line of the message with `#` in place of each value. A value is a
+run of letters and digits that holds a digit, as `17`, `0x7f3a` or
+`9c1e`, and a run of values with punctuation and spaces alone between
+them is one value, so a printed list is one text at every length. The
+messages `the len is 16 but the index is 17` and
+`the len is 16 but the index is 18` of one panic site are one key,
+`the len is # but the index is #` behind the site, and two messages
+that differ in a word, as `a promised extent refused: Ledger` and
+`a promised extent refused: BudgetExhausted`, are two keys.
+`failures/ID/claim` keeps the whole text of the first. A panic at
+`an unknown location` keeps its whole message in its key.
 
 The worker prints its `fuzz: audited and tore down` line, then its
 counts line, and aborts, so libFuzzer's report follows the two lines
