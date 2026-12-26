@@ -10116,6 +10116,35 @@ fn an_exempt_binary_root_names_no_file_for_the_search_by_name() {
     assert_eq!(stopped(&root, LEAF), excluded, "the tree with the root");
 }
 
+/// The search by name reads the module file beside a conventional directory for the names its
+/// path attributes declare. For the directory `bin/tool` that file is the root `bin/tool.rs`,
+/// and an exempt root's one attribute names a file of the program, outside the crate's source
+/// directory: it lends no name. The root forwards to `entry.rs`, the crate's `mod.rs` declares
+/// `bin/tool/leaf.rs` under a test gate, and a directory `bin/tool/entry.rs` stands beside the
+/// leaf. The leaf is excluded with no refusal, as in the tree without the root: a reader that
+/// takes the root's name into the search reads that directory as a module file and refuses.
+#[test]
+fn an_exempt_binary_root_lends_no_name_to_the_search_of_its_own_directory() {
+    let leaf = "crates/kestrike/src/bin/tool/leaf.rs";
+    let forward = "#[path = \"../../program/entry.rs\"]\nmod program;\n\nfn main() -> std::process::ExitCode {\n    program::main()\n}\n";
+    let entry = "pub(crate) fn main() -> std::process::ExitCode {\n    std::process::ExitCode::SUCCESS\n}\n";
+    let tree = [
+        ("bin/tool.rs", forward),
+        (
+            "mod.rs",
+            "#[cfg(test)]\n#[path = \"bin/tool/leaf.rs\"]\nmod helper;\n",
+        ),
+        ("bin/tool/leaf.rs", ""),
+        ("bin/tool/entry.rs/keep", ""),
+        ("../program/entry.rs", entry),
+    ];
+    let excluded = (vec![], vec![leaf.to_owned()], vec![], None);
+    let (_scratch, root) = program_checkout(&tree[1..], &[], &[]);
+    assert_eq!(stopped(&root, leaf), excluded, "the tree without the root");
+    let (_scratch, root) = program_checkout(&tree, &[], &[]);
+    assert_eq!(stopped(&root, leaf), excluded, "the tree with the root");
+}
+
 /// One changed tree: its label, the files written over the program's tree and the links made.
 type Changed = (
     &'static str,
