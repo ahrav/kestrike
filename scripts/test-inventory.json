@@ -456,6 +456,7 @@
             "host::agent::tests::a_kept_exit_ends_at_its_volume_s_next_exit_at_a_record_past_the_next_tenure_and_with_the_agent",
             "host::agent::tests::an_entry_the_agent_seals_under_no_status_neither_keeps_replaces_nor_ends_an_exit",
             "host::agent::tests::a_replayed_sample_of_a_kept_exit_s_own_operation_leaves_the_exit_as_the_agent_kept_it",
+            "host::agent::tests::an_exit_that_arrives_behind_a_sync_past_its_next_tenure_is_not_kept",
             "host::agent::tests::a_kept_exit_outlives_a_process_that_ends_with_no_exit_of_its_own_and_seals_in_a_held_restart",
             "host::agent::tests::a_refused_transfer_tickets_once_behind_its_successor_s_status_and_again_behind_its_next_exit",
             "host::link::tests::a_message_for_a_process_is_written_under_the_version_of_its_last_status",

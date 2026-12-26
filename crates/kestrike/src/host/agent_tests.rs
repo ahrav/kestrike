@@ -6967,6 +6967,46 @@ fn a_kept_exit_ends_at_its_volume_s_next_exit_at_a_record_past_the_next_tenure_a
 }
 
 #[test]
+fn an_exit_that_arrives_behind_a_sync_past_its_next_tenure_is_not_kept() {
+    use crate::failover::report::ExitStatus;
+    let records = [record(1, OWN, Some(11))];
+    let exited = records[0].attempts;
+    let at_attempts = |owner: u64, attempts: u32| {
+        [ShardRecord {
+            attempts,
+            ..record(1, owner, Some(11))
+        }]
+    };
+    let (leaving, left) = leaving(1, ExitStatus::Exited);
+    let next = successor(1, 1);
+    let carried = |agent: &mut Agent, now: u64| {
+        let entries = sealed_entries(agent, now, &[next], None);
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        entries[0].ended_exit
+    };
+    let rows = [
+        ("the next tenure", at_attempts(OWN, exited + 1), Some(left)),
+        ("one attempt past it", at_attempts(OWN, exited + 2), None),
+        (
+            "another owner past it",
+            at_attempts(11, exited + 2),
+            Some(left),
+        ),
+    ];
+    for (name, later, kept) in rows {
+        let mut agent = synced(&records, &[reporting_status(1)]);
+        sealed_entries(&mut agent, REPORT_US, &[leaving], Some(&later));
+        let read = carried(&mut agent, 2 * REPORT_US);
+        assert_eq!(read, kept, "{name}: the sync and the exit in one turn");
+        let mut agent = synced(&records, &[reporting_status(1)]);
+        sealed_entries(&mut agent, REPORT_US, &[], Some(&later));
+        sealed_entries(&mut agent, 2 * REPORT_US, &[leaving], None);
+        let read = carried(&mut agent, 3 * REPORT_US);
+        assert_eq!(read, kept, "{name}: the exit a turn behind the sync");
+    }
+}
+
+#[test]
 fn a_kept_exit_outlives_a_process_that_ends_with_no_exit_of_its_own_and_seals_in_a_held_restart() {
     use crate::failover::report::{ExitStatus, Restart};
     let records = [record(1, OWN, Some(11))];

@@ -1007,6 +1007,8 @@ impl Agent {
                     withdrawal: entry.withdrawal,
                 },
             });
+        let view = self.synced.as_deref().unwrap_or_default();
+        let left = left.filter(|left| !view.iter().any(|listed| Self::passed(left, listed)));
         match (left, at) {
             (Some(left), Some(at)) => self.left[at] = left,
             (Some(left), None) => self.left.push(left),
