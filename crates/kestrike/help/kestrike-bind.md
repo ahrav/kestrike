@@ -400,8 +400,9 @@ which the host has started no process or thread. A reading waits for
 such a window through 300 windows, so it can wait 30 seconds, with the
 time of its 300 passes on top, and the three readings together three
 times that: a bind of a volume on a host that keeps starting tasks can
-run more than 90 seconds before it answers, and it holds its owner
-lock, its device locks and its record that long. A check also reads
+run more than 90 seconds before it answers. It holds its owner lock
+through both checks and their waits, and its device locks and its
+record through the second check alone. A check also reads
 the host's count of device events ahead of its three readings and
 behind them. The tool makes the whole check again from its first
 reading where no reading found the volume in use and one of three
@@ -416,8 +417,9 @@ a moved count it waits none. It reads its clock behind that wait, and
 where the wait ended ahead of its 10 seconds the bind is refused under
 the listing's label with no further check. A check that waits longer leaves such an
 event more time to fall inside it, and a bind whose checks are made
-again holds its locks and its record for each of them and for each
-wait. Behind the bind, ahead of a refusal's line and beside a `bound`
+again holds its owner lock for each of them and for each wait, and its
+device locks and its record for those of its second check. Behind the
+bind, ahead of a refusal's line and beside a `bound`
 line, the tool prints `identity: asked again what=<cause> count=<n>` on
 standard error, once for each check it made again, with the cause that
 ended the check before it, where `<n>` counts them through the run;
@@ -431,6 +433,9 @@ label of the reading's cause. The list of labels is closed, and of a
 check's three readings the first that has no answer names the label,
 but for a listing: a check whose reading ended on one makes its other
 readings, and a use they find or another label of theirs is its answer.
+A match of the volume that the reading itself made, in a round it
+finished ahead of the listing, is a use as well, and the check ends as
+`in-use` with no check made again.
 Ahead of the first
 reading each check tests the tool's capability and user namespace,
 and a tool without them prints the capability's label, whatever a
@@ -945,7 +950,8 @@ these codes:
 - `Changed`: at a bind, as the second code of `Unrestored`, a
   device's address names another function than the one the bind
   held, or none, and the rollback wrote nothing there. At a bind, the
-  request named another controller once a
+  request named another controller, or the same controller with another
+  block size or size of its namespace, once a
   check of the volume's use had passed, in either of the bind's two
   checks; the device is off its kernel driver; the controller, its
   driver or its override differs between the two checks; the count
@@ -954,9 +960,12 @@ these codes:
   address named another function behind the bind's driver writes, or
   ahead of the bind's return, than the one its second check resolved;
   or the ENI,
-  its driver or its network configuration differs from its first check.
+  its driver, its driver override or its network configuration differs
+  from its first check.
   At a release, the device sits on a driver that a release does not
-  unbind, or its driver could not be read.
+  unbind, its driver could not be read, or another hand bound it again
+  behind the release's unbind, to `vfio-pci` or to any driver but its
+  recorded one.
 - `Posture` and `Group`: stated above.
 - `Host`: the host's instance ID or boot ID could not be read.
 - `Mappings(<code>)`. `Io(<error>)`: the record, or another owner's state
