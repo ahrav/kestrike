@@ -16,16 +16,18 @@
 //!   `Reconciler` step rereads the records its write depends on.
 //! - READ-ROTATION: For a nonempty directory, the tick reads each shard once in directory order, starting at index
 //!   `tick.saturating_sub(1) % count` and wrapping at the end. `count` is the shard count.
-//! - READ-AHEAD: ahead of the census read, [`ZoneLoop::observe`] has the store read ahead in three waves, each
-//!   behind the one before it (READ-AHEAD in `storage::store::contract`): the census with the record of each listed
-//!   shard, in the tick's read order; the active and the spare volume's record of each shard record the first wave
-//!   returned that decodes; and the receipt of each of those shards. So each shard's record is read ahead of its
-//!   volumes' records and those ahead of its receipt, as OBSERVE-ORDER reads them, and the reads of OBSERVE-ORDER
-//!   through a shard's receipt then take the kept answers, each under every check of a read. A record the waves
-//!   returned chooses a later wave's keys and nothing else. The call drops the kept answers behind its last shard, so
-//!   each later read of the tick, the lookups of `ZoneLoop::judge` among them, is a request of its own. A store
-//!   class that reads nothing ahead returns no record, the later waves name no key, and every read is its own
-//!   request in the order of OBSERVE-ORDER.
+//! - READ-AHEAD: behind the census read, [`ZoneLoop::observe`] takes the listed shards in the tick's read order in
+//!   runs of `RUN` shards and has the store read ahead for each run in three waves, each behind the one before it
+//!   (READ-AHEAD in `storage::store::contract`): the record of each shard of the run; the active and the spare
+//!   volume's record of each of those shard records that came back and decodes; and the receipt of each of those
+//!   shards. So each shard's record is read ahead of its volumes' records and those ahead of its receipt, as
+//!   OBSERVE-ORDER reads them, and the reads of OBSERVE-ORDER through a shard's receipt then take the kept answers,
+//!   each under every check of a read. A record the waves returned chooses a later wave's keys and nothing else.
+//!   The call drops the kept answers behind each run's last shard, so a run's waves leave behind the reads of the
+//!   run before it, a store that answers a tick's first requests alone leaves the shards of its last runs unread,
+//!   and each later read of the tick, the lookups of `ZoneLoop::judge` among them, is a request of its own. A tick
+//!   whose census read failed reads nothing ahead. A store class that reads nothing ahead returns no record, the
+//!   later waves name no key, and every read is its own request in the order of OBSERVE-ORDER.
 //! - READ-ONLY: [`ZoneLoop::observe`] and `ZoneLoop::omitted`, the restart read of a survey, issue only read
 //!   requests to the store.
 //! - REPORT-AUTHENTICATED: `report::Reader::accept` verifies each host's report bytes under that host's own report
@@ -75,7 +77,7 @@ use crate::failover::records::{
     Host, Reach, Record, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{HostReport, ReportError, TAG_LEN, VolumeEntry};
-use crate::failover::standbys::{ActiveVolume, Census, Zone};
+use crate::failover::standbys::{ActiveVolume, Census};
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::directory::{
     Directory, HostEntry, ReconcilerProjection, ShardEntry, SuccessionRefusal,
@@ -88,7 +90,12 @@ use crate::failover::zone_loop::sources::{
     InstanceSource, ListedVolume, ReportSource, Unreachable, VolumeSource,
 };
 use crate::net::ownership::{ActivatedEpoch, Shard};
+use crate::storage::store::dynamo::AHEAD_KEYS;
 use crate::storage::store::{Key, Read, Store, StoreError, WatermarkLog};
+
+/// The shards of one run of the read ahead (READ-AHEAD): the keys the production store class reads in one request,
+/// so the shard records of a run leave in one.
+const RUN: usize = AHEAD_KEYS;
 
 /// The failure that kept an observation from using a source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -630,9 +637,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(_) => self.none_listed(),
         }
         let hosts = self.verdicts(&directory, &unanswered, tick, now_us);
-        let listed = directory.shards();
-        let (ahead, from) = listed.split_at(first_read(tick, listed.len()));
-        self.read_ahead(zone, from.iter().chain(ahead).map(|entry| entry.shard));
         let census = present(self.reconciler.read_census(zone))
             .map(|held| held.unwrap_or_else(|| Census::empty(zone)));
         let entries = match census {
@@ -643,18 +647,26 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .filter(|view| view.verdict == HostEvidence::Live)
             .map(|view| view.entry.host)
             .collect();
-        let mut read = |entry: &ShardEntry| {
-            let held = entries.get(&entry.shard).map_or(&[][..], Vec::as_slice);
-            ShardView {
-                shard: entry.shard,
-                records: (census.as_ref().map_err(|&source| source))
-                    .and_then(|_| self.shard_records(entry.shard, held, &live)),
+        let listed = directory.shards();
+        let (ahead, from) = listed.split_at(first_read(tick, listed.len()));
+        let order: Vec<&ShardEntry> = from.iter().chain(ahead).collect();
+        let mut shards = Vec::with_capacity(order.len());
+        for run in order.chunks(RUN) {
+            if census.is_ok() {
+                let run: Vec<Shard> = run.iter().map(|entry| entry.shard).collect();
+                self.read_ahead(&run);
             }
-        };
-        let mut behind: Vec<ShardView> = from.iter().map(&mut read).collect();
-        let mut shards: Vec<ShardView> = ahead.iter().map(&mut read).collect();
-        shards.append(&mut behind);
-        self.reconciler.forget_ahead();
+            for entry in run {
+                let held = entries.get(&entry.shard).map_or(&[][..], Vec::as_slice);
+                let records = (census.as_ref().map_err(|&source| source))
+                    .and_then(|_| self.shard_records(entry.shard, held, &live));
+                let shard = entry.shard;
+                shards.push(ShardView { shard, records });
+            }
+            self.reconciler.forget_ahead();
+        }
+        // The shards stand in the tick's read order, and the view keeps the directory's.
+        shards.rotate_left(from.len());
         let store = census.is_ok() && shards.iter().all(|shard| shard.records.is_ok());
         let answered = |shard: &ShardView| {
             let records = &shard.records;
@@ -827,13 +839,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         read.map(Read::into_value).map_err(Source::Store)
     }
 
-    /// READ-AHEAD: the three waves, for the listed `shards` in the tick's read order.
-    fn read_ahead(&mut self, zone: Zone, shards: impl Iterator<Item = Shard>) {
-        let shards: Vec<Shard> = shards.collect();
-        let mut first = vec![Key::Standbys(zone)];
-        first.extend(shards.iter().map(|&shard| Key::Shard(shard)));
+    /// READ-AHEAD: the three waves of one run of `shards`, in the run's order.
+    fn read_ahead(&mut self, shards: &[Shard]) {
+        let first: Vec<Key> = shards.iter().map(|&shard| Key::Shard(shard)).collect();
         let read = self.reconciler.read_ahead(&first);
-        let records: Vec<(Shard, ShardRecord)> = (shards.iter().zip(read.iter().skip(1)))
+        let records: Vec<(Shard, ShardRecord)> = (shards.iter().zip(&read))
             .filter_map(|(&shard, item)| {
                 let record = ShardRecord::decode(&item.as_ref()?.value).ok()?;
                 Some((shard, record))

@@ -68,14 +68,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use kestrike::failover::records::Namespace;
+use kestrike::failover::loss::RECEIPT_FENCE_LEN;
+use kestrike::failover::records::{Namespace, SINGLE_REACH_LEN, VOLUME_MAX};
 use kestrike::net::{EntropyError, boot_nonce};
-use kestrike::storage::store::dynamo::{Exchange, Fault};
+use kestrike::storage::store::dynamo::{AHEAD_KEYS, Exchange, Fault};
 use kestrike::storage::store::{ITEM_LIMIT, Item, Version, Write};
 use serde_json::{Map, Value, json};
 
 use crate::client::{Call, Client, Fault as CallFault, Stage};
 use crate::clock::{Clock, SystemClock};
+use crate::config::DYNAMODB;
 use crate::wire::{Reply, Wire};
 
 const CONTENT_TYPE: &str = "application/x-amz-json-1.0";
@@ -100,6 +102,26 @@ const FIXED_BYTES: usize = 11 + 11 + 16;
 
 /// The code of a write `Table` rejects before sending.
 const REFUSED: &str = "ValidationException";
+
+/// The bytes that one stored record of at most `value` bytes takes in a
+/// reply: its `val` in base64 and, in at most 256 bytes, its key, its
+/// version, its write ID and the frame of its four attributes.
+const fn in_reply(value: usize) -> usize {
+    value.div_ceil(3) * 4 + 256
+}
+
+// A reply to `ahead` holds up to `AHEAD_KEYS` records under the one cap of
+// a DynamoDB reply, with 1,024 bytes for the reply's own frame. The zone
+// loop reads ahead shard records, volume records and receipts, so a reply
+// of the longest of each kind passes the cap of no call.
+const _: () = {
+    let longest = [SINGLE_REACH_LEN, VOLUME_MAX, RECEIPT_FENCE_LEN];
+    let mut kind = 0;
+    while kind < longest.len() {
+        assert!(AHEAD_KEYS * in_reply(longest[kind]) + 1024 <= DYNAMODB.body_cap);
+        kind += 1;
+    }
+};
 
 /// `Table` provides the store exchange for one DynamoDB table. Its
 /// namespace is the `TableId` that `open` read, for the value's whole
@@ -157,7 +179,7 @@ impl fmt::Display for OpenError {
 
 impl std::error::Error for OpenError {}
 
-/// The `get` and `write` calls that ended before a complete reply since
+/// The `get`, `ahead` and `write` calls that ended before a complete reply since
 /// the last `Faults::take`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CallFaults {
@@ -321,7 +343,9 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
     }
 
     /// A call with no key sends nothing. The request names each distinct key
-    /// once, since DynamoDB refuses a `BatchGetItem` that names one twice.
+    /// once, since DynamoDB refuses a `BatchGetItem` that names one twice. It
+    /// refuses one of more than `AHEAD_KEYS` keys as well, and each key of
+    /// such a call keeps that refusal.
     fn ahead(&mut self, keys: &[String]) -> Vec<Option<Item>> {
         let named: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
         if named.is_empty() {

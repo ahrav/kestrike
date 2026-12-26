@@ -332,7 +332,7 @@ A tick makes its reads in series: the directory file, the instance
 listing, the volume listing, then one store read of the census and three
 for each shard the directory lists (the shard record, the record of its
 active volume and its replacement receipt), so 3,001 store reads for 1,000
-shards. The census, the shard records, the volumes' records and the
+shards. The shard records, the volumes' records and the
 receipts are read ahead, in requests of up to 100 records
 ([Store reads](#store-reads)). Each added read has its condition (`shard_records`, `look_up`,
 `count_unnamed` and `omitted` in
@@ -610,20 +610,24 @@ consistent read with a deadline of 1 s on its request
 (`crates/kestrike-aws/src/config.rs`), and every request is sent once.
 
 The tick reads ahead (READ-AHEAD in
-`crates/kestrike/src/failover/zone_loop/observe.rs`). Ahead of the census
-read it asks the store for the census and every listed shard's record,
+`crates/kestrike/src/failover/zone_loop/observe.rs`). Behind the census
+read, a `GetItem` of its own, it takes the listed shards in its read order
+in runs of 100. For each run it asks the store for the shards' records,
 then for the active and the spare volume's record of each shard record
-that came back, then for those shards' receipts: three waves, each behind
-the one before it, each a run of `BatchGetItem` requests of up to 100
+that came back, then for those shards' receipts: three waves a run, each
+behind the one before it, each sent as `BatchGetItem` requests of up to 100
 records with strongly consistent reads. So a shard's record is read ahead
 of its volumes' records and those ahead of its receipt, as the reads above
-stand, and the tick's reads through each shard's receipt take the answers
-the waves kept and send nothing. For 1,000 shards with no spare the 3,001
-reads leave in 31 requests: 11 for the census and the shard records, 10
-for the volumes' records and 10 for the receipts. A record a wave could
+stand, the tick's reads through each shard's receipt take the answers
+the waves kept and send nothing, and a run's requests leave behind the
+reads of the run before it. For 1,000 shards with no spare the 3,001
+reads leave in 31 requests: the census and three for each of the ten runs.
+A tick whose census read failed reads nothing ahead. A record a wave could
 not read, in a request that failed or under `UnprocessedKeys` of its
 reply, fails its read with that request's fault, and no second request is
-sent for it. The record of a later-generation receipt's volume, the
+sent for it; where that record is a shard's volume record, the shard's
+receipt was read ahead all the same and is dropped. The record of a
+later-generation receipt's volume, the
 restart read and the lookups are each a `GetItem` of their own.
 
 A tick reads its shards once round the directory's list and, while the
@@ -670,14 +674,16 @@ The share of ticks that leave a shard unread grows with the zone. As an
 example, where each request fails independently with one chance in 1,000
 and a tick sends its reads of 100 shards in 4 requests and of 1,000 shards
 in 31, a zone of 100 shards reads every shard on 996 ticks in 1,000 and a
-zone of 1,000 shards on 969. A failed request leaves up to 100 shards
-unread on its tick where a failed `GetItem` left one.
+zone of 1,000 shards on 969. A failed request of a run leaves up to 100
+shards unread on its tick where a failed `GetItem` left one.
 Failures with one cause cluster, so the same rate can give another share.
 
 The store table has to give a tick's reads inside each tick period: for
 1,000 shards at the default `tick_us`, 3,001 reads every 10 s, 300 a second.
 A table in provisioned mode with a lower read capacity throttles the last
-reads of each tick once its unused capacity is spent. Each tick starts its
+reads of each tick once its unused capacity is spent. A request it
+throttles leaves each of its records unread, so the shards a tick leaves
+unread come by the hundred, from the tick's last runs. Each tick starts its
 reads one shard on, so the shards those last reads reach move through the
 list: a shard stays `Unobserved` for about as many ticks in a row as the
 table leaves shards unread on a tick, and its row's `ticks` counts them.
@@ -1954,7 +1960,7 @@ other:
   `ec2:DescribeInstanceStatus`.
 
 The run sends those six actions only. A role without
-`dynamodb:BatchGetItem` fails every wave of a tick with
+`dynamodb:BatchGetItem` fails every run's first wave with
 `AccessDeniedException`, and the tick then reads no shard
 ([Store reads](#store-reads)): grant the action ahead of the executable
 that sends it. The loop calls `ZoneLoop::tick`,

@@ -2335,6 +2335,66 @@ fn a_read_that_fails_in_a_wave_fails_its_shard_alone_and_no_answer_outlives_the_
     }
 }
 
+/// The reads of one run of shards `from..=to` in the waves' order.
+fn run(from: u32, to: u32) -> Vec<Key> {
+    let records = (from..=to).map(|shard| Key::Shard(id(shard)));
+    let volumes = (from..=to).map(|shard| Key::Volume(volume(shard)));
+    let receipts = (from..=to).map(|shard| Key::Replacement(id(shard)));
+    records.chain(volumes).chain(receipts).collect()
+}
+
+/// A loop that read every listed shard's record ahead of the first volume's record fails here twice: its reads
+/// stand in another order, and a store that answers only the tick's first 301 requests leaves it every shard
+/// unread, where the loop that reads by runs keeps the first run's hundred.
+#[test]
+fn a_run_s_waves_leave_behind_the_run_before_it_and_a_short_store_leaves_the_last_runs_unread() {
+    let mut fixture = Fixture::new(2, 201);
+    let (mut ahead, answers) = reading_ahead(&fixture);
+    fixture.world.log.borrow_mut().clear();
+    let directory = fixture.directory();
+    let observation = ahead.observe(Ok(directory), &mut fixture.world, START);
+    let expected = [
+        vec![Key::Standbys(ZONE)],
+        run(1, 100),
+        run(101, 200),
+        run(201, 201),
+    ];
+    assert_eq!(reads(&fixture), expected.concat());
+    assert!(answers.borrow().is_empty());
+    assert!(observation.complete.store);
+
+    let mut fixture = Fixture::new(2, 201);
+    let (mut ahead, _) = reading_ahead(&fixture);
+    for _ in 0..301 {
+        fixture.store.schedule(Arm::Pass);
+    }
+    for _ in 0..101 {
+        fixture.store.schedule(Arm::Unavailable);
+    }
+    let directory = fixture.directory();
+    let observation = ahead.observe(Ok(directory), &mut fixture.world, START);
+    let unread: Vec<Shard> = (zone(&observation).shards.iter())
+        .filter(|shard| shard.records.is_err())
+        .map(|shard| shard.shard)
+        .collect();
+    let last: Vec<Shard> = (101..=201).map(id).collect();
+    assert_eq!(unread, last);
+}
+
+#[test]
+fn a_tick_whose_census_read_failed_reads_nothing_ahead() {
+    let mut fixture = Fixture::new(2, 2);
+    let (mut ahead, answers) = reading_ahead(&fixture);
+    fixture.store.schedule(Arm::Unavailable);
+    fixture.world.log.borrow_mut().clear();
+    let directory = fixture.directory();
+    let observation = ahead.observe(Ok(directory), &mut fixture.world, START);
+    let unavailable = Source::Store(StoreError::Unavailable);
+    assert_eq!(observation.unobserved(), Some(unavailable));
+    assert_eq!(reads(&fixture), [Key::Standbys(ZONE)]);
+    assert!(answers.borrow().is_empty());
+}
+
 #[test]
 fn a_withdrawn_client_reads_nothing_ahead() {
     let fixture = Fixture::new(2, 2);

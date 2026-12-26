@@ -2,8 +2,8 @@
 //! codes.
 //!
 //! `run` constructs the store table and the EC2 zone listings from `kestrike_aws` ([`aws`]) and hands them to
-//! `run::serve`. The run sends only `DescribeTable`, `GetItem`, `DescribeVolumes`, `DescribeVolumeStatus` and
-//! `DescribeInstanceStatus`.
+//! `run::serve`. The run sends only `DescribeTable`, `GetItem`, `BatchGetItem`, `DescribeVolumes`,
+//! `DescribeVolumeStatus` and `DescribeInstanceStatus`.
 //!
 //! `verdict` loads its configuration with `config::load_unguarded`, constructs the zone listings, which sends no
 //! request, and hands `process::verdict` the zone's bounds and the volume listing, and nothing else; that function runs the command over the boot clock and standard
