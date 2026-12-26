@@ -2,6 +2,7 @@
 //!
 //! Every case bounds its waits: a deadline far above the case's own run time stands where a wake must come first, so a lost wake fails the case's time bound and does not hang it.
 
+use std::cell::OnceCell;
 use std::fs::Permissions;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -32,6 +33,9 @@ use super::runtime::{
 use super::trust::client_inventory;
 use crate::bind::fixture::Live;
 use crate::bind::{Mappings, OwnerLock};
+use crate::native::burst_tests::Containment;
+use crate::native::mock::{self, Counted};
+use crate::native::{Link, RecoveryWatch};
 use crate::net::driver::table::Table;
 use crate::net::driver::{DriverError, INVALIDATED_INBOX, Limits, Outcome, Request};
 use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, scenario};
@@ -39,13 +43,15 @@ use crate::net::ownership::Shard;
 use crate::net::rules::Message;
 use crate::net::{
     ClientError, DatagramError, Datagrams, EndpointConfigError, EntropyError, FRAGMENT_LEN,
-    FetchCoreError, Kind, Outgoing, PacketLease, PacketPool, Received, SessionObserved,
+    FetchCoreError, Kind, Outgoing, PacketLease, PacketPool, PollReport, Received, SessionObserved,
     SessionState, SourcesError, Status,
 };
 use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
 
 mod further_counts;
 mod port_counts;
+
+use port_counts::{SIX, over_watched_mock_port};
 
 const KEY: [u8; 32] = [9; 32];
 
@@ -802,7 +808,7 @@ fn link_start(
                     gate.pass();
                 },
             );
-            // The body has returned and its driver is dropped; the link's end, the view and the arena still stand.
+            // The body has returned and its driver is closed; the link's end, the view and the arena still stand.
             returned(shell, &charged, view, releases);
             if let Err((stage, cause)) = served {
                 let release = Ok(ReleaseReport::default());
@@ -2855,6 +2861,49 @@ fn negative_control_a_stop_that_ends_a_sent_put_not_started() {
     );
 }
 
+/// Behind a containment the stop makes no close, and the port takes no frame. Over the native transport on a mock port, the port announces a reset behind the first turn and the second turn's service runs a recovery, which loses the link in each run. Under a watch that could not arm, the recovery is refused and nothing is asked: the stop closes the driver, and the close's report reads no send, since no session stands over a mock port and the engine holds no get. Under a watch whose deadline is zero the recovery's watchdog expires at its first check and asks its supervisor, which returns where the runtime's own would hold the thread: the stop makes no close. The turns behind the containment go on, and the port refuses each send and each receive of theirs, so a body stopped directly behind the recovery's turn and one stopped three turns later read alike, in the frames the port took among the rest.
+///
+/// The case rejects a port's loan whose third word answers false whatever its recovery asked, and one whose word reads the lost link in the place of the ask.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_stop_behind_a_recovery_whose_watchdog_asked_to_contain_makes_no_close() {
+    let stopped = |watch: RecoveryWatch, turns: u32| {
+        let kept = OnceCell::new();
+        let keep = |handle: &Handle| {
+            let _ = kept.set(handle.clone());
+        };
+        let step = |script: &Counted, _: &Handle, turn: u32| {
+            script.reset.set(turn == 1);
+            turn < turns
+        };
+        let (link, report) = over_watched_mock_port(SIX, |_| {}, watch, keep, step);
+        let closed = kept.get().expect("the body lent its handle").close_sends();
+        let asked = report.episode.containment_requested;
+        (link, asked, closed, report.sent)
+    };
+    let (link, asked, closed, _) = stopped(mock::unarmed_watch(), 5);
+    assert_eq!(
+        (link, asked, closed),
+        (Link::Lost, false, Some(PollReport::default())),
+        "the control: a link lost with nothing asked, and the close behind it"
+    );
+    let expired = || RecoveryWatch::new(Duration::ZERO, Arc::<Containment>::default());
+    let at_once = stopped(expired(), 2);
+    assert_eq!(
+        (at_once.0, at_once.1, at_once.2),
+        (Link::Lost, true, None),
+        "a recovery whose watchdog asked to contain, and no close behind it"
+    );
+    assert_eq!(
+        stopped(expired(), 5),
+        at_once,
+        "three turns more behind the containment, and the frames the port took"
+    );
+}
+
 /// A put of twenty fragments that the engine admitted and the stop ended, with the owner silent from ahead of its BEGIN, or, where `granted`, only once the link took a PUT DATA frame of the put behind the owner's grant: the outcome and whether the completion names an admission, as the put's ticket reads them behind the stop, and the PUT DATA frames the link took from the driver. The link carried no other put, so each such frame is this put's.
 fn stopped_upload(granted: bool) -> (Outcome, bool, u64) {
     let gate: Arc<Gate> = Arc::default();
@@ -2928,8 +2977,16 @@ struct History {
     held: u32,
 }
 
-/// Runs one history under `plant`: a get of a stored object of three fragments over the link, cut as the history says, and a stop that finds it pending. The premise is asserted first: the link passed and withheld exactly the history's replies, and the get has no terminal ahead of the stop; a history that misses its cut fails there and is no witness. Then the data leases of the receive view at the last finished turn are the history's count, the stop is proven, the ticket reads `Stopped` with no object, and behind the body's return the view counts no data lease and the release board no reserved box. Last, the stop's close: the body closed its driver once, behind its last turn and ahead of its return, which stands ahead of every release stage, so the link took one CANCEL from the driver's sends over the runtime's life, the pending get's, and the transport failed no send and no receive.
-fn stopped_get(history: &History, plant: Option<Plant>) {
+/// The history of a get stopped in a middle gap: the second fragment is withheld, so the third waits out of order in the engine, which holds its one data lease.
+const MIDDLE_GAP: History = History {
+    withholds: |kind, index| kind == Kind::Data && index == 1,
+    crossed: &[START, DATA[0], DATA[2]],
+    withheld: &[DATA[1]],
+    held: 1,
+};
+
+/// Runs one history under `plant`: a get of a stored object of three fragments over the link, cut as the history says, and a stop that finds it pending. The premise is asserted first: the link passed and withheld exactly the history's replies, and the get has no terminal ahead of the stop; a history that misses its cut fails there and is no witness. Then the data leases of the receive view at the last finished turn are the history's count, the stop is proven, the ticket reads `Stopped` with no object, and behind the body's return the view counts no data lease and the release board no reserved box. Last, the stop's close: the body closed its driver once, behind its last turn and ahead of its return, which stands ahead of every release stage, so the link took one CANCEL from the driver's sends over the runtime's life, the pending get's. Where `fails`, the driver's transport fails each call from the last finished turn on: the link took no CANCEL, and the transport failed one send, the close's, and no receive.
+fn stopped_get(history: &History, plant: Option<Plant>, fails: bool) {
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_up(plant, &gate, Custody::Lent);
     let handle = runtime.handle();
@@ -2962,6 +3019,7 @@ fn stopped_get(history: &History, plant: Option<Plant>) {
         matches!(handle.take(ticket), Taken::Pending),
         "the premise: the get has no terminal ahead of the stop"
     );
+    gate.failing.store(fails, Ordering::SeqCst);
     let stopper = thread::spawn(move || runtime.stop());
     let began = Instant::now();
     while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
@@ -2999,9 +3057,9 @@ fn stopped_get(history: &History, plant: Option<Plant>) {
         gate.failed_sends.load(Ordering::SeqCst),
         gate.failed_receives.load(Ordering::SeqCst),
     );
+    let offered = if fails { (0, 1, 0) } else { (1, 0, 0) };
     assert_eq!(
-        closing,
-        (1, 0, 0),
+        closing, offered,
         "the CANCELs the link took, and the sends and the receives the transport failed"
     );
 }
@@ -3020,26 +3078,20 @@ fn a_stopped_get_whose_object_was_copied_whole_holds_no_data_lease_and_leaves_no
         withheld: &[COMPLETE],
         held: 0,
     };
-    stopped_get(&history, None);
+    stopped_get(&history, None, false);
 }
 
-/// A get stopped in a middle gap: the second fragment is withheld, so the third waits out of order in the engine, and the receive view holds one data lease at the last finished turn. The driver's drop returns it: nothing is left behind the body's return.
+/// A get stopped in a middle gap: the second fragment is withheld, so the third waits out of order in the engine, and the receive view holds one data lease at the last finished turn. The stop's close of the driver returns it: nothing is left behind the body's return.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn a_stopped_get_in_a_middle_gap_holds_one_data_lease_and_leaves_none_behind_the_body_s_return() {
-    let history = History {
-        withholds: |kind, index| kind == Kind::Data && index == 1,
-        crossed: &[START, DATA[0], DATA[2]],
-        withheld: &[DATA[1]],
-        held: 1,
-    };
-    stopped_get(&history, None);
+    stopped_get(&MIDDLE_GAP, None, false);
 }
 
-/// A get stopped with its DATA ahead of its START: the START is withheld, so the engine holds all three fragments unbound, and the receive view holds three data leases at the last finished turn. The driver's drop returns them: nothing is left behind the body's return.
+/// A get stopped with its DATA ahead of its START: the START is withheld, so the engine holds all three fragments unbound, and the receive view holds three data leases at the last finished turn. The stop's close of the driver returns them: nothing is left behind the body's return.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3053,7 +3105,7 @@ fn a_stopped_get_with_data_ahead_of_its_start_holds_three_data_leases_and_leaves
         withheld: &[START],
         held: 3,
     };
-    stopped_get(&history, None);
+    stopped_get(&history, None, false);
 }
 
 /// A get stopped with nothing received: every reply is withheld, and the receive view holds no data lease at the last finished turn nor behind the body's return.
@@ -3070,7 +3122,7 @@ fn a_stopped_get_that_received_nothing_holds_no_data_lease_and_leaves_none_behin
         withheld: &[START, DATA[0], DATA[1], DATA[2]],
         held: 0,
     };
-    stopped_get(&history, None);
+    stopped_get(&history, None, false);
 }
 
 /// The control of the return check: the middle gap's history under a body that returns without running its driver's destructor. The fragment the engine held stays out, and the check behind the body's return fails by itself, on its own message.
@@ -3081,13 +3133,30 @@ fn a_stopped_get_that_received_nothing_holds_no_data_lease_and_leaves_none_behin
 #[test]
 #[should_panic(expected = "all counts are zero after body return before pool release")]
 fn negative_control_a_body_that_keeps_its_driver_leaves_a_data_lease_behind_its_return() {
-    let history = History {
-        withholds: |kind, index| kind == Kind::Data && index == 1,
-        crossed: &[START, DATA[0], DATA[2]],
-        withheld: &[DATA[1]],
-        held: 1,
-    };
-    stopped_get(&history, Some(Plant::DriverKept));
+    stopped_get(&MIDDLE_GAP, Some(Plant::DriverKept), false);
+}
+
+/// A transport that fails the close's send delays neither the stop's proof nor a release: the middle gap's history over a transport that fails each call from the last finished turn on. The close offers the get's CANCEL once, the transport fails that send, and the link takes no CANCEL. The stop is proven all the same, the ticket reads `Stopped`, and the lease the engine held is returned: behind the body's return the view counts no data lease and the release board no reserved box, as behind a stop with nothing pending.
+///
+/// The case rejects a close that offers a failed CANCEL again, one that makes a receive call, and one that keeps what the engine held for the get where its send fails.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_stop_whose_transport_fails_the_close_s_send_is_proven_and_leaves_nothing_behind() {
+    stopped_get(&MIDDLE_GAP, None, true);
+}
+
+/// The control of the stop's close: the middle gap's history under a body that drops its driver with no closing call. The link takes no CANCEL, and the check of the stop's close fails by itself, on its own message.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+#[should_panic(expected = "the CANCELs the link took")]
+fn negative_control_a_body_that_drops_its_driver_unclosed_hands_the_link_no_cancel() {
+    stopped_get(&MIDDLE_GAP, Some(Plant::Unclosed), false);
 }
 
 /// A miss over the link under `plant`. The gets that wait for the session are read by their outcome alone, so a planted defect that stands from the start decides nothing there; the get of `KEY` is then read as `Missing` with an admission, and only then are its completion's instants judged by [`in_order`].

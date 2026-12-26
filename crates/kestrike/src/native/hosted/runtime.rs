@@ -9,7 +9,8 @@
 //! - A REFUSED REPORT ENDS WITH ITS TURN: the polling side reports a start under the one key it holds for it, so it has no other key to report a refused report under and reports it no second time. The turn counts the report and drops it outside the table's lock, a terminal with the buffer it carries and a start the table would not take back whole. What that costs is bounded. At the most, the request the report answered for gets no answer of the driver's, so its ticket reads the table's own `Expired` at its deadline, or the stop's outcome, and its entry stays occupied for the table's life, since the table frees an entry only behind the terminal and the retirement it took. The runtime goes on serving every other entry. No call of a service brings a refusal about: the count reads zero while ONE ANSWER A START holds.
 //! - NO LOCK ACROSS A TURN OR A STOP: a turn takes the table's lock for its first section, where the lock's word tells it of work in the table, and for its last, where it has a report to publish, and calls the driver between them; the stop ends the requests behind the thread's join.
 //! - A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: a turn records the engine's counters as it left them and, where it could have changed one, each endpoint's row, in one report, before it publishes what the driver decided; a turn that could have changed no row keeps the rows the report holds, which are then its own. So a caller that holds a completion the driver decided reads counters and rows that hold its turn, and never those of a turn before it. A terminal the table wrote itself, in a turn's first section, at a take or a wait at the deadline, or at the stop, stands behind no such record.
-//! - THE TRANSPORT IS ON LOAN: the body keeps the transport by a mutable borrow, [`OnLoan`], and the driver's transport is a shared borrow of that loan, so the port returns to the bring-up's ordered release whatever the driver's construction answers and whatever the driver holds when the runtime stops. The driver has no closing call and needs none: it is dropped, and the body hands the port back.
+//! - THE TRANSPORT IS ON LOAN: the body keeps the transport by a mutable borrow, [`OnLoan`], and the driver's transport is a shared borrow of that loan, so the port returns to the bring-up's ordered release whatever the driver's construction answers and whatever the driver holds when the runtime stops. The driver's closing call gives that shared borrow back and no more, and the body hands the port back.
+//! - THE STOP CLOSES THE DRIVER ONCE, AHEAD OF THE PORT'S STOP: behind the turn that finds admission closed, which is the loop's last, and ahead of its own return, the body closes the driver once, by [`Driver::close`] at the shell's clock. The engine's client ends each get it has not decided and hands that get's CANCEL to the transport, in one pass that receives nothing, waits for no reply, resends nothing and ends where the transport refuses a send. Admission is closed by then, so no request is admitted behind the close. The port's hand-back and the release's stop of the port stand behind the body's return, so a send the transport refuses delays neither that stop's proof nor a release, and the report of the close's sends goes nowhere. The close runs no turn, writes no terminal and changes none: the stop ends each request that has no terminal, as it does with no close. NEVER BEHIND A CONTAINMENT: where a recovery of the port asked the supervisor to contain, nothing more is polled or sent. Under the parking supervisor that recovery holds the polling thread for good, so the body never reaches the close; under a supervisor that returns, the body reads the loan's word, [`OnLoan::contained`], once behind its loop, and makes no close where it reads true.
 //! - AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: the port's burst recovers in place inside its reclaim, which each poll of the driver asks for last. The loan records that a poll asked, and the body's loop makes the reclaim once a turn, whatever the count of polls that asked, behind the turn's publication and outside the table's lock, ahead of the thread's wait and so of the next turn's sends. Of a reclaim that comes in two halves, as the burst's does, the loop makes the second, the service that reads a reset and recovers the port; the first, the cleanup that returns what the device finished, each poll's ask still makes at once, so a buffer returns between the poll's sends and the turn's offers, as it did when the poll made the whole reclaim. So a request whose outcome a turn published reads it through its wait whatever time that turn's recovery then takes. The driver decides nothing more until the recovery returns, and no deadline waits for it: a request the turn did not decide is ended at its deadline by its caller's take or wait, inside the recovery too, or is decided by a turn behind it. The loop makes its last reclaim behind the last turn that called the driver, since the turn that finds admission closed returns ahead of the driver's call; a frame the burst set aside then is settled where the burst hands its port back, behind a proven stop of the port alone, and what else the device holds returns at the ordered release's proven stop of the port and stays charged to its pools where that stop is not proven.
 //! - A SEND REPORTS WHAT THE DEVICE MAY HOLD: the port's burst sets aside the first frame of a post its device may have taken and reports the prefix ahead of it. The loan, [`OnLoan`], reports that frame to the driver as taken, so the engine offers it no second time: an invalidate offered again goes out under a new request number, and the owner could apply one ticket's purge twice. The request behind such a frame waits for the owner's reply and ends at its deadline where the device never sent the frame.
 //! - THE PUBLIC START LENDS THE PORT: which transport the driver is lent is a member of the polling thread's rig, [`Wire`], visible in this crate alone. [`start`] builds the one rig whose wire is the port, and no field of [`Config`] and no public call selects another; the client program's rig over the process's native stages names the port too, since its served start speaks to an owner. The other wire, `Silent`, sends and receives nothing and is compiled for the cases alone: the cases over the scripted stages lend it, since their port has no device behind it.
@@ -208,7 +209,7 @@ impl Runtime {
         self.shell.visited_records()
     }
 
-    /// Stops the runtime: closes admission, so every later `lend`, `get`, `invalidate` and `put` is refused `Stopped`; lets the polling thread leave the bring-up call, whose ordered release runs with the port handed back; joins the thread; and, where the port's stop was proven, ends each request that has no terminal `Stopped`, or `NotStarted` for a put that still waits in its entry. Completions stay readable through every handle, and a loan held across the stop stays valid, its put refused.
+    /// Stops the runtime: closes admission, so every later `lend`, `get`, `invalidate` and `put` is refused `Stopped`; lets the polling thread close its driver once, which hands the transport the CANCEL of each get the engine had not decided, best effort and with no wait, and then leave the bring-up call, whose ordered release runs with the port handed back; joins the thread; and, where the port's stop was proven, ends each request that has no terminal `Stopped`, or `NotStarted` for a put that still waits in its entry. Completions stay readable through every handle, and a loan held across the stop stays valid, its put refused.
     ///
     /// The call returns behind the release. Where the port's stop stays unproven the port asks the supervisor to contain, and under the parking supervisor the polling thread is held for the life of the process: this call then does not return. The supervisor contains as well where a step of the release passed the teardown watchdog's deadline, which can stand behind a proven stop of the port, and where a recovery of the port in place passed its own deadline: it then holds that watchdog's thread, the polling thread waits on it, and this call does not return. It does not return either where the release shows no proven stop of the port and the clear of the network function's bus mastering that the polling thread then makes is not shown: that thread parks for good.
     ///
@@ -991,10 +992,12 @@ pub(crate) struct OnLoan<'t, D> {
     halves: Option<Halves<D>>,
     /// The loan's second word, on the transport's port: it tells the board whether the port's link is up and which recoveries the transport's report counts, and reads the port's counts where the board asks. A transport with no port has no such word, and the runtime's body makes no board for it.
     port: Option<fn(&D, &PortBoard<'_>)>,
+    /// The loan's third word: whether a recovery of the transport asked its supervisor to contain. A transport that runs no recovery under a supervisor answers false.
+    contained: fn(&D) -> bool,
 }
 
 impl<'t, D> OnLoan<'t, D> {
-    /// `transport` on loan, with `set_aside` as its word, behind each send that returned a prefix, on whether it set aside the frame behind that prefix as one its device may have taken. It has no second word: the transport has no port.
+    /// `transport` on loan, with `set_aside` as its word, behind each send that returned a prefix, on whether it set aside the frame behind that prefix as one its device may have taken. It has no second word: the transport has no port. Its third word answers false: no recovery of the transport asks a supervisor.
     pub(crate) fn new(transport: &'t mut D, set_aside: fn(&D) -> bool) -> Self {
         Self {
             transport: RefCell::new(transport),
@@ -1002,6 +1005,7 @@ impl<'t, D> OnLoan<'t, D> {
             owed: Cell::new(false),
             halves: None,
             port: None,
+            contained: |_| false,
         }
     }
 
@@ -1016,6 +1020,11 @@ impl<'t, D> OnLoan<'t, D> {
         if let Some(port) = self.port {
             port(&self.transport.borrow(), board);
         }
+    }
+
+    /// The loan's third word, read with the transport borrowed for that read alone: whether a recovery of the transport asked its supervisor to contain. NEVER BEHIND A CONTAINMENT: the body reads it once, behind its loop, where no call of the driver borrows the transport, and closes the driver only where it reads false.
+    fn contained(&self) -> bool {
+        (self.contained)(&self.transport.borrow())
     }
 
     /// This loan for a transport whose reclaim comes in two halves: `returns`, the cleanup that returns what the device finished, and `service`, the service with the recovery.
@@ -1040,7 +1049,7 @@ impl<'t, D> OnLoan<'t, D> {
 }
 
 impl<'t, 'b, P: Port> OnLoan<'t, Burst<'b, P>> {
-    /// The port's burst on loan. The burst sets aside the first frame of a post its device may have taken and is poisoned by it: it refuses every later send until a recovery settles that frame, so a send that returns a prefix from a poisoned burst is the one that set the frame aside. Its reclaim comes in two halves: the transmit cleanup, which stays inside the driver's poll, and the service that reads a reset and recovers the port, which the body makes behind the turn. Its second word tells the board whether the burst's link is up and, from one copy of the burst's report, which recoveries that report counts, and reads the port's own counts where the board asks.
+    /// The port's burst on loan. The burst sets aside the first frame of a post its device may have taken and is poisoned by it: it refuses every later send until a recovery settles that frame, so a send that returns a prefix from a poisoned burst is the one that set the frame aside. Its reclaim comes in two halves: the transmit cleanup, which stays inside the driver's poll, and the service that reads a reset and recovers the port, which the body makes behind the turn. Its second word tells the board whether the burst's link is up and, from one copy of the burst's report, which recoveries that report counts, and reads the port's own counts where the board asks. Its third word reads the burst's last recovery episode: a recovery whose watchdog expired asked the supervisor to contain and lost the link, and the burst runs no recovery on a lost link, so that episode stays the last and the word stays true for the burst's life.
     pub(crate) fn port(burst: &'t mut Burst<'b, P>) -> Self {
         let loan = Self::new(burst, Burst::poisoned).halved(Burst::tx_returns, |burst| {
             burst.service();
@@ -1055,6 +1064,7 @@ impl<'t, 'b, P: Port> OnLoan<'t, Burst<'b, P>> {
                 let up = burst.link() == Link::Up;
                 board.look(up, recoveries, || burst.port().counts());
             }),
+            contained: |burst| burst.report().episode.containment_requested,
             ..loan
         }
     }
@@ -1283,7 +1293,7 @@ pub(crate) fn source_slots<P: Platform>(arena: &BufferArena<P>) -> u32 {
     (arena.config().pool(PoolKind::ReadResponse).count).min(1 << 16)
 }
 
-/// A case's read of what the body left behind its return, noted in the shell: the data leases the receive view still counts, and the receive boxes the release board still counts as reserved, read through a fetch core built over that board once the driver is gone. The call stands behind the body's return, with the driver dropped, and ahead of the release of the pools.
+/// A case's read of what the body left behind its return, noted in the shell: the data leases the receive view still counts, and the receive boxes the release board still counts as reserved, read through a fetch core built over that board once the driver is gone. The call stands behind the body's return, where the driver is closed or dropped, and ahead of the release of the pools.
 #[cfg(test)]
 pub(crate) fn returned(
     shell: &Shell,
@@ -1305,7 +1315,7 @@ pub(crate) fn returned(
     });
 }
 
-/// The runtime's body over a lent transport: charges and builds the polling side's storage, builds the source slots, the shard routes and the driver over `transport`, once, under `budget`; calls `lent`; and turns the driver until admission closes, making behind each turn the reclaim its polls asked for and calling `between` with the turn's wake time ahead of the wait. The transport stays the caller's throughout, and the driver is dropped here, with every lease it took returned inside its own turns.
+/// The runtime's body over a lent transport: charges and builds the polling side's storage, builds the source slots, the shard routes and the driver over `transport`, once, under `budget`; calls `lent`; turns the driver until admission closes, making behind each turn the reclaim its polls asked for and calling `between` with the turn's wake time ahead of the wait; and behind the turn that finds admission closed closes the driver once, unless a recovery of the transport asked its supervisor to contain, as THE STOP CLOSES THE DRIVER ONCE, AHEAD OF THE PORT'S STOP states. The transport stays the caller's throughout, and the driver ends here, closed or, behind a containment, dropped, with every lease it took returned by then.
 ///
 /// # Errors
 ///
@@ -1411,6 +1421,22 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
     #[cfg(test)]
     if planted(Plant::DriverKept) {
         std::mem::forget(driver);
+        return Ok(());
+    }
+    // NEVER BEHIND A CONTAINMENT: the loan's word is read once, here, where no call of the driver borrows the transport.
+    let contained = transport.contained();
+    // A control's planted defect: the driver is dropped with no closing call, as it is behind a containment.
+    #[cfg(test)]
+    let contained = contained || planted(Plant::Unclosed);
+    if !contained {
+        // THE STOP CLOSES THE DRIVER ONCE, AHEAD OF THE PORT'S STOP: the engine hands the transport the CANCEL of each get it had not decided. A send the transport refused stays unsent, and nothing here waits for it or reads the report of the sends.
+        #[cfg_attr(
+            not(test),
+            expect(unused_variables, reason = "the report is a case's witness alone")
+        )]
+        let (sends, _) = driver.close(shell.lock.now_us());
+        #[cfg(test)]
+        shell.closed(sends);
     }
     Ok(())
 }
@@ -1435,6 +1461,8 @@ pub(crate) enum Plant {
     OtherBuffer,
     /// The body returns without running its driver's destructor.
     DriverKept,
+    /// The body drops its driver with no closing call.
+    Unclosed,
     /// The polling side reports each endpoint's row with no active session.
     RowsIdle,
     /// The look at the port hands its recoveries to the shell only where it writes the port's seven members.
