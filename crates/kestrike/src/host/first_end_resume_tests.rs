@@ -14,7 +14,7 @@ enum Behind {
     Bump,
     HostId,
     Register,
-    Acquire,
+    Report,
 }
 
 const SPANS: [Behind; 3] = [Behind::Bump, Behind::HostId, Behind::Register];
@@ -40,23 +40,24 @@ impl<F: fresh::Device> fresh::Device for Ending<'_, F> {
     }
 
     fn acquire(&mut self, own: Pair) -> Result<(), Failed> {
-        if self.behind != Behind::Acquire {
+        if self.behind != Behind::Report {
             resume_unwind(Box::new(Exited));
         }
         self.device.acquire(own)
     }
 
     fn report(&mut self) -> Result<Vec<u8>, Failed> {
-        assert_eq!(self.behind, Behind::Acquire, "the first start ended");
-        resume_unwind(Box::new(Exited))
+        assert_eq!(self.behind, Behind::Report, "the first start ended");
+        self.device.report()
     }
 
     fn write(&mut self, _: &Fenced, _: u64, _: &[u8; RECORD_LEN]) -> Result<(), Failed> {
-        unreachable!("the first start ends ahead of its fresh Report")
+        assert_eq!(self.behind, Behind::Report, "the first start ended");
+        resume_unwind(Box::new(Exited))
     }
 
     fn read(&mut self, _: &Fenced, _: u64) -> Result<Vec<u8>, Failed> {
-        unreachable!("the first start ends ahead of its fresh Report")
+        unreachable!("the first start ends ahead of its activation write")
     }
 }
 
@@ -102,7 +103,7 @@ fn first_start_ending(behind: Behind, pages: u16) -> Volume {
     let connected = !matches!(fencer.release(), Release::Unconnected);
     assert_eq!(connected, behind != Behind::Bump, "{behind:?}");
     let registered: &[&str] = match behind {
-        Behind::Acquire => &["register", "acquire"],
+        Behind::Report => &["register", "acquire", "report"],
         Behind::Register => &["register"],
         Behind::Bump | Behind::HostId => &[],
     };
@@ -168,7 +169,7 @@ fn resumed_start<R>(
             );
             let tenure = super::super::recover_tests::tenure(recovery);
             let register: &[&str] = match behind {
-                Behind::Register | Behind::Acquire => &[],
+                Behind::Register | Behind::Report => &[],
                 Behind::Bump | Behind::HostId => &["register"],
             };
             let mut expected = vec!["report", "report"];
@@ -614,7 +615,7 @@ fn a_restart_whose_self_preempt_unregisters_its_caller_is_resumed_cold_at_the_ne
  {
     use crate::failover::report::RecoveryCheck;
     for fenced in [false, true] {
-        let volume = first_start_ending(Behind::Acquire, 2);
+        let volume = first_start_ending(Behind::Report, 2);
         volume.registry.borrow_mut().preempt_unregisters = true;
         let earlier = (fresh_tests::shard_now(&volume.store).generation.get() << 32) | 2;
         if fenced {
