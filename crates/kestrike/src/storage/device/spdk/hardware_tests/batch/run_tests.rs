@@ -962,7 +962,7 @@ fn a_refused_open_cuts_the_run_with_its_reason_code() {
     assert!(ran.lines.is_empty() && out.is_empty());
 }
 
-/// The cut of a refused open is the cell's cut of the refusal its record holds: the code `open refused` with the record's reason code and the reason behind it, or in their place the text of the admission's cut that refused the open. Where a teardown step failed, it stands behind either, and the cut is unproven where the record or the admission's cut is.
+/// For a refused open, the cell uses `cut.what` when `record.cut` is `Some(cut)`; otherwise it uses `open refused {reason_code}` with `record.reason_code` and includes `record.reason` when present. The cell appends any teardown failure to either form and marks the result unproven if `record.unproven` or `cut.unproven` is true.
 #[test]
 fn the_cut_of_a_refused_open_holds_its_reason_its_teardown_step_and_what_is_unproven() {
     let record =
@@ -1114,7 +1114,6 @@ fn a_limit_that_passes_cuts_the_run() {
     assert!(ran.sessions.is_empty() && ran.draws.is_empty(), "no driver");
 
     let limit = Some(Cut::new("limit"));
-    let words = |ran: &Ran| -> Vec<Opened> { ran.opens.iter().map(|open| open.open).collect() };
     let batch_alone = |ran: &Ran, text: &str| {
         ran.lines.len() == 1 && text.starts_with("\nBATCH ") && !text.contains("WORK")
     };
@@ -1785,5 +1784,318 @@ fn a_directory_that_takes_the_state_path_behind_the_draw_keeps_every_entry_and_t
         assert_eq!(found.held.1, left, "{at:?}: the held directory");
         let owner = found.owner.as_deref().and_then(OwnerFile::parse);
         assert!(owner.is_some(), "{at:?}: the clean stop's owner file");
+    }
+}
+
+/// `attached_at` and `loading` share an index for each `try_attach` attempt, including refusals. `attached_at` records the clock-call count before the attempt; `loading` counts subsequent steps that begin with an initializing volume until the next attempt.
+struct Strained<'a, 'c, const POLLS: usize> {
+    sim: Sim<'a>,
+    calls: &'c Cell<u64>,
+    attached_at: Vec<u64>,
+    loading: Vec<usize>,
+}
+
+impl<'a, const POLLS: usize> Rig<'a> for Strained<'a, '_, POLLS> {
+    type Disk = <Sim<'a> as Rig<'a>>::Disk;
+
+    const PATIENCE: Patience = Patience::Polls(POLLS);
+
+    fn attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> RigVolume<'s, 'a, Self::Disk> {
+        self.sim.attach(storage, authority)
+    }
+
+    fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        if volume.readiness().initializing()
+            && let Some(polls) = self.loading.last_mut()
+        {
+            *polls += 1;
+        }
+        self.sim.step(volume, out);
+    }
+
+    fn read_failure(&self) -> Option<String> {
+        self.sim.read_failure()
+    }
+
+    fn fault(
+        &mut self,
+        volume: RigVolume<'_, 'a, Self::Disk>,
+        captured: crate::storage::warm_cycle::Captured,
+    ) {
+        self.sim.fault(volume, captured);
+    }
+
+    fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
+        self.sim.close(volume);
+    }
+}
+
+impl<'a, const POLLS: usize> CellRig<'a> for Strained<'a, '_, POLLS> {
+    fn arena(&self) -> &'a BufferArena<TestPlatform> {
+        self.sim.arena()
+    }
+
+    fn serial(&self) -> &str {
+        self.sim.serial()
+    }
+
+    fn cap(&self) -> u64 {
+        self.sim.cap()
+    }
+
+    fn scope(&self) -> (&str, u64) {
+        self.sim.scope()
+    }
+
+    fn planner(&self) -> Planner {
+        self.sim.planner()
+    }
+
+    fn authority(&mut self) -> Result<ServingAuthority, Refused> {
+        self.sim.authority()
+    }
+
+    fn records(&mut self) -> Option<&mut binding::Records> {
+        self.sim.records()
+    }
+
+    fn try_attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
+        self.attached_at.push(self.calls.get());
+        self.loading.push(0);
+        self.sim.try_attach(storage, authority)
+    }
+
+    fn driver(&mut self) -> Result<Self::Disk, Refused> {
+        self.sim.driver()
+    }
+
+    fn device_dir(&self) -> Result<&Path, Refused> {
+        self.sim.device_dir()
+    }
+
+    fn service(&mut self) {
+        self.sim.service();
+    }
+
+    fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {
+        self.sim.stop_driver(disk)
+    }
+}
+
+impl<'a, const POLLS: usize> Bench<'a> for Strained<'a, '_, POLLS> {
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        run: &mut Runner<'_, C>,
+        stretch: Stretch,
+    ) -> Result<(), Cut> {
+        run.stretch(self, stretch)
+    }
+
+    fn draw(&mut self, _: usize) -> Result<(), Cut> {
+        Ok(())
+    }
+}
+
+struct Paced {
+    ran: Ran,
+    text: String,
+    calls: u64,
+    attached_at: Vec<u64>,
+    loading: Vec<usize>,
+    stops: u32,
+    attached: bool,
+    owner: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Pace {
+    missing: Option<u64>,
+    refused_stop: Option<u32>,
+}
+
+/// Clock readings use one-based call numbers. A call that returns `None` still consumes its number.
+fn paced<const POLLS: usize>(batch: &Batch, pace: Pace) -> Paced {
+    let scratch = Scratch::new();
+    let arena = batch.shape.arena(TestPlatform::heap(4096));
+    let calls = Cell::new(0);
+    let mut bench = Strained::<POLLS> {
+        sim: Sim::shaped(&arena, &batch.shape),
+        calls: &calls,
+        attached_at: Vec::new(),
+        loading: Vec::new(),
+    };
+    bench.sim.stop_refused_at = pace.refused_stop;
+    let clock = || {
+        calls.set(calls.get() + 1);
+        (pace.missing != Some(calls.get())).then(|| calls.get())
+    };
+    let mut out = Vec::new();
+    let ran = sent(&mut bench, scratch.path(), batch, clock, &mut out);
+    let owner = state::read(scratch.path(), state::OWNER).unwrap();
+    Paced {
+        ran,
+        text: String::from_utf8(out).unwrap(),
+        calls: calls.get(),
+        attached_at: bench.attached_at,
+        loading: bench.loading,
+        stops: bench.sim.stops,
+        attached: bench.sim.attached(),
+        owner: owner.is_some(),
+    }
+}
+
+fn last_open(ran: &Ran) -> (Opened, &str, Option<&str>) {
+    let last = ran.opens.last().expect("an open");
+    let cut = last.cut.as_ref().map(|cut| cut.what.as_str());
+    (last.open, last.reason_code.as_str(), cut)
+}
+
+/// On the simulated disk, poll `WARM_POLLS` completes the warm load of the checkpoint that the 24 fills of [`hit_row`] leave.
+const WARM_POLLS: usize = 13;
+
+fn hit_row() -> Batch {
+    batch(Row::Hit, 7, (24, 64), 8)
+}
+
+fn words(ran: &Ran) -> Vec<Opened> {
+    ran.opens.iter().map(|open| open.open).collect()
+}
+
+#[test]
+fn a_hit_stretch_s_warm_load_that_outlasts_the_rig_s_patience_inside_the_limit_opens_warm() {
+    let batch = hit_row();
+    let ample = paced::<{ 1 << 20 }>(&batch, Pace::default());
+    assert_eq!(ample.ran.cut, None, "{}", ample.text);
+    assert_eq!(ample.loading[1], WARM_POLLS, "premise: the load's polls");
+    let short = paced::<{ WARM_POLLS - 1 }>(&batch, Pace::default());
+    assert_eq!(short.ran.cut, None, "{}", short.text);
+    assert_eq!(words(&short.ran), [Opened::Cold, Opened::Warm]);
+    assert_eq!(last_open(&short.ran), (Opened::Warm, "Open", None));
+    assert_eq!((short.attached_at.len(), short.loading[1]), (2, WARM_POLLS));
+    assert_eq!(short.ran.lines, ample.ran.lines);
+    assert_eq!(short.ran.lines.len(), 2, "{}", short.text);
+    assert_eq!(
+        short.calls, ample.calls,
+        "both runs read the clock as often"
+    );
+    assert!(!short.attached, "the run left a driver standing");
+}
+
+#[test]
+fn a_limit_that_passes_in_a_hit_stretch_s_warm_wait_ends_the_wait_and_cuts_the_run_as_limit() {
+    let batch = hit_row();
+    let whole = paced::<{ WARM_POLLS - 1 }>(&batch, Pace::default());
+    assert_eq!(whole.ran.cut, None, "{}", whole.text);
+    let admitted = whole.attached_at[1];
+    let last = WARM_POLLS as u64;
+    let usage: Vec<&str> = super::given::USAGE.split_whitespace().collect();
+    let usage = usage.join(" ");
+    for turn in [1, 2, last] {
+        let late = Batch {
+            limit_us: admitted + turn,
+            ..batch.clone()
+        };
+        let cut = paced::<{ WARM_POLLS - 1 }>(&late, Pace::default());
+        assert_eq!(cut.ran.cut, Some(Cut::new("limit")), "turn {turn}");
+        let refused = (Opened::Refused, "attach", Some("limit"));
+        assert_eq!(last_open(&cut.ran), refused, "turn {turn}");
+        assert_eq!(words(&cut.ran), [Opened::Cold, Opened::Refused]);
+        let polls = (cut.attached_at.len(), cut.loading[1]);
+        assert_eq!(polls, (2, turn as usize - 1), "turn {turn}");
+        let readings = admitted + turn + 1;
+        assert_eq!(cut.calls, readings, "turn {turn}: the fallback's admission");
+        assert_eq!((cut.owner, cut.attached), (true, false), "turn {turn}");
+        assert!(
+            cut.ran.lines.is_empty() && cut.text.is_empty(),
+            "turn {turn}"
+        );
+        let word = cut.ran.cut.map(|cut| cut.what).unwrap();
+        let said = format!("the open shuts the warm volume and the run is cut with {word}.");
+        assert_eq!(usage.matches(&said).count(), 1, "{said}");
+
+        let unstopped = Pace {
+            refused_stop: Some(cut.stops),
+            ..Pace::default()
+        };
+        let unstopped = paced::<{ WARM_POLLS - 1 }>(&late, unstopped);
+        let what = unstopped.ran.cut.as_ref().map(|cut| cut.what.as_str());
+        let behind = "open refused Bootstrapping; stop stop-driver";
+        assert_eq!(what, Some(behind), "turn {turn}");
+        let refused = (Opened::Refused, "Bootstrapping", None);
+        assert_eq!(last_open(&unstopped.ran), refused, "turn {turn}");
+        let polls = (unstopped.attached_at.len(), unstopped.loading[1]);
+        assert_eq!(polls, (2, turn as usize - 1), "turn {turn}");
+        let readings = admitted + turn;
+        assert_eq!(unstopped.calls, readings, "turn {turn}: no admission");
+        let stands = (unstopped.owner, unstopped.attached);
+        assert_eq!(stands, (true, false), "turn {turn}");
+        let head = behind.split("; stop ").next().unwrap();
+        let said = format!(
+            "the open starts no fallback and the run is cut with {head}, the failed stop step behind it."
+        );
+        assert_eq!(usage.matches(&said).count(), 1, "{said}");
+    }
+    let under = Batch {
+        limit_us: admitted + last + 1,
+        ..batch.clone()
+    };
+    let warm = paced::<{ WARM_POLLS - 1 }>(&under, Pace::default());
+    assert_eq!(words(&warm.ran), [Opened::Cold, Opened::Warm]);
+    assert_eq!(warm.loading[1], WARM_POLLS);
+    assert_eq!(warm.ran.cut, Some(Cut::new("limit")), "{}", warm.text);
+    assert_eq!(warm.ran.lines.len(), 1, "{}", warm.text);
+    assert!(!warm.attached, "the run left a driver standing");
+}
+
+#[test]
+fn a_missing_reading_in_a_hit_stretch_s_warm_wait_cuts_the_run_behind_the_warm_volume_s_shut() {
+    let batch = hit_row();
+    let whole = paced::<{ WARM_POLLS - 1 }>(&batch, Pace::default());
+    assert_eq!(whole.ran.cut, None, "{}", whole.text);
+    let admitted = whole.attached_at[1];
+    let usage: Vec<&str> = super::given::USAGE.split_whitespace().collect();
+    let usage = usage.join(" ");
+    for turn in [1, 2, WARM_POLLS as u64] {
+        let missing = Pace {
+            missing: Some(admitted + turn),
+            ..Pace::default()
+        };
+        let cut = paced::<{ WARM_POLLS - 1 }>(&batch, missing);
+        assert_eq!(cut.ran.cut, Some(Cut::new("clock")), "turn {turn}");
+        let refused = (Opened::Refused, "warm-wait", Some("clock"));
+        assert_eq!(last_open(&cut.ran), refused, "turn {turn}");
+        let open = cut.ran.opens.last().unwrap();
+        assert_eq!((open.fallback, open.stop.as_deref()), (false, None));
+        let polls = (cut.attached_at.len(), cut.loading[1]);
+        assert_eq!(polls, (2, turn as usize - 1), "turn {turn}");
+        assert_eq!(cut.calls, admitted + turn, "turn {turn}: no later reading");
+        assert_eq!((cut.owner, cut.attached), (true, false), "turn {turn}");
+        assert!(
+            cut.ran.lines.is_empty() && cut.text.is_empty(),
+            "turn {turn}"
+        );
+        let word = cut.ran.cut.map(|cut| cut.what).unwrap();
+        let said = format!("shuts the warm volume and cuts the run with {word}.");
+        assert_eq!(usage.matches(&said).count(), 1, "{said}");
+
+        let unstopped = Pace {
+            refused_stop: Some(cut.stops),
+            ..missing
+        };
+        let unstopped = paced::<{ WARM_POLLS - 1 }>(&batch, unstopped);
+        let behind = Cut::new("clock; stop stop-driver");
+        assert_eq!(unstopped.ran.cut, Some(behind), "turn {turn}");
+        let stop = unstopped.ran.opens.last().unwrap().stop.as_deref();
+        assert_eq!(stop, Some("stop-driver"), "turn {turn}");
+        assert_eq!(unstopped.loading[1], turn as usize - 1, "turn {turn}");
+        assert_eq!(unstopped.calls, admitted + turn, "turn {turn}");
     }
 }
