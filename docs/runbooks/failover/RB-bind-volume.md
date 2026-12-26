@@ -2529,7 +2529,7 @@ What the read does not see:
   holds a custody notice, the second read shows no
   owner process of the shard, the owner's operator's confirmation and account come within `{bind_wait}` with
   no veto, and the release prints
-  `released` and exits 0.
+  `released` and exits 0 within `{bind_wait}`.
 - **Timeout:** `{bind_wait}`, on the operator's clock, each a wait of its own: from the print of the refusal
   to the second read, which is made only behind a first read that holds no custody notice; from the first
   start of each read to its completion; from the print of the refusal to
@@ -2576,19 +2576,25 @@ What the read does not see:
     of the process, at whatever status, lifts none of them. Run no release, start no new
     bind, leave the bind as it is, and escalate to `{escalation_owner}` with the owner's full output and
     step 1's read as recorded, whatever that read had printed.
-  - The release printed `released` and exited 0. Behind `ExtendedReportUnsupported`, where the attach found
+  - The release printed `released` and exited 0 within `{bind_wait}`. Behind `ExtendedReportUnsupported`, where
+    the attach found
     bit 0 of CTRATT clear on the controller: where step 1's read had printed `io2` and `True`, escalate to
     `{escalation_owner}` with that read as recorded and the attach's refusal; where it had not, the bind was
     made past step 1's stop: the release ends the procedure, and a new bind starts at step 1. Behind a refusal
     whose item of step 3's Deviation sent its release here, that item states what follows.
-  - The release printed `kestrike-bind: RecordChanged { state_dir: "<directory>" }`: it refused before any
+  - The release printed `kestrike-bind: RecordChanged { state_dir: "<directory>" }` within `{bind_wait}`, at
+    whatever status: it refused before any
     restore. Run no release again and escalate to `{escalation_owner}` with the output: a release takes the
     record that `{bind_state_dir}` then holds, and another bind or release can have changed it.
   - The release has not returned within `{bind_wait}`: leave its process as it is, signal nothing, run no
     second release, start no new bind and leave the bind. Take step 3's Timeout read from a second root shell,
     and escalate to `{escalation_owner}` with the command as run, its start time, the time waited and that
-    read's output.
-  - The release printed anything else, or exited with another status than 0: leave the bind as it is, start no
+    read's output. Where the release returns behind that, give its output and exit status to
+    `{escalation_owner}`, who rules on it: a late result takes no other clause of this step, `released` at
+    status 0 among them, and opens no new bind.
+  - Any other completed result of the release within `{bind_wait}`, which is another line than those two, no
+    line, or
+    `released` beside another status than 0: leave the bind as it is, start no
     new bind, run no release again, and escalate to `{escalation_owner}` with the output, whatever step 1's
     read had printed. Step 3's Rollback states what each refusal of a release shows. A release judges no
     process's life. It refuses with `Lock(Kind(WouldBlock))` while another process holds the lock of
