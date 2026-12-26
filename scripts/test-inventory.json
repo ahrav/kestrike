@@ -1415,6 +1415,8 @@
             "failover::rollout::tests::reopen::a_sent_handoff_that_a_reopen_s_log_leaves_out_explains_no_ownership_of_its_target",
             "failover::rollout::tests::reopen::a_refused_tick_keeps_a_report_against_an_unreleased_handoff_and_none_against_one_a_rebuild_ended",
             "failover::rollout::tests::reopen::a_refused_tick_behind_a_rebuild_leaves_the_handoff_the_rebuild_ended_to_the_first_fitting_tick",
+            "failover::rollout::tests::reopen::a_refused_tick_behind_a_rebuild_keeps_the_owner_ahead_of_the_ended_handoff_through_a_flip",
+            "failover::rollout::tests::reopen::a_restart_that_a_rebuild_ended_and_a_refused_tick_graded_taken_halts_the_first_fitting_tick",
             "failover::rollout::tests::reopen::a_takeover_that_a_report_shows_of_a_handoff_the_rebuild_ended_halts_the_gate_of_a_reopen",
             "failover::rollout::tests::release::a_resume_while_the_offending_report_of_a_restarted_host_is_stale_holds_stale_behind_a_digest_halt",
             "failover::rollout::tests::release::a_resume_while_the_offending_report_of_a_restarted_host_is_stale_holds_stale_behind_an_incompatible_halt",
