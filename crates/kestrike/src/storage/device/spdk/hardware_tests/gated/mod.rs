@@ -6,10 +6,16 @@ macro_rules! unit_test {
 
 mod authority;
 mod authority_tests;
+pub(super) mod boundary;
+mod boundary_tests;
 mod check;
 mod check_tests;
+mod clock;
+mod clock_tests;
 pub(super) mod commands;
 mod commands_tests;
+mod covered;
+mod covered_tests;
 pub(super) mod crash;
 mod crash_tests;
 mod endings;
@@ -28,4 +34,10 @@ mod reading;
 mod reading_tests;
 mod relay;
 mod relay_tests;
+pub(super) mod replace;
+mod replace_tests;
+mod returned;
+mod returned_tests;
 pub(super) mod sizing;
+pub(super) mod successor;
+mod successor_tests;

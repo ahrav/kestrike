@@ -2101,3 +2101,28 @@ fn serving_inputs_refused_from_the_inputs_alone_end_a_nominated_standby_beside_a
         }
     }
 }
+
+#[test]
+fn a_takeover_whose_warm_plan_passes_the_budget_clears_the_checkpoint_once() {
+    use super::envelope::{Open, UNFIT, cleared, least};
+    let (cold, warm) = (least(linked, Open::Unfit), least(linked, Open::Warm));
+    let budget = cold + (warm - cold) / 2;
+    let world = World::standby();
+    fence_owner(&world.store);
+    let link = Link::default();
+    let witness = witness_of(&world.store);
+    let mut deliver = || {
+        let _ = link.inbox.deliver(Inbound::Nominate(witness));
+    };
+    let drive = Drive {
+        budget,
+        ..nominated(&mut deliver)
+    };
+    let taken = incarnation(&world, &link, drive);
+    assert_eq!(open_lines(&taken), [UNFIT]);
+    let ending = taken.ending.expect("a takeover's tenure ends at the stop");
+    let held = matches!(ending.exit, Exit::Held { recovery } if recovery.attempts == 5);
+    assert!(held && cleared(&ending), "{:?}", ending.exit);
+    let record = shard_now(&world.store);
+    assert_eq!((record.owner, record.checkpoint), (c_host(), None));
+}

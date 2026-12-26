@@ -539,6 +539,17 @@ impl Execution<'_> {
             _ => Value::Null,
         };
         entry.insert("closed", closed.clone());
+        // The lane's hold writes `stopped` where the census of the ending step finds a member in
+        // the group of a leader that has ended. Where the group is gone behind the hold's stop,
+        // the entry gains no `custody`. The judge turns down each entry that holds `stopped`, so
+        // a case that would pass with it fails the role here, in either kind of role.
+        let halted = entry.get("stopped").map(|proof| {
+            text!(
+                id,
+                "'s process group was stopped by the lane: ",
+                string(proof)
+            )
+        });
         if role.get("kill").is_some() {
             if entry.get("custody").is_some() && entry.get("killed").is_some() {
                 self.fail(text!(id, "'s process group outlived its scheduled SIGKILL"));
@@ -549,6 +560,8 @@ impl Execution<'_> {
                     " was not killed at its declared point; exit ",
                     shown
                 ));
+            } else if let Some(halted) = halted {
+                self.fail(halted);
             } else if !missing.is_empty() {
                 self.fail(text!(id, " lacks witnesses ", repr(&names(&missing))));
             }
@@ -583,6 +596,10 @@ impl Execution<'_> {
         }
         if entry.get("descendants").is_some() {
             self.fail(text!(id, " left descendants running"));
+            return Ok(());
+        }
+        if let Some(halted) = halted {
+            self.fail(halted);
             return Ok(());
         }
         if !missing.is_empty() {
