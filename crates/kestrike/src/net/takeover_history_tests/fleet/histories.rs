@@ -43,7 +43,6 @@ const UNSETTLED: &str = "shard-unserved";
 
 const GRACE_ROUNDS: u64 = 60;
 const FIVE_MINUTES: u64 = 300;
-const TEN_MINUTES: u64 = 600;
 
 thread_local! {
     static SAMPLES: RefCell<Option<Samples>> = const { RefCell::new(None) };
