@@ -1471,7 +1471,8 @@ fn an_owner_from_the_plan_names_a_checkpoint_one_time_ceiling_behind_its_start()
     );
     assert_eq!(paced, (60_000_000_000, 100_000, 1 << 30));
     let roll = serving.roll.map(|(cap, least_us)| (cap.cap_us(), least_us));
-    assert_eq!(roll, Some((10_000_000, 60_000_000)));
+    assert_eq!(roll, Some((10_000_000, 50_000_000)));
+    assert!(roll.is_some_and(|(_, least_us)| least_us * 1_000 < paced.0));
     assert!(serving.requests.is_none() && serving.status_us.is_none());
     // The bounds are the storage's slots and not twice the keys: 400 keys of 300 KiB objects, which span two
     // extents and take three entries a key, give a pass of 1,200 over 1,200 slots.

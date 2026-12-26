@@ -312,8 +312,9 @@ const CAPTURE_UNIT_NS: u64 = 100_000;
 const ROLL_US: u64 = 10_000_000;
 // A cap of zero is the one value the cap's constructor refuses, and with it a start would hold no roll cap.
 const _: () = assert!(ROLL_US > 0);
-/// A roll at the tenure's bound starts at least `ROLL_LEAST_US` microseconds after the tenure's open begins.
-const ROLL_LEAST_US: u64 = 60_000_000;
+/// A bound roll that a record's `Instance` or `Attached` reach admits starts at least `ROLL_LEAST_US` microseconds
+/// after the tenure opens. The least wait is 50 seconds; `CAPTURE_CEILING_NS` is 60 seconds.
+const ROLL_LEAST_US: u64 = 50_000_000;
 
 /// The command table's depth at each attach.
 pub const DEPTH: u16 = SHAPE.table_depth;
