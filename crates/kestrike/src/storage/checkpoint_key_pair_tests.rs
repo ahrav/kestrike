@@ -49,10 +49,10 @@ fn a_window_read_ahead_of_unit_0_waits_and_routes_under_the_pair_unit_0_states()
     let (entries, layout, ck, bytes) = two_windows();
     let mut reader = slot_reader(&layout, ck, load_limits(entries.len()), 4);
     let (first, second) = issued(&mut reader);
-    let held = reader.completed(second, read(&bytes, second));
+    let held = reader.completed(second, read(&bytes, second)).job();
     assert!(held.is_none(), "the later window's decode waits");
     assert!(!reader.waits() && reader.resume().is_none());
-    let job = reader.completed(first, read(&bytes, first));
+    let job = reader.completed(first, read(&bytes, first)).job();
     reader.decode().landed(run(job.expect("unit 0's window")));
     assert!(reader.waits(), "unit 0 landed");
     drain(&mut reader);
@@ -69,12 +69,17 @@ fn a_unit_0_that_fails_both_of_its_reads_leaves_the_routing_to_the_reader_s_hash
     let mut reader = slot_reader(&layout, ck, load_limits(entries.len()), 4);
     let (first, second) = issued(&mut reader);
     bytes[first.start() as usize + IO_UNIT - 1] ^= 1;
-    assert!(reader.completed(second, read(&bytes, second)).is_none());
-    let job = reader.completed(first, read(&bytes, first));
+    assert!(
+        reader
+            .completed(second, read(&bytes, second))
+            .job()
+            .is_none()
+    );
+    let job = reader.completed(first, read(&bytes, first)).job();
     reader.decode().landed(run(job.expect("unit 0's window")));
     assert!(!reader.waits(), "unit 0's first read failed its check");
     assert_eq!(reader.next_read(), Some(first), "unit 0's read again");
-    let job = reader.completed(first, read(&bytes, first));
+    let job = reader.completed(first, read(&bytes, first)).job();
     reader.decode().landed(run(job.expect("unit 0's window")));
     assert!(reader.waits(), "unit 0's second read decided");
     drain(&mut reader);
@@ -96,11 +101,16 @@ fn a_unit_0_that_fails_its_first_read_alone_routes_under_its_pair_and_stays_unre
     let (first, second) = issued(&mut reader);
     let mut torn = bytes.clone();
     torn[first.start() as usize + IO_UNIT - 1] ^= 1;
-    assert!(reader.completed(second, read(&bytes, second)).is_none());
-    let job = reader.completed(first, read(&torn, first));
+    assert!(
+        reader
+            .completed(second, read(&bytes, second))
+            .job()
+            .is_none()
+    );
+    let job = reader.completed(first, read(&torn, first)).job();
     reader.decode().landed(run(job.expect("unit 0's window")));
     assert_eq!(reader.next_read(), Some(first), "unit 0's read again");
-    let job = reader.completed(first, read(&bytes, first));
+    let job = reader.completed(first, read(&bytes, first)).job();
     reader.decode().landed(run(job.expect("unit 0's window")));
     drain(&mut reader);
     assert!(reader.done());
@@ -124,8 +134,13 @@ fn a_unit_0_whose_read_the_device_failed_leaves_the_routing_to_the_reader_s_hash
     let (entries, layout, ck, bytes) = two_windows();
     let mut reader = slot_reader(&layout, ck, load_limits(entries.len()), 4);
     let (first, second) = issued(&mut reader);
-    assert!(reader.completed(second, read(&bytes, second)).is_none());
-    let job = reader.failed(first);
+    assert!(
+        reader
+            .completed(second, read(&bytes, second))
+            .job()
+            .is_none()
+    );
+    let job = reader.failed(first).job();
     reader.decode().landed(run(job.expect("unit 0's window")));
     assert!(reader.waits(), "the failed read decided");
     drain(&mut reader);

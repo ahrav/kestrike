@@ -1203,7 +1203,7 @@ pub(crate) fn checkpoint_entries(
         * IO_UNIT;
     let bytes = store.borrow()[first..first + named.units as usize * IO_UNIT].to_vec();
     let window = decode.window(0, named.units, bytes);
-    settle(&mut decode, Some(window));
+    settle(&mut decode, window);
     let load = decode.finish().expect("no helper failed");
     assert_eq!((load.verdict, &load.damage), (Ok(()), &None), "{named:?}");
     let chunks = load.shards.iter().flatten();

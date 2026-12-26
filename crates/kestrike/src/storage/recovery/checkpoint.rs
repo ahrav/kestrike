@@ -2479,6 +2479,9 @@ pub struct SlotDecode {
     settled: bool,
     pair: Option<KeyPair>,
     routing: bool,
+    /// `waiting` stores `(first, count, bytes)` for windows that [`window`](Self::window) defers when `first > 0`
+    /// and both `settled` and `helper_failed` are `false`.
+    waiting: Vec<(u32, u32, Vec<u8>)>,
     /// Emptied read buffers of landed windows, at most [`SPARES`], which [`spare`](Self::spare) hands out for the
     /// owner's copy of a later read.
     spares: Vec<Vec<u8>>,
@@ -2589,6 +2592,7 @@ impl SlotDecode {
             settled: false,
             pair: None,
             routing: false,
+            waiting: Vec::new(),
             spares: Vec::new(),
             rest: None,
             stitched: 0,
@@ -2708,21 +2712,23 @@ impl SlotDecode {
         first: u32,
         count: u32,
         mut bytes: Vec<u8>,
-    ) -> Work {
+    ) -> Option<Work> {
+        if first != 0 && !self.settled && !self.helper_failed {
+            self.waiting.push((first, count, bytes));
+            return None;
+        }
         let count = count.min(self.context.named.saturating_sub(first));
         bytes.truncate((bytes.len() / UNIT_LEN).min(count as usize) * UNIT_LEN);
         bytes.shrink_to_fit();
         let second = self.take_issued(Reread::Units { first, count });
-        if !self.settled {
-            let stated = (bytes.get(..UNIT_LEN).filter(|_| first == 0))
-                .map(|unit| self.context.stated(unit));
-            match stated {
+        if !self.settled && first == 0 {
+            match (bytes.get(..UNIT_LEN)).map(|unit| self.context.stated(unit)) {
                 Some(Ok(pair)) => self.settle(pair),
                 Some(Err(_)) if !second => {}
                 _ => self.settle(None),
             }
         }
-        Work::Window(Box::new(Window {
+        Some(Work::Window(Box::new(Window {
             context: Arc::clone(&self.context),
             first,
             count,
@@ -2732,11 +2738,31 @@ impl SlotDecode {
             rest: None,
             confirms: self.confirming.get(&first).filter(|_| second).cloned(),
             undecoded: Vec::new(),
-        }))
+        })))
     }
 
     pub fn settled(&self) -> bool {
         self.settled || self.helper_failed
+    }
+
+    pub(in crate::storage) fn waits(&self) -> bool {
+        self.settled && !self.helper_failed && !self.waiting.is_empty()
+    }
+
+    /// When `helper_failed` is `true`, `resume` discards all waiting windows. Otherwise, once `settled` is `true`,
+    /// each call returns the job of a waiting window with the lowest `first`, if any.
+    #[must_use]
+    pub(in crate::storage) fn resume(&mut self) -> Option<Work> {
+        if self.helper_failed {
+            self.waiting.clear();
+            return None;
+        }
+        if !self.settled {
+            return None;
+        }
+        let at = (0..self.waiting.len()).min_by_key(|&at| self.waiting[at].0)?;
+        let (first, count, bytes) = self.waiting.remove(at);
+        self.window(first, count, bytes)
     }
 
     pub(crate) fn stated(&self, unit: &[u8]) -> Option<KeyPair> {

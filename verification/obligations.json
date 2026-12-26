@@ -2795,7 +2795,7 @@
         "host::duties::step_tests::power_cut_tests::a_restart_over_a_slot_that_states_no_pair_under_another_index_key_pair_holds_where_a_shard_overfills",
         "storage::recovery::key_pair_tests::a_slot_whose_unit_0_states_a_key_pair_routes_every_entry_under_that_pair",
         "storage::recovery::key_pair_tests::a_slot_whose_unit_0_states_no_key_pair_routes_under_the_reader_s_hasher",
-        "storage::recovery::key_pair_tests::a_window_that_lands_ahead_of_unit_0_settles_the_routing_on_the_reader_s_hasher",
+        "storage::recovery::key_pair_tests::a_window_that_lands_ahead_of_unit_0_waits_and_routes_under_the_stated_pair",
         "storage::recovery::key_pair_tests::a_replay_that_ran_ahead_of_unit_0_routes_its_live_entries_under_the_stated_pair",
         "storage::recovery::key_pair_tests::the_two_pairs_of_these_cases_route_some_key_to_different_destinations",
         "storage::recovery::compact_unit_tests::a_compact_slot_whose_unit_0_states_a_key_pair_routes_every_entry_under_that_pair",
@@ -2806,7 +2806,9 @@
         "storage::checkpoint::key_pair_tests::a_unit_0_whose_read_the_device_failed_leaves_the_routing_to_the_reader_s_hasher_and_the_slot_unread",
         "storage::rekey_index_tests::a_loading_storage_with_an_empty_index_routes_under_the_installed_pair",
         "storage::rekey_index_tests::a_storage_outside_loading_keeps_the_pair_it_drew",
-        "storage::rekey_index_tests::a_loading_storage_whose_index_holds_a_key_keeps_the_pair_it_drew"
+        "storage::rekey_index_tests::a_loading_storage_whose_index_holds_a_key_keeps_the_pair_it_drew",
+        "storage::rekey_index_tests::a_fill_granted_ahead_of_the_install_is_superseded_and_a_fresh_fill_of_its_key_is_found",
+        "storage::volume::helpers_tests::a_window_read_ahead_of_unit_0_is_dispatched_once_unit_0_settles_and_every_charge_returns"
       ],
       "controls": [
         {

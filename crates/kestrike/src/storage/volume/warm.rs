@@ -122,7 +122,7 @@ use super::super::allocation::AllocationId;
 use super::super::budget::WorkBudget;
 use super::super::cache::coverage::Coverage;
 use super::super::capture::PoisonOnUnwind;
-use super::super::checkpoint::{READ_LEN, ReaderRefusal, SlotReader, WINDOWS};
+use super::super::checkpoint::{READ_LEN, ReaderRefusal, SlotReader, Taken, WINDOWS};
 use super::super::device::{Disk, PoolKind};
 use super::super::extent::ExtentLocator;
 use super::super::gate::GateError;
@@ -1286,6 +1286,15 @@ fn within(run: &[Placed], (start, end): (usize, usize)) -> &[Placed] {
     &run[below(start)..below(end)]
 }
 
+fn resume_windows(reader: &mut SlotReader, helpers: &mut super::helpers::Helpers, window: Charge) {
+    while reader.waits() && helpers.reserve(window) {
+        match reader.resume() {
+            Some(work) => _ = helpers.dispatch(window, Job::Slot(work)),
+            None => helpers.unreserve(window),
+        }
+    }
+}
+
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     fn refuse(
         &mut self,
@@ -1573,12 +1582,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             helpers.dispatch(guard, Job::Slot(work));
         }
         let window = reading.window;
-        while reading.reader.waits() && helpers.reserve(window) {
-            match reading.reader.resume() {
-                Some(work) => _ = helpers.dispatch(window, Job::Slot(work)),
-                None => helpers.unreserve(window),
-            }
-        }
+        resume_windows(&mut reading.reader, helpers, window);
         for cell in self
             .metadata
             .commands
@@ -1648,15 +1652,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             None => reading.reader.failed(range),
         };
         match work {
-            Some(work) => _ = helpers.dispatch(reading.window, Job::Slot(work)),
-            None => helpers.unreserve(reading.window),
+            Taken::Job(work) => _ = helpers.dispatch(reading.window, Job::Slot(work)),
+            Taken::Parked | Taken::Replay => helpers.unreserve(reading.window),
         }
-        while reading.reader.waits() && helpers.reserve(reading.window) {
-            match reading.reader.resume() {
-                Some(work) => _ = helpers.dispatch(reading.window, Job::Slot(work)),
-                None => helpers.unreserve(reading.window),
-            }
-        }
+        resume_windows(&mut reading.reader, helpers, reading.window);
     }
 
     /// `poll_helpers` adopts this attempt's terminals, at most the adoption bound a tick: a slot job's terminal lands in

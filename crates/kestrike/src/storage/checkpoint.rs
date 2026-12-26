@@ -1607,6 +1607,23 @@ fn planted_unknown() -> bool {
 /// read's from its issue until the read completes.
 pub const WINDOWS: usize = 2 * READ_DEPTH;
 
+#[derive(Debug)]
+#[must_use]
+pub enum Taken {
+    Job(Work),
+    Parked,
+    Replay,
+}
+
+impl Taken {
+    pub fn job(self) -> Option<Work> {
+        match self {
+            Self::Job(job) => Some(job),
+            Self::Parked | Self::Replay => None,
+        }
+    }
+}
+
 /// The reader of the one slot the store names and of its ancestry's suffix blocks, whose [`decode`](Self::decode) runs
 /// on the recovery helpers.
 pub struct SlotReader {
@@ -1628,7 +1645,6 @@ pub struct SlotReader {
     bytes: usize,
     runs: Vec<(u64, u64)>,
     blocks: Vec<(DeviceRange, u64)>,
-    waiting: Vec<(u32, u32, Vec<u8>)>,
 }
 
 impl SlotReader {
@@ -1786,7 +1802,6 @@ impl SlotReader {
             bytes,
             runs,
             blocks: Vec::new(),
-            waiting: Vec::new(),
         })
     }
 
@@ -1886,8 +1901,7 @@ impl SlotReader {
     /// read's bytes go to the decode's replay, and a slot read's into its window's decode job. A unit the buffer does
     /// not hold whole counts as unread. The buffer holds at most one window, as the reader's estimate counts it; a
     /// caller copies the read into `SlotDecode::spare`'s buffer.
-    #[must_use]
-    pub fn completed(&mut self, range: DeviceRange, bytes: Vec<u8>) -> Option<Work> {
+    pub fn completed(&mut self, range: DeviceRange, bytes: Vec<u8>) -> Taken {
         debug_assert!(
             bytes.capacity() <= self.read_len as usize,
             "a read's buffer exceeds its charge"
@@ -1896,7 +1910,7 @@ impl SlotReader {
         if let Some(at) = self.blocks.iter().position(|(issued, _)| *issued == range) {
             let (_, lsn) = self.blocks.swap_remove(at);
             self.decode.blocks(lsn, u64::from(count), bytes);
-            return None;
+            return Taken::Replay;
         }
         let at = range.start();
         let Some(flight) = self.flight.iter().position(|&read| read == range) else {
@@ -1905,15 +1919,14 @@ impl SlotReader {
         };
         self.flight.swap_remove(flight);
         let first = ((at - self.start) / IO_UNIT as u64) as u32;
-        if first != 0 && !self.decode.settled() {
-            self.waiting.push((first, count, bytes));
-            return None;
+        match self.decode.window(first, count, bytes) {
+            Some(job) => Taken::Job(job),
+            None => Taken::Parked,
         }
-        Some(self.decode.window(first, count, bytes))
     }
 
     pub fn waits(&self) -> bool {
-        self.decode.settled() && !self.waiting.is_empty()
+        self.decode.waits()
     }
 
     pub(crate) fn stated_in(
@@ -1928,19 +1941,14 @@ impl SlotReader {
 
     #[must_use]
     pub fn resume(&mut self) -> Option<Work> {
-        if !self.decode.settled() {
-            return None;
-        }
-        let (first, count, bytes) = self.waiting.pop()?;
-        Some(self.decode.window(first, count, bytes))
+        self.decode.resume()
     }
 
     /// [`completed`](Self::completed) of a read of `range` whose device buffer holds `bytes`. The bytes are copied into
     /// `SlotDecode::spare`'s buffer, an emptied buffer of a landed window or a new one, which `reserve_exact` grows
     /// to the read's length when it is shorter. Every read lies inside one read window, so each buffer's capacity stays
     /// at most one window (BOUNDED).
-    #[must_use]
-    pub fn completed_copy(&mut self, range: DeviceRange, bytes: &[u8]) -> Option<Work> {
+    pub fn completed_copy(&mut self, range: DeviceRange, bytes: &[u8]) -> Taken {
         #[cfg(test)]
         COPIES.with(|copies| copies.set(copies.get() + 1));
         let mut copy = self.decode.spare();
@@ -1951,8 +1959,7 @@ impl SlotReader {
 
     /// [`completed`](Self::completed) of a read of `range` the device failed: each of its units or blocks counts as
     /// unread, and the return and the reservation follow `completed`.
-    #[must_use]
-    pub fn failed(&mut self, range: DeviceRange) -> Option<Work> {
+    pub fn failed(&mut self, range: DeviceRange) -> Taken {
         #[cfg(test)]
         FAILED_READS.with(|failed| failed.set(failed.get() + 1));
         self.completed(range, Vec::new())
