@@ -468,22 +468,38 @@ fn a_saturation_get_the_client_answers_busy_is_offered_again_in_its_place() {
     let case = Case::new();
     let clean = case.closes(&mut Rig::default());
     let begin_us = clean.span("saturation").begin_us;
-    // The client is busy for the first two turns of the saturation phase.
-    let mut rig = Rig::default();
-    rig.busy_us = begin_us..begin_us + 2 * TURN_US;
+    // The client admits the phase's first loop of GETs and holds the first one's decision back
+    // for two turns. It is busy for those two turns, with that GET in flight, and hands the GET
+    // over in the turn that ends the busy span.
+    let (key, place) = case.saturation_get(0);
+    let mut rig = Rig::get(key, place, Change::Hold(2));
+    let busy_us = begin_us + TURN_US..begin_us + 3 * TURN_US;
+    rig.busy_us = busy_us.clone();
     let file = case.closes(&mut rig);
+    assert_eq!(rig.changed, 1, "the hold reached the driver");
     let saturation = file.span("saturation");
     assert_eq!(saturation.begin_us, begin_us);
-    // Each busy turn offers the section's first request once, and nothing behind it.
-    let first = case.saturation[0].key;
-    let offers = [0, TURN_US].map(|turn_us| (begin_us + turn_us, Call::Get, first));
+    let flying = rig.flying_in(&(begin_us..busy_us.end));
+    assert_eq!(flying, [CONCURRENCY, 1, 1], "the held GET flies alone");
+    // Each busy turn offers the loop's next request once, the section's fourth, and nothing
+    // behind it.
+    let next = case.saturation[CONCURRENCY].key;
+    let offers = [busy_us.start, busy_us.start + TURN_US].map(|at_us| (at_us, Call::Get, next));
     assert_eq!(rig.busy, offers);
-    // The request the client answered `busy` keeps its place: the rows follow the section from
-    // its first request, which starts in the turn the client has room, and the two busy turns
-    // send nothing.
-    assert_eq!(saturation.rows[0].start_us, begin_us + 2 * TURN_US);
-    let sent = clean.span("saturation").rows.len() - 2 * CONCURRENCY;
-    assert_eq!(saturation.rows.len(), sent);
+    // The request the client answered `busy` keeps its place behind the loop admitted ahead of
+    // it: it starts in the turn the client has room, and the rows follow the section from its
+    // first request.
+    let stamps = (
+        saturation.rows[0].end_us,
+        saturation.rows[CONCURRENCY].start_us,
+    );
+    assert_eq!(stamps, (busy_us.end, busy_us.end));
+    // Each turn of the span sends a full loop but the two busy ones, which send nothing: the
+    // held GET ends as the busy span does, so no later turn is short of a slot.
+    let turns = (case.saturation_us / TURN_US) as usize;
+    let sent = (turns - 2) * CONCURRENCY;
+    let admitted = rig.gets.iter().filter(|(at_us, _)| *at_us >= begin_us);
+    assert_eq!((admitted.count(), saturation.rows.len()), (sent, sent));
     let asked = case.saturation.iter().cycle();
     for (row, asked) in saturation.rows.iter().zip(asked) {
         holds(row, asked, "get", "hit");
