@@ -65,6 +65,7 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
     get_reserve: 1,
     peer_get_reserve: 1,
     maintain_work: 1 << 12,
+    caller_maintains: false,
     put: PutConfig {
         puts: 2,
         peer_puts: 1,
@@ -98,6 +99,7 @@ pub(crate) fn composed_owner() -> OwnerConfig {
     if crate::storage::warm_sim::never_maintained() {
         OwnerConfig {
             maintain_work: 0,
+            caller_maintains: true,
             ..OWNER
         }
     } else {
@@ -5994,6 +5996,7 @@ fn the_turn_runs_funded_maintenance_and_rests_when_the_storage_is_done() {
             } else {
                 0
             },
+            caller_maintains: !funded,
             ..OWNER
         };
         let mut owner = Owner::start(

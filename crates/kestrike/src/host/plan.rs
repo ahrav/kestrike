@@ -518,6 +518,7 @@ fn owner(endpoint: u32) -> OwnerConfig {
         get_reserve: 1,
         peer_get_reserve: 1,
         maintain_work: 0,
+        caller_maintains: false,
         put: PutConfig {
             puts: 2,
             peer_puts: 1,
