@@ -369,6 +369,35 @@ fn a_shallow_clone_that_ends_ahead_of_the_last_change_is_refused_as_unread() {
     }
 }
 
+/// At depth 2, history ends at `removed`, which deleted the table. At depth 3, the clone holds `first`
+/// and gives the verdict of the whole history.
+#[test]
+fn a_shallow_clone_that_holds_no_table_behind_a_removal_is_refused_and_compares_nothing() {
+    let history = History::new("landed-shallow-removed");
+    let start = history.commit(None, &[]);
+    let first = history.commit(Some(&file(T0, OTHER)), &[&start]);
+    let removed = history.commit(None, &[&first]);
+    let head = history.commit(Some(&file(T1, OTHER)), &[&removed]);
+    let whole = history.judged(&head);
+    assert!(matches!(&whole, Err(reason) if reason.contains(CHANGE)));
+    history.said(&["update-ref", "refs/heads/tip", &head]);
+    let url = format!("file://{}", history.scratch.0.display());
+    let reason = "this shallow clone holds no TABLE at or behind it; fetch the whole history";
+    for (depth, expected) in [("2", refused(&removed, reason)), ("3", whole)] {
+        let clone = Scratch::new(&format!("landed-shallow-removed-{depth}"));
+        let args = ["clone", "--quiet", "--no-checkout", "--depth", depth];
+        let mut args = args.to_vec();
+        args.extend(["--branch", "tip", &url, "copy"]);
+        git(&clone.0, &args);
+        let judged = held(&reads(&clone.0.join("copy")), &head).map(drop);
+        assert_eq!(
+            judged.map_err(|failure| failure.to_string()),
+            expected,
+            "{depth}"
+        );
+    }
+}
+
 #[test]
 fn a_declaration_inside_a_comment_or_a_literal_declares_no_table() {
     let row = "(\"Probe\", (9, 9), (9, 9))";

@@ -6709,8 +6709,8 @@ equals `4294967295`.
 
 The scan compares nothing and passes where the head holds no file at that
 path, where the file declares no `TABLE`, as at a tip older than the table,
-and where no commit ahead of the last change declares one, as at the commit
-that first wrote it. Where the history of one parent of the last change
+and where no commit ahead of the last change declares one in a whole history,
+as at the commit that first wrote it. Where the history of one parent of the last change
 declares a `TABLE` and that of another declares none, as where a branch that
 holds the table merges one that never did, the table ahead of the change cannot
 be read on that side. The scan
@@ -6730,9 +6730,12 @@ line that names the file and the head:
 - an entry at the path that is no regular file, at the head or at a commit of
   the walk, by the rule the scan holds each path it reads to;
 - a walk that a shallow clone ends ahead of the last change, which the whole
-  history cures.
+  history cures;
+- a commit of the walk with no `TABLE` at or behind it in a shallow clone,
+  since a commit outside the clone can declare one, which the whole history
+  cures.
 
-The second and the three later refusals hold whatever the parents declare.
+The second and the four later refusals hold whatever the parents declare.
 Each of these exits before the acknowledgements are read, so no `Weakens-Test`
 line clears it. A range whose head holds no commit of its own judges no table.
 
