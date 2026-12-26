@@ -42,7 +42,8 @@
 //! that made a native completion poll: custody of the accepted commands
 //! behind one doorbell, and no count of the commands the device holds. It
 //! overwrites the volume's second 64 KiB. Its schedule runs by default over
-//! the scripted driver, with its failed-stop and early-drain controls and a
+//! the scripted driver, with its failed-stop, early-drain and partial-drain
+//! controls and a
 //! control for each further way a witness pick can lack a healthy native
 //! poll: a loss ahead of the pick, an output without room, a loss behind the
 //! pick and a driver that a stop call has reached.
@@ -1293,7 +1294,8 @@ fn witness<'a, N: Native>(
 /// report `Draining` with a command outstanding. Until the proof, every
 /// call keeps the driver's lease and keeps each outstanding command's
 /// buffer in storage custody; the proof then ends every outstanding command
-/// as `Quiesced`. The first call only starts the disable; each later call
+/// as `Quiesced`. On a table that no stop call has reached, the first call
+/// only starts the disable; each later call
 /// reads the registers once, so each later call's report is a fresh read.
 /// Each diagnostic goes through [`diagnose`]: standard error takes it
 /// within two seconds or the stop gives it up, and behind the first line
@@ -2117,10 +2119,45 @@ fn an_early_drain_fails_the_outstanding_witness() {
     assert_eq!(census(&table, &arena), (0, 0, 0));
 }
 
+/// A witness pick that completes one of the eight commands delivers it, so the witness fails as drained,
+/// though the driver reports the pick drained and still holds seven: the commands a stop would end are no
+/// longer the schedule's eight. The stop behind it ends the seven, and the completed read ends once as its
+/// completion.
+#[test]
+fn a_partial_drain_fails_the_outstanding_witness() {
+    let (env, arena) = (
+        Environment::detached(),
+        arena_on(TestPlatform::heap(4096), 16, 5),
+    );
+    let mut registration = registration_tests::ready(&env, &arena);
+    let address = "scripted:partly-drained-outstanding-stop";
+    let (mut table, tokens) = scripted(&arena, &mut registration, address);
+    // The witness pick's poll completes the first read; the first stop call's pick polls without a completion.
+    SCRIPT.with_borrow_mut(|script| {
+        script.poll.extend([(1, true), (0, false)]);
+        script.finished.push_back(1);
+    });
+    let mut out = Vec::with_capacity(tokens.len());
+    assert_eq!(
+        witness(&mut table, &mut out),
+        Err(StopFailure::Drained {
+            accepted: 7,
+            staged: 0,
+            delivered: 1
+        })
+    );
+    let stopped = stop_outstanding(&mut table, &arena, &mut out, || true).unwrap();
+    check_stopped(&stopped, &tokens);
+    assert_eq!(stopped.first_outstanding, 7);
+    assert_eq!(stopped.completed, [tokens[0]]);
+    drop(out);
+    assert_eq!(census(&table, &arena), (0, 0, 0));
+}
+
 /// The rest of a row whose witness pick lacks a condition of a dispatch, over the scripted driver with the
 /// schedule's eight commands accepted and none staged. The pick into `out` makes `polls` native completion
-/// polls, and the witness fails as `missing`: accepted commands that no healthy native poll stands behind
-/// are no dispatch. The stop of the eight commands is still proven by its register read, and each command
+/// polls, and the witness fails as `missing`: a pick without a healthy native poll witnesses no dispatch.
+/// The stop of the eight commands is still proven by its register read, and each command
 /// ends once as `Quiesced`.
 #[cfg(test)]
 fn undispatched<'a>(

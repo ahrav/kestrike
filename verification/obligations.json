@@ -16362,7 +16362,7 @@
       "id": "outstanding-nvme-stop-witnessed-before-the-register-certificate",
       "property": "P-N-155",
       "transition": "dispatch, the witness pick and the stop calls through the command table over the scripted SPDK driver",
-      "invariant": "after one pick on a running driver that made a native poll with room, delivered nothing and left no loss recorded, the driver holds accepted commands without staged terminals (custody and one doorbell, and no count of the commands the device holds), the first stop call drains with them outstanding, every unproven register read keeps the lease and each outstanding buffer, and only a valid CC.EN = 0, CSTS.RDY = 0 read, kept as the raw-register certificate, ends each command once as Quiesced with its write's outcome unknown; a command the first stop call's pick completes ends once as its completion, and the commands outstanding at that call end once each even when the proving call leaves some to a later delivery call; a pick that drained the commands earns no witness, and neither does a pick into an output without room, a pick on a driver that reported a loss ahead of it, a pick that left a loss recorded or a pick that the driver does not report drained: the failed witness names what it lacked, and the stop behind each of those four picks is still proven by its register read with each command ended once",
+      "invariant": "after one pick on a running driver that made a native poll with room, delivered nothing and left no loss recorded, the driver holds accepted commands without staged terminals (custody and one doorbell, and no count of the commands the device holds), the first stop call drains with them outstanding, every unproven register read keeps the lease and each outstanding buffer, and only a valid CC.EN = 0, CSTS.RDY = 0 read, kept as the raw-register certificate, ends each command once as Quiesced with its write's outcome unknown; a command the first stop call's pick completes ends once as its completion, and the commands outstanding at that call end once each even when the proving call leaves some to a later delivery call; a pick that drained the commands, or one of them, earns no witness, and neither does a pick into an output without room, a pick on a driver that reported a loss ahead of it, a pick that left a loss recorded or a pick that the driver does not report drained: the failed witness names what it lacked, and the stop behind each of those four picks is still proven by its register read with each command ended once",
       "job": "workspace",
       "tests": [
         "storage::device::spdk::hardware_tests::the_outstanding_stop_schedule_certifies_the_disable_over_scripted_spdk",
@@ -16372,6 +16372,10 @@
       "controls": [
         {
           "test": "storage::device::spdk::hardware_tests::an_early_drain_fails_the_outstanding_witness",
+          "violation": "StopFailure::Drained"
+        },
+        {
+          "test": "storage::device::spdk::hardware_tests::a_partial_drain_fails_the_outstanding_witness",
           "violation": "StopFailure::Drained"
         },
         {
