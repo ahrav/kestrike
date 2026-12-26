@@ -644,7 +644,10 @@ selects the full suite.
 
 `bash scripts/rust-lane.sh rc11` runs two declared sets of litmus tests under
 the pinned herd7 and judges each with `bash scripts/tool.sh judge-rc11`. The
-lane fails where either judgment refuses.
+lane fails where either judgment refuses. It judges the set `rc11` last, so
+that set's `report.json` and `receipt.json`, which the lane's summary and
+`bash scripts/tool.sh verify-receipts credit` read, stand only once the
+judgment of every other set has passed.
 
 | Set | Declaration and litmus files | Model | Evidence |
 | --- | --- | --- | --- |
@@ -691,7 +694,8 @@ To add a set:
    syntax rules in `crates/kestrike-tools/src/rc11/reader.rs`.
 3. Add its name to `RC11_SETS` of `scripts/rust-lane.sh` behind the first
    name. The first set's evidence is the lane's evidence directory, and each
-   later set's is the directory of its name below it. A case of
+   later set's is the directory of its name below it. The lane judges the
+   first set last. A case of
    `crates/kestrike-tools/tests/rc11_declaration/mod.rs` holds the script's
    list equal to `SETS` and each row's paths to the set's name; add the name
    to that case's list and the outcomes of the set's tests to a case of that
@@ -703,7 +707,8 @@ To add a set:
 
 The lane unlinks its own `exit.txt` with its judged records ahead of its stop
 handler, and with them the evidence's own `summary.md` where
-`GITHUB_STEP_SUMMARY` is unset or names that file. The lane owns that
+`GITHUB_STEP_SUMMARY` is unset or holds that path as the lane spells it. The
+lane owns that
 summary: a refusal unlinks the name and writes its red line into a new file,
 and writes no line where that unlink fails. A set's evidence directory that
 is a symbolic link ends the lane behind that unlink, ahead of the stop
@@ -718,13 +723,6 @@ cannot list, and an unlink of a set's records or of the link at its graph
 directory that fails, each end the lane ahead of that set's runs, with one
 sentence in `failure.txt`. A name made while the run goes is opened as
 it stands.
-
-From ahead of the first set's judgment until the last set's judgment has
-passed, `failure.txt` holds `the lane stopped ahead of the end of its
-judgments`. A refusal replaces the sentence with its own, and the lane
-unlinks the file behind the last judgment. A run that a stop ends in between
-exits 143 and leaves the sentence, so its summary is red beside the first
-set's credited `report.json`.
 
 Each judgment writes `report.json` and `receipt.json` into its set's evidence
 directory, and the receipt of the set `aarch64` names the set in `module`.
@@ -783,13 +781,15 @@ wall time in three runs under herd7 7.58, of the lane's limit of 1 minute a
 test, and each other test of the set under 1 second. Both hold the body as
 one
 word: with two words the first ran 27.70, 27.72 and 27.74 seconds there, close to
-half the limit. Where a test of the set `aarch64` meets the limit and the
-judgment of the set `rc11` passes, the lane records exit 124 for the test,
-the judge reads the run as incomplete and exits 3, and the lane fails with
+half the limit. Where a test of the set `aarch64` meets the limit, the lane
+records exit 124 for the test,
+the judge reads the run as incomplete and exits 3, and the lane fails ahead
+of the judgment of the set `rc11` with
 `the aarch64 judgment refused: <test> was interrupted (exit 124)` in
 `failure.txt` and in its summary; `aarch64/report.json` holds the verdict
-`incomplete` and `aarch64/receipt.json` the completion `timeout`, and the
-lane's `exit.txt` and `aarch64/exit.txt` hold 3. The judge names its first
+`incomplete` and `aarch64/receipt.json` the completion `timeout`, the
+lane's `exit.txt` and `aarch64/exit.txt` hold 3, and the set `rc11` has no
+report and no receipt. The judge names its first
 refusal alone; a later test that met the limit holds 124 in its
 `herd-<test>.exit` record. That is a run to repeat on a
 faster host or with a longer limit, and no finding against the tests. No x64

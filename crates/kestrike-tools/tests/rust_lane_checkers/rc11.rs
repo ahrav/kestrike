@@ -200,8 +200,9 @@ fn checker_lane(lane: &Lane, resolve: &str) -> (Run, PathBuf) {
     (lane.run_within(command, Duration::from_secs(120)), lock)
 }
 
-/// The stand-in herd7 appends to the starting directory's `Cargo.lock`. The judge writes
-/// `receipt.json` in the evidence directory, so the file's absence shows the lane ended first.
+/// The stand-in herd7 appends to the starting directory's `Cargo.lock`. Each judge writes
+/// `receipt.json` in its set's evidence directory. The lock change stops the lane before either
+/// judge runs.
 #[test]
 fn a_checker_lane_whose_lock_changed_ends_ahead_of_its_judgment() {
     let lane = Lane::new();
@@ -215,7 +216,9 @@ fn a_checker_lane_whose_lock_changed_ends_ahead_of_its_judgment() {
         lane.read("evidence/failure.txt"),
         format!("{LOCK_REASON}\n")
     );
-    assert!(!exists(&lane.path("evidence/receipt.json")));
+    for receipt in ["evidence/receipt.json", "evidence/aarch64/receipt.json"] {
+        assert!(!exists(&lane.path(receipt)), "{receipt}");
+    }
 }
 
 /// The control isolates the lock change as the reason the checker lane stops before judgment. With
@@ -235,10 +238,11 @@ fn a_checker_lane_whose_lock_stays_reaches_its_judgment() {
         step.stdout,
         step.stderr
     );
-    assert!(exists(&lane.path("evidence/receipt.json")));
+    assert!(exists(&lane.path("evidence/aarch64/receipt.json")));
+    assert!(!exists(&lane.path("evidence/receipt.json")));
     let failure = lane.read("evidence/failure.txt");
     assert!(
-        failure.starts_with("the RC11 judgment refused: "),
+        failure.starts_with("the aarch64 judgment refused: "),
         "{failure}"
     );
 }
@@ -439,10 +443,9 @@ fn an_rc11_run_unlinks_its_record_names_ahead_of_its_runs_and_writes_through_no_
         evidence.join("herd-Z9-retired.txt"),
         set.join("herd-K9-retired.txt"),
         set.join("herd-K9-retired.exit"),
-        set.join("report.json"),
-        set.join("receipt.json"),
     ];
-    for stale in &retired {
+    let judged = [set.join("report.json"), set.join("receipt.json")];
+    for stale in retired.iter().chain(&judged) {
         written(stale, "an earlier run\n");
     }
     let step = lane_run(
@@ -488,9 +491,19 @@ fn an_rc11_run_unlinks_its_record_names_ahead_of_its_runs_and_writes_through_no_
         );
         assert_eq!(read_file(&graph), "graph\n", "{name}");
     }
-    assert!(
-        !exists(&set.join("exit.txt")),
-        "exit.txt of an earlier run stayed in the set aarch64, whose judgment did not run"
+    assert_eq!(
+        lane.read("evidence/aarch64/exit.txt"),
+        "2\n",
+        "the lane judges the set aarch64 first, and its judge refuses the stand-in's closure"
+    );
+    let (report, receipt) = (parsed(&judged[0]), parsed(&judged[1]));
+    assert_eq!(
+        (
+            member(&report, "credited"),
+            member(member(&receipt, "selection"), "credited")
+        ),
+        (&Value::Bool(false), &Value::Bool(false)),
+        "the report and the receipt of the set aarch64 are this run's own"
     );
     for stale in &retired {
         assert!(
@@ -516,14 +529,7 @@ fn an_rc11_run_ends_with_one_sentence_at_a_set_directory_it_cannot_list() {
     let lane = Lane::new();
     built(&lane);
     let library = herd_library(&lane);
-    executable(
-        &lane.bin().join("herd7"),
-        concat!(
-            "#!/usr/bin/env bash\n",
-            "case \"$1\" in -version) echo \"7.58, Rev: stub\"; exit 0 ;; -libdir) echo \"$HERD_LIBDIR\"; exit 0 ;; esac\n",
-            "echo stub\n",
-        ),
-    );
+    stub_herd(&lane);
     let set = lane.path("evidence/aarch64");
     made(&set);
     let stale = set.join("herd-K9-retired.txt");
@@ -736,7 +742,7 @@ fn credited_top(lane: &Lane) -> (PathBuf, Vec<(&'static str, OsString)>) {
 }
 
 const HELD_GIT: &str = r#"#!/usr/bin/env bash
-if [ -e "$STUB_JUDGED" ] && [ ! -e "$STUB_REACHED" ]; then
+if [ ! -e "$STUB_REACHED" ]; then
   : > "$STUB_REACHED"
   for ((look = 0; look < 6000; look++)); do
     [ ! -e "$STUB_SENT" ] || break
@@ -747,10 +753,8 @@ fi
 PATH=${PATH#*:} exec git "$@"
 "#;
 
-const STOPPED: &str = "the lane stopped ahead of the end of its judgments";
-
 #[test]
-fn an_rc11_run_stopped_behind_its_first_set_s_judgment_leaves_a_failure_and_a_red_summary() {
+fn an_rc11_run_stopped_ahead_of_its_first_set_s_judgment_leaves_no_report_and_a_red_summary() {
     let lane = Lane::new();
     let (top, env) = credited_top(&lane);
     let started = || {
@@ -784,20 +788,16 @@ fn an_rc11_run_stopped_behind_its_first_set_s_judgment_leaves_a_failure_and_a_re
     let (reached, sent) = (lane.path("judgment-reached"), lane.path("stop-sent"));
     let mut command = started();
     command
-        .env("STUB_JUDGED", lane.path("evidence/receipt.json"))
         .env("STUB_REACHED", &reached)
         .env("STUB_SENT", &sent);
     defaulted(&mut command, &[libc::SIGTERM]);
     let child = lane.start(command);
     let begun = Instant::now();
     while !exists(&reached) {
-        assert!(
-            !child.ended(),
-            "the lane ended ahead of its second judgment"
-        );
+        assert!(!child.ended(), "the lane ended ahead of its judgments");
         assert!(
             begun.elapsed() < Duration::from_secs(120),
-            "the lane never reached its second judgment"
+            "the lane never reached a judgment"
         );
         thread::sleep(Duration::from_millis(10));
     }
@@ -807,15 +807,23 @@ fn an_rc11_run_stopped_behind_its_first_set_s_judgment_leaves_a_failure_and_a_re
     std::fs::remove_file(&stand_in).expect("the stand-in is removed");
     assert_eq!(status.code(), Some(143), "{stdout}{stderr}");
     assert_eq!(lane.read("evidence/exit.txt"), "143\n");
+    for record in [
+        "evidence/report.json",
+        "evidence/receipt.json",
+        "evidence/failure.txt",
+    ] {
+        assert!(
+            !exists(&lane.path(record)),
+            "{record} stands behind the stop: {stdout}{stderr}"
+        );
+    }
     assert_eq!(
-        member(&parsed(&lane.path("evidence/report.json")), "credited"),
+        member(
+            &parsed(&lane.path("evidence/aarch64/report.json")),
+            "credited"
+        ),
         &Value::Bool(true),
-        "the stop arrived ahead of the first set's credited report"
-    );
-    assert_eq!(
-        lane.read("evidence/failure.txt"),
-        format!("{STOPPED}\n"),
-        "{stdout}{stderr}"
+        "the stop arrived ahead of the credited report of the set aarch64"
     );
     let stopped = summarized(&lane, &summary);
     assert!(
@@ -823,9 +831,51 @@ fn an_rc11_run_stopped_behind_its_first_set_s_judgment_leaves_a_failure_and_a_re
         "the stopped run: {stopped}"
     );
     assert!(
-        stopped.contains(&format!("reason: {STOPPED}")),
+        stopped.contains("reason: the judgment did not run"),
         "the stopped run: {stopped}"
     );
+}
+
+const LOCK_GIT: &str = r#"#!/usr/bin/env bash
+if [ ! -e "$STUB_REACHED" ]; then
+  : > "$STUB_REACHED"
+  printf '# resolved\n' >> "$LOCK_FILE"
+fi
+PATH=${PATH#*:} exec git "$@"
+"#;
+
+#[test]
+fn an_rc11_run_whose_lock_changes_in_a_judgment_ends_ahead_of_its_first_set_s_judgment() {
+    let lane = Lane::new();
+    let (top, env) = credited_top(&lane);
+    let lock = top.join("Cargo.lock");
+    executable(&lane.bin().join("git"), LOCK_GIT);
+    let mut command = lane.lane(&top, &checkout(SCRIPT), &["rc11"]);
+    command
+        .envs(env.iter().map(|(name, value)| (name, value)))
+        .env("STUB_REACHED", lane.path("judgment-reached"))
+        .env("LOCK_FILE", &lock);
+    let step = lane.run_within(command, Duration::from_secs(120));
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert_eq!(read_file(&lock), "# tracked\n# resolved\n", "{step:?}");
+    assert_eq!(
+        member(
+            &parsed(&lane.path("evidence/aarch64/report.json")),
+            "credited"
+        ),
+        &Value::Bool(true),
+        "the lock changed ahead of the judgment of the set aarch64: {step:?}"
+    );
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        format!("{LOCK_REASON}\n")
+    );
+    for record in ["evidence/report.json", "evidence/receipt.json"] {
+        assert!(
+            !exists(&lane.path(record)),
+            "{record} stands behind the changed lock: {step:?}"
+        );
+    }
 }
 
 #[test]

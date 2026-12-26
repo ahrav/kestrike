@@ -2081,14 +2081,8 @@ rc11() {
     done
   done
   cd "$root"
-  lock_check
-  # The first set's judgment writes the report that the lane's summary reads. failure.txt holds this sentence from
-  # ahead of that judgment until every set's judgment has passed, so the summary of a run that ends in between is
-  # red. A refusal's `fail` replaces the sentence with its own.
-  cleared=$(set +h; command -p rm -f -- "$EVIDENCE/failure.txt" 2>&1) \
-    || fail "the lane could not unlink failure.txt ahead of its judgments and judges no set: ${cleared//$'\n'/; }"
-  printf 'the lane stopped ahead of the end of its judgments\n' > "$EVIDENCE/failure.txt"
-  for set in "${RC11_SETS[@]}"; do
+  for set in "${RC11_SETS[@]:1}" "${RC11_SETS[0]}"; do
+    lock_check
     held=$EVIDENCE name=RC11 chosen=()
     [ "$set" = "${RC11_SETS[0]}" ] || held=$EVIDENCE/$set name=$set chosen=(--set "$set")
     code=0
@@ -2099,8 +2093,6 @@ rc11() {
       fail "the $name judgment refused: $(bash scripts/tool.sh json-field "$held/report.json" reason)"
     }
   done
-  cleared=$(set +h; command -p rm -f -- "$EVIDENCE/failure.txt" 2>&1) \
-    || fail "the lane could not unlink failure.txt behind its judgments: ${cleared//$'\n'/; }"
 }
 
 kani_toolchain() {
