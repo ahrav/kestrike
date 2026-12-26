@@ -10,15 +10,17 @@ use std::time::Instant;
 
 use super::super::super::super::connect;
 use super::super::super::super::disk::SpdkDisk;
-use super::super::super::super::native::Native;
+use super::super::super::super::native::{Native, Spdk};
 use super::super::super::{
-    AbortOnUnwind, PATIENCE, StopFailure, arena_on, cell::tools::hex, check_stopped, enrolled,
-    locked, restart_through_the_fencer, started, stop_outstanding, stop_released,
+    AbortOnUnwind, Enrolled, PATIENCE, StopFailure, Unready, arena_on, cell::tools::hex,
+    check_stopped, enrolled, locked, restart_through_the_fencer, started, stop_outstanding,
+    stop_released,
 };
 use super::super::issue::{Fence, close, watch};
 use super::super::pace::Wall;
 use super::super::reading::Trial;
 use super::super::reserve::{STEP, Table};
+use super::super::scan::Scans;
 use super::super::session::{Side, held, write_until};
 use super::super::stamp::Form;
 use super::super::tap::Taps;
@@ -28,12 +30,76 @@ use super::{
     writing,
 };
 use crate::bind::{Host, OwnerLock};
+use crate::failover::evidence::Pair;
+use crate::failover::restart::{Refused, Restarted};
 use crate::host::fencer::Release;
-use crate::native::{ArenaRegistration, Environment, Watchdog};
+use crate::native::{ArenaRegistration, Environment, RegistrationError, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, CommandTable, QuiesceProgress, Quiesced, ReservationLimits};
 
-/// The earlier incarnation of one trial of the restart's form. It attaches under the recorded pair, which the
+/// A writer's driver in its table, with the registration it leased and the count of writes it keeps in flight.
+pub(in super::super) type Written<'a, 'l, N> = (
+    ArenaRegistration<'a>,
+    CommandTable<'a, SpdkDisk<'l, N>>,
+    usize,
+);
+
+/// What a successor's restart gave: its result, what the fencer released, and what the tap saw.
+pub(in super::super) type Restart<'a, 'l, N> = (
+    Result<Restarted, Refused>,
+    Release<'a, SpdkDisk<'l, N>>,
+    Taps,
+);
+
+/// The device steps of one trial of the restart's form, in the order a trial takes them. The case on the bound
+/// volume takes each from the volume; a case without hardware scripts them, so the trials' own lines run with
+/// no device.
+pub(in super::super) trait Incarnations<'a, 'l, N: Native> {
+    /// The earlier incarnation's bring-up under `own`: its driver in a writer's table.
+    fn bring_up(
+        &mut self,
+        own: Pair,
+        limits: ReservationLimits,
+    ) -> Result<Written<'a, 'l, N>, Unready>;
+
+    /// The successor's registration of the arena, unmapped.
+    fn register(&mut self) -> Result<ArenaRegistration<'a>, RegistrationError>;
+
+    /// The successor's same-host restart through the host's fencer, over its `registration`.
+    fn restart(&mut self, registration: &mut ArenaRegistration<'a>) -> Restart<'a, 'l, N>;
+}
+
+/// The device steps on the bound volume, over the one enrollment the case's check made.
+struct OnVolume<'a, 'l> {
+    lock: &'l OwnerLock,
+    host: &'a Host,
+    env: &'a Environment,
+    arena: &'a BufferArena<TestPlatform>,
+    clock: &'a crate::storage::BootClock,
+    enrolled: &'a Enrolled,
+}
+
+impl<'a, 'l> Incarnations<'a, 'l, Spdk> for OnVolume<'a, 'l> {
+    fn bring_up(
+        &mut self,
+        own: Pair,
+        limits: ReservationLimits,
+    ) -> Result<Written<'a, 'l, Spdk>, Unready> {
+        writing((self.lock, self.env, self.arena), (own, limits))
+    }
+
+    fn register(&mut self) -> Result<ArenaRegistration<'a>, RegistrationError> {
+        ArenaRegistration::register(self.env, self.arena, POLICY)
+    }
+
+    fn restart(&mut self, registration: &mut ArenaRegistration<'a>) -> Restart<'a, 'l, Spdk> {
+        let over = (self.arena, self.clock);
+        restart_through_the_fencer(self.lock, self.host, over, registration, self.enrolled)
+    }
+}
+
+/// The earlier incarnation of one trial of the restart's form, over `written`, its bring-up. It attaches under
+/// the recorded pair, which the
 /// case's start took through `recorded_pair`, ahead of its environment's start, and the side holds, opens its
 /// medium behind a Report that shows that pair holding, and writes as the holder does. The trial's seeded time
 /// behind its first completed write it ends as [`ended`] states. An incarnation whose first step failed, or
@@ -42,13 +108,14 @@ use crate::storage::{BufferArena, CommandTable, QuiesceProgress, Quiesced, Reser
 /// Returns the error of the shared proven stop where it failed, as [`ended`] does. A bring-up that failed is
 /// returned the same way, as the trial's fault, with no write attempted: the stop behind it may have failed
 /// behind its proven disable.
-fn earlier<'a>(
+fn earlier<'a, N: Native>(
     side: &mut Side<'_>,
-    (lock, env, arena): (&OwnerLock, &'a Environment, &'a BufferArena<TestPlatform>),
+    written: Result<Written<'a, '_, N>, Unready>,
+    arena: &'a BufferArena<TestPlatform>,
     trial: &mut Trial,
 ) -> Option<String> {
-    let (own, limits, pace) = (side.steps.own, side.steps.limits, side.steps.pace);
-    let (registration, mut table, in_flight) = match writing((lock, env, arena), (own, limits)) {
+    let pace = side.steps.pace;
+    let (registration, mut table, in_flight) = match written {
         Ok(written) => written,
         Err(unready) => {
             let fault = format!("the earlier incarnation's bring-up failed: {unready}");
@@ -254,10 +321,59 @@ pub(in super::super) fn restart() {
     let clock = crate::storage::BootClock::default();
     // Declared after the arena, so an unwind aborts before a returned buffer is acquired again or a registration ends.
     let guard = AbortOnUnwind;
-    // The driver a restart released with its scans taken, the release of a restart that failed, each trial's
-    // scans for the closing scans, and the step that left the arena registered or the controller attached: a
-    // successor's registration that failed and kept the arena held, or a shared proven stop that failed behind
-    // its proven disable.
+    let mut devices = OnVolume {
+        lock: &lock,
+        host: &host,
+        env: &env,
+        arena: &arena,
+        clock: &clock,
+        enrolled: &enrolled,
+    };
+    // SAFETY: `guard` aborts the process on an unwind; a failed scan reads `failure`, which ends the trials, and each driver the trials leave ends through its proven stop below.
+    let (mut successor, failed, watched, retained) =
+        unsafe { trials(&mut side, (&arena, &pace), &mut devices) };
+    if let Some((disk, _)) = &mut successor {
+        // SAFETY: as for the trial's scans; `close` scans nothing once a read of a scan of the case failed.
+        unsafe { close(&mut side, disk, &arena, &watched) };
+    }
+    let clean = side.end();
+    let refused = side.record.refused().map(str::to_owned);
+    let watchdog = last_stop(successor, failed);
+    say_refused(refused);
+    // A failed step that left the arena registered or the controller attached: behind the record's end the
+    // case ends by its abort, so the arena is never unmapped under a registration that may still stand.
+    if let Some(fault) = retained {
+        panic!("{fault}");
+    }
+    finish(env, watchdog, guard, clean);
+}
+
+/// What the trials of the restart's form leave for the case's end, in this order: the driver a restart
+/// released with its scans taken, the release of a restart that failed, each trial's scans for the closing
+/// scans, and the step that left the arena registered or the controller attached, which is a successor's
+/// registration that failed and kept the arena held, or a shared proven stop that failed behind its proven
+/// disable.
+pub(in super::super) type Left<'a, 'l, N> = (
+    Option<(SpdkDisk<'l, N>, ArenaRegistration<'a>)>,
+    Option<(Release<'a, SpdkDisk<'l, N>>, ArenaRegistration<'a>)>,
+    Vec<(u32, Scans)>,
+    Option<String>,
+);
+
+/// The trials of the restart's form, one behind the other, over the device steps of `devices`. Each trial's
+/// line is written at its end, with the step that failed where one did: an earlier incarnation's bring-up, its
+/// stop, or the successor's registration, behind which the trial takes no further step. `wall` is the clock
+/// the restart's tap reads.
+///
+/// # Safety
+///
+/// As for [`watch`], for each driver a restart of `devices` releases: the caller aborts the process on an
+/// unwind out of this call, and ends what the trials leave through a proven stop before the arena unmaps.
+pub(in super::super) unsafe fn trials<'a, 'l, N: Native>(
+    side: &mut Side<'_>,
+    (arena, wall): (&'a BufferArena<TestPlatform>, &Wall),
+    devices: &mut impl Incarnations<'a, 'l, N>,
+) -> Left<'a, 'l, N> {
     let (mut successor, mut failed, mut watched) = (None, None, Vec::new());
     let mut retained = None;
     for number in 0..side.inputs.trials {
@@ -272,13 +388,13 @@ pub(in super::super) fn restart() {
             trial.fault = Some(format!("{stop}: {error}"));
             retained.clone_from(&trial.fault);
         }
-        if trial.fault.is_none()
-            && let Some(stop) = earlier(&mut side, (&lock, &env, &arena), &mut trial)
-        {
-            retained = Some(stop);
+        if trial.fault.is_none() {
+            let written = devices.bring_up(side.steps.own, side.steps.limits);
+            if let Some(stop) = earlier(side, written, arena, &mut trial) {
+                retained = Some(stop);
+            }
         }
-        let registered =
-            (trial.fault.is_none()).then(|| ArenaRegistration::register(&env, &arena, POLICY));
+        let registered = (trial.fault.is_none()).then(|| devices.register());
         if let Some(Err(error)) = &registered {
             // The earlier incarnation's writes are in the trial: its line is written with the failed step.
             let fault = format!("the successor's registration failed: {error:?}");
@@ -286,15 +402,13 @@ pub(in super::super) fn restart() {
             trial.fault = Some(fault);
         }
         if let Some(Ok(mut registration)) = registered {
-            let over = (&arena, &clock);
-            let (restarted, released, taps) =
-                restart_through_the_fencer(&lock, &host, over, &mut registration, &enrolled);
-            tapped(&side, &pace, &mut trial, &taps);
+            let (restarted, released, taps) = devices.restart(&mut registration);
+            tapped(side, wall, &mut trial, &taps);
             match (restarted, released) {
                 (Ok(restarted), Release::Driver(mut disk)) => {
                     let fenced = restarted.into_parts().fenced;
-                    // SAFETY: `guard` aborts the process on an unwind; the fencer released the driver from its idle table; a failed scan reads `failure`, which ends the trials, and the driver then ends through its proven stop.
-                    unsafe { watch(&side, &mut disk, &arena, &mut trial, &fenced) };
+                    // SAFETY: the caller's contract is `watch`'s; the fencer released the driver from its idle table; a failed scan reads `failure`, which ends the trials.
+                    unsafe { watch(side, &mut disk, arena, &mut trial, &fenced) };
                     successor = Some((disk, registration));
                 }
                 (restarted, released) => {
@@ -316,20 +430,7 @@ pub(in super::super) fn restart() {
             break;
         }
     }
-    if let Some((disk, _)) = &mut successor {
-        // SAFETY: as for the trial's scans; `close` scans nothing once a read of a scan of the case failed.
-        unsafe { close(&mut side, disk, &arena, &watched) };
-    }
-    let clean = side.end();
-    let refused = side.record.refused().map(str::to_owned);
-    let watchdog = last_stop(successor, failed);
-    say_refused(refused);
-    // A failed step that left the arena registered or the controller attached: behind the record's end the
-    // case ends by its abort, so the arena is never unmapped under a registration that may still stand.
-    if let Some(fault) = retained {
-        panic!("{fault}");
-    }
-    finish(env, watchdog, guard, clean);
+    (successor, failed, watched, retained)
 }
 
 /// The last stop of the restart's form, and the watchdog the form's finish runs under. `successor` is the

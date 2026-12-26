@@ -51,7 +51,9 @@ mod own_key;
 mod restart_form;
 
 pub(super) use own_key::own_key;
-pub(super) use restart_form::{ended, last_stop, restart, tapped};
+pub(super) use restart_form::{
+    Incarnations, Restart, Written, ended, last_stop, restart, tapped, trials,
+};
 
 /// The stamped writes a writer keeps in flight, where its region and its attach grant as many.
 const DEPTH: u32 = 64;

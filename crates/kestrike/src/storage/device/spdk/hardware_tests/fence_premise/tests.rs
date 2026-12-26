@@ -207,23 +207,29 @@ impl Rig {
     /// The one record the side `name` wrote: its text, and its lines parsed. The record's name holds the nonce
     /// its header states.
     fn record(&self, name: &str) -> (String, Vec<Value>) {
-        let prefix = format!("fence-premise.{name}.");
-        let named = |entry: std::io::Result<std::fs::DirEntry>| {
-            let path = entry.unwrap().path();
-            let file = path.file_name()?.to_str()?;
-            (file.starts_with(&prefix) && file.ends_with(".jsonl")).then_some(path)
-        };
-        let mut records = std::fs::read_dir(&self.dir).unwrap().filter_map(named);
-        let record = records.next().expect("the side's record");
-        let text = std::fs::read_to_string(&record).unwrap();
-        assert!(records.next().is_none(), "one record a side");
-        let lines = text.lines().map(|line| serde_json::from_str(line).unwrap());
-        let lines: Vec<Value> = lines.collect();
-        let nonce = lines[0]["nonce"].as_str().expect("the header's nonce");
-        let expected = format!("{prefix}{}.jsonl", nonce.trim_start_matches("0x"));
-        assert_eq!(record.file_name().unwrap().to_str(), Some(&*expected));
-        (text, lines)
+        record_in(&self.dir, name)
     }
+}
+
+/// The one record the side `name` wrote into the record directory `dir`, as [`Rig::record`] returns it. A case
+/// whose rig stays with a thread that never returns reads the record by its directory.
+fn record_in(dir: &Path, name: &str) -> (String, Vec<Value>) {
+    let prefix = format!("fence-premise.{name}.");
+    let named = |entry: std::io::Result<std::fs::DirEntry>| {
+        let path = entry.unwrap().path();
+        let file = path.file_name()?.to_str()?;
+        (file.starts_with(&prefix) && file.ends_with(".jsonl")).then_some(path)
+    };
+    let mut records = std::fs::read_dir(dir).unwrap().filter_map(named);
+    let record = records.next().expect("the side's record");
+    let text = std::fs::read_to_string(&record).unwrap();
+    assert!(records.next().is_none(), "one record a side");
+    let lines = text.lines().map(|line| serde_json::from_str(line).unwrap());
+    let lines: Vec<Value> = lines.collect();
+    let nonce = lines[0]["nonce"].as_str().expect("the header's nonce");
+    let expected = format!("{prefix}{}.jsonl", nonce.trim_start_matches("0x"));
+    assert_eq!(record.file_name().unwrap().to_str(), Some(&*expected));
+    (text, lines)
 }
 
 fn status(code: u16) -> DeviceStatus {

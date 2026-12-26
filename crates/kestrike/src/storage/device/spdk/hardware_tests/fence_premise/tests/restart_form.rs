@@ -13,20 +13,26 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::super::cases::{ended, finish, last_stop, recorded_pair, start_behind};
+use super::super::cases::{
+    Incarnations, Restart, Written, ended, finish, last_stop, recorded_pair, start_behind, trials,
+};
+use super::super::pace::{Pace, Wall};
 use super::super::reading::{Trial, Word};
 use super::super::reserve::Steps;
 use super::super::session::{Side, limits, pair, take};
 use super::super::stamp::Form;
-use super::{MS, PLAN, Rig, kept, status};
+use super::{MS, PLAN, Rig, kept, record_in, status};
 use crate::bind::authority_tests::Setup;
 use crate::failover::assignment_tests::record;
-use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
+use crate::failover::evidence::{PREEMPT_ABORTED, Pair, RESERVATION_CONFLICT, Registrant};
 use crate::failover::identity::Key;
 use crate::failover::record::LocalRecord;
 use crate::failover::restart::Local;
 use crate::host::fencer::Release;
-use crate::native::{Environment, Supervisor, Watchdog, registration_tests, watchdog_tests};
+use crate::native::{
+    ArenaRegistration, Environment, RegistrationError, Supervisor, Watchdog, registration_tests,
+    watchdog_tests,
+};
 use crate::storage::device::identify_tests::SERIAL;
 use crate::storage::device::sim::{Fault, Stage};
 use crate::storage::device::spdk::attach_tests::{configure, script};
@@ -34,13 +40,28 @@ use crate::storage::device::spdk::connect;
 use crate::storage::device::spdk::disk::address_attached;
 use crate::storage::device::spdk::disk_tests::{SCRIPT, Scripted};
 use crate::storage::device::spdk::hardware_tests::{
-    AbortOnUnwind, Enrolled, StopFailure, arena_on, census, enrolled, masks, script_disable,
-    scripted, scripted_table, stop_outstanding, witness,
+    AbortOnUnwind, Enrolled, StopFailure, Unready, arena_on, census, enrolled, masks,
+    script_disable, scripted, scripted_table, stop_outstanding, witness,
 };
+use crate::storage::gate_fixture::encode_report;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
-    BufferArena, Failure, Operation, PoolKind, QuiesceProgress, Quiesced, Terminal,
+    BufferArena, Failure, Operation, PoolKind, QuiesceProgress, Quiesced, ReservationLimits,
+    Terminal,
 };
+
+/// A clock that reads a second later at each reading and that no turn moves: a wait on it ends by its
+/// readings alone, over a driver that no turn steps.
+struct Leaping(Cell<u64>);
+
+impl Pace for Leaping {
+    fn now(&self) -> u64 {
+        self.0.set(self.0.get() + 1_000 * MS);
+        self.0.get()
+    }
+
+    fn turn(&self) {}
+}
 
 /// The restart's form counts as in flight the writes its disable ended. Of two kept writes, the one whose
 /// terminal came ahead of the disable is a success and the one the proven stop ended was in flight, so the trial
@@ -324,6 +345,11 @@ fn an_unproven_stop_with_writes_outstanding_returns_its_failure_where_standard_e
 /// returns the stop's error as a value: it leads the trial's fault, the trial's line holds both writes, the
 /// record takes its end line with the trial counted as a failure, and the side ends at a status other than 0.
 /// The control is the first run with the detach taken: no error, and the incarnation's last note is its detach.
+/// In the fourth run the disable stays unproven past the stop's patience, on a clock that reads a second later
+/// at each reading. The controller can then still write every outstanding buffer, so the end neither returns
+/// nor unwinds: it writes the trial's line, with the stop's failure as its fault and both writes in flight,
+/// and the record's end, and then parks with its table, its registration and every buffer held. The run is on
+/// a thread of its own and is read at its park, through the connect module's held hook.
 /// The case runs in a child of its own, since a refused detach keeps its controller for the process's life.
 #[test]
 fn the_earlier_incarnations_stop_returns_a_refused_detach_as_the_trials_fault() {
@@ -399,7 +425,180 @@ fn the_earlier_incarnations_stop_returns_a_refused_detach_as_the_trials_fault() 
             let counts = json!(["counted=0", "apart=0", "landing=0", "failure=1"]);
             assert_eq!((&end["counts"], clean), (&counts, false), "{address}");
         }
+        let (parking, parked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (env, arena) = (
+                Environment::detached(),
+                arena_on(TestPlatform::heap(4096), 16, 5),
+            );
+            let registration = registration_tests::ready(&env, &arena);
+            let address = "scripted:restart-unproven";
+            let (registration, mut table) = scripted_table(&arena, registration, address);
+            let ((rig, _), clock) = (Rig::new(), Leaping(Cell::new(0)));
+            let mut side = rig.side(1, 9, PLAN);
+            (side.form, side.steps.pace) = (Form::Restart, &clock);
+            let mut trial = Trial::new(0, side.inputs.region_of(0));
+            let mut writer = side.writer(0, 2);
+            writer.start(&mut table, &arena, &clock);
+            let (enabled, _) = masks();
+            SCRIPT.with_borrow_mut(|script| {
+                script.poll.push_back((0, false));
+                let unproven = std::iter::repeat_n((enabled, 0), 64);
+                script.registers.extend(unproven);
+            });
+            let dir = rig.dir.clone();
+            connect::HELD.set(Some(Box::new(move |why: &str| {
+                let (_, lines) = record_in(&dir, "holder");
+                parking.send((why.to_owned(), lines)).unwrap();
+            })));
+            ended(&mut side, (registration, table), &arena, &mut trial, writer);
+        });
+        let parked = parked.recv_timeout(deadline / 4);
+        let (why, lines) = parked.expect("the end parks behind its record's end");
+        let unproven = "the earlier incarnation's stop stayed unproven: Unproven { ";
+        assert!(why.starts_with(unproven), "{why}");
+        let [_, line, end] = lines.as_slice() else {
+            panic!("a header, the trial's line and the end: {lines:?}");
+        };
+        assert_eq!(
+            (&line["word"], &line["fault"]),
+            (&json!("failure"), &json!(why))
+        );
+        let rows = line["writes"]["rows"].as_array().expect("the writes' rows");
+        let classes: Vec<&Value> = rows.iter().map(|row| &row[4]).collect();
+        assert_eq!(classes, [&json!("in-flight"), &json!("in-flight")]);
+        let counts = json!(["counted=0", "apart=0", "landing=0", "failure=1"]);
+        assert_eq!(end["counts"], counts);
     });
+}
+
+/// The restart form's device steps, scripted. The earlier incarnation's bring-up fails with `unready` where the
+/// history holds one; else its driver comes up in a scripted table, under a Report that shows the own pair as
+/// the one holder. The successor's registration fails, with the arena kept where `retained`, and is kept in
+/// `refused` as it failed. No history reaches a restart.
+struct Histories<'a> {
+    env: &'a Environment,
+    arena: &'a BufferArena<TestPlatform>,
+    address: String,
+    unready: Option<Unready>,
+    retained: bool,
+    refused: Option<RegistrationError>,
+}
+
+impl<'a> Incarnations<'a, 'a, Scripted> for Histories<'a> {
+    fn bring_up(
+        &mut self,
+        own: Pair,
+        _: ReservationLimits,
+    ) -> Result<Written<'a, 'a, Scripted>, Unready> {
+        if let Some(unready) = self.unready.take() {
+            return Err(unready);
+        }
+        let registration = registration_tests::ready(self.env, self.arena);
+        let (registration, table) = scripted_table(self.arena, registration, &self.address);
+        let holder = Registrant {
+            cntlid: 1,
+            holder: true,
+            pair: own,
+        };
+        SCRIPT.with_borrow_mut(|script| script.report_bytes = encode_report(2, &[holder]));
+        Ok((registration, table, 2))
+    }
+
+    fn register(&mut self) -> Result<ArenaRegistration<'a>, RegistrationError> {
+        let refused = registration_tests::refused(self.env, self.arena, self.retained);
+        self.refused = Some(refused);
+        Err(refused)
+    }
+
+    fn restart(&mut self, _: &mut ArenaRegistration<'a>) -> Restart<'a, 'a, Scripted> {
+        unreachable!("no history registers its successor")
+    }
+}
+
+/// A trial of the restart's form whose earlier incarnation's bring-up fails, or whose successor's registration
+/// fails, is written into the record with the failed step, and the trials end there. Each history runs the
+/// form's trials over scripted device steps, on a clock that reads a second later at each reading.
+///
+/// In the first the bring-up fails: the trial takes no step, its line holds the bring-up's failure as its
+/// fault and no write, no registration is asked, and the failure is handed on as the step that may have kept
+/// the controller, for the case's abort behind its record's end. In the second and the third the earlier
+/// incarnation comes up, writes, and ends at its proven stop and its detach, and the successor's registration
+/// then fails: the trial's line holds the incarnation's writes and the registration's failure as its fault,
+/// and the failure is handed on only where it kept the arena held. Each trial reads `failure`, no driver is
+/// left for the case's last stop, and the record's end counts the one failure.
+#[test]
+fn a_trial_whose_bring_up_or_successors_registration_fails_is_recorded_with_the_failed_step() {
+    let unready = "the table: refused; behind the proven disable, the controller stayed attached";
+    let histories = [
+        ("bring-up", Some(unready), false),
+        ("registration", None, false),
+        ("registration-kept", None, true),
+    ];
+    for (history, unready, retained) in histories {
+        let (env, arena) = (
+            Environment::detached(),
+            arena_on(TestPlatform::heap(4096), 16, 5),
+        );
+        let mut devices = Histories {
+            env: &env,
+            arena: &arena,
+            address: format!("scripted:restart-trials-{history}"),
+            unready: unready.map(|words| Unready {
+                words: words.to_owned(),
+                kept: true,
+            }),
+            retained,
+            refused: None,
+        };
+        let ((rig, _), clock) = (Rig::new(), Leaping(Cell::new(0)));
+        let mut side = rig.side(1, 9, PLAN);
+        // The scripted driver's own pair and limits, which its check of a Report holds the Report to.
+        let own = Pair {
+            exhid: crate::failover::identity::Exhid::new([1; 16]).unwrap(),
+            key: Key::decode((1 << 32) | 1).unwrap(),
+        };
+        let driver = ReservationLimits::new(2, 2, 10, 10).unwrap();
+        (side.form, side.steps) = (Form::Restart, Steps::new(own, driver, &clock));
+        let wall = Wall(Instant::now());
+        // SAFETY: no history's restart releases a driver, so the trials take no scan.
+        let left = unsafe { trials(&mut side, (&arena, &wall), &mut devices) };
+        let (successor, failed, watched, step) = left;
+        assert!(
+            successor.is_none() && failed.is_none() && watched.is_empty(),
+            "{history}: the trials leave no driver and no scan"
+        );
+        assert!(!side.end(), "{history}: a failure ends the side unclean");
+        let (_, lines) = rig.record("holder");
+        let [_, line, end] = lines.as_slice() else {
+            panic!("{history}: a header, the trial's line and the end: {lines:?}");
+        };
+        let fault = match (unready, devices.refused) {
+            (Some(unready), None) => {
+                assert_eq!(line["writes"], json!(null), "{history}");
+                format!("the earlier incarnation's bring-up failed: {unready}")
+            }
+            (None, Some(refused)) => {
+                let notes = line["notes"].as_array().expect("the trial's notes");
+                let detached = |note: &Value| note[1] == json!("the earlier incarnation detached");
+                let rows = line["writes"]["rows"].as_array().map(Vec::len);
+                assert!(notes.iter().any(detached), "{history}: {notes:?}");
+                assert!(rows.is_some_and(|rows| rows > 0), "{history}: {line}");
+                assert_eq!(refused.retained, retained, "{history}");
+                format!("the successor's registration failed: {refused:?}")
+            }
+            asked => panic!("{history}: the steps the trial asked of its devices: {asked:?}"),
+        };
+        assert_eq!(
+            (&line["word"], &line["fault"]),
+            (&json!("failure"), &json!(fault)),
+            "{history}"
+        );
+        let handed = (unready.is_some() || retained).then_some(fault);
+        assert_eq!(step, handed, "{history}");
+        let counts = json!(["counted=0", "apart=0", "landing=0", "failure=1"]);
+        assert_eq!(end["counts"], counts, "{history}");
+    }
 }
 
 /// A trial of the restart's form that would read `counted` over a table that read a loss reads `failure`.
