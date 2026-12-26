@@ -4460,16 +4460,24 @@ fn within(what: &str, (left, right): (u64, u64), stated: (u64, u64)) {
 
 /// The shape of the workload that the `ebs` kind's first seal fixes, which the cases state themselves since no workload file of the tree reads it: a concurrency of 32 under the product's attach shape, over four times the fixture's bytes.
 fn wide() -> Shape {
-    let ebs = crate::storage::AttachShape::EBS;
-    let members = serde_json::json!({
-        "read_ops": ebs.read_ops,
-        "read_commands": ebs.read_commands,
-        "read_ahead": ebs.read_ahead,
-        "buffer_bytes": ebs.buffer_bytes,
-        "table_depth": ebs.table_depth,
-        "metadata_commands": ebs.metadata_commands,
+    wide_under(crate::storage::AttachShape::EBS)
+}
+
+/// [`wide`] under the shape record of `members`. The record holds six members and no write join, so `members` joins no writes.
+fn wide_under(members: crate::storage::AttachShape) -> Shape {
+    assert_eq!(
+        members.write_join, 0,
+        "the shape record carries no write join"
+    );
+    let json = serde_json::json!({
+        "read_ops": members.read_ops,
+        "read_commands": members.read_commands,
+        "read_ahead": members.read_ahead,
+        "buffer_bytes": members.buffer_bytes,
+        "table_depth": members.table_depth,
+        "metadata_commands": members.metadata_commands,
     });
-    let record = super::super::cell::shape::Record::parse(members.to_string().as_bytes());
+    let record = super::super::cell::shape::Record::parse(json.to_string().as_bytes());
     Shape {
         bytes: 4 * shape().bytes,
         concurrency: 32,
@@ -4478,7 +4486,7 @@ fn wide() -> Shape {
     }
 }
 
-/// The endpoint at the width of the workload that the `ebs` kind's first seal fixes: a concurrency of 32 under the product's attach shape, over an arena of 16 response buffers and 33 receive-write buffers. Each start check of the owner holds on the endpoint's values, the storage the sizing builds and the receive pool, with both sides stated. Under the cell's own pools for that shape the read-backed count is 6 and the receive-write buffers stand below the fill records and one, the bound the tenure's `bounds` refusal reads. The two cases below run a tenure over each arena.
+/// The endpoint at the width of the workload that the `ebs` kind's first seal fixes: a concurrency of 32 under the product's attach shape, over an arena of 16 response buffers and 33 receive-write buffers. Each start check of the owner holds on the endpoint's values, the storage the sizing builds and the receive pool, with both sides stated. Under the cell's own pools for that shape the read-backed count is 22 and the receive-write buffers hold the fill records and one. The two cases below run a tenure over each arena, and the one behind them holds the tenure's `bounds` refusal to the cell's pools for a record of 8 read operations.
 #[test]
 fn the_endpoint_at_a_concurrency_of_thirty_two_under_the_product_s_shape_holds_each_start_check() {
     let ebs = crate::storage::AttachShape::EBS;
@@ -4538,7 +4546,7 @@ fn the_endpoint_at_a_concurrency_of_thirty_two_under_the_product_s_shape_holds_e
     within(
         "the slots past the PUT cap within the read operations",
         (wider(slots - put.puts), wider(ebs.read_ops)),
-        (8, 8),
+        (8, 40),
     );
     within(
         "two response buffers for each slot past the PUT cap",
@@ -4587,12 +4595,13 @@ fn the_endpoint_at_a_concurrency_of_thirty_two_under_the_product_s_shape_holds_e
             narrow.get_reserve,
             narrow.request_slots
         ),
-        (12, 6, 38),
-        "the cell's 12 response buffers back 6 slots"
+        (44, 22, 54),
+        "the cell's 44 response buffers back 22 slots"
     );
-    assert!(
-        pools.pool(PoolKind::ReceiveWrite).count == 24 && 24 < needed,
-        "the cell's 24 receive-write buffers stand below the 33 the fills need"
+    within(
+        "the fill records and one within the cell's receive-write buffers",
+        (needed, wider(pools.pool(PoolKind::ReceiveWrite).count)),
+        (33, 88),
     );
 }
 
@@ -4623,11 +4632,42 @@ fn a_tenure_at_a_concurrency_of_thirty_two_opens_fresh_over_sixteen_response_and
     );
 }
 
-/// Over the cell's own pools for that shape a tenure is refused `bounds` with both figures: the 24 receive-write buffers the cell's pools hold for 8 read operations, and the 33 that 32 fill records and one need.
+/// Over the cell's own pools for the product's shape a tenure at a concurrency of 32 opens fresh: the pools hold 88 receive-write buffers, above the 33 that 32 fill records and one need, and 44 response buffers, which back 22 of the endpoint's request slots beside its PUT cap of 32.
 #[test]
-fn a_tenure_at_a_concurrency_of_thirty_two_over_the_cell_s_own_pools_is_refused_bounds_with_both_figures()
+fn a_tenure_at_a_concurrency_of_thirty_two_opens_fresh_over_the_cell_s_own_pools_for_the_product_s_shape()
  {
     let wide = wide();
+    let arena = wide.arena(TestPlatform::heap(4096));
+    let config = endpoint(&widened(&wide), &arena);
+    assert_eq!(
+        (config.put.puts, config.get_reserve, config.request_slots),
+        (32, 22, 54),
+        "the endpoint the tenure starts"
+    );
+    let setup = owner_setup();
+    let mut rig = Sim::shaped(&arena, &wide);
+    let run = Run {
+        shape: wide,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.ended),
+        (Opened::Cold, "opened fresh", &None),
+        "{tenured:?}"
+    );
+}
+
+/// Over the cell's own pools for a record of 8 read operations, a tenure at a concurrency of 32 is refused `bounds` with both figures: the 24 receive-write buffers those pools hold, and the 33 that 32 fill records and one need.
+#[test]
+fn a_tenure_at_a_concurrency_of_thirty_two_over_the_cell_s_pools_for_eight_read_operations_is_refused_bounds_with_both_figures()
+ {
+    let wide = wide_under(crate::storage::AttachShape {
+        read_ops: 8,
+        read_commands: 8,
+        table_depth: 16,
+        ..crate::storage::AttachShape::EBS
+    });
     let arena = wide.arena(TestPlatform::heap(4096));
     let held = arena.config().pool(PoolKind::ReceiveWrite).count;
     assert_eq!(

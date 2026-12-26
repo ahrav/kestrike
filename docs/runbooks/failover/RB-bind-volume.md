@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 53 |
+| Revision | 54 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -253,8 +253,8 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   it for a write that a power loss cuts, and neither the file system's type nor the acceptance mode's capture
   of the cache volume shows it. Where no such statement stands: `TBD - BLOCKS EXECUTION`, and escalate to
   `{escalation_owner}` ahead of the first soak.
-- The pages: with its two 4 KiB reservation buffers the soak's arena maps four 2 MiB hugepages on NUMA node 0;
-  in IOMMU mode its registration needs a memlock limit of at least the arena's extent, 8 MiB, with room beside
+- The pages: with its two 4 KiB reservation buffers the soak's arena maps twelve 2 MiB hugepages on NUMA node 0;
+  in IOMMU mode its registration needs a memlock limit of at least the arena's extent, 24 MiB, with room beside
   it for the memory DPDK itself locks for the device. DPDK's own allocations draw from the same hugepage pool;
   no run on a device has measured either. An `arena:` line whose `Map` failed for lack of memory, or whose
   `Populate` failed with a bad address, names the pages asked for, their size, the nodes and the error, and,
@@ -266,7 +266,7 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   the extent (raise it to the extent and run again); where both held, run again only once a list is free as
   well.
 - An `attach shape:` line words a largest transfer of the driver's whose buffer is below the record chunk, and an
-  effective queue that takes fewer commands than the selected shape's table, which holds 16 at a largest
+  effective queue that takes fewer commands than the selected shape's table, which holds 40 at a largest
   transfer of 262,144 bytes or more and 24 at a smaller one whose buffer holds the record chunk; where both hold, the
   transfer's line stands. No input changes the
   shape, and each run spends a soak store attempt: stop soaking this volume, keep the line and escalate to

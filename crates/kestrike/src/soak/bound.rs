@@ -288,7 +288,7 @@ const CLOCK_BRACKET_NS: u64 = 1_000_000;
 const METADATA_CAP: usize = 64;
 const DRAIN_PASSES: usize = 64;
 /// With `SMOKE.pressure` leases and `SHAPE.read_ops` live reads on one key, the next read needs one more object right.
-pub(super) const OBJECT_RIGHTS: usize = 13;
+pub(super) const OBJECT_RIGHTS: usize = 45;
 const _: () = assert!(OBJECT_RIGHTS > SMOKE.pressure + SHAPE.read_ops as usize);
 
 /// Refuses a configuration no run can carry out: a zero run closes before
@@ -416,10 +416,14 @@ pub(super) fn arena_with<P: Platform>(
     reservations: Option<ReservationLimits>,
     shape: &AttachShape,
 ) -> Result<BufferArena<P>, String> {
+    // `BUFFERS_PER_READ` response buffers for each read operation of the shape. Under `AttachShape::EBS` that is the pool an owner's start asks of an arena that backs every read operation, where a soak read holds one buffer at a time. Under the shape a smaller grant selects it is 16 buffers.
+    let responses = crate::net::BUFFERS_PER_READ
+        .checked_mul(shape.read_ops)
+        .ok_or("arena config: the shape's read operations pass the response pool's count")?;
     let mut pools = vec![
         PoolSpec {
             kind: PoolKind::ReadResponse,
-            count: 16,
+            count: responses,
             buffer_len: shape.buffer_bytes,
         },
         PoolSpec {
@@ -617,7 +621,8 @@ pub(super) fn storage_indexed<P: Platform>(
 /// The run takes its device claim behind its store and ahead of its storage, its arena and its environment ([`claimed`]), and each attach connects under a share of that claim.
 ///
 /// Before `storage.register()`, `shape_admitted` checks the attach with `AttachShape::admit_granted`. On refusal, the run returns an error prefixed with `attach shape: `.
-/// `arena_with` maps 2 MiB hugepages on NUMA node 0. Its pools take 6,316,032 bytes with a reservation pool of two 4 KiB buffers, which rounds up to four hugepages.
+/// After `receipted` succeeds, the run calls `admit`, and `storage` calls it again for each build; `admit` requires `config.capacity > config.pressure + AttachShape::EBS.read_ops + 1`, whatever shape the device's grant selects.
+/// `arena_with` maps 2 MiB hugepages on NUMA node 0. With a reservation pool of two 4 KiB buffers, its pools take 23,093,248 bytes under `AttachShape::EBS`, which rounds up to twelve hugepages, and 3,170,304 bytes under the shape a grant of 131,072 bytes selects, which rounds up to two.
 pub fn soak_bound<W: Write>(
     mappings: &Path,
     config: SoakConfig,

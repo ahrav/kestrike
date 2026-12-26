@@ -14086,9 +14086,9 @@ fn a_control_kept_past_an_unwound_scenes_drawn_holds_no_pending_command() {
 /// A cell that names an attach shape over a storage that departs from it
 /// is refused as its scene is built: the shape's admission, asked ahead of
 /// the attach, names the fixture storage's four read operations against
-/// the shape's eight.
+/// the shape's 40.
 #[test]
-#[should_panic(expected = "Departs { member: ReadOps, held: 4, shape: 8 }")]
+#[should_panic(expected = "Departs { member: ReadOps, held: 4, shape: 40 }")]
 fn a_scene_whose_storage_departs_from_its_attach_shape_is_refused_ahead_of_its_attach() {
     let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &[])));
     let mut cells = two_cells(&draws);

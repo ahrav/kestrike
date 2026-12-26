@@ -454,8 +454,8 @@ fn the_ebs_step_over_a_131_072_grant_prints_the_record_it_prints_at_262_144_then
             assert_eq!(text, accepted_ebs(bdf));
             assert_eq!(
                 crate::storage::device::scripted_qpair_requests(),
-                Some(16),
-                "the step attached once, at the request of 16"
+                Some(40),
+                "the step attached once, at the request of 40"
             );
             let attaches = |call: &&Call| matches!(call, Call::Connect);
             assert_eq!(ran.calls.iter().filter(attaches).count(), 1);

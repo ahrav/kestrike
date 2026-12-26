@@ -292,7 +292,7 @@ fn an_extent_run_publishes_and_reads_whole_extents_on_the_ebs_shape_and_heals() 
     };
     assert_eq!(least(extent.name, "source_bytes"), Some(262_144));
     for profile in &PROFILES {
-        let depth = if profile.name == extent.name { 16 } else { 8 };
+        let depth = if profile.name == extent.name { 40 } else { 8 };
         let held = least(profile.name, "disk_depth");
         assert_eq!(held, Some(depth), "{}", profile.name);
     }

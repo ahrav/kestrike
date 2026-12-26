@@ -169,7 +169,7 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
 }
 
 /// The serving gate admits the lab configuration's plan: its storage, its arena and its command table's depth
-/// hold the attach shape every serving gate compares, over a device that grants 16 queued commands of 256 KiB.
+/// hold the attach shape every serving gate compares, over a device that grants 40 queued commands of 256 KiB.
 #[test]
 fn the_serving_gate_admits_the_shape_of_the_lab_configurations_plan() {
     let plan = planned(&configured()).expect("the lab configuration plans");
@@ -186,7 +186,7 @@ fn the_serving_gate_admits_the_shape_of_the_lab_configurations_plan() {
     let (disk, _control) = attached(SimConfig {
         seed: 7,
         capacity: MEDIA,
-        queue_depth: 16,
+        queue_depth: 40,
         max_transfer: 262_144,
         form: StatusForm::Kernel,
         mode: Mode::Direct,
@@ -415,7 +415,7 @@ fn a_report_above_the_drivers_largest_command_is_refused_with_the_registrant_key
 
 /// A reservation command count is held to the attach's own rule ahead of the arena: the read, metadata and
 /// reservation shares of the command table stay under its depth, so a write keeps a slot. The attach shape holds
-/// eight read commands and one metadata command over a depth of 16. Two reservation commands, the loader's
+/// 32 read commands and one metadata command over a depth of 40. Two reservation commands, the loader's
 /// count, and five are planned beside the lab's two clients, and the reservation pool holds a buffer for each.
 /// Seven reach the depth and are refused in the plan's words, and so are eight, a sum above the depth,
 /// and the widest count of the limits' type, whose sum with the other shares passes that type. The refusal
@@ -444,8 +444,8 @@ fn a_reservation_command_count_that_leaves_a_write_no_slot_is_refused_ahead_of_t
             ..configured()
         };
         let words = format!(
-            "{commands} reservation commands leave a write no slot of the command table of 16 slots beside \
-             its 8 read and 1 metadata commands; the count is the command reserve, which no key of the \
+            "{commands} reservation commands leave a write no slot of the command table of 40 slots beside \
+             its 32 read and 1 metadata commands; the count is the command reserve, which no key of the \
              configuration sets"
         );
         assert_eq!(refusal(&past), (Vec::new(), words.clone()));
@@ -459,7 +459,7 @@ fn a_reservation_command_count_that_leaves_a_write_no_slot_is_refused_ahead_of_t
 
 /// A client count that the write share does not cover is refused with the clients' key, behind the endpoint's
 /// constructor. The owner's start asks a write command of the attached volume for each of its peers, and the
-/// write share is what the table's depth of 16 leaves beside its eight read commands, its metadata command
+/// write share is what the table's depth of 40 leaves beside its 32 read commands, its metadata command
 /// and the reservation commands. Six reservation commands leave one: one client plans, and the lab's two are
 /// refused in the plan's words, which name the share and say that no key sets the reservation commands'
 /// count. Five leave two, and the two clients plan. A plan that held the count to the attach's rule alone
@@ -490,7 +490,7 @@ fn a_client_count_past_the_write_share_is_refused_with_the_clients_key() {
         .pool(PoolKind::Reservation);
     assert_eq!(reports.count, 6);
     assert!(planned(&sized(5, 2)).is_ok());
-    let words = "2 clients pass the write share of 1 that the command table of 16 slots leaves beside its 8 \
+    let words = "2 clients pass the write share of 1 that the command table of 40 slots leaves beside its 32 \
         read, 1 metadata and 6 reservation commands: each client's PUT needs a write command; the reservation \
         commands' count is the command reserve, which no key of the configuration sets";
     assert_eq!(refusal(&sized(6, 2)), (vec!["client"], words.to_owned()));
@@ -991,7 +991,7 @@ fn tenure(
     let sim = SimConfig {
         seed: 7,
         capacity: bytes,
-        queue_depth: 16,
+        queue_depth: 40,
         max_transfer: 262_144,
         form: StatusForm::Kernel,
         mode: Mode::Direct,

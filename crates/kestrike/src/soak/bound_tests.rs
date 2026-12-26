@@ -709,7 +709,7 @@ fn an_environment_failure_releases_the_arena_before_the_storage_s_first_unmap() 
 }
 
 #[test]
-fn a_soak_arena_refused_its_hugepages_names_four_pages_of_2_mib_on_node_0_and_the_act() {
+fn a_soak_arena_refused_its_hugepages_names_twelve_pages_of_2_mib_on_node_0_and_the_act() {
     let (platform, arena_log) = logged_platform(Some(Fail {
         op: Op::MapHuge(crate::storage::HugepageSize::TwoMiB),
         ordinal: 1,
@@ -732,11 +732,35 @@ fn a_soak_arena_refused_its_hugepages_names_four_pages_of_2_mib_on_node_0_and_th
     assert_eq!(
         error,
         format!(
-            "arena: the Map of 4 hugepages of 2 MiB on node 0 failed: {}; reserve 4 free 2 MiB pages on node 0 \
+            "arena: the Map of 12 hugepages of 2 MiB on node 0 failed: {}; reserve 12 free 2 MiB pages on node 0 \
              beyond the native environment's draw from the same pool, and run again",
             std::io::Error::from_raw_os_error(libc::ENOMEM)
         )
     );
+}
+
+/// A shape whose read operations pass the response pool's count is refused ahead of any mapping and any charge. A product formed with no check wraps in a build without overflow checks and lays a pool of two buffers.
+#[test]
+fn a_shape_whose_read_operations_pass_the_response_pool_s_count_is_refused_ahead_of_any_mapping() {
+    let (platform, arena_log) = logged_platform(None);
+    let passing = AttachShape {
+        read_ops: 2_147_483_649,
+        ..EBS
+    };
+    let mut budget = EngineBudget::new(usize::MAX);
+    let error = arena_with(platform, &mut budget, Some(reservation_limits()), &passing)
+        .expect_err("the arena refuses the count");
+    assert_eq!(
+        error,
+        "arena config: the shape's read operations pass the response pool's count"
+    );
+    assert!(
+        arena_log
+            .calls(Op::MapHuge(crate::storage::HugepageSize::TwoMiB))
+            .is_empty(),
+        "no mapping ahead of the refusal"
+    );
+    assert_eq!(budget.used(), 0);
 }
 
 /// If `Op::Populate` fails and the platform refuses the rollback unmap, the
@@ -939,9 +963,13 @@ fn a_ledger_capacity_the_workload_s_held_entries_fill_is_a_configuration_error()
             SMOKE.pressure, EBS.read_ops
         )
     );
-    assert!(SMOKE.capacity > held, "the smoke ledger holds the shape");
-    for (pressure, capacities) in [(4, [12, 13, 14]), (6, [14, 15, 16])] {
-        let held = pressure + 9;
+    assert_eq!(
+        (held, SMOKE.capacity),
+        (45, 48),
+        "the smoke ledger holds the shape's 45 entries and three more"
+    );
+    for (pressure, capacities) in [(4, [44, 45, 46]), (6, [46, 47, 48])] {
+        let held = pressure + 41;
         for capacity in capacities {
             let config = SoakConfig {
                 pressure,
@@ -974,7 +1002,11 @@ fn a_ledger_capacity_the_workload_s_held_entries_fill_is_a_configuration_error()
 #[test]
 fn a_ledger_capacity_past_the_volume_s_leases_and_reads_is_a_configuration_error() {
     let reachable = QUICK_BOUND.slots * OBJECT_RIGHTS + EBS.read_ops as usize;
-    assert_eq!(reachable, 64 * 13 + 8, "64 slots of 13 rights and 8 reads");
+    assert_eq!(
+        reachable,
+        64 * 45 + 40,
+        "64 slots of 45 rights and 40 reads"
+    );
     let at = SoakConfig {
         capacity: reachable,
         ..SMOKE
@@ -1072,6 +1104,7 @@ fn publish(soak: &mut Reserved<'_, '_>, n: u8) {
     );
 }
 
+/// Starts `count` reads of key `n` and holds at the device the command of each read that reaches it. Each of the shape's read commands carries one read; a read past them holds a read operation and waits for a command.
 fn held_reads(
     soak: &mut Reserved<'_, '_>,
     control: &SimControl,
@@ -1079,14 +1112,16 @@ fn held_reads(
     count: u32,
 ) -> Vec<CommandToken> {
     (0..count)
-        .map(|_| {
+        .filter_map(|started| {
             let last = last_read(control);
             assert_eq!(soak.read(n), Ok(()));
-            let token = last_read(control)
-                .filter(|token| Some(*token) != last)
-                .expect("premise: the read reached the device");
-            control.hold(token);
-            token
+            let token = last_read(control).filter(|token| Some(*token) != last);
+            assert_eq!(
+                token.is_some(),
+                started < EBS.read_commands,
+                "premise: read {started} reaches the device while a read command is free"
+            );
+            token.inspect(|token| control.hold(*token))
         })
         .collect()
 }
@@ -1219,8 +1254,9 @@ fn a_pressure_burst_on_one_key_reaches_the_volume_s_refusal_with_a_read_on_every
     assert_eq!(drain(&mut storage), Ok(()));
 }
 
+/// The tick delivers at most eight terminals a call and validates at most 1,048,576 bytes, so a poll retires at most eight of the reads the device completed. Over this case's small bodies, which fit eight to a tick's validation, each poll retires eight, and four polls retire a read on each of the shape's 32 read commands.
 #[test]
-fn one_poll_retires_a_read_on_every_read_operation_of_the_shape() {
+fn four_polls_retire_a_read_on_every_read_command_of_the_shape_eight_a_poll() {
     let mut storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
     let arena = sim_arena();
     {
@@ -1230,21 +1266,24 @@ fn one_poll_retires_a_read_on_every_read_operation_of_the_shape() {
         };
         let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
         publish(&mut soak, 0);
-        let tokens = held_reads(&mut soak, &control, 0, EBS.read_ops);
+        let tokens = held_reads(&mut soak, &control, 0, EBS.read_commands);
         soak.poll();
         assert_eq!(
             soak.reads.len(),
-            EBS.read_ops as usize,
+            EBS.read_commands as usize,
             "premise: the device holds every read"
         );
         for token in tokens {
             control.release(token);
         }
-        soak.poll();
+        let left = [(); 4].map(|()| {
+            soak.poll();
+            soak.reads.len()
+        });
         assert_eq!(
-            (soak.reads.len(), soak.failure()),
-            (0, None),
-            "one poll delivers the chunk and the outcome of all eight reads"
+            (left, soak.failure()),
+            ([24, 16, 8, 0], None),
+            "each poll delivers the chunk and the outcome of eight reads"
         );
         let ended = soak.close();
         assert_eq!(ended.failure, None);
@@ -1283,10 +1322,32 @@ fn the_soak_s_attach_inputs_equal_the_ebs_shape_member_by_member() {
                 pools.pool(PoolKind::Reservation).buffer_len,
                 pools.backing_len()
             ),
-            (4096, 8_388_608),
-            "with two reservation buffers of 4 KiB the soak's arena maps four 2 MiB hugepages"
+            (4096, 25_165_824),
+            "with two reservation buffers of 4 KiB the soak's arena maps twelve 2 MiB hugepages"
+        );
+        assert_eq!(
+            pools.pool(PoolKind::ReadResponse).count,
+            80,
+            "two response buffers for each of the shape's 40 read operations"
         );
     }
+    let smaller = arena_with(
+        TestPlatform::heap(4096),
+        &mut EngineBudget::new(usize::MAX),
+        Some(reservation_limits()),
+        &selected(131_072),
+    )
+    .expect("the soak's arena under the shape a 131,072 grant selects");
+    let pools = smaller.config();
+    assert_eq!(
+        (
+            pools.pool(PoolKind::ReadResponse).count,
+            pools.pool(PoolKind::ReadResponse).buffer_len,
+            pools.backing_len()
+        ),
+        (16, 131_072, 4_194_304),
+        "under the shape a 131,072 grant selects, 16 response buffers in two 2 MiB hugepages"
+    );
 
     let (storage, arena) = (smoke_storage(), sim_arena());
     let (disk, _control) = sim_device();
@@ -1317,7 +1378,7 @@ fn the_soak_s_attach_inputs_equal_the_ebs_shape_member_by_member() {
     assert_eq!(
         volume.write_share(),
         5,
-        "behind 8 read commands, 1 metadata command and the driver's 2 reservation commands, fills' writes take 5 of the table's 16 slots"
+        "behind 32 read commands, 1 metadata command and the driver's 2 reservation commands, fills' writes take 5 of the table's 40 slots"
     );
 }
 
@@ -1350,12 +1411,12 @@ fn the_device_acceptance_mode_s_arena_maps_one_hugepage_and_registers_under_a_me
         registration_tests::registered_within(&env, &serving, 4 << 20).err(),
         Some(RegistrationStep::Capacity(Capacity::Memlock(Memlock {
             limit: 4 << 20,
-            extent: 8 << 20,
+            extent: 24 << 20,
         }))),
-        "the soak run's arena of 8 MiB is refused under that limit"
+        "the soak run's arena of 24 MiB is refused under that limit"
     );
-    let registered = registration_tests::registered_within(&env, &serving, 8 << 20)
-        .expect("the soak run's arena registers under a memlock limit of 8 MiB");
+    let registered = registration_tests::registered_within(&env, &serving, 24 << 20)
+        .expect("the soak run's arena registers under a memlock limit of 24 MiB");
     let _ = registration_tests::undone(registered);
     assert_eq!(release(serving), Ok(()));
 }
@@ -1614,8 +1675,8 @@ fn a_device_whose_queue_grants_fewer_commands_than_the_table_ends_the_run_with_t
             address,
             (16, 262_144),
             closed,
-            "the driver's effective queue takes 12 commands, fewer than the shape's 16; \
-             Table(DepthExceedsDevice { depth: 16, queue_depth: 12 })",
+            "the driver's effective queue takes 12 commands, fewer than the shape's 40; \
+             Table(DepthExceedsDevice { depth: 40, queue_depth: 12 })",
         );
     }
 }
@@ -3984,7 +4045,7 @@ fn a_run_over_a_131_072_grant_attaches_twice_the_second_at_24_and_drains() {
                 Ok(Some(SoakFailure::NeverServing)),
                 "the soak ran its workload over the silent driver and closed its volume, as at 262,144"
             );
-            assert_eq!(steps.requests, [16, 24]);
+            assert_eq!(steps.requests, [40, 24]);
             assert_first_drained_before_the_second_attach(&steps);
             assert_eq!(
                 steps.watchdogs_at_second,
@@ -4003,9 +4064,9 @@ fn a_run_over_a_131_072_grant_attaches_twice_the_second_at_24_and_drains() {
 }
 
 #[test]
-fn a_run_over_a_262_144_grant_attaches_once_at_16() {
+fn a_run_over_a_262_144_grant_attaches_once_at_40() {
     crate::exact_child::run(
-        "soak::bound_tests::a_run_over_a_262_144_grant_attaches_once_at_16",
+        "soak::bound_tests::a_run_over_a_262_144_grant_attaches_once_at_40",
         Duration::from_secs(120),
         || {
             const ADDRESS: &str = "scripted:soak-one-attach";
@@ -4013,7 +4074,7 @@ fn a_run_over_a_262_144_grant_attaches_once_at_16() {
             let outcome = attached_over(&mut steps, storage)
                 .expect("the controller stopped, so the run hands its outcome back");
             assert_eq!(outcome, Ok(Some(SoakFailure::NeverServing)));
-            assert_eq!(steps.requests, [16]);
+            assert_eq!(steps.requests, [40]);
             assert!(steps.builds.is_empty(), "no rebuild");
             assert_unmapped_in_reverse(&steps.first);
             assert!(!scripted_attached(ADDRESS));
@@ -4036,7 +4097,7 @@ fn a_second_attach_whose_queue_grants_fewer_than_24_commands_ends_the_run_with_t
              Table(DepthExceedsDevice {{ depth: 24, queue_depth: 12 }}) of {shape:?}; {ACT}"
         ))
     );
-    assert_eq!(steps.requests, [16, 24]);
+    assert_eq!(steps.requests, [40, 24]);
     assert!(
         !scripted_device_commanded(),
         "a refused shape reaches the device with no command"
@@ -4060,7 +4121,7 @@ fn a_second_attach_of_another_device_ends_the_run(
         .expect("the controller stopped, so the run hands its outcome back");
     let error = outcome.expect_err("a second attach of another device serves nothing");
     assert!(error.starts_with(words), "{error}");
-    assert_eq!(steps.requests, [16, 24]);
+    assert_eq!(steps.requests, [40, 24]);
     assert!(
         !scripted_device_commanded(),
         "the second driver took no command"
@@ -4096,7 +4157,7 @@ fn a_second_attach_at_another_grant_ends_the_run_with_the_member_that_departs() 
         (
             "scripted:soak-second-grant-above",
             262_144,
-            "Departs { member: ReadCommands, held: 16, shape: 8 }",
+            "Departs { member: ReadOps, held: 8, shape: 40 }",
         ),
         (
             "scripted:soak-second-grant-below",
@@ -4114,7 +4175,7 @@ fn a_second_attach_at_another_grant_ends_the_run_with_the_member_that_departs() 
             Err(format!("attach shape: {words} of {shape:?}; {ACT}")),
             "a second grant of {again}"
         );
-        assert_eq!(steps.requests, [16, 24]);
+        assert_eq!(steps.requests, [40, 24]);
         assert!(
             !scripted_device_commanded(),
             "a refused shape reaches the device with no command"
@@ -4139,7 +4200,7 @@ fn a_run_over_a_grant_below_the_record_chunk_ends_with_the_shape_s_refusal_behin
              HeaderFit {{ granted: 4096, chunk: 8192 }} of {EBS:?}; {ACT}"
         ))
     );
-    assert_eq!(steps.requests, [16], "no second attach");
+    assert_eq!(steps.requests, [40], "no second attach");
     assert!(steps.builds.is_empty(), "no rebuild");
     assert!(
         !scripted_device_commanded(),
@@ -4158,7 +4219,7 @@ fn a_failed_stop_between_the_attaches_ends_the_run_with_its_error_and_no_second_
     let error = attached_over(&mut steps, storage)
         .expect_err("the first registration keeps a device that proved no stop");
     assert!(error.starts_with("unregister: "), "{error}");
-    assert_eq!(steps.requests, [16], "no second attach");
+    assert_eq!(steps.requests, [40], "no second attach");
     assert!(steps.builds.is_empty(), "no rebuild");
     assert!(
         steps.first.calls(Op::Unmap).is_empty(),
@@ -4184,7 +4245,7 @@ fn cleanup_refused_between_the_attaches(
     let mut steps = Steps::new(address, &[grant, grant], &log);
     let error = attached_from(&mut steps, (storage, arena))
         .expect_err("a cleanup that failed between the attaches ends the run");
-    assert_eq!(steps.requests, [16], "no second attach");
+    assert_eq!(steps.requests, [40], "no second attach");
     assert!(steps.builds.is_empty(), "no rebuild");
     assert!(!scripted_attached(address));
     (error, steps)
@@ -4372,7 +4433,7 @@ fn a_device_whose_atomic_unit_exceeds_its_command_ends_the_run_at_the_volume_att
                 .to_owned()
         )
     );
-    assert_eq!(steps.requests, [16, 24]);
+    assert_eq!(steps.requests, [40, 24]);
     assert_unmapped_in_reverse(&steps.builds[0].1);
     assert!(!scripted_attached(ADDRESS));
 }
