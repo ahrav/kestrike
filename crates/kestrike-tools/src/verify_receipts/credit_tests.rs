@@ -46,7 +46,7 @@ const PINS: &str = "- rustc 1.99.0\n";
 const COMMITTED: &str = "verification/obligations.json";
 const MANIFEST: &str = "[workspace]\n";
 const CONTRACT: &str = "test contract::case ... ok\n";
-const PEAK: &str = "lib-0a\texited\t11534336\t4194304\n";
+const PEAK: &str = "lib-0a\texit 0\t11534336\t4194304\n";
 
 fn parsed(text: &str) -> Value {
     json::parse(text).expect("the case's JSON")
@@ -848,8 +848,8 @@ fn a_completed_workspace_receipt_needs_its_contract_line_its_peak_and_its_unheld
     rebind("contract.txt", CONTRACT);
     let gap = "no peak-rss.txt that the receipt binds shows each library test process within its \
                bounds";
-    let over = rebind("peak-rss.txt", "lib-0a\texited\t4194305\t4194305\n");
-    let line = "the library's test process lib-0a (exited) peaked at 4097 MiB resident, above \
+    let over = rebind("peak-rss.txt", "lib-0a\texit 0\t4194305\t4194305\n");
+    let line = "the library's test process lib-0a (exit 0) peaked at 4097 MiB resident, above \
                 its bound of 4096 MiB, and the largest process of its tree at 4097 MiB resident, \
                 within that tree's bound of 11264 MiB";
     assert_eq!(
