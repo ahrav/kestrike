@@ -5722,7 +5722,7 @@ fn a_deferred_draw_of_a_malformed_volume_id_ends_at_its_take_with_the_store_s_re
 fn a_deferred_draw_of_a_kind_the_driver_does_not_attach_ends_at_its_take_ahead_of_the_store() {
     use super::bound_tests::store_files;
     let mut setup = crate::bind::authority_tests::Setup::new();
-    let nvme = super::policy::tests::mapped(&setup, DeviceKind::Hdd, (0x1d0f, 0x8061));
+    let nvme = super::policy::tests::mapped(&setup, DeviceKind::Hdd, (0x1d0f, 0xcd02));
     assert!(
         !crate::storage::device::attaches_kind(nvme.kind, nvme.pci),
         "premise: the driver does not attach the kind"

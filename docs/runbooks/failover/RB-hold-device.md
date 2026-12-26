@@ -237,9 +237,9 @@ the device acceptance record, so no hold stands on that record's refusal.
   output that lacks one of those lines above such a device line is a cut capture and routes nothing in this
   step, and so does an output of either form that holds any other line. In a
   record that mode printed, a line
-  starting `S4 SupplyRefusal::NoMechanism`: the build has no label-at-open mechanism for the kind and PCI pair, as for `hdd` outside the crate's test build and its `measure` build, so no single-reach sequence connects to the kind, and none holds on a `driver` check for it. A record whose own `verdict=` line reads `accepted` states that the record's four mechanisms judged the device and accepted each supply, as they can for `nvme` in every build. It does not state that a build serves the device: outside the crate's test build no single-reach sequence connects to an accepted `nvme` device either. A line starting `S3 SupplyRefusal::SharedNamespace`:
+  starting `S4 SupplyRefusal::NoMechanism`: the build has no label-at-open mechanism for the kind and PCI pair, as for `hdd` on `1d0f:cd02` outside the crate's test build and its `measure` build, so no single-reach sequence connects to the kind, and none holds on a `driver` check for it. A record whose own `verdict=` line reads `accepted` states that the record's four mechanisms judged the device and accepted each supply, as they can for `nvme` and for an `st1` volume of kind `hdd` in every build. It does not state that a build serves the device: outside the crate's test build no single-reach sequence connects to an accepted device of either kind. A line starting `S3 SupplyRefusal::SharedNamespace`:
   the namespace's Identify data sets NMIC bit 0, sharing, which every single-reach
-  attach of the namespace refuses once the build attaches the kind. Route by the line's start: it carries
+  attach of the namespace refuses once a build serves the kind. Route by the line's start: it carries
   `shared_namespace=true` where the ownership reading decoded and no such text where the reading is
   undecodable. For either, and for a `driver` entry of a single-reach shard whose device no
   such record was printed for, retain the volume, open no provider case by step D2 for it, and

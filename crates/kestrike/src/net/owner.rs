@@ -2506,6 +2506,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// the failed reads, and a fingerprint's collision counts as one. The retention account is present once the
     /// warm load commits, or ends `Unloadable`, `Collided` or `MetadataFailed` after its stage recorded the
     /// decoded load's account, and then fixed for the attach.
+    /// The volume's clock report supplies the tenure's absent-pair count.
     /// `observed` gives the enumeration, the store alarm and counts, the recovery status, the capture counts, the
     /// quarantine gauge, the owed publication as `publication_due`, the roll flags, and the `spent` flag, which the
     /// entry copies directly; a quarantine gauge whose count exceeds its limit reads unavailable.
@@ -2641,6 +2642,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             invalidations: gauge(self.held_invalidations() + self.kept.len(), INVALIDATIONS),
             read_defects: Some(crate::failover::report::read_defects(reads)),
             served: Some(reads.complete),
+            absent_pairs: Some(crate::failover::report::absent_pairs(
+                self.volume.absent_counts(),
+            )),
         })
     }
 

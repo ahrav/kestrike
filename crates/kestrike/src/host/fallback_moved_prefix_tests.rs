@@ -11,7 +11,7 @@ use crate::host::serve::tests::{SuffixEncoder, warm_volume_at, warm_volume_from}
 use crate::net::{Outcome, Status};
 use crate::storage::device::BlockWrite;
 use crate::storage::volume_fixture::OneBlock;
-use crate::storage::warm_sim::{PREFIX, sealed_suffix_block, storage_changed};
+use crate::storage::warm_sim::{prefix, sealed_suffix_block, storage_changed};
 use crate::storage::{IO_UNIT, StorageConfig, work_bound};
 
 const PAYLOAD: u64 = 65;
@@ -197,7 +197,7 @@ fn meets_over(plan: Plan, (store, media): (Shared, Media)) -> Met {
     let named = shard_now(&store).checkpoint.is_some();
     let first_plan = first_plan_again(world);
     let restored = matches!(plan, Plan::Relaid(_) | Plan::Cold(_)).then(|| {
-        relaid(&store, PREFIX);
+        relaid(&store, prefix());
         first_plan_again(world)
     });
     Met {
@@ -261,7 +261,7 @@ fn a_start_under_a_moved_metadata_prefix_is_refused_or_installs_at_shifted_addre
                 "a cold bring-up, the plan and the volume record moved",
                 MOVED,
             ),
-            ("a cold bring-up, the plan alone moved", PREFIX),
+            ("a cold bring-up, the plan alone moved", prefix()),
         ] {
             let met = meets_on(Plan::Cold(units), area);
             let Ended::Short {

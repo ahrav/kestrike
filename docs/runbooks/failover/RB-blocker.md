@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 123 |
+| Revision | 124 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -76,7 +76,22 @@ status), in either case built from the same process's recovery status for this v
   state and each row this step reads outside the list: no second read supplies them, since a second read can meet
   the next tick's document. A row's `class` is the class its tick
   counted for the shard, so the list names every shard that tick counted as blocked, not only the one an entry
-  point named. Where the document's `observed_at_us` is after the alarm's time, label the list as later: a shard
+  point named. Hold the document's time and the alarm's time as counts of whole seconds since the Unix epoch,
+  which read the same in every time zone, and record each count with its time in UTC. `observed_at_us` counts
+  microseconds since that epoch, and `jq -r '.tick, (.observed_at_us / 1000000 | floor, todate)'` prints a
+  document's `tick`, its whole seconds and its time in UTC, a line each. Take those lines from the one read
+  that gives the list, by giving that read's kept output to the `jq` line, since a second read can meet a
+  later tick's document. The alarm's time is the evaluator's receive time for what the alarm fired on, read
+  on the evaluator's receive clock: the reference firing (`Fired` of the reference evaluator in
+  `failover/report/alarm_tests/mod.rs`) holds it as `at_us`, a count of microseconds. What a deployed pager or
+  ticket shows for that time, and from which epoch its evaluator counts, is unconfirmed. Take a time the page
+  or the ticket prints as the alarm's only where the alarm record names it as the evaluator's receive time,
+  with its unit and epoch or with its date, its second and its offset from UTC, and bring it to whole seconds
+  since the Unix epoch. A time of another event, as a ticket's creation or a page's delivery, a time that
+  names no second, and a time whose epoch or offset is not stated are not the alarm's time: record such a time
+  as it was printed, with what printed it, record that the alarm's time is unread, and label nothing. Where
+  the document's whole seconds read above the alarm's, label
+  the list as later: a shard
   can have left the class or joined it since the firing. The two times are read on two clocks, the reconciler
   host's wall clock and the evaluator's receive clock, so the comparison orders the list against the firing in
   neither direction: a list with no label is not shown to be the firing tick's, and a labelled list is not shown
@@ -222,8 +237,11 @@ status), in either case built from the same process's recovery status for this v
 - **Rollback or roll-forward:** none.
 - **Evidence:** the alarm's series and time where an alarm fired; the list of rows of class `Blocked`, or below
   format 4 of the three states of that class, with its
-  document's `format`, `zone`, `tick` and `observed_at_us`, marked later where that `observed_at_us` is after the
-  alarm's time, a mark that compares two clocks as the Action states; each row read outside the list with its own
+  document's `format`, `zone`, `tick` and `observed_at_us`, and that document's whole seconds with their time in
+  UTC; where an alarm fired, the alarm's whole seconds with their time in UTC and the source they were read
+  from, or that the alarm's time is unread with each time that was printed and what printed it; the list
+  marked later where the document's whole seconds read above the alarm's, a mark that compares two clocks as
+  the Action states; each row read outside the list with its own
   document's `tick` and `observed_at_us`; for a named shard with no row, the shard, what named it and the
   document's `format`, `zone`, `tick` and `observed_at_us`; for a shard that a step or a section of another guide
   sent on an owner entry, that step or section and the entry as it was read there and, where the Action has the
@@ -321,7 +339,7 @@ status), in either case built from the same process's recovery status for this v
   | `recorded-holder`, kind `restart` | `hold` | [Recorded holder](#a-recorded-holder-hold) |
   | `unfenced`, kind `restart` | `hold` | [Recorded holder](#a-recorded-holder-hold) |
   | `recorded-holder`, kind `lineage` | `hold` | [RB-hold-device](RB-hold-device.md#the-lineage-arm-refused) |
-  | `driver`, `ready`, `host-id`, `first-report`, `not-holding`, `preempt`, `second-report`, `not-sole`, `unobserved` | `hold` | [RB-hold-device](RB-hold-device.md#a-device-hold); on a shard whose record states single reach, a `driver` hold is an attach error of the single-reach sequence, which step D1 there reads; the fencer's refusal of a kind the build does not attach is published by no host path and reads as no entry. |
+  | `driver`, `ready`, `host-id`, `first-report`, `not-holding`, `preempt`, `second-report`, `not-sole`, `unobserved` | `hold` | [RB-hold-device](RB-hold-device.md#a-device-hold); on a shard whose record states single reach, a `driver` hold is an attach error of the single-reach sequence, which step D1 there reads; the fencer's refusal of a single-reach kind that no serving sequence of this build takes is published by no host path and reads as no entry. |
   | any | `flip` | [RB-retirement](RB-retirement.md) |
   | any, with kind `takeover` | `restart` | A takeover that leaves this host only the same-host restart; the next incarnation reads its role from the record. Return to step 2 on the next report. |
   | any, with kind `fresh` | `stop` or `restart` | [Fresh acquisition](#a-fresh-acquisition-that-refused-with-no-retirement-request) |
@@ -1583,7 +1601,7 @@ The code tells a volume of another format from a damaged one by the root pair:
   bring-up ends the process as `Exit::Fault` with no `entries.ended`, and the entry is escalated as the `Foreign`
   item above states.
 - The sealed items below state what the bootstrap does on a device the driver admitted. On a device of kind `nvme`
-  or `hdd` no host sequence reaches the bootstrap outside the crate's test build: outside that build no attach authority is admitted for a single-reach kind (`serves_kind`), whether or not the device table accepts the kind, as it accepts `nvme` in every build, so the single-reach fencer refuses `SingleReachCheck::Unsupplied` before its connect (`Fencer::single_reach`), each single-reach attach entry refuses before the device lock (`single_entry` of the SPDK driver), and the host gate refuses a driver of such a kind ahead of the volume's attach (`AttachShape::admit_serving`); the `measure` build, whose `kinds-*` subcommands select such a kind through `assume_label`, runs no host sequence. The host forms no device acceptance record on that path, and no root read,
+  or `hdd` no host sequence reaches the bootstrap outside the crate's test build: outside that build no attach authority is admitted for a single-reach kind (`serves_kind`), whether or not the device table accepts the kind, as it accepts `nvme` and `hdd` on `1d0f:8061` in every build, so the single-reach fencer refuses `SingleReachCheck::Unsupplied` before its connect (`Fencer::single_reach`), each single-reach attach entry refuses before the device lock (`single_entry` of the SPDK driver), and the host gate refuses a driver of such a kind ahead of the volume's attach (`AttachShape::admit_serving`); the `measure` build, whose `kinds-*` subcommands select such a kind through `assume_label`, runs no host sequence. The host forms no device acceptance record on that path, and no root read,
   RESET or format runs. No host path publishes a report entry for the fencer's refusal: the constructor returns
   `SingleReachCheck::Unsupplied` to its caller before any sequence runs, and no build outside tests constructs
   that fencer. The report holds no `driver` entry for it, and no step of this runbook waits for one. Under the test build's assumed supplies the attach connects and forms
@@ -2026,8 +2044,15 @@ While the remedy is open, the operator does not:
   A root at a position the attach did not read is a further reading, which no outcome carries (step M3). For an entry that reads `unsupported`, or
   `unloadable` with `stale-write`, and for a `foreign-format` entry whose root version is unread, read also which
   build last served the volume: the `build.digest` of the last host report in which an entry read `serving` for
-  it, and that build's declared `recovery block` write version beside this build's (the write range of `Family::RecoveryBlock` in
-  `failover/rollout/formats.rs`, the set [RB-rollback](RB-rollback.md) step 1 compares). That digest is of the process that sealed the report, and an owner process of the host can run another build: where this runbook or the recovery guide names the `build.digest` of a build that served or refused a volume, it names that report's digest. A build's `kestrike-inspect format-set` prints its format set under the SHA-256 of the `kestrike-inspect` file alone, the `RecoveryBlock` row among its lines with each bound in decimal, `0x8004` as 32772 and `0x8005` as 32773. The read that binds the entry's volume and tenure to the executable of the owner that served it, and the read that binds that executable to the build whose
+  it, and the root version that build writes on this volume's area beside the one this build writes there. A build
+  writes one version of the `recovery block` write range its format set declares (`Family::RecoveryBlock` in
+  `failover/rollout/formats.rs`, the set [RB-rollback](RB-rollback.md) step 1 compares): on an area admitted as
+  atomic, as every `ebs` area is, `0x8004` for a range of `0x8004` alone and for a range of `0x8004` to `0x8005`,
+  and `0x8003` for an earlier build's range; on an area admitted as sealed blocks, `0x8005`. Two declared write
+  ranges that differ therefore show no other root on the volume. On an `nvme` or `hdd` device the version follows
+  the block-write verdict of each attach, which the report does not carry, and a test build or a `measure` build
+  can seal a root above the range it declares; where the version a build wrote on the volume cannot be
+  established, it is unread. That digest is of the process that sealed the report, and an owner process of the host can run another build: where this runbook or the recovery guide names the `build.digest` of a build that served or refused a volume, it names that report's digest. A build's `kestrike-inspect format-set` prints its format set under the SHA-256 of the `kestrike-inspect` file alone, the `RecoveryBlock` row among its lines with each bound in decimal, `0x8004` as 32772 and `0x8005` as 32773. The read that binds the entry's volume and tenure to the executable of the owner that served it, and the read that binds that executable to the build whose
   `kestrike-inspect` printed a set, read `TBD - BLOCKS EXECUTION`: until both exist the last serving build's version is unread.  For an entry that reads
   `unloadable` with `stale-write`, read also `entries.load_cause` and, where the entry carries it,
   `entries.retention` (`first_damage`, `failed_units`, `unread_units`, `suffix_damage`) from the same entry, and
@@ -2050,8 +2075,8 @@ While the remedy is open, the operator does not:
   `foreign-format`, which takes precedence over the mismatch of slot A's recorded layout. An unread root slot:
   `entries.metadata` `slot-unreadable`, `entries.readiness` `withheld` and `entries.flip` false, and
   `entries.ended` `held`. A warm load over a volume an earlier build formatted whose roots show no format:
-  `entries.metadata` `unloadable`, `entries.load_refusal` `stale-write`, on a volume last served by a build whose
-  `recovery block` write version differs from this build's. A refused root area: `entries.ended` `fault` with no
+  `entries.metadata` `unloadable`, `entries.load_refusal` `stale-write`, on a volume last served by a build that
+  writes another root version on the volume's area than this build. A refused root area: `entries.ended` `fault` with no
   `entries.metadata`, and an exit text that names `RootArea`, or `Layout`, with a unit above 16384 bytes.
 - **Timeout:** none.
 - **Deviation:** `entries.metadata` reads another label and `entries.ended` does not read `fault`: return to
@@ -2129,7 +2154,7 @@ While the remedy is open, the operator does not:
   bring-up raised no request; escalate to `{escalation_owner}` with the entry and both builds' `build.digest`.
   Where the unit is unread, an `unsupported` entry does not tell that root from a damaged field: record that and
   escalate with both readings. An entry that reads `unsupported` on an area admitted as atomic, or `unloadable` with
-  `stale-write` on a volume last served by a build of this build's `recovery block` write version: the cause is
+  `stale-write` on a volume last served by a build that writes this build's root version on the volume's area: the cause is
   damage to this build's own format, on an `nvme` or `hdd` device a block-write verdict that changed between
   attaches (the sealed items of the section), or for `unsupported` an intact root of another version beside a valid
   root of this one (the `Unsupported` item above), which the report does not tell from a damaged version field;
@@ -2156,8 +2181,8 @@ While the remedy is open, the operator does not:
   most 16384 bytes, a warm source's slot read, a power of two up to 262144 bytes, or one 4096-byte unit
   (`AttachError::RecoveryLimits` in `storage/volume/config.rs`, `read_len` in `storage/volume/warm.rs`).
   An entry with `entries.recovery.check` `driver` on a shard whose record states single reach is no entry of this
-  step: no bootstrap read a root, the host forms no device acceptance record for a kind the build does not
-  attach, and the report names no slot. It is no report of the fencer's `Unsupplied` refusal, which no host path
+  step: no bootstrap read a root, the host's own sequences form no device acceptance record for a single-reach kind
+  that no serving sequence of this build takes, and the report names no slot. It is no report of the fencer's `Unsupplied` refusal, which no host path
   publishes. The entry shows no other format, so step M3 does not
   serve it: retain the volume. With `next` `stop` it is the park of
   [a single-reach sequence that refused](#a-single-reach-sequence-that-refused), which escalates it; with `next`
@@ -2177,8 +2202,8 @@ While the remedy is open, the operator does not:
 - **Action:** list every shard of the zone whose owner entry reads `entries.metadata` `foreign-format` or whose row
   reads `RetirementRequested` beside such an entry, apart from them every `foreign-format` entry whose root version
   step M1 read as `0x8005` or could not read, which step M3 does not serve, and apart from both every shard whose entry reads `unsupported`,
-  `format-mismatch`, `slot-unreadable`, `unloadable` with `stale-write` or `unreadable` on a volume last served by a build of another
-  `recovery block` write version or of one whose version cannot be read, or `entries.ended` `fault` with an exit text
+  `format-mismatch`, `slot-unreadable`, `unloadable` with `stale-write` or `unreadable` on a volume last served by a build that writes
+  another root version on the volume's area or by one whose version there cannot be read, or `entries.ended` `fault` with an exit text
   that names `RootArea`, or `Layout`, with a unit above 16384 bytes. Mark in the list each entry whose last serving
   build's version is unread: the two reads that bind an owner's entry to a build's printed format set read `TBD - BLOCKS EXECUTION` (step M1), so
   until both exist the list holds every such `stale-write` and `unreadable` entry of the zone with that mark and the
@@ -2957,8 +2982,19 @@ under another key incarnation or another attachment string names another file, a
 unread. A restart over the owner lock alone derives the name from that record unchecked. The state directory
 also holds the assignment file, verified with the host's key, and the restart does not read it.
 
-The sequences alone remove the file: never remove, rename or edit an `authority-unconfirmed-*` file, and never
-clear a record's checkpoint by hand to pass it. A device with no such name needs no act: its next start opens
+The sequences alone remove the hold: never remove, rename or edit the file `authority-unconfirmed-<hex>`
+itself, the name with nothing behind its 64 hexadecimal digits, whatever its type and its bytes, and never
+clear a record's checkpoint by hand to pass it. A staging name of the hold is no hold in a directory that
+matches names byte for byte, as this section requires: `authority-unconfirmed-<digest>.tmp`, at which a write
+of a hold stages its bytes, and each other spelling of that name that a kept line reports. Two procedures of
+RB-bind-volume move such an entry, and nothing else does. The first is the item on a kept staging entry of
+[RB-bind-volume step 3](RB-bind-volume.md#step-3-bind)'s Deviation, for an entry that a line
+`owner lock: kept the staging entry "<name>" in <directory>: <cause>; see RB-bind-volume step 3` names, which
+`kestrike-bind` and `kestrike-soak` each print behind their own name. The second is the move of
+RB-bind-volume's Entry conditions ahead of an upgraded binary's first owner lock, which waits for no kept
+line. Each runs under its own guard, reads and sync and keeps its own exceptions, among them that a symbolic
+link under the name is not moved and is escalated. A kept line that ends at its cause and names no step
+authorizes no move and is that item's escalation. A device with no such name needs no act: its next start opens
 cold where the record names nothing and warm on a name a served tenure published. A `named` park that
 recurs on every restart of one attachment while the file stands is a held name, and nothing on this tree ends
 it: escalate to `{escalation_owner}` with the entry, the shard record, the volume record's layout and a

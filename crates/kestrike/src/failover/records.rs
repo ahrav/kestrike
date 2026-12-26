@@ -112,7 +112,8 @@
 //! - PREFIX-FLOOR: a layout [`Layout::check_floor`] admits records at least [`MIN_SLOTS`] slots of exactly
 //!   `1 + ⌈N_max / q⌉` units and a prefix of at least `9 + K·S` units: [`ROOT_UNITS`] for the root blocks, one for
 //!   the activation record, and the slots.
-//! - LAYOUT-CREATED: a layout [`Layout::check_created`] admits meets PREFIX-FLOOR, holds one delta block or more
+//! - LAYOUT-CREATED: a layout [`Layout::check_created`] admits meets PREFIX-FLOOR, holds a delta region of
+//!   `SuffixBounds::least_region()` blocks or more
 //!   and has a prefix of at most `storage::PREFIX_UNIT_MAX` units. The zone configuration holds its replacement
 //!   layout to it and the single-reach successor step its successor's.
 //! - LAYOUT-LISTED: a layout [`Layout::check_listed`] admits on a listed volume is one
@@ -129,6 +130,7 @@ use crate::failover::identity::{
     Exhid, Incarnation, Key, MAX_VOLUME_LEN, is_volume, is_volume_field,
 };
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
+use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::{FormatId, LSN_LIMIT, LSN_READ_LIMIT};
 
 /// The largest attempt counter `E`, `2^31 - 2`, whose activated epoch `2E` is `ActivatedEpoch::MAX`.
@@ -650,9 +652,9 @@ pub enum LayoutRefusal {
     SlotUnits { recorded: u32, required: u64 },
     /// `M` is below the floor `9 + K·S`.
     BelowFloor { units: u64, floor: u64 },
-    /// `M` equals the floor `9 + K·S`: the checkpoint slots take the whole prefix and leave zero delta blocks for a
-    /// mutation suffix.
-    NoDeltaBlock { units: u64 },
+    /// `units` records the layout size. `least` adds the shortfall below `SuffixBounds::least_region()` delta blocks
+    /// to `units`, saturating at `u64::MAX`.
+    TooFewDeltaBlocks { units: u64, least: u64 },
     /// `M` is above `max`: the widest prefix a validated volume holds (`storage::PREFIX_UNIT_MAX`), or, from
     /// [`Layout::check_created_on`], the widest prefix its volume holds.
     TooWide { units: u64, max: u64 },
@@ -719,20 +721,23 @@ impl Layout {
     }
 
     /// LAYOUT-CREATED: admits the layout of a volume the control plane creates, a replacement or a single-reach
-    /// successor. The layout passes [`Layout::check_floor`], holds one delta block or more, so its owner can write a
+    /// successor. The layout passes [`Layout::check_floor`], holds a delta region of
+    /// `SuffixBounds::least_region()` blocks or more, so its owner can write a
     /// mutation suffix, and has a prefix of at most `storage::PREFIX_UNIT_MAX` units, so a validated volume holds it
     /// beside its payload. The zone configuration and the successor step apply this one rule, so a layout the
     /// configuration admits is one the step admits.
     ///
     /// # Errors
     ///
-    /// The refusal of [`Layout::check_floor`], then [`LayoutRefusal::NoDeltaBlock`], then
-    /// [`LayoutRefusal::TooWide`].
+    /// `check_created` returns the first applicable refusal in this order: the error from [`Layout::check_floor`],
+    /// [`LayoutRefusal::TooFewDeltaBlocks`], then [`LayoutRefusal::TooWide`].
     pub fn check_created(&self) -> Result<(), LayoutRefusal> {
         self.check_floor()?;
         let units = self.units;
-        if delta_blocks(self) == 0 {
-            return Err(LayoutRefusal::NoDeltaBlock { units });
+        let (blocks, region) = (delta_blocks(self), SuffixBounds::least_region());
+        if blocks < region {
+            let least = units.saturating_add(region - blocks);
+            return Err(LayoutRefusal::TooFewDeltaBlocks { units, least });
         }
         let max = crate::storage::PREFIX_UNIT_MAX;
         if units > max {

@@ -270,7 +270,7 @@ const BOUNDS: SuffixBounds = SuffixBounds {
         uncertified: 16,
     },
     step: 8,
-    margin: 1,
+    margin: 5,
 };
 
 /// The hypothesis the judgment's captured and activate rows cite: the warm

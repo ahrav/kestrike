@@ -1614,6 +1614,28 @@ pub(crate) fn gated_client(
     Ok((client, (shard, host, NAMESPACE)))
 }
 
+#[cfg(test)]
+pub(crate) fn reconciler_client(
+    lock: &OwnerLock,
+) -> Result<
+    (
+        Client<impl Store + use<>, crate::storage::store::sim::MemLog>,
+        Shard,
+    ),
+    String,
+> {
+    let held = Hold::take(lock);
+    if matches!(held.0, Ok(None)) {
+        return Err("soak store: the state directory holds no store directory".to_owned());
+    }
+    let (dir, owner) = held_dir(lock, held)?;
+    let store = Shared::over(dir, owner).map_err(|error| format!("soak store: {error}"))?;
+    let store = crate::storage::store::sim::AsReconciler(store);
+    let log = crate::storage::store::sim::MemLog::default();
+    let client = Client::open(store, log).map_err(|error| unopened(error).text())?;
+    Ok((client, Shard::new(SHARD).expect("nonzero shard")))
+}
+
 /// What a lab client's requests name: the store's one shard, its owner's host and its namespace.
 #[cfg(kestrike_lab)]
 type Named = (Shard, Host, Namespace);
