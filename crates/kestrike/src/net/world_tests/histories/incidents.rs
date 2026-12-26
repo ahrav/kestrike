@@ -670,12 +670,14 @@ pub(super) fn past_retention(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
     now > world.history.deadline
 }
 
+/// Delays every PUT RESULT toward the client by the request's wait and half the owner's retention, so a
+/// RESULT reaches the client behind the upload's deadline and inside the owner's retention of its result.
 pub(super) fn delay_results(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let result = Selector::All(vec![
         Selector::Kind(Kind::PutResult),
         Selector::Toward(CLIENT),
     ]);
-    let turns = super::super::WAIT_US / super::super::LINK_TURN_US;
+    let turns = (super::super::WAIT_US + RETENTION_US / 2) / super::super::LINK_TURN_US;
     set_rules(world, vec![Rule::new(result, Effect::Delay(turns))]);
     mark(world, "a RESULT delay armed")
 }
@@ -2038,7 +2040,8 @@ const I3_PUT_ACK_RESULT_JUDGED_REGRESSED: [Step; 9] = replaced(
 /// An upload that ended `Unknown` stays `Unknown` until a reply of the
 /// owner's settles it, and is `Published` only once a PUT RESULT reaches
 /// the client. The link delays every PUT RESULT toward the client
-/// by the request's wait, so the one-fragment upload ends `Unknown` when
+/// by the request's wait and half the owner's retention, behind the
+/// upload's deadline, so the one-fragment upload ends `Unknown` when
 /// its resends run out, with no RESULT accepted. The history then waits
 /// for the first of three ends: the upload's outcome is no longer
 /// `Unknown`, a RESULT is accepted, or the owner's retention of the result

@@ -11,7 +11,8 @@
 //! upload and leaves it unretired, which is a premise, and records the count of RESULT frames the client's
 //! uploads accepted. The histories differ in what the link does with the RESULT frames toward the client.
 //!
-//! - `dr1-put-result-delayed`: the link delays every PUT RESULT by the request's wait. The history waits
+//! - `dr1-put-result-delayed`: the link delays every PUT RESULT by the request's wait and half the owner's
+//!   retention, so it reaches the client behind the upload's deadline and inside that retention. The history waits
 //!   until the accepted count rises or the owner's retention has passed. A count that did not rise is a
 //!   premise that did not form. With the count risen, an outcome other than `Published` is the rule: the
 //!   abandoned request the client held took a matching RESULT and stayed unresolved.
