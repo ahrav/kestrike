@@ -4039,7 +4039,10 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                         || (ends.contains(&host) && waits(host))
                 };
                 let claim = zone.holds_slot(records);
-                let claim = claim.filter(|(slot, _)| !barred(slot.host));
+                let claim = claim.filter(|(slot, _)| {
+                    !barred(slot.host)
+                        && !(held_back(slot.host) && records.active.live(slot.host).is_none())
+                });
                 let running: Vec<Host> = (ends.iter().copied())
                     .filter(|&host| !waits(host))
                     .collect();

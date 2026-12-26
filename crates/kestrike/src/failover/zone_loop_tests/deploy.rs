@@ -854,6 +854,143 @@ fn a_hold_past_the_attach_bound_leaves_the_displacing_host_its_slot_and_its_atta
 }
 
 #[test]
+fn a_reserved_host_a_transfer_s_hold_keeps_back_leaves_the_zone_s_one_enrollment_unit_to_another_shard()
+ {
+    use std::collections::BTreeSet;
+
+    use crate::failover::standbys::Need;
+    use crate::failover::zone_loop::plan::{ShardPlan, Unit};
+    use crate::failover::zone_loop::status::{EnrollPhase, Limit};
+    use crate::net::ownership::Shard;
+    let mut zone = Zone::two_shards();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    let admitted = zone.record();
+    let (held, other) = (admitted.shard, Shard::new(2).unwrap());
+    read_lost(&mut zone, 7);
+    let slot = |zone: &Zone, shard: Shard| {
+        let census = super::actuate::census_of(&zone.fixture.store)?;
+        Some(census.slot(shard)?.host)
+    };
+    let mut ticks = 0;
+    while slot(&zone, held).is_none() {
+        zone.step();
+        ticks += 1;
+        assert!(ticks < 30, "the plan reserves another host");
+    }
+    let displacing = slot(&zone, held).unwrap();
+    assert!(displacing != host(7) && displacing != admitted.owner);
+    let attached = {
+        let mut client = Client::open(zone.fixture.store.clone(), MemLog::default()).unwrap();
+        let read = client.read::<VolumeRecord>(Key::Volume(admitted.active));
+        read.unwrap().value().live(displacing)
+    };
+    assert_eq!(attached, None);
+    zone.exit = Some(ExitOperation::new([7; 16]).unwrap());
+    zone.exit_status = ExitStatus::Draining;
+    let record_step = Step::RecordAttach {
+        shard: held,
+        host: displacing,
+        target: crate::failover::retire::Target::of(&admitted),
+    };
+    let reserved = ShardState::Enrolling {
+        need: Need::Standby,
+        phase: EnrollPhase::Reserved,
+        host: displacing,
+    };
+    let row = |survey: &Survey, shard: Shard| -> ShardPlan {
+        let mut rows = survey.plan().shards.iter();
+        *rows.find(|row| row.shard == shard).unwrap()
+    };
+    let reads = |survey: &Survey| {
+        let row = row(survey, held);
+        let records = survey.plan().steps.contains(&record_step);
+        (row.state, row.unit, row.limit, records)
+    };
+    let first = zone.step();
+    assert_eq!(held_on(&zone, &first), BTreeSet::from([held]));
+    let mut under = vec![reads(&first)];
+    zone.instance_state(8, InstanceState::Terminated);
+    zone.silent.push(8);
+    let starts = |survey: &Survey| {
+        let state = row(survey, other).state;
+        let phase = EnrollPhase::Unreserved;
+        let start = matches!(state, ShardState::Enrolling { phase: at, .. } if at == phase);
+        start && !survey.plan().holds.zone_host
+    };
+    let mut starting = None;
+    while starting.is_none() {
+        assert!(under.len() < 14, "shard 2 reads its start under the hold");
+        let survey = zone.step();
+        assert_eq!(held_on(&zone, &survey), BTreeSet::from([held]));
+        under.push(reads(&survey));
+        starting = Some(survey).filter(|survey| starts(survey));
+    }
+    let starting = starting.unwrap();
+    let rows = (row(&starting, held), row(&starting, other));
+    let ShardState::Enrolling { host: taking, .. } = rows.1.state else {
+        panic!("{rows:?}");
+    };
+    let reserve = (other, taking);
+    let reserves = |step: &Step| match *step {
+        Step::Reserve { shard, host, .. } => (shard, host) == reserve,
+        _ => false,
+    };
+    assert!(
+        starting.plan().steps.iter().any(reserves),
+        "shard 2's start takes the zone's one unit under the hold of shard 1: {rows:?}"
+    );
+    assert_eq!(rows.1.limit, None);
+    assert_eq!(starting.plan().inflight, 0);
+    assert_eq!(starting.plan().taken, [reserve]);
+    assert_eq!(starting.status().holders, Some(vec![reserve]));
+    assert_eq!(first.plan().inflight, 0);
+    assert_eq!(first.status().inflight, Some(0));
+    assert_eq!(first.status().holders, Some(Vec::new()));
+    assert_eq!(
+        under,
+        vec![(reserved, Unit::Absent, None, false); under.len()],
+        "under the hold the reserved host of shard 1 holds no unit"
+    );
+    assert_eq!(slot(&zone, held), Some(displacing));
+    zone.exit_status = ExitStatus::Resumed(Resume::Standby);
+    let behind = zone.step();
+    assert_eq!(held_on(&zone, &behind), BTreeSet::new());
+    assert_eq!(row(&behind, other).unit, Unit::Held);
+    assert_eq!(behind.plan().inflight, 1);
+    assert_eq!(behind.status().holders, Some(vec![reserve]));
+    let waits = Some(Limit::EnrollInflightMax);
+    assert_eq!(
+        reads(&behind),
+        (reserved, Unit::Waiting, waits, false),
+        "behind the hold the reserved host asks, and waits while shard 2 holds the one unit"
+    );
+    let kept_back = ShardPlan {
+        unit: Unit::Absent,
+        limit: None,
+        ..row(&behind, held)
+    };
+    assert_eq!(
+        rows.0, kept_back,
+        "the hold changes the unit of the row alone"
+    );
+    assert_eq!(slot(&zone, held), Some(displacing));
+    super::survey::designate_attached(&mut zone.fixture, 2, taking);
+    let freed = zone.step();
+    assert_eq!(held_on(&zone, &freed), BTreeSet::new());
+    assert_eq!(row(&freed, other).unit, Unit::Absent);
+    assert_eq!(
+        reads(&freed),
+        (reserved, Unit::Held, None, true),
+        "the reserved host takes the unit shard 2's enrollment freed, and its attach record"
+    );
+    assert_eq!(freed.plan().inflight, 1);
+    assert_eq!(slot(&zone, held), Some(displacing));
+}
+
+#[test]
 fn a_transfer_s_copy_waits_while_the_listing_s_row_of_its_volume_cannot_be_read_behind_an_omission()
 {
     let mut zone = Zone::new();

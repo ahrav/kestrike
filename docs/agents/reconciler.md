@@ -2417,7 +2417,13 @@ The files:
   (`exchanges` in `plan`, `crates/kestrike/src/failover/zone_loop/plan.rs`),
   so `unit_holders` lists that shard under its next host and the rows
   that wait keep `EnrollInflightMax`. In both states the admission
-  takes the starts in the plan's order, a fresh need first.
+  takes the starts in the plan's order, a fresh need first. A third
+  state gives a unit back: while a planned transfer of a shard to another
+  host is in flight, a census slot of that shard whose host holds no live
+  attach waits for its attach record and holds no unit, so `inflight` and
+  `unit_holders` leave it out and another shard's start can take the
+  unit. Behind the transfer the slot asks again, and its row reads
+  `EnrollInflightMax` while no unit is free.
 - `status.sealed`: the tick's reconciler status, sealed under the key the
   status key file derives and named for the configured `writer`, in the
   layout `crates/kestrike/src/failover/report/status_contract.json`

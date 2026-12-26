@@ -10202,11 +10202,14 @@ fn a_withheld_shard_plans_no_reservation_designation_or_release_and_no_attach_re
         "the attach record of the transfer's own target runs under its hold"
     );
     assert!(held.starts.is_empty());
+    let mut kept = open.shards.clone();
+    kept[3].unit = Unit::Absent;
     assert_eq!(
-        held.shards, open.shards,
-        "a withheld shard keeps the state its assessment gave it"
+        held.shards, kept,
+        "a withheld shard keeps the state its assessment gave it, and the reserved host whose record waits \
+         holds no unit"
     );
-    assert_eq!(held.inflight, open.inflight);
+    assert_eq!((held.inflight, open.inflight), (2, 3));
     let mut stale = Scene::standby_needs(2);
     let slots = [(stale.shards[0].record, 16), (stale.shards[1].record, 18)];
     stale.census = census_of(&slots);
@@ -10337,6 +10340,104 @@ fn a_withheld_shard_s_entry_is_no_place_a_fresh_start_can_count_on() {
     assert!(releases(&plan).is_empty());
     let reserved: Vec<u32> = reserves(&plan).iter().map(|(shard, _)| *shard).collect();
     assert_eq!(reserved, [2], "{:?}", plan.steps);
+}
+
+#[test]
+fn a_reserved_host_a_transfer_s_hold_keeps_back_claims_no_unit_and_asks_for_one_behind_the_hold() {
+    use crate::failover::zone_loop::status::Limit;
+    let mut scene = returning_slot(records(1, OWNER, None, volume_record()));
+    let one = bounds_with(|config| config.enroll_inflight_max = 1);
+    let reserved = ShardState::Enrolling {
+        need: Need::Standby,
+        phase: EnrollPhase::Reserved,
+        host: host(12),
+    };
+    let record = Step::RecordAttach {
+        shard: shard(1),
+        host: host(12),
+        target: Target::of(&scene.shards[0].record),
+    };
+    let slot = |plan: &Plan| {
+        let row = plan.shards[0];
+        let records = plan.steps.contains(&record);
+        (row.state, row.blocker, row.unit, row.limit, records)
+    };
+    let started = |plan: &Plan| -> Vec<u32> {
+        let reserved = reserves(plan);
+        reserved.iter().map(|(shard, _)| *shard).collect()
+    };
+    let open = plan_withheld(&scene, &one, &[]);
+    assert_eq!(
+        slot(&open),
+        (reserved, None, Unit::Held, None, true),
+        "{:?}",
+        open.shards
+    );
+    assert_eq!((open.inflight, started(&open)), (1, vec![]));
+    let held = plan_withheld(&scene, &one, &[(1, 13)]);
+    assert_eq!(
+        started(&held),
+        [2],
+        "shard 2's start takes the one unit under the hold of shard 1: {:?}",
+        held.shards
+    );
+    assert_eq!(
+        slot(&held),
+        (reserved, None, Unit::Absent, None, false),
+        "{:?}",
+        held.shards
+    );
+    let taking = host(reserves(&held)[0].1);
+    assert_eq!(held.inflight, 0);
+    assert_eq!(held.taken, [(shard(2), taking)]);
+    assert_eq!(held.shards[1].limit, None);
+    let own = plan_withheld(&scene, &one, &[(1, 12)]);
+    assert_eq!(
+        slot(&own),
+        (reserved, None, Unit::Held, None, true),
+        "the hold's own target keeps its unit and its attach record: {:?}",
+        own.shards
+    );
+    let mut units: Vec<_> = held.units(&scene.census).collect();
+    assert_eq!(units, []);
+    let free = scene.plan_holding(&one, &units);
+    assert_eq!(
+        slot(&free),
+        (reserved, None, Unit::Held, None, true),
+        "behind the hold the slot asks and takes the unit that is free: {:?}",
+        free.shards
+    );
+    assert_eq!(free.inflight, 1);
+    units.push((shard(2), taking, Target::of(&scene.shards[1].record)));
+    scene.census = census_of(&[
+        (shard_record(1, OWNER, None), 12),
+        (scene.shards[1].record, taking.get()),
+    ]);
+    let behind = scene.plan_holding(&one, &units);
+    assert_eq!(
+        slot(&behind),
+        (
+            reserved,
+            None,
+            Unit::Waiting,
+            Some(Limit::EnrollInflightMax),
+            false
+        ),
+        "behind the hold the slot asks and waits while shard 2 holds the one unit: {:?}",
+        behind.shards
+    );
+    assert_eq!((behind.shards[1].unit, behind.inflight), (Unit::Held, 1));
+    let standing = plan_withheld(&scene, &one, &[(1, 13)]);
+    assert_eq!(
+        slot(&standing),
+        (reserved, None, Unit::Absent, None, false),
+        "{:?}",
+        standing.shards
+    );
+    assert_eq!(
+        (standing.shards[1].unit, standing.inflight),
+        (Unit::Held, 1)
+    );
 }
 
 /// Shard 1 of a live owner with its census entry naming host 16 at the record's target, or an earlier one with
