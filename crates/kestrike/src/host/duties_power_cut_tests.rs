@@ -531,6 +531,8 @@ fn tenure(
                 arms: shape.faults.map(Choices::of),
             };
             let mut duties = step_duties_on(&stage, faulty, Some(policy_every(1_000_000)), STEP_US);
+            duties.periods = crate::host::duties::tests::brisk_periods()
+                .with_step(NonZeroU64::new(STEP_US).unwrap());
             if matches!(acquire, Start::Owner) {
                 duties.records = crate::host::duties::tests::records_for(identity.host);
             }
@@ -3399,11 +3401,11 @@ fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 27 short of the ledger and 59 over a durable floor;",
-        " 76 that changed payload bytes under a waiting two-unit write;",
+        " 33 short of the ledger and 34 over a durable floor;",
+        " 48 that changed payload bytes under a waiting two-unit write;",
         " 70 behind an acknowledged cover;",
-        " 73 ahead of the first named checkpoint and 64 behind it over a served object;",
-        " chain 8 cuts, 1 over a ledger; identity 8c0174cc57fe3578",
+        " 73 ahead of the first named checkpoint and 59 behind it over a served object;",
+        " chain 7 cuts, 3 over a ledger; identity 4f46fd46f2b02354",
     ] {
         assert!(line.contains(reached), "{reached}: {line}");
     }
@@ -3418,11 +3420,11 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 14 short of the ledger and 43 over a durable floor;",
-        " 18 that changed payload bytes under a waiting two-unit write;",
+        " 18 short of the ledger and 28 over a durable floor;",
+        " 12 that changed payload bytes under a waiting two-unit write;",
         " 45 behind an acknowledged cover;",
-        " 46 ahead of the first named checkpoint and 47 behind it over a served object;",
-        " chain 8 cuts, 1 over a ledger; identity 530046295b5cfc2e",
+        " 46 ahead of the first named checkpoint and 42 behind it over a served object;",
+        " chain 7 cuts, 3 over a ledger; identity 9e9b844f5261ba47",
     ] {
         assert!(line.contains(reached), "{reached}: {line}");
     }
