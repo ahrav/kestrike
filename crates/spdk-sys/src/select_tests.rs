@@ -4205,6 +4205,31 @@ fn a_hangup_that_reaches_the_cleanup_leaves_no_scratch_tree() {
     assert!(left.is_empty(), "the scratch root holds {left:?}");
 }
 
+#[test]
+fn a_removal_that_fails_names_the_scratch_tree_that_stays_and_keeps_the_build_s_status() {
+    let tree = Tree::new("install-removal-fails");
+    let root = &tree.0;
+    let (stub, dir) = (root.join("stub"), root.join("case"));
+    for made in [&stub, &dir] {
+        std::fs::create_dir(made).unwrap();
+    }
+    build_stubs(&stub, HONORING_CONFIGURE, HONORING_MAKE);
+    executable(&stub, "git", "touch \"$(dirname \"$0\")/cloned\"\nexit 3\n");
+    executable(&stub, "rm", "exit 1\n");
+    let built = built_at(root, &dir, &dir.join("prefix"), None);
+    if unlisted(root, &built.stderr) {
+        return;
+    }
+    let left = scratch_left(root);
+    assert_eq!(left.len(), 1, "{left:?}: {}", built.stderr);
+    let line = std::format!(
+        "install.sh: the scratch tree {} stays, its removal failed",
+        root.join(&left[0]).display()
+    );
+    assert!(built.stderr.contains(&line), "{}", built.stderr);
+    assert_eq!(built.code, Some(3), "{}", built.stderr);
+}
+
 /// The shell that runs `build` starts with HUP, INT and TERM at their default action. `probes` counts attempted
 /// `sleep 0.1` calls, including the failed call in `failing`, and the stand-in `make` of each row with a count
 /// ignores TERM.
@@ -4426,45 +4451,72 @@ fn a_step_that_fails_ahead_of_the_build_s_job_leaves_the_child_of_the_startup_fi
 }
 
 #[test]
-fn an_interrupt_of_the_build_s_process_group_at_the_copy_ends_the_build_behind_a_whole_copy() {
-    let tree = Tree::new("install-copy-interrupt");
+fn a_signal_of_the_build_s_process_group_at_the_copy_ends_the_build_behind_a_whole_copy() {
+    let tree = Tree::new("install-copy-signal");
     let root = &tree.0;
-    let (stub, dir) = (root.join("stub"), root.join("case"));
-    for made in [&stub, &dir] {
-        std::fs::create_dir(made).unwrap();
-    }
-    build_stubs(&stub, HONORING_CONFIGURE, HONORING_MAKE);
-    let interrupt = "if [ \"${1:-}\" = -a ]; then\n\
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    let measurable = "mkdir -p \"${into%/lib}/include/spdk\" && : > \"$into/librte_stub.a\"\n\
+        echo '#define SPDK_CONFIG_ARCH native' > \"${into%/lib}/include/spdk/config.h\"\n\
+        echo '#define RTE_MACHINE native' > \"${into%/lib}/include/rte_build_config.h\"\n";
+    build_stubs(
+        &stub,
+        HONORING_CONFIGURE,
+        &std::format!("{HONORING_MAKE}{measurable}"),
+    );
+    executable(&stub, "readelf", "echo '  [     0]  GCC: (stand-in) 1.0'\n");
+    let signalling = "if [ \"${1:-}\" = -a ]; then\n\
         up() { sed -n 's/^PPid:[[:space:]]*//p' \"/proc/$1/status\"; }\n\
         shell=$PPID\n\
         while [ \"$(cat \"/proc/$(up \"$shell\")/comm\")\" = bash ]; do shell=$(up \"$shell\"); done\n\
         read -r _ _ _ _ group _ < \"/proc/$shell/stat\"\n\
         [ \"$group\" = \"$shell\" ] || exit 99\n\
-        printf 'cp\\n' >> \"$TMPDIR/words/copies\"\n\
-        kill -s INT -- \"-$group\"\nfi\n\
+        echo \"$group\" > \"$TMPDIR/words/group\"\n\
+        kill -s \"$(cat \"$TMPDIR/words/signal\")\" -- \"-$group\"\nfi\n\
         PATH=${PATH#*:} exec cp \"$@\"\n";
-    executable(&stub, "cp", interrupt);
-    let (prefix, start) = (dir.join("prefix"), Start::plain());
-    let built = built_under(root, &dir, &prefix, None, &start, "INT");
-    if unlisted(root, &built.stderr) {
-        return;
+    executable(&stub, "cp", signalling);
+    let handling = "if [ -e \"$TMPDIR/words/group\" ] && [ ! -e \"$TMPDIR/words/handled\" ]; then\n\
+        echo > \"$TMPDIR/words/handled\"\n\
+        signal=$(cat \"$TMPDIR/words/signal\")\n\
+        env \"--default-signal=$signal\" bash -c 'trap \"exit 1\" \"$1\"; kill -s \"$1\" -- \"-$2\"' \\\n\
+        handler \"$signal\" \"$(cat \"$TMPDIR/words/group\")\" || exit 1\nfi\n\
+        PATH=${PATH#*:} exec rustup \"$@\"\n";
+    executable(&stub, "rustup", handling);
+    for (case, signal, code) in [
+        ("hangup", "HUP", 129),
+        ("interrupt", "INT", 130),
+        ("term", "TERM", 143),
+    ] {
+        let dir = root.join(case);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("signal"), signal).unwrap();
+        let (prefix, start) = (dir.join("prefix"), Start::plain());
+        let built = built_under(root, &dir, &prefix, None, &start, "HUP,INT,TERM");
+        if unlisted(root, &built.stderr) {
+            return;
+        }
+        let line = std::format!("install.sh: the signal {signal} stops the build");
+        for mark in ["group", "handled"] {
+            assert!(
+                dir.join(mark).is_file(),
+                "{case}: no stand-in wrote `{mark}`, so one sent no {signal}: {}",
+                built.stderr
+            );
+        }
+        assert_eq!(built.code, Some(code), "{case}: {}", built.stderr);
+        assert!(built.stderr.contains(&line), "{case}: {}", built.stderr);
+        let record = read_if_present(&prefix.join("share/spdk-sys/build.txt")).unwrap_or_default();
+        assert!(
+            prefix.join("lib/libspdk_stub.a").is_file()
+                && built.inputs.is_some()
+                && record.starts_with("Source: SPDK ")
+                && record.contains("\nArchive: "),
+            "{case}: PREFIX holds a part of the copy, with the record `{record}`: {}",
+            built.stderr
+        );
+        let left = scratch_left(root);
+        assert!(left.is_empty(), "{case}: the scratch root holds {left:?}");
     }
-    let line = "install.sh: the signal INT stops the build";
-    assert_eq!(
-        read_if_present(&dir.join("copies")).as_deref(),
-        Some("cp\n"),
-        "the stand-in sent no INT to the shell's group: {}",
-        built.stderr
-    );
-    assert_eq!(built.code, Some(130), "{}", built.stderr);
-    assert!(built.stderr.contains(line), "{}", built.stderr);
-    assert!(
-        prefix.join("lib/libspdk_stub.a").is_file() && built.inputs.is_some(),
-        "PREFIX holds a part of the copy: {}",
-        built.stderr
-    );
-    let left = scratch_left(root);
-    assert!(left.is_empty(), "the scratch root holds {left:?}");
 }
 
 /// The stand-in `pkg-config` names the core of one of the checkout's install records, so `record` makes
