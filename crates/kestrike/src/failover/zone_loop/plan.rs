@@ -2375,8 +2375,8 @@ impl<'a> Zone<'a> {
                 continue;
             };
             let detach = Step::Detach { shard, host };
-            let sighted = rows_of(self.view, volume.volume).any(|id| id == instance.as_str());
-            if !planned.contains(&detach) && sighted {
+            let sighted = || rows_of(self.view, volume.volume).any(|id| id == instance.as_str());
+            if !planned.contains(&detach) && sighted() {
                 self.relisted.push(detach);
             }
         }

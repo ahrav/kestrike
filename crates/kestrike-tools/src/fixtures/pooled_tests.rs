@@ -1239,6 +1239,7 @@ fn readable(end: &std::os::fd::OwnedFd, wait: Duration) -> bool {
     let wait = libc::c_int::try_from(wait.as_millis()).expect("the wait fits an int");
     // SAFETY: `polled` is one initialized `pollfd` that outlives the call, and the count is 1.
     let found = unsafe { libc::poll(&raw mut polled, 1, wait) };
+    assert!(found >= 0, "the poll: {}", io::Error::last_os_error());
     found == 1 && polled.revents & libc::POLLIN != 0
 }
 
@@ -1489,7 +1490,7 @@ fn negative_control_a_role_whose_last_assertion_fails_fails_the_case_that_starte
 #[test]
 fn a_start_that_stays_out_starts_no_job_beside_a_child_that_holds_the_writers_descriptors() {
     use super::super::quint::{Cause, Failure};
-    use crate::restart::{case_id, rerun, started_alone};
+    use crate::restart::{Holder, case_id, rerun, started_alone};
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
     use std::sync::mpsc;
@@ -1497,39 +1498,18 @@ fn a_start_that_stays_out_starts_no_job_beside_a_child_that_holds_the_writers_de
     const NAME: &str =
         "a_start_that_stays_out_starts_no_job_beside_a_child_that_holds_the_writers_descriptors";
     const START: &str = "KESTRIKE_POOL_HELD_START";
-    if started_alone(START, &case_id(module_path!(), NAME)).is_none() {
+    let Some(directory) = started_alone(START, &case_id(module_path!(), NAME)) else {
         let command =
             std::process::Command::new(std::env::current_exe().expect("the test executable"));
         return rerun(command, module_path!(), NAME, START);
-    }
-    let scratch = Scratch::new("pool-late-start-beside-a-child");
-    let quint = scratch.0.join("quint");
+    };
+    let quint = directory.join("quint");
     super::super::tests::script(&quint, "#!/bin/sh\necho ran > ran\nexec sleep 60\n");
-    let (gate, opened) = piped();
-    let (reached, arrived) = piped();
-    let (blocks, arrives) = (gate.as_raw_fd(), arrived.as_raw_fd());
-    let mut beside = std::process::Command::new("true");
-    beside.stdin(Stdio::null()).stdout(Stdio::null());
-    // SAFETY: the hook runs in the forked child ahead of `execve` and calls `write` and `poll`
-    // alone, both async-signal-safe, on descriptors the case holds open through the fork. It
-    // allocates nothing, and `poll` uses a 60-second timeout.
-    unsafe {
-        beside.pre_exec(move || {
-            let byte = 0_u8;
-            libc::write(arrives, (&raw const byte).cast(), 1);
-            let mut gate = libc::pollfd {
-                fd: blocks,
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            libc::poll(&raw mut gate, 1, 60_000);
-            Ok(())
-        });
-    }
+    let ran = directory.join("ran");
     let (release, held) = mpsc::channel::<()>();
     let (resumed, ended) = mpsc::channel::<()>();
     let (searched, searches) = piped();
-    let (directory, marks) = (scratch.0.clone(), searches.as_raw_fd());
+    let marks = searches.as_raw_fd();
     let set = move |command: &mut std::process::Command| {
         let _ = held.recv();
         command.current_dir(&directory).stdout(Stdio::null());
@@ -1545,34 +1525,19 @@ fn a_start_that_stays_out_starts_no_job_beside_a_child_that_holds_the_writers_de
         }
         let _ = resumed.send(());
     };
-    let (fork, forks) = mpsc::channel::<()>();
-    let standing = thread::spawn(move || {
-        forks.recv().ok()?;
-        beside.spawn().ok()
-    });
-    let (asked, stands) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+    let holder = std::cell::RefCell::new(None);
     let recorded = || {
-        if !asked.replace(true) {
-            let _ = fork.send(());
-        }
-        if !stands.get() && readable(&reached, Duration::ZERO) {
-            stands.set(true);
-        }
-        stands.get().then_some(libc::SIGHUP)
+        holder.borrow_mut().get_or_insert_with(Holder::forked);
+        Some(libc::SIGHUP)
     };
     let outcome = super::limited(quint.as_os_str(), set, Duration::from_secs(60), &recorded);
     release.send(()).expect("the start's thread waits");
     let resumed = ended.recv_timeout(Duration::from_secs(30));
     let left = ended.recv_timeout(Duration::from_secs(30));
     let searched = readable(&searched, Duration::ZERO);
-    let ran = scratch.0.join("ran").exists();
-    let byte = 0_u8;
-    // SAFETY: `byte` remains valid for the one-byte read, and the case keeps the destination
-    // descriptor open during `write`.
-    unsafe { libc::write(opened.as_raw_fd(), (&raw const byte).cast(), 1) };
-    if let Some(mut child) = standing.join().expect("the second child's thread ends") {
-        let _ = child.wait();
-    }
+    let ran = ran.exists();
+    let holder = holder.into_inner();
+    holder.expect("the cut read the writer's record").released();
     let Err(Failure::Group {
         cause,
         end: Err(error),
@@ -1599,7 +1564,7 @@ fn a_start_that_stays_out_starts_no_job_beside_a_child_that_holds_the_writers_de
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_start_released_inside_the_wait_behind_its_cut_ends_at_its_permit() {
+fn a_start_released_inside_the_wait_behind_its_cut_starts_no_quint() {
     use super::super::quint::{Cause, Failure};
     use std::os::fd::AsRawFd;
     use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -1678,6 +1643,108 @@ fn a_start_released_inside_the_wait_behind_its_cut_ends_at_its_permit() {
     drop(passes);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_through_started_that_stays_out_starts_no_job_once_released() {
+    use std::sync::mpsc;
+
+    let Some(directory) = signalled_role(
+        "a_start_through_started_that_stays_out_starts_no_job_once_released",
+        "KESTRIKE_POOL_LATE_STARTED",
+    ) else {
+        return;
+    };
+    let quint = directory.join("quint");
+    super::super::tests::script(&quint, "#!/bin/sh\necho ran > ran\nexec sleep 60\n");
+    record_signals(Some(Duration::ZERO)).expect("the writer records its signals");
+    raise(libc::SIGTERM);
+    let (release, held) = mpsc::channel::<()>();
+    let (resumed, ended) = mpsc::channel::<()>();
+    let factory = move || {
+        let _ = held.recv();
+        let _ = resumed.send(());
+        Stdio::null()
+    };
+    let limit = Some(Duration::from_secs(60));
+    let outcome = started(quint.as_os_str(), &[], &directory, factory, limit);
+    release.send(()).expect("the start's thread waits");
+    let told = outcome.as_ref().map_err(told);
+    assert_eq!(
+        told,
+        Err(format!(
+            "the writer took signal {}; the start stayed out behind its cut; its permit is \
+             taken, so it starts no Quint",
+            libc::SIGTERM
+        )),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        ended.recv_timeout(Duration::from_secs(30)),
+        Ok(()),
+        "the released start stayed out"
+    );
+    assert_eq!(
+        ended.recv_timeout(Duration::from_secs(30)),
+        Err(mpsc::RecvTimeoutError::Disconnected),
+        "the start's thread stayed out behind its release"
+    );
+    assert!(
+        !directory.join("ran").exists(),
+        "the start ran its program behind its worker's return"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_running_job_holds_no_permit() {
+    let permits = || {
+        let held = fs::read_dir("/proc/self/fd").expect("the descriptors are listed");
+        held.filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
+            .filter(|link| link.to_string_lossy().contains("eventfd"))
+            .count()
+    };
+    let Some(directory) =
+        signalled_role("a_running_job_holds_no_permit", "KESTRIKE_POOL_PERMIT_HELD")
+    else {
+        return;
+    };
+    let quint = directory.join("quint");
+    super::super::tests::script(&quint, "#!/bin/sh\necho ran > ran\nexec sleep 1\n");
+    let (ran, before) = (directory.join("ran"), permits());
+    let running = std::cell::RefCell::new(Vec::new());
+    let recorded = || {
+        if ran.exists() {
+            running.borrow_mut().push(permits());
+        }
+        None
+    };
+    let set = move |command: &mut Command| {
+        command.current_dir(&directory).stdout(Stdio::null());
+    };
+    let clock = || {
+        running.borrow_mut().clear();
+        std::time::Instant::now()
+    };
+    super::limited_with(
+        quint.as_os_str(),
+        set,
+        Duration::from_secs(60),
+        &recorded,
+        &clock,
+    )
+    .expect("the job runs");
+    let running = running.into_inner();
+    assert!(
+        !running.is_empty(),
+        "premise: the record is read while the job runs"
+    );
+    assert_eq!(
+        running.iter().max(),
+        Some(&before),
+        "a running job holds its start's spent permit: {running:?}"
+    );
+}
+
 /// The limit is ten minutes, which a start beside other cases returns inside. Such a start is a
 /// `fork` of the test process, which can take minutes once that process has grown to many
 /// gigabytes, and it can wait for a child that another thread forked meanwhile to run its
@@ -1726,15 +1793,20 @@ fn a_pause_behind_the_cuts_first_clock_reading_refuses_no_start_that_returns_ins
     assert!(scratch.0.join("ran").exists(), "the start's program ran");
 }
 
+#[cfg(target_os = "linux")]
+fn raise(signal: libc::c_int) {
+    // SAFETY: `raise` takes one integer and touches no memory of the caller.
+    let raised = unsafe { libc::raise(signal) };
+    assert_eq!(raised, 0, "the role signals itself");
+}
+
 /// `signalled_writer` runs a writer of the traces `names`, one job at a time under the model's
 /// limit, in `directory`. The writer's check of each job's trace sends the writer SIGTERM, so the
 /// signal is recorded behind the first job's end. It returns the writer's exit code.
 #[cfg(target_os = "linux")]
 fn signalled_writer(directory: &Path, names: &[&str]) -> u8 {
     fn signalled(_: &Object, _: &Trace) -> Result<(), String> {
-        // SAFETY: `raise` takes one integer and touches no memory of the caller.
-        let raised = unsafe { libc::raise(libc::SIGTERM) };
-        assert_eq!(raised, 0, "the role signals itself");
+        raise(libc::SIGTERM);
         Ok(())
     }
 
@@ -2274,10 +2346,9 @@ fn one_read_takes_a_starts_permit_and_every_other_read_takes_none() {
     let permit = permit().expect("the permit is made");
     // SAFETY: `F_GETFL` uses only its descriptor and command arguments.
     let status = unsafe { libc::fcntl(permit.as_raw_fd(), libc::F_GETFL) };
-    assert_ne!(
-        status & libc::O_NONBLOCK,
-        0,
-        "an empty permit blocks its read"
+    assert!(
+        status != -1 && status & libc::O_NONBLOCK != 0,
+        "an empty permit blocks its read: {status}"
     );
     let copy = permit.try_clone().expect("the permit is copied");
     assert!(took(copy.as_fd()), "the first read takes the permit");
@@ -2311,6 +2382,7 @@ fn the_pool_takes_a_starts_permit_at_a_read_behind_a_signal_or_the_limit_alone()
         failure => panic!("{failure:?}"),
     };
     let passed = |cut: &Cut<'_>, cause: Cause, row: &str| {
+        assert_eq!(told(&stayed()), stayed().to_string(), "{row}");
         let code = |code: i32| format!("{:?}", Some(code));
         let stood = (Some(cause), io::ErrorKind::TimedOut, HELD.to_owned());
         assert_eq!(shown(cut.reported(stayed())), stood, "{row}");
@@ -2349,6 +2421,14 @@ fn the_pool_takes_a_starts_permit_at_a_read_behind_a_signal_or_the_limit_alone()
         let refusal = |cause| (Some(cause), io::ErrorKind::TimedOut, REFUSED.to_owned());
         assert_eq!(shown(cut.reported(cancelled())), refusal(cause), "{row}");
         assert_eq!(shown(cut.reported(stayed())), refusal(cause), "{row}");
+        let words = match cause {
+            Cause::Signal(signal) => format!("the writer took signal {signal}; {REFUSED}"),
+            Cause::Start(limit) | Cause::Limit(limit) => format!(
+                "Quint did not start within {} seconds; {REFUSED}",
+                limit.as_secs_f64()
+            ),
+        };
+        assert_eq!(told(&cut.reported(cancelled())), words, "{row}");
         let (found, _, raw) = shown(cut.reported(absent()));
         assert_eq!(
             (found, raw),
@@ -2409,8 +2489,12 @@ fn a_start_with_a_limit_runs_its_program_from_a_writer_whose_descriptor_1_is_clo
     let closed = unsafe { libc::close(1) };
     let made = permit().map(|permit| {
         let number = permit.as_raw_fd();
-        let nonblocking = flags(number, libc::F_GETFL) & libc::O_NONBLOCK != 0;
-        let close_on_exec = flags(number, libc::F_GETFD) & libc::FD_CLOEXEC != 0;
+        let set = |query, flag| {
+            let found = flags(number, query);
+            found != -1 && found & flag != 0
+        };
+        let nonblocking = set(libc::F_GETFL, libc::O_NONBLOCK);
+        let close_on_exec = set(libc::F_GETFD, libc::FD_CLOEXEC);
         (number, nonblocking, close_on_exec)
     });
     let free = flags(1, libc::F_GETFD) == -1;

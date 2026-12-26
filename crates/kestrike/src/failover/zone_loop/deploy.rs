@@ -120,7 +120,7 @@ use crate::failover::rollout::{
 };
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::ZoneLoop;
-use crate::failover::zone_loop::actuate::records;
+use crate::failover::zone_loop::actuate::{Budget, records};
 use crate::failover::zone_loop::config::Controller;
 use crate::failover::zone_loop::directory::{DirectoryState, MAX_HOSTS};
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
@@ -130,9 +130,7 @@ use crate::failover::zone_loop::plan::{
     owner_hold, pending,
 };
 use crate::failover::zone_loop::replace::admits;
-#[cfg(test)]
-use crate::failover::zone_loop::sources::Delivery;
-use crate::failover::zone_loop::sources::RequestSink;
+use crate::failover::zone_loop::sources::{Delivery, RequestSink};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Alarm, Store, WatermarkLog};
@@ -188,14 +186,15 @@ impl Deploy {
         self.sent.len()
     }
 
-    fn send(&mut self, action: &Action, view: &ZoneView, sink: &mut impl RequestSink, now_us: u64) {
+    fn send(
+        &mut self,
+        action: &Action,
+        view: &ZoneView,
+        sink: &mut impl RequestSink,
+    ) -> Option<Delivery> {
         let (shard, generation, attempts) = action.shard;
-        let Some(key) = view.directory.keys().request(action.host) else {
-            return;
-        };
-        let Some(next) = self.counter.checked_add(1) else {
-            return;
-        };
+        let key = view.directory.keys().request(action.host)?;
+        let next = self.counter.checked_add(1)?;
         self.counter = next;
         let request = PlannedRequest {
             kind: match action.kind {
@@ -212,15 +211,13 @@ impl Deploy {
         };
         let delivery = sink.deliver(action.host, &encode(&request, &key));
         self.gate.sent(action.id);
-        #[cfg(not(test))]
-        let _ = delivery;
         #[cfg(test)]
         if delivery == Delivery::Unknown
             && super::tests::deploy::planted(super::tests::deploy::Plant::TimeoutFreesSlot)
         {
             self.commands.push(Command::Abandon { id: action.id });
         }
-        self.sent.insert(action.id.bytes(), now_us);
+        Some(delivery)
     }
 
     fn resend(&self, action: &Action, view: &ZoneView, now_us: u64) -> bool {
@@ -451,7 +448,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         designating(survey, loss_run(self.bounds.config().loss_ticks))
     }
 
-    pub(super) fn deploy(&mut self, survey: &Survey, now_us: u64, sink: &mut impl RequestSink) {
+    pub(super) fn deploy(
+        &mut self,
+        survey: &Survey,
+        now_us: u64,
+        budget: &mut Budget<'_>,
+        sink: &mut impl RequestSink,
+    ) {
         let Ok(view) = &survey.observation().zone else {
             return;
         };
@@ -472,7 +475,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .copied()
             .collect();
         for action in &waiting {
-            deploy.send(action, view, sink, now_us);
+            let Ok(ahead_us) = budget.in_tick() else {
+                break;
+            };
+            if deploy.send(action, view, sink).is_some() {
+                let sent_us = budget.behind(ahead_us);
+                deploy.sent.insert(action.id.bytes(), sent_us);
+            }
         }
         let kept: BTreeSet<[u8; 16]> = (deploy.gate.unreleased())
             .map(|action| action.id.bytes())
@@ -609,6 +618,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 store: complete.store && !unread,
                 control_plane: complete.instances && complete.volumes,
                 hosts: survey.status().holds.zone_host || suspecting,
+                operator: view.directory.zone_hold(),
                 store_alarm: self.reconciler.store_state().0 != Alarm::Clear,
                 warming: survey.status().holds.warm_up || unreported,
                 designating,

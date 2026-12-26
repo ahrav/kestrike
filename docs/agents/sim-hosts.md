@@ -2090,12 +2090,12 @@ Prepare the host once, as root unless a step says otherwise:
    version of `.github/workflows/agent-checks.yml` at the checked-out
    revision, in a directory of the unit's `PATH`, such as
    `/usr/local/bin`. The worker's sanitizer names the frames of a report
-   through it, and `campaign fuzz` keys a crash or a timeout that left no
-   claim by its report's first named function outside the runtimes, as
+   through it, and `campaign fuzz` keys a crash, a timeout or a leak that
+   left no claim by its report's first named function outside the runtimes, as
    [the key table](../../crates/campaign-supervisor/README.md#findings)
    states. With no `llvm-symbolizer` on that path every frame is
-   unnamed, and each such failure keeps its kind key, `libfuzzer: crash`
-   or `libfuzzer: timeout`. `llvm-symbolizer --version` prints the
+   unnamed, and each such failure keeps its kind key, `libfuzzer: crash`,
+   `libfuzzer: timeout` or `libfuzzer: leak`. `llvm-symbolizer --version` prints the
    installed version.
 4. Install the unit and read back what systemd loaded:
 

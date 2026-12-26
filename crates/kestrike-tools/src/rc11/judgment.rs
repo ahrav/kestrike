@@ -515,6 +515,10 @@ pub(super) fn linked(path: &Path) -> Failure {
     ))
 }
 
+pub(super) fn over_pins(bound: String) -> Failure {
+    tool_failure(format!("pins.txt holds {bound}"))
+}
+
 fn exit_code(bytes: &[u8]) -> Result<Integer, String> {
     let text = decoded(bytes).map_err(|error| error.to_string())?;
     let stripped = crate::text::strip_str(&text);

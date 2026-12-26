@@ -14,7 +14,8 @@ pub(super) fn handoff(world: &World, at: u32, id: u8) -> Command {
 }
 
 pub(super) fn gate_with(hosts: u32, handoffs: u32) -> Gate {
-    let mut gate = Gate::new(Bounds::new(hosts, handoffs, 10, 10_000, 5_000, 100, 0).unwrap());
+    let mut gate =
+        Gate::new(Bounds::new(hosts, handoffs, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
     gate.rebuild([], [], None, 0).unwrap();
     gate
 }
@@ -163,7 +164,7 @@ fn a_stale_start_of_an_earlier_color_leaves_the_installed_wave() {
 #[test]
 fn a_handoff_waits_out_the_zone_holds_and_standing_halt_inputs() {
     type Spoil = fn(&mut World);
-    let cases: [(&str, Spoil, Reason); 6] = [
+    let cases: [(&str, Spoil, Reason); 7] = [
         (
             "warm-up",
             |world| world.inputs.warming = true,
@@ -174,6 +175,11 @@ fn a_handoff_waits_out_the_zone_holds_and_standing_halt_inputs() {
             "listings",
             |world| world.inputs.control_plane = false,
             Reason::ControlPlane,
+        ),
+        (
+            "the operator's hold",
+            |world| world.inputs.operator = true,
+            Reason::OperatorHold,
         ),
         ("hosts", |world| world.inputs.hosts = true, Reason::Hosts),
         (
@@ -1338,7 +1344,7 @@ pub(super) fn logged_transfer(world: &World, id: u8, at: u32) -> Action {
 /// reads no authorization, and a gate that holds one accepts no `Start`.
 fn two_resumed_rows(log: fn(&World) -> [Action; 2]) -> (World, Gate, [Action; 2]) {
     let mut world = World::new();
-    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
+    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
     let rows = log(&world);
     gate.rebuild([rows[0]], [], None, world.now_us).unwrap();
     if rows[0].release().is_some() {
@@ -2900,7 +2906,7 @@ pub(super) fn logged(world: &World, id: u8, at: u32) -> Action {
 
 /// Rebuilds `log` into a gate with caps of two, starts release 1's color A, and returns each row's deliverability.
 fn delivered(world: &mut World, log: Vec<Action>) -> Vec<Result<(), Reason>> {
-    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
+    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
     gate.rebuild(log.clone(), [], None, world.now_us).unwrap();
     let started = tick(&mut gate, world, vec![start(A, release(1, NEW))]);
     assert_eq!(started.decisions, [Decision::Accepted]);
@@ -3743,7 +3749,7 @@ fn a_rebuild_refuses_a_log_longer_than_one_row_per_zone_host() {
 #[test]
 fn a_host_between_its_shards_keeps_its_slot_against_the_other_host_of_its_color() {
     let mut world = World::new();
-    let mut gate = Gate::new(Bounds::new(1, 1, 10, 10_000, 5_000, 100, 1_000).unwrap());
+    let mut gate = Gate::new(Bounds::new(1, 1, 10, 10_000, 5_000, 100, 1_000, u64::MAX).unwrap());
     gate.rebuild([], [], None, 0).unwrap();
     let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     assert_eq!(admitted_pairs(&first), [(1, 1)]);
@@ -4243,7 +4249,7 @@ fn a_rebuild_refuses_one_release_toward_two_digests_a_second_owner_of_one_tenure
 #[test]
 fn a_start_of_another_release_forgets_the_verified_restarts_past_their_spacing_and_no_other_row() {
     let mut world = solo();
-    let mut gate = Gate::new(Bounds::new(1, 1, 10, 10_000, 5_000, 100, 1_000).unwrap());
+    let mut gate = Gate::new(Bounds::new(1, 1, 10, 10_000, 5_000, 100, 1_000, u64::MAX).unwrap());
     gate.rebuild([], [], None, 0).unwrap();
     let mut ids = Vec::new();
     let mut pending: Vec<Action> = Vec::new();
@@ -4823,7 +4829,7 @@ fn retried_behind(
     resumed_row: Action,
 ) -> (Gate, World, TickOutcome) {
     let mut world = world.clone();
-    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
+    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
     gate.rebuild(log.iter().copied(), [], None, world.now_us)
         .unwrap();
     world.later(1);
@@ -4941,7 +4947,7 @@ fn a_restored_retry_stands_as_the_canary_in_its_parent_s_place_wherever_the_log_
     ];
     for (log, expected) in cases {
         let mut world = world.clone();
-        let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
+        let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
         gate.rebuild(log, [], None, world.now_us).unwrap();
         world.later(1);
         let started = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
@@ -4955,7 +4961,8 @@ fn a_restored_retry_stands_as_the_canary_in_its_parent_s_place_wherever_the_log_
         );
         let mut earlier = gate;
         for succession in 1..=2 {
-            let mut heir = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
+            let mut heir =
+                Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
             let handed = earlier.handover();
             let rebuilt = heir.rebuild(earlier.logged(), [], handed, world.now_us);
             assert_eq!(rebuilt, Ok(()), "succession {succession} of {order:?}");
@@ -5527,7 +5534,7 @@ fn an_abandoned_first_action_takes_its_host_out_of_flight_until_its_report_shows
 #[test]
 fn the_spacing_bound_spaces_one_host_s_admissions_and_no_other_host_s() {
     let mut world = World::new();
-    let mut gate = Gate::new(Bounds::new(2, 1, 10, 10_000, 5_000, 100, 1_000).unwrap());
+    let mut gate = Gate::new(Bounds::new(2, 1, 10, 10_000, 5_000, 100, 1_000, u64::MAX).unwrap());
     gate.rebuild([], [], None, 0).unwrap();
     let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     assert_eq!(admitted_pairs(&first), [(1, 1)]);
@@ -5901,7 +5908,7 @@ fn a_reinstalled_release_proposes_a_retried_shard_at_its_new_tenure_once_its_ret
 
 /// A gate with both caps at one and a spacing bound of 1,000.
 fn spaced_gate() -> Gate {
-    let mut gate = Gate::new(Bounds::new(1, 1, 10, 10_000, 5_000, 100, 1_000).unwrap());
+    let mut gate = Gate::new(Bounds::new(1, 1, 10, 10_000, 5_000, 100, 1_000, u64::MAX).unwrap());
     gate.rebuild([], [], None, 0).unwrap();
     gate
 }
@@ -6332,7 +6339,8 @@ fn a_rebuild_refuses_an_accounted_row_logged_under_another_stamp_in_either_order
 /// its new tenure, read under a zone hold that the returned world has cleared.
 fn second_restart_between_basic_and_full_evidence(spacing_us: u64) -> (World, Gate) {
     let mut world = World::new();
-    let mut gate = Gate::new(Bounds::new(1, 1, 10, 10_000, 5_000, 100, spacing_us).unwrap());
+    let mut gate =
+        Gate::new(Bounds::new(1, 1, 10, 10_000, 5_000, 100, spacing_us, u64::MAX).unwrap());
     gate.rebuild([], [], None, 0).unwrap();
     let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     world.later(20 + spacing_us);
@@ -6971,7 +6979,7 @@ fn a_handoff_that_the_gate_holds_by_its_retry_alone_counts_as_one_receipt() {
 
 /// The result of rebuilding a new gate from the rows `gate` holds unreleased.
 fn rebuilds(gate: &Gate, world: &World) -> Result<(), RebuildError> {
-    let mut fresh = Gate::new(Bounds::new(2, 1, 10, 10_000, 5_000, 100, 0).unwrap());
+    let mut fresh = Gate::new(Bounds::new(2, 1, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
     fresh.rebuild(unreleased_rows(gate), [], None, world.now_us)
 }
 

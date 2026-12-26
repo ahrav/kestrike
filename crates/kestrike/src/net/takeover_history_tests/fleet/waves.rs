@@ -79,6 +79,7 @@ pub(crate) fn bounds(hosts: u8) -> Bounds {
         rounds(400),
         rounds(40),
         0,
+        u64::MAX,
     );
     bounds.expect("the wave's gate bounds")
 }
