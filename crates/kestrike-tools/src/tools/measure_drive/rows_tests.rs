@@ -12,7 +12,7 @@ use std::io::{self, Write};
 use super::samples::{Pair, Patches};
 use super::support_tests::{
     Asked, CONCURRENCY, Call, Case, Change, File, MEMBER, ORIGIN_US, POPULATION, RATE, Rig, Sample,
-    UNIX_US, WORKLOAD, content, drive, engine, owner,
+    Span, UNIX_US, WORKLOAD, content, drive, engine, owner,
 };
 use super::{Decision, Stop, TURN_US};
 use crate::measure::sha256;
@@ -367,7 +367,7 @@ fn a_closed_loop_offers_a_busy_request_again_and_counts_a_held_request_in_flight
 fn a_refused_steady_get_and_a_saturation_miss_are_rows_and_the_file_closes() {
     let case = Case::new();
     let mut reference = Rig::default();
-    case.closes(&mut reference);
+    let clean = case.closes(&mut reference);
     // The first steady request reads a loaded key, so its row is the phase's first.
     let first = case.steady[0].key;
     assert!(first < POPULATION, "the first steady request hits");
@@ -375,10 +375,15 @@ fn a_refused_steady_get_and_a_saturation_miss_are_rows_and_the_file_closes() {
     let refused_get = Rig::get(first, 0, Change::To(Decision::Refused));
     let missed_get = Rig::get(key, place, Change::To(Decision::Miss));
     let plants = [
-        (refused_get, "steady", 0, "get", "refused"),
-        (missed_get, "saturation", 1, "get", "miss"),
+        (refused_get, "steady", 0, case.steady[0], "refused"),
+        (missed_get, "saturation", 1, case.saturation[1], "miss"),
     ];
-    for (mut rig, phase, at, op, outcome) in plants {
+    // The rows of a phase by operation and key, in the file's order.
+    let named = |span: &Span| -> Vec<(String, u64)> {
+        let rows = span.rows.iter();
+        rows.map(|row| (row.op.clone(), row.key)).collect()
+    };
+    for (mut rig, phase, at, asked, outcome) in plants {
         let (file, ended) = case.run(&mut rig, drive);
         assert!(ended.is_ok(), "{phase}: {ended:?}");
         assert!(
@@ -388,9 +393,14 @@ fn a_refused_steady_get_and_a_saturation_miss_are_rows_and_the_file_closes() {
         );
         assert_eq!(rig.changed, 1, "{phase}: the decision reached the driver");
         assert_eq!(file.closed()[..3], counted(&file), "{phase}");
-        let row = &file.span(phase).rows[at];
-        let found = (row.op.as_str(), row.outcome.as_str(), row.compared);
-        assert_eq!(found, (op, outcome, None), "{}", row.line);
+        // The row of the request that ended otherwise holds its tape row's key and body size,
+        // as a row of a hit does, and no count of compared bytes.
+        holds(&file.span(phase).rows[at], &asked, "get", outcome);
+        // The fault adds no row and takes none: each phase holds the rows of a run with no
+        // fault, by operation and key, in their order.
+        for (span, clean) in file.spans.iter().zip(&clean.spans) {
+            assert_eq!(named(span), named(clean), "{phase}: phase {}", span.name);
+        }
         // The driver tries the request once and answers neither end with a fill: it asks the
         // client what a run with no fault asks, call for call.
         assert_eq!(rig.gets, reference.gets, "{phase}");

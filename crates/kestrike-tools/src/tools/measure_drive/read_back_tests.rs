@@ -45,6 +45,12 @@ fn every_acknowledged_steady_fill_is_read_back_once_and_the_closing_line_counts_
         (fills("acked"), fills("refused")),
         (acked.clone(), vec![refused])
     );
+    // The refused fill's row holds its tape row's body size and no count of compared bytes.
+    let mut rows = file.span("steady").rows.iter();
+    let row = rows.find(|row| row.op == "fill" && row.key == refused);
+    let row = row.expect("the refused fill has a row");
+    let sizes = (row.bytes, row.compared);
+    assert_eq!(sizes, (misses[1].body as u64, None), "{}", row.line);
     assert_eq!(
         read_backs(&rig, &file),
         acked,
@@ -102,10 +108,17 @@ fn a_miss_of_a_loaded_key_is_filled_and_read_back_for_each_fill_and_a_failed_fil
         .collect();
     let put = content(again.key, again.metadata + again.body);
     assert_eq!(puts, [put.clone(), put.clone(), put]);
-    // The failed fill is a row and no acknowledged fill.
+    // The failed fill is a row and no acknowledged fill, and holds its tape row's body size.
     let mut fills = file.span("steady").rows.iter();
     let fill = fills.find(|row| row.op == "fill" && row.key == failed);
-    assert_eq!(fill.expect("the failed fill has a row").outcome, "error");
+    let fill = fill.expect("the failed fill has a row");
+    let ended = (fill.outcome.as_str(), fill.bytes, fill.compared);
+    assert_eq!(
+        ended,
+        ("error", misses[2].body as u64, None),
+        "{}",
+        fill.line
+    );
     // One read-back for each acknowledged fill, in the tape's order of the fills: two of the
     // loaded key, and none of the key whose fill failed.
     let mut planted = 0;
