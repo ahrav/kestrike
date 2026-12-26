@@ -3018,15 +3018,15 @@ fn every_cluster_candidate_names_its_operation() {
 /// carries an earlier turn's result. The misses and refused GETs the
 /// coverage event counts equal the missing and refused results the turns
 /// record, and its hits and publications are among the complete reads and
-/// published uploads. Roots 1 and 2 record GETs refused under pressure or
-/// failed and failed uploads, so those results occur in the cluster world.
+/// published uploads. Root 47 records a GET refused under pressure and
+/// failed GETs; root 1 records a failed upload.
 #[test]
 fn cluster_turns_record_the_results_their_reads_and_outcomes_collected() {
     let seen = cluster_observations("cluster-broad", 5);
     assert!(seen[1] > 0 && seen[6] > 0, "{seen:?}");
-    let refused = cluster_observations("cluster-broad", 1);
+    let refused = cluster_observations("cluster-broad", 47);
     assert!(refused[3] > 0 && refused[4] > 0, "{refused:?}");
-    let failed = cluster_observations("cluster-broad", 2);
+    let failed = cluster_observations("cluster-broad", 1);
     assert!(failed[7] > 0, "{failed:?}");
 }
 

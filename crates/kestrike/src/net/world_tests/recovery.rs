@@ -56,6 +56,7 @@ use crate::sim::choice::{Admission, CANDIDATE_LEN, Candidate, ChoiceError, Choos
 use crate::sim::cut::{Boundary, Child, Class, Cut};
 use crate::sim::ledger::{Activation, Checked, Entry, Evidence, event};
 use crate::sim::recovery::{Record, Recovery};
+use crate::sim::round::{Act, Actor, push_each, round};
 use crate::sim::trace::Event;
 use crate::sim::turn::{Hook, Limits, Report, World, run_hooked};
 use crate::storage::device::sim::{Capture, Fault};
@@ -67,6 +68,7 @@ use super::super::link::LinkLimits;
 use super::super::observe::{Lenses, Tables, tables};
 use super::super::owner_tests::{key, payload};
 use super::super::put_tests::Scene;
+use super::super::requests::RequestId;
 use super::super::restart::{Disposition, Fresh, Lifecycle, Manifest, Run, restart_scene_with};
 
 /// The turn controller's site.
@@ -108,6 +110,83 @@ pub(crate) fn recovered_answer(outcome: Option<Outcome>, bytes: &[u8]) -> Option
         Some(Outcome::Incomplete(_)) if !bytes.is_empty() => Some(Judged::Hit),
         Some(Outcome::Missing) if bytes.is_empty() => Some(Judged::Missing),
         _ => None,
+    }
+}
+
+const READER: usize = 1;
+
+const ROUND_US: u64 = 100;
+
+const LOOKUP_ROUNDS: u64 = 4_000;
+
+const LOOKUP_WAIT_US: u64 = 30_000_000;
+
+#[derive(Default)]
+struct Looked {
+    keys: usize,
+    unanswered: bool,
+    refused_at: Option<u64>,
+    undecided: Vec<RequestId>,
+}
+
+enum Read {
+    Decided(Outcome, Vec<u8>),
+    Undecided(RequestId, Vec<u8>),
+    Refused,
+}
+
+fn round_of(scene: &mut Scene<'_, '_>) {
+    let turn = scene.turn;
+    let now = turn * ROUND_US;
+    {
+        let nets = &scene.nets;
+        let mut advances: Vec<_> = nets
+            .iter()
+            .map(|net| move || net.borrow_mut().advance(turn))
+            .collect();
+        let client = &mut scene.clients[READER];
+        let mut client_poll = || {
+            let _ = client.poll(now);
+        };
+        let control = &scene.control;
+        let mut tick = || control.tick(64);
+        let owner = &mut scene.owner;
+        let mut owner_poll = || owner.poll(now);
+        let mut acts = Vec::new();
+        push_each(&mut acts, Actor::Link, &mut advances);
+        acts.push(Act::new(Actor::Client(READER as u16), &mut client_poll));
+        acts.push(Act::new(Actor::Disk(0), &mut tick));
+        acts.push(Act::new(Actor::Owner(0), &mut owner_poll));
+        round(&mut acts);
+    }
+    scene.turn += 1;
+    if let Some(audit) = &scene.audit {
+        audit(&scene.owner);
+    }
+}
+
+fn read_key(scene: &mut Scene<'_, '_>, name: u8) -> Read {
+    let now = scene.turn * ROUND_US;
+    let issued = scene.clients[READER].get(key(name), 0, 1 << 20, now, LOOKUP_WAIT_US);
+    let Ok(id) = issued else {
+        return Read::Refused;
+    };
+    let mut bytes = Vec::new();
+    for _ in 0..LOOKUP_ROUNDS {
+        round_of(scene);
+        while let Some(fragment) = scene.clients[READER].take(id) {
+            bytes.extend_from_slice(fragment.bytes());
+        }
+        if scene.clients[READER].outcome(id).is_some() {
+            break;
+        }
+    }
+    match scene.clients[READER].outcome(id) {
+        Some(outcome) => {
+            assert!(scene.clients[READER].retire(id));
+            Read::Decided(outcome, bytes)
+        }
+        None => Read::Undecided(id, bytes),
     }
 }
 
@@ -235,6 +314,7 @@ struct Recovering<'r, 's, 'm> {
     /// The oracle rows of the cut under check: its Restart, once the
     /// relaunch recorded it, then its recovered lookups.
     rows: Option<Script>,
+    looked: Looked,
     /// The workload's keys and the bytes each fill writes.
     keys: &'static [u8],
     object: usize,
@@ -521,17 +601,37 @@ impl<'s, 'm> Recovering<'_, 's, 'm> {
     /// The Lookup turn: reads every workload key from the relaunched owner
     /// and judges each answer as a recovered lookup after the restart; the
     /// turn's outcome is the hits it saw.
+    ///
+    /// After a refusal below the timeout, the next call retries the same key.
     fn lookup(&mut self) -> u64 {
         let (index, _) = self.target().expect("a planned cut");
         let mut rows = self.rows.take().expect("the relaunch recorded its Restart");
-        let mut hits = 0;
-        let mut answered = true;
-        for &name in self.keys {
-            if !answered {
-                break;
-            }
+        let mut seen = 0;
+        while let Some(&name) = self.keys.get(self.looked.keys) {
             let scene = self.scene.as_mut().expect("a living scene");
-            let (outcome, bytes) = scene.read(1, name, 0);
+            self.looked
+                .undecided
+                .retain(|&id| !scene.clients[READER].retire(id));
+            let (outcome, bytes) = match read_key(scene, name) {
+                Read::Decided(outcome, bytes) => (Some(outcome), bytes),
+                Read::Undecided(id, bytes) => {
+                    self.looked.undecided.push(id);
+                    (None, bytes)
+                }
+                Read::Refused => {
+                    let since = *self.looked.refused_at.get_or_insert(scene.turn);
+                    for _ in 0..LOOKUP_ROUNDS {
+                        round_of(scene);
+                    }
+                    if (scene.turn - since) * ROUND_US < LOOKUP_WAIT_US {
+                        self.rows = Some(rows);
+                        return seen;
+                    }
+                    (None, Vec::new())
+                }
+            };
+            self.looked.refused_at = None;
+            self.looked.keys += 1;
             let outcome = if self.plant == Plant::Revived {
                 Some(Outcome::Complete)
             } else {
@@ -543,12 +643,14 @@ impl<'s, 'm> Recovering<'_, 's, 'm> {
             });
             match judged {
                 Some((judged, label)) => {
-                    hits += u64::from(judged == Judged::Hit);
+                    seen += u64::from(judged == Judged::Hit);
                     rows.recovered_lookup(HYPOTHESIS, KeyId(name), judged, label);
                 }
-                None => answered = false,
+                None => self.looked.unanswered = true,
             }
         }
+        let answered = !std::mem::take(&mut self.looked).unanswered;
+        let hits = seen;
         let verdict = check(&rows.finish());
         let passed = answered && verdict.satisfies(&[Obligation::Restart]);
         self.restarted |= passed;
@@ -815,6 +917,7 @@ pub(super) fn run_planted(
                 skipped: false,
                 broken: None,
                 rows: None,
+                looked: Looked::default(),
                 keys: &KEYS[..recovery.workload().0],
                 object: object(recovery.workload().1),
                 plant,
