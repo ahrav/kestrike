@@ -235,7 +235,7 @@ status), in either case built from the same process's recovery status for this v
   list holds.
 - **Retry or reconcile:** read again on the next tick; states are recomputed every tick.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the alarm's series and time where an alarm fired, the time as the Action holds it; the list of rows of class `Blocked`, or below
+- **Evidence:** the alarm's series and time where an alarm fired; the list of rows of class `Blocked`, or below
   format 4 of the three states of that class, with its
   document's `format`, `zone`, `tick` and `observed_at_us`, and that document's whole seconds with their time in
   UTC; where an alarm fired, the alarm's whole seconds with their time in UTC and the source they were read

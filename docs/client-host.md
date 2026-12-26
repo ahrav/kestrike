@@ -120,9 +120,9 @@ same way. None of these
 contains the device. As it parks, the client makes at most one attempt at a
 line that ends `custody stays held until the host is contained`, so a
 journal without that line shows nothing. The same attempt writes a second
-line: `kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends
-this custody, and none of them proves the device contained`. A parked client
-ignores SIGINT, SIGHUP and SIGQUIT, so the terminal's interrupt, hangup and
+line:
+`kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained`.
+A parked client ignores SIGINT, SIGHUP and SIGQUIT, so the terminal's interrupt, hangup and
 quit end no park, and neither does SIGTERM, which its guard holds.
 
 A client's stop is unresolved where it parked, where its process is gone
