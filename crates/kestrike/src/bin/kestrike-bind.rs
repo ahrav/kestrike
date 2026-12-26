@@ -1255,17 +1255,18 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
             "where a mount covers /sys/module or the mount table cannot be read, run the release \
              in the host's own mount namespace; where the record's wc.modules line names no \
              vfio_pci, change no module and escalate with this output to the owner of the host's \
-             bindings; otherwise first have each other binding of this host whose release \
-             passes under the loaded modules released by its owner, once its dataplane has \
-             stopped, then load the modules that manifest approves from \
-             the approving deployment's files, whose SHA-256 and srcversion match their lines, \
-             each in place of a loaded one of another srcversion, unload every other of vfio, \
-             vfio_pci_core and vfio_pci, and run this release again with the same --state-dir \
-             and --other-state-dir arguments, with every other bind, release and client start \
-             kept off the directory until it takes its lock; where such a binding cannot be released, as where \
-             its dataplane runs, or the modules cannot be returned to the ones that manifest \
-             approves, escalate with this output to the owner of the host's bindings; in each \
-             case leave the record {} in place",
+             bindings; otherwise first have every other binding of this host released by its \
+             owner, once its dataplane has stopped, and keep every bind and client start off \
+             this host until the modules that manifest approves stand, then load those modules \
+             from the approving deployment's files, whose SHA-256 and srcversion match their \
+             lines, each in place of a loaded one of another srcversion, unload every other of \
+             vfio, vfio_pci_core and vfio_pci, and run this release again with the same \
+             --state-dir and --other-state-dir arguments, with every other bind, release and \
+             client start kept off the directory until it takes its lock; where another binding \
+             cannot be released, as where its dataplane runs or its own release refuses, where \
+             that hold cannot be kept, or where the modules cannot be returned to the ones that \
+             manifest approves, escalate with this output to the owner of the host's bindings; \
+             in each case leave the record {} in place",
             arguments.record()
         ),
     };
@@ -2705,10 +2706,10 @@ mod tests {
             &[
                 "where a mount covers /sys/module or the mount table cannot be read, run the release in the host's own mount namespace",
                 "where the record's wc.modules line names no vfio_pci, change no module and escalate with this output to the owner of the host's bindings",
-                "otherwise first have each other binding of this host whose release passes under the loaded modules released by its owner, once its dataplane has stopped, then load the modules that manifest approves",
+                "otherwise first have every other binding of this host released by its owner, once its dataplane has stopped, and keep every bind and client start off this host until the modules that manifest approves stand, then load those modules from the approving deployment's files",
                 "each in place of a loaded one of another srcversion",
                 "run this release again with the same --state-dir and --other-state-dir arguments, with every other bind, release and client start kept off the directory until it takes its lock",
-                "where such a binding cannot be released, as where its dataplane runs, or the modules cannot be returned to the ones that manifest approves, escalate",
+                "where another binding cannot be released, as where its dataplane runs or its own release refuses, where that hold cannot be kept, or where the modules cannot be returned to the ones that manifest approves, escalate",
                 "leave the record /run/kb/mappings in place",
             ],
         );
@@ -2721,7 +2722,7 @@ mod tests {
             "the record's entry is read ahead of an unload: {recorded:#?}"
         );
         assert!(
-            at("first have each other binding") < at("then load the modules"),
+            at("first have every other binding") < at("then load those modules"),
             "the other bindings stand ahead of a module change: {recorded:#?}"
         );
     }
