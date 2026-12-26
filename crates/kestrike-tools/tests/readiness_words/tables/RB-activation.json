@@ -62,7 +62,7 @@
           "its caller runs it under the shard-provisioning principal, which cannot read one, so no proof from the records can stand inside it",
           "it relies on its caller to name a newly provisioned volume (ONE-TENURE-PER-VOLUME)",
           "Where the change gives it a caller, confirm in the change that the caller names active only a volume that its own flow provisioned.",
-          "`provision` and `record_attach`, the other two writes that take no gate, write a volume's own record and name no shard."]},
+          "`provision` and `record_attach`, the other two of the reconciler's six writes that take no gate, write a volume's own record and name no shard."]},
   {"case": "a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_shards",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "8"}, {"after": "**Expected invariant:**"}, {"before": "- **Timeout:**"}],
