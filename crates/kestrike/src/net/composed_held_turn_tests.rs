@@ -8,7 +8,9 @@
 //! deadline that lies earlier than the client's by the hold, a resent GET tightens its request's deadline by
 //! as much, and the next turn, whose time follows the hold, ends the request `TimedOut` where the wait left is
 //! shorter than the hold. So the owner's turn ends behind a reclaim that restarted the device, and its next
-//! turn takes what the device received, at a time read behind the hold.
+//! turn takes what the device received, at a time read behind the hold. A turn ends so only where the turn
+//! before it did not: the second such turn in a row goes on at the time its caller read, so a port that
+//! announces a reset at every service leaves the owner every second turn for its stages.
 //!
 //! The mock port's recovery takes no time and keeps the frames it was handed, so each history lays the hold
 //! ahead of the owner's turn: the client lives through the hold with the owner taking no turn and every
