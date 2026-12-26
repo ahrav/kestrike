@@ -39,7 +39,9 @@
 //!    the incarnation `N` and the label `LABEL` of the volume's last end.
 //! 7. A SIGTERM sets the stop flag. A tenure ends on it stopped, through its teardown, and a park ends on it
 //!    stopped: status 0. A bring-up ends on it held, status 4: the library withdraws a bring-up's storage on
-//!    a stop request, and a withdrawn bring-up ends held and is settled through its fallback.
+//!    a stop request, and a withdrawn bring-up ends held and is settled through its fallback. Where that
+//!    fallback parks the end, a warm bring-up at the bound of held warm ends, the park ends on the standing
+//!    request stopped, ahead of its first role read: status 0.
 //! 8. Behind an end that left no device in reach of memory the mark the start laid is lifted, or the run's
 //!    last line names the lift's refusal, both handoffs are drained, and the status names the end.
 //!

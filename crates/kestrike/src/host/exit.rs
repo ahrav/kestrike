@@ -166,7 +166,8 @@ pub enum Rerun {
     Unactivated,
 }
 
-/// The check that refused a sequence, for [`Exit::Refused`].
+/// What parked an incarnation, for [`Exit::Refused`]: the check that refused its sequence, or the bound that
+/// parked its warm bring-up behind a sequence that completed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     Restart(restart::Check),
@@ -175,9 +176,7 @@ pub enum Refusal {
     /// `incarnation::begin` builds it with `SingleReachCheck::Reach` where it refuses a record of another reach
     /// than its reserving fencer serves, ahead of every sequence.
     SingleReach(single_reach::SingleReachCheck),
-    /// A warm bring-up ended short of `Live` at the tenure `(g, owner, E)` this names, held or unwound, with the
-    /// shard record still naming the checkpoint, and that record counts `fallback::HELD_WARM_ENDS` attempts or
-    /// more past its manifest (`fallback::fall_back`, HELD-WARM-PARK). The park spends no further epoch and no
-    /// further fence of a coverage page on a load that ends the same way at every start.
+    /// The tenure `(g, owner, E)` of a warm bring-up that ended short of `Live` at the bound of held warm ends
+    /// (HELD-WARM-PARK in `fallback`, which states when `fallback::fall_back` builds it).
     WarmLoad(Target),
 }

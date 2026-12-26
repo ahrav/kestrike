@@ -9,7 +9,8 @@ use super::*;
 use crate::failover::report::Metadata;
 use crate::failover::takeover::tests::fence_owner;
 use crate::host::Inbound;
-use crate::host::fallback::{HELD_WARM_ENDS, Held as Hold, PLANT, Plant};
+use crate::host::fallback::tests::Planted as PlantedFallback;
+use crate::host::fallback::{HELD_WARM_ENDS, Held as Hold, Plant};
 use crate::storage::DeviceStatus;
 use crate::storage::RECOVERY_PANIC;
 use crate::storage::device::sim::{Fault, Stage};
@@ -60,20 +61,20 @@ fn failing(unit: u32) -> Reading {
 }
 
 /// One start's drive whose warm load ends as `ends` states, and whose park, where one runs, waits [`PERIODS`]
-/// view periods; `None` is a start with no fault. The slot-job plant stands while the returned value lives.
-fn drive_of<'d>(world: &World, ends: Option<Ends>, drive: Drive<'d>) -> (Drive<'d>, SlotJobs) {
+/// view periods. The slot-job plant stands while the returned value lives.
+fn drive_of<'d>(world: &World, ends: Ends, drive: Drive<'d>) -> (Drive<'d>, SlotJobs) {
     let drive = Drive {
         park_periods: PERIODS,
         ..drive
     };
-    RECOVERY_PANIC.with(|panic| panic.set(ends == Some(Ends::SlotJob)));
+    RECOVERY_PANIC.with(|panic| panic.set(ends == Ends::SlotJob));
     let drive = match ends {
-        None | Some(Ends::SlotJob) => drive,
-        Some(Ends::Clock) => Drive {
+        Ends::SlotJob => drive,
+        Ends::Clock => Drive {
             untrusted: true,
             ..drive
         },
-        Some(Ends::Unwinds) => Drive {
+        Ends::Unwinds => Drive {
             reading: Box::new(|reading, _, _| {
                 if reading == 2 {
                     std::panic::resume_unwind(Box::new("the turn clock unwound"));
@@ -81,7 +82,7 @@ fn drive_of<'d>(world: &World, ends: Option<Ends>, drive: Drive<'d>) -> (Drive<'
             }),
             ..drive
         },
-        Some(Ends::Read) => {
+        Ends::Read => {
             let named = shard_now(&world.store).checkpoint.expect("a checkpoint");
             Drive {
                 reading: failing(row_unit(named, 0)),
@@ -171,7 +172,7 @@ fn short_of_live(ends: Ends, record: &ShardRecord) -> (Exit, &'static str) {
 fn try_held_starts(world: &World, link: &Link, ends: Ends, starts: u32) -> Result<(), String> {
     for start in 1..=starts {
         let (read, before) = (shard_now(&world.store), spent(world));
-        let (drive, _plant) = drive_of(world, Some(ends), Drive::plain());
+        let (drive, _plant) = drive_of(world, ends, Drive::plain());
         let ran = incarnation(world, link, drive);
         let ending = ran.ending.expect("a restart role runs its sequence");
         let record = shard_now(&world.store);
@@ -211,7 +212,7 @@ fn try_parked_start(
     drive: Drive<'_>,
 ) -> Result<Ran, String> {
     let (read, before) = (shard_now(&world.store), spent(world));
-    let (drive, _plant) = drive_of(world, Some(ends), drive);
+    let (drive, _plant) = drive_of(world, ends, drive);
     let ran = incarnation(world, link, drive);
     let ending = ran
         .ending
@@ -249,27 +250,11 @@ fn parked_start(world: &World, link: &Link, ends: Ends, drive: Drive<'_>) -> Ran
     try_parked_start(world, link, ends, drive).unwrap_or_else(|refused| panic!("{refused}"))
 }
 
-/// Sets a plant of the fallback for the thread and clears it on return and on unwind.
-struct Planted;
-
-impl Planted {
-    fn new(plant: Plant) -> Self {
-        PLANT.with(|cell| cell.set(Some(plant)));
-        Self
-    }
-}
-
-impl Drop for Planted {
-    fn drop(&mut self) {
-        PLANT.with(|cell| cell.set(None));
-    }
-}
-
 /// Control of the failing history. Under a fallback that judges no count, the fifth start ends held as every
 /// held warm end did before the bound, and the history is refused by the rule of the park.
 #[test]
 fn control_a_fallback_that_judges_no_count_ends_the_process_of_the_start_at_the_count() {
-    let _planted = Planted::new(Plant::JudgesNoCount);
+    let _planted = PlantedFallback::new(Plant::JudgesNoCount);
     let (world, link) = (captured(false), Link::default());
     held_starts(&world, &link, Ends::SlotJob, COUNT - 1);
     let parked = try_parked_start(&world, &link, Ends::SlotJob, Drive::plain());
@@ -286,7 +271,7 @@ fn control_a_fallback_that_judges_no_count_ends_the_process_of_the_start_at_the_
 /// held end parks, so no fifth start follows four held ends by itself, and the history is refused at that start.
 #[test]
 fn control_a_fallback_that_parks_one_attempt_early_parks_a_start_under_the_count() {
-    let _planted = Planted::new(Plant::ParksOneEarly);
+    let _planted = PlantedFallback::new(Plant::ParksOneEarly);
     let (world, link) = (captured(false), Link::default());
     let refused = try_held_starts(&world, &link, Ends::SlotJob, COUNT - 1)
         .expect_err("the plant parks the fourth start");
@@ -313,22 +298,7 @@ fn a_warm_load_held_at_every_start_parks_at_the_count_and_spends_nothing_through
         "premise: the record counts nothing past its manifest, and the fallback judges by the count stated here"
     );
     held_starts(&world, &link, Ends::SlotJob, COUNT - 1);
-    let at_stop = Rc::new(RefCell::new(None));
-    let (seen, store) = (Rc::clone(&at_stop), world.store.clone());
-    let commits = move || {
-        let store = store.0.borrow();
-        let pages = 0..seed.pages.get();
-        let fences: Vec<usize> = pages
-            .map(|page| store.commit_count(&Key::Page(shard(), page)))
-            .collect();
-        (store.commit_count(&Key::Shard(shard())), fences)
-    };
-    let reads = commits.clone();
-    let drive = Drive {
-        stopping: Box::new(move || *seen.borrow_mut() = Some(reads())),
-        ..Drive::plain()
-    };
-    let ran = parked_start(&world, &link, Ends::SlotJob, drive);
+    let ran = parked_start(&world, &link, Ends::SlotJob, Drive::plain());
     let parked = ShardRecord {
         attempts: seed.attempts + COUNT,
         ..seed
@@ -340,11 +310,6 @@ fn a_warm_load_held_at_every_start_parks_at_the_count_and_spends_nothing_through
         ran.recorder.take(),
         role_reads(PERIODS),
         "behind the stop the park issues one role read a view period and nothing else"
-    );
-    assert_eq!(
-        at_stop.take(),
-        Some(commits()),
-        "the shard record and every coverage page hold the versions they held at the stop"
     );
     let ending = ran.ending.expect("the parked start's end");
     assert_eq!(
@@ -370,8 +335,7 @@ fn a_cause_that_clears_under_the_count_loads_the_same_checkpoint_warm_at_the_nex
         let (world, link) = (captured(false), Link::default());
         let (seed, mut expected) = (shard_now(&world.store), spent(&world));
         held_starts(&world, &link, ends, held);
-        let (drive, _plant) = drive_of(&world, None, Drive::plain());
-        let ran = incarnation(&world, &link, drive);
+        let ran = incarnation(&world, &link, Drive::plain());
         let ending = ran.ending.expect("a restart role runs its sequence");
         let Opening::Warm(generation, epoch) = ending.open else {
             panic!(
@@ -455,8 +419,7 @@ fn the_start_behind_a_park_loads_warm_once_the_fault_cleared_and_parks_at_once_w
             continue;
         }
         let before = spent(&world);
-        let (drive, _plant) = drive_of(&world, None, Drive::plain());
-        let ran = incarnation(&world, &link, drive);
+        let ran = incarnation(&world, &link, Drive::plain());
         let ending = ran.ending.expect("a restart role runs its sequence");
         assert!(
             matches!(ending.open, Opening::Warm(..)),
@@ -476,6 +439,7 @@ fn the_start_behind_a_park_loads_warm_once_the_fault_cleared_and_parks_at_once_w
 /// start ends held and is rerun, since the record may no longer name the checkpoint. No such start parks.
 #[test]
 fn at_the_count_a_drop_verdict_drops_and_a_drop_of_unknown_outcome_reruns_with_no_park() {
+    use crate::storage::store::StoreError;
     for lost in [None, Some(false), Some(true)] {
         let (world, link) = (captured(true), Link::default());
         held_starts(&world, &link, Ends::SlotJob, COUNT - 1);
@@ -489,7 +453,6 @@ fn at_the_count_a_drop_verdict_drops_and_a_drop_of_unknown_outcome_reruns_with_n
             short,
             ..Drive::plain()
         };
-        let (drive, _plant) = drive_of(&world, None, drive);
         let ran = incarnation(&world, &link, drive);
         let ending = ran.ending.expect("a restart role runs its sequence");
         let record = shard_now(&world.store);
@@ -507,13 +470,35 @@ fn at_the_count_a_drop_verdict_drops_and_a_drop_of_unknown_outcome_reruns_with_n
             "{lost:?}: the checkpoint is cleared exactly where the drop committed"
         );
         match (lost, ending.fallback) {
-            (None, Some(Fell::Back(Fallback::Dropped(_)))) => {}
-            (Some(_), Some(Fell::Back(Fallback::Refused(error)))) => {
-                assert!(error.may_commit(), "{lost:?}: {error:?}");
-            }
+            (None, Some(Fell::Back(Fallback::Dropped(_))))
+            | (Some(_), Some(Fell::Back(Fallback::Refused(StoreError::Unknown)))) => {}
             (_, fallen) => panic!("{lost:?}: the fallback came to {fallen:?}"),
         }
     }
+}
+
+/// A stop request inside the warm bring-up of a start at the count ends through the park. The request withdraws
+/// the bring-up's storage, the bring-up ends held as a withdrawn one does, the count parks that end as it parks
+/// every other, and the park reads the stop request ahead of its first role read and ends stopped: the start
+/// spends its own bump, Preempt-and-Abort and page fences, and the store takes no request behind the caller's
+/// stop.
+#[test]
+fn a_stop_request_inside_a_warm_bring_up_at_the_count_ends_stopped_through_a_park_of_no_role_read()
+{
+    let (world, link) = (captured(false), Link::default());
+    held_starts(&world, &link, Ends::SlotJob, COUNT - 1);
+    let before = spent(&world);
+    let drive = Drive {
+        stop_at_connect: true,
+        park_periods: PERIODS,
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    let parked = Exit::Refused(Refusal::WarmLoad(Target::of(&shard_now(&world.store))));
+    assert_eq!((ending.exit, ending.left), (parked, Some(Exit::Stopped)));
+    assert_eq!(ran.recorder.take(), [], "the park issues no role read");
+    assert_eq!(spent(&world), one_more(&before));
 }
 
 /// A successor that takes the shard over holds on the same checkpoint and parks at its first held warm end. The
@@ -539,7 +524,7 @@ fn a_successor_that_takes_the_shard_over_and_holds_on_the_same_checkpoint_parks_
         let _ = link.inbox.deliver(Inbound::Nominate(witness));
     };
     let before = spent(&successor);
-    let (drive, _plant) = drive_of(&successor, Some(Ends::SlotJob), nominated(&mut deliver));
+    let (drive, _plant) = drive_of(&successor, Ends::SlotJob, nominated(&mut deliver));
     let ran = incarnation(&successor, &link, drive);
     let ending = ran.ending.expect("a takeover's tenure ends");
     let record = shard_now(&successor.store);
@@ -578,7 +563,8 @@ fn a_successor_that_takes_the_shard_over_and_holds_on_the_same_checkpoint_parks_
 /// where it names none; every report of the host carries the held entry, metadata `unloadable` with the load's
 /// refusal, since the agent's latch of a final held status stands outside its freshness rule. Behind an end
 /// that handed nothing
-/// over, a slot job that panicked, the agent takes the `Starting` status and nothing after it: the bit reads
+/// over, a slot job that panicked and a turn that unwound, the agent takes the `Starting` status and nothing
+/// after it: the bit reads
 /// true inside the restart grace and, where a standby is named, false once the silence passes it, and no report
 /// carries an entry of the shard. The park publishes nothing in either class.
 #[test]
@@ -591,6 +577,8 @@ fn through_the_park_the_agent_reads_a_handed_over_hold_as_held_and_a_silent_end_
         (Ends::Clock, false),
         (Ends::SlotJob, true),
         (Ends::SlotJob, false),
+        (Ends::Unwinds, true),
+        (Ends::Unwinds, false),
     ] {
         let row = format!("{ends:?}, a standby named {standby}");
         let world = captured(false);

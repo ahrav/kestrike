@@ -67,8 +67,9 @@
 //!   (ONE-EXIT). The fallback also decides the park of a warm bring-up at the bound of held warm ends
 //!   (HELD-WARM-PARK in [`fallback`](super::fallback)): the exit [`settle`] returns then parks in the restart
 //!   role, behind the caller's stop, and that park publishes nothing, so the agent keeps the last status the
-//!   incarnation gave it: the held final status where the bring-up handed one over, and `Starting` where it
-//!   handed none, for a load that ended with no refusal to report and for a turn that unwound.
+//!   cell took of the incarnation: the held final status where the bring-up or [`settle`] handed one over, and
+//!   `Starting` where neither did, for a load that ended with no refusal to report, for a turn that unwound,
+//!   and for a hand-over the cell refused on every try, whose status waits unpublished for the park's end.
 //! - FOUR-BUILDERS: serving duties come from [`Duties::over`], which [`Duties::new`] wraps, and from the in-place
 //!   form of each of the builders `capturing`, `rolling`, `requesting` and `linked` whose inputs the caller gave
 //!   (`set_capturing`, `set_rolling`, `set_requesting` and `set_linked`, which the by-value builders wrap). A
@@ -198,9 +199,11 @@ pub struct Announce<'l> {
     /// publishes are [`stand_by`]'s and carry none. A parked status carries the
     /// label of this run's own exit in its place. A final status of an end ahead of serving carries the label of
     /// the exit it was handed over under: `Held` for a held status, and the exit's own for the three ends
-    /// of EARLY-END in [`recover`](mod@super::recover). That is the label of this run's exit but where the custody's
-    /// release behind a hand-over of the bring-up unwinds: that release ends the run [`Rerun::Unwound`] behind
-    /// the hand-over ([`settle`]).
+    /// of EARLY-END in [`recover`](mod@super::recover). That is the label of this run's exit but in two cases.
+    /// Where the custody's
+    /// release behind a hand-over of the bring-up unwinds, that release ends the run [`Rerun::Unwound`] behind
+    /// the hand-over ([`settle`]). Where the fallback parks a warm bring-up at the bound of held warm ends, the
+    /// held status handed over ahead of it carries `Held` and the run's exit is the park's.
     pub ended: Option<Label>,
     /// The tries of the `Starting` publication and of each hand-over of a final status.
     pub tries: NonZeroU32,
@@ -892,8 +895,8 @@ where
     S: Store,
     L: WatermarkLog,
 {
-    // A bring-up whose own turn unwound names no open reason: its cause is its exit, whatever the volume's
-    // metadata reads at the unwind.
+    // A bring-up whose own turn unwound names no open reason: its cause is that unwinding, whatever the
+    // volume's metadata reads at the unwind and whatever exit the fallback leaves.
     let unwound = matches!(unbrought.exit, Exit::Rerun(Rerun::Unwound));
     let fallen = contain(|| fall_back(gate, &mut unbrought, client, refused, recovery));
     if fallen.is_err() {

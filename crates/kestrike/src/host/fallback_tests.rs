@@ -130,10 +130,10 @@ fn the_decision_drops_exactly_when_every_condition_holds() {
     );
 }
 
-pub(super) struct Planted;
+pub(crate) struct Planted;
 
 impl Planted {
-    pub(super) fn new(plant: Plant) -> Self {
+    pub(crate) fn new(plant: Plant) -> Self {
         PLANT.with(|cell| cell.set(Some(plant)));
         Self
     }

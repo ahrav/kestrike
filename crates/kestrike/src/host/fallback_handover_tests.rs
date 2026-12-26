@@ -775,13 +775,17 @@ fn a_second_call_behind_a_log_write_that_unwound_releases_no_status_for_the_clea
 /// recovery clock, is settled under each hold the fallback can store, over a record one attempt under the count
 /// and over a record at it. The fixtures' record stands three attempts past the tenure of its checkpoint and
 /// the restart's bump adds the fourth; a record raised by one beforehand stands at five. The fallback returns the
-/// stored hold in every row, and the exit parks exactly at the count, at the tenure of the bring-up. A decision
-/// that parked for some holds alone, or that chose its count by the verdict, fails a row.
+/// stored hold in every row, and the exit parks exactly at the count, at the tenure of the bring-up. The last
+/// pair of rows stores a verdict of drop for a load that was given no checkpoint: the drop's writer refuses
+/// ahead of every request, which leaves the checkpoint named for certain, so the count judges that end as it
+/// judges a hold. A decision that parked for some holds alone, that chose its count by the verdict, or that
+/// reran every refused drop fails a row.
 #[test]
 fn every_stored_hold_parks_at_the_count_and_none_one_attempt_under_it() {
-    use crate::failover::retire::Target;
+    use crate::failover::retire::{Stale, Target};
     use crate::failover::takeover::tests::rewrite;
     use crate::host::{Exit, Refusal};
+    use crate::storage::store::StoreError;
     assert_eq!(HELD_WARM_ENDS, 5, "the count the rows are worked for");
     let gate = HostGate::qualified();
     let holds = [
@@ -794,7 +798,9 @@ fn every_stored_hold_parks_at_the_count_and_none_one_attempt_under_it() {
         Held::Root,
         Held::Spent,
     ];
-    for held in holds {
+    let held = holds.map(|held| (Verdict::Hold(held), Fallback::Held(held)));
+    let stale = Fallback::Refused(StoreError::Stale(Stale::Target));
+    for (verdict, expected) in held.into_iter().chain([(Verdict::Drop, stale)]) {
         for past in [4, 5] {
             let (store, media) = warm_volume();
             let registry = own_holds();
@@ -809,10 +815,8 @@ fn every_stored_hold_parks_at_the_count_and_none_one_attempt_under_it() {
                     panic!("the load reached Live under an untrusted clock");
                 };
                 let decided = unbrought.decided().expect("the bring-up's verdict");
-                unbrought.decide(Decided {
-                    verdict: Verdict::Hold(held),
-                    ..decided
-                });
+                unbrought.decide(Decided { verdict, ..decided });
+                let given = given.filter(|_| verdict != Verdict::Drop);
                 let fallen = fall_back(
                     &gate,
                     unbrought,
@@ -824,12 +828,77 @@ fn every_stored_hold_parks_at_the_count_and_none_one_attempt_under_it() {
                 (fallen, unbrought.exit.clone(), Target::of(named))
             });
             let (fallen, exit, target) = settled;
-            let row = format!("{held:?}, {past} attempts past the manifest");
-            assert_eq!(fallen, Fallback::Held(held), "{row}");
+            let row = format!("{verdict:?}, {past} attempts past the manifest");
+            assert_eq!(fallen, expected, "{row}");
             let parks = Exit::Refused(Refusal::WarmLoad(target));
             let reruns = Exit::Held { recovery: target };
             assert_eq!(exit, if past == 5 { parks } else { reruns }, "{row}");
-            assert_eq!(shard_now(&store).attempts_past_manifest(), past, "{row}");
+            let record = shard_now(&store);
+            assert!(
+                record.checkpoint.is_some(),
+                "{row}: the checkpoint is named"
+            );
+            assert_eq!(record.attempts_past_manifest(), past, "{row}");
         }
     }
+}
+
+/// The count judges an end of the bring-up that is a hold at its tenure or a turn that unwound, and no other.
+/// Over a record at the count, with the hold of a load refused for the recovery clock stored, the fallback is
+/// called under each exit a bring-up returns with its owner in custody. A hold at the tenure and an unwound
+/// turn come back as the park at that tenure; a stop, a rerun for the volume's metadata, a hold at a later
+/// tenure, a deposed end, a request to retire and a fault each stand as they were returned. A decision that
+/// read the record alone would park the request to retire, whose park publishes no request.
+#[test]
+fn at_the_count_no_exit_but_a_hold_at_the_tenure_and_an_unwound_turn_parks() {
+    use crate::failover::retire::Target;
+    use crate::failover::takeover::tests::rewrite;
+    use crate::host::{Exit, Refusal, Rerun};
+    let gate = HostGate::qualified();
+    let (store, media) = warm_volume();
+    let registry = own_holds();
+    rewrite(&store, |record| ShardRecord {
+        attempts: record.attempts + 1,
+        ..record
+    });
+    let world = (&store, &registry, &media);
+    let untrusted = ScriptedClock::untrusted();
+    incarnation_clocked(world, None, untrusted, |brought, read, _, given| {
+        let Err(unbrought) = brought else {
+            panic!("the load reached Live under an untrusted clock");
+        };
+        let read = read.expect("the tenure's read");
+        assert_eq!(read.value().attempts_past_manifest(), 5, "premise");
+        let target = Target::of(read.value());
+        let decided = unbrought.decided().expect("the bring-up's verdict");
+        let later = Target {
+            attempts: target.attempts + 1,
+            ..target
+        };
+        let parks = Exit::Refused(Refusal::WarmLoad(target));
+        let rows = [
+            (Exit::Held { recovery: target }, true),
+            (Exit::Rerun(Rerun::Unwound), true),
+            (Exit::Stopped, false),
+            (Exit::Rerun(Rerun::Metadata), false),
+            (Exit::Held { recovery: later }, false),
+            (Exit::Deposed, false),
+            (Exit::Retire(target), false),
+            (Exit::Fault(String::new()), false),
+        ];
+        for (exit, parked) in rows {
+            unbrought.exit = exit.clone();
+            unbrought.name(read.clone());
+            unbrought.decide(decided.clone());
+            let _ = fall_back(
+                &gate,
+                unbrought,
+                &mut client(&store),
+                given,
+                &mut no_attempt(),
+            );
+            let expected = if parked { &parks } else { &exit };
+            assert_eq!(&unbrought.exit, expected, "{exit:?}");
+        }
+    });
 }

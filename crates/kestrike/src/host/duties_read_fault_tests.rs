@@ -765,33 +765,31 @@ impl Inc {
         }
     }
 
-    fn held_on(&self, outcome: &str, (verdict, fell): (&str, &str)) -> bool {
-        let Opened::Short(end) = &self.opened else {
-            return false;
-        };
-        matches!(end.exit, Exit::Held { .. }) && self.short_on(outcome, (verdict, fell))
+    fn held_on(&self, outcome: &str, fallen: (&str, &str)) -> bool {
+        self.short_on(outcome, fallen)
+            .is_some_and(|end| matches!(end.exit, Exit::Held { .. }))
     }
 
     /// [`Inc::held_on`] for a start at the bound of held warm ends: the same outcome, verdict and fallback behind
     /// the start's one bump, with the exit the park at the tenure of that bump in the hold's place.
-    fn parked_on(&self, outcome: &str, (verdict, fell): (&str, &str)) -> bool {
-        let Opened::Short(end) = &self.opened else {
-            return false;
-        };
+    fn parked_on(&self, outcome: &str, fallen: (&str, &str)) -> bool {
         let tenure = crate::failover::retire::Target::of(&self.after);
-        end.exit == Exit::Refused(crate::host::Refusal::WarmLoad(tenure))
-            && self.short_on(outcome, (verdict, fell))
+        let parked = Exit::Refused(crate::host::Refusal::WarmLoad(tenure));
+        self.short_on(outcome, fallen)
+            .is_some_and(|end| end.exit == parked)
     }
 
-    fn short_on(&self, outcome: &str, (verdict, fell): (&str, &str)) -> bool {
+    /// The end of a start that ended short of `Live` with `outcome`, the verdict and the fallback named, behind
+    /// its one bump.
+    fn short_on(&self, outcome: &str, (verdict, fell): (&str, &str)) -> Option<&ShortEnd> {
         let Opened::Short(end) = &self.opened else {
-            return false;
+            return None;
         };
-        end.outcome
-            .is_some_and(|read| format!("{read:?}") == outcome)
+        let short = (end.outcome).is_some_and(|read| format!("{read:?}") == outcome)
             && end.verdict == format!("Some({verdict})")
             && end.fell == fell
-            && self.after.attempts == self.before.attempts + 1
+            && self.after.attempts == self.before.attempts + 1;
+        short.then_some(end)
     }
 }
 

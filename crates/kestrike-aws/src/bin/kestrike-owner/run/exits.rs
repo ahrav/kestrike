@@ -17,7 +17,8 @@ use kestrike::host::Exit;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum End {
-    /// The incarnation ended stopped, as a stop request ends a tenure or a park. A stop request inside a
+    /// The incarnation ended stopped, as a stop request ends a tenure or a park, the park of a warm bring-up at
+    /// the bound of held warm ends among them. A stop request inside any other
     /// bring-up ends that bring-up held ([`End::Held`]).
     Stopped = 0,
     /// The start ended short behind an accepted command line, configuration and key file, with no device left
@@ -32,7 +33,8 @@ pub(crate) enum End {
     /// The incarnation ended for a cause the next one resolves from the records, or left its park so.
     Rerun = 3,
     /// The sequence holds at the shard record's last known tenure, or the bring-up ended short of serving,
-    /// as on a stop request: a bring-up that ends short of `Live` with no flip and no foreign format ends
+    /// as on a stop request, and the bound of held warm ends did not park it: a bring-up that ends short of
+    /// `Live` with no flip and no foreign format ends
     /// held, and the library withdraws a bring-up's storage on a stop request, which ends it so.
     Held = 4,
     /// A later tenure of the shard exists.
@@ -64,8 +66,9 @@ pub(crate) const ENDS: [(End, u8, &str); 11] = [
     (
         End::Stopped,
         End::Stopped.status(),
-        "the incarnation ended stopped, as a stop request ends a tenure or a park; a stop request inside \
-         a bring-up ends it held, with status 4",
+        "the incarnation ended stopped, as a stop request ends a tenure or a park, the park of a warm \
+         bring-up at the bound of held warm ends among them; a stop request inside any other bring-up \
+         ends it held, with status 4",
     ),
     (
         End::Failed,
@@ -87,7 +90,7 @@ pub(crate) const ENDS: [(End, u8, &str); 11] = [
         End::Held,
         End::Held.status(),
         "the sequence holds at the shard record's last known tenure, or the bring-up ended short of \
-         serving, as on a stop request",
+         serving, as on a stop request, and the bound of held warm ends did not park it",
     ),
     (
         End::Deposed,
