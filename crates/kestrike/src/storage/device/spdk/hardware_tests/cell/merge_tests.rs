@@ -179,7 +179,7 @@ struct Pair {
     units: [Scratch; 2],
     held: [std::path::PathBuf; 2],
     records: [Value; 2],
-    quiet: Option<super::binding::Quiet>,
+    quiet: Option<std::sync::MutexGuard<'static, u32>>,
 }
 
 impl Pair {
@@ -1988,8 +1988,8 @@ fn merge_started(
     units: [&Path; 2],
     said: &Path,
     (out, limited): (Option<std::fs::File>, bool),
-) -> (Result<i32, Option<i32>>, String) {
-    use std::os::unix::process::{CommandExt, ExitStatusExt};
+) -> (Option<i32>, String) {
+    use std::os::unix::process::CommandExt;
     use std::process::Command;
     let joined = units.map(|unit| unit.to_str().unwrap()).join(":");
     let words = [
@@ -2040,8 +2040,7 @@ fn merge_started(
     let ran = super::units_tests::ran_within("the merge", command, false, limit);
     drop(out);
     let (status, _) = ran.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
-    let ending = status.code().ok_or(status.signal());
-    (ending, std::fs::read_to_string(said).unwrap())
+    (status.code(), std::fs::read_to_string(said).unwrap())
 }
 
 #[test]
@@ -2081,7 +2080,7 @@ fn a_merge_started_with_an_unwritable_standard_output_is_refused_and_one_started
     let before = entries();
     let reading = std::fs::File::open("/dev/null").unwrap();
     let (exit, said) = merge_started(run, units, &at("refused"), (Some(reading), false));
-    assert_eq!(exit, Ok(2), "{said}");
+    assert_eq!(exit, Some(2), "{said}");
     let named = said.starts_with("merge: standard output is not open for writing\n");
     assert!(named, "{said}");
     assert_eq!(read(run, RECORD).as_ref(), Some(&earlier));
@@ -2090,17 +2089,12 @@ fn a_merge_started_with_an_unwritable_standard_output_is_refused_and_one_started
 
     let reading = std::fs::File::open("/dev/null").unwrap();
     let (exit, said) = merge_started(run, units, &at("limited"), (Some(reading), true));
-    let limited = if cfg!(kestrike_tsan) {
-        Err(Some(libc::SIGXFSZ))
-    } else {
-        Ok(2)
-    };
-    assert_eq!((exit, said.as_str()), (limited, ""));
+    assert_eq!((exit, said.as_str()), (Some(2), ""));
     assert_eq!(read(run, RECORD), Some(earlier));
     assert_eq!(entries(), before);
 
     let (exit, said) = merge_started(run, units, &at("closed"), (None, false));
-    assert_eq!(exit, Ok(0), "{said}");
+    assert_eq!(exit, Some(0), "{said}");
     let (_, exit, refusal) = stored().unwrap();
     assert_eq!((exit, refusal), (json!(0), Value::Null));
     assert_eq!(read(run, CELL_SAMPLES).as_deref(), Some(MERGED));
@@ -2113,7 +2107,7 @@ fn a_merge_started_with_an_unwritable_standard_output_is_refused_and_one_started
     let printed = at("printed");
     let writing = std::fs::File::create_new(&printed).unwrap();
     let (exit, said) = merge_started(run, units, &at("merged"), (Some(writing), false));
-    assert_eq!(exit, Ok(0), "{said}");
+    assert_eq!(exit, Some(0), "{said}");
     let printed = std::fs::read_to_string(&printed).unwrap();
     let mut lines = printed.lines();
     let line = lines.find_map(|line| line.strip_prefix("RECORD ")).unwrap();

@@ -2380,10 +2380,8 @@ fn the_targets_file_is_read_bounded_and_as_a_regular_file() {
         refused
     );
     let pipe = dir.path().join("pipe");
-    let name = std::ffi::CString::new(pipe.as_os_str().as_encoded_bytes()).unwrap();
-    // SAFETY: `mkfifo` reads the NUL-terminated path `name` and keeps no pointer.
-    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
-    assert_eq!(made, 0, "premise: a pipe");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.is_ok_and(|status| status.success()), "premise: a pipe");
     assert_eq!(targets_read(&pipe).err().map(|error| error.kind()), refused);
     let unread = Inputs {
         targets: Some(pipe),

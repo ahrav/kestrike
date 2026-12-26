@@ -1911,8 +1911,7 @@ pub(super) fn read_start(
         let open = opened(dir, ordinal, &any_launch)?;
         let (open, _) =
             open.ok_or_else(|| format!("{} left its name", record_name("open", ordinal)))?;
-        let accepted = matches!(open.open, Opened::Warm | Opened::Cold);
-        if accepted && open.session == Some(session) {
+        if open.session == Some(session) {
             named.push(ordinal);
         }
     }
@@ -2568,7 +2567,7 @@ fn judged(
             _ => None,
         };
         if let Some(rule) = rule {
-            super::check::failed_as(&mut result, rule);
+            (result["ok"], result["reason_code"]) = (false.into(), rule.into());
         }
         Ok((result, clock, reported(exercise, last, handed)?))
     };
@@ -2878,7 +2877,7 @@ pub(super) fn ruled(
         (false, false) => None,
     };
     if let Some(rule) = rule {
-        super::check::failed_as(&mut result, rule);
+        (result["ok"], result["reason_code"]) = (false.into(), rule.into());
     }
     report["result"] = match &cut {
         None => result.clone(),

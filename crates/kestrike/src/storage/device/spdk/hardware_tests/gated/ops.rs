@@ -10,9 +10,6 @@
 //!   order. `Getting::step` builds a `Verified` from the taken bytes only for a `Hit`.
 //! - CLASS-FIRST: a request whose class names no class of the shape ends `Error` before any frame is sent.
 //! - BOUNDED: A fill or get still pending when its turn-clock wait expires has `BACKSTOP_US` more to finish.
-//! - ENDING-KEPT: where a fill or an invalidation ends, the wire keeps what the end held ahead of its fold into
-//!   the outcome (its word, a failed put's status, the fill's stage) for the turn whose `settle` hands the
-//!   outcome out, or whose poll failed behind that end.
 
 use std::cell::RefCell;
 use std::num::NonZeroU32;
@@ -20,7 +17,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::super::cell::ops::{Class, Op, Ops, Outcome, Request, Verified, content, key_bytes};
-use super::endings::{Ended, Ending, Phase};
 use crate::failover::route::HighWater;
 use crate::net::link::{LinkEnd, Net};
 use crate::net::owner_tests::{OWNER, PRINCIPALS, configured_client, packet_arena};
@@ -93,20 +89,6 @@ pub(super) enum Seen {
     Cancelled(Op),
     Unmatched(Invalidated),
     Refused(Op),
-}
-
-impl Seen {
-    /// The endings record's word for what the end of a fill or of an invalidation shows, and `None` for what
-    /// only a get or no end shows.
-    fn ending(self) -> Option<Ending> {
-        match self {
-            Self::Uploaded(outcome) => Some(Ending::uploaded(outcome)),
-            Self::Late(_) => Some(Ending::Late),
-            Self::Cancelled(_) => Some(Ending::Cancelled),
-            Self::Refused(_) => Some(Ending::Unsent),
-            Self::Fetched(..) | Self::Unmatched(_) => None,
-        }
-    }
 }
 
 thread_local! {
@@ -216,11 +198,6 @@ struct Filling {
 }
 
 impl Filling {
-    /// The fill's stage as the endings record words it.
-    fn phase(&self) -> Option<Phase> {
-        Phase::of(self.put.is_some(), self.prepared, self.next)
-    }
-
     fn step(&mut self, client: &mut Wired<'_>, request: Request, at: Deadlines, past: u64) -> Step {
         let Some(id) = self.put else {
             if at.passed() {
@@ -230,13 +207,7 @@ impl Filling {
             match client.put(key, version, at.now_us, at.left().saturating_add(past)) {
                 Ok(id) => self.put = Some(id),
                 Err(PutRefused::RequestPressure) => {}
-                // A put's call never returns the spent request numbers; they stand with the refusals that end the fill.
-                Err(
-                    PutRefused::NoSession
-                    | PutRefused::Unrouted
-                    | PutRefused::Interval
-                    | PutRefused::RequestNumbersSpent,
-                ) => {
+                Err(PutRefused::NoSession | PutRefused::Unrouted | PutRefused::Interval) => {
                     return Step::ended(Outcome::Error, Seen::Refused(Op::Fill), None);
                 }
             }
@@ -310,13 +281,7 @@ impl Invalidating {
         match client.invalidate(self.key, 1, self.high.saturating_add(past)) {
             Ok(request) => self.sent.push(request),
             Err(PutRefused::RequestPressure) => {}
-            // A client whose request numbers are spent sends no later INVALIDATE, so the step ends refused in place of a resend.
-            Err(
-                PutRefused::NoSession
-                | PutRefused::Unrouted
-                | PutRefused::Interval
-                | PutRefused::RequestNumbersSpent,
-            ) => {
+            Err(PutRefused::NoSession | PutRefused::Unrouted | PutRefused::Interval) => {
                 return Step::ended(Outcome::Error, Seen::Refused(Op::Invalidate), None);
             }
         }
@@ -490,9 +455,6 @@ pub(super) struct Wire<'m, 'c> {
     flight: Option<Flight>,
     last: Option<Request>,
     ended: Option<(u64, Outcome)>,
-    /// What the last fill or invalidation to end held at its end, until [`Wire::take_ending`] takes it. A
-    /// tenure with no endings record never takes it, and the next end replaces it.
-    ending: Option<Ended>,
     verified: Option<Verified>,
     retiring: Vec<Retire>,
     /// The fills and invalidations the wire took, and those of them the owner acknowledged.
@@ -560,7 +522,6 @@ impl<'m, 'c> Wire<'m, 'c> {
             flight: None,
             last: None,
             ended: None,
-            ending: None,
             verified: None,
             retiring: Vec::new(),
             taken: 0,
@@ -603,37 +564,18 @@ impl<'m, 'c> Wire<'m, 'c> {
         self.verified.take()
     }
 
-    /// What the last fill or invalidation to end held at its end, ahead of its fold into the outcome. An armed
-    /// serving turn takes it in the turn that settles that end, or that returns the wire's failure ahead of
-    /// the settle, so it finds none of an earlier end; a get leaves nothing to take.
-    pub(super) fn take_ending(&mut self) -> Option<Ended> {
-        self.ending.take()
-    }
-
     fn note(&self, seen: Seen) {
         if let Some(log) = &self.plant.seen {
             log.borrow_mut().push(seen);
         }
     }
 
-    fn end(&mut self, outcome: Outcome, ending: Option<Ending>) {
+    fn end(&mut self, outcome: Outcome) {
         if let Some(flight) = self.flight.take() {
             if outcome == Outcome::Acked {
                 self.acked += 1;
             }
-            let phase = match &flight.doing {
-                Stage::Fill(filling) => filling.phase(),
-                Stage::Invalidate(_) | Stage::Get(_) => None,
-            };
-            let request = flight.request;
-            self.ending = ending
-                .filter(|_| request.op != Op::Get)
-                .map(|ending| Ended {
-                    request,
-                    ending,
-                    phase,
-                });
-            self.last = Some(request);
+            self.last = Some(flight.request);
             self.ended = Some((flight.id, outcome));
         }
     }
@@ -648,7 +590,7 @@ impl<'m, 'c> Wire<'m, 'c> {
                 _ => false,
             };
             match acked {
-                true => self.end(Outcome::Acked, Some(Ending::Acked)),
+                true => self.end(Outcome::Acked),
                 false => self.note(Seen::Unmatched(invalidated)),
             }
         }
@@ -702,9 +644,7 @@ impl<'m, 'c> Wire<'m, 'c> {
         }
         if let Some(outcome) = step.outcome {
             self.verified = step.verified;
-            // A step that ends with nothing seen is a fill whose prepare or supply the client refused.
-            let ending = step.seen.map_or(Some(Ending::Shape), Seen::ending);
-            self.end(outcome, ending);
+            self.end(outcome);
         }
     }
 }
@@ -742,11 +682,6 @@ impl Ops for Wire<'_, '_> {
             (Op::Invalidate, None, _) | (Op::Fill | Op::Get, _, None) => {
                 self.last = Some(request);
                 self.ended = Some((id, Outcome::Error));
-                self.ending = (request.op != Op::Get).then_some(Ended {
-                    request,
-                    ending: Ending::Unstarted,
-                    phase: None,
-                });
                 return None;
             }
         };

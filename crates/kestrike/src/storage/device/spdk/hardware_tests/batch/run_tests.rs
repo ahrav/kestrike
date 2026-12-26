@@ -40,7 +40,7 @@ pub(super) struct Scratch(PathBuf);
 
 impl Scratch {
     pub(super) fn new() -> Self {
-        let base = crate::bind::fixture::temp_base();
+        let base = std::path::absolute(std::env::temp_dir()).expect("a current directory");
         Self(crate::scratch::own_dir(&base, "batch", 0o700))
     }
 
