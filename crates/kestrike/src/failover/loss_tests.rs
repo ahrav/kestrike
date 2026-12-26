@@ -643,6 +643,17 @@ pub(crate) mod single_reach {
         tick.evidence().unwrap()
     }
 
+    pub(crate) fn no_evidence_beside_a_failed_volume(
+        record: &ShardRecord,
+        entry: VolumeEntry,
+    ) -> bool {
+        let tick = Tick::of(*record).failed();
+        let owner = record.owner;
+        let tick = tick.with(|tick| tick.records.entries.push((owner, entry)));
+        assert!(tick.rows().failed(), "premise: the volume's run is whole");
+        tick.evidence().is_none()
+    }
+
     fn first(attempts: u32) -> Tick {
         let record = ShardRecord {
             attempts,
