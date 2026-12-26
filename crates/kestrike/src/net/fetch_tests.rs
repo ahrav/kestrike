@@ -4748,7 +4748,7 @@ fn get_retries_hold_at_zero_and_at_the_largest_limit() {
     }
 }
 
-/// A retried GET the transport refuses is due again with its retry still counted and its next retry armed, since the first GET stays handed over, and a START that binds the manifest, a fragment that advances the receipt base and a release folded into the grant each restart the count.
+/// A retried GET the transport refuses is due again with its retry still counted and its next retry armed, since the first GET stays handed over; the resend leaves in a later turn without moving that retry, since the retry clock restarts on a counted retry and not on its frame's hand-over; and a START that binds the manifest, a fragment that advances the receipt base and a release folded into the grant each restart the count.
 #[test]
 fn a_refused_get_resend_keeps_its_count_and_progress_resets_it() {
     let pool = pool8();
@@ -4786,6 +4786,16 @@ fn a_refused_get_resend_keeps_its_count_and_progress_resets_it() {
         Some(retry + 2_000),
         "get-retry-unsend: the next retry stays armed one doubled wait behind the counted one"
     );
+    assert_eq!(
+        last_sent(&mut client, retry + 700).kind,
+        Kind::Get,
+        "get-retry-unsend: the refused resend leaves in a later turn"
+    );
+    assert_eq!(
+        client.deadline(),
+        Some(retry + 2_000),
+        "get-retry-unsend: the late hand-over of the resend leaves the next retry where the counted one put it"
+    );
     let start = start_for(&get, 2 * 8192);
     client.start(SESSION, &start, retry);
     assert_eq!(
@@ -4815,6 +4825,82 @@ fn a_refused_get_resend_keeps_its_count_and_progress_resets_it() {
             "get-retry-progress-reset: a {event} restarts the count"
         );
     }
+    client.check_timers();
+}
+
+/// A request whose first GET is still due waits on its deadline alone. `deadline` names the request's deadline from its admission, the first retry one retry wait behind the turn that hands the first GET over, and the request's deadline again once `unsend` puts that GET back; a tick at the time the put-back GET had armed counts no retry, ends nothing at a limit of zero and leaves the GET due.
+#[test]
+fn a_request_whose_first_get_is_due_waits_on_its_deadline_alone() {
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = limited(&releases, 1_000, 0);
+    let id = client
+        .fetch(SESSION, [7; 32], 16, 1 << 20, 0, 900_000)
+        .unwrap();
+    assert_eq!(
+        client.deadline(),
+        Some(900_000),
+        "no retry is armed ahead of the first hand-over"
+    );
+    let mut handed = None;
+    client.poll(300, 4, |ask| {
+        handed = Some(Asked::from(&ask));
+        true
+    });
+    assert_eq!(
+        client.deadline(),
+        Some(1_300),
+        "the first retry stands one retry wait behind the hand-over at 300"
+    );
+    client.unsend(handed.expect("the first GET"));
+    assert_eq!(
+        client.deadline(),
+        Some(900_000),
+        "the put-back GET leaves no retry armed"
+    );
+    client.tick(1_300);
+    assert_eq!(
+        (
+            client.outcome(id),
+            client.due(),
+            client.report().get_retries
+        ),
+        (None, true, 0),
+        "the tick ends nothing, leaves the GET due and counts no retry"
+    );
+    client.check_timers();
+}
+
+/// The count of GETs handed over stops at its field's end and stays above zero. Behind the first GET and 255 resends, a further resend that the transport refuses leaves the next retry armed one capped wait behind the counted one; a count that wrapped to zero would read the request as one whose first GET is still due and leave it on its deadline alone.
+#[test]
+fn a_refused_resend_behind_256_hand_overs_keeps_its_retry_armed() {
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = limited(&releases, 1_000, u32::MAX);
+    let id = client
+        .fetch(SESSION, [7; 32], 16, 1 << 20, 0, u64::MAX)
+        .unwrap();
+    assert_eq!(last_sent(&mut client, 0).kind, Kind::Get, "the first GET");
+    for resend in 1..=255 {
+        let retry = client.deadline().unwrap();
+        client.tick(retry);
+        assert_eq!(
+            last_sent(&mut client, retry).kind,
+            Kind::Get,
+            "resend {resend}"
+        );
+    }
+    let retry = client.deadline().unwrap();
+    client.tick(retry);
+    let mut refused = None;
+    client.poll(retry, 4, |ask| {
+        refused = Some(Asked::from(&ask));
+        true
+    });
+    client.unsend(refused.expect("resend 256"));
+    assert_eq!(
+        (client.outcome(id), client.deadline()),
+        (None, Some(retry + 8_000)),
+        "the refused resend leaves the next retry armed one capped wait behind the counted one"
+    );
     client.check_timers();
 }
 
