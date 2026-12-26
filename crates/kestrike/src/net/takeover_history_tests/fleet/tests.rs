@@ -324,10 +324,16 @@ fn a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies(
         b"fleet-v110-a-takeover-waits-for-the-fence-mark-and-a-successor-of-a-hold-carries-the-held-label",
         b"fleet-v110-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail",
         b"fleet-v111-a-takeover-waits-for-the-fence-mark-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail",
+        b"fleet-v111-no-nomination-of-a-silent-suspect-heard-again-and-a-returning-cell-s-witness-held-by-its-store-outage",
+        b"fleet-v112-a-takeover-waits-for-the-fence-mark-and-no-silent-suspect-heard-again-is-nominated-with-a-returning-cell-s-witness-held-by-its-store-outage",
         b"fleet-v112-a-tenure-s-suffix-step-of-six-blocks-and-a-recovery-read-of-four-blocks-where-the-host-share-admits-it",
+        b"fleet-v113-a-takeover-waits-for-the-fence-mark-no-silent-suspect-heard-again-is-nominated-a-returning-cell-s-witness-is-held-by-its-store-outage-and-a-tenure-s-suffix-step-is-six-blocks",
         b"fleet-v113-an-end-of-a-paired-attach-waits-for-the-owner-s-service-and-a-standby-takes-over-at-the-mark-with-no-attempt-of-its-own",
         b"fleet-v114-each-activation-names-how-its-bring-up-ended-and-the-shard-row-holds-the-history-s-judgment",
         b"fleet-v114-a-nomination-starts-the-fence-only-where-the-standby-s-detector-stands-behind-it-at-the-seal",
+        b"fleet-v115-a-nomination-starts-the-fence-only-where-the-standby-s-detector-stands-behind-it-at-the-seal-and-each-activation-names-how-its-bring-up-ended",
+        b"fleet-v116-each-hold-publishes-the-status-the-product-builds-and-a-held-restart-on-an-impaired-volume-runs-again-with-its-owner-in-place",
+        b"fleet-v116-a-nomination-starts-the-fence-only-where-the-standby-s-detector-stands-behind-it-at-the-seal-each-activation-names-how-its-bring-up-ended-no-silent-suspect-heard-again-is-nominated-and-a-returning-cell-s-witness-is-held-by-its-store-outage",
     ] {
         let fenceless = Recording {
             identity: config.identity_tagged(tag),
@@ -483,24 +489,24 @@ fn a_request_count_past_one_peers_allowance_is_refused_before_any_draw() {
 }
 
 #[test]
-fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_74_80_to_90_95_to_108_110_118_and_119()
-{
+fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_39_41_to_74_80_to_90_95_to_108_110_118_and_119()
+ {
     let codes: Vec<u8> = Plant::ALL.iter().map(|plant| plant.code()).collect();
     assert_eq!(
         codes,
         [
-            13, 14, 2, 15, 16, 17, 18, 19, 20, 21, 95, 22, 23, 24, 25, 26, 40, 45, 50, 68, 69, 70,
-            71, 72, 51, 52, 53, 54, 55, 56, 57, 58, 59, 41, 42, 43, 44, 96, 119, 118, 97, 98, 99,
-            100, 101, 102, 103, 104, 110, 105, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 46, 47, 48,
-            49, 60, 61, 62, 63, 64, 65, 66, 67, 73, 74, 27, 28, 29, 80, 81, 82, 83, 84, 85, 86, 87,
-            88, 89, 106, 90, 107, 108
+            13, 14, 2, 15, 16, 17, 18, 19, 20, 21, 95, 22, 23, 24, 25, 26, 45, 50, 68, 69, 70, 71,
+            72, 51, 52, 53, 54, 55, 56, 57, 58, 59, 41, 42, 43, 44, 96, 119, 118, 97, 98, 99, 100,
+            101, 102, 103, 104, 110, 105, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 46, 47, 48, 49,
+            60, 61, 62, 63, 64, 65, 66, 67, 73, 74, 27, 28, 29, 80, 81, 82, 83, 84, 85, 86, 87, 88,
+            89, 106, 90, 107, 108
         ]
     );
     let identities: BTreeSet<String> = (Plant::ALL.iter())
         .map(|plant| Config::six(1).hostile(*plant, 0).identity())
         .chain([Config::six(1).identity()])
         .collect();
-    assert_eq!(identities.len(), 92);
+    assert_eq!(identities.len(), 91);
 }
 
 #[test]
@@ -5201,6 +5207,11 @@ fn a_first_fresh_activation_ends_each_recovery_status_of_the_displaced_volume() 
             ),
             "the activation's own attempt"
         );
+        assert_eq!(
+            fleet.volume_now(0).enrolled(waiter),
+            None,
+            "H3 keeps its standby role of s0 behind its hold, so the loop enrolls no pair of H1 there"
+        );
         assert_eq!(fleet.cells[0].marked(waiter), aged, "another cell's volume");
         Ok(())
     });
@@ -5302,6 +5313,7 @@ fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_ro
     let config = Config::lost_alone(1);
     let at = hosts::FAULTED;
     let mut due = None;
+    let mut beside = None;
     let ran = at_the_due_fresh_activation(&config, |fleet, _, _| {
         let record = fleet.record_now(at);
         assert_eq!(record.attempts, 0, "the flip's record");
@@ -5340,36 +5352,44 @@ fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_ro
         commit_volume(fleet, &holding(EventKind::Attach));
         fleet.hosts[member].up = hosts::Up::Down;
         fleet.hosts[member].stopped = fleet.round;
-        let unbumped = fleet.end_due();
+        let others = |fleet: &Fleet<'_>| -> Vec<usize> {
+            let cells = 0..fleet.cells.len();
+            cells
+                .filter(|&cell| cell != at && fleet.end_due_at(cell))
+                .collect()
+        };
+        let while_down = others(fleet);
+        let unbumped = fleet.end_due_at(at);
         let bumped = ShardRecord {
             attempts: 1,
             ..record
         };
         commit_shard(fleet, &bumped);
-        let down = (fleet.end_due(), fleet.unwinding());
+        let down = (fleet.end_due_at(at), fleet.unwinding());
         let crashed = fleet.round;
         fleet.hosts[member].stopped = crashed - reconcile::LOSS_ROUNDS;
-        let at_the_bound = fleet.end_due();
+        let at_the_bound = fleet.end_due_at(at);
         fleet.hosts[member].stopped = crashed - reconcile::LOSS_ROUNDS - 1;
-        let past_the_bound = fleet.end_due();
+        let past_the_bound = fleet.end_due_at(at);
         fleet.recon.retired = vec![other.get()];
-        let retired = fleet.end_due();
+        let retired = fleet.end_due_at(at);
         fleet.recon.retired.clear();
         fleet.hosts[member].stopped = crashed;
         fleet.hosts[member].up = hosts::Up::Running;
-        let running = fleet.end_due();
+        let running = fleet.end_due_at(at);
+        beside = Some((while_down, others(fleet)));
         fleet.hosts[member].up = hosts::Up::Paused;
-        let paused = fleet.end_due();
+        let paused = fleet.end_due_at(at);
         fleet.hosts[member].up = hosts::Up::Down;
         let named = ShardRecord {
             standby: Some(other),
             ..bumped
         };
         commit_shard(fleet, &named);
-        let standby = fleet.end_due();
+        let standby = fleet.end_due_at(at);
         commit_shard(fleet, &bumped);
         commit_volume(fleet, &holding(EventKind::Ended));
-        let ended = (fleet.end_due(), fleet.unwinding());
+        let ended = (fleet.end_due_at(at), fleet.unwinding());
         fleet.hosts[member].up = hosts::Up::Running;
         let bound = (at_the_bound, past_the_bound, retired);
         due = Some((unbumped, down, bound, running, paused, standby, ended));
@@ -5379,6 +5399,13 @@ fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_ro
     let (down, bound, ended) = ((true, false), (true, false, true), (false, true));
     let expected = (false, down, bound, false, false, false, ended);
     assert_eq!(due, Some(expected));
+    assert_eq!(
+        beside,
+        Some((vec![], vec![])),
+        "H3 holds s3 on the lost volume and reads healthy, so the records of shards 1 and 2 keep it standby: \
+         its live attaches of their volumes stand inside those records' roles, and no end of them is due \
+         while H3 is down"
+    );
 }
 
 /// A first fresh activation that waits for a tenure slot holds the host loop open, as a held restart's rerun does.

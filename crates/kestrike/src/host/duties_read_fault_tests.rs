@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::LazyLock;
 use std::sync::atomic::Ordering;
 
-use super::capture_tests::{CaptureDuties, policy_every, published, shard_record};
+use super::capture_tests::{CaptureDuties, owe_each_slot, policy_every, published, shard_record};
 use super::step_tests::power_cut_tests::{copied_media, copied_store};
 use super::step_tests::{Choices, Held, KEYS, STEP_US, fill, tick_fills, warm_objects, wide};
 use super::tests::{Filling, TEST_VIEW_US as VIEW_US, periods, records_for};
@@ -498,6 +498,9 @@ fn live<'w>(
         },
         |owner, now| {
             let exit = duties.turn(owner, now);
+            if plan.period_us != super::step_tests::NEVER {
+                owe_each_slot(&mut duties);
+            }
             tick_fills(storage, now);
             if let Some(status) = link.status.take() {
                 entries.extend(status.entry);
@@ -1465,6 +1468,20 @@ fn bytes_changed_at_rest_are_read_twice_and_one_changed_block_or_data_unit_still
         }
         assert_eq!(loads, [20, 5 * dropped.len() as u64, 0]);
     }
+}
+
+#[test]
+fn the_fault_sweeps_judge_an_entry_at_nine_tenths_of_its_largest_coverage_page() {
+    use crate::failover::report::alarm_tests::controls;
+    use crate::failover::report::{Coverage, Gauge};
+    let entry = VolumeEntry {
+        coverage: Coverage {
+            saturated: Gauge::known(0, 8),
+            largest: Gauge::known(9, 10),
+        },
+        ..controls::owner()
+    };
+    assert_eq!(firing(&[entry]), [("coverage-page-near-cap", 1)]);
 }
 
 #[path = "duties_read_span_tests.rs"]

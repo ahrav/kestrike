@@ -573,7 +573,7 @@ fn each_cited_control_entry_is_its_control_text() {
     }
 }
 
-const CITED: [(&str, &str, &str); 6] = [
+const CITED: [(&str, &str, &str); 12] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -603,6 +603,36 @@ const CITED: [(&str, &str, &str); 6] = [
         "mint-single-reach-tenure-model",
         "mint-mutant-write-skips-a-version-at-the-write",
         "violation InDomain",
+    ),
+    (
+        "tenure-ended-attach-slot-reuse-model",
+        "tenure-run-readyWaitsOutDecidedPreempt-ignores-preempt",
+        "violation waitEnd",
+    ),
+    (
+        "tenure-ended-attach-slot-reuse-model",
+        "tenure-mutant-reclaim-no-wait-on-decided-preempt",
+        "violation EndedPreemptSparesLiveAttach",
+    ),
+    (
+        "tenure-ended-attach-slot-reuse-model",
+        "tenure-mutant-reclaim-landing-ignores-issuer",
+        "violation EndedPreemptSparesLiveAttach",
+    ),
+    (
+        "tenure-ended-attach-slot-reuse-model",
+        "tenure-mutant-reclaim-takeover-register-ignores-decided-preempt",
+        "violation EndedPreemptSparesLiveAttach",
+    ),
+    (
+        "tenure-ended-attach-slot-reuse-model",
+        "tenure-mutant-reclaim-arm-register-ignores-decided-preempt",
+        "violation EndedPreemptSparesLiveAttach",
+    ),
+    (
+        "tenure-ended-attach-slot-reuse-model",
+        "tenure-reclaim-afterDecidedPreempt-mutant-no-wait-on-decided-preempt",
+        "violation EndedPreemptSparesLiveAttach",
     ),
 ];
 
@@ -683,7 +713,7 @@ fn each_control_outside_the_recorded_controls_is_cited_once_by_its_record_with_i
         held.retain(|control| !cites(control));
         placed(&mut records[mint], held);
     });
-    let fewer = sorted(CITED[..5].to_vec());
+    let fewer = sorted([&CITED[..5], &CITED[6..]].concat());
     assert_eq!(sorted(unrecorded_citations(&lost)), fewer);
     let repeated = edited(&|records, _, mint| {
         let mut held = controls(&mut records[mint]);
@@ -691,7 +721,7 @@ fn each_control_outside_the_recorded_controls_is_cited_once_by_its_record_with_i
         held.extend(again);
         placed(&mut records[mint], held);
     });
-    assert_eq!(unrecorded_citations(&repeated).len(), 7);
+    assert_eq!(unrecorded_citations(&repeated).len(), CITED.len() + 1);
     let exchanged = edited(&|records, starting, mint| {
         let mut held = controls(&mut records[mint]);
         let at = held.iter().position(cites).expect("the mint's citation");
@@ -702,7 +732,7 @@ fn each_control_outside_the_recorded_controls_is_cited_once_by_its_record_with_i
         placed(&mut records[starting], held);
     });
     let moved = sorted(unrecorded_citations(&exchanged));
-    assert_eq!(moved.len(), 6);
+    assert_eq!(moved.len(), CITED.len());
     assert_ne!(moved, stated);
     let swapped = edited(&|records, starting, _| {
         let mut held = controls(&mut records[starting]);

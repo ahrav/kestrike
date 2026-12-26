@@ -613,7 +613,7 @@ impl<'c> Fleet<'c> {
                 ended: self.behind(member, at, run.1),
             })
             .requesting(key, cap)
-            .rolling(cap)
+            .rolling(cap, 0)
     }
 
     /// Sets each live tenure's storage clock to the round's time, in a scenario whose duties take planned requests.
