@@ -482,6 +482,10 @@ fn records_under_covered_descriptors(root: &Path) -> Result<Vec<String>, i32> {
     covered(held.dir.0.as_raw_fd(), &other, &other.join("shard-1"))?;
     let loaded = held.load(&key(1));
     let fresh = held.write(&key(9), &Write::Create(b"new".to_vec()));
+    let links = fs::metadata(other.join("shard-1"))
+        .map(|meta| meta.nlink())
+        .map_err(|_| NO_STORE)?;
+    let names = super::names(&root.join("store"));
     Ok(vec![
         format!(
             "the load's cause: {:?}",
@@ -489,6 +493,8 @@ fn records_under_covered_descriptors(root: &Path) -> Result<Vec<String>, i32> {
         ),
         refused("a record under the cover", &mut held, 1),
         format!("a create under the cover of a record the store does not hold: {fresh:?}"),
+        format!("the link count of the other store's record behind the create: {links}"),
+        format!("the held store's names behind the create: {names:?}"),
     ])
 }
 
@@ -542,6 +548,9 @@ fn a_store_under_a_covered_descriptor_directory_reads_and_writes_its_own_records
                         untaken(reached.to_owned())
                     ),
                     "a create under the cover of a record the store does not hold: Unknown"
+                        .to_owned(),
+                    "the link count of the other store's record behind the create: 1".to_owned(),
+                    "the held store's names behind the create: [\"shard-1\", \"shard-2\", \"shard-3\"]"
                         .to_owned(),
                 ],
                 "a store reads and writes the record of its held directory or refuses under a cover of \
@@ -650,6 +659,99 @@ fn a_soak_whose_directory_is_opened_under_a_covered_descriptor_directory_is_told
                     "the state directory: Err((true, true, true))",
                 ],
                 "each refusal: (it states the state directory's rule, it names the cause, it ends in the act)"
+            );
+        },
+    );
+}
+
+/// Covers the descriptor directory so that the lock's descriptor leads to `/beside` and every other one to the store
+/// directory there, which passes each check of a store directory.
+fn covered_by_another_store(lock: &OwnerLock) -> Result<(), i32> {
+    let anchored = lock.directory().anchored();
+    let own = (anchored.file_name().and_then(|name| name.to_str()))
+        .and_then(|name| name.parse().ok())
+        .ok_or(NO_REPORT)?;
+    let beside = Path::new("/beside");
+    covered(own, beside, &beside.join(STORE_DIR))
+}
+
+fn told_of(dir: io::Result<Option<(u64, u64)>>) -> &'static str {
+    let at = |path: &str| {
+        let meta = fs::symlink_metadata(Path::new(path).join(STORE_DIR)).ok();
+        meta.map(|meta| (meta.dev(), meta.ino()))
+    };
+    match dir {
+        Err(_) => "refused",
+        Ok(None) => "absent",
+        Ok(dir) if dir == at("/state") => "the lock's own store directory",
+        Ok(dir) if dir == at("/beside") => "the other directory's store directory",
+        Ok(Some(_)) => "neither",
+    }
+}
+
+fn first_open_under_another_store(root: &Path) -> Result<Vec<String>, i32> {
+    let lock = super::locked_under(root)?;
+    for parent in ["/state", "/beside"] {
+        let made = DirBuilder::new()
+            .mode(0o700)
+            .create(Path::new(parent).join(STORE_DIR));
+        made.map_err(|_| NO_STORE)?;
+    }
+    covered_by_another_store(&lock)?;
+    let held = Hold::take(&lock).metadata();
+    let held = held.map(|meta| meta.map(|meta| (meta.dev(), meta.ino())));
+    Ok(vec![format!("the first open: {}", told_of(held))])
+}
+
+fn create_under_another_store(root: &Path) -> Result<Vec<String>, i32> {
+    let lock = Rc::new(super::locked_under(root)?);
+    let landed = Rc::new(std::cell::Cell::new(Err(NO_REPORT)));
+    let (lands, own) = (Rc::clone(&landed), Rc::clone(&lock));
+    BEHIND.set(Some((
+        Admission::State,
+        Box::new(move || lands.set(covered_by_another_store(&own))),
+    )));
+    let dir = store_dir(&lock).map_err(io::Error::other);
+    drop(BEHIND.take());
+    landed.get()?;
+    let dir = dir.and_then(|(dir, _)| dir.0.metadata());
+    let dir = dir.map(|meta| Some((meta.dev(), meta.ino())));
+    let made = ["/state", "/beside"].map(|dir| Path::new(dir).join(STORE_DIR).exists());
+    Ok(vec![
+        format!("the create and its open: {}", told_of(dir)),
+        format!("a store directory stands in (the lock's, the other) directory: {made:?}"),
+    ])
+}
+
+#[test]
+fn a_store_directory_is_opened_and_made_in_the_lock_s_directory_under_a_cover_that_leads_to_another()
+ {
+    run_body(
+        "soak::store::tests::record_mount::a_store_directory_is_opened_and_made_in_the_lock_s_directory_under_a_cover_that_leads_to_another",
+        DEADLINE,
+        || {
+            let covers: [(&str, Rows); 2] = [
+                ("store-first-open", first_open_under_another_store),
+                ("store-create", create_under_another_store),
+            ];
+            let mut seen = Vec::new();
+            for (name, rows) in covers {
+                let root = super::mount_root(name);
+                let told = rows_of(&root, rows);
+                fs::remove_dir_all(&root).unwrap();
+                let Some(told) = told else {
+                    return not_run(REFUSED_MOUNT);
+                };
+                seen.extend(told);
+            }
+            assert_eq!(
+                seen,
+                [
+                    "the first open: refused",
+                    "the create and its open: refused",
+                    "a store directory stands in (the lock's, the other) directory: [true, false]",
+                ],
+                "a cover whose entries lead to a store directory of another parent"
             );
         },
     );

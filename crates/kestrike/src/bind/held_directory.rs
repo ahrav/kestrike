@@ -343,30 +343,55 @@ impl HeldDirectory {
         }
     }
 
-    /// `link` creates a hard link named `name` to `file` in the held directory. It calls `linkat` on the
-    /// descriptor's `/proc/thread-self/fd` path with `AT_SYMLINK_FOLLOW`. An existing entry at `name`, a dangling
-    /// symbolic link included, makes `linkat` fail with `EEXIST` and stays unchanged.
+    /// `openat` and `linkat` use the same `descriptors` handle, so both source lookups start in the same directory even
+    /// if a mount covers `/proc/thread-self/fd` between calls. An existing entry at `name`, a dangling symbolic link
+    /// included, makes `linkat` fail with `EEXIST` and stays unchanged.
     ///
     /// # Errors
     ///
     /// `link` propagates the name-validation errors of [`component`] and the errors of `linkat`. An existing entry
-    /// yields `AlreadyExists`.
+    /// yields `AlreadyExists`. `link` returns `InvalidData` carrying [`Misplaced::Unread`] ahead of `linkat` when the
+    /// source lookup reaches another file than `file`.
     pub(crate) fn link(&self, file: &File, name: &OsStr) -> io::Result<()> {
-        let name = component(name)?;
-        let from = CString::new(format!("/proc/thread-self/fd/{}", file.as_raw_fd()))
-            .expect("a decimal descriptor path holds no NUL byte");
-        // SAFETY: both paths are NUL-terminated and outlive the call, the borrow of `file` keeps the descriptor
-        // the first path names open, and the borrow of `self` keeps the directory's descriptor open through it.
+        let to = component(name)?;
+        let descriptors = Self::open(Path::new("/proc/thread-self/fd"))?;
+        let from = CString::new(file.as_raw_fd().to_string())
+            .expect("a decimal descriptor number holds no NUL byte");
+        let reached = descriptors.openat(&from, libc::O_PATH, 0)?;
+        if !same_place(&reached, file)? {
+            let error = io::Error::other(
+                "the link through /proc/thread-self/fd reached another file than the one to link",
+            );
+            let cause = Misplaced::Unread(name.to_owned(), error);
+            return Err(io::Error::new(io::ErrorKind::InvalidData, cause));
+        }
+        // SAFETY: `from` and `to` are NUL-terminated and outlive the call. The borrow of `file` keeps the descriptor
+        // named by `from` open. `descriptors` and the borrow of `self` keep both directory descriptors open through
+        // `linkat`.
         let linked = unsafe {
             libc::linkat(
-                libc::AT_FDCWD,
+                descriptors.0.as_raw_fd(),
                 from.as_ptr(),
                 self.0.as_raw_fd(),
-                name.as_ptr(),
+                to.as_ptr(),
                 libc::AT_SYMLINK_FOLLOW,
             )
         };
         if linked != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// # Errors
+    ///
+    /// `make_directory` propagates the name-validation errors of [`component`] and the errors of `mkdirat`, including
+    /// `AlreadyExists` when `name` identifies an entry of any type.
+    pub(crate) fn make_directory(&self, name: &OsStr, mode: libc::mode_t) -> io::Result<()> {
+        let name = component(name)?;
+        // SAFETY: `name` is NUL-terminated and outlives the call, and the borrow of `self` keeps the directory's
+        // descriptor open through it.
+        if unsafe { libc::mkdirat(self.0.as_raw_fd(), name.as_ptr(), mode) } != 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(())

@@ -1110,7 +1110,7 @@ fn a_write_whose_lookup_is_interrupted_past_its_retries_returns_eintr_with_the_n
  {
     use super::held_directory::{HeldDirectory, INTERRUPTED};
     use super::record_step::{RecordStep, SCRIPT, Script};
-    use super::{Unconfirmed, Unsynced};
+    use super::{LINKED, Unconfirmed, Unsynced};
     use std::ffi::OsStr;
     use std::io::ErrorKind;
     let (earlier, written) = ("the earlier record", "the written record");
@@ -1137,11 +1137,14 @@ fn a_write_whose_lookup_is_interrupted_past_its_retries_returns_eintr_with_the_n
         let dir = scratch("interrupted-lookup");
         let held = HeldDirectory::open(&dir).unwrap();
         Mappings::write_bytes_in(&held, OsStr::new("record"), earlier.as_bytes()).unwrap();
+        if at == RecordStep::Link {
+            LINKED.set(Some(Box::new(move || INTERRUPTED.set(scripted))));
+        }
         SCRIPT.set(Some(Script {
             outcomes: Vec::new(),
             reached: Vec::new(),
             observe: Box::new(move |step| {
-                if step == at {
+                if step == at && step != RecordStep::Link {
                     INTERRUPTED.set(scripted);
                 }
             }),

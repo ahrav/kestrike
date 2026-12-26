@@ -84,11 +84,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
-use std::fs::{DirBuilder, File, Metadata, TryLockError};
+use std::fs::{File, Metadata, TryLockError};
 use std::io;
 use std::num::{NonZeroU16, NonZeroU32};
 use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt};
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -239,7 +239,18 @@ impl HeldDir {
     /// Opens the directory at `path` as the device lock opens its directory: a path descriptor of a directory,
     /// with a symbolic link or a non-directory as the final component failing `ELOOP` or `ENOTDIR`.
     fn open(path: &Path) -> io::Result<Self> {
-        let held = Self(Arc::new(crate::bind::open_directory(path)?));
+        Self::reached(crate::bind::open_directory(path)?)
+    }
+
+    /// `parent`'s descriptor keeps lookup of `name` anchored to the held directory even when a mount covers the
+    /// parent's path.
+    fn within(parent: &crate::bind::HeldDirectory, name: &str) -> io::Result<Self> {
+        let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        Self::reached(parent.entry(OsStr::new(name), flags, 0)?)
+    }
+
+    fn reached(dir: File) -> io::Result<Self> {
+        let held = Self(Arc::new(dir));
         crate::bind::reaches_held(&held.itself(), held.0.as_fd())?;
         Ok(held)
     }
@@ -293,8 +304,7 @@ pub(super) struct Hold(io::Result<Option<HeldDir>>);
 
 impl Hold {
     pub(super) fn take(lock: &OwnerLock) -> Self {
-        let named = lock.directory().anchored().join(STORE_DIR);
-        Self(match HeldDir::open(&named) {
+        Self(match HeldDir::within(lock.directory(), STORE_DIR) {
             Ok(dir) => Ok(Some(dir)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
@@ -1048,7 +1058,6 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
     }
     #[cfg(test)]
     behind(Admission::State);
-    let named = lock.directory().anchored().join(STORE_DIR);
     let shared = || {
         format!(
             "soak store: {} is not a private directory of this user; {PRIVATE_STORE}",
@@ -1062,7 +1071,7 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
     let (dir, made) = match held.0 {
         Ok(Some(dir)) => (dir, false),
         Ok(None) => {
-            match DirBuilder::new().mode(0o700).create(&named) {
+            match (lock.directory()).make_directory(OsStr::new(STORE_DIR), 0o700) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                     return Err(format!(
@@ -1074,7 +1083,7 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
             }
             #[cfg(test)]
             behind(Admission::Made);
-            let dir = HeldDir::open(&named).map_err(refused_open)?;
+            let dir = HeldDir::within(lock.directory(), STORE_DIR).map_err(refused_open)?;
             #[cfg(test)]
             behind(Admission::Opened);
             (dir, true)
