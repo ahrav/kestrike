@@ -2,7 +2,7 @@
 //!
 //! Every case bounds its waits: a deadline far above the case's own run time stands where a wake must come first, so a lost wake fails the case's time bound and does not hang it.
 //!
-//! Six further timers stand in for the production one where it cannot show a clause. Under the production clock over a wait that fails its case, a wait on a ticket that names no request and an idle whose time is not ahead of the clock return without a park. Under a clock the case moves by hand, whose wait returns at a signal alone, three waiters parked on one ticket are woken by the take, the turn, the publication and the stop that ends their request, so a wake that the production timer's own deadline would hide is seen; under it the lock's probe reads where a publication makes its wakes, one for each written entry with a parked caller and each behind the release of the guard its section took. Under the same wait over a clock that moves at each read, the waiters of several entries of one publication each read their own terminal, all with one `end_us`. Under a wait that returns at once, with neither a signal nor its deadline, a wait reads its request pending and waits again, to the same deadline. Under a wait that returns so once on each thread and at a signal alone from then on, the waiters are counted parked a second time and their request's publication wakes them there. Under a clock whose read asks for the table's lock from another thread, each call reads its time on its own side of the lock, and three calls that take no lock return beside a held section.
+//! Six further timers stand in for the production one where it cannot show a clause. Under the production clock over a wait that fails its case, a wait on a ticket that names no request and an idle whose time is not ahead of the clock return without a park. Under a clock the case moves by hand, whose wait returns at a signal alone, three waiters parked on one ticket are woken by the take, the turn, the publication and the stop that ends their request, so a wake that the production timer's own deadline would hide is seen; under it the lock's probe reads where a publication makes its wakes, one for each written entry with a parked caller and each behind the release of the guard its section took. Under the same wait over a clock that moves at each read, the waiters of several entries of one publication each read their own terminal, all with one `end_us`. Under a wait that returns at once, with neither a signal nor its deadline, a wait reads its request pending and waits again, to the same deadline. Under a wait that returns so once on each thread and at a signal alone from then on, the waiters are counted parked a second time and their request's publication wakes them there. Under a clock whose read asks for the table's lock from another thread, each call reads its time on its own side of the lock, three calls that take no lock return beside a held section, and a take of a pending ticket returns while a turn's section holds the lock. Under the hand-moved clock a take answers `Pending` for a queued or a driven request alone.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -1737,4 +1737,180 @@ fn a_turn_behind_a_section_that_took_the_last_work_away_takes_no_lock() {
     for prober in probers {
         prober.join().unwrap();
     }
+}
+
+/// PENDING NEEDS NO LOCK. A turn's section stands inside the table's lock at its clock read, and while that read stands the probe's thread takes the tickets of the two requests the turn is about to start, one queued by a submit and one by a put, in place of asking for the lock. Each take returns `Pending` with its request's deadline while the read stands; a take that asked for the lock would stand behind the turn's section for the probe's whole bound. The probe's calls capture nothing, so the two requests are ones that thread names by itself: the first request of each of the table's two entries, with deadlines at [`FAR_US`] on the lock's clock and one microsecond behind it.
+#[test]
+fn a_take_of_a_pending_ticket_returns_while_a_turn_s_section_holds_the_table_s_lock() {
+    /// The ticket of an entry's first request.
+    fn first(entry: u32) -> Ticket {
+        let generation = 1;
+        Ticket { entry, generation }
+    }
+    let probe = Arc::new(Probe::default());
+    let clock = Probing(Monotonic::start(), Arc::clone(&probe));
+    let lock = Arc::new(Shared::new(Table::new(2, LIMITS), clock));
+    assert!(probe.lock.set(Arc::downgrade(&lock)).is_ok());
+    let queued = lock.submit(KEY, Request::Get, 1, FAR_US);
+    let submitted = queued.expect("a free entry takes the get").ticket;
+    let lent = lock.lend().expect("the other entry is lent");
+    let queued = lock.put(lent, KEY, Request::Get, 2, FAR_US + 1);
+    let put = queued.expect("the lent entry takes the get").ticket;
+    assert_eq!(
+        (submitted, put),
+        (first(0), first(1)),
+        "the two requests are the first of the table's two entries"
+    );
+
+    let takes: Beside = |lock, _| {
+        for (entry, deadline_us) in [(0, FAR_US), (1, FAR_US + 1)] {
+            let taken = lock.take(first(entry));
+            assert!(
+                matches!(taken, Taken::Pending { deadline_us: read } if read == deadline_us),
+                "each take reads its request pending to its own deadline: {taken:?}"
+            );
+        }
+    };
+    *probe.beside.lock().unwrap() = Some(takes);
+    let bound_us = u64::try_from(PROMPT.as_micros()).expect("a bound of microseconds");
+    probe.armed_us.store(bound_us, Ordering::SeqCst);
+    let mut work = Vec::with_capacity(4);
+    let (_, closed) = lock.drain(&mut work);
+    assert!(!closed, "admission is open");
+    // The probe's thread is joined first: a take that read another answer than its request's failed there.
+    let probers: Vec<_> = probe.probers.lock().unwrap().drain(..).collect();
+    for prober in probers {
+        let ended = prober.join();
+        assert!(
+            ended.is_ok(),
+            "each take reads its request pending to its own deadline"
+        );
+    }
+    let returned = probe.free.lock().unwrap().pop();
+    assert_eq!(
+        returned,
+        Some(true),
+        "a pending take returns while the turn's section holds the lock"
+    );
+    assert!(
+        matches!(work[..], [Work::Start { .. }, Work::Start { .. }]),
+        "the held turn started both requests"
+    );
+}
+
+/// A take's answer at each state of its ticket, under a clock the case moves by hand, over one entry that six requests take in turn. A queued and a driven request read `Pending` with their deadline; a cancelled one reads `Gone`; a ticket of an earlier generation reads `Gone` beside the entry's next request, which reads `Pending`; a published terminal is read once and then `Gone`; a take at the deadline writes `Expired`; and behind the stop a request reads `Stopped`. A lock that left a request's mark standing behind its cancel, its publication or the stop would answer `Pending` there. Behind an expiry the clock stands at or past the deadline, where a take asks the table whatever the mark reads, so the case moves its clock back by one microsecond behind each of the three expiries, a take's, a turn's and a wait's: a lock that left the mark standing there then answers `Pending` for a request whose terminal is written.
+#[test]
+fn a_take_answers_pending_for_a_queued_or_driven_request_alone() {
+    let hand = Arc::new(Hand::default());
+    let lock = Shared::new(Table::new(1, LIMITS), Signalled(Arc::clone(&hand)));
+    let pending = |ticket: Ticket, deadline_us: u64| matches!(lock.take(ticket), Taken::Pending { deadline_us: read } if read == deadline_us);
+    let submit = |deadline_us: u64| {
+        let queued = lock.submit(KEY, Request::Get, deadline_us, deadline_us);
+        queued.expect("the free entry takes the get").ticket
+    };
+    let start = || {
+        let mut work = Vec::with_capacity(2);
+        let (now_us, _) = lock.drain(&mut work);
+        match work.pop() {
+            Some(Work::Start { started, submit }) => (started, submit, now_us),
+            other => panic!("the turn starts the queued request: {other:?}"),
+        }
+    };
+    let answer = |started: Started, terminal: Terminal| {
+        let mut reports = vec![
+            Report::Ended { started, terminal },
+            Report::Retired { started },
+        ];
+        assert_eq!(lock.publish(&mut reports), 0, "the table took both reports");
+    };
+
+    let first = submit(10);
+    assert!(pending(first, 10), "a queued request is pending");
+    let past = Ticket {
+        entry: first.entry + 1,
+        ..first
+    };
+    assert!(
+        matches!(lock.take(past), Taken::Gone),
+        "a ticket of an entry past the table names none"
+    );
+    let (started, submit_first, now_us) = start();
+    assert!(pending(first, 10), "a driven request is pending");
+    assert!(lock.cancel(first));
+    assert!(
+        matches!(lock.take(first), Taken::Gone),
+        "a cancelled one is gone"
+    );
+    answer(
+        started,
+        Terminal::of(submit_first, Outcome::Complete, now_us),
+    );
+
+    let second = submit(20);
+    assert_eq!(
+        (second.entry, second.generation),
+        (first.entry, first.generation + 1)
+    );
+    assert!(
+        matches!(lock.take(first), Taken::Gone),
+        "an earlier ticket names none"
+    );
+    assert!(pending(second, 20), "the entry's next request is pending");
+    let (started, submit_second, now_us) = start();
+    answer(
+        started,
+        Terminal::of(submit_second, Outcome::Complete, now_us),
+    );
+    let read = done(lock.take(second));
+    assert_eq!(read.terminal().outcome, Outcome::Complete);
+    assert!(
+        matches!(lock.take(second), Taken::Gone),
+        "a terminal is read once"
+    );
+    lock.release(read);
+
+    let third = submit(30);
+    hand.now_us.store(29, Ordering::SeqCst);
+    assert!(pending(third, 30), "one microsecond ahead of the deadline");
+    hand.now_us.store(30, Ordering::SeqCst);
+    let read = done(lock.take(third));
+    assert_eq!(read.terminal().outcome, Outcome::Expired);
+    // The clock stands back ahead of the deadline: a take that found the request's mark standing would answer from it and not from the table.
+    hand.now_us.store(29, Ordering::SeqCst);
+    assert!(
+        matches!(lock.take(third), Taken::Gone),
+        "an expiry a take wrote and removed is gone"
+    );
+    hand.now_us.store(30, Ordering::SeqCst);
+    lock.release(read);
+
+    let queued = submit(50);
+    hand.now_us.store(50, Ordering::SeqCst);
+    let mut work = Vec::with_capacity(2);
+    lock.drain(&mut work);
+    assert!(work.is_empty(), "the turn expired the queued request");
+    hand.now_us.store(49, Ordering::SeqCst);
+    let read = done(lock.take(queued));
+    assert_eq!(read.terminal().outcome, Outcome::Expired);
+    hand.now_us.store(50, Ordering::SeqCst);
+    lock.release(read);
+
+    let waited = submit(60);
+    hand.now_us.store(60, Ordering::SeqCst);
+    let read = done(lock.wait(waited));
+    assert_eq!(read.terminal().outcome, Outcome::Expired);
+    hand.now_us.store(59, Ordering::SeqCst);
+    assert!(
+        matches!(lock.take(waited), Taken::Gone),
+        "an expiry a wait wrote and removed is gone"
+    );
+    hand.now_us.store(60, Ordering::SeqCst);
+    lock.release(read);
+
+    let last = submit(70);
+    assert!(pending(last, 70));
+    lock.stop();
+    let read = done(lock.take(last));
+    assert_eq!(read.terminal().outcome, Outcome::Stopped);
+    lock.release(read);
 }
