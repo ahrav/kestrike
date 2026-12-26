@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 7 |
+| Revision | 8 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still. Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
@@ -38,6 +38,22 @@ raises no page, however long that lasts. Its class row tickets an outage that la
 has one: `shard-blocked`, `shard-recovering` and `shard-silent`. No row counts the class `Withdrawn`, and none counts a
 row that reads `Served` while its owner withholds. No ticket names such a shard by its class: its row's `unserved_us`
 shows each outage, as a number from the outage's first survey until 30 surveys have read the shard served.
+
+The clock reads the owner's report and no client's. Behind a takeover, a planned handoff or a drain the shard's
+new owner is another process on another host and answers at another address, and a client process names one owner
+([the hosted client's guide](../../agents/hosted-client.md#one-owner-a-process-and-what-one-owner-holds)). So
+once the new owner's entry reads serving, the zone reads the shard served and this page stays silent, while each
+client process that names the former owner reads nothing of the shard. No row of the alarm catalog reads a
+client's state. One ticket fires in this state: `owner-stalled`, once the new owner's `entries.served` showed no
+rise over six reports, and it fires on an idle owner too
+([RB-blocker](RB-blocker.md#step-t1-confirm-the-stall)). The sign that tells the two apart stands at the client,
+where the former owner's process is gone or has closed its endpoint: a get the client
+sent ends `Failed` with status 19 and no endpoint when its retry ladder runs out, 693 ms behind its first send
+under the shipped values, or `Expired` at its caller's deadline where that comes first; a client process started
+behind the move holds no session, and each of its requests ends `OwnerUnavailable` unsent. The state lasts until
+the client process is started toward
+the new owner, a second client process stood ready toward it, or the shard returns
+([RB-handoff](RB-handoff.md) step C1).
 
 The shard can be served at the moment you read the page. The page then stands for outages that added up, or for one
 that has just ended, and the shard can go down again. Its row reads `unserved_past` false, and `unserved_us` keeps the
