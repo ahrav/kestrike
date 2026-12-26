@@ -150,56 +150,44 @@ fn each_record_the_store_would_refuse_is_refused_before_any_request() {
     };
     let no_delta = ReconcileError::Layout(LayoutRefusal::NoDeltaBlock { units: 18 });
     let format = StoreError::Codec(CodecError::Version);
+    let single = creation(Reach::Instance);
     let rows = [
         (
             "an unclean record",
             unclean,
             layout(),
-            ERA,
             ReconcileError::Unclean,
         ),
-        (
-            "a layout below the created floor",
-            clean,
-            floor,
-            ERA,
-            no_delta,
-        ),
-        (
-            "an era below the least",
-            clean,
-            layout(),
-            MIN_ERA - 1,
-            ReconcileError::Conflict,
-        ),
-        (
-            "a format no create writes",
-            creation(Reach::Instance),
-            layout(),
-            ERA,
-            format.into(),
-        ),
+        ("a layout below the created floor", clean, floor, no_delta),
+        ("a format no create writes", single, layout(), format.into()),
         (
             "another namespace",
             elsewhere,
             layout(),
-            ERA,
             StoreError::Namespace.into(),
         ),
         (
             "a withdrawn client",
             clean,
             layout(),
-            ERA,
             StoreError::Withdrawn.into(),
         ),
     ];
     let store = Shared::new();
     let client = Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap();
     let mut provisioner = Reconciler::new(client);
-    for (what, record, layout, era, refusal) in rows {
-        let refused = provisioner.create_first(record, layout, era).map(drop);
+    for (what, record, layout, refusal) in rows {
+        let refused = provisioner.create_first(record, layout, ERA).map(drop);
         assert_eq!(refused, Err(refusal), "{what}");
         assert_eq!(store.0.borrow().asked(), 0, "{what}: no request");
     }
+}
+
+#[test]
+fn an_era_below_the_least_is_refused_conflict_before_any_request() {
+    let store = Shared::new();
+    let record = creation(Reach::Shared);
+    let refused = provisioner(store.clone()).create_first(record, layout(), MIN_ERA - 1);
+    assert_eq!(refused.map(drop), Err(ReconcileError::Conflict));
+    assert_eq!(store.0.borrow().asked(), 0);
 }
