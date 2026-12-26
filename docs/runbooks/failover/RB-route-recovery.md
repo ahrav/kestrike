@@ -740,30 +740,32 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   update of the writer stands behind the probe reader's construction, and the writer's order behind such an update,
   where every earlier check passes. Where the probe's reader cannot open the segment or the marker device at its
   construction, it takes one reading and waits for none as well: that input stays absent for the reader's life, so
-  read 3 is recorded as failed at that reading. Each host read of this step, the read of the host's architecture
-  and reads 1 and 2 beside read 3, has for its bound read 3's bound and one `{answer_wait}` behind it, counted from
-  the read's start, and of `{answer_wait}` alone where the change named no bound, or a bound of zero. The probe prints
+  read 3 is recorded as failed at that reading. Each read of the host and each read of the owner that this step
+  takes ahead of its escalation, the `ns/time` links, the `ns` listings and the owner's paths, settings, user and
+  clock contract among them, has for its bound read 3's bound and one `{answer_wait}` behind it, counted from
+  that read's own start, and of `{answer_wait}` alone where the change named no bound, or a bound of zero. The probe prints
   reads 1 to 3 together once its wait has ended, so the one `{answer_wait}` is the time of that print, and each line
   of it is its read's answer, by the rule of RB-activation step 12, only in a run that exits 0 or 1 with its whole
   report, the first line and the three lines `read=1`, `read=2` and `read=3`: read 3's line at the end of a wait
   that reached its bound is recorded as failed as stated above, and a run that exits with another
   status, that a signal ends or whose report lacks one of the four lines reads each of its three reads blocked,
-  whatever lines it printed. A host read that has given no answer once its own bound has passed counts as unanswered, is recorded
-  as unanswered with the bound and holds up no escalation.
-  Where the host reads run side by side, one bound covers them all, counted from the start of the first. The read
-  of the deployment's records takes the same bound: where it has given no answer once its bound has passed, the
+  whatever lines it printed. A read so bounded that has given no answer once its own bound has passed counts as unanswered
+  and as a read that cannot be read, is recorded as unanswered with the bound and holds up no escalation. The read
+  of the deployment's records takes the same bound, from its own start: where it has given no answer once its bound
+  has passed, the
   records count as records that cannot be read, the escalation carries those words and the read holds up no
-  escalation. Where it runs beside the host reads, the one bound covers it with them. Each of the Precondition's two questions to `{escalation_owner}`, act
+  escalation. Each of the Precondition's two questions to `{escalation_owner}`, act
   7's for the acknowledgment of the current reference and act 8's for this step's escalation under the record's key,
   waits for its answer up to one bound, `{answer_wait}`, and a question unanswered at that bound reads as no answer
   and as no denial: act 7 sets no mark behind it, and act 8 leaves unknown whether an earlier escalation went out. An
   answer to act 7's question inside the bound that neither verifies the reference nor denies it ends the wait and sets
   no mark either. A naming stands for one bound from its recorded time, `{completion_wait}`, which is set at or above
-  the bound of the host reads and of the read of the deployment's records and five times `{answer_wait}` together,
-  with one such bound where those reads run side by side and one for each of them where each runs behind another,
+  the bound of the reads of the host, of the owner and of the deployment's records and five times `{answer_wait}`
+  together, with one such bound for the reads that start together and one more for each read that starts later,
   so that it covers the bounded waits on the named handler's
   path to the write that ends its naming: the answer to the write that names it, the one search that act 4 states
-  behind a claim, the host reads and the read of the deployment's records, its read ahead of the send, the send,
+  behind a claim, the reads of the host, of the owner and of the deployment's records, its read ahead of the send,
+  the send,
   and the write of the send's reference
   or of its unknown outcome. That sum leaves out the
   write of a send's reference as evidence where the conditional write of it as the current reference
@@ -872,7 +874,7 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   `unread_units` and `suffix_unread` counts, the host's architecture, the configured clock contract, the paths,
   settings and access the probe used, the exit status of its run or the signal that ended it, with the lines it
   printed, the word `time-ns` of the probe's first line and the link of each
-  process it was compared with, the cache's own `ns/time` among them where its process runs, or, for each of them, the words that its `ns` directory lists another namespace entry and no `time`, with that listing, or the words that a link could not be read or that an `ns` directory is missing, cannot be listed or lists no namespace entry, each read with its time and its result, a blocked read and a host read recorded as unanswered with its bound included, the candidate
+  process it was compared with, the cache's own `ns/time` among them where its process runs, or, for each of them, the words that its `ns` directory lists another namespace entry and no `time`, with that listing, or the words that a link could not be read or that an `ns` directory is missing, cannot be listed or lists no namespace entry, each read with its time and its result, a blocked read and a read recorded as unanswered with its bound included, the candidate
   causes named and, where a pair the clock withholds stays a candidate, the writers and the lineage of the retained
   state that the deployment's records name, or, for each of the two, the words that they hold none or cannot be read;
   this arrival's own alarm record, or its handoff record where RB-blocker's step 3 sent the entry, with the
