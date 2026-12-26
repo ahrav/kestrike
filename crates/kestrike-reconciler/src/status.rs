@@ -208,6 +208,7 @@ pub enum DirectoryRead {
     Succession(SuccessionRefusal),
     /// `Unread` preserves the `io::ErrorKind` from `FileError::Io`.
     Unread(io::ErrorKind),
+    Unstated,
 }
 
 impl DirectoryRead {
@@ -218,7 +219,15 @@ impl DirectoryRead {
         };
         match error {
             DirectoryError::File(FileError::Io(error)) => Self::Unread(error.kind()),
-            DirectoryError::File(check) => Self::Check(format!("{check:?}")),
+            DirectoryError::File(
+                check @ (FileError::Relative
+                | FileError::NotRegular
+                | FileError::Owner
+                | FileError::Writable
+                | FileError::Shared
+                | FileError::Procfs
+                | FileError::TooLarge(_)),
+            ) => Self::Check(format!("{check:?}")),
             DirectoryError::Syntax(_) => Self::Check("Syntax".to_owned()),
             DirectoryError::Format(_) => Self::Check("Format".to_owned()),
             DirectoryError::Value(_) => Self::Check("Value".to_owned()),
@@ -230,14 +239,15 @@ impl DirectoryRead {
         match &observation.zone {
             Ok(view) => Self::Admitted(view.directory.version()),
             Err(Source::Succession(refusal)) => Self::Succession(*refusal),
-            Err(source) => Self::Check(format!("{source:?}")),
+            Err(source @ Source::Directory) => Self::Check(format!("{source:?}")),
+            Err(Source::Store(_)) => Self::Unstated,
         }
     }
 
     fn version(&self) -> Option<u64> {
         match self {
             Self::Admitted(version) => Some(*version),
-            Self::Check(_) | Self::Succession(_) | Self::Unread(_) => None,
+            Self::Check(_) | Self::Succession(_) | Self::Unread(_) | Self::Unstated => None,
         }
     }
 
@@ -249,6 +259,7 @@ impl DirectoryRead {
                 json!({ "outcome": "refused", "succession": format!("{refusal:?}") })
             }
             Self::Unread(kind) => json!({ "outcome": "unread", "kind": format!("{kind:?}") }),
+            Self::Unstated => Value::Null,
         }
     }
 }

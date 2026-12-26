@@ -1280,6 +1280,12 @@ mod runs {
                 .collect();
             assert_eq!(printed, expected, "{scenario}");
             let document = read_json(&scratch.path().join("state").join("status.json"));
+            let admitted = json!({ "outcome": "admitted", "version": 1 });
+            assert_eq!(
+                (&document["directory_read"], &document["directory_version"]),
+                (&admitted, &json!(1)),
+                "{scenario}: {document}"
+            );
             let mut unavailable: Vec<&str> = (document["shards"].as_array().unwrap().iter())
                 .filter_map(|row| row["error"].as_str())
                 .filter(|error| error.starts_with("Unavailable"))
@@ -1698,7 +1704,6 @@ mod runs {
             " version 1 as this run's first directory, compared with no earlier directory",
             ": version 1 -> 2",
         ];
-        assert_eq!(admissions(), both);
         scratch.directory(|directory| {
             directory["version"] = json!(2);
             directory["zone_hold"] = json!(true);
@@ -1724,29 +1729,40 @@ mod runs {
         let rule = "the loop admits that listing and its report and request keys at its `version`, or a higher \
                     `version` that keeps every host it listed, with its instance and zone, and every retired host \
                     retired";
-        line_of(
-            &document,
-            &format!(
-                "refused by succession (Version) over the directory last admitted, so the tick read no store \
-                 record; {rule}"
-            ),
+        let succession = format!(
+            "kestrike-reconciler: tick {}: directory file {}: refused by succession (Version) over the directory \
+             last admitted, so the tick read no store record; {rule}",
+            document["tick"],
+            file.display()
         );
-        fs::remove_file(&file).unwrap();
-        let mut at = refused + 1;
-        let document = loop {
-            at = await_line(&scratch, at, |_| true);
-            let document = document_at(&scratch, at);
-            if document["directory_read"] != version {
-                break document;
-            }
-            at += 1;
+        let behind_change = || {
+            let printed = status_lines(&scratch).len();
+            let at = await_line(&scratch, printed + 1, |_| true);
+            document_at(&scratch, at)
         };
+        fs::remove_file(&file).unwrap();
+        let document = behind_change();
         let absent = json!({ "outcome": "unread", "kind": "NotFound" });
         assert_eq!(document["directory_read"], absent, "{document}");
         assert_eq!(document["directory_version"], Value::Null, "{document}");
         line_of(&document, "No such file or directory (os error 2)");
+        scratch.directory(|directory| {
+            directory["version"] = json!(3);
+            directory["zone"] = json!(2);
+        });
+        let document = behind_change();
+        let foreign = json!({ "outcome": "refused", "check": "Zone" });
+        assert_eq!(document["directory_read"], foreign, "{document}");
+        assert_eq!(document["directory_version"], Value::Null, "{document}");
+        assert_eq!(classes(&document), [unread(1), unread(2)], "{document}");
+        line_of(&document, "zone 2, the configuration's zone is 1");
         child.signal(libc::SIGTERM);
         assert_eq!(exit_code(&mut child), Some(0));
+        let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+        let refusals = log
+            .lines()
+            .find(|line| line.contains("refused by succession"));
+        assert_eq!(refusals, Some(succession.as_str()), "{log}");
         assert_eq!(admissions(), both);
         let (_, calls) = calls(&scratch);
         assert!(

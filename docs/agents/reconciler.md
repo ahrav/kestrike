@@ -92,7 +92,7 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   leaves that tick's shards `Unobserved` and names the failed check on
   standard error, behind the tick's number and ahead of the tick's status
   line, as
-  `tick 7: directory file <path>: missing field `format` at line 1 column 2`.
+  ``tick 7: directory file <path>: missing field `format` at line 1 column 2``.
   A file that the tick could not open or read prints the error in the same
   place, as
   `tick 7: directory file <path>: No such file or directory (os error 2)`.
@@ -110,9 +110,11 @@ kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candid
   its check, and its host where it has one, as
   `tick 7: directory file <path>: refused by succession (Version) ...` or
   `refused by succession (Departed(Host(13)))`. The number in each of these
-  lines is the `tick` of the document that the same tick published, so a
-  line and a document of one run belong together where the two numbers are
-  equal, wherever the line stands in the journal. The loop keeps the
+  lines is the tick that read the file. Where that tick published a
+  document, a line and a document of one run belong together where the two
+  numbers are equal, wherever the line stands in the journal; a tick whose
+  publish or whose closing clock read failed prints the line of a failed
+  check or read and can leave no document. The loop keeps the
   directory it last admitted, so every later tick is refused the same way
   until the file is one the loop admits. Raise
   `version` with every edit; a restart starts the chain again from the file
@@ -1261,9 +1263,16 @@ The files:
   of its shape; the listing refusal in the journal's form, as
   `MissingKey(Host(12))`; and the zone loop's own name for its refusal, as
   `Directory`, where the loop refuses a directory that passed the
-  service's checks. The member holds a name and a host or shard
-  number, and the journal's line of the same `tick` holds the line, the
-  column or the field ([Directory file](#directory-file)). The tick takes
+  service's checks. The member holds a name, a host or shard number and,
+  for `TooLarge` and for a layout refusal, the limit or the layout counts
+  that the check compared, and no key and no other text of the file; the
+  journal's line of the same `tick` holds the line, the column or the
+  field. A `kind` is the standard library's name for the error in the
+  toolchain that built the service, an open set whose words can change
+  with a build, so a reader decides on `outcome` alone. The member reads
+  `null` on a tick where the zone loop leaves the whole zone unobserved
+  for a store error and states nothing of the file, which no path of the
+  loop does on this tree ([Directory file](#directory-file)). The tick takes
   `observed_at_us` ahead of its read of the directory file: a file that
   stands at the path when the stamp is taken, or one that replaces it
   behind the stamp and ahead of the read, is the file that this tick
@@ -1780,17 +1789,19 @@ values of a stopped unit, so enable the unit on each host that runs it.
 The unit mounts the file system read-only for the service
 (`ProtectSystem=strict`) and opens `/var/lib/kestrike-reconciler` for
 writes with `ReadWritePaths=`, which leaves the directory's owner and mode
-as they are on disk. It gives the service a temporary directory of its
-own at `/tmp` and at `/var/tmp` (`PrivateTmp=yes`) and shows it `/home`,
-`/root` and `/run/user` empty (`ProtectHome=yes`). A path under one of
-those five names another file to the service than to a shell on the host,
-or no file, so keep the configuration file, the directory file and the
-status key file outside them: `run.directory` of `status.json` then names
-to an operator the file that the service rereads. `run` checks both at each start and exits 4 for a
+as they are on disk. `run` checks both at each start and exits 4 for a
 directory that is absent, belongs to another user, or grants its group or
 others a permission. `RequiresMountsFor=` orders the unit after the mounts
 that path needs. To keep `state` elsewhere, change both settings to the new
 path.
+
+The unit gives the service a temporary directory of its own at `/tmp` and
+at `/var/tmp` (`PrivateTmp=yes`) and shows it `/home`, `/root` and
+`/run/user` empty (`ProtectHome=yes`). A path under one of those five
+names another file to the service than to a shell on the host, or no file,
+so keep the configuration file, the directory file and the status key file
+outside them: `run.directory` of `status.json` then names to an operator
+the file that the service rereads.
 
 The unit restarts the service after every exit except 2, 3 and 4, which
 need an operator: a configuration or state directory to repair, or a

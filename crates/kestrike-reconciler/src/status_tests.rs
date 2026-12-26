@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use kestrike::failover::loss::Phase;
-use kestrike::failover::records::{Host, Layout, VolumeId};
+use kestrike::failover::records::{Host, Layout, LayoutRefusal, VolumeId};
 use kestrike::failover::report::status::{CLASSES, Class, MAX_ROWS, StoreAlarm, ZonePart};
 use kestrike::failover::retire::Target;
 use kestrike::failover::standbys::{Closed, Need, Zone};
@@ -334,6 +334,13 @@ fn directory_read_states_the_admitted_version_the_refusing_check_or_the_kind_of_
             DirectoryError::Refused(DirectoryRefusal::MissingKey(host)),
             "MissingKey(Host(12))",
         ),
+        (
+            DirectoryError::Refused(DirectoryRefusal::Layout(
+                Shard::new(3).unwrap(),
+                LayoutRefusal::TooFewSlots { slots: 2 },
+            )),
+            "Layout(Shard(3), TooFewSlots { slots: 2 })",
+        ),
     ];
     for (error, check) in failures {
         let unread = check::Unread::File(error);
@@ -378,6 +385,10 @@ fn directory_read_states_the_admitted_version_the_refusing_check_or_the_kind_of_
         )
     );
     assert_eq!(observed(Source::Directory), refused("Directory"));
+    assert_eq!(
+        observed(Source::Store(StoreError::Unavailable)),
+        (Value::Null, Value::Null)
+    );
 }
 
 /// A row whose store error is `Unavailable` names the context's fault behind it, and no other row's `error`
