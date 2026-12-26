@@ -329,7 +329,7 @@ Pull requests and pushes to `main` run, in dependency order:
    that holds 1.8 times the step's build in the record of 2026-12-26
    below with 10 s added; the lane's
    deadlines stand
-   9 minutes above the workflow's step of 303, and the job holds 323. The two listings behind them name
+   14 minutes above the workflow's step of 303, and the job holds 323. The two listings behind them name
    the same selection, so Cargo compiles no crate in them.
    Cargo names a library's test target by `--lib` alone, which takes
    every member's, and a selection of one package gives the kernel
@@ -468,7 +468,9 @@ Pull requests and pushes to `main` run, in dependency order:
    `build-storage` 12, `build-cell` 13, `build-library` 18,
    `build-tools-library` 20 and `build` 20. The deadline of check holds
    three times its run, and that of clippy, 31 minutes, is the least whole minute that
-   holds twice its run. With them the lane's deadlines stand 9 minutes
+   holds twice its run. With them and with the deadlines of the steps
+   behind the suite, which the end of this item states, the lane's
+   deadlines stand 14 minutes
    above the workflow's step of 303, as the paragraph on
    the sum below states, and the suite's watchdog keeps its minutes.
    Each of the six listings
@@ -544,7 +546,7 @@ Pull requests and pushes to `main` run, in dependency order:
    deadlines, the
    60 seconds of the run of the mount cases, the 30 seconds of the probe
    of the suite's hold and the 30 seconds of the six listings of
-   `same_features` among them, sum to 312 minutes, 9 minutes above the
+   `same_features` among them, sum to 317 minutes, 14 minutes above the
    workflow's 303-minute step. The job holds
    323. The workflow's file stays as it is while the workflow is switched
    off. So the workflow's `timeout` stands behind every deadline of the
@@ -559,7 +561,7 @@ Pull requests and pushes to `main` run, in dependency order:
    so does a workflow step that moves without it. Until 2026-12-26 the
    case also held five minutes of margin between the sum and the step;
    it holds none now. When the workflow is switched on again, its step
-   takes the 9 minutes that the sentence states, and five more where
+   takes the 14 minutes that the sentence states, and five more where
    the margin is kept, and the job's `timeout-minutes` moves with the
    step: the case `every_lane_keeps_its_prerequisite_and_run_deadlines`
    holds the job ten minutes above the budgets of its steps.
@@ -615,7 +617,7 @@ Pull requests and pushes to `main` run, in dependency order:
    and in each other lane whose suite it runs. The probe of the suite's
    hold runs in `suite_hold` under its 30 seconds and through no
    `step`, so a job's log holds no line for that half minute of the
-   lane's 312 minutes of deadlines. The TLC run and a Kani batch are no steps either,
+   lane's 317 minutes of deadlines. The TLC run and a Kani batch are no steps either,
    since their exit statuses are the judges' to read, and their lanes
    write the same line behind each: `tlc` beside the limit the tool
    check and the identity left the run, and `kani-1`, `kani-2` and on
@@ -635,8 +637,10 @@ Pull requests and pushes to `main` run, in dependency order:
    step compiles the worker's dependencies, the library and the worker.
    In a hand run on the same host, from an empty directory at two Cargo
    jobs, the step took 275 seconds, 264 of them its compile, at a peak
-   of 5.1 GiB resident in its largest process. Its 10 minutes hold
-   twice that.
+   of 5.1 GiB resident in its largest process. Its 10 minutes held
+   twice that until 2026-12-26; the record of the steps behind the
+   suite, at the end of this item, states the step's run in the lane's
+   present frame and its 12 minutes.
 
    The lab step follows the contract case. Its first two commands, the
    steps `lab-clippy` and `lab-test`, run `clippy --all-targets` and
@@ -694,7 +698,39 @@ Pull requests and pushes to `main` run, in dependency order:
    measured. The `took` lines of the first `workspace` job on each
    class are the figures these five deadlines are judged by: a step
    whose run there stands under the multiple its deadline is stated
-   to hold is rebalanced inside the lane's 312 minutes of deadlines.
+   to hold is rebalanced inside the lane's 317 minutes of deadlines.
+
+   The steps behind the suite have a record in the lane's present
+   frame. On 2026-12-26, on an aarch64 host of 32 CPUs, at two Cargo
+   jobs in a cgroup with a four-CPU quota, a 16 GiB memory maximum and
+   no swap, with the install under a prefix of its own, `contract` took
+   369 s, `lab-clippy` 27 s, `lab-test` 95 s, `lab-doc` 89 s and
+   `lab-owner` 72 s. The figure of `contract` is of a run of the lane,
+   behind its suite and from an empty directory of the contract case.
+   The four others are of one run by hand of the lab step's commands,
+   in the lane's order and from an empty directory of the lab step, on
+   the tree of `main`'s commit `75a27b07c2`, each command outside the
+   lane's `deadline`. In that run by hand the start of the owner binary
+   took under 1 s and each of the three refused builds at most 3 s; in
+   the run of the lane `measure` took 43 s, `lab-clippy` 27 s and
+   `lab-test` 93 s. `lab-doc` names the kernel crate's package, so
+   Cargo compiles that crate's development dependencies and the kernel
+   library again ahead of the cases, 50 units in that run, and
+   `lab-owner` compiles the kernel library once more. `contract` has 12
+   minutes and `lab-doc` 3, each the least whole minute that holds 1.8
+   times the step's run. `lab-owner` has 3 minutes, which hold twice
+   its build and at most three times it. `lab-clippy` and `lab-test`
+   keep 1 and 3 minutes, which hold 2.2 and 1.89 times their runs,
+   `measure` keeps its 2 minutes, and each of the four steps behind
+   `lab-owner` keeps its minute. Until that day `contract` had 10
+   minutes, `lab-doc` 1 and `lab-owner` 2. Two
+   cases of `crates/kestrike-tools/tests/rust_lane_text.rs` read the
+   sentence of the five figures, the one such sentence of this guide:
+   `the_deadlines_of_the_contract_case_and_of_the_lab_step_s_first_three_commands_hold_from_1_8_to_3_times_their_recorded_runs`
+   holds the deadlines of `contract`, `lab-clippy`, `lab-test` and
+   `lab-doc` to the figures, and
+   `the_suite_s_watchdog_holds_the_multiple_it_reaches_and_the_owner_binary_s_lab_build_two_to_three_times_their_recorded_runs`
+   that of `lab-owner`.
 4. Three shallow qualified lanes: `campaigns` and `search` after the
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.

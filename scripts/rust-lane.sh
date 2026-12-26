@@ -1199,7 +1199,7 @@ workspace() {
   # holds twice that. A run that selects no case exits 0, so the lane
   # also requires the case's passing line. The workspace receipt binds contract.txt, and credit requires the
   # same whole line there, as `contract_passed` of the tool `verify-receipts` reads it.
-  step contract deadline 10m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="--cfg protocol_contract" \
+  step contract deadline 12m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="--cfg protocol_contract" \
     CARGO_TARGET_DIR="$CARGO_TARGET_DIR-contract" "${STABLE_CARGO[@]}" test --locked -p kestrike --test sim_worker \
     -- --exact "$CONTRACT_CASE"
   grep -qxF "test $CONTRACT_CASE ... ok" "$EVIDENCE/contract.txt" \
@@ -1241,11 +1241,7 @@ workspace() {
   # package.
   # From an empty target directory at two Cargo jobs, in a cgroup with a runner service's four-CPU quota and
   # 12 GiB memory maximum on an aarch64 host (Neoverse V2, 16 CPUs), `lab-clippy` took 24 s and `lab-test` 65 s.
-  # Behind those two on such a host with no quota, `lab-doc` took 10 s of wall clock and 44 s of CPU time: it
-  # builds nothing the two left unbuilt, reads the kernel crate once and compiles its few cases, all but one to
-  # their first error, so its minute holds four CPUs' share of that run several times; it is not measured in a
-  # runner's
-  # cgroup. Its minute comes from `lab-clippy`, whose one minute still holds twice its 24 s.
+  # Cargo builds the `kestrike` library and its development dependencies before running the `lab-doc` doctests.
   # These figures and the figures of `fmt`, `check` and `tool` above are an aarch64 host's, and neither x64
   # runner class of the lane is measured. The `took` lines of the first `workspace` job on each class are the
   # figures these deadlines are judged by: a step whose run there stands under the multiple its deadline
@@ -1307,14 +1303,6 @@ workspace() {
   # since the source rule and a case of the tools crate admit this script one occurrence of each name; another
   # case of that crate, the one of this lane case, holds the two texts to the words of the owner binary's lab line
   # and to the message in the gate's file.
-  # From an empty lab directory, behind `lab-test`, at two Cargo jobs on four CPUs of an aarch64 host (Neoverse
-  # V2, 16 CPUs) with no memory maximum, `lab-owner` took 50 s, the middle of 48 to 51 s in five runs, `lab-line`
-  # at most 1 s and each refused build at most 3 s. The deadline of `lab-owner` holds twice its build and at most
-  # three times it, and each of the other four is one minute, the least whole minute that
-  # holds twice its command's run. Those four were read with each command started under its deadline alone; the
-  # tool `lane-probe` now starts it, behind the launcher's check of the built tools, inside the step's minute.
-  # These figures are an aarch64 host's as the step's are, and the `took` lines of
-  # the first `workspace` job on each runner class are the figures these five deadlines are judged by as well.
   lab_flags="--cfg kestrike_lab -D warnings"
   [ "$(uname -m)" != aarch64 ] || lab_flags+=" -C target-feature=+lse"
   lab_marker="KESTRIKE_LAB_SETTER=workspace-lane"
@@ -1331,7 +1319,7 @@ workspace() {
     grep -qxF "test $lab_case ... ok" "$EVIDENCE/lab-test.txt" \
       || fail "the lab case $lab_case did not run and pass; see lab-test.txt in the evidence"
   done
-  step lab-doc deadline 1m "${lab_rustdoc[@]}" test --locked -p kestrike --doc -- host::lab lab_client LabStop
+  step lab-doc deadline 3m "${lab_rustdoc[@]}" test --locked -p kestrike --doc -- host::lab lab_client LabStop
   for lab_doc in "${LAB_DOC_CASES[@]}"; do
     passed=$(grep -F "test ${lab_doc%:*} (line " "$EVIDENCE/lab-doc.txt" | grep -cE '\) - compile fail \.\.\. ok$' || true)
     [ "$passed" = "${lab_doc##*:}" ] \
@@ -1339,7 +1327,7 @@ workspace() {
   done
   rm -f -- "$EVIDENCE/lab-owner.txt" 2> /dev/null || true
   set -o noclobber
-  step lab-owner deadline 2m "${lab[@]}" build --locked -p kestrike-aws --bin kestrike-owner
+  step lab-owner deadline 3m "${lab[@]}" build --locked -p kestrike-aws --bin kestrike-owner
   set +o noclobber
   lab_cfg=${lab_flags#--cfg }
   lab_cfg=${lab_cfg%% *}

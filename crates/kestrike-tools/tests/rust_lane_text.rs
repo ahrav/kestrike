@@ -1718,6 +1718,39 @@ fn each_build_step_s_deadline_holds_from_1_8_to_3_times_its_recorded_build_and_c
     }
 }
 
+/// The deadline tests pair the first four durations with workspace steps by position and use the fifth for the
+/// `lab-owner` build.
+fn behind_the_suite() -> [i128; 5] {
+    let guide: String = read("docs/agents/ci.md")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let pattern = r"`contract` took (\d+) s, `lab-clippy` (\d+) s, `lab-test` (\d+) s, `lab-doc` (\d+) s and `lab-owner` (\d+) s\.";
+    assert_eq!(
+        compiled(pattern).find_iter(&guide).count(),
+        1,
+        "the guide holds one record of the steps behind the suite"
+    );
+    let record = matched(pattern, &guide);
+    std::array::from_fn(|at| int(&record[at + 1]))
+}
+
+#[test]
+fn the_deadlines_of_the_contract_case_and_of_the_lab_step_s_first_three_commands_hold_from_1_8_to_3_times_their_recorded_runs()
+ {
+    let script = read(LANE_SCRIPT);
+    let lane = function(&script, "workspace");
+    let names = ["contract", "lab-clippy", "lab-test", "lab-doc"];
+    for (name, took) in names.into_iter().zip(behind_the_suite()) {
+        let minutes = &matched(&format!(r"\n  step {name} deadline (\d+)m "), lane)[1];
+        let limit = times(int(minutes), 60);
+        assert!(
+            times(took, 9) <= times(limit, 5) && limit <= times(took, 3),
+            "{name} has {limit} s for a run of {took} s"
+        );
+    }
+}
+
 #[test]
 fn the_suite_s_watchdog_holds_the_multiple_it_reaches_and_the_owner_binary_s_lab_build_two_to_three_times_their_recorded_runs()
  {
@@ -1727,7 +1760,7 @@ fn the_suite_s_watchdog_holds_the_multiple_it_reaches_and_the_owner_binary_s_lab
     let suite = matched(r"the suite took (\d+),(\d+) s:", &comment);
     let suite = int(&format!("{}{}", &suite[1], &suite[2]));
     let watchdog = int(&matched(r"\n  judge (\d+)m --cfg ordinary\n", lane)[1]);
-    let build = int(&matched(r"`lab-owner` took (\d+) s,", &comment)[1]);
+    let [.., build] = behind_the_suite();
     let owner = int(&matched(r"\n  step lab-owner deadline (\d+)m ", lane)[1]);
     for (name, took, minutes, hundredths) in [
         ("the suite's watchdog", suite, watchdog, 184),
