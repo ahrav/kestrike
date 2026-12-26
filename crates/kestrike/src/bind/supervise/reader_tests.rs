@@ -5,7 +5,7 @@ use std::fs;
 
 use super::reader::within;
 use super::record::Record;
-use super::{Finished, KEPT_LINES, Kept, RECORD_NAME, Reading, Started, Waited, newest, read};
+use super::{Finished, Kept, RECORD_NAME, Reading, Started, Waited, newest, read};
 use crate::bind::fixture::temp_base;
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase, Withdrawal};
@@ -258,7 +258,8 @@ fn the_reader_returns_the_newest_start_s_kept_lines_alone_and_sixteen_at_the_mos
     let own = read(format!("{earlier}{later}{others}").as_bytes());
     assert_eq!(own.lines, [kept(1142, "")]);
 
-    let many: String = (0..=KEPT_LINES as u64)
+    // Seventeen kept lines, numbered 0 to 16, of which the newest sixteen are returned.
+    let many: String = (0..=16_u64)
         .map(|at| {
             format!(
                 "line volume=vol-0a incarnation=1130 at_us={} text=line {at}\n",
@@ -267,9 +268,10 @@ fn the_reader_returns_the_newest_start_s_kept_lines_alone_and_sixteen_at_the_mos
         })
         .collect();
     let bounded = read(format!("{earlier}{later}{many}").as_bytes());
-    let newest: Vec<Kept> = (1..=KEPT_LINES as u64)
+    let newest: Vec<Kept> = (1..=16_u64)
         .map(|at| kept(2000 + at, &format!("line {at}")))
         .collect();
+    assert_eq!(bounded.lines.len(), 16);
     assert_eq!(bounded.lines, newest);
 }
 
