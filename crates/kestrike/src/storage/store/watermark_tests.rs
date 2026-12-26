@@ -795,23 +795,32 @@ fn a_log_s_sweep_writes_nothing_where_the_log_s_name_changes_behind_the_first_pi
                 .and_then(|mut file| std::io::Write::write_all(&mut file, &marks))
                 .unwrap();
         }
+        let log = FileLog::new(log_path.clone()).unwrap();
         let (name, aside) = (log_path.clone(), copy.clone());
-        crate::bind::PINNED.set(Some(Box::new(move || {
-            crate::bind::PINNED.set(Some(Box::new(move || match change {
-                "replaced" => {
-                    std::fs::copy(&name, &aside).unwrap();
-                    std::fs::rename(&aside, &name).unwrap();
+        fn at_the_pin_of(name: std::path::PathBuf, change: Box<dyn FnOnce()>) {
+            crate::bind::PINNED.set(Some(Box::new(move || {
+                let pins = std::fs::read_dir("/proc/thread-self/fd").unwrap();
+                let targets = pins.filter_map(|pin| std::fs::read_link(pin.unwrap().path()).ok());
+                match targets.into_iter().any(|target| target == name) {
+                    true => change(),
+                    false => at_the_pin_of(name, change),
                 }
-                "unlinked" => std::fs::remove_file(&name).unwrap(),
-                _ => {}
             })));
-        })));
+        }
+        let changed: Box<dyn FnOnce()> = Box::new(move || match change {
+            "replaced" => {
+                std::fs::copy(&name, &aside).unwrap();
+                std::fs::rename(&aside, &name).unwrap();
+            }
+            "unlinked" => std::fs::remove_file(&name).unwrap(),
+            _ => {}
+        });
+        at_the_pin_of(log_path.canonicalize().unwrap(), changed);
         SCRIPT.set(Some(Script {
             outcomes: Vec::new(),
             reached: Vec::new(),
             observe: Box::new(|_| {}),
         }));
-        let log = FileLog::new(log_path.clone()).unwrap();
         let kept: Vec<String> = log
             .swept(held.as_fd())
             .iter()
@@ -981,7 +990,7 @@ fn a_log_s_sweep_keeps_a_marked_stage_beside_a_log_with_a_second_hard_link_and_w
 }
 
 #[test]
-fn a_log_s_sweep_removes_a_marked_stage_that_holds_the_log_s_marks_in_the_order_of_its_raises() {
+fn a_log_s_sweep_keeps_a_marked_stage_whose_layout_an_in_place_raise_left() {
     use std::os::fd::AsFd;
     use std::os::unix::fs::OpenOptionsExt;
 
@@ -1024,27 +1033,17 @@ fn a_log_s_sweep_removes_a_marked_stage_that_holds_the_log_s_marks_in_the_order_
         seen.push((kept, left));
     }
     let live = std::fs::read(&log_path).unwrap();
-    assert_eq!(live, raised, "the live log stands");
-    log.record(&marked(later, 3)).unwrap();
-    put(&raised);
-    let kept = log
-        .swept(held.as_fd())
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    seen.push((kept, std::fs::read(&staging).ok()));
     std::fs::remove_dir_all(&directory).unwrap();
     let kept = "kept the staging entry \"watermark.tmp\": bytes its record's proof refuses";
     assert_eq!(
         seen,
         [
-            (vec![], None),
-            (vec![], None),
-            (vec![kept.to_owned()], Some(raised))
+            (vec![kept.to_owned()], Some(raised.clone())),
+            (vec![], None)
         ],
-        "(the reports, the stage): the raised layout beside the log it equals, the same marks as a whole record \
-         writes them, and the raised layout beside a log that lacks one of its marks"
+        "(the reports, the stage): the raised layout, then the same marks as a whole record writes them"
     );
+    assert_eq!(live, raised, "the live log stands");
 }
 
 #[test]

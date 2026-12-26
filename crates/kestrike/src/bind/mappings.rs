@@ -52,7 +52,7 @@ use super::behind_open::Opened;
 use super::eni::{
     Eni, NetState, format_mac, next_hop, parse_cidr, parse_mac, unicast, valid_eni_ipv4,
 };
-use super::held_directory::HeldDirectory;
+use super::held_directory::{HeldDirectory, reopened_regular};
 use super::host::{STATUS_BYTES, serial_of};
 use super::identity::{format_pci, parse_pci};
 use super::kind::{DeviceKind, is_serial};
@@ -404,20 +404,13 @@ impl KeptStaging {
     }
 
     pub fn misplaced(&self) -> bool {
-        let placement = |error: &io::Error| super::Misplaced::of(error).is_some();
-        self.cause().is_some_and(placement)
-    }
-
-    /// When an open, read, or unlink failure causes the sweep to keep an entry, `cause` returns the original
-    /// `io::Error` with its payload intact.
-    pub fn cause(&self) -> Option<&io::Error> {
-        match &self.0 {
-            Kept::Entry(
-                _,
-                Keeping::Unopened(error) | Keeping::Unexamined(error) | Keeping::Unlinked(error),
-            ) => Some(error),
-            Kept::Entry(..) | Kept::Sweep(_) => None,
-        }
+        let placement = |cause: &Keeping| match cause {
+            Keeping::Unopened(error) | Keeping::Unexamined(error) => {
+                super::Misplaced::of(error).is_some()
+            }
+            _ => false,
+        };
+        matches!(&self.0, Kept::Entry(_, cause) if placement(cause))
     }
 
     /// For a kept entry, the display reads `kept the staging entry "<name>" in <directory>: <cause>; <act>`. A
@@ -439,7 +432,16 @@ impl KeptStaging {
     }
 
     pub fn failed(&self) -> bool {
-        matches!(&self.0, Kept::Sweep(_)) || self.cause().is_some()
+        let step = |cause: &Keeping| {
+            matches!(
+                cause,
+                Keeping::Unopened(_) | Keeping::Unexamined(_) | Keeping::Unlinked(_)
+            )
+        };
+        match &self.0 {
+            Kept::Entry(_, cause) => step(cause),
+            Kept::Sweep(_) => true,
+        }
     }
 }
 
@@ -744,6 +746,19 @@ thread_local! {
     /// A case scripts the errno of the next unlink of the staging file that the same cleanup makes on this
     /// thread: the unlink fails with it ahead of the call, so the staging file stands.
     pub(crate) static CLEANUP_UNLINK_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+fn occupied(displaced: &OsStr) -> String {
+    format!(
+        "the displaced name {displaced:?} holds an entry, and this write changed nothing: the record and \
+             that entry stand as they stood. The entry can be an earlier write's own file, the file an \
+             earlier write replaced, a file another party put at the record's name, or a file that stood \
+             under this name before the name was reserved: with no owner started over the directory, \
+             compare it with the record, and move it aside, under a name that is no record's, no staging \
+             name and no displaced name, only once the record is shown to hold what its owner last wrote; \
+             where that is not shown, leave both as they stand and start no owner over the directory. Keep \
+             the moved entry, and remove it only where its own origin shows that nothing else needs it"
+    )
 }
 
 /// The record directory's file system must support `O_TMPFILE`.
@@ -1160,7 +1175,7 @@ impl Mappings {
         Self::read_through(Opened::Named(path.as_os_str()), &file, bound, accept)
     }
 
-    /// Reads the opened regular `file` in full when `accept` admits its metadata.
+    /// When `accept` admits the metadata, the read starts at `file`'s current offset.
     ///
     /// # Errors
     ///
@@ -1275,11 +1290,8 @@ impl Mappings {
     /// No rename of the write is synced by itself, so a power cut ahead of the directory sync can leave any
     /// earlier row; a write that refuses makes no directory sync, so behind its return a power cut can leave
     /// any row that stood ahead of the refusal. Behind a crash the owner's next staging sweep removes a whole
-    /// file at the staging name, as
-    /// behind any record write. No sweep, no opener and no write reads or removes an entry at the displaced
-    /// name, and no open is refused for one; the next write of this form refuses at step 2 while an entry
-    /// stands there, with a text that names it, and changes nothing, and every other write of the record runs.
-    /// So a file at the displaced name stands until an operator removes it. It is the write's own file (the
+    /// file at the staging name. While an entry occupies the displaced name, each conversion stops at step 2.
+    /// The entry is the conversion's own file (the
     /// third and the sixth row), the file read (the fourth), or, in the fifth row alone, a file another party
     /// put at the record's name: there the record's name links the written file, and that party's file is
     /// kept at the displaced name and is not lost.
@@ -1348,14 +1360,11 @@ impl Mappings {
         read: Option<&File>,
     ) -> io::Result<File> {
         let file = Self::installed_in(directory.borrow(), name, bytes, private, read)?;
-        let installed = directory.borrow().links(name, &file);
         // Behind the publication of a write with a file read, a record's name that links nothing is a lost
         // record, and the look's `NotFound` carries that cause.
-        let installed = match installed {
-            Err(absent) if read.is_some() && absent.kind() == io::ErrorKind::NotFound => {
-                Err(Unconfirmed::Absent.error())
-            }
-            installed => installed,
+        let installed = match read {
+            Some(_) => Self::installed(directory.borrow(), name, &file),
+            None => directory.borrow().links(name, &file),
         };
         Self::settled(directory, installed)?;
         Ok(file)
@@ -1466,7 +1475,7 @@ impl Mappings {
         read: Option<&File>,
         publication: Publication,
     ) -> io::Result<File> {
-        let (staging, file) = Self::staged_in(directory, name, bytes, private)?;
+        let (staging, file) = Self::staged_in(directory, (name, STAGING_SUFFIX), bytes, private)?;
         let renamed = match read {
             None => step(RecordStep::Rename, || {
                 publication(directory, &staging, name)
@@ -1489,26 +1498,35 @@ impl Mappings {
     /// `bytes` and `read`, the file at `name`, must hold the same record: a crash leaves either file at `name`.
     pub(crate) fn renewed_in(
         directory: &HeldDirectory,
-        name: &OsStr,
+        (name, suffix): (&OsStr, &str),
         bytes: &[u8],
         read: &File,
     ) -> io::Result<File> {
-        let (staging, file) = Self::staged_in(directory, name, bytes, true)?;
+        let (staging, file) = Self::staged_in(directory, (name, suffix), bytes, true)?;
         let file = Self::exchanged(directory, (&staging, name), read, file)?;
-        Self::settled(directory, directory.links(name, &file))?;
+        Self::settled(directory, Self::installed(directory, name, &file))?;
         Ok(file)
+    }
+
+    fn installed(directory: &HeldDirectory, name: &OsStr, file: &File) -> io::Result<bool> {
+        match directory.links(name, file) {
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
+                Err(Unconfirmed::Absent.error())
+            }
+            installed => installed,
+        }
     }
 
     fn staged_in(
         directory: &HeldDirectory,
-        name: &OsStr,
+        (name, suffix): (&OsStr, &str),
         bytes: &[u8],
         private: bool,
     ) -> io::Result<(OsString, File)> {
         HeldDirectory::admits(name)?;
         check_record_name(name)?;
         let mut staging = name.to_owned();
-        staging.push(STAGING_SUFFIX);
+        staging.push(suffix);
         let file = step(RecordStep::Create, || directory.unnamed()).map_err(unnamed_refused)?;
         // The create's mode passes through the process's umask, so `fchmod` sets 0600 under any umask, for every
         // form, ahead of the write and with nothing linked. With `private`, the mode is read back from the same
@@ -1577,17 +1595,7 @@ impl Mappings {
         match moved {
             Ok(()) => Ok(displaced),
             Err(taken) if taken.kind() == io::ErrorKind::AlreadyExists => {
-                let text = format!(
-                    "the displaced name {displaced:?} holds an entry, and this write changed nothing: the record and \
-                     that entry stand as they stood. The entry can be an earlier write's own file, the file an \
-                     earlier write replaced, a file another party put at the record's name, or a file that stood \
-                     under this name before the name was reserved: with no owner started over the directory, \
-                     compare it with the record, and move it aside, under a name that is no record's, no staging \
-                     name and no displaced name, only once the record is shown to hold what its owner last wrote; \
-                     where that is not shown, leave both as they stand and start no owner over the directory. Keep \
-                     the moved entry, and remove it only where its own origin shows that nothing else needs it"
-                );
-                Err(Precondition::error(text, taken))
+                Err(Precondition::error(occupied(&displaced), taken))
             }
             Err(error) => Err(unflagged(error)),
         }
@@ -1735,7 +1743,11 @@ impl Mappings {
         if directory.links(staging, file).is_ok_and(|own| own) {
             return Ok(());
         }
+        let displaced = staging
+            .as_encoded_bytes()
+            .ends_with(DISPLACED_SUFFIX.as_bytes());
         let text = match error.raw_os_error() {
+            Some(libc::EEXIST) if displaced => occupied(staging),
             Some(libc::EEXIST) => format!(
                 "the staging name {staging:?} holds an entry this write did not make; the write leaves that entry \
                  and the record as they stand"
@@ -1896,7 +1908,18 @@ impl Mappings {
         name: &OsStr,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> Result<Self, MappingsError> {
-        Self::read_digested_in(directory, name, accept).map(|(record, _)| record)
+        let pin = directory.pinned(name).map_err(MappingsError::Io)?;
+        Self::read_pinned(name, &pin, accept)
+    }
+
+    pub(crate) fn read_pinned(
+        name: &OsStr,
+        pin: &File,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<Self, MappingsError> {
+        let file = reopened_regular(name, pin, false).map_err(MappingsError::Io)?;
+        let bytes = Self::read_through(Opened::Named(name), &file, MAPPINGS_BYTES, accept);
+        Self::decoded(bytes.map_err(MappingsError::Io)?).map(|(record, _)| record)
     }
 
     /// [`read_in_where`](Self::read_in_where) with the SHA-256 of the bytes that read decoded, as
@@ -1918,7 +1941,6 @@ impl Mappings {
 
     /// [`read_bytes`](Self::read_bytes) for the entry `name` of `directory`, with the same open flags, checks,
     /// bound and errors.
-    /// Its open is [`HeldDirectory::entry`], which adds `Interrupted` once that open's retries are spent.
     pub(crate) fn read_bytes_in(
         directory: &HeldDirectory,
         name: &OsStr,

@@ -8,16 +8,18 @@ call.
 
 ## Commands
 
-Each command takes the absolute path of the configuration file, and
-`check` also takes the absolute path of a candidate directory file and,
-where given, of a kept copy to compare it with:
+Each command takes the absolute path of the configuration file. `check`
+and `install` also take the absolute path of a candidate directory file
+and, where given, of a kept copy to compare it with, and `install` takes
+the candidate's digest and the absolute path of the directory lock file:
 
 ```sh
 kestrike-reconciler init --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler run --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory.json.new
-kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory.json.new --prior /etc/kestrike-reconciler/directory.json.kept
+kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory.json.new --prior /etc/kestrike-reconciler/directory.json.kept.1646ccdc --prior-sha256 <the digest recorded for the kept copy>
+kestrike-reconciler install --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory.json.new --sha256 <the digest check printed> --lock /run/lock/kestrike-directory.lock --directory /etc/kestrike-reconciler/directory.json
 ```
 
 `kestrike-reconciler --help`, or `-h`, prints the usage and this guide's
@@ -36,47 +38,77 @@ version word is answered ahead of the parse.
   entry can be a status file of an earlier run whose watermark was lost, and
   `init` cannot tell that from an entry that was there before the service,
   such as a file system root's `lost+found`. Every open of the state directory, by `init` and by `run`,
-  first removes a `watermark.tmp` of the service's user that holds no bytes or
-  the empty watermark. It removes one that holds marks, in either format the
+  first removes a `watermark.tmp` of the service's user that holds no bytes, or
+  that holds the empty watermark beside a `watermark` that loads, is missing
+  or is refused for what it is or holds. It removes one that holds marks, in either format the
   service reads, where its bytes are the
   table a whole record writes for those marks, the file a crash between the
   record writer's link and its rename leaves, or the marks of the `watermark`
-  beside it in that file's slot count, the file a stop inside a reload
-  leaves: in key order for a file of either format, and in any slot order for
-  a format 2 file. A build that writes the other format the service
+  beside it in key order in that file's slot count, the file a stop inside a
+  converting reload leaves. A build that writes the other format the service
   reads leaves such a file in that format, and the open removes it on the
   same conditions. Before that removal the open reads the
   `watermark`, writes its bytes back and syncs it. The open
   refuses with exit 4 and a line that names the entry and its directory
   where another `watermark.tmp` stands: one that decodes in neither format
-  the service reads, one in another layout, or a whole one
+  the service reads, one in another layout, one that holds the empty
+  watermark beside a `watermark` of a version the build does not read,
+  beside one whose read failed or beside one on another mount than the
+  state directory, or a whole one
   that holds marks beside a `watermark` that is missing, stands on another
   mount than the state directory, fails to load, or
   fails its write-back or its sync. Both commands ignore `SIGXFSZ` before the
   open, so a write-back past the process's file size limit returns `EFBIG`
-  and the open refuses with that line. With the service stopped, the operator
+  and the open refuses with that line. Behind a kept entry the open loads the
+  `watermark` once, and that one load picks the line's step. Where the load
+  returns a watermark, finds no file, or refuses the file for what it is or
+  holds as this build reads it, the step is the move: with the service
+  stopped, the operator
   moves that entry aside by hand and puts no staging entry in the place of
   `watermark`; a missing or damaged `watermark` is restored as
   [RB-store-degraded](../runbooks/failover/RB-store-degraded.md) states. A
-  line whose cause is the `watermark`'s mount gives no such step
-  ([State directory](#state-directory)). A line that names a format version
-  of the `watermark` names a file whose header another build wrote: run that
-  build and restore nothing ([State directory](#state-directory)). A kept
+  line whose cause is the mount of the `watermark` or of the kept entry
+  itself gives no such step
+  ([State directory](#state-directory)), and a line whose kept entry stands
+  beside a `watermark` that the load finds on another mount ends with that
+  placement text and gives none either. A line that names a format version
+  of the `watermark` names a file whose header states a version that the
+  build does not read: run the build that wrote the file
+  and restore nothing ([State directory](#state-directory)). A kept
   staging entry beside such a `watermark` stays in place for that build, which
-  opens the directory with it, and only an entry that build keeps as well is
-  moved aside.
+  reads the `watermark` or names its damage, and only an entry that build
+  keeps as well is moved aside; the line names the version ahead of that
+  step, also where the entry is kept for its own bytes.
   An entry at `watermark.displaced` beside such a `watermark` stays in place
   for that build as well: this build cannot show what that `watermark` holds,
   so the comparison below is made under the build that wrote it.
-  A crash inside the conversion of a `watermark` of the third format, or a
-  file another party put at `watermark` while the conversion ran, can leave
-  an entry at `watermark.displaced`. No open reads or removes it, and an open
-  whose conversion finds it refuses with a line that names it. With the
+  Where the load fails in any other
+  way, as a failed read, a file that the service's user cannot open or a
+  symbolic link at the name does, the `watermark` is shown neither damaged
+  nor of another version: the step says to keep the `watermark` and each kept
+  staging entry in place and to restore nothing, and the line ends with the
+  read's own error. Move, remove and restore nothing on that line. A run of
+  another build and a move of a kept entry are each a start or a repair of
+  step 3 of
+  [RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service):
+  take that step, behind its read of the evidence of step R1 of
+  RB-store-degraded, ahead of either act, and take neither where that read
+  shows a hold on the unit or cannot be made.
+  A crash inside a start's reload of the `watermark`, or a file another party
+  put at `watermark` while the reload ran, can leave an entry at
+  `watermark.displaced`. The next start removes the entry where it is a
+  watermark of the service's user with one link, holds no mark ahead of the
+  `watermark`'s and none that conflicts with them. Over any other entry there
+  the start refuses with exit 4 and a line that names it, whichever format the
+  `watermark` has. The entry can be the newer of the two: a watermark restored
+  while a start ran ends there. Where the operator's own restore put it there,
+  the operator keeps the service stopped, moves `watermark` out of the
+  directory and renames the entry to `watermark`. For any other entry, with the
   service stopped, the operator compares it with `watermark` and moves it
   aside by hand only where `watermark` is the file the service last wrote
   and holds every mark the service raised. Where that is not shown, since a
   file another party put at `watermark` can stand there with the
-  conversion's file beside it, the operator keeps both files, leaves the
+  reload's file beside it, the operator keeps both files, leaves the
   service stopped and escalates. Step W1 of
   [RB-store-degraded](../runbooks/failover/RB-store-degraded.md), under
   "A lost watermark file", applies only where it is established apart from
@@ -97,7 +129,13 @@ version word is answered ahead of the parse.
   tick after which the store client reads withdrawn ends it with exit 3. A
   directory file that fails a check during a run, or names another zone,
   leaves that tick's shards `Unobserved` and names the failed check on
-  standard error. The loop admits a reread directory when it repeats the
+  standard error, behind the tick's number and ahead of the tick's status
+  line, as
+  ``tick 7: directory file <path>: missing field `format` at line 1 column 2``.
+  A file that the tick could not open or read prints the error in the same
+  place, as
+  `tick 7: directory file <path>: No such file or directory (os error 2)`.
+  The loop admits a reread directory when it repeats the
   one it last admitted, with the same listing (hosts, shards, `zone_hold`
   and `host_roles_max`) and the same report and request keys at the same
   `version`, or its successor: a higher `version` that keeps every host it
@@ -107,9 +145,15 @@ version word is answered ahead of the parse.
   the report state of each host whose report key changed. A request key
   change alone keeps the host's report state. Otherwise the tick reads `Unobserved` with
   source `Succession`, reads no store record, and names the refusal on
-  standard error by its check, and its host where it has one, as
-  `refused by succession (Version)` or
-  `refused by succession (Departed(Host(13)))`. The loop keeps the
+  standard error, behind the tick's number and the tick's status line, by
+  its check, and its host where it has one, as
+  `tick 7: directory file <path>: refused by succession (Version) ...` or
+  `refused by succession (Departed(Host(13)))`. The number in each of these
+  lines is the tick that read the file. Where that tick published a
+  document, a line and a document of one run belong together where the two
+  numbers are equal, wherever the line stands in the journal; a tick whose
+  publish or whose closing clock read failed prints the line of a failed
+  check or read and can leave no document. The loop keeps the
   directory it last admitted, so every later tick is refused the same way
   until the file is one the loop admits. Raise
   `version` with every edit; a restart starts the chain again from the file
@@ -119,7 +163,7 @@ version word is answered ahead of the parse.
   first reads
   `directory file <path>: admitted version 7 as this run's first directory, compared with no earlier directory`,
   and each later one that does not repeat the last reads
-  `directory file <path>: admitted: version 7 -> 8; zone_hold false -> true`,
+  `directory file <path>: admitted: version 7 -> 8; zone_hold false -> true; 131 of at most 4096 hosts listed`,
   with the phrases `check` prints for the same change. A tick whose file
   fails a check or is refused by succession prints the lines above and no
   `admitted` line.
@@ -146,10 +190,12 @@ version word is answered ahead of the parse.
   loaded and holds ([Verdict output](#verdict-output)).
 - `check` reads the candidate file by the checks a tick applies to the
   directory file, its owner and mode included, and compares it by the
-  loop's rule, `Directory::repeats` and then `Directory::succeeds`, with
+  loop's rule, `Directory::follows`, the function the loop's admission
+  calls, with
   the file `--prior` names, or else with the file at the configuration's
   `directory` path. The configuration file must parse whole, and `check`
-  takes its `zone` and its `directory` from it alone: it reads no status key
+  takes from it its `zone`, its `directory`, its `state` path and whether
+  it sets `population_cap`: it reads no status key
   file and checks no other value. It reads the `format` of each of its three
   files ahead of that file's shape, the configuration's first, then the
   candidate's, then the compared file's: a file of another format reads
@@ -158,36 +204,124 @@ version word is answered ahead of the parse.
   `failed a check of the directory file: ` for the candidate and at the end
   of the `uncompared` line for the compared file. A file with no `format`
   reads a parse error that names the missing field in the same places. It
-  takes no lock, opens no state directory, writes no
+  takes no lock, opens the state directory for one read of its device and
+  inode numbers, writes no
   file and sends no request, so it runs beside a running service. Run it
   as the service's user, as `verdict` is run: the loader takes a directory
   file only from a process of the user that owns it. Behind a whole
-  comparison that the rule admits it exits 0 and prints one line on
-  standard output, the phrases of the change with the version first, or
-  that the candidate repeats the compared file:
+  comparison that the rule admits it exits 0 and prints two lines on
+  standard output. The first holds the phrases of the change with the
+  version first and the count of the candidate's hosts last, or that the
+  candidate repeats the compared file. The second holds the SHA-256 of the
+  candidate's bytes, the digest that `sha256sum` prints for the file and
+  that `install` takes:
 
   ```text
-  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: version 7 -> 8; zone_hold false -> true; host 12 state draining -> retired; host 13 added, active, instance i-0123456789abcdef0, zone 1, partition 3, color 0; host 11 report key replaced; shard 3 removed
+  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: version 7 -> 8; zone_hold false -> true; host 12 state draining -> retired; host 13 added, active, instance i-0123456789abcdef0, zone 1, partition 3, color 0, report key SHA-256 of its 32 bytes deb0e38ced1e41de6f92e70e80c418d2d356afaaa99e26f5939dbc7d3ef4772a, request key SHA-256 of its 32 bytes bb391415c05e39d77ca17381d3be3f7d0cd5e5332e5a579311adaa0aa62106e9; host 11 report key replaced, SHA-256 of its 32 bytes 3af805c48a2c0ebeed554ca823ab935ac1be570533b651122cf517791fa1561c; shard 2 layout changed, units 64 -> 128; shard 4 added, units 64, slots 3, slot_units 3, entries 64; shard 3 removed; 131 of at most 4096 hosts listed
+  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: SHA-256 of its bytes e3e8009b5fe9cae44b50423c3064074c4c8de019577af73bc20a69bc8858de5c
   kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: it repeats version 7, with the same listing and keys
   ```
 
   A phrase names the version, `zone_hold`, `host_roles_max`, a host added
   with its instance and placement, a host's state, partition, color and
   replaced keys, and a shard added, removed or given another layout, each by
-  number, and holds no key and no layout value of either file. The loop
+  number. A changed layout prints each value that moved with its old and
+  its new one, and an added shard prints its four values. A phrase holds
+  no key: beside each added or replaced key it holds the SHA-256 of the
+  key's 32 bytes, the bytes that the file's 64 digits spell, so
+  `xxd -r -p -- <a private file of the 64 digits> | sha256sum` prints the
+  same digest for an approved key, with the key in no command line, and a
+  digest of the 64 digits as text is another value. The last
+  phrase counts the hosts the candidate lists, retired hosts and hosts of
+  other zones included, beside the 4096 a directory lists at most
+  (`MAX_HOSTS` in `crates/kestrike/src/failover/zone_loop/directory.rs`).
+  A later directory lists every host an earlier one listed, so the count
+  of one run of the loop never falls, and a file that lists more than the
+  bound fails its check with `refused: TooMany`. A line of `check` whose
+  one change is the version reads `; the version alone changed` ahead of
+  that count. The run's `admitted` line carries the
+  same phrases, so the digests reach the journal. A digest confirms a key
+  to a reader who holds that key and shows where two entries hold one
+  key. A reader without the key finds it only by hashing candidate keys,
+  2^255 trials on average for 32 uniformly random bytes. The directory
+  checks admit any 32 bytes as a key, so the digest of a key drawn from a
+  small set names that key to a reader who can list the set: the digest is
+  printed on the premise that each key is drawn at random. The loop
   admits more than an edit rule allows, a removed
   shard or a host set from `draining` back to `active` among it, and the
   phrases show what the edit changed. A start applies one check more than a
   tick or `check`: with no `population_cap` in the configuration it refuses
-  a directory file that lists no shard (`Zero(PopulationCap)`). Every other outcome exits 2 with one
+  a directory file that lists no shard (`Zero(PopulationCap)`).
+
+  Where the configured path holds no entry and the command line gives no
+  `--prior`, the candidate is the zone's first file. `check` exits 0 and
+  its first line lists the whole candidate, each host with the digests of
+  its two keys and each shard with its layout:
+  `no directory file stands at <path>, so the candidate is compared with no earlier directory and passes the directory file's checks: version 1; zone_hold false; host_roles_max 10; host 11 listed, active, instance i-0123456789abcdef0, zone 1, partition 1, color 0, report key SHA-256 of its 32 bytes <digest>, request key SHA-256 of its 32 bytes <digest>; shard 1 listed, units 64, slots 3, slot_units 3, entries 64`.
+  Hold every value of that line to the approved one: each later version
+  keeps a host's instance and zone and keeps a retired host retired, so no
+  later edit sets right a wrong instance, two instances exchanged or a
+  host listed `retired`. The line states the checks that ran: the
+  directory file's own. A start applies the configuration's checks as
+  well, and of those `check` and `install` make one for a first file and
+  under `--uncompared`: a candidate that lists no shard, under a
+  configuration with no `population_cap`, is refused with the words
+  ``a start that reads it as its first directory refuses it (`Zero(PopulationCap)`)``.
+  The configured path counts as holding no entry only where its parent
+  opens as a directory and that directory holds no entry of the path's
+  last name. A link there whose target is absent, a missing parent and a
+  path that ends in `/` or `.` leave the candidate uncompared.
+
+  `check` and `install` refuse a candidate that sets a host to `retired`,
+  in a change, in an added host or in a first file, unless the command
+  line names that host with `--retire <host>`, once for each such host.
+  A first file and a candidate under `--uncompared` are compared with no
+  earlier directory, so each host they list `retired` takes the word.
+  They also refuse a `--retire` that names any other host. The refusal
+  names each host:
+  ``refused by the retirement rule: it sets host 13 to `retired` and no `--retire 13` names that host; every later directory keeps a retired host retired``.
+  The directory file lists hosts and shards and no owner, and neither
+  command reads the store, so neither knows which shards a host owns: the
+  rule holds for every retirement.
+
+  `--uncompared` admits a candidate over a compared file that fails a
+  check, as a unit stopped at its start over such a file needs. The first
+  line then reads the `uncompared: ...` words below, then
+  ``; under `--uncompared` the candidate is compared with no earlier directory and passes the directory file's checks: ``
+  and the candidate's whole listing. Over a compared file that passes its
+  checks, and over a configured path with no entry, the word is refused,
+  and so is the word beside `--prior`: a kept copy that is missing or
+  fails a check admits nothing.
+
+  `--prior <file>` takes `--prior-sha256 <digest>` beside it, the SHA-256
+  that `install` printed for that kept copy when it made it, and both
+  commands refuse a kept copy whose bytes have another. The word stands
+  for a configured file that the loop refuses. Where the configured file
+  passes its checks and follows the kept copy, by `Directory::follows`,
+  both commands refuse the word and name the comparison with the
+  configured file in its place, so an older kept copy does not stand in
+  for a newer directory. A matching digest shows the recorded copy and
+  nothing of what the running loop holds.
+
+  Both commands refuse a configured path whose parent is the state
+  directory or is reached through it, by device and inode number, with
+  the line `init` and `run` print for an input there
+  ([State directory](#state-directory)). An absent state directory is
+  compared with nothing, and one that stands and cannot be read refuses
+  the command.
+
+  Every other outcome exits 2 with one
   line on standard error: a refused command line, with the usage; a
   configuration file that fails its read, behind its path; and behind
   `candidate <path>: `, `failed a check of the directory file: ...` for a
   candidate that fails one, its zone included,
   `uncompared: it passes the directory file's checks, and directory file <path> fails one: ...`
-  where the compared file fails one, and
+  where the compared file fails one,
   `refused by succession (Version) over directory file <path>; ...` in the
-  run's words for that refusal. The running loop compares a reread file
+  run's words for that refusal, the retirement rule's line,
+  ``refused: `--uncompared` admits a candidate over a compared file that fails a check, and <path> holds no such file``,
+  and the refusals of `--prior` and of a first file that a start refuses.
+  The running loop compares a reread file
   with the directory it last admitted, which it holds in its process.
   While the loop holds the configured file, `check` without `--prior`
   decides as the next tick does. While the loop refuses the file on disk,
@@ -197,7 +331,88 @@ version word is answered ahead of the parse.
   configured file that fails a check leaves every candidate uncompared.
   After a restart, the content to keep is the one the run's first
   `admitted` line names. `check` of the configured path behind the rename
-  compares the file with itself, so run it ahead of the rename.
+  compares the file with itself, so run it ahead of `install`.
+- `install` makes the edit of the directory file in one process, and no
+  shell and no other program renames that file. It stops ahead of every
+  write where the configuration's `directory` is another path than
+  `--directory` names, the path the edit was approved for. It takes an
+  exclusive `flock` on the file `--lock` names and one on the directory
+  that holds the configured file, each without waiting, and holds both to
+  its last sync. Under them it reads the candidate once and stops where
+  those bytes have another SHA-256 than `--sha256` names, reads the
+  configured file through the directory it holds open, and judges the
+  candidate by the function `check` calls, under the same `--prior`,
+  `--retire` and `--uncompared`. It judges against the configured file as
+  it stands and not against the file `check` read: it refuses a candidate
+  that does not follow that file, as one made from the file before an
+  equal or higher version, and it admits a candidate that still follows
+  an edit installed in between, whose line then names that edit's change
+  as undone. A procedure whose approval rests on the compared file holds
+  the lock from `check` through `install` and hands it over as below.
+
+  `install` puts no file of the caller's in place. It writes the former
+  file's bytes and the candidate's judged bytes each into a file of its
+  own, made with no name in the configured file's directory at mode 0600,
+  and syncs each through the descriptor that wrote it. It gives the copy
+  of the former file the name `<directory>.kept.<digits>`, the first 8
+  digits of the SHA-256 of the former file's bytes, or that name with
+  `.1`, `.2` and so on where the name is taken: it never reuses, replaces
+  or removes an entry that stands. It syncs the directory, gives the new
+  file the name `<directory>.install.<its process number>`, renames that
+  name over the configured one and syncs the directory again, so a crash
+  at any point leaves the former file or the new one whole at the
+  configured name on a file system that honors the syncs. Where the
+  configured path holds no entry, `install` links a first file in place,
+  ahead of the first `init`, which fails where an entry stands, and keeps
+  no copy. A former file that fails the private rule only by its mode or
+  owner is copied under the rule for an input that holds no key, so a
+  repair under `--prior` or `--uncompared` keeps it; one that fails its
+  read otherwise stops the install. Behind the rename it prints `check`'s
+  first line and then what it did:
+
+  ```text
+  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: version 7 -> 8; zone_hold false -> true
+  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: installed as directory file /etc/kestrike-reconciler/directory.json, SHA-256 of its bytes e3e8009b5fe9cae44b50423c3064074c4c8de019577af73bc20a69bc8858de5c; the former file stands as /etc/kestrike-reconciler/directory.json.kept.1646ccdc, SHA-256 of its bytes 1646ccdc3a0e8c5b0f1d2f0c9a6e4b7d8c5a3f2e1d0c9b8a7f6e5d4c3b2a1f0e
+  ```
+
+  Record the kept copy's path with that digest: a repair gives both to
+  `--prior` and `--prior-sha256`. The candidate stays at its name for the
+  caller to remove. A second run with the same candidate, behind a stop
+  or a kill, judges it again: behind the rename it reads
+  `it repeats version N`, writes the file anew and syncs the directory,
+  and each run keeps a copy under the next free name. A run that a kill
+  ends between its two last steps can leave its
+  `<directory>.install.<process number>`, mode 0600 and whole, which a
+  person removes; the copies a person no longer needs are removed the
+  same way. `install` writes the configured name, kept copies and its
+  staging name in the configured file's directory, and nothing else. It
+  opens the state directory for one read of its device and inode numbers,
+  sends no request and signals no process: the running loop reads the new
+  file at its next tick and names it in its `admitted` line.
+
+  The lock file must stand as a regular file of its own: `install` opens
+  it for reading, creates no file there, and refuses a lock path that
+  names the candidate or the configured file. Give it an owner and a mode
+  under which only the operators and the service's user open it, since
+  any account that opens it can hold the lock. A caller that holds the
+  lock on a descriptor of its shell gives that descriptor to `install` as
+  standard input (`<&9`). Where standard input is the lock file,
+  `install` takes the lock through it, and the lock stays with the caller
+  when `install` ends; with any other standard input it opens the file
+  itself and a lock that the caller's shell holds stops it. Two installs
+  that are handed one descriptor are held apart by the directory's lock,
+  which each takes on an open of its own, as are two zones whose
+  directory files share a directory, for the time of one install. Both
+  locks hold apart processes that take them and no other writer. Run
+  `install` as the service's user, as `check` is run. Each stop prints one
+  line on standard error behind `candidate <path>: `, which says what the
+  configured name holds, and exits with the status [Exit codes](#exit-codes)
+  gives it: 2 for each refusal of `check`, for another destination and for
+  a lock file that cannot be taken as one, 6 for a lock another process
+  holds, 7 for another digest, 9 for a failure up to the placing of the
+  new file, and 10 where the new file was put in place and the run could
+  not confirm it. A file size limit below a file's length ends the write
+  with `File too large` at exit 9 and by no signal.
 
 `init`, `run` and `verdict` check the configuration file, then the
 directory file, then
@@ -213,7 +428,8 @@ or to the service's user and that neither its group nor others may write.
 The checks read the opened file; protect the directories above it so that
 only root or the service's user can replace an entry.
 
-Capture the standard error of a `check`, `init`, `run` or `verdict` started
+Capture the standard error of a `check`, `install`, `init`, `run` or
+`verdict` started
 by hand in a fresh file that only the operator can read, and record and send
 a refusal line as
 [step 2 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
@@ -325,7 +541,10 @@ unread, the loop starts that volume's debt: the host of that attach event
 owes one attachment slot until the debt's evidence or its bound ends it,
 or until a later read of the shard's records shows no pending receipt that
 names the volume. A tick that takes longer
-than `tick_us` is named on standard error with its duration, the same
+than `tick_us` is named on standard
+error with its duration, unless the run ends in that tick ahead of the
+line, at a withdrawn store client, a failed publish or a failed clock
+read for the tick's end. That duration is the same
 duration its `status.json` reads as `ended_us - observed_us` with
 `overran` true. A tick that starts outside the listing gap of the
 previous one is named on standard error
@@ -484,6 +703,17 @@ has held the report and the time from the survey to the end's last reading
 of the clock ahead of its write, stays within the silent window (`silent=`
 of the run's first line, 60 s at a report period of 10 s).
 
+The silent window also has to exceed the longest age that a standing refusal
+can have when the loop acts on it: two detector windows of the zone's agents,
+the longest local record read of a standby, the wait of the standby's last
+status for the seal and the part of the report gap above one report period
+and one tick period. This is a condition of liveness and makes no end safer.
+Where it fails, every refusal can be too old at its first read, so a lost
+owner is never fenced, and `fence-overdue` does not show it. The service
+cannot read the agents' detector window and checks nothing here: an operator
+compares the two in [step 4 of
+RB-activation](../runbooks/failover/RB-activation.md#step-4-the-service-has-a-report-source).
+
 The standby's agent says at the seal whether the nomination still stands
 (`Agent::seal` in `crates/kestrike/src/host/agent.rs`). It keeps the age of
 a refused takeover only while its failure detector stands behind a
@@ -505,17 +735,33 @@ detector windows behind its return where the quorum stands, later where
 messages are lost. The owner keeps its attach on every report sealed from
 then on.
 
+For an owner whose suspicion is silent the reading ends sooner, and a new
+witness is refused with it (`Watch::nomination`). From the first healthy
+heartbeat that the agent's detector admits under the suspicion, the detector
+declines the nomination for `dwell` plus `exit_windows` windows of its
+`DetectBounds`, while the owner's newest heartbeat reads healthy and fewer
+than two empty windows stand behind it, or as many as a heartbeat's delivery
+bound spans. Past that span a silent suspicion that still stands nominates
+again.
+
 Two limits stay. An owner that is heard again behind the seal, or so shortly
 ahead of it that the reading still stands, is ended on that report. A
 standby that hears neither the owner nor a prober, while too few hosts are
 suspected for its agent to suspect itself, keeps the age until the attempt
 passes the silent window.
 
+The silent window bounds the age that the loop counts. The attempt's real age
+at the end's last reading of the clock can exceed it by up to one report
+period and one tick period, while each read of the report source returns the
+newest sealed report. The end's last reads and its write follow that reading
+and are not counted, so neither figure is a deadline for the write.
+
 Behind the owner's ended entry the end of another displaced host needs the
-standby's refusal alone, with an age or without one, in a report whose gap
-the loop measured. An agent of a build that seals the age always leaves the
-silent window as the one bound on an owner's end: an owner that is heard
-again can then be ended for up to that window.
+standby's refusal alone, with an age or without one, in a report that names
+its host the standby and whose gap the loop measured. An agent of a build
+that seals the age always leaves that bound alone on an owner's end: an owner
+that is heard again can then be ended until the counted age passes the silent
+window.
 
 At ticks of 21.007 s the gap adds 1.007 s to the nomination's age. A gap of
 at most one report period and one tick period adds nothing. The loop reads
@@ -703,10 +949,11 @@ Two readings wait on a tick that leaves a shard unread:
   sign that the volume came
   back ([the device guide](../runbooks/failover/RB-route-device.md) holds
   the whole reading). A volume that left state `error`
-  counts by that listing's judgement at once, and a loss that begins while
-  another volume counts as lost raises no page of its own, since the row
-  reads the zone's count (LOST-CARRIED in
-  `crates/kestrike/src/failover/report/status/build.rs`).
+  counts by that listing's judgement at once (LOST-CARRIED in
+  `crates/kestrike/src/failover/report/status/build.rs`). The row fires
+  again at each status whose count is above the last one read, so a loss
+  that begins while another volume counts as lost raises a page of its
+  own.
 
 The share of ticks that leave a shard unread grows with the zone. As an
 example, where each read fails independently with one chance in 1,000 and a
@@ -742,23 +989,43 @@ shard.
 
 | Code | Meaning |
 | --- | --- |
-| 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, `check` read a candidate that a loop admits behind the file it was compared with, `--version` printed a recorded revision, or `--help` or `-h` printed the usage. |
-| 1 | `--version` of a build that recorded no revision, or a version text or a help text that standard output refused. Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. |
-| 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or the path of an input file passes the state directory or a symbolic link of procfs (`init`, `run`). For `check`: the candidate failed a check of the directory file, the file it is compared with failed one, or the loop's succession rule refuses the candidate behind that file. |
+| 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, `check` read a candidate that a loop admits behind the file it was compared with, or as a zone's first file where the configured path holds no entry, `install` put such a candidate at the configured path and synced its directory, `--version` printed a recorded revision, or `--help` or `-h` printed the usage. |
+| 1 | `--version` of a build that recorded no revision, or a version text or a help text that standard output refused. Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed; `DescribeTable reply is unusable` is the line for a table that is not keyed by one `HASH` key `pk` of type `S`, or that lists a replica, and the unit starts the service again 75 s behind each such exit until the table is made as the `table` row of [Configuration file](#configuration-file) states), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. |
+| 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or the path of an input file passes the state directory or a symbolic link of procfs (`init`, `run`). For `check` and `install`: the candidate failed a check of the directory file, the file it is compared with failed one and no `--uncompared` stands, the loop's succession rule refuses the candidate behind that file, the candidate sets a host to `retired` that no `--retire` names or a `--retire` names another host, or `--uncompared` stands over a compared file that fails no check. For `check` and `install` also: `--prior` beside `--uncompared`, a `--prior` whose bytes have another digest than `--prior-sha256` names or that the configured file follows, a first or uncompared candidate that a start refuses for its shard count, a configured path in the state directory, or a state directory that stands and cannot be read. For `install` also: the configuration names another directory file than `--directory`, or the lock file is absent, is no regular file, or is the candidate or the configured file. Behind each of `install`'s, the configured name holds what it held. |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. |
-| 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`), already holds one or holds another entry without one (`init`), the lookup of a name the service writes there failed while the start held the input files to it (`init`, `run`), the recorded watermark failed to reload or states a format version that the build does not read, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, `does not decode as a watermark`, or, behind a colon, `format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written` for a header that states a version the build does not read; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
+| 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`: an empty directory reads ``no watermark is recorded; run `init` ...``, and one that holds another entry reads `the directory holds no watermark and holds another entry, ...`, the line `init` prints for the same directory, which `init` refuses too), already holds one or holds another entry without one (`init`), the lookup of a name the service writes there failed while the start held the input files to it (`init`, `run`), the recorded watermark failed to reload or states a format version that the build does not read, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, `does not decode as a watermark`, or, behind a colon, `format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written` for a header that states a version the build does not read; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A `watermark.tmp` that the open keeps reads `kept the staging entry "watermark.tmp" in <path>: <cause>` with the step that the open's one load of the `watermark` picks, or with the placement text or the read's own error in the step's place ([Commands](#commands)). A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
 | 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms, two rows of one volume that differ ([Verdict output](#verdict-output)). The first line reads `volumes=incomplete` and no volume line follows; one line on standard error names the first failure of a listing that failed. |
+| 6 | `install` found the `flock` of the lock file, or of the directory that holds the configured file, held by another process; the line names which. The configured name holds what it held. |
+| 7 | `install` read candidate bytes whose SHA-256 is not the one `--sha256` names. The configured name holds what it held. |
+| 9 | `install` failed up to the placing of the new file: the read of the former file for its copy, the copy, the write or the sync of the new file, the sync of the directory, or the placing, which for a first file fails where an entry stands at the configured name. The line names the step and its error. The configured name holds what it held. A second run writes both files anew and keeps its copy under the next free name. The copy takes the first free of 64 names, `<directory>.kept.<digits>` and that name with `.1` to `.63` behind it, and where all 64 stand it fails with `<directory>.kept.<digits> and its 64 numbered names are taken`, until a person removes a kept copy that no repair needs. |
+| 10 | `install` put the new file in place and could not confirm it: the sync of the directory failed, another file than the one it wrote stands at the name, or the configured path's directory is another one than at the start. The line names the cause and the kept copy with its digest. Behind a failed sync the configured name holds the new file and a crash can still leave what stood there; a second run with the same candidate writes the file anew and syncs the directory, and its exit 0 shows that later sync's return and nothing of the failed one. |
+
+One more status ends a start of any command ahead of the command's own
+first instruction. The executable holds the cache crate's native layer,
+whose CPU check (`crates/spdk-sys/src/lib.rs`, under "CPU check") compares
+the host's CPU with a set of features of the executable's native install.
+On a host whose CPU lacks one, the process prints one line on standard
+error and exits 126:
+`kestrike-reconciler: refused: this host's CPU lacks <features>, which the native install in this process is compiled for (<core>); start it on a host whose CPU has them, or start a build made for this host's CPU`.
+The features stand under the kernel's names for them in the `Features`
+line of `/proc/cpuinfo`. The same file is refused at every start on that
+host. The remedy is the service on a host whose CPU has those features,
+or an executable built for that host's CPU;
+[RB-control-plane step 3](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+states the cores the tree holds an install record for and the host on
+which no build helps.
 
 Under the unit the service manager names an ended run's exit in the
 journal, as
 `kestrike-reconciler.service: Main process exited, code=exited, status=2/INVALIDARGUMENT`.
 `INVALIDARGUMENT`, `NOTIMPLEMENTED` and `NOPERMISSION` are its names for
-the numbers 2, 3 and 4, and `FAILURE` for 1. The words carry no cause of
+the numbers 2, 3 and 4, and `FAILURE` for 1; it has none for 126, whose
+line reads `status=126/n/a`. The words carry no cause of
 their own: the cause is the program's line ahead of that one, and the
 table above gives each number's meaning. `systemctl status` and
 `systemctl show` hold an ended run's exit status and `InvocationID` only on
-an enabled unit or on one that ended `failed`, as exit 2, 3 or 4 leaves
-it; a unit that is installed, not enabled and stopped reads
+an enabled unit or on one that ended `failed`, as exit 2, 3, 4 or 126
+leaves it; a unit that is installed, not enabled and stopped reads
 `inactive (dead)` with neither, and that journal line is the one read of
 its last run's end.
 
@@ -771,15 +1038,15 @@ so is a `null` in place of any field's value.
 | --- | --- |
 | `state` | The state directory, an absolute path. |
 | `region` | The AWS region the store and EC2 clients sign for, such as `us-east-1`. |
-| `table` | The store's DynamoDB table name. A tick makes one read of the census and three for each listed shard, each one strongly consistent `GetItem`, and a tick starts at most once per `tick_us`: 301 reads a tick for 100 shards and 3,001 for 1,000, which at the default `tick_us` of 10 s is 30 and 300 reads a second. Give the table the on-demand billing mode (`PAY_PER_REQUEST`), under which it sets no read capacity, or, in the provisioned mode, a read capacity at or above that rate for the zone's shard count ([Store reads](#store-reads)). |
+| `table` | The store's DynamoDB table name. Make the table with one `HASH` key, the attribute `pk` of type `S`, with no sort key and no replica, in the one Region that `region` names: the run's `DescribeTable` check refuses a table keyed otherwise, or a global table that lists a replica, with `DescribeTable reply is unusable` and exit 1. A tick makes one read of the census and three for each listed shard, each one strongly consistent `GetItem`, and a tick starts at most once per `tick_us`: 301 reads a tick for 100 shards and 3,001 for 1,000, which at the default `tick_us` of 10 s is 30 and 300 reads a second. Give the table the on-demand billing mode (`PAY_PER_REQUEST`), under which it sets no read capacity, or, in the provisioned mode, a read capacity at or above that rate for the zone's shard count ([Store reads](#store-reads)). |
 | `pages` | The most pages one zone listing reads per describe action, 1 to 65535. It must cover every volume and instance the account holds in the zone. The volume listing asks for at most 100 volumes a page and EC2 may return fewer, so the zone's volume count divided by 100 is a lower bound. Every page of one listing also shares EC2's 10 s deadline for that read: the volume listing spends one deadline on the pages of both `DescribeVolumes` and `DescribeVolumeStatus`, and the instance listing has its own. A listing whose pages do not arrive within its deadline leaves its source out of `complete` on that tick, whatever `pages` is. |
 | `writer` | The nonzero host number the reconciler status names as its writer. The number is this process's own: two reconcilers that run at one time never share one, on one zone or on two, the reconcilers of the other zones on the same table among them ([Status output](#status-output)). |
 | `status_key` | The absolute path of the status key file. |
 | `zone`, `name` | The zone's number and its EC2 availability-zone name, such as `us-east-1a`. |
 | `directory` | The absolute path of the fleet directory file. |
 | `report_period_us` | The host report producers' sealing period. |
-| `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. |
-| `replacement` | The replacement volume layout: `units`, `slots`, `slot_units`, `entries`. |
+| `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. `window` is above the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`: a file with `report_period` 100000, `report_deadline` 1000000, `clock_error` 0 and `window` 1500000 is refused with `zone configuration refused: Bounds(WindowTooShort { window: 1500000, needed_above: 2000000 })`. A `window` that an earlier build admitted can be refused where `report_deadline` is above `report_period`: raise it here and at the owners before the new executable starts. A longer `window` also lengthens the time in which a displaced owner on a path with no device fence can answer. |
+| `replacement` | The replacement volume layout: `units`, `slots`, `slot_units`, `entries`. Its delta region, `units` less 9 and less `slots` times `slot_units`, holds 6 blocks or more, the fewest over which any suffix bounds are admitted. The load refuses a smaller region as `zone configuration refused: Layout(TooFewDeltaBlocks { units, least })`, where `least` is the smallest `units` that passes this check for the same slots. The load reads no owner's suffix bounds: an owner's bounds need a region at or above their step and above their margin, so size `units` for the widest bounds an owner of the zone runs, within the prefix and the payload the volume holds. |
 
 Every other field of `ZoneConfig` in
 `crates/kestrike/src/failover/zone_loop/config.rs` but `controller` may be
@@ -1046,11 +1313,15 @@ the first directory of a restarted process that runs the gated actuation.
 Verify whose attachment a listed instance is before a row changes to name
 it.
 
-Replace the file whole: write a new file with mode 0600, owned by the
-service's user, sync it, run `check` on it, rename it over the old one and
-sync its directory, so no reader sees it half written and the rename
+Replace the file whole, with `install`: write a new file with mode 0600,
+owned by the service's user, beside the old one, run `check` on it, hold
+its line to the approved values, and give `install` the digest that `check`
+printed. `install` writes those bytes into a file of its own, syncs it,
+renames it over the old one and
+syncs its directory, so no reader sees it half written and the rename
 outlasts a crash on a file system that honors the syncs
 ([the edit's commands](../runbooks/failover/README.md#editing-the-directory-file)).
+A zone's first file goes in place the same way, ahead of the first `init`.
 
 ## Status key file
 
@@ -1065,8 +1336,10 @@ creates it when its parent exists and the user may write there; otherwise
 create it first, for example
 `install -d -o kestrike-reconciler -g kestrike-reconciler -m 0700 /var/lib/kestrike-reconciler`.
 `init` and `run` each hold an exclusive `flock` on it while they run, so a
-second `init` or `run` on the same directory exits 4; `verdict` and `check`
-open no state directory and take no lock. The directory holds `watermark`, the store
+second `init` or `run` on the same directory exits 4; `verdict` opens no
+state directory and takes no lock, and `check` and `install` each open it
+for one read and take no lock on it. The
+directory holds `watermark`, the store
 client's durable watermark, which only `init` creates. `init` and `run` reach
 the files through the directory they opened and locked, so renaming the
 configured path while one of them runs leaves it working in the locked
@@ -1124,10 +1397,13 @@ The line is the load's line for that input, as
 `/etc/kestrike-reconciler/config.json: directory file: /etc/kestrike-reconciler/directory.json: the path passes a symbolic link of procfs, which can name an object and no path`.
 A file that is moved into the state directory behind the comparison is not
 seen, and each tick rereads the directory file at its configured path with
-no such comparison. `verdict` and `check` walk no path: they open each file
-through the kernel's own resolution of its path, follow a symbolic link of
-procfs as the kernel does, open no state directory and make no such
-comparison.
+no such comparison. `verdict` walks no path: it opens each file
+through the kernel's own resolution of its path, follows a symbolic link of
+procfs as the kernel does, opens no state directory and makes no such
+comparison. `check` and `install` open their files the same way and compare
+the place of the directory file alone ([Commands](#commands)): where the
+state directory opens, they walk the path of the directory that holds the
+configured file as `init` and `run` walk an input's path.
 
 Keep the directory on a read-write xfs mount or a journaled ext4 mount
 (`data=ordered` or `data=journal`, barriers on), whose syncs make a renamed
@@ -1142,6 +1418,27 @@ at or above them. When no copy is known to hold every raise, keep the service
 stopped: starting it over an older copy accepts that regression. `init`
 refuses a directory that holds other entries, since a run over an empty
 watermark accepts a store that has gone back to any version.
+
+A store table that is deleted and made again under its name, as a first day
+can bring, holds none of the records that the watermark of a run over the
+first table marks. A later run that reads a marked record absent
+withdraws and exits 3 under `Regression`, the status that ends the
+run reads `ClientWithdrawn`, which `store-regression-reconciler` pages on,
+and `init` refuses the state directory, which holds a watermark. A run
+that keeps going has read no such record, and shows nothing of which
+table its watermark was made over. A new
+state directory with an `init` of its own starts the service again, and it
+is sound only for a zone in which no tenure was ever taken, since a run
+over an empty watermark accepts a store at any version: for a zone that
+has served, step W1 of `docs/runbooks/failover/RB-store-degraded.md` forbids
+it. No read that ships shows that fact once the first table is gone. The
+journal's status lines hold the `states` of the ticks that ran, where
+`Initial` counts a shard with no record or with a record at `E = 0`, and
+they show nothing of a tenure taken between the last tick and the table's
+removal; `status.json` holds the last tick alone, and `kestrike-record`
+reads the table that stands. This guide therefore gives no act for a table
+made again: keep the unit stopped and take the zone to the escalation that
+step W1 names.
 
 The mount is one of two premises under the bytes a crash leaves, and the
 disk under the mount is the other. A raise rewrites the 64-byte slots of its
@@ -1187,10 +1484,11 @@ the first, the next publish of a tick whose seal succeeded removes the
 second, and the next open of the directory, by `init` or by `run`, removes
 the third or refuses the directory with exit 4, as [Commands](#commands)
 states for every open. A start reads neither of the first two.
-A run that ends inside the conversion of a `watermark` of the third format
-can leave `watermark.displaced`: no open reads or removes it, the conversion
-of a later open refuses over it with exit 4, and the paragraph under
-[Commands](#commands) states when the operator may move it aside.
+A run that ends inside the reload of the `watermark` can leave
+`watermark.displaced`. The next start removes that entry where the `watermark`
+meets its every mark, and refuses with exit 4 over any other entry there. The
+paragraph under [Commands](#commands) states when the operator may move it
+aside.
 
 The service writes `watermark` in place, and a write in place changes the
 bytes under every hard link of the file. `run` therefore refuses a
@@ -1218,17 +1516,22 @@ read is refused and left as it stands. `run` exits 4 with
 ahead of the store table's open, and the same line ends a start whose
 reload meets such a file. The line names a version only where the first 64
 bytes of the file pass their digest and hold the format's magic, the
-header layout that formats 2 and 3 share; a file that fails either check
+header layout that formats 2 and 3 share; a file of at most 134,217,728
+bytes, the longest a watermark file can be, that fails either check
 reads as a damaged one does, as the file `watermark` with the condition
-`does not decode as a watermark`. The line
+`does not decode as a watermark`, and a longer file that fails either check
+reads with the condition
+`is longer than a watermark file can be, or its read ended short of its length`. The line
 rests on that header alone, so it shows no damage in the rest
 of the file and rules none out. Keep the file, restore no copy over it and
 run the build that wrote it, which reads the file or names its damage. A
 marked `watermark.tmp` beside such a file is kept; where it is kept for the
 log beside it, its line names the same version and its step says to keep
 both files in place and to run the build that wrote the `watermark`, which
-opens the directory with the stage in place: only a stage that build keeps
-as well is moved aside.
+reads it or names its damage: only a stage that build keeps
+as well is moved aside. A `watermark.tmp` that the open keeps for its own
+bytes beside such a file gets the same step from the open's one load of the
+`watermark`, and its line names the version behind the entry's bytes.
 
 The `watermark` stands on the state directory's own mount. Each open of
 the file, by the sweep of a `watermark.tmp` that holds marks, by `run`'s
@@ -1238,15 +1541,21 @@ on open descriptors. A `watermark` that a mount covers, as a bind mount of
 another file at that name does, is refused ahead of every read, write and
 sync of the mounted file. Where the cover stands at `run`'s load, `run`
 exits 4 with
-`state directory: the file watermark stands on another mount than its directory`
+`state directory <path>: the file watermark stands on another mount than its directory`
 ahead of the store table's open. Where a `watermark.tmp` that holds marks
 in a layout the sweep proves stands beside the covered file, the open of the
 directory exits 4 with the line that names that kept entry; the line's cause
 holds the same text, and the line gives no step. A `watermark.tmp` that the
-sweep keeps for its layout alone is refused with no look at `watermark`:
-its line names the entry's bytes and the move-aside step and shows nothing
-of where `watermark` stands, so the unit stays stopped until the placement
-of `watermark` is known.
+sweep keeps for its layout alone is kept with no look at `watermark`; the
+open then loads `watermark` once to pick the line's step, and where the
+cover stands at that load the line names the entry's bytes, ends with the
+same placement text and gives no step, so the unit stays stopped with both
+files in place. The sweep holds each staging entry it pins to the mount of
+the directory as well, ahead of every read of the entry's bytes: a
+`watermark.tmp` that a mount covers is kept, the open exits 4 with the line
+that names it, whose cause reads
+`its open failed: the file watermark.tmp stands on another mount than its directory`,
+and the line gives no step.
 A cover placed behind the load fails the store client's reload or the next
 raise, whichever comes first. At the reload, once the table is open, the run
 exits 4 with the same line. At a raise the name holds another file than the
@@ -1266,10 +1575,10 @@ place. A state directory that is itself a
 mount point passes, since its files stand on its mount. The comparison needs
 a kernel that reports a mount ID, Linux 5.8 or later: on an earlier kernel
 `run` exits 4 with
-`state directory: the kernel reports no mount ID for the file watermark or for its directory`.
+`state directory <path>: the kernel reports no mount ID for the file watermark or for its directory`.
 Where a read of a mount ID or the comparison of the opened file with the
 entry it pinned fails, `run` exits 4 with
-`state directory: the mount of the file watermark or of its directory could not be read`
+`state directory <path>: the mount of the file watermark or of its directory could not be read`
 and that failure behind it. The open of the directory gives the same text
 for the file `watermark.tmp` where it reads a staged file. The same step of
 RB-control-plane holds both lines.
@@ -1318,7 +1627,7 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 7`: the tick's `ZoneStatus`. Per zone: `zone`
+- `status.json`, `"format": 8`: the tick's `ZoneStatus`. Per zone: `zone`
   (the zone's number), `tick`,
   `started_us` (the run's first tick), `observed_us` (the tick's start)
   and `ended_us` (the tick's end, read after its survey and seal) on the
@@ -1346,9 +1655,10 @@ The files:
   (`generation`, `owner`, `attempts`), `exposure_us`, `overdue`,
   `unserved_us` (the time the loop has counted with nobody serving the
   shard, `null` where it holds no count: it has not judged the shard yet,
-  or 30 surveys have read it served, with none between them that read it
-  down; the count needs a source of host reports, and this service
-  installs none, so every document it writes prints `null`),
+  30 surveys have read it served, with none between them that read it
+  down, or a directory left it out since; the count needs a source of
+  host reports, and this service installs none, so every document it
+  writes prints `null`),
   `unserved_past` (whether nobody serves the shard and that time is past
   the bound of the alarm `shard-unserved`) and `class`
   (the serving class the tick's status builder counted for the shard:
@@ -1428,6 +1738,65 @@ The files:
   field, and no alarm row reads it. A document carries `owed` from format
   6 on, and a reader that requires it refuses a document of a lower
   format by its `format`.
+
+  The member `run` holds four facts that the process read once, at its
+  start, and every document of one run prints the same four.
+  `run.invocation` is the value of `INVOCATION_ID` in the process's
+  environment where that value is 32 lowercase hexadecimal digits, and
+  `null` otherwise. systemd gives that variable to every process it runs
+  as part of a unit, with the ID of the unit's invocation, the value
+  `systemctl show -p InvocationID --value kestrike-reconciler` prints while
+  that invocation stands. A match of the two shows that the environment of
+  the process that wrote the document held the ID of that invocation. The
+  unit's main process holds it. So does each process that inherits that
+  environment: a child of the unit's process, and a program started by
+  hand from a shell that holds the variable. A match shows that much and
+  no more, and a process started outside the unit prints `null`, or the ID
+  its caller's environment held. `run.directory` is the path of the
+  directory file as the configuration named it at the start, the path each
+  tick rereads; it reads `null` for a path that is no UTF-8 text, which a
+  configuration file cannot spell. The path is text: it names the same
+  file to a reader only where the reader resolves it as the process does,
+  and the unit's process sees a temporary directory and home directories
+  of its own ([Deployment](#deployment)). `run.debt_max_us` and
+  `run.detach_settle_us` are the two bounds as the zone loop holds them,
+  with every default applied, so an absent `debt_max_us` prints the value
+  the loader derived from the `detach_settle_us` in force.
+
+  The member `directory_read` states what became of the tick's own read of
+  the directory file. Its `outcome` reads `admitted`, `refused` or
+  `unread`. With `admitted` it holds `version`, the value
+  `directory_version` prints. With `refused` it holds one of two members:
+  `check`, the name of the check that refused the file, or `succession`,
+  the succession rule that refused it against the directory last admitted,
+  in the words of an `Unobserved` row's `error`, as `Version` or
+  `Departed(Host(13))`. With `unread` it holds `kind`, the kind of the
+  error at which the open of the file, the read of its metadata or the
+  read of its bytes failed, as `NotFound` or `PermissionDenied`. A `check`
+  reads `Zone` for a file of another zone; `Relative`, `NotRegular`,
+  `Owner`, `Writable`, `Shared` or `TooLarge(<bytes>)` for a check of the
+  file ([Commands](#commands)); `Syntax`, `Format` or `Value` for a check
+  of its shape; the listing refusal in the journal's form, as
+  `MissingKey(Host(12))`; and the zone loop's own name for its refusal, as
+  `Directory`, where the loop refuses a directory that passed the
+  service's checks. The member holds a name, a host or shard number and,
+  for `TooLarge` and for a layout refusal, the limit or the layout counts
+  that the check compared, and no key and no other text of the file; the
+  journal's line of the same `tick` holds the line, the column or the
+  field. A `kind` is the standard library's name for the error in the
+  toolchain that built the service, an open set whose words can change
+  with a build, so a reader decides on `outcome` alone. The member reads
+  `null` on a tick where the zone loop leaves the whole zone unobserved
+  for a store error and states nothing of the file, which no path of the
+  loop does on this tree ([Directory file](#directory-file)). The tick takes
+  `observed_at_us` ahead of its read of the directory file: a file that
+  stands at the path when the stamp is taken, or one that replaces it
+  behind the stamp and ahead of the read, is the file that this tick
+  reads. A document carries `run` and `directory_read` from format 8 on,
+  and a reader that requires them refuses a document of a lower format by
+  its `format`. The document is a report: the zone loop, the gates and a
+  takeover read the store and the loop's sources, and `status.sealed`, the
+  status line and the alarm rows hold neither member.
 - `status.sealed`: the tick's reconciler status, sealed under the key the
   status key file derives and named for the configured `writer`, in the
   layout `crates/kestrike/src/failover/report/status_contract.json`
@@ -1508,7 +1877,11 @@ watermark: bytes there that do not decode are a
 regression (WATERMARK in `crates/kestrike/src/storage/store/client.rs`).
 That shard's error reads `Regression(Value(...))`, the client withdraws,
 every later read returns `Withdrawn`, and the run exits 3 after the tick.
-Volume records, receipts and the census hold no mark and read `Codec`. A
+Volume records, receipts and the census read `Codec`: receipts and the
+census hold no mark, and the mark the client keeps in memory for a volume
+record judges the version of a decoded record alone. A volume record that
+decodes below that mark reads `Regression(Value(...))`, with the same
+withdrawal and exit. A
 looked-up volume record, or the reread receipt of a shard the directory
 omits, that does not decode leaves every shard read and `store` in
 `complete`. The volume whose record does not decode counts nothing beside
@@ -1567,9 +1940,9 @@ writing build seals: a build of schema 7 prints
 a build of schema 6 prints neither. A document that lacks them was
 written by a build of an earlier schema, between an upgrade and the new
 run's first publish or behind a rollback, so a reader takes an absent
-member as unread and never as zero. Builds of both schemas write `format`
-7: the `format` of `status.json` numbers the document's other members and
-does not step with the schema.
+member as unread and never as zero. Builds of both schemas wrote `format`
+7, and a build of schema 7 writes `format` 8: the `format` of `status.json`
+numbers the document's other members and does not step with the schema.
 
 Each run prints the schema it seals once, as the line `status_schema=<n>`
 on standard output, ahead of the status line of the first tick whose
@@ -1688,7 +2061,7 @@ it shows neither that the evaluator accepted the status, since a tick
 whose seal failed writes `status.json` and no sealed status, nor whether
 a firing already stood. Read the unit's state and its journal first, as
 step 1 of `docs/runbooks/failover/RB-control-plane.md` does, for every row:
-behind an exit 2 or 4 of the unit's last run with no status line of a
+behind an exit 2, 4 or 126 of the unit's last run with no status line of a
 later run, read no `status.json`. The
 columns read this way:
 
@@ -1801,8 +2174,10 @@ in it. A tick whose reads all answered prints no such line.
   `AccessDeniedException` for a role without `dynamodb:GetItem`,
   `ProvisionedThroughputExceededException` or `ThrottlingException` for a
   throttle, `ResourceNotFoundException` for a name under which the store
-  found no table at that read and `ExpiredTokenException` for credentials
-  the store read as expired; or `Unsent`, a
+  found no table at that read, `ExpiredTokenException` for credentials
+  the store read as expired, and `InvalidSignatureException` or
+  `UnrecognizedClientException` for a request whose signature, date or
+  key the store refused; or `Unsent`, a
   call that ended before its first request byte, at the credential read or
   at the connect; or `Transport`, a call that may have reached the store
   and ended at its 1 s deadline, in transport, or with a 5xx or another
@@ -2138,6 +2513,77 @@ empty `InvocationID`, where an enabled unit, and a unit that ended
 `failed`, keep all three of their last run. The runbooks read those
 values of a stopped unit, so enable the unit on each host that runs it.
 
+An upgrade, or a way back, on a host whose unit runs goes in this order.
+Keep the file that runs at a path that no unit starts, under the digest of
+the status reader entry's running-file record: the install removes its
+name, and the process holds the file only until it ends. Copy it from
+`/proc/PID/exe`, with the unit's `MainPID` for `PID`, since behind an
+install that no restart followed the installed name holds another file;
+go on only where `sha256sum` of the copy prints that digest, and keep a
+copy of the installed unit file,
+`/etc/systemd/system/kestrike-reconciler.service`, beside it. Ahead of the
+install of a new executable, read where each input stands. A build that
+holds the rule of [State directory](#state-directory) refuses at its
+start, with exit 2, an input that an earlier build ran with in the state
+directory, and the unit does not start again behind exit 2. `verdict`
+opens no state directory, so the read is of the three paths, in a shell
+of the service's user or of root:
+
+```sh
+config=/etc/kestrike-reconciler/config.json
+state=$(realpath -e -- "$(jq -r .state -- "$config")") &&
+  for path in "$config" "$(jq -r .directory -- "$config")" "$(jq -r .status_key -- "$config")"; do
+    for form in "$path" "$(realpath -e -- "$path")"; do
+      case "$form" in "$state"/*) echo "inside $path" ;; /*) echo "outside $path" ;; *) echo "unread $path" ;; esac
+    done
+  done
+```
+
+It prints two lines for each input, one for the path as it is written
+and one for the path that `realpath` resolves it to, each held as text
+against the resolved path of `state`. Go on only where six lines read
+`outside`. An `inside` line names an input that the new build's start
+refuses: install nothing, and take that input to the escalation owner of
+step 3 of `docs/runbooks/failover/RB-control-plane.md` with the line. An
+`unread` line, and a run that prints fewer than six lines, is a read
+that failed and shows no place. Six `outside` lines do not show that the
+start passes: `init` and `run` compare by device and inode number every
+directory that the walk of a path passes, and the read walks no path. It
+reads `outside` for inputs that a start refuses, these among them: an
+input below a bind mount of the state directory or at a bind mount of a
+file the service writes there, a link outside the state directory whose
+target passes that directory by `..` or by a link in it, a file outside
+it that has a second name at a name the service writes there, and a link
+in it where the path that the configuration writes passes a link on its
+way to that directory. Run the new executable's `verdict` as well, from
+the path it is staged at, which no unit starts, as the paragraph on the
+unit's restarts below states: its exit 2 holds the install too. Place the
+new file with
+`install -m 0755 <the new file> /usr/local/bin/kestrike-reconciler`,
+which replaces the name; `cp` over the name of a file that runs fails
+with `Text file busy`. Bring the new build's unit file where it differs,
+with the site's own settings carried over, and reload the service manager
+(`systemctl daemon-reload`). Restart the unit
+(`systemctl restart kestrike-reconciler`), since without a restart the
+former file runs until its next exit. Read the new run as step 3 of
+`docs/runbooks/failover/RB-control-plane.md` reads a start. Where the new
+run prints its `status_schema=` line, take its running-file record, also
+where a record of the status reader entry covers the file: that step
+holds the file of a later start against the zone's latest running-file
+record. Where that first run ends by exit 2 or 4 with a line that no run
+of the former file printed, the escalation owner that step names rules
+whether the kept file goes back, since the new line can name a true
+hazard; the kept file goes back only where `sha256sum` of it, read again
+at that time, prints the digest of its running-file record, which covers
+it under the status reader entry. It goes back by the same acts, also
+where the unit is stopped: `install -m 0755` from the kept path, the kept
+unit file, the reload, the restart and the running-file record of the
+run behind it. On a stopped unit that restart is a start of that step,
+behind its read of the hold of step R1 of
+`docs/runbooks/failover/RB-store-degraded.md`. An `inside` line of the
+read does not hold the return of a file that started with that input
+where it stands.
+
 The unit mounts the file system read-only for the service
 (`ProtectSystem=strict`) and opens `/var/lib/kestrike-reconciler` for
 writes with `ReadWritePaths=`, which leaves the directory's owner and mode
@@ -2147,16 +2593,28 @@ others a permission. `RequiresMountsFor=` orders the unit after the mounts
 that path needs. To keep `state` elsewhere, change both settings to the new
 path.
 
-The unit restarts the service after every exit except 2, 3 and 4, which
-need an operator: a configuration or state directory to repair, or a
-withdrawn store client to diagnose. A restart follows the run's end by 75 s
+The unit gives the service a temporary directory of its own at `/tmp` and
+at `/var/tmp` (`PrivateTmp=yes`) and shows it `/home`, `/root` and
+`/run/user` empty (`ProtectHome=yes`). A path under one of those five
+names another file to the service than to a shell on the host, or no file,
+so keep the configuration file, the directory file and the status key file
+outside them: `run.directory` of `status.json` then names to an operator
+the file that the service rereads.
+
+The unit restarts the service after every exit except 2, 3, 4 and 126,
+which need an operator: a configuration or state directory to repair, a
+withdrawn store client to diagnose, or an executable built for another CPU
+than the host's, which needs another host or another build. A restart follows the run's end by 75 s
 (`RestartSec=75`), above the 60 s window of `status-absent`
 ([Status output](#status-output)). Ahead of the first restart of the unit
 on a new executable, run that executable's `verdict` over the installed
 configuration as the service's user, its standard error captured as
 [Commands](#commands) states: exit 2 is the loader's refusal, as
 of a `tick_us` below one millisecond (`TickFloor`), which would stop the
-unit at that restart, so correct the value first; `verdict` makes one
+unit at that restart, so correct the value first; exit 126 with the CPU
+check's line ([Exit codes](#exit-codes)) says that the executable is built
+for another CPU than this host's, and the unit would stop on it as well;
+`verdict` makes one
 provider read, and it compares no input with the state directory. A
 `verdict` that loads does not show that `run` will load. `verdict` opens
 the configuration file, the directory file and the status key file through
@@ -2212,7 +2670,7 @@ adds one keeps it above what a run takes:
   inside a refresh and up to four lookup threads while lookups are in
   flight, so at most nineteen. Under a bound of 1 each start exits 1 with
   `stage: Credentials, kind: WouldBlock`, and under a bound of 2 with
-  `stage: Connect, kind: WouldBlock`; the unit starts it again each time.
+  `stage: Connect, step: lookup, kind: WouldBlock`; the unit starts it again each time.
   Under a bound of 3 to 6 the run goes on, and a listing whose client has
   no helper thread stays out of `complete=`. The runs measured printed no
   line for it: their build preceded the tick's line for a failed read
@@ -2312,7 +2770,8 @@ Each of the run's three clients, the store's and the two EC2 listings',
 keeps the most recent answer that holds an address. A request takes the
 kept addresses while they are younger than 30 s and waits for no lookup.
 From an age of 5 s, a request also starts one lookup that renews them,
-on a helper thread, one at a time for each client. So a tick at the
+on a helper thread, one at a time for each client. So in the steady
+case, where each request finds an answer younger than 30 s, a tick at the
 default `tick_us` of 10 s whose requests to a client end within 5 s runs
 one lookup for that client, at any number of shards, and that lookup has
 about 20 s to answer before the kept answer ends at 30 s. A renewal that
@@ -2344,8 +2803,8 @@ then fails with no request sent. So:
   connection behind a renewal that answers the new address goes there.
 
 The connections to the store and to EC2 are TLS, and the run accepts a
-certificate only where one of its trust anchors signs it and it names
-the endpoint. A request that
+certificate only where the chain that the server sends leads from it to
+one of the run's trust anchors, and it names the endpoint. A request that
 takes a kept address makes the same check, since the kept answer
 supplies the address alone. Where the network path answers for the
 endpoint with a certificate of a private authority, as a proxy that
@@ -2370,9 +2829,9 @@ What a failure of the name service or of the path reads as:
   - `handshake`: the TLS handshake. `TimedOut`: the peer stalled.
     `InvalidData`: the peer answered with something other than TLS.
     `UnexpectedEof`: the peer closed the connection.
-  - `unknown-issuer`: the TLS handshake ended at a certificate that no
-    trust anchor of the build signs. Its `kind` reads `InvalidData`, as
-    does that of each cause below.
+  - `unknown-issuer`: the TLS handshake ended at a certificate whose
+    chain, as the server sent it, leads to no trust anchor of the build.
+    Its `kind` reads `InvalidData`, as does that of each cause below.
   - `expired`, `not-valid-yet`: the TLS handshake ended at a certificate
     whose dates do not hold the host's wall clock. A host whose clock is
     wrong reads a sound certificate so.
@@ -2385,8 +2844,10 @@ What a failure of the name service or of the path reads as:
 
   A line with `stage: Connect` and no `step` names no part of the setup:
   the call ended before its lookup, or at a setup error that carries no
-  step. A `TimedOut` names the step in which the call's one deadline ran
-  out, and the steps ahead of it drew on the same deadline.
+  step. A `TimedOut` names the step that reported the timeout, which at
+  `connect` can be one address's share of the time left, so read
+  `elapsed` for how long the call ran; the steps ahead of it drew on the
+  same deadline.
 - Under a run a failed listing names the step in its line, as
   `tick <n>: instances: DescribeInstanceStatus failed at Connect (step: lookup) after <time>: <kind>`,
   with the steps and kinds above.
@@ -2396,7 +2857,8 @@ What a failure of the name service or of the path reads as:
   leaves the source out of `complete=`, the shards whose reads failed
   read `Unobserved` with the blocker `StoreUnavailable`. A tick that
   lasts longer than `tick_us`, by a lookup wait or by any other cause,
-  prints `tick N took ... us, longer than tick_us`.
+  prints `tick N took ... us, longer than tick_us`, unless the run ends in
+  that tick ahead of the line ([Tick timing](#tick-timing)).
 
 Two reads on the reconciler's host tell these apart from a store or a
 provider that fails. Make each a few times, since one answer in many can
@@ -2404,13 +2866,17 @@ be the slow one, with the shell variable `region` set to the configured
 `region` and `service` to the endpoint that the failed line names:
 `dynamodb` for a line of the store, `DescribeTable` at a start and
 `GetItem` under a run, and `ec2` for a listing's line,
-`DescribeInstanceStatus`, `DescribeVolumes` or `DescribeVolumeStatus`:
+`DescribeInstanceStatus`, `DescribeVolumes` or `DescribeVolumeStatus`.
+The block is one command: where `service` or `region` is unset, the shell
+prints that variable's name with `parameter null or not set` and runs
+neither read.
 
 ```sh
-endpoint="${service:?}.${region:?}.amazonaws.com"
-time getent ahosts "$endpoint"
-openssl s_client -connect "$endpoint:443" -servername "$endpoint" \
-  </dev/null 2>/dev/null | openssl x509 -noout -issuer -subject
+endpoint="${service:?}.${region:?}.amazonaws.com" && {
+  time getent ahosts "$endpoint"
+  openssl s_client -connect "$endpoint:443" -servername "$endpoint" \
+    </dev/null 2>/dev/null | openssl x509 -noout -issuer -subject
+}
 ```
 
 The first asks the host's name service through the C library, as the

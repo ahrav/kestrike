@@ -52,7 +52,7 @@ fn versions(cell: &Cell, key: Key) -> usize {
 
 /// `from` is the inclusive start index in the world's event log. A write to a key in the cell's `unwritten`
 /// list returns unknown ahead of the log, so the result omits it.
-fn writes(cell: &Cell, from: usize) -> Vec<Key> {
+pub(super) fn writes(cell: &Cell, from: usize) -> Vec<Key> {
     let events = cell.fixture.world.events();
     let sent = events[from..].iter().filter_map(|seen| match seen {
         Event::Write(key) => Some(*key),

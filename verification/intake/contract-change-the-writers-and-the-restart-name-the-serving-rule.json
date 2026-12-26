@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-the-writers-and-the-restart-name-the-serving-rule",
+  "kind": "contract-change",
+  "changed": "Two clauses of two invariants name the rule the code reads; no code, test, rule text, model or linked item changes with them. The invariant of assignment-authentication-and-first-failure-order ended that a local-record writer writes for a kind the driver attaches. The writers' admission (attached of crates/kestrike/src/bind/authority.rs) passes a mapping that serves_kind admits and whose recorded binding attaches_binding accepts, so the clause now reads that a writer writes for a mapping that serves_kind admits and whose recorded binding passes the checks above: an nvme mapping that the driver attaches under no authority and that no crate test's thread selected is refused Unattached, as the same invariant states further up. The invariant of b-restart-crash-table said that the restart's attach refuses Authority(Binding) for an entry of a kind the build attaches no device of. The attach's admission (single_entry of crates/kestrike/src/storage/device/spdk/disk.rs) refuses an entry whose single-reach kind serves_kind refuses, whether or not the device table accepts the kind, so the clause names that rule.",
+  "property_action": {
+    "action": "none",
+    "reason": "Both clauses restate a rule that the records' cases already hold and that an earlier change of this register brought into the code: the three writer cases of crates/kestrike/src/bind/authority_tests.rs refuse the accepted nvme mapping with no selection, and a_single_reach_restart_refuses_the_accepted_nvme_mapping_outside_its_selection_before_the_device_lock of crates/kestrike/src/storage/device/spdk/reach_tests.rs refuses it at the restart. The words follow the code; no property is added."
+  }
+}
