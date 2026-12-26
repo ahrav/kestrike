@@ -16,7 +16,7 @@
 | Verification | Step 2's last read, made right before the bind, printed no line behind its two headings, which hold step 1's device lines, and exited 0; the tool printed `bound` and exited 0; the read of the record and its devices, `kestrike-inspect bind-record`, printed the lines of step 3's Expected invariant, each `driver:` line ending in `/vfio-pci`. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned action: a bind of a volume. A planned action behind that bind, the owner's attach of the bound volume: an attach that refuses behind a bind that printed `bound` opens step 4. A line that ends `see RB-bind-volume step 3`, printed by `kestrike-bind` for a bind or a release, by `kestrike-soak` or by `kestrike-client`: it opens the item on a kept staging entry in step 3's Deviation, which asks a release, a `kestrike-soak` run and a client for no other step of this runbook. |
-| Evidence | Step 1's read of the volume as run, with its line, step 1's controller and namespace, the Entry conditions' reads of a hosted client as run, with their output and time, a `kestrike-client` line kept up to its `--` as the Entry conditions state, the operator's account of the client use of the host since the boot began, each read of step 2 with its time, output and exit status, the tool's output and exit status, for a hand-back by step 1's Rollback each block's lines and each other owner's operator's confirmation with its time, and for an owner's refused attach what step 4's Evidence names, in `{evidence_store}`. |
+| Evidence | Step 1's read of the volume as run, with its line, step 1's controller and namespace, the Entry conditions' reads of a hosted client as run, with their output and time, a `kestrike-client` line kept up to its `--` as the Entry conditions state, the operator's account of the client use of the host since the boot began, each read of step 2 with its time, output and exit status, the tool's output and exit status, for a hand-back by step 1's Rollback each block's lines, each other owner's operator's agreement with its time and the time of the report that discharged it, and for an owner's refused attach what step 4's Evidence names, in `{evidence_store}`. |
 
 ## The precondition
 
@@ -1099,16 +1099,23 @@ statements, and what does not:
   controller of every volume the service opens on `{bind_host}`, this attempt's volume among them, is on `nvme`
   by its driver link: for each such volume this step's first block, run in a root shell of its own with that
   volume's ID in the place of `{volume_id}`, prints a `controller:` line whose `driver:` part ends in `/nvme`.
-  A `stop:` line, and a `driver:` part that ends otherwise, do not show it. Second, for each other owner on
-  `{bind_host}` whose volume's namespace the service opens, that owner's operator confirms that no bind of that
-  owner stands between its step 2 and the return of its step 3. A look for a running `kestrike-bind` does not
-  show that: an operator who stands behind step 2's read has started no tool yet, and a service handed back
-  then can open that owner's namespace behind the read that showed it unheld. Each confirmation is a wait of
+  A `stop:` line, and a `driver:` part that ends otherwise, do not show it. Second, the agreement of every
+  affected operator, in force through the hand-back: for each other owner on `{bind_host}` whose volume's
+  namespace the service opens, that owner's operator states that no bind of that owner stands between its
+  step 2 and the return of its step 3, and agrees to start no step 2 of that owner until this operator reports
+  the hand-back made or given up. A statement about one instant is not enough: a bind that owner starts or
+  finishes behind its word and ahead of the service's start is the hazard itself. A look for a running
+  `kestrike-bind` does not show it either: an operator who stands behind step 2's read has started no tool
+  yet, and a service handed back then can open that owner's namespace behind the read that showed it unheld.
+  The hand-back keeps one order. Every agreement is in force, and no stop of step 3's Deviation and no pending
+  retry holds the service; then every block is run; then the service is started; then this operator reports
+  the start to each operator that agreed, which discharges the agreements. Each agreement is a wait of
   its own, on the operator's clock, from the request to that operator's word. Where the volumes a service
   opens or their owners cannot be
-  named, where a block prints anything else than that line, or where a confirmation has not come within
-  `{bind_wait}`, the service stays stopped: start nothing, and escalate to `{escalation_owner}` with each
-  block's lines, the confirmations asked and those given. For a retry
+  named, where a block prints anything else than that line, where an agreement has not come within
+  `{bind_wait}`, or where one cannot be kept until the service is started, the service stays stopped: start
+  nothing, report to each operator that agreed that the hand-back is given up, and escalate to
+  `{escalation_owner}` with each block's lines, the agreements asked and those given. For a retry
   that is pending the services stay stopped; where a stop of a hosted client reads unresolved, or the client
   use of the host since the boot began cannot be established, start nothing, as the Entry conditions state.
 - **Evidence:** the read's command as run with its line, the block's printed lines, and the second block's output.
