@@ -3869,6 +3869,7 @@ const LATE: &str = "standard output: the write did not end within 100ms";
 
 struct Lingering {
     write_for: Duration,
+    maker: std::thread::ThreadId,
     gate: std::sync::mpsc::Receiver<()>,
     closing: Arc<Mutex<Option<String>>>,
     closed: Arc<AtomicBool>,
@@ -3889,7 +3890,9 @@ impl Drop for Lingering {
     fn drop(&mut self) {
         let thread = std::thread::current();
         *self.closing.lock().unwrap() = Some(thread.name().unwrap_or("unnamed").to_owned());
-        let _ = self.gate.recv();
+        if thread.id() != self.maker {
+            let _ = self.gate.recv();
+        }
         self.closed.store(true, Ordering::SeqCst);
     }
 }
@@ -3907,6 +3910,7 @@ pub(super) fn lingering(write_for: Duration) -> Lingered {
     let closed = Arc::new(AtomicBool::new(false));
     let writer = Lingering {
         write_for,
+        maker: std::thread::current().id(),
         gate,
         closing: Arc::clone(&closing),
         closed: Arc::clone(&closed),
@@ -4677,10 +4681,10 @@ fn a_writer_thread_that_cannot_start_returns_the_start_s_error_and_drops_the_wri
         "a_writer_thread_that_cannot_start_returns_the_start_s_error_and_drops_the_writer_on_the_calling_thread",
         || {
             let (release, gate) = std::sync::mpsc::channel();
-            drop(release);
             let closing = Arc::new(Mutex::new(None));
             let writer = Lingering {
                 write_for: Duration::ZERO,
+                maker: std::thread::current().id(),
                 gate,
                 closing: Arc::clone(&closing),
                 closed: Arc::default(),
@@ -4708,6 +4712,7 @@ fn a_writer_thread_that_cannot_start_returns_the_start_s_error_and_drops_the_wri
                 std::thread::current().name(),
                 "the thread that dropped the writer"
             );
+            drop(release);
         },
     );
 }
@@ -4787,24 +4792,24 @@ fn a_sigterm_guard_that_cannot_install_ends_the_mode_with_status_2_ahead_of_its_
 fn a_disposition_of_sigxfsz_that_cannot_be_installed_is_the_selection_s_error_ahead_of_every_word()
 {
     use super::acceptance::selected_behind;
-    let rows: [&[&str]; 4] = [&[], &["--version"], &["--help"], &["word"]];
-    for words in rows {
-        for selector in [None, Some(std::ffi::OsStr::new("1"))] {
-            let mut ran = (false, false);
-            let refused = selected_behind(
-                || Err(std::io::Error::from_raw_os_error(libc::EINVAL)),
-                words.iter().map(std::ffi::OsString::from),
-                selector,
-                || ran.0 = true,
-                |_| ran.1 = true,
-            );
-            assert_eq!(
-                refused.map_err(|error| error.raw_os_error()),
-                Err(Some(libc::EINVAL)),
-                "the selection of {words:?} under {selector:?}"
-            );
-            assert_eq!(ran, (false, false), "a mode ran behind the failed install");
-        }
+    for selector in [None, Some(std::ffi::OsStr::new("1"))] {
+        let mut ran = (false, false);
+        let unread = std::iter::from_fn(|| -> Option<std::ffi::OsString> {
+            panic!("the selection read a word behind the failed install")
+        });
+        let refused = selected_behind(
+            || Err(std::io::Error::from_raw_os_error(libc::EINVAL)),
+            unread,
+            selector,
+            || ran.0 = true,
+            |_| ran.1 = true,
+        );
+        assert_eq!(
+            refused.map_err(|error| error.raw_os_error()),
+            Err(Some(libc::EINVAL)),
+            "the selection under {selector:?}"
+        );
+        assert_eq!(ran, (false, false), "a mode ran behind the failed install");
     }
 }
 

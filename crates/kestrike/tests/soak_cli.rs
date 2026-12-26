@@ -868,7 +868,7 @@ fn a_standard_stream_whose_reader_has_stopped_leaves_each_run_its_exit_status_at
         assert_eq!(status.code(), Some(expected), "{row}: {status}");
         assert!(
             running + margin >= bound,
-            "{row}: the premise: the run was last seen inside its write {running:?} behind its start"
+            "{row}: the premise: the run was last seen running {running:?} behind its start"
         );
         let mut left = Vec::new();
         reader.read_to_end(&mut left).unwrap();
