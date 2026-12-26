@@ -1,4 +1,4 @@
-use super::{Operator, form};
+use super::Operator;
 
 const SLOTS: [&str; 2] = ["escalation_owner", "approver"];
 
@@ -52,10 +52,4 @@ fn a_role_that_is_absent_or_no_list_of_distinct_names_is_refused_without_its_val
     let cut = cut.expect_err("a text that ends inside its object");
     assert!(cut.starts_with("it is no JSON: "), "{cut}");
     assert!(!cut.contains("zed") && !cut.contains("storage"), "{cut}");
-    assert_eq!(
-        form(&SLOTS),
-        "for each of the role slots [escalation_owner, approver] the file holds a list of one or \
-         more persons' names, each a text of visible ASCII characters with no brace, and each \
-         once, a letter's case set aside; a pager or a group binds no signer"
-    );
 }

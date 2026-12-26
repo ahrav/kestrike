@@ -213,6 +213,15 @@ fn a_word_of_the_runbook_and_an_agent_sign_nothing(apart: &Operator) {
     });
     let count = "step 9's Action item names 3 role slots, and two persons sign for two";
     assert_eq!(refused, Err(count.to_owned()));
+    let one_slot = RUNBOOK.replace("`{approver}` rechecks the", "that role rechecks the");
+    assert_ne!(one_slot, RUNBOOK);
+    let pair = bound(&[&["ada", "grace"]]);
+    let refused = held(&one_slot, Some(&pair), Mode::Strict, |record| {
+        both(record);
+        marked(record).handed_to = named(&["escalation_owner"]);
+    });
+    let count = "step 9's Action item names 1 role slots, and two persons sign for two";
+    assert_eq!(refused, Err(count.to_owned()));
     let agents = |count: usize| -> Vec<String> {
         (0..count).map(|index| format!("agent-{index}")).collect()
     };

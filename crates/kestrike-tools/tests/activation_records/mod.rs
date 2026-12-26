@@ -672,9 +672,9 @@ fn an_operator_file_that_binds_no_two_persons_is_unread_and_no_line_prints_a_val
         (r#"["zed-9f3k", "pager-7q2x"]"#, "it is no JSON object"),
     ];
     let form = "for each of the role slots [escalation_owner, approver] the file holds a list of \
-                one or more persons' names, each a text of visible ASCII characters with no \
-                brace, and each once, a letter's case set aside; a pager or a group binds no \
-                signer";
+                one or more persons' names, each a text of visible ASCII characters, with no \
+                blank and no brace, and each once, a letter's case set aside; a pager or a group \
+                binds no signer";
     let line = |reason: &str| {
         format!("activation-records: the operator file {file} is unread: {reason}; {form}\n")
     };
@@ -774,7 +774,8 @@ fn record_of(text: &str, signers: &[&str]) -> String {
 /// and refused under every signer. Its steps ahead are those the lines themselves count: the
 /// full record without its first or its last of them is refused by that step.
 #[test]
-fn the_checkouts_runbook_marks_one_step_by_its_effect_item_and_refuses_every_signer() {
+fn the_checkouts_runbook_marks_one_step_by_its_effect_item_and_binds_its_signers_by_the_operator_file()
+ {
     let text = fs::read_to_string(top().join(PATH)).expect("the checkout holds the runbook");
     // The file's line ends read as line feeds, as the tool reads a commit's text.
     let text = newlines(text);

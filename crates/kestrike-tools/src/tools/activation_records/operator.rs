@@ -1,3 +1,5 @@
+//! An [`Operator`] stores the names from the operator file for each requested role slot.
+
 use crate::json::{self, StrictError, Value};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -9,8 +11,8 @@ pub struct Operator {
 pub fn form(slots: &[&str]) -> String {
     format!(
         "for each of the role slots [{}] the file holds a list of one or more persons' names, \
-         each a text of visible ASCII characters with no brace, and each once, a letter's case \
-         set aside; a pager or a group binds no signer",
+         each a text of visible ASCII characters, with no blank and no brace, and each once, a \
+         letter's case set aside; a pager or a group binds no signer",
         slots.join(", ")
     )
 }

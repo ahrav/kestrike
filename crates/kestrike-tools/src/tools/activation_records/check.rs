@@ -38,6 +38,9 @@ pub enum Mode {
 pub enum Pass {
     /// The strict check passed and the marked step's member is unsigned.
     HandedOver,
+    /// The strict check passed with two different names in `signed_by`, and the [`Operator`]
+    /// lists one of them for each role slot. The strict check uses the names in `signed_by` to
+    /// determine signer distinctness.
     TwoPerson,
     /// Every step's member present passed, and so did the marked step's member, which is
     /// unsigned while `part` or `open` holds a step. Each list holds steps ahead of the marked
@@ -142,7 +145,8 @@ fn taken(member: &Taken, step: &Step<'_>, refusals: &mut Vec<String>) -> Option<
 /// The most signers of one record that [`signed`] refuses each by name.
 const NAMED: usize = 8;
 
-/// `signed` holds the marked step's member to the runbook's marked step and its names.
+/// `signed` requires `member.step` to match `runbook.marked` and `handed_to` to match
+/// `runbook.slots` regardless of order.
 fn signed(
     member: &Marked,
     runbook: &Runbook<'_>,

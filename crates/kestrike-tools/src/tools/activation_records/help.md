@@ -38,9 +38,9 @@ a person.
 slot to persons. FILE names a regular file, behind any symbolic link, that holds one JSON object of
 at most 16777216 bytes in which no object repeats a key. For each role slot of the marked step's
 Action item the object holds a member under the slot's name: a list of one or more persons, by the
-names they sign with, each a text of visible ASCII characters with no brace, and each once, a
-letter's case set aside. A pager's name, a group's name or any other value in the list's place
-binds no signer. Two slots' lists may hold the same person, and the lists hold two persons or more
+names they sign with, each a text of visible ASCII characters, with no blank and no brace, and
+each once, a letter's case set aside. A pager's name, a group's name or any other value in the
+list's place binds no signer. Two slots' lists may hold the same person, and the lists hold two persons or more
 between them. Every other member of the object is not read. Without `--operator` every signer is
 refused.
 
