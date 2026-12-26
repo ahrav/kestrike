@@ -4158,7 +4158,11 @@ beside the cell's sources. The spawner's case holds that file's starts, its
 imports of the supervisor and of the guard, and its paths through them to the
 list `expected` of its body, in order, and holds the copy `SPAWNER` of the
 cases' `rows.rs` to the same list, so a change of the spawner that moves one
-of those lines changes the list and the copy with it. A
+of those lines changes the list and the copy with it. The spawner's case
+holds `child_only` to its call of `marked` and reads no assertion on that
+call's value, and it reads no call of `child_only` in `run`; two cases of the
+crate's `exact_child_tests.rs` hold both by what a process with the marker and
+two cases does. A
 child that a case forks outside the guard while a cell case holds a
 ledger open inherits a reference to the ledger's open file description. The
 lock belongs to that description, so the reference keeps the ledger locked
@@ -4172,7 +4176,10 @@ meanwhile reads `the ledger has another writer`.
 The scanner has three readings of syntax and reads a source under one of
 them: the cell's, for each source of the cell's directory outside its two
 binding forms; the cell's with its form, for those two forms, which adds the
-guard parameter's credit to the cell's rules; and the library's, for every
+guard parameter's credit to the cell's rules and passes three written names
+that the cell's reading reports: the field `_spawn_guard` of the struct
+`Quiet`, the same field in the wrapper's literal, and the wrapper's own name
+`spawn_quiet`; and the library's, for every
 other Rust source under `crates/kestrike/src/`. The library case,
 `every_process_start_in_the_library_s_sources_outside_the_cell_has_its_credit_or_its_row`
 of the cases' `library.rs`, holds those other sources to the same rule. The
@@ -4181,11 +4188,13 @@ the name `_spawn_guard` and on a wildcard `let` of the guard helper, and
 differs from the cell's in five rules:
 
 - It reads a `spawn`, `output` or `status` method call with no argument, and a
-  path call that ends in one of those names, as a start only in a source whose
-  tokens write `process::Command`, `process::{`, `process::*` or `process as`.
-  A source that writes none of them and takes a command from a function of
-  another file, or under a name another item gives it, has that command's
-  start unread.
+  path call that ends in `output` or `status`, as a start only in a source
+  whose tokens write `process::Command`, `process::{`, `process::*` or
+  `process as`. A path call that ends in `spawn` or `spawn_under` reads as a
+  start in every source, as in the cell's reading, a `spawn` behind
+  `thread::` excepted. A source that writes none of the four sequences and
+  takes a command from a function of another file, or under a name another
+  item gives it, has that command's method call unread.
 - It passes a name of the cell reading's list of calls, as `fork`, `unshare`
   or `syscall`, where the name stands behind one `.`, behind `fn` or `mod`
   outside an `extern` block, or ahead of `::`, and it passes `kept_threads`
@@ -4241,18 +4250,15 @@ The library reading has these limits:
 - a source whose one item is a `head_form!` call reads as that call's items,
   where no case holds the macro's definition outside the cell;
 - a listed name ahead of `::<` is passed as a path prefix;
-- a `spawn`, `output` or `status` call in a source that takes `Command`
-  through a glob import and writes none of the four `process` sequences;
+- a `spawn`, `output` or `status` method call, and a path call that ends in
+  `output` or `status`, is unread in a source that takes `Command` through a
+  glob import and writes none of the four `process` sequences;
 - a row holds no argument of its start, so an `unshare` with other flags in
   a source whose row states `CLONE_FS` keeps the row's count;
 - a row holds no function, so a start that takes the place of a listed one in
   the same source keeps the row's count;
 - a `path` attribute inside an inline module is resolved from the directory
-  of the source that writes it;
-- the spawner's case holds `child_only` to its call of `marked` and reads no
-  assertion on that call's value, and it reads no call of `child_only` in
-  `run`; two cases of the crate's `exact_child_tests.rs` hold both by what a
-  process with the marker and two cases does.
+  of the source that writes it.
 
 The scan's cases are cases of
 the `tools` test executable:
