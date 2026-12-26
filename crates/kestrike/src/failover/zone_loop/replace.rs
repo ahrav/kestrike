@@ -85,9 +85,7 @@
 //!   later ticks whatever the listing then shows. A replacement whose record reads retired raises `Reason::Foreign`
 //!   with no listing read, after the settling shard write while the shard record still names it spare. A loop
 //!   that keeps the entry of its own abandon of that receipt attempt goes to the abandon ahead of that read and
-//!   raises no `Reason::Foreign` (ABANDON-OWED). The receipt
-//!   keeps a rejected volume as created until the volume reads lost, when ABANDON-ENTRY opens the next attempt, or
-//!   until the operator settles the shard. `Reconciler::retire_spare` retires a replacement that the shard record
+//!   raises no `Reason::Foreign` (ABANDON-OWED). `Reconciler::retire_spare` retires a replacement that the shard record
 //!   does not name spare only where the replacement's record names the shard (RETIRE-UNDER-NAMED-SHARD in
 //!   `failover::reconcile`), as the create under the receipt leaves it. A replacement whose record names no shard,
 //!   which a create leaves when its receipt read `Created` before any write named the volume, refuses
@@ -398,21 +396,33 @@ pub enum Replaced {
 
 /// `Sent` preserves the provider's result so `ZoneLoop` can report the call separately from the reconciler's
 /// verdict.
-struct Sent<'a, P> {
+struct Sent<'a, 'b, P> {
     provider: &'a mut P,
+    budget: &'a mut Budget<'b>,
     reply: Option<Result<(), CreateError>>,
     settled: Option<Result<Option<VolumeId>, SettleError>>,
     confirms: bool,
     /// Whether `complete_loss` admitted the step's survey (LOSS-NEEDS-EVIDENCE).
     evidenced: bool,
+    overran: bool,
 }
 
-impl<P: Provider> Provider for Sent<'_, P> {
+impl<P: Provider> Sent<'_, '_, P> {
+    fn ahead(&mut self) -> bool {
+        self.overran = self.budget.in_tick().is_err();
+        !self.overran
+    }
+}
+
+impl<P: Provider> Provider for Sent<'_, '_, P> {
     /// Passes the create on for a step whose survey `complete_loss` admitted. For any other step it returns
     /// `CreateError::Unknown` with no provider call and no reply kept, so a step admitted for its settling read
     /// alone sends no create (LOSS-NEEDS-EVIDENCE).
     fn create(&mut self, token: &str, layout: Layout) -> Result<VolumeId, CreateError> {
         if !self.evidenced {
+            return Err(CreateError::Unknown);
+        }
+        if !self.ahead() {
             return Err(CreateError::Unknown);
         }
         let created = self.provider.create(token, layout);
@@ -425,6 +435,9 @@ impl<P: Provider> Provider for Sent<'_, P> {
     }
 
     fn settle(&mut self, token: &str, layout: Layout) -> Result<Option<VolumeId>, SettleError> {
+        if !self.ahead() {
+            return Err(SettleError::Unread);
+        }
         let settled = self.provider.settle(token, layout);
         self.settled = Some(settled);
         match settled {
@@ -469,7 +482,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         tick: &mut Tick<'_>,
         (shard, target, host): (Shard, Target, Option<Host>),
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
         effects: &mut (impl Attacher + ControlPlane + Provider + LoopClock),
     ) -> (Verdict, Option<Replaced>) {
         let Some(records) = records(tick.view, shard) else {
@@ -562,7 +575,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         tick: &mut Tick<'_>,
         (shard, target, host): (Shard, Target, Option<Host>),
         (receipt, volume, beside): (&Receipt, VolumeId, usize),
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
         effects: &mut (impl Attacher + ControlPlane + Provider + LoopClock),
     ) -> (Verdict, Option<Replaced>) {
         let Some(records) = records(tick.view, shard) else {
@@ -1044,7 +1057,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         (shard, record): (Shard, &ShardRecord),
         others: usize,
-        (budget, provider): (&mut Budget, &impl Provider),
+        (budget, provider): (&mut Budget<'_>, &impl Provider),
     ) -> (Verdict, Option<Replaced>) {
         if !budget.spend_write() && others == 0 {
             return (Verdict::Wait(Reason::Budget), None);
@@ -1071,7 +1084,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         gate: &StandbyGate,
         request: Request,
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
     ) -> (Verdict, Option<Replaced>) {
         budget.spend_write();
         match self.reconciler.latch(gate, request) {
@@ -1099,7 +1112,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         (now_us, surveyed_us): (u64, u64),
         (shard, receipt, others): (Shard, &Receipt, usize),
-        (budget, evidenced): (&mut Budget, bool),
+        (budget, evidenced): (&mut Budget<'_>, bool),
         effects: &mut impl Provider,
     ) -> (Verdict, Option<Replaced>) {
         let config = self.bounds.config();
@@ -1128,25 +1141,31 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 return (Verdict::Wait(Reason::Settling), None);
             }
         }
-        if !budget.spend_write_and_call() {
-            return (Verdict::Wait(Reason::Budget), None);
+        if let Err(reason) = budget.spend_write_and_call() {
+            return (Verdict::Wait(reason), None);
         }
         let confirms = last.is_some_and(|last| last.attempt == receipt.attempt && last.empty);
         let mut sent = Sent {
             provider: effects,
+            budget: &mut *budget,
             reply: None,
             settled: None,
             confirms,
             evidenced,
+            overran: false,
         };
         let admitted = (receipt.request, receipt.attempt);
         let (created, wrote) = (self.reconciler).create_attempt(gate, admitted, others, &mut sent);
         let (reply, settled) = (sent.reply, sent.settled);
+        let overran = sent.overran;
         if reply.is_none() && settled.is_none() {
             budget.return_call();
             if !wrote {
                 budget.return_write();
             }
+        }
+        if overran {
+            return (Verdict::Wait(Reason::Overrun), None);
         }
         match created {
             Err(ReconcileError::Layout(refusal))
@@ -1248,7 +1267,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         tick: &Tick<'_>,
         (observed, volume, host): (&ShardRecord, VolumeId, Host),
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
     ) -> (Verdict, Option<Replaced>) {
         if let Some(verdict) = admits(tick.view, observed, host) {
             return (verdict, None);
@@ -1298,7 +1317,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         now_us: u64,
         (observed, volume, instance): (&ShardRecord, VolumeId, InstanceId),
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
         effects: &mut impl Attacher,
     ) -> (Verdict, Option<Replaced>) {
         let shard = observed.shard;
@@ -1313,14 +1332,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if let Err(verdict) = self.shard_unmoved(observed) {
             return (verdict, None);
         }
-        if !budget.spend_call() {
-            return (Verdict::Wait(Reason::Budget), None);
-        }
+        let ahead_us = match budget.spend_call() {
+            Ok(ahead_us) => ahead_us,
+            Err(reason) => return (Verdict::Wait(reason), None),
+        };
         let reply = effects.attach(volume, instance);
+        let sent_us = budget.behind(ahead_us);
         if let AttachReply::Accepted | AttachReply::AlreadyListed | AttachReply::Unknown = reply {
             self.survey.debts.sighted(volume);
         }
-        let requested = self.request(volume, 0, shard, now_us);
+        let requested = self.request(volume, 0, shard, (now_us, sent_us));
         let verdict = match reply {
             AttachReply::Accepted | AttachReply::AlreadyListed => {
                 requested.refusals = 0;
@@ -1339,7 +1360,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         (shard, target): (Shard, Target),
         (volume, host, era): (VolumeId, Host, u32),
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
     ) -> (Verdict, Option<Replaced>) {
         if !budget.spend_write() {
             return (Verdict::Wait(Reason::Budget), None);
@@ -1401,9 +1422,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (shard, target): (Shard, Target),
         volume: VolumeId,
         trigger: Trigger,
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
     ) -> (Verdict, Option<Replaced>) {
-        let Some(request) = Retirement::new(volume, Role::Spare, target, trigger) else {
+        let Some(request) = Retirement::new(shard, volume, Role::Spare, target, trigger) else {
             return (self.conflicted(), None);
         };
         let judged = match self.reconciler.judge_spare(shard, &request) {
@@ -1451,7 +1472,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         tick: &mut Tick<'_>,
         (shard, target): (Shard, Target),
         (displaced, spare): (VolumeId, (VolumeId, Host)),
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
         effects: &mut (impl Attacher + ControlPlane + LoopClock),
     ) -> (Verdict, Option<Replaced>) {
         if self.moving().holds(spare.1) {
@@ -1543,7 +1564,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 if let Some(ended) = &ended {
                     self.fence_barred(ended.witness());
                 }
-                let (mut replied, mut moved, mut aged) = (None, None, unclocked);
+                let unspent = spent.then_some(Reason::Budget);
+                let (mut replied, mut unspent, mut moved, mut aged) =
+                    (None, unspent, None, unclocked);
                 for (instance, ended) in batch.into_iter().zip(ended.iter().cycle()) {
                     let witness = ended.witness();
                     let Some(bound) = witness.bound(instance.as_str()) else {
@@ -1557,9 +1580,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                         aged = true;
                         break;
                     }
-                    budget.spend_call();
+                    let ahead_us = match budget.spend_call() {
+                        Ok(ahead_us) => ahead_us,
+                        Err(reason) => {
+                            unspent = Some(reason);
+                            break;
+                        }
+                    };
                     let reply = effects.detach(Witness::Displaced(bound));
-                    self.fence_sent(witness, instance, tick.now_us);
+                    self.fence_sent(witness, instance, budget.behind(ahead_us));
                     if replied != Some(DetachReply::Unknown) {
                         replied = Some(reply);
                     }
@@ -1568,12 +1597,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     self.fence_waited(tick, shard);
                 }
                 let refused = moved.map(|error| self.failed(error));
-                let verdict = match (overdue, replied, spent) {
+                let verdict = match (overdue, replied, unspent) {
                     (true, ..) => Verdict::Alarm(Reason::Fence),
                     (_, Some(DetachReply::Unknown), _) => Verdict::Wait(Reason::Unknown),
                     _ if let Some(refused) = refused => refused,
                     _ if aged => Verdict::Wait(Reason::Moved),
-                    (_, _, true) => Verdict::Wait(Reason::Budget),
+                    (_, _, Some(reason)) => Verdict::Wait(reason),
                     _ => Verdict::Wait(idle),
                 };
                 return (verdict, replied.map(Replaced::Fenced));
@@ -1791,7 +1820,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         view: &ZoneView,
         (shard, volume): (Shard, VolumeId),
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
     ) {
         if !budget.writes_left() {
             return;
@@ -1841,7 +1870,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         at: (Shard, Target),
         observed: (&Receipt, VolumeId, usize),
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
     ) -> (Verdict, Option<Replaced>) {
         self.abandon_over(gate, at, observed, false, budget)
     }
@@ -1852,7 +1881,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (shard, target): (Shard, Target),
         (observed, volume, others): (&Receipt, VolumeId, usize),
         finishes: bool,
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
     ) -> (Verdict, Option<Replaced>) {
         if observed.attempt == u32::MAX {
             return (Verdict::Alarm(Reason::Attempts), None);
@@ -1899,7 +1928,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         at: (Shard, Target),
         observed: (&Receipt, VolumeId, usize),
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
     ) -> (Verdict, Option<Replaced>) {
         self.abandon_over(gate, at, observed, true, budget)
     }
@@ -1915,9 +1944,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (shard, target): (Shard, Target),
         (observed, volume): (&Receipt, VolumeId),
         finishes: bool,
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
     ) -> Result<Retired, Verdict> {
-        let request = Retirement::new(volume, Role::Spare, target, Trigger::VolumeState);
+        let request = Retirement::new(shard, volume, Role::Spare, target, Trigger::VolumeState);
         let Some(request) = request else {
             return Err(self.conflicted());
         };

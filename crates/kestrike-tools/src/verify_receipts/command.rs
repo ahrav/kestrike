@@ -87,8 +87,9 @@ struct Bounds {
 fn bounds(top: &Path) -> Result<Bounds, Fault> {
     let path = spelled(&top.join(LANE_SCRIPT));
     let read = read_committed(&path, READ_LIMIT).and_then(|bytes| {
-        String::from_utf8(bytes)
-            .map_err(|error| Fault::new("UnicodeDecodeError", error.to_string()))
+        String::from_utf8(bytes).map_err(|error| {
+            Fault::new("UnicodeDecodeError", text!(*path, ": ", error.to_string()))
+        })
     })?;
     let script = read.as_str();
     let missing = |name: &str| {

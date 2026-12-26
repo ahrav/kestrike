@@ -55,7 +55,7 @@ use crate::failover::rollout::{Bounds, Command, Decision, Detail, MoveId, Reason
 use crate::failover::serving::State as Serving;
 use crate::failover::sim::host;
 use crate::failover::zone_loop::ZoneLoop;
-use crate::failover::zone_loop::deploy::{CommandRefusal, OpenRefusal};
+use crate::failover::zone_loop::deploy::{CommandRefusal, OpenRefusal, Predecessor};
 use crate::failover::zone_loop::directory::{Color, DirectoryState, Listing};
 use crate::failover::zone_loop::evidence::InstanceState;
 use crate::failover::zone_loop::plan::{Moves, Step, Survey};
@@ -64,7 +64,7 @@ use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::storage::store::sim::MemLog;
 use crate::storage::store::{Client, Key, Store, WatermarkLog};
 
-use super::actuate::Cell as Actuated;
+use super::actuate::{Cell as Actuated, Stalled};
 use super::directory::{host_key, instance};
 use super::observe::{Fixture, S, START, ZONE, entry, error, in_use, volume};
 use super::replace::{receipt, warning};
@@ -105,7 +105,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         started_s: u32,
     ) -> Result<(), OpenRefusal> {
         self.bounds = self.bounds.clone().served();
-        self.open_deploy(gate, bounds, deadline_us, started_s)
+        self.open_deploy(gate, bounds, deadline_us, started_s, Predecessor::Read)
     }
 }
 
@@ -129,7 +129,7 @@ fn deadline() -> NonZeroU32 {
 }
 
 fn gate_bounds() -> Bounds {
-    Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap()
+    Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap()
 }
 
 impl Zone {
@@ -198,6 +198,9 @@ impl Zone {
         VolumeEntry {
             serving: Some(self.serving),
             served: Some(5),
+            read_defects: Some(0),
+            metadata: Some(crate::failover::report::Metadata::Open),
+            retention: crate::failover::rollout::tests::kept(),
             recovery: Recovery {
                 kind: Some(crate::failover::report::RecoveryKind::Restart),
                 outcome: Some(RecoveryOutcome::Completed),
@@ -396,6 +399,31 @@ fn an_admitted_transfer_sends_one_request_to_the_owner_bound_to_its_record_and_n
         )
         .is_err()
     );
+}
+
+#[test]
+fn a_deploy_phase_whose_clock_reads_a_tick_past_its_survey_delivers_nothing_and_keeps_its_action() {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    let command = zone.handoff(7);
+    zone.fixture.zone.command(command).unwrap();
+    let gate = StandbyGate::qualified();
+    for _ in 0..4 {
+        zone.publish();
+        let survey = zone.survey();
+        one_gate_answer(&zone.fixture.zone, &survey, zone.now_us);
+        let clock = Stalled::new(zone.now_us, Some(zone.now_us + 10 * S));
+        let world = &mut zone.fixture.world;
+        (zone.fixture.zone)
+            .actuate(&gate, &survey, clock, world)
+            .unwrap();
+        zone.now_us += 10 * S;
+    }
+    assert!(zone.fixture.world.requests.is_empty());
+    assert_eq!(zone.unreleased(), 1);
+    zone.step();
+    assert_eq!(zone.requests().len(), 1);
 }
 
 fn unknown_delivery_failures() -> (Vec<&'static str>, Vec<Sequence>) {
@@ -632,6 +660,36 @@ fn a_transfer_whose_target_the_record_no_longer_names_holds_the_shard_only_over_
 }
 
 #[test]
+fn a_transfer_whose_standby_cannot_serve_it_holds_the_shard_over_each_exit_status_in_progress_and_over_no_ended_one()
+ {
+    use std::collections::BTreeSet;
+    let rows = [
+        (ExitStatus::Received, true),
+        (ExitStatus::Draining, true),
+        (ExitStatus::Withdrawn, true),
+        (ExitStatus::Waiting, true),
+        (ExitStatus::Restarting(Restart::TransferUnknown), true),
+        (ExitStatus::Exited, false),
+        (ExitStatus::Resumed(Resume::Standby), false),
+    ];
+    for (status, holds) in rows {
+        let mut zone = Zone::new();
+        zone.open(100);
+        zone.rebuild(Vec::new());
+        zone.fixture.zone.command(zone.handoff(7)).unwrap();
+        zone.step();
+        let shard = zone.record().shard;
+        super::survey::designate_attached(&mut zone.fixture, 1, host(BYSTANDER));
+        zone.exit = Some(ExitOperation::new([7; 16]).unwrap());
+        zone.exit_status = status;
+        let survey = zone.step();
+        let held = BTreeSet::from_iter(holds.then_some(shard));
+        assert_eq!(held_on(&zone, &survey), held, "{status:?}");
+        assert_eq!(zone.unreleased(), 1, "{status:?}");
+    }
+}
+
+#[test]
 fn a_target_that_reads_live_again_behind_another_host_s_reservation_leaves_the_shard_to_the_plan() {
     use std::collections::BTreeSet;
     let mut zone = Zone::new();
@@ -667,6 +725,307 @@ fn a_target_that_reads_live_again_behind_another_host_s_reservation_leaves_the_s
     let survey = zone.step();
     assert_eq!(held_on(&zone, &survey), BTreeSet::from([shard]));
     assert_eq!(zone.unreleased(), 1);
+}
+
+fn step_reporting(zone: &mut Zone, owner_entries: &[VolumeEntry]) -> Survey {
+    zone.publish();
+    zone.fixture.publish(OWNER, owner_entries);
+    zone.surveyed()
+}
+
+fn attach_requests(zone: &Zone, number: u64) -> usize {
+    let sent = super::world::Event::Attach(volume(1), instance(number));
+    let events = zone.fixture.world.events();
+    events.iter().filter(|event| **event == sent).count()
+}
+
+fn bind_live_entries(zone: &Zone) {
+    let mut client = Client::open(zone.fixture.store.clone(), MemLog::default()).unwrap();
+    let read = client.read::<VolumeRecord>(Key::Volume(volume(1))).unwrap();
+    let mut bound = read.value().clone();
+    let live: Vec<u32> = bound.live_attaches().map(|(seq, _)| seq).collect();
+    for event in &mut bound.events {
+        if live.contains(&event.seq) {
+            event.instance = Some(instance(event.host.get()));
+        }
+    }
+    client.replace(&read, bound).unwrap();
+}
+
+#[test]
+fn under_a_hold_a_displacing_host_s_attach_record_waits_and_the_omitted_target_takes_its_attach_request()
+ {
+    use std::collections::BTreeSet;
+    let mut zone = Zone::new();
+    bind_live_entries(&zone);
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    let admitted = zone.record();
+    let shard = admitted.shard;
+    read_lost(&mut zone, TARGET);
+    let reserved = |zone: &Zone| {
+        let census = super::actuate::census_of(&zone.fixture.store)?;
+        Some(census.slot(shard)?.host)
+    };
+    let mut ticks = 0;
+    while reserved(&zone).is_none() {
+        zone.step();
+        ticks += 1;
+        assert!(ticks < 30, "the plan reserves another host");
+    }
+    let displacing = reserved(&zone).unwrap();
+    assert!(displacing != host(TARGET) && displacing != admitted.owner);
+    let active = |zone: &Zone| {
+        let mut client = Client::open(zone.fixture.store.clone(), MemLog::default()).unwrap();
+        let read = client.read::<VolumeRecord>(Key::Volume(admitted.active));
+        read.unwrap().into_value()
+    };
+    assert!(active(&zone).live(displacing).is_none());
+    zone.exit = Some(ExitOperation::new([7; 16]).unwrap());
+    zone.exit_status = ExitStatus::Draining;
+    let record_step = Step::RecordAttach {
+        shard,
+        host: displacing,
+        target: crate::failover::retire::Target::of(&admitted),
+    };
+    for tick in 0..8 {
+        let survey = zone.step();
+        assert_eq!(held_on(&zone, &survey), BTreeSet::from([shard]), "{tick}");
+        assert!(
+            !survey.plan().steps.contains(&record_step),
+            "tick {tick}: {:?}",
+            survey.plan().steps
+        );
+    }
+    zone.instance_state(TARGET, InstanceState::Running);
+    zone.silent.retain(|&number| number != TARGET);
+    let live = crate::failover::zone_loop::evidence::HostEvidence::Live;
+    let back = (0..12).map(|_| zone.step()).find(|survey| {
+        let view = survey.observation().zone.as_ref().unwrap();
+        let mut hosts = view.hosts.iter();
+        hosts.any(|view| view.entry.host == host(TARGET) && view.verdict == live)
+    });
+    let back = back.expect("the target reads live again");
+    assert_eq!(held_on(&zone, &back), BTreeSet::from([shard]));
+    assert_eq!(reserved(&zone), Some(displacing));
+    zone.fixture.world.detach(volume(1), instance(TARGET));
+    let requests = attach_requests(&zone, TARGET);
+    let survey = zone.step();
+    let request = Step::Attach {
+        shard,
+        host: host(TARGET),
+        target: crate::failover::retire::Target::of(&admitted),
+    };
+    assert_eq!(held_on(&zone, &survey), BTreeSet::from([shard]));
+    assert_eq!(survey.plan().steps, [request]);
+    assert_eq!(
+        attach_requests(&zone, TARGET),
+        requests + 1,
+        "the provider takes the target's attach request"
+    );
+    assert_eq!(zone.record(), admitted);
+    zone.exit_status = ExitStatus::Resumed(Resume::Standby);
+    let survey = zone.step();
+    assert_eq!(held_on(&zone, &survey), BTreeSet::new());
+    assert_eq!(
+        survey.plan().steps,
+        [record_step],
+        "the displacing host's attach record follows the hold"
+    );
+}
+
+#[test]
+fn a_transfer_s_copy_waits_while_the_listing_s_row_of_its_volume_cannot_be_read_behind_an_omission()
+{
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    assert_eq!((zone.unreleased(), zone.requests().len()), (1, 0));
+    let unlanded = [super::world::AttachFault::Unlanded; 64];
+    zone.fixture.world.faults.attach.extend(unlanded);
+    zone.fixture.world.detach(volume(1), instance(TARGET));
+    let omitted = zone.step();
+    let requesting = ShardState::Enrolling {
+        need: crate::failover::standbys::Need::Standby,
+        phase: crate::failover::zone_loop::status::EnrollPhase::Recorded,
+        host: host(TARGET),
+    };
+    assert_eq!(omitted.status().shards[0].state, requesting);
+    assert_eq!(zone.requests().len(), 0);
+    let rows = zone.fixture.world.volumes.iter_mut();
+    let row = rows.into_iter().find(|row| row.volume == volume(1));
+    let row = row.expect("the active volume's row");
+    row.attachments.clear();
+    row.condition.state = crate::failover::zone_loop::evidence::ListedVolumeState::InUse;
+    for tick in 0..6 {
+        let survey = zone.step();
+        let view = survey.observation().zone.as_ref().unwrap();
+        assert!(view.volumes.is_ok() && view.listing(volume(1)).is_none());
+        assert_eq!(
+            survey.status().shards[0].state,
+            ShardState::Protected,
+            "tick {tick}: a row that reads in use with no attachment omits nothing"
+        );
+        assert_eq!(zone.requests().len(), 0, "tick {tick}: no copy leaves");
+    }
+    let outcome = zone.fixture.zone.deployed().unwrap();
+    assert_ne!(outcome.state, State::Halted);
+    assert_eq!(zone.unreleased(), 1);
+    let row = zone.fixture.world.volumes.iter_mut();
+    let row = row.into_iter().find(|row| row.volume == volume(1)).unwrap();
+    row.attachments = [OWNER, TARGET]
+        .map(|number| instance(number).as_str().to_owned())
+        .into();
+    zone.step();
+    zone.step();
+    assert_eq!(
+        zone.requests().len(),
+        1,
+        "the copy leaves over a row that shows the target"
+    );
+}
+
+fn transfer_behind_a_renamed_standby() -> (Zone, crate::net::ownership::Shard, ExitOperation) {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    assert_eq!(zone.unreleased(), 1);
+    let shard = zone.record().shard;
+    super::survey::designate_attached(&mut zone.fixture, 1, host(BYSTANDER));
+    assert_eq!(zone.record().standby, Some(host(BYSTANDER)));
+    (zone, shard, ExitOperation::new([7; 16]).unwrap())
+}
+
+#[test]
+fn a_report_that_drops_the_owner_s_entry_behind_a_drain_keeps_the_shard_held_until_the_progress_bound_halts_the_gate()
+ {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    use std::collections::BTreeSet;
+    let (mut zone, shard, id) = transfer_behind_a_renamed_standby();
+    let survey = zone.step();
+    assert_eq!(held_on(&zone, &survey), BTreeSet::new());
+    zone.exit = Some(id);
+    zone.exit_status = ExitStatus::Draining;
+    let survey = zone.step();
+    assert_eq!(held_on(&zone, &survey), BTreeSet::from([shard]));
+    let other = VolumeEntry {
+        shard: crate::net::ownership::Shard::new(2).unwrap(),
+        exit: None,
+        ..zone.owner_entry()
+    };
+    let live = crate::failover::zone_loop::evidence::HostEvidence::Live;
+    let mut halted = None;
+    for tick in 0..70 {
+        let survey = step_reporting(&mut zone, &[other]);
+        let view = survey.observation().zone.as_ref().unwrap();
+        let owner = (view.hosts.iter()).find(|view| view.entry.host == host(OWNER));
+        let owner = owner.unwrap();
+        let report = owner.report.as_deref().unwrap();
+        assert_eq!(
+            (owner.verdict, owner.answered, report.entries.len()),
+            (live, true, 1),
+            "tick {tick}: the owner reads live under a fresh report that lacks the shard's entry alone"
+        );
+        assert_eq!(
+            held_on(&zone, &survey),
+            BTreeSet::from([shard]),
+            "tick {tick}: a report with no entry of the shard shows nothing of the exit it reported"
+        );
+        let outcome = zone.fixture.zone.deployed().unwrap();
+        if outcome.state == State::Halted {
+            halted = Some((tick, outcome.reason));
+            break;
+        }
+    }
+    let (tick, reason) = halted.expect("the progress bound halts the gate");
+    assert_eq!(reason, Some(Reason::ProgressUnverified));
+    assert!(tick >= 50, "the halt comes at the progress bound: {tick}");
+    assert_eq!(zone.record().standby, Some(host(BYSTANDER)));
+    let part = zone.sealed();
+    assert_eq!(fired_on_parts("wave-halted", &[part]), 1);
+    assert_eq!(zone.unreleased(), 1, "the halt keeps the action");
+    zone.exit = None;
+    let survey = zone.step();
+    assert_eq!(
+        held_on(&zone, &survey),
+        BTreeSet::new(),
+        "the owner's entry with no exit of the action ends the hold under the halt"
+    );
+}
+
+#[test]
+fn a_failed_read_of_the_owner_s_report_keeps_the_shard_held_over_an_earlier_report_that_shows_no_exit()
+ {
+    use std::collections::BTreeSet;
+    let (mut zone, shard, _) = transfer_behind_a_renamed_standby();
+    let survey = zone.step();
+    assert_eq!(held_on(&zone, &survey), BTreeSet::new());
+    zone.fixture.world.faults.reports.insert(host(OWNER));
+    let survey = zone.step();
+    let view = survey.observation().zone.as_ref().unwrap();
+    let owner = (view.hosts.iter()).find(|view| view.entry.host == host(OWNER));
+    let owner = owner.unwrap();
+    let live = crate::failover::zone_loop::evidence::HostEvidence::Live;
+    let kept = owner.report.as_deref().expect("the earlier report");
+    assert_eq!((owner.verdict, owner.answered), (live, false));
+    assert!(kept.entries.iter().all(|entry| entry.exit.is_none()));
+    assert_eq!(
+        held_on(&zone, &survey),
+        BTreeSet::from([shard]),
+        "a report the tick could not read shows nothing of what the owner took since"
+    );
+    zone.fixture.world.faults.reports.clear();
+    let survey = zone.step();
+    assert_eq!(held_on(&zone, &survey), BTreeSet::new());
+}
+
+#[test]
+fn the_hold_reads_the_exit_of_the_owner_s_entry_on_the_active_volume_in_either_order_of_two_entries()
+ {
+    use std::collections::BTreeSet;
+    let (mut zone, shard, id) = transfer_behind_a_renamed_standby();
+    let exit = |status| {
+        Some(Exit {
+            operation: id,
+            status,
+        })
+    };
+    let resumed = ExitStatus::Resumed(Resume::Standby);
+    let active = |zone: &Zone, status| VolumeEntry {
+        exit: exit(status),
+        ..zone.owner_entry()
+    };
+    let elsewhere = |zone: &Zone, status| VolumeEntry {
+        volume: volume(2),
+        exit: exit(status),
+        ..zone.owner_entry()
+    };
+    let rows = [
+        (ExitStatus::Draining, resumed, BTreeSet::from([shard])),
+        (resumed, ExitStatus::Draining, BTreeSet::new()),
+    ];
+    for (on_active, on_other, held) in rows {
+        let (own, other) = (active(&zone, on_active), elsewhere(&zone, on_other));
+        for entries in [[other, own], [own, other]] {
+            let survey = step_reporting(&mut zone, &entries);
+            let view = survey.observation().zone.as_ref().unwrap();
+            let owner = (view.hosts.iter()).find(|view| view.entry.host == host(OWNER));
+            let report = owner.unwrap().report.as_deref().unwrap();
+            let order: Vec<_> = report.entries.iter().map(|entry| entry.volume).collect();
+            assert_eq!(order, entries.map(|entry| entry.volume));
+            assert_eq!(
+                held_on(&zone, &survey),
+                held,
+                "the active volume's entry reads {on_active:?}, in the order {order:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1107,13 +1466,83 @@ fn a_reopened_phase_keeps_the_queued_commands_and_a_resend_past_the_progress_bou
         "{answered:?}"
     );
     let gate = StandbyGate::qualified();
-    let short = Bounds::new(1, 1, S, 15 * S, 300 * S, 30 * S, 0).unwrap();
+    let short = Bounds::new(1, 1, S, 15 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let refused = (zone.fixture.zone).open_served(&gate, short, deadline(), 300);
     assert_eq!(
         refused,
         Err(crate::failover::zone_loop::deploy::OpenRefusal::RetryWindow)
     );
     assert_eq!(zone.unreleased(), 1);
+}
+
+#[test]
+fn an_open_whose_longest_life_is_at_most_one_tick_is_refused_and_leaves_the_phase_closed() {
+    use crate::failover::zone_loop::deploy::OpenRefusal;
+    let mut zone = Zone::new();
+    let gate = StandbyGate::qualified();
+    let with_life =
+        |life_us: u64| Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, life_us).unwrap();
+    let refused = (zone.fixture.zone).open_served(&gate, with_life(10 * S), deadline(), 100);
+    assert_eq!(
+        (refused, zone.fixture.zone.rebuilt()),
+        (Err(OpenRefusal::Life), None),
+        "a longest life of one tick: an authorization taken on one tick has ended by the next"
+    );
+    let opened = (zone.fixture.zone).open_served(&gate, with_life(10 * S + 1), deadline(), 100);
+    assert_eq!((opened, zone.fixture.zone.rebuilt()), (Ok(()), Some(false)));
+}
+
+#[test]
+fn a_start_under_a_finite_authorization_sends_its_restart_inside_the_longest_life() {
+    fn until(zone: &Zone, until_us: u64) -> Command {
+        match zone.start() {
+            Command::Start {
+                release,
+                authorization,
+            } => Command::Start {
+                release,
+                authorization: crate::failover::rollout::Authorization {
+                    until_us,
+                    ..authorization
+                },
+            },
+            other => other,
+        }
+    }
+    let life_us = 60 * S;
+    let mut zone = Zone::new();
+    for number in 1..=zone.fixture.hosts {
+        zone.fixture.digests.insert(number, OLD);
+    }
+    let gate = StandbyGate::qualified();
+    let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, life_us).unwrap();
+    let opened = (zone.fixture.zone).open_served(&gate, bounds, deadline(), 100);
+    assert_eq!(opened, Ok(()));
+    zone.rebuild(Vec::new());
+    zone.step();
+    let beyond = until(&zone, zone.now_us + life_us + 1);
+    zone.fixture.zone.command(beyond).unwrap();
+    zone.step();
+    let refused = zone.fixture.zone.deployed().unwrap().clone();
+    assert_eq!(
+        refused.decisions,
+        [Decision::Refused(Reason::Authorization)],
+        "one microsecond beyond the longest life above the deciding tick's clock"
+    );
+    let inside = until(&zone, zone.now_us + life_us);
+    zone.fixture.zone.command(inside).unwrap();
+    zone.step();
+    let started = zone.fixture.zone.deployed().unwrap().clone();
+    assert_eq!(started.decisions, [Decision::Accepted]);
+    for _ in 0..2 {
+        zone.step();
+    }
+    let kinds: Vec<Kind> = zone.requests().iter().map(|request| request.kind).collect();
+    assert_eq!(
+        kinds,
+        [Kind::Restart],
+        "the restart's first copy reaches the sink while the authorization is current"
+    );
 }
 
 /// A later directory omits the zone's one shard, whose stored record still names its owner. The loop's view holds
@@ -1255,7 +1684,7 @@ fn a_reopened_phase_decides_a_queued_handoff_behind_the_controller_s_standing_mo
 fn a_handoff_beside_a_restored_move_is_refused_store_on_the_loop_s_view() {
     let mut zone = Zone::new();
     let gate = StandbyGate::qualified();
-    let two_hosts = Bounds::new(2, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let two_hosts = Bounds::new(2, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let opened = (zone.fixture.zone).open_served(&gate, two_hosts, deadline(), 100);
     assert_eq!(opened, Ok(()));
     let moved = host(BYSTANDER);
@@ -1293,7 +1722,7 @@ fn a_handoff_beside_a_restored_move_is_refused_store_on_the_loop_s_view() {
 fn a_restored_transfer_beside_a_restored_move_is_sent_only_after_the_move_ends() {
     let mut zone = Zone::new();
     let gate = StandbyGate::qualified();
-    let two_hosts = Bounds::new(2, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let two_hosts = Bounds::new(2, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let opened = (zone.fixture.zone).open_served(&gate, two_hosts, deadline(), 100);
     assert_eq!(opened, Ok(()));
     zone.rebuild(Vec::new());
@@ -1367,6 +1796,7 @@ fn a_designation_that_pairs_an_unreleased_host_with_an_owner_in_flight_by_report
         seen: Some(([1; 16], 1)),
         admitted_us: zone.now_us,
         retry: 0,
+        saved: record.checkpoint.is_some(),
     };
     zone.rebuild(vec![row]);
     let designate = Step::Designate {
@@ -1417,6 +1847,62 @@ fn a_designation_that_pairs_an_unreleased_host_with_an_owner_in_flight_by_report
         [designate],
         "a lost owner's shard takes its designation"
     );
+}
+
+#[test]
+fn a_designation_of_a_former_owner_goes_ahead_once_the_record_passed_its_planned_exit() {
+    let mut zone = Zone::new();
+    zone.open(100);
+    let record = zone.record();
+    let row = crate::failover::rollout::Action {
+        id: ExitOperation::new([8; 16]).unwrap(),
+        host: host(OWNER),
+        shard: (record.shard, record.generation, record.attempts),
+        volume: record.active,
+        kind: crate::failover::rollout::ActionKind::Transfer {
+            target: host(TARGET),
+        },
+        seen: Some(([1; 16], 1)),
+        admitted_us: zone.now_us,
+        retry: 0,
+        saved: true,
+    };
+    zone.rebuild(vec![row]);
+    let designate = Step::Designate {
+        shard: record.shard,
+        host: host(BYSTANDER),
+        target: crate::failover::retire::Target::of(&record),
+    };
+    let left = |attempts: u32| VolumeEntry {
+        serving: Some(Serving::Withdrawn),
+        withdrawal: Some(Withdrawal::Planned),
+        exit: Some(Exit {
+            operation: ExitOperation::new([9; 16]).unwrap(),
+            status: ExitStatus::Withdrawn,
+        }),
+        ..entry(volume(1).as_str(), 1, record.generation.get(), attempts)
+    };
+    let mut withheld = Vec::new();
+    for attempts in [record.attempts, record.attempts - 1] {
+        zone.bystander = Some(left(attempts));
+        for silent in [0, 4] {
+            for _ in 0..silent {
+                zone.step();
+            }
+            let survey = zone.step();
+            let loop_ = &zone.fixture.zone;
+            let silence = loop_.reports.silence(host(BYSTANDER), zone.now_us);
+            assert_eq!(silence.silent_us > loop_.bounds.fresh_us(), silent > 0);
+            let mut plan = survey.plan().clone();
+            plan.steps = vec![designate];
+            let deploy = zone.fixture.zone.deploy.as_ref();
+            crate::failover::zone_loop::deploy::withhold(deploy, survey.observation(), &mut plan);
+            withheld.push(plan.steps.is_empty());
+            zone.silent.push(BYSTANDER);
+        }
+        zone.silent.clear();
+    }
+    assert_eq!(withheld, [true, true, false, false]);
 }
 
 #[test]
@@ -1619,6 +2105,7 @@ fn a_rebuilt_gate_reads_its_latched_halt_ahead_of_the_warm_up_of_a_host_with_no_
         seen: Some(([1; 16], 1)),
         admitted_us: zone.now_us,
         retry: 0,
+        saved: record.checkpoint.is_some(),
     };
     zone.rebuild(vec![row]);
     let rebuilding = (State::Held, Some(Reason::Rebuilding));
@@ -2152,6 +2639,9 @@ pub(super) fn surveyed_as(cell: &mut Actuated, edit: impl Fn(&mut VolumeEntry)) 
                 let mut owned = VolumeEntry {
                     serving: Some(Serving::Serving),
                     served: Some(5),
+                    read_defects: Some(0),
+                    metadata: Some(crate::failover::report::Metadata::Open),
+                    retention: crate::failover::rollout::tests::kept(),
                     ..entry(
                         name.as_str(),
                         shard,
@@ -2212,6 +2702,7 @@ fn a_survey_plans_no_designation_that_pairs_a_host_in_flight_with_an_owner_in_fl
         seen: Some(([1; 16], 1)),
         admitted_us: cell.now_us,
         retry: 0,
+        saved: record.checkpoint.is_some(),
     };
     assert_eq!(
         cell.zone
@@ -2413,7 +2904,9 @@ fn a_survey_gives_no_new_role_before_the_rebuild_and_a_rebuild_supersedes_the_su
     let rebuilt = cell.survey();
     let other = reserved(&rebuilt);
     assert!(other.is_some_and(|other| other != chosen), "{other:?}");
-    let reopened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 200);
+    let reopened = cell
+        .zone
+        .open_deploy(&gate, gate_bounds(), deadline(), 200, Predecessor::Read);
     assert_eq!(reopened, Ok(()));
     let world = &mut cell.fixture.world;
     let earlier = cell.zone.actuate(&gate, &rebuilt, cell.now_us, world);
@@ -2497,7 +2990,9 @@ fn a_served_loop_gives_no_host_a_role_until_its_controller_s_open_phase_has_rebu
         .zone
         .rebuild_deploy(Vec::new(), Vec::new(), None, cell.now_us);
     assert_eq!(unopened, None);
-    let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
+    let opened = cell
+        .zone
+        .open_deploy(&gate, gate_bounds(), deadline(), 100, Predecessor::Read);
     assert_eq!(opened, Ok(()));
     cell.actuate(&closed);
     cell.now_us += 10 * S;
@@ -2518,7 +3013,9 @@ fn a_served_loop_gives_no_host_a_role_until_its_controller_s_open_phase_has_rebu
     cell.restart();
     held_ticks(&mut cell, &from_start(warm, unplaced));
     assert!(cell.zone.gate().is_none());
-    let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 200);
+    let opened = cell
+        .zone
+        .open_deploy(&gate, gate_bounds(), deadline(), 200, Predecessor::Read);
     assert_eq!(opened, Ok(()));
     held_ticks(&mut cell, &[unplaced; 2]);
     let restored = cell
@@ -2538,7 +3035,7 @@ fn a_served_loop_gives_no_host_a_role_until_its_controller_s_open_phase_has_rebu
 #[test]
 fn a_loop_no_controller_serves_refuses_the_open_and_gives_no_host_a_role_from_the_refusal() {
     use crate::failover::zone_loop::actuate::Discard;
-    let short = Bounds::new(1, 1, 10 * S, 30 * S, 300 * S, 30 * S, 0).unwrap();
+    let short = Bounds::new(1, 1, 10 * S, 30 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     for bounds in [gate_bounds(), short] {
         let mut cell = Actuated::new(6, 1);
         let start_us = cell.now_us;
@@ -2556,7 +3053,9 @@ fn a_loop_no_controller_serves_refuses_the_open_and_gives_no_host_a_role_from_th
         assert_eq!(enrolling.status().gate, None);
         let warm = ((cell.now_us - start_us) / (10 * S)) as usize + 2;
         let gate = StandbyGate::qualified();
-        let opened = cell.zone.open_deploy(&gate, bounds, deadline(), 100);
+        let opened = cell
+            .zone
+            .open_deploy(&gate, bounds, deadline(), 100, Predecessor::Read);
         assert_eq!(opened, Err(OpenRefusal::Unserved));
         assert!(cell.zone.gate().is_none());
         assert_eq!(cell.zone.command(ended()), Err(CommandRefusal::Closed));
@@ -2589,7 +3088,9 @@ fn actuate_refuses_a_survey_that_an_earlier_loop_took_under_another_reading_of_t
     let kept = cell.planned(|step| matches!(step, Step::Reserve { .. }));
     cell.restart();
     let gate = StandbyGate::qualified();
-    let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
+    let opened = cell
+        .zone
+        .open_deploy(&gate, gate_bounds(), deadline(), 100, Predecessor::Read);
     assert_eq!(opened, Err(OpenRefusal::Unserved));
     let mut latest = cell.survey();
     while latest.status().tick < kept.status().tick {
@@ -2658,16 +3159,22 @@ fn actuate_refuses_a_survey_taken_before_a_reopen_of_the_deploy_phase() {
     let served = super::config::bounds().served();
     let mut cell = Actuated::with(6, 1, true, served);
     let gate = StandbyGate::qualified();
-    let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
+    let opened = cell
+        .zone
+        .open_deploy(&gate, gate_bounds(), deadline(), 100, Predecessor::Read);
     assert_eq!(opened, Ok(()));
     let unplaced = (ShardState::NoCandidate, Some(Blocker::NoEligibleHost));
     held_ticks(&mut cell, &from_start(2, unplaced));
 
     let standing = cell.survey();
-    let stale = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
+    let stale = cell
+        .zone
+        .open_deploy(&gate, gate_bounds(), deadline(), 100, Predecessor::Read);
     assert_eq!(stale, Err(OpenRefusal::Stale));
-    let short = Bounds::new(1, 1, 10 * S, 30 * S, 300 * S, 30 * S, 0).unwrap();
-    let unfit = cell.zone.open_deploy(&gate, short, deadline(), 200);
+    let short = Bounds::new(1, 1, 10 * S, 30 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
+    let unfit = cell
+        .zone
+        .open_deploy(&gate, short, deadline(), 200, Predecessor::Read);
     assert_eq!(unfit, Err(OpenRefusal::RetryWindow));
     let twice = vec![
         (host(1), MoveId::new([7; 16])),
@@ -2685,7 +3192,9 @@ fn actuate_refuses_a_survey_taken_before_a_reopen_of_the_deploy_phase() {
 
     let earlier = cell.survey();
     assert_eq!(earlier.plan().steps, []);
-    let reopened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 200);
+    let reopened = cell
+        .zone
+        .open_deploy(&gate, gate_bounds(), deadline(), 200, Predecessor::Read);
     assert_eq!(reopened, Ok(()));
     assert_eq!(same_tick_and_moves(&cell, &earlier), Some(Moves::Unknown));
     let world = &mut cell.fixture.world;
@@ -2754,8 +3263,10 @@ fn actuate_refuses_a_survey_taken_before_a_successful_rebuild_of_the_gate() {
         )
     );
     cell.lose(target.get());
-    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
-    let reopened = cell.zone.open_deploy(&gate, bounds, deadline(), 200);
+    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
+    let reopened = cell
+        .zone
+        .open_deploy(&gate, bounds, deadline(), 200, Predecessor::Read);
     assert_eq!(reopened, Ok(()));
     let short = cell
         .zone
@@ -3381,7 +3892,7 @@ fn shared_candidate() -> Actuated {
         (Some(host(1)), Some(host(5)))
     );
     let gate = StandbyGate::qualified();
-    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let opened = cell.zone.open_served(&gate, bounds, deadline(), 100);
     assert_eq!(opened, Ok(()));
     assert_eq!(
@@ -3622,7 +4133,7 @@ fn a_survey_reads_an_owner_in_flight_by_its_unreleased_action_and_by_its_wave_sl
         cell.fixture.digests.insert(number, OLD);
     }
     let gate = StandbyGate::qualified();
-    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let opened = cell.zone.open_served(&gate, bounds, deadline(), 100);
     assert_eq!(opened, Ok(()));
     assert_eq!(
@@ -4025,7 +4536,8 @@ fn an_unreleased_transfer_holds_its_shard_only_at_its_admitted_tenure() {
 fn held(zone: &mut Zone) -> std::collections::BTreeSet<crate::net::ownership::Shard> {
     let survey = zone.step();
     let deploy = zone.fixture.zone.deploy.as_ref();
-    crate::failover::zone_loop::deploy::held(deploy, survey.observation())
+    let held = crate::failover::zone_loop::deploy::held(deploy, survey.observation());
+    held.into_keys().collect()
 }
 
 #[test]
@@ -4439,7 +4951,8 @@ fn held_on(
     survey: &Survey,
 ) -> std::collections::BTreeSet<crate::net::ownership::Shard> {
     let deploy = zone.fixture.zone.deploy.as_ref();
-    crate::failover::zone_loop::deploy::held(deploy, survey.observation())
+    let held = crate::failover::zone_loop::deploy::held(deploy, survey.observation());
+    held.into_keys().collect()
 }
 
 /// A transfer's target that holds a live attach of the active volume with no enrolled pair cannot take over, so
@@ -4578,7 +5091,7 @@ fn an_open_is_refused_unless_a_resend_of_a_copy_sent_one_tick_after_its_admissio
     let mut zone = Zone::new();
     let gate = StandbyGate::qualified();
     let progress =
-        |progress_us| Bounds::new(1, 1, 10 * S, progress_us, 300 * S, 30 * S, 0).unwrap();
+        |progress_us| Bounds::new(1, 1, 10 * S, progress_us, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     // An admission at T sends its first copy at T + 10 s, and the resend interval of this loop is 20 s.
     let refused = (zone.fixture.zone).open_served(&gate, progress(30 * S), deadline(), 100);
     assert_eq!(
@@ -4692,7 +5205,7 @@ impl Zone {
 fn admitted_under_a_short_bound() -> Zone {
     let mut zone = Zone::new();
     let gate = StandbyGate::qualified();
-    let bounds = Bounds::new(1, 1, 10 * S, 60 * S, 300 * S, 30 * S, 0).unwrap();
+    let bounds = Bounds::new(1, 1, 10 * S, 60 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let opened = (zone.fixture.zone).open_served(&gate, bounds, deadline(), 100);
     assert_eq!(opened, Ok(()));
     zone.rebuild(Vec::new());
@@ -4909,7 +5422,7 @@ fn lost_under_a_wave() -> Actuated {
         turn_over(&mut cell, None);
     }
     let gate = StandbyGate::qualified();
-    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let opened = cell.zone.open_served(&gate, bounds, deadline(), 100);
     assert_eq!(opened, Ok(()));
     assert_eq!(
@@ -4949,7 +5462,7 @@ fn lost_under_a_transfer() -> Actuated {
         turn_over(&mut cell, None);
     }
     let gate = StandbyGate::qualified();
-    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let opened = cell.zone.open_served(&gate, bounds, deadline(), 100);
     assert_eq!(opened, Ok(()));
     assert_eq!(
@@ -5557,50 +6070,57 @@ fn a_device_hold_of_a_restart_s_owner_short_of_full_evidence_halts_the_gate_unde
 /// survey's label.
 #[test]
 fn a_device_hold_the_survey_names_for_another_attached_host_halts_a_watched_transfer() {
-    let mut cell = shared_candidate();
-    cell.zone.command(handoff_of(&cell, 1)).unwrap();
-    turn_over(&mut cell, None);
-    turn_over(&mut cell, None);
-    assert_eq!(unreleased_of(&cell), 1);
-    let record = cell.shard(1);
-    let held = VolumeEntry {
-        shard: record.shard,
-        phase: Some(crate::failover::report::Phase::Held),
-        ..bare(record.active.as_str(), RecordedRole::Standby)
-    };
-    cell.fixture.publish(1, &[held]);
-    cell.lose(1);
-    let mut served = owner_tick(&mut cell, None);
-    for _ in 0..12 {
+    for foreign in [false, true] {
+        let mut cell = shared_candidate();
+        cell.zone.command(handoff_of(&cell, 1)).unwrap();
+        turn_over(&mut cell, None);
+        turn_over(&mut cell, None);
+        assert_eq!(unreleased_of(&cell), 1);
+        let record = cell.shard(1);
+        let held = VolumeEntry {
+            shard: record.shard,
+            phase: Some(crate::failover::report::Phase::Held),
+            ..bare(record.active.as_str(), RecordedRole::Standby)
+        };
+        cell.fixture.publish(1, &[held]);
+        cell.lose(1);
+        let mut served = owner_tick(&mut cell, None);
+        for _ in 0..12 {
+            assert_eq!(
+                (served.held, served.gate),
+                (false, (State::Verifying, None))
+            );
+            if served.row == UNPLACED {
+                break;
+            }
+            served = owner_tick(&mut cell, None);
+        }
+        assert_eq!(served.row, UNPLACED);
+        let starting = VolumeEntry {
+            serving: None,
+            ..entry(
+                record.active.as_str(),
+                1,
+                record.generation.get(),
+                record.attempts,
+            )
+        };
+        if foreign {
+            super::actuate::plant_volume(&cell, 1, |held| {
+                held.shard = Some(super::actuate::shard(9));
+            });
+        }
+        let guarded = owner_tick(&mut cell, Some(starting));
         assert_eq!(
-            (served.held, served.gate),
-            (false, (State::Verifying, None))
+            guarded,
+            OwnerTick {
+                row: (ShardState::NoCandidate, Some(Blocker::DeviceFailureHold)),
+                held: false,
+                gate: (State::Halted, Some(Reason::RestartRefused)),
+            }
         );
-        if served.row == UNPLACED {
-            break;
-        }
-        served = owner_tick(&mut cell, None);
+        assert_eq!(unreleased_of(&cell), 1);
     }
-    assert_eq!(served.row, UNPLACED);
-    let starting = VolumeEntry {
-        serving: None,
-        ..entry(
-            record.active.as_str(),
-            1,
-            record.generation.get(),
-            record.attempts,
-        )
-    };
-    let guarded = owner_tick(&mut cell, Some(starting));
-    assert_eq!(
-        guarded,
-        OwnerTick {
-            row: (ShardState::NoCandidate, Some(Blocker::DeviceFailureHold)),
-            held: false,
-            gate: (State::Halted, Some(Reason::RestartRefused)),
-        }
-    );
-    assert_eq!(unreleased_of(&cell), 1);
 }
 
 /// HOLD-DUE on a shard with no watched action: a replacing shard whose correlated hold comes due halts the gate
@@ -6358,6 +6878,7 @@ fn a_row_restored_over_a_latched_halt_or_a_reopen_s_carried_halt_is_sent_only_be
             seen: Some(([1; 16], 1)),
             admitted_us: zone.now_us,
             retry: 0,
+            saved: record.checkpoint.is_some(),
         };
         let sent = zone.requests().len();
         zone.rebuild(vec![row]);
@@ -6588,6 +7109,7 @@ fn a_reopen_under_bounds_that_a_halted_gate_s_state_does_not_fit_is_refused_and_
             300 * S,
             30 * S,
             spacing_us,
+            u64::MAX,
         )
         .unwrap()
     };
@@ -6742,7 +7264,7 @@ fn a_resume_that_the_gate_has_read_ends_the_resend_of_its_operation_on_that_gate
         (outcome.state, outcome.reason)
     };
     let resumed = (State::Held, Some(Reason::Resumed));
-    let patient = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 400 * S, 0).unwrap();
+    let patient = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 400 * S, 0, u64::MAX).unwrap();
     let gate = StandbyGate::qualified();
     let mut zone = Zone::new();
     let opened = (zone.fixture.zone).open_served(&gate, patient, deadline(), 100);
@@ -6865,4 +7387,418 @@ fn a_reopen_over_a_latched_halt_reads_as_a_rebuild_wait_and_hands_on_the_rows_it
     );
     zone.rebuild(Vec::new());
     assert_eq!(read(&zone), (Some(true), before));
+}
+
+#[test]
+fn the_gate_holds_each_action_of_a_phase_whose_outcome_an_unread_survey_displaced() {
+    let closed = Zone::new();
+    assert!(closed.fixture.zone.unreleased().is_none());
+    for wave in [false, true] {
+        let mut zone = Zone::new();
+        for number in 1..=zone.fixture.hosts {
+            zone.fixture.digests.insert(number, OLD);
+        }
+        zone.open(100);
+        zone.rebuild(Vec::new());
+        zone.step();
+        let command = match wave {
+            true => zone.start(),
+            false => zone.handoff(7),
+        };
+        zone.fixture.zone.command(command).unwrap();
+        zone.step();
+        let phase = zone.fixture.zone.deployed().unwrap().clone();
+        assert_eq!(phase.decisions.len(), 1, "wave {wave}");
+        assert_eq!(phase.admitted.len(), 1, "wave {wave}: {phase:?}");
+        for tick in 0..5 {
+            zone.unread();
+            let displaced = zone.fixture.zone.deployed().unwrap();
+            let read = (displaced.decisions.len(), displaced.admitted.len());
+            assert_eq!(read, (0, 0), "wave {wave}, tick {tick}");
+            let held = zone.fixture.zone.unreleased().unwrap();
+            assert_eq!(held, phase.admitted, "wave {wave}, tick {tick}");
+        }
+        if wave {
+            zone.restart_owner();
+            for _ in 0..3 {
+                zone.step();
+            }
+            assert_eq!(zone.fixture.zone.unreleased().unwrap(), []);
+        }
+    }
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    let id = ExitOperation::new([7; 16]).unwrap();
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.fixture.zone.command(Command::Abandon { id }).unwrap();
+    zone.step();
+    let phase = zone.fixture.zone.deployed().unwrap().clone();
+    assert!(
+        matches!(
+            phase.decisions[..],
+            [Decision::Admitted(_), Decision::Accepted]
+        ),
+        "{phase:?}"
+    );
+    assert_eq!(phase.admitted, []);
+    zone.unread();
+    assert_eq!(zone.fixture.zone.unreleased().unwrap(), []);
+}
+
+#[test]
+fn a_shard_that_needs_a_host_gets_it_on_a_tick_with_an_actuation_and_on_no_survey_without_one() {
+    use crate::failover::standbys::Need;
+    let stored = |cell: &Actuated| {
+        let now = cell.snapshot();
+        (now.shards, now.census)
+    };
+    let needs = |survey: &Survey| match state_of(survey.plan(), 1).0 {
+        ShardState::Enrolling { need, .. } => Some(need),
+        _ => None,
+    };
+    for need in [Need::Standby, Need::Fresh] {
+        let mut cell = Actuated::new(6, 1);
+        if need == Need::Fresh {
+            let owner = cell.shard(1).owner;
+            cell.lose(owner.get());
+        }
+        let mut planned = cell.survey();
+        for _ in 0..60 {
+            if needs(&planned) == Some(need) && reserved(&planned).is_some() {
+                break;
+            }
+            cell.now_us += 10 * S;
+            planned = cell.survey();
+        }
+        let read = state_of(planned.plan(), 1);
+        assert_eq!(needs(&planned), Some(need), "{read:?}");
+        let before = stored(&cell);
+        for tick in 0..30 {
+            cell.now_us += 10 * S;
+            planned = cell.survey();
+            assert_eq!(needs(&planned), Some(need), "{need:?}, tick {tick}");
+            assert!(reserved(&planned).is_some(), "{need:?}, tick {tick}");
+            assert_eq!(stored(&cell), before, "{need:?}, tick {tick}");
+        }
+        cell.actuate(&planned);
+        assert_ne!(stored(&cell), before, "{need:?}");
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Halt {
+    Reopened,
+    Presumed,
+}
+
+fn deployed_state(cell: &Actuated) -> (State, Option<Reason>) {
+    let outcome = cell.zone.deployed().unwrap();
+    (outcome.state, outcome.reason)
+}
+
+fn halted_past_the_progress_bound(cell: &mut Actuated) -> (State, Option<Reason>) {
+    cell.zone.command(handoff_of(cell, 2)).unwrap();
+    let halted = (State::Halted, Some(Reason::ProgressUnverified));
+    for _ in 0..70 {
+        turn_over(cell, None);
+        if deployed_state(cell) == halted {
+            break;
+        }
+    }
+    assert_eq!(deployed_state(cell), halted);
+    halted
+}
+
+fn successor_of(cell: &mut Actuated, predecessor: Predecessor) {
+    cell.bounds = cell.bounds.clone().served();
+    cell.restart();
+    let gate = StandbyGate::qualified();
+    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
+    let opened = (cell.zone).open_deploy(&gate, bounds, deadline(), 200, predecessor);
+    assert_eq!(opened, Ok(()));
+}
+
+fn reserved_behind_a_halt(halt: Halt, fresh: bool) -> Option<crate::failover::standbys::Need> {
+    let mut cell = shared_candidate();
+    let halted = match halt {
+        Halt::Reopened => halted_past_the_progress_bound(&mut cell),
+        Halt::Presumed => (State::Halted, Some(Reason::Halted)),
+    };
+    let handed = cell.zone.handover();
+    let record = cell.shard(2);
+    cell.lose(record.standby.unwrap().get());
+    if fresh {
+        cell.lose(record.owner.get());
+    }
+    let sent = cell.fixture.world.requests.len();
+    let handed = match halt {
+        Halt::Reopened => {
+            let gate = StandbyGate::qualified();
+            let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
+            let reopened =
+                (cell.zone).open_deploy(&gate, bounds, deadline(), 200, Predecessor::Read);
+            assert_eq!(reopened, Ok(()));
+            None
+        }
+        Halt::Presumed => {
+            successor_of(&mut cell, Predecessor::Unread);
+            assert!(handed.is_some());
+            handed
+        }
+    };
+    let carried = cell.zone.gate().unwrap();
+    assert_eq!((carried.halt(), carried.rebuilt()), (halted.1, false));
+    let rebuilt = (cell.zone).rebuild_deploy(Vec::new(), Vec::new(), handed, cell.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    let mut second = handoff_of(&cell, 1);
+    if let Command::Handoff { id, .. } = &mut second {
+        *id = ExitOperation::new([8; 16]).unwrap();
+    }
+    cell.zone.command(second).unwrap();
+    let reserves = |survey: &Survey| {
+        let second = |step: &Step| matches!(step, Step::Reserve { shard, .. } if shard.get() == 2);
+        survey.plan().steps.iter().any(second)
+    };
+    let mut decisions = Vec::new();
+    let mut planned = turn_over(&mut cell, None);
+    for _ in 0..120 {
+        assert_eq!(deployed_state(&cell), halted);
+        decisions.extend(cell.zone.deployed().unwrap().decisions.iter().copied());
+        if reserves(&planned) {
+            break;
+        }
+        planned = turn_over(&mut cell, None);
+    }
+    assert!(
+        reserves(&planned),
+        "fresh {fresh}: {:?}",
+        state_of(planned.plan(), 2)
+    );
+    let next = surveyed_over(&mut cell, None);
+    assert_eq!(next.status().gate, Some(halted));
+    assert_eq!(decisions, [Decision::Refused(Reason::Halted)]);
+    assert_eq!(cell.zone.unreleased().unwrap(), []);
+    assert_eq!(cell.fixture.world.requests.len(), sent);
+    cell.zone.command(Command::Resume).unwrap();
+    acted(&mut cell, next);
+    let resumed = cell.zone.deployed().unwrap();
+    assert_eq!(resumed.decisions, [Decision::Accepted]);
+    assert_ne!(resumed.state, State::Halted);
+    assert_eq!(cell.zone.gate().unwrap().halt(), None);
+    match state_of(planned.plan(), 2).0 {
+        ShardState::Enrolling { need, .. } => Some(need),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_halted_gate_of_a_reopen_behind_its_rebuild_admits_and_sends_nothing_and_the_loop_reserves_a_standby()
+ {
+    use crate::failover::standbys::Need;
+    let need = reserved_behind_a_halt(Halt::Reopened, false);
+    assert_eq!(need, Some(Need::Standby));
+}
+
+#[test]
+fn a_halted_gate_of_a_reopen_behind_its_rebuild_leaves_the_loop_to_reserve_a_fresh_host() {
+    use crate::failover::standbys::Need;
+    let need = reserved_behind_a_halt(Halt::Reopened, true);
+    assert_eq!(need, Some(Need::Fresh));
+}
+
+#[test]
+fn a_first_open_behind_an_unread_predecessor_halts_the_gate_over_a_record_with_no_halt_and_the_loop_reserves_a_standby()
+ {
+    use crate::failover::standbys::Need;
+    let need = reserved_behind_a_halt(Halt::Presumed, false);
+    assert_eq!(need, Some(Need::Standby));
+}
+
+#[test]
+fn a_first_open_behind_an_unread_predecessor_halts_the_gate_and_leaves_the_loop_to_reserve_a_fresh_host()
+ {
+    use crate::failover::standbys::Need;
+    let need = reserved_behind_a_halt(Halt::Presumed, true);
+    assert_eq!(need, Some(Need::Fresh));
+}
+
+#[test]
+fn a_loop_ended_in_order_hands_its_successor_the_gate_s_last_state_with_its_halt_or_with_none() {
+    for halted in [false, true] {
+        let mut cell = shared_candidate();
+        let last = match halted {
+            true => halted_past_the_progress_bound(&mut cell),
+            false => deployed_state(&cell),
+        };
+        let log = cell.zone.unreleased().unwrap();
+        let handed = cell.zone.handover();
+        assert_eq!((log.len(), handed.is_some()), (usize::from(halted), true));
+        let sent = cell.fixture.world.requests.len();
+        successor_of(&mut cell, Predecessor::Read);
+        let rebuilt = (cell.zone).rebuild_deploy(log, Vec::new(), handed, cell.now_us);
+        assert_eq!(rebuilt, Some(Ok(())));
+        let taken = cell.zone.gate().unwrap();
+        assert_eq!(taken.halt(), last.1.filter(|_| halted), "halted {halted}");
+        if halted {
+            turn_over(&mut cell, None);
+            assert_eq!(deployed_state(&cell), last);
+            assert_eq!(cell.fixture.world.requests.len(), sent);
+            continue;
+        }
+        let idle = (State::Idle, Some(Reason::NoWave));
+        for _ in 0..60 {
+            turn_over(&mut cell, None);
+            assert_ne!(deployed_state(&cell).0, State::Halted);
+            if deployed_state(&cell) == idle {
+                break;
+            }
+        }
+        assert_eq!(deployed_state(&cell), idle);
+        cell.zone.command(handoff_of(&cell, 2)).unwrap();
+        turn_over(&mut cell, None);
+        let decided = cell.zone.deployed().unwrap().decisions.clone();
+        assert!(
+            matches!(decided[..], [Decision::Admitted(_)]),
+            "{decided:?}"
+        );
+        for _ in 0..3 {
+            turn_over(&mut cell, None);
+        }
+        assert!(cell.fixture.world.requests.len() > sent);
+    }
+}
+
+#[test]
+fn the_loop_hands_its_caller_an_action_under_its_logged_time_behind_a_rebuild_that_took_it_by_the_record()
+ {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    let admitted = zone.fixture.zone.deployed().unwrap().admitted.clone();
+    assert_eq!(admitted.len(), 1);
+    let handed = zone.fixture.zone.handover();
+    zone.step();
+    zone.open(101);
+    let rebuilt = (zone.fixture.zone).rebuild_deploy(Vec::new(), Vec::new(), handed, zone.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    assert!(zone.now_us > admitted[0].admitted_us);
+    let read = zone.fixture.zone.unreleased().unwrap();
+    assert_eq!(read, admitted);
+    let replayed = (zone.fixture.zone).rebuild_deploy(read, Vec::new(), None, zone.now_us);
+    assert_eq!(replayed, Some(Ok(())));
+}
+
+#[test]
+fn a_presumed_halt_withholds_a_restored_handoff_s_request_until_a_resume() {
+    let mut cell = shared_candidate();
+    cell.zone.command(handoff_of(&cell, 2)).unwrap();
+    turn_over(&mut cell, None);
+    let log = cell.zone.unreleased().unwrap();
+    let handed = cell.zone.handover();
+    assert_eq!((log.len(), handed.is_some()), (1, true));
+    let sent = cell.fixture.world.requests.len();
+    successor_of(&mut cell, Predecessor::Unread);
+    let rebuilt = (cell.zone).rebuild_deploy(log.clone(), Vec::new(), handed, cell.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    let halted = (State::Halted, Some(Reason::Halted));
+    for tick in 0..30 {
+        turn_over(&mut cell, None);
+        assert_eq!(deployed_state(&cell), halted, "tick {tick}");
+        assert_eq!(cell.zone.unreleased().unwrap(), log, "tick {tick}");
+        assert_eq!(cell.fixture.world.requests.len(), sent, "tick {tick}");
+    }
+    cell.zone.command(Command::Resume).unwrap();
+    for _ in 0..3 {
+        turn_over(&mut cell, None);
+        assert_ne!(deployed_state(&cell).0, State::Halted);
+    }
+    let (to, bytes) = cell.fixture.world.requests.last().unwrap();
+    let key = RequestKey::derive(&host_key(to.get()));
+    let request = *decode(bytes, *to, &key).unwrap().request();
+    assert!(cell.fixture.world.requests.len() > sent);
+    assert_eq!(request.operation, log[0].id);
+}
+
+#[test]
+fn a_resume_of_a_presumed_halt_under_the_operator_s_hold_sends_no_copy_until_the_hold_clears() {
+    let mut cell = shared_candidate();
+    cell.zone.command(handoff_of(&cell, 2)).unwrap();
+    turn_over(&mut cell, None);
+    let log = cell.zone.unreleased().unwrap();
+    let handed = cell.zone.handover();
+    let sent = cell.fixture.world.requests.len();
+    successor_of(&mut cell, Predecessor::Unread);
+    let rebuilt = (cell.zone).rebuild_deploy(log.clone(), Vec::new(), handed, cell.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    let hold = |cell: &mut Actuated, held: bool| {
+        let listing = cell.fixture.listing.as_mut().unwrap();
+        listing.version += 1;
+        listing.zone_hold = held;
+    };
+    hold(&mut cell, true);
+    let read = |cell: &mut Actuated| {
+        turn_over(cell, None);
+        let copies = cell.fixture.world.requests.len() - sent;
+        (deployed_state(cell), copies)
+    };
+    let halted = (State::Halted, Some(Reason::Halted));
+    for tick in 0..3 {
+        assert_eq!(read(&mut cell), (halted, 0), "tick {tick}");
+    }
+    cell.zone.command(Command::Resume).unwrap();
+    let held = (State::Held, Some(Reason::OperatorHold));
+    for tick in 0..5 {
+        assert_eq!(read(&mut cell), (held, 0), "tick {tick}");
+    }
+    hold(&mut cell, false);
+    let (state, copies) = read(&mut cell);
+    assert_eq!((state.0, copies), (State::Verifying, 1));
+    let (to, bytes) = cell.fixture.world.requests.last().unwrap();
+    let key = RequestKey::derive(&host_key(to.get()));
+    let request = *decode(bytes, *to, &key).unwrap().request();
+    assert_eq!(request.operation, log[0].id);
+}
+
+#[test]
+fn a_reopen_reads_the_halt_of_the_open_phase_s_gate_whatever_its_caller_names_the_predecessor() {
+    let mut cell = shared_candidate();
+    let gate = StandbyGate::qualified();
+    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
+    assert_eq!(cell.zone.gate().unwrap().halt(), None);
+    let reopened = (cell.zone).open_deploy(&gate, bounds, deadline(), 200, Predecessor::Unread);
+    assert_eq!(reopened, Ok(()));
+    assert_eq!(cell.zone.gate().unwrap().halt(), None);
+    let rebuilt = (cell.zone).rebuild_deploy(Vec::new(), Vec::new(), None, cell.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    let halted = halted_past_the_progress_bound(&mut cell);
+    let again = (cell.zone).open_deploy(&gate, bounds, deadline(), 300, Predecessor::Unread);
+    assert_eq!(again, Ok(()));
+    assert_eq!(cell.zone.gate().unwrap().halt(), halted.1);
+}
+
+#[test]
+fn a_presumed_gate_that_never_rebuilt_hands_on_no_record_and_its_successor_opens_unread_again() {
+    let mut cell = shared_candidate();
+    let older = cell.zone.handover();
+    assert!(older.is_some());
+    successor_of(&mut cell, Predecessor::Unread);
+    turn_over(&mut cell, None);
+    let waiting = (State::Held, Some(Reason::Rebuilding));
+    assert_eq!(deployed_state(&cell), waiting);
+    let unseeded = cell.zone.gate().unwrap();
+    assert_eq!(unseeded.halt(), Some(Reason::Halted));
+    assert!(cell.zone.handover().is_none());
+    for (predecessor, halt) in [
+        (Predecessor::Read, None),
+        (Predecessor::Unread, Some(Reason::Halted)),
+    ] {
+        successor_of(&mut cell, predecessor);
+        let rebuilt =
+            (cell.zone).rebuild_deploy(Vec::new(), Vec::new(), older.clone(), cell.now_us);
+        assert_eq!(rebuilt, Some(Ok(())));
+        assert_eq!(cell.zone.gate().unwrap().halt(), halt, "{predecessor:?}");
+    }
 }

@@ -11,6 +11,7 @@
 //! `zone_loop::tests::tick`. `instances-unread` compares the zone part's instance flag with its control pair there,
 //! over a tick whose instance listing alone fails, and judges the parts the loop built with
 //! [`super::fired_on_parts`].
+//! `zone_loop::tests::unfenced` checks the `owner-lost-unfenced` count on each status.
 //! `retirement-parked-fresh` and `fresh-refused` assert their recovery parts in `host::recover_tests`, over the
 //! fresh first acquisition's own sequence, and `owner-stalled` its served counts in `net::owner_entry_tests`;
 //! `host::duties::status_tests` judges that row on the entry a serving tenure's duties published, with the phase
@@ -823,6 +824,7 @@ mod survey {
             closed: None,
             exposure_us: Some(1),
             overdue,
+            unserved: None,
         }
     }
 
@@ -837,6 +839,7 @@ mod survey {
             down: verdict == HostEvidence::Lost,
             held_us: 0,
             gap_us: None,
+            over_us: 0,
         }
     }
 
@@ -1000,6 +1003,23 @@ fn the_status_builder_gives_the_status_rows() {
             .unwrap()]
     };
     assert_eq!(twin(held(true), held(false)), controls::replacement_held());
+    let issued = |phase: crate::failover::loss::Phase| {
+        let records = survey::records(|r| {
+            let receipt = survey::receipt(&r.record, false);
+            r.receipt = Some(crate::failover::loss::Receipt { phase, ..receipt });
+        });
+        one(protected, Some(records)).receipts[RECEIPTS
+            .iter()
+            .position(|r| *r == ReceiptCount::Issued)
+            .unwrap()]
+    };
+    assert_eq!(
+        twin(
+            issued(crate::failover::loss::Phase::Issued),
+            issued(crate::failover::loss::Phase::Open)
+        ),
+        controls::replacement_issued()
+    );
     let lost = |health| {
         let records = survey::records(|r| r.judgement.health = Some(health));
         one(protected, Some(records)).volumes

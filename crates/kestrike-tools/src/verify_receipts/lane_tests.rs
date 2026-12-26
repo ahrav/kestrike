@@ -10,8 +10,7 @@ use std::process::Stdio;
 
 use super::fault::Fault;
 use super::lane::{
-    Arch, LANE_FEATURES_OFF, LANE_OPTIONS, LANE_VALUES, LaneRoot, attributes_hold, cfg_holds,
-    lane_values, no_scope, unweighed,
+    Arch, LANE_FEATURES_OFF, LANE_OPTIONS, LANE_VALUES, LaneRoot, lane_values, no_scope, unweighed,
 };
 use crate::control_text::placed_root;
 #[cfg(target_os = "linux")]
@@ -29,6 +28,14 @@ fn written(scratch: &Scratch, files: &[(&str, &[u8])]) {
 
 fn told(fault: &Fault) -> (&str, &str) {
     (fault.class(), fault.reason().to_str().unwrap())
+}
+
+fn cfg_holds(predicate: &str, arch: Arch) -> Result<bool, Fault> {
+    super::lane::cfg_holds("kestrike", predicate, arch)
+}
+
+fn attributes_hold(attributes: &str, arch: Arch) -> Result<bool, Fault> {
+    super::lane::attributes_hold("kestrike", attributes, arch)
 }
 
 fn both<T>(answer: impl Fn(Arch) -> Result<T, Fault>) -> (T, T) {
@@ -180,6 +187,28 @@ fn a_direct_path_attribute_whose_file_name_holds_target_arch_weighs_nothing() {
             assert_eq!(told(&fault).1, reason, "{text}");
             assert!(unweighed(&fault));
         }
+    }
+}
+
+#[test]
+fn a_measure_gate_written_in_a_comment_or_a_doc_literal_excludes_nothing() {
+    let holds = |text: &str| both(|arch| attributes_hold(text, arch));
+    let commented = [
+        "/// `#[cfg(feature = \"measure\")]` gates the binary.\n#[test]\n",
+        "/* #[cfg(feature = \"measure\")] */\n#[test]\n",
+    ];
+    for text in commented {
+        assert_eq!(holds(text), (true, true), "{text}");
+    }
+    let literal = "#[doc = \"#[cfg(feature = \\\"measure\\\")]\"]\n#[test]\n";
+    for arch in Arch::LANE {
+        let fault = attributes_hold(literal, arch).unwrap_err();
+        assert!(unweighed(&fault));
+        let reason = told(&fault).1;
+        assert!(
+            reason.starts_with("an attribute that is no cfg applies one: "),
+            "{reason}"
+        );
     }
 }
 
@@ -2154,6 +2183,9 @@ fn the_measure_feature_reads_false_and_its_gate_holds_in_the_test_build() {
         both(|arch| cfg_holds("not(any(test, feature = \"measure\"))", arch)),
         (false, false)
     );
+    assert_eq!(LANE_FEATURES_OFF, [(PACKAGE, "measure")]);
+    let other = super::lane::cfg_holds("kestrike-tools", "feature = \"measure\"", Arch::X86_64);
+    assert!(other.is_err_and(|fault| unweighed(&fault)));
     let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap();
     let mut manifests = vec![("Cargo.toml".to_owned(), read(crates.join("../Cargo.toml")))];
@@ -2168,7 +2200,7 @@ fn the_measure_feature_reads_false_and_its_gate_holds_in_the_test_build() {
     let own = manifests.iter().find(|(name, _)| name == OWN);
     let (_, own) = own.expect("the kestrike manifest");
     let declared = feature_table(&toml::de::DeTable::parse(own).unwrap().into_inner());
-    for feature in LANE_FEATURES_OFF {
+    for (_, feature) in LANE_FEATURES_OFF {
         assert!(declared.contains_key(feature), "{feature}");
     }
     assert!(manifests.len() > 8, "{}", manifests.len());
@@ -2381,8 +2413,10 @@ fn turned_on(manifests: &[(String, String)]) -> Vec<String> {
     let package = feature_table(&own.expect("the kestrike manifest").1);
     let off = |asked: Vec<String>| -> Vec<String> {
         let on = enabled(&package, asked);
-        let held = LANE_FEATURES_OFF.iter().filter(|name| on.contains(**name));
-        held.map(|name| (*name).to_owned()).collect()
+        let held = LANE_FEATURES_OFF
+            .iter()
+            .filter(|(krate, name)| *krate == PACKAGE && on.contains(*name));
+        held.map(|(_, name)| (*name).to_owned()).collect()
     };
     let none = BTreeSet::new();
     let root = parsed.iter().find(|(name, _)| *name == "Cargo.toml");

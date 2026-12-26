@@ -60,6 +60,11 @@ impl PrivateDir {
         &self.0
     }
 
+    #[cfg(test)]
+    pub(crate) fn unchecked(dir: HeldDir) -> Self {
+        Self(dir)
+    }
+
     /// Takes the directory's exclusive `flock`, which this handle holds
     /// until it drops.
     ///
@@ -1955,6 +1960,11 @@ impl<'a> ListFile<'a> {
 
     pub fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.append_within(bytes, u64::MAX)
+    }
+
+    pub fn sync(&self) -> io::Result<()> {
+        step::call(Step::Sync, || self.file.sync_all())?;
+        self.named()
     }
 
     /// # Errors

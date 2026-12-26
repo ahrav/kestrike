@@ -635,7 +635,7 @@ fn a_spare_a_peer_rejected_behind_the_survey_keeps_its_attempt_under_a_lost_host
         if rejected {
             let trigger = Trigger::Attachment(Mismatch::Duplicate);
             let target = Target::of(&cell.shard(1));
-            let request = Retirement::new(spare, Role::Spare, target, trigger).unwrap();
+            let request = Retirement::new(shard(1), spare, Role::Spare, target, trigger).unwrap();
             peer(&cell).retire_spare(shard(1), &request).unwrap();
             let state = super::super::record_of(&cell, spare).state;
             assert_eq!(state, VolumeState::Retired);

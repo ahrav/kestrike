@@ -11,6 +11,7 @@ use super::super::*;
 use super::gone;
 use crate::fixtures::tests::script;
 use crate::json::{self, Integer, Value};
+use crate::measurement_frame::test_support::shell_word;
 use crate::paths::tests::Scratch;
 use crate::quint_check::case_tests::{array, object, text};
 use crate::quint_check::{CaseFields, DISPATCH, Settings, recorded_tests};
@@ -823,10 +824,12 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
     // well: a runner whose wait reads no signal then returns no sooner than the hour, far past
     // the bound on the return behind the record, where under seconds within that bound it would
     // end the case at them with the signal's code.
-    let quint = format!(
-        "#!/bin/sh\necho \"$*\" > {0}.new\nmv {0}.new {0}\nsleep 3600 &\nwait\n",
-        args.display()
-    );
+    // The mark's path and the path it is staged at each stand in the stand-in's text as one shell
+    // word, so the stand-in writes the file the case reads under a scratch root whose path holds
+    // a space or another character that the shell reads.
+    let (mark, staged) = (shell_word(&args), shell_word(args.with_extension("new")));
+    let quint =
+        format!("#!/bin/sh\necho \"$*\" > {staged}\nmv {staged} {mark}\nsleep 3600 &\nwait\n");
     let case = listed("progress");
     let (ran, returned, (marked, recorded)) = std::thread::scope(|scope| {
         let waiter = scope.spawn(|| {

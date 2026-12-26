@@ -308,7 +308,7 @@ fn abandons(store: Shared) -> Peer {
         let record: ShardRecord = stored(&store, Key::Shard(shard(1)));
         let observed: Receipt = stored(&store, Key::Replacement(shard(1)));
         let (spare, target) = (record.spare.unwrap().0, Target::of(&record));
-        let request = Retirement::new(spare, Role::Spare, target, Trigger::VolumeState);
+        let request = Retirement::new(shard(1), spare, Role::Spare, target, Trigger::VolumeState);
         let retired = peer.retire_spare(shard(1), &request.unwrap()).unwrap();
         let next = peer.abandon(&gate, shard(1), &observed, &retired, 0);
         assert_eq!(next.unwrap().value().attempt, observed.attempt + 1);
@@ -320,7 +320,7 @@ fn rejects(store: Shared) -> Peer {
         let mut peer = Reconciler::new(reconciler_client(&store));
         let record: ShardRecord = stored(&store, Key::Shard(shard(1)));
         let (spare, target) = (record.spare.unwrap().0, Target::of(&record));
-        let request = Retirement::new(spare, Role::Spare, target, Trigger::VolumeState);
+        let request = Retirement::new(shard(1), spare, Role::Spare, target, Trigger::VolumeState);
         peer.retire_spare(shard(1), &request.unwrap()).unwrap();
         let left: Receipt = stored(&store, Key::Replacement(shard(1)));
         assert_eq!(left.phase, Phase::Created(spare));

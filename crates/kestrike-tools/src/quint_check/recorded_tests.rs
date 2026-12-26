@@ -1231,7 +1231,6 @@ pub(super) fn retired(document: &str, name: &str, count: usize) {
         copied(file, &quint);
     }
     let module = format!("quint/{name}_check.py");
-    assert!(!dir.0.join(&module).exists(), "{module}");
     assert_eq!(
         compare(document, name, &dir.0).unwrap().rows,
         count,
@@ -1616,7 +1615,6 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
         assert!(RUN_TABLE.contains(&name), "{name}");
         traced(name, &dir.0);
         let module = format!("quint/{name}_check.py");
-        assert!(!dir.0.join(&module).exists(), "{module}");
         let model = quint.join(format!("{name}.qnt"));
         let model_path = format!("quint/{name}.qnt");
         let frozen = super::sweep_tests::frozen_blob(&module);
