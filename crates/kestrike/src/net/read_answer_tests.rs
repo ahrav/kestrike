@@ -3,7 +3,7 @@ use crate::storage::EngineBudget;
 use super::frame::{Header, Kind};
 use super::get_retry_wait_tests::owner_poll as sent;
 use super::requests::{RequestId, RequestTable};
-use super::serve::{Answer, GetOutcome, Manifest, ReadEnd, ServeConfig};
+use super::serve::{Answer, GetOutcome, Manifest, ReadEnd, ServeConfig, WireRequest};
 use super::serve_tests::{CONFIG, Core, ack, get, payload, session};
 use super::served::Request;
 
@@ -515,12 +515,11 @@ fn paced() -> (Core<Chunk>, Header) {
 /// as the owner does for a GET frame of a request it holds parked.
 fn parked_answer(core: &mut Core<Chunk>) -> Answer {
     let parked = get(6, 0, 4);
-    (core.serve).queue_parked(
-        session(4).peer,
-        session(4).epoch,
-        parked.request,
-        parked.key,
-    )
+    let asked = WireRequest {
+        epoch: session(4).epoch,
+        id: parked.request,
+    };
+    (core.serve).queue_parked(session(4).peer, asked, parked.key)
 }
 
 /// An answer and a request frame of one peer take its pacing tokens in

@@ -71,7 +71,7 @@ use super::put::{Departed, Put, PutConfig, PutCore, PutLimits, Retag, Verdict};
 use super::requests::{RequestId, RequestTable};
 use super::serve::{
     Asker, ChunkInput, FragmentDigest, GetOutcome, Manifest, Out, READ_ANSWER_US, ReadEnd,
-    ServeConfig, ServeCore, header,
+    ServeConfig, ServeCore, WireRequest, header,
 };
 use super::served::{Request, Requests};
 use super::session::{Admitted, Bootstrap, Caps, RekeyError, Role, SessionReject, Sessions};
@@ -3486,8 +3486,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         if self.holds_parked(outcome, session, &header, now_us) {
                             let answer = self.serve.queue_parked(
                                 session.peer,
-                                session.epoch,
-                                header.request,
+                                WireRequest {
+                                    epoch: session.epoch,
+                                    id: header.request,
+                                },
                                 header.key,
                             );
                             self.parked.count_answer(answer);

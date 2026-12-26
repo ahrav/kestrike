@@ -10,7 +10,7 @@ use crate::net::session::Admitted;
 use crate::storage::owner_fixture::{Device, arena, storage_reading_ahead_by};
 use crate::storage::{EngineBudget, EngineBudgetExceeded, MAX_READ_AHEAD};
 
-use super::{Answer, GetOutcome, Manifest, ReplyBound, ServeConfig, ServeCore};
+use super::{Answer, GetOutcome, Manifest, ReplyBound, ServeConfig, ServeCore, WireRequest};
 
 type Chunk = Box<[u8]>;
 
@@ -261,8 +261,10 @@ fn a_queued_answer_of_another_session_answers_no_frame() {
     let queue = |core: &mut Core<Chunk>, epoch| {
         (core.serve).queue_parked(
             crate::net::datagram::PeerId(0),
-            epoch,
-            request.request,
+            WireRequest {
+                epoch,
+                id: request.request,
+            },
             request.key,
         )
     };
@@ -302,8 +304,9 @@ fn a_queued_answer_of_another_session_answers_no_frame() {
 #[test]
 fn a_queued_answer_of_another_request_or_key_answers_no_frame() {
     let (mut core, _) = built(0);
-    let mut queue = |request, key| {
-        (core.serve).queue_parked(crate::net::datagram::PeerId(0), 4, request, [key; 32])
+    let mut queue = |id, key| {
+        let asked = WireRequest { epoch: 4, id };
+        (core.serve).queue_parked(crate::net::datagram::PeerId(0), asked, [key; 32])
     };
     assert_eq!(
         [queue(7, 1), queue(8, 1), queue(7, 2)],
@@ -322,8 +325,9 @@ fn a_queued_answer_of_another_request_or_key_answers_no_frame() {
 fn a_queued_answer_is_found_where_the_rings_queue_wraps() {
     let (mut core, _) = built(0);
     let peer = crate::net::datagram::PeerId(0);
-    let queue =
-        |core: &mut Core<Chunk>, request| (core.serve).queue_parked(peer, 4, request, [1; 32]);
+    let queue = |core: &mut Core<Chunk>, id| {
+        (core.serve).queue_parked(peer, WireRequest { epoch: 4, id }, [1; 32])
+    };
     let width = u64::from(CONFIG.replies);
     for request in 1..width {
         assert_eq!(queue(&mut core, request), Answer::Queued);

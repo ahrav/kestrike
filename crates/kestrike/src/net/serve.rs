@@ -319,6 +319,13 @@ pub(super) struct Asker {
     pub(super) sequence: u64,
 }
 
+/// A request as its frames name it: the epoch of the session they come under and the request's wire ID. A later session of the peer can reuse a wire ID, so the two together name one request of a peer. They are integers of one width, and the type keeps a caller from passing them in the other order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct WireRequest {
+    pub(super) epoch: u64,
+    pub(super) id: u64,
+}
+
 /// One request being served.
 #[cfg_attr(test, derive(Clone, Debug))]
 pub struct Serve<C> {
@@ -459,6 +466,14 @@ impl<C: Chunk> Serve<C> {
 }
 
 impl<C> Serve<C> {
+    /// The request as its frames name it.
+    fn wire(&self) -> WireRequest {
+        WireRequest {
+            epoch: self.epoch,
+            id: self.request,
+        }
+    }
+
     /// The request's deadline, which a duplicate only tightens.
     pub(super) fn deadline_us(&self) -> u64 {
         self.deadline_us
@@ -1242,26 +1257,25 @@ impl ServeCore {
         self.put_results += u32::from(queued);
     }
 
-    /// Answers a GET frame of wire request `request` for `key` under session `epoch` with PARKED on `peer`'s ring, which holds one queued answer at most for a request: a frame that finds its request's answer still queued is answered by it, and any other frame queues one unless the ring is full. The answer names no record and changes no request, whether it is sent, dropped by a full ring with the count, or emptied by a CANCEL of the same session, request and key, by the request's end or wake, or by the session's retirement.
+    /// Answers a GET frame of the request `asked` names, for `key`, with PARKED on `peer`'s ring, which holds one queued answer at most for a request: a frame that finds its request's answer still queued is answered by it, and any other frame queues one unless the ring is full. The answer names no record and changes no request, whether it is sent, dropped by a full ring with the count, or emptied by a CANCEL of the same session, request and key, by the request's end or wake, or by the session's retirement.
     #[inline]
     pub(super) fn queue_parked(
         &mut self,
         peer: PeerId,
-        epoch: u64,
-        request: u64,
+        asked: WireRequest,
         key: [u8; 32],
     ) -> Answer {
-        self.queue_answer(peer, epoch, (request, key), Terminal::Parked)
+        self.queue_answer(peer, asked, key, Terminal::Parked)
     }
 
     fn queue_answer(
         &mut self,
         peer: PeerId,
-        epoch: u64,
-        (request, key): (u64, [u8; 32]),
+        asked: WireRequest,
+        key: [u8; 32],
         terminal: Terminal,
     ) -> Answer {
-        let shared = self.parked_at(peer, epoch, request, &key).is_some();
+        let shared = self.parked_at(peer, asked, &key).is_some();
         #[cfg(test)]
         let shared = shared && !super::parked::planted(super::parked::Plant::AnswerEach);
         if shared {
@@ -1270,8 +1284,8 @@ impl ServeCore {
         let queued = self.queue_reply(Reply {
             table: None,
             peer,
-            epoch,
-            request,
+            epoch: asked.epoch,
+            request: asked.id,
             key,
             terminal,
             first: false,
@@ -1283,8 +1297,8 @@ impl ServeCore {
         }
     }
 
-    /// The index in `replies` of the PARKED answer `peer`'s ring queues for wire request `request` and `key` under session `epoch`. It reads the ring's queued entries from its head, at most the ring's width and none while the ring is empty.
-    fn parked_at(&self, peer: PeerId, epoch: u64, request: u64, key: &[u8; 32]) -> Option<usize> {
+    /// The index in `replies` of the PARKED answer `peer`'s ring queues for the request `asked` names and `key`. It reads the ring's queued entries from its head, at most the ring's width and none while the ring is empty.
+    fn parked_at(&self, peer: PeerId, asked: WireRequest, key: &[u8; 32]) -> Option<usize> {
         let width = self.config.replies as usize;
         let &(head, len) = self.reply_heads.get(usize::from(peer.0))?;
         let ring = usize::from(peer.0) * width;
@@ -1293,16 +1307,16 @@ impl ServeCore {
             .find(|&at| {
                 self.replies[at].is_some_and(|reply| {
                     matches!(reply.terminal, Terminal::Parked | Terminal::Reading)
-                        && reply.epoch == epoch
-                        && reply.request == request
+                        && reply.epoch == asked.epoch
+                        && reply.request == asked.id
                         && reply.key == *key
                 })
             })
     }
 
-    /// Empties the PARKED answer `peer`'s ring queues for wire request `request` and `key` under session `epoch`, if it queues one, so the ring passes the entry without a send and the answer spends no pacing token ahead of the request's START or ERROR.
-    fn clear_parked(&mut self, peer: PeerId, epoch: u64, request: u64, key: &[u8; 32]) {
-        if let Some(at) = self.parked_at(peer, epoch, request, key) {
+    /// Empties the PARKED answer `peer`'s ring queues for the request `asked` names and `key`, if it queues one, so the ring passes the entry without a send and the answer spends no pacing token ahead of the request's START or ERROR.
+    fn clear_parked(&mut self, peer: PeerId, asked: WireRequest, key: &[u8; 32]) {
+        if let Some(at) = self.parked_at(peer, asked, key) {
             self.replies[at] = None;
         }
     }
@@ -1358,7 +1372,7 @@ impl ServeCore {
     pub(super) fn clear_answer<C, F>(&mut self, requests: &Requests<C, F>, id: RequestId) {
         if let Some(serve) = requests.serve(id) {
             let key = serve.fingerprint.key;
-            self.clear_parked(serve.peer, serve.epoch, serve.request, &key);
+            self.clear_parked(serve.peer, serve.wire(), &key);
         }
     }
 
@@ -1708,9 +1722,8 @@ impl ServeCore {
         if now_us < due || now_us >= serve.deadline_us || !serve.awaits_read() {
             return None;
         }
-        let (peer, epoch) = (serve.peer, serve.epoch);
-        let (request, key) = (serve.request, serve.fingerprint.key);
-        let answer = self.queue_answer(peer, epoch, (request, key), Terminal::Reading);
+        let (peer, asked, key) = (serve.peer, serve.wire(), serve.fingerprint.key);
+        let answer = self.queue_answer(peer, asked, key, Terminal::Reading);
         if answer == Answer::Queued {
             serve.answered_us = now_us;
         }
@@ -1723,7 +1736,7 @@ impl ServeCore {
             return;
         }
         let key = serve.fingerprint.key;
-        self.clear_parked(serve.peer, serve.epoch, serve.request, &key);
+        self.clear_parked(serve.peer, serve.wire(), &key);
         if serve.answered_us >= serve.progress_us {
             serve.progress_us = now_us;
         }
@@ -1848,9 +1861,8 @@ impl ServeCore {
             return;
         }
         serve.error_due = status;
-        let (peer, epoch) = (serve.peer, serve.epoch);
-        let (request, key) = (serve.request, serve.fingerprint.key);
-        self.clear_parked(peer, epoch, request, &key);
+        let (peer, asked, key) = (serve.peer, serve.wire(), serve.fingerprint.key);
+        self.clear_parked(peer, asked, &key);
         let terminal = Terminal::Error(status.unwrap_or(Status::Cancelled));
         self.mark(id);
         self.finish(requests, id, terminal, now_us);
