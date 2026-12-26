@@ -508,6 +508,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let caused = caused || planted(Plant::SealsEveryFlip);
         let exit = (caused.then(|| self.bounds.unfenced_exit().cloned())).flatten();
         let admitted = admitted || (caused && exit_admits(&self.bounds, tick.view, records));
+        let others = match caused && records.page() == Some(PageZero::Sealed) {
+            true => 0,
+            false => others,
+        };
         let volume = match receipt.phase {
             Phase::Created(volume) => volume,
             Phase::Open | Phase::Issued => {
@@ -732,7 +736,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     None,
                 );
             }
-            return self.seal(gate, &release, (shard, target), budget);
+            let (verdict, sealed) = self.seal(gate, &release, (shard, target), budget);
+            let refused = matches!(verdict, Verdict::Alarm(Reason::Step(_)));
+            if refused && self.stage_past(tick, shard, records) {
+                return (Verdict::Alarm(Reason::Fence), None);
+            }
+            return (verdict, sealed);
         }
         self.promote(
             gate,

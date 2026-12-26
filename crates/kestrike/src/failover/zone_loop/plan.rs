@@ -3913,6 +3913,7 @@ pub(crate) fn next_generation(record: &ShardRecord, receipt: &Receipt) -> bool {
 pub(crate) fn hold_due(records: &ShardRecords, kept: bool) -> bool {
     let judged = &records.judgement;
     let lost = kept || (judged.health == Some(Health::Lost) && judged.confirmed);
+    let lost = lost && records.page() != Some(PageZero::Sealed);
     let unheld = pending(records).is_none_or(|receipt| !receipt.held && !receipt.released);
     lost && judged.others > 0 && unheld
 }

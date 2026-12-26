@@ -498,6 +498,33 @@ fn an_exit_whose_owner_returns_unfenced_waits_and_pages_past_the_loss_stage_s_bo
     assert!(paged >= bound_us && paged <= late_us, "{paged} {bound_us}");
 }
 
+#[test]
+fn a_seal_the_store_denies_pages_past_the_loss_stage_s_bound() {
+    let _raised = WriterHeld::caused();
+    let (mut cell, named) = unfenced_zone(released());
+    cell.run_until(60, |cell| pending(cell, 1).is_some());
+    let from_us = cell.now_us;
+    until(&mut cell, Replaced::Named);
+    let (fenced, bound_us) = (page_fence(&cell, 1), cell.bounds.fence_us());
+    let denied = ReconcileError::Store(StoreError::Refused(Refusal::Denied));
+    let (mut refused, mut paged) = (0, None);
+    for _ in 0..FLIP_TICKS {
+        let (_, outcomes) = round(&mut cell);
+        assert_eq!(effects(&outcomes), []);
+        let step = Verdict::Alarm(Reason::Step(denied));
+        refused += usize::from(outcomes.iter().any(|outcome| outcome.verdict == step));
+        let alarm = Verdict::Alarm(Reason::Fence);
+        if outcomes.iter().any(|outcome| outcome.verdict == alarm) {
+            paged.get_or_insert(cell.now_us - from_us);
+        }
+    }
+    assert!(refused > 0, "the denial ahead of the bound");
+    assert_eq!((detaches(&cell, &named), page_fence(&cell, 1)), (0, fenced));
+    let paged = paged.expect("an alarm past the stage's bound");
+    let late_us = bound_us + 2 * cell.bounds.config().tick_us;
+    assert!(paged >= bound_us && paged <= late_us, "{paged} {bound_us}");
+}
+
 fn page_writes(cell: &Cell, number: u32) -> usize {
     let key = Key::Page(shard(number), 0);
     cell.store().0.borrow().versions(&key).len()
@@ -622,6 +649,37 @@ fn spares_rejected_behind_one_seal_stop_at_the_attempts_bound_and_wait_for_a_per
     let sealed = (named.generation.get() + 1) << 32;
     let stands = (cell.shard(1).generation, page_fence(&cell, 1));
     assert_eq!(stands, (named.generation, sealed));
+}
+
+#[test]
+fn a_sealed_exit_takes_no_hold_when_its_volume_reads_lost_beside_an_impaired_one() {
+    for respared in [false, true] {
+        let _open = open();
+        let (mut cell, named) = unfenced_zone(released());
+        until(&mut cell, Replaced::Sealed);
+        if respared {
+            let spare = cell.shard(1).spare.unwrap().0;
+            cell.fixture.world.attach(spare, foreign_instance());
+            rejected(&mut cell);
+        }
+        let impaired = condition(ListedVolumeState::InUse, VolumeStatus::Impaired);
+        cell.fixture.world.volume(volume(2), impaired);
+        cell.fixture.world.volume(named.active, error());
+        let mut confirmed = false;
+        for _ in 0..2 * FLIP_TICKS {
+            let (tick, _) = round(&mut cell);
+            let judged = read(&tick, 1).judgement;
+            confirmed |= judged.confirmed && judged.others > 0;
+            let held = receipt(&cell, 1).unwrap().held;
+            assert!(!held, "a hold behind the seal, respared {respared}");
+            if cell.shard(1).generation > named.generation {
+                break;
+            }
+        }
+        assert!(confirmed, "the survey read the loss beside another");
+        let next = named.generation.get() + 1;
+        assert_eq!(cell.shard(1).generation.get(), next, "{respared}");
+    }
 }
 
 #[test]
