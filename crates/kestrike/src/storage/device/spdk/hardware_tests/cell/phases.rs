@@ -240,16 +240,13 @@ impl Closer {
         let (close, asked) = mpsc::channel::<()>();
         let (closing, closed) = mpsc::channel::<()>();
         let held = ready.clone();
-        let started = threaded(Box::new(move || {
+        threaded(Box::new(move || {
             let _ = asked.recv();
             let ready = held.lock().unwrap_or_else(PoisonError::into_inner).take();
             drop(ready);
             drop(closing);
-        }));
-        if started.is_err() {
-            std::mem::forget(ready.clone());
-        }
-        started.map(|()| Self { close, closed })
+        }))?;
+        Ok(Self { close, closed })
     }
 }
 
@@ -284,7 +281,7 @@ pub(crate) trait Peer: Send + 'static {
 
 /// `line` holds the latest `say`'s line where its write succeeded, and `None` where that write failed or no `say` ran. For a FIFO `go` awaiting its first writer, [`readable`] returns `Ok(false)`; there, with a saved line, `heard` at or before its end and an empty `go` buffer, `look` returns `Some(0)`.
 struct Pipes {
-    go: PipeReader,
+    go: Arc<PipeReader>,
     unmatched: Vec<u8>,
     ready: Ready,
     line: Option<Vec<u8>>,
@@ -330,14 +327,19 @@ fn pipe_bytes(go: &PipeReader) -> io::Result<usize> {
     usize::try_from(size).map_err(|_| io::Error::last_os_error())
 }
 
+pub(crate) const ROOM_MOST: usize = 1 << 20;
+
 /// `read_whole` reuses the allocation of `read` for a single read from `go`. The kernel returns any stream bytes preceding the first packet, then the packet, and discards any packet bytes that exceed the remaining buffer space. The extra byte beyond `room`, the capacity reported by [`pipe_bytes`], lets `read_whole` detect a read that exceeds that capacity.
 pub(crate) fn read_whole(
     mut go: &PipeReader,
     room: usize,
     read: &mut Vec<u8>,
 ) -> io::Result<usize> {
-    let size = room.saturating_add(1);
     read.clear();
+    if room > ROOM_MOST {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let size = room + 1;
     read.try_reserve_exact(size)?;
     read.resize(size, 0);
     let got = match go.read(read) {
@@ -377,16 +379,11 @@ impl Step {
     }
 
     /// When `go`'s buffer is empty, the worker calls `readable` on the underlying `PipeReader` and reads from it only if `readable` returns `Ok(true)`.
-    ///
-    /// # Errors
-    ///
-    /// If `fcntl` fails or the closer or worker thread fails to start, the calling thread drops `go`. A peer stalled in a write to `go` can block the close and delay the return indefinitely.
     fn with_readable(ends: StepEnds, readable: Readable) -> io::Result<Self> {
         let (go, ready) = ends.ends();
         let fds = [go.as_raw_fd(), ready.as_raw_fd()];
-        let ready = Arc::new(Mutex::new(Some(ready)));
-        let closer = Closer::of(&ready)?;
-        for fd in fds {
+        let (go, ready) = (Arc::new(go), Arc::new(Mutex::new(Some(ready))));
+        let unblocked = |fd| {
             // SAFETY: `go` and `ready` hold `fd` open across both calls, and `fcntl` with these commands reads and sets the descriptor's status flags and touches no memory of this process.
             let set = unsafe {
                 match libc::fcntl(fd, libc::F_GETFL) {
@@ -394,19 +391,27 @@ impl Step {
                     flags => libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK),
                 }
             };
-            if set < 0 {
-                return Err(io::Error::last_os_error());
+            match set {
+                set if set < 0 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
             }
+        };
+        let set = fds.into_iter().try_for_each(unblocked);
+        let made = set.and_then(|()| Closer::of(&ready)).and_then(|closer| {
+            let mut step = Self::apart(Pipes {
+                go: go.clone(),
+                unmatched: Vec::new(),
+                ready: ready.clone(),
+                line: None,
+                readable,
+            })?;
+            step.closer = Some(closer);
+            Ok(step)
+        });
+        if made.is_err() {
+            std::mem::forget((go, ready));
         }
-        let mut step = Self::apart(Pipes {
-            go,
-            unmatched: Vec::new(),
-            ready,
-            line: None,
-            readable,
-        })?;
-        step.closer = Some(closer);
-        Ok(step)
+        made
     }
 
     pub(crate) fn apart(mut peer: impl Peer) -> io::Result<Self> {

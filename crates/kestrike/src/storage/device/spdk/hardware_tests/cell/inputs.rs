@@ -245,8 +245,9 @@ and a failed reading or one at the limit ends the wait with clock or limit. Each
 pipe's whole size, which the thread reads ahead of it, so a packet of a packet-mode pipe is taken whole
 whatever stream bytes stand ahead of it; the command keeps the bytes behind a word for the next wait, which
 compares them ahead of its look. A wait ends with the cut
-step at other bytes, at the end of go, at a read of more bytes than that size, where the pipe grew behind the
-size's reading and a packet can be cut, or at a refused write or read, a ready with no room for the word among
+step at other bytes, at the end of go, at a go whose pipe holds more than 1 MiB, at a read of more bytes than the
+size read ahead of it, where the pipe grew behind that reading and a packet can be cut, or at a refused write or
+read, a ready with no room for the word among
 them; with clock at a failed reading; and with limit at the command's limit. A cut with the tenure open stops
 the tenure. Behind the refill, or behind the cut and the tenure's stop, the command ends its gate: it waits up
 to 1 s on the monotonic clock, past its own limit where that is reached, for the two threads to close go and

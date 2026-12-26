@@ -18,8 +18,8 @@ use super::ops::Class;
 use super::owner::{CellRig, Cut, Opened, Refused, Shape, Turn};
 use super::owner_tests::{Exchange, Scratch};
 use super::phases::{
-    Bench, FLOOR, PHASES, Peer, Plan, Ran, Runner, STEP_HELD, Step, Stretch, WATCH, ended_behind,
-    five_phases, gate_turn, gated, read_whole as read_at_once,
+    Bench, FLOOR, PHASES, Peer, Plan, ROOM_MOST, Ran, Runner, STEP_HELD, Step, Stretch, WATCH,
+    ended_behind, five_phases, gate_turn, gated, read_whole as read_at_once,
 };
 use super::samples::{FILE_LIMIT, LINE_LIMIT, Samples, row_bytes, unwritten};
 use super::sim::Sim;
@@ -2923,6 +2923,17 @@ fn a_read_of_go_returns_what_its_room_holds_and_refuses_one_byte_more() {
     assert_eq!(read_of(room), Ok(room));
     let over = Err(std::io::ErrorKind::InvalidData);
     assert_eq!(read_of(room + 1), over);
+
+    let (mut go, mut release) = std::io::pipe().unwrap();
+    release.write_all(b"x").unwrap();
+    let mut buffer = vec![0; 4];
+    let above = read_at_once(&go, ROOM_MOST + 1, &mut buffer);
+    let refused = Err(std::io::ErrorKind::InvalidInput);
+    assert_eq!(above.map_err(|error| error.kind()), refused);
+    assert!(buffer.is_empty() && buffer.capacity() < ROOM_MOST);
+    let mut kept = [0; 1];
+    go.read_exact(&mut kept).unwrap();
+    assert_eq!(kept, *b"x", "a refused pipe keeps its byte");
 }
 
 fn resized(end: &impl AsRawFd, bytes: usize) {
@@ -3404,6 +3415,38 @@ fn a_run_refused_ahead_of_its_phases_states_a_held_gate_behind_its_refusal_once(
         assert_eq!(ended_behind(refused(), Some(&mut step)), "the tape");
         drop((lock, step));
     }
+}
+
+#[test]
+fn a_gate_whose_worker_fails_to_start_returns_while_a_peer_holds_go_and_leaves_go_open() {
+    if let Err(premise) = super::tools_tests::filter_premise(HELD) {
+        eprintln!("skipped: {premise}");
+        return;
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::phases_tests::",
+        "a_gate_whose_worker_fails_to_start_returns_while_a_peer_holds_go_and_leaves_go_open",
+    );
+    crate::exact_child::run(case, Duration::from_secs(120), || {
+        let (go, release) = std::io::pipe().unwrap();
+        let (_word, ready) = std::io::pipe().unwrap();
+        let ends = stepped(go, ready);
+        let lock = PipeLock::on_write(release.try_clone().unwrap());
+        let made = within(move || {
+            let refused = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EAGAIN).unwrap();
+            let starts = [libc::SYS_clone, libc::SYS_clone3];
+            super::tools_tests::filter_calls(&starts, refused);
+            Step::new(ends).map(drop).map_err(|error| error.kind())
+        });
+        drop(lock);
+        let refused = Err(std::io::ErrorKind::WouldBlock);
+        assert_eq!(
+            made,
+            Some(refused),
+            "the gate's start ahead of the peer's end"
+        );
+        assert_eq!(held_on(&release).len(), 2, "release and the go left open");
+    });
 }
 
 #[test]
