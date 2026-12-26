@@ -2,7 +2,9 @@
 //! polls the stopped target to the run window's end plus the clock error and writes
 //! `injection/watch.json`.
 
+use std::cell::Cell;
 use std::fs;
+use std::rc::Rc;
 
 use kestrike_tools::gameday::{judge, parse_input};
 use kestrike_tools::host_stop::{Record, SKEW_SECONDS, Signal};
@@ -12,11 +14,12 @@ use kestrike_tools::python::repr_float;
 
 use super::after_stop::flip;
 use super::plane::{Action, CALLER, RECORD, STATUS, State};
+use super::sealed::taken_now;
 use super::sealing::window_end;
-use super::steps::Step;
+use super::steps::{Step, links};
 use super::stop_run::{instance_row, operator_seconds, time};
 use super::{Case, member, set, text_of};
-use crate::host_stop_support::{TARGET, met, tree, value};
+use crate::host_stop_support::{TARGET, free_lock, met, tree, value};
 
 /// The eight rules that read the run window to its end.
 const OPEN: [&str; 8] = [
@@ -586,5 +589,107 @@ fn a_wall_clock_stepped_ahead_ends_no_watch_before_the_monotonic_clock_nears_the
     assert!(
         ended >= end + error - SKEW_SECONDS as f64,
         "the watch ended at {ended} on the plane's clock"
+    );
+}
+
+fn refused_before(case: &mut Case, calls: &[&str], reason: &str) {
+    let (made, printed) = (case.log().len(), case.output().len());
+    assert_eq!(case.watch(), 2, "{}", case.output());
+    let output = case.output();
+    assert!(
+        output[printed..].contains(reason),
+        "{reason:?} in {}",
+        &output[printed..]
+    );
+    assert_eq!(case.ops()[made..], *calls, "{output}");
+    assert!(!case.marks().contains_key("watch"), "{output}");
+}
+
+#[test]
+fn watch_holds_the_lock_and_refuses_another_caller_and_another_package() {
+    let mut case = Case::new("watch-held-lock");
+    assert_eq!(case.run(), 0, "{}", case.output());
+    let injection = case.evidence.join("injection");
+    let held = free_lock(&injection);
+    case.contended.set(true);
+    refused_before(
+        &mut case,
+        &[],
+        "is held by a run, watch, restore or seal that has not ended",
+    );
+    case.contended.set(false);
+    drop(held);
+    let (probed, taken) = (injection.clone(), Rc::new(Cell::new(None)));
+    let seen = Rc::clone(&taken);
+    case.plant(Box::new(move |_, step| {
+        if links(step, "watch.json") {
+            seen.set(Some(taken_now(&probed)));
+        }
+        None
+    }));
+    assert_eq!(case.watch(), 0, "{}", case.output());
+    assert_eq!(
+        taken.get(),
+        Some(true),
+        "the lock is held at the mark's link"
+    );
+    drop(free_lock(&injection));
+
+    let mut case = Case::new("watch-caller");
+    assert_eq!(case.run(), 0, "{}", case.output());
+    case.plane.borrow_mut().arn = "arn:another".to_owned();
+    refused_before(&mut case, &[CALLER], "the caller is arn:another, not ");
+
+    let mut case = Case::new("watch-roles-digest");
+    assert_eq!(case.run(), 0, "{}", case.output());
+    let roles = case.evidence.join("injection/roles.json");
+    let other = fs::read_to_string(&roles)
+        .expect("the roles mark reads")
+        .replacen("\"package_sha256\": \"3", "\"package_sha256\": \"4", 1);
+    fs::write(&roles, other).expect("the roles mark is rewritten");
+    refused_before(
+        &mut case,
+        &[],
+        "injection/roles.json names another package than the approval's",
+    );
+
+    let mut case = Case::new("watch-package");
+    assert_eq!(case.run(), 0, "{}", case.output());
+    let copy = case.evidence.join("package.json");
+    let mut bytes = fs::read(&copy).expect("the copy reads");
+    bytes.push(b'\n');
+    fs::write(&copy, bytes).expect("the copy is rewritten");
+    refused_before(
+        &mut case,
+        &[],
+        "package.json holds other bytes than the approval's package",
+    );
+}
+
+#[test]
+fn a_stopped_report_dated_behind_watchs_start_is_refused_in_watchs_name() {
+    let mut case = Case::new("watch-start");
+    assert_eq!(case.run(), 0, "{}", case.output());
+    case.plane.borrow_mut().step = -1000.0;
+    refused_before(&mut case, &[], ", after watch's start ");
+}
+
+#[test]
+fn a_watch_whose_marks_write_fails_ends_at_exit_1_with_no_mark() {
+    let mut case = Case::new("watch-unwritten");
+    assert_eq!(case.run(), 0, "{}", case.output());
+    case.fail_once(libc::EIO, |step| links(step, "watch.json"));
+    let printed = case.stderr().len();
+    assert_eq!(case.watch(), 1, "{}", case.output());
+    assert_eq!(
+        case.stderr()[printed..],
+        *"host-stop-controller: watch.json is unwritten: [Errno 5] Input/output error\n"
+    );
+    assert!(!case.marks().contains_key("watch"), "{:?}", case.marks());
+    assert_eq!(
+        case.watch(),
+        0,
+        "a second watch writes the mark: {}",
+        case.output()
     );
 }

@@ -236,6 +236,7 @@ pub fn check_stopped(
     stopped_path: &Path,
     stop: &Request,
     now: Number,
+    reader: &str,
     limit: u64,
 ) -> Result<Number, Refusal> {
     let name = Text::from("injection/stopped.json");
@@ -257,7 +258,9 @@ pub fn check_stopped(
         sentence!(
             "injection/stopped.json is dated ",
             at,
-            ", after restore's start ",
+            ", after ",
+            reader,
+            "'s start ",
             now
         )
     })?;

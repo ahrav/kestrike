@@ -711,7 +711,7 @@ fn restore_refuses_a_stopped_mark_that_does_not_show_the_stop() {
         }
         let path = write(&scratch, "stopped.json", json(&mark).as_bytes());
         match (
-            check_stopped(&path, &stop, Number::from(now), FILE_LIMIT),
+            check_stopped(&path, &stop, Number::from(now), "restore", FILE_LIMIT),
             expected,
         ) {
             (Ok(time), Ok(expected)) => assert_eq!(time.to_string(), expected, "{name}"),
@@ -870,15 +870,15 @@ fn a_review_through_a_link_a_loop_or_a_pipe_or_an_unreadable_mark_is_refused() {
         "injection/abort.json is not strict JSON: expected a key at byte 1"
     );
     let stopped = injection.join("stopped.json");
-    let refusal =
-        check_stopped(&stopped, &stop(), Number::from(NOW), FILE_LIMIT).expect_err("no mark");
+    let refusal = check_stopped(&stopped, &stop(), Number::from(NOW), "restore", FILE_LIMIT)
+        .expect_err("no mark");
     assert_eq!(
         *refusal.message(),
         "injection/stopped.json cannot be read: No such file or directory"
     );
     std::fs::write(&stopped, b"not json").expect("the mark is written");
-    let refusal =
-        check_stopped(&stopped, &stop(), Number::from(NOW), FILE_LIMIT).expect_err("no JSON");
+    let refusal = check_stopped(&stopped, &stop(), Number::from(NOW), "restore", FILE_LIMIT)
+        .expect_err("no JSON");
     assert_eq!(
         *refusal.message(),
         "injection/stopped.json is not strict JSON: expected a value at byte 0"

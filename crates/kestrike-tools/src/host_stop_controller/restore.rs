@@ -96,7 +96,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let now = Number::from(start);
         let stopped_at = if shown {
             let path = beside(&injection, "stopped.json");
-            Some(check_stopped(&path, &stop, now, limit)?)
+            Some(check_stopped(&path, &stop, now, "restore", limit)?)
         } else {
             None
         };
@@ -466,7 +466,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         .expect("the package check admitted the clock error");
         let until = &end + &error;
         let path = beside(within, "stopped.json");
-        let stopped_at = check_stopped(&path, &stop, Number::from(origin.0), limit)?;
+        let stopped_at = check_stopped(&path, &stop, Number::from(origin.0), "watch", limit)?;
         self.injection = Some(injection);
         let mut seen = Text::from("no status read was made");
         let watched = self.armed(|c| c.watching(&instance, stopped_at, &until, origin, &mut seen));

@@ -892,6 +892,7 @@ fn restore_refuses_a_stopped_mark_that_does_not_show_the_stop() {
             &at_the_request,
             &stop,
             Number::from(requested),
+            "restore",
             kestrike_tools::gameday::FILE_LIMIT
         )
         .expect("a read at the request's time, which is restore's start"),

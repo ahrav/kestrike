@@ -140,6 +140,11 @@ fn rows() -> Vec<(&'static [&'static str], u8, Option<String>)> {
             error("the following arguments are required: --operator"),
         ),
         (
+            &["watch"],
+            2,
+            error("the following arguments are required: --operator, --evidence"),
+        ),
+        (
             &["-x", "run"],
             2,
             error("the following arguments are required: --operator, --package, --evidence"),
@@ -534,6 +539,13 @@ fn each_value_lands_in_its_field_of_the_command() {
         (
             args(&["seal", "--ev", "e", "--o", "o"]),
             Read::Seal {
+                operator: PathBuf::from("o"),
+                evidence: OsString::from("e"),
+            },
+        ),
+        (
+            args(&["watch", "--ev", "e", "--o", "o"]),
+            Read::Watch {
                 operator: PathBuf::from("o"),
                 evidence: OsString::from("e"),
             },
