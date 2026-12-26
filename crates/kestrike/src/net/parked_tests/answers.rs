@@ -13,8 +13,9 @@
 //! pacer of one token; the frames a parked GET costs each end, read from
 //! both ends' counters; an answer the link carries twice; the owner's
 //! allocations while it answers; a reader that takes no PARKED frame; an
-//! owner that drains under a follower; and a reader whose parked GETs fill
-//! its request share.
+//! owner that drains under a follower; a reader whose parked GETs fill
+//! its request share; and a peer's miss and hit beside its parked GETs
+//! under a pacer that frees no more tokens than their answers take.
 
 use crate::net::fetch::{Decider, FetchConfig, Outcome};
 use crate::net::frame::{Header, Kind, Status, parse};
@@ -24,7 +25,7 @@ use crate::net::owner_tests::{OWNER, PRINCIPALS, client_config, key};
 use crate::net::owner_view::tenure_of;
 use crate::net::ownership::{ActivatedEpoch, Tenure};
 use crate::net::parked::{PLANT, Plant};
-use crate::net::put_tests::{Scene, request, scene, scene_with};
+use crate::net::put_tests::{Scene, request, scene, scene_built, scene_with};
 use crate::net::serve::ServeConfig;
 use crate::net::upload::UploadOutcome;
 use crate::sim::round::Actor;
@@ -1183,6 +1184,122 @@ fn a_parked_gets_answers_take_one_pacing_token_a_round_and_none_behind_its_wake(
 fn negative_control_an_owner_that_queues_an_answer_for_each_frame_fails_the_paced_wake() {
     PLANT.with(|plant| plant.set(Plant::AnswerEach));
     a_paced_wake();
+}
+
+/// The owner of the share's case: a table of eight request slots, four of
+/// them a peer's, over the committed follower caps, under a pacer at the
+/// limit of a peer's parked GETs. Its bucket holds one token, and its rate
+/// frees a peer no more tokens in one capped retry wait than the GETs the
+/// peer may hold parked draw answers there, one each.
+fn limit_owner() -> OwnerConfig {
+    let capped_us = client_config(1).fetch.retry_us << 3;
+    OwnerConfig {
+        serve: ServeConfig {
+            rate_per_sec: u64::from(OWNER.follow.peer_followers) * 1_000_000 / capped_us,
+            burst: 1,
+            ..OWNER.serve
+        },
+        request_slots: 8,
+        peer_requests: 4,
+        ..OWNER
+    }
+}
+
+/// A peer's request frames keep a share of its pacer's tokens beside the
+/// answers of its parked GETs. Client 1 holds parked GETs at its follower
+/// cap behind the open upload, under [`limit_owner`]'s pacer. Each of them
+/// resends once in a capped wait and each resend draws an answer, so while
+/// the pacer frees no more than two tokens in that wait an answer stands
+/// queued whenever a token falls due. A miss and a hit of the same peer
+/// are then admitted. Each is answered inside its own ladder: the miss
+/// ends `Missing` and the hit `Complete` with its object's bytes, both by
+/// the owner, while the parked GETs wait on and go on drawing answers. The
+/// link loses no frame and no reply ring drops one.
+fn a_share_at_the_limit() {
+    let storage = crate::storage::owner_fixture::storage_windowed(4, 8);
+    let owner = (limit_owner(), true);
+    let sources = 4;
+    scene_built(
+        storage,
+        owner,
+        client_config(0),
+        sources,
+        &PRINCIPALS,
+        None,
+        |mut scene| {
+            let _open = open_upload(&mut scene);
+            let template = scene.template_id(1);
+            let mut wire = Wire::default();
+            for _ in 0..2_000 {
+                if scene.clients[1].outcome(template).is_some() {
+                    break;
+                }
+                turn_watched(&mut scene, &mut wire, |_| false);
+            }
+            assert!(
+                scene.clients[1].retire(template),
+                "premise: the scene's own GET ended"
+            );
+            let parked_gets = [get(&mut scene, 1, WAIT_US), get(&mut scene, 1, WAIT_US)];
+            let fetch = client_config(1).fetch;
+            let (ladder, capped) = (ladder_us(&fetch), fetch.retry_us << 3);
+            // Four capped waits take both GETs past the doubling rungs of their ladder, where each resends once in a capped wait.
+            for _ in 0..4 * capped / TURN_US {
+                turn_watched(&mut scene, &mut wire, |_| false);
+            }
+            let limit = limit_owner().serve;
+            assert!(
+                parked(&scene) == OWNER.follow.peer_followers
+                    && limit.burst == 1
+                    && limit.rate_per_sec * capped <= u64::from(parked(&scene)) * 1_000_000,
+                "premise: the peer holds parked GETs at its follower cap, and its pacer frees no more tokens in a capped wait than they draw answers there"
+            );
+            let before = scene.owner.report();
+            let answered = wire.answers.len();
+            let asked = scene.turn * TURN_US;
+            let miss = super::get_of(&mut scene, 1, 9, WAIT_US);
+            let hit = super::get_of(&mut scene, 1, 1, WAIT_US);
+            let mut bytes = 0;
+            for _ in 0..(ladder + ladder / 10) / TURN_US {
+                turn_watched(&mut scene, &mut wire, |_| false);
+                while let Some(fragment) = scene.clients[1].take(hit) {
+                    bytes += fragment.bytes().len();
+                }
+            }
+            let ended = |id| {
+                (scene.clients[1].terminal(id)).map(|ended| {
+                    let inside = ended.decided_us - asked < ladder;
+                    (ended.outcome, ended.decided_by, inside)
+                })
+            };
+            assert_eq!(
+                (ended(miss), ended(hit), bytes),
+                (
+                    Some((Outcome::Missing, Decider::Owner, true)),
+                    Some((Outcome::Complete, Decider::Owner, true)),
+                    1000
+                ),
+                "a peer's miss and its hit are answered inside their ladders beside its parked GETs' answers, and the hit hands out its object"
+            );
+            let waiting = parked_gets.map(|id| scene.clients[1].outcome(id));
+            let (_, _, dropped, _) = counts(&scene, &before);
+            let replies = scene.owner.serve_report().dropped_replies;
+            assert!(
+                waiting == [None, None]
+                    && parked(&scene) == 2
+                    && wire.answers.len() > answered
+                    && (dropped, replies, wire.lost) == (0, 0, 0),
+                "the parked GETs wait on and draw answers beside them, on a link that lost no frame and rings that dropped none: {waiting:?}, {} answers, {dropped} and {replies} dropped, {} lost",
+                wire.answers.len() - answered,
+                wire.lost
+            );
+        },
+    );
+}
+
+#[test]
+fn a_peers_miss_and_hit_are_answered_inside_their_ladders_beside_its_parked_gets_answers() {
+    a_share_at_the_limit();
 }
 
 /// A parked GET keeps its place in its peer's request share until it has
