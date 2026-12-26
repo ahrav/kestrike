@@ -864,6 +864,7 @@ fn a_resume_and_a_reopen_end_a_length_refusal_for_the_recorded_owners_of_a_halte
         seen: Some(([1; 16], 1)),
         admitted_us: world.now_us,
         retry: 0,
+        saved: sixth.checkpoint.is_some(),
     };
     let full = Err(RebuildError::Length);
     assert_eq!(

@@ -9,6 +9,21 @@ use super::ops::{OUTCOMES, Tally, Word};
 pub(super) const COMPOSED: &str = "cell-composed";
 pub(super) const FORM: u64 = 1;
 pub(super) const FILE_LIMIT: usize = 1 << 30;
+const SEAL_TEXT: [&str; 3] = [
+    "{\"composed_sha256\":\"",
+    "\",\"samples_sha256\":\"",
+    "\"}\n",
+];
+pub(super) const SEAL_BYTES: usize =
+    SEAL_TEXT[0].len() + SEAL_TEXT[1].len() + SEAL_TEXT[2].len() + 2 * 64;
+/// `ROW_BYTES` is the length of the longest row: three times, a key and a size of twenty digits each, the word `invalidate`, the outcome word `mismatched`, and thirteen bytes of brackets, commas, quotes and the line feed.
+pub(super) const ROW_BYTES: usize = 5 * 20 + "invalidate".len() + "mismatched".len() + 13;
+/// `LINES_ROOM` reserves 65,536 bytes for each of six lines: the run line and the five phase lines.
+const LINES_ROOM: usize = 6 << 16;
+
+pub(super) fn rows_within(limit: usize) -> u64 {
+    (limit.saturating_sub(SEAL_BYTES + LINES_ROOM) / ROW_BYTES) as u64
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Figures {
@@ -60,7 +75,8 @@ impl Lines {
 
     fn appended(&mut self, line: &str) -> Result<(), Cut> {
         let limit = self.limit;
-        if line.len() > limit.saturating_sub(self.text.len()) {
+        let room = limit.saturating_sub(SEAL_BYTES);
+        if line.len() > room.saturating_sub(self.text.len()) {
             return Err(Cut::new(format!(
                 "composed: the file would pass {limit} bytes"
             )));
@@ -129,12 +145,24 @@ impl Lines {
 }
 
 pub(super) fn seal(text: &mut String, samples_sha256: &str) -> Result<(), String> {
-    let line = format!(
-        "{{\"composed_sha256\":\"{}\",\"samples_sha256\":\"{samples_sha256}\"}}\n",
-        sha256_of(text.as_bytes())
-    );
+    let [opening, between, closing] = SEAL_TEXT;
+    let own = sha256_of(text.as_bytes());
+    let line = format!("{opening}{own}{between}{samples_sha256}{closing}");
+    if line.len() != SEAL_BYTES {
+        return Err(format!(
+            "{COMPOSED}: its digest line holds {} bytes in place of {SEAL_BYTES}",
+            line.len()
+        ));
+    }
     let short = |_| format!("{COMPOSED}: no memory for its digest line");
     text.try_reserve(line.len()).map_err(short)?;
     text.push_str(&line);
     Ok(())
+}
+
+pub(super) fn closing(text: &mut String, samples_sha256: &str, cut: bool) -> Result<(), String> {
+    match cut {
+        true => Ok(()),
+        false => seal(text, samples_sha256),
+    }
 }

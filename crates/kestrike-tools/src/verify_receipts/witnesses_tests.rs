@@ -505,3 +505,42 @@ fn a_listing_opens_the_sibling_of_an_inline_module_for_the_build_that_compiles_t
     let listed = lane.lane_listing(&["on::t"], &["on"], &[], Arch::X86_64);
     assert_eq!(listed.unwrap(), ["on::t"]);
 }
+
+#[test]
+fn the_measure_feature_reads_off_in_the_package_that_declares_it_and_is_unweighed_elsewhere() {
+    use super::lane::unweighed;
+    let scratch = Scratch::new("witness-feature");
+    let top = &scratch.0;
+    let root = "#[cfg(feature = \"measure\")]\n#[test]\nfn gated() {}\n\
+                #[cfg(any(test, feature = \"measure\"))]\n#[test]\nfn both() {}\n\
+                #[test]\nfn plain() {}\n";
+    written(
+        top,
+        &[
+            (
+                "crates/kestrike/Cargo.toml",
+                b"[package]\nname = \"kestrike\"\n",
+            ),
+            ("crates/kestrike/src/lib.rs", root.as_bytes()),
+            ("crates/other/Cargo.toml", b"[package]\nname = \"other\"\n"),
+            ("crates/other/src/lib.rs", root.as_bytes()),
+        ],
+    );
+    let own = libtest_root(top, "kestrike", "kestrike").unwrap();
+    let other = libtest_root(top, "other", "other").unwrap();
+    for arch in Arch::LANE {
+        let lane = own.lane();
+        assert_eq!(lane.lane_compiles("gated", arch, false), Ok(false));
+        assert_eq!(lane.lane_compiles("both", arch, false), Ok(true));
+        assert_eq!(lane.lane_compiles("plain", arch, false), Ok(true));
+        let lane = other.lane();
+        assert_eq!(lane.lane_compiles("both", arch, false), Ok(true));
+        assert_eq!(lane.lane_compiles("plain", arch, false), Ok(true));
+        let fault = lane.lane_compiles("gated", arch, false).unwrap_err();
+        assert!(unweighed(&fault), "{fault}");
+        let (_, reason) = told(&fault);
+        let named = "cfg(feature = \"measure\") names feature, which the workspace lane's \
+                     build declares no value for";
+        assert!(reason.ends_with(named), "{reason}");
+    }
+}

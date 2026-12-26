@@ -2107,8 +2107,7 @@ fn the_standby_of_an_omitted_shard_that_the_listing_shows_detached_is_admitted()
 /// volume.
 #[test]
 fn an_unreadable_listing_of_an_omitted_shard_s_volume_counts_as_the_standby_s_attachment() {
-    let cases: [(&str, Relist); 4] = [
-        ("the listing failed", |_| None),
+    let cases: [(&str, Relist); 3] = [
         ("the listing holds no row of the volume", rowless),
         ("two rows of the volume differ", |rows| {
             let mut rows = owner_alone(rows)?;
@@ -2129,6 +2128,16 @@ fn an_unreadable_listing_of_an_omitted_shard_s_volume_counts_as_the_standby_s_at
     for (case, relist) in cases {
         assert_refused_inventory(&standby_outcomes(None, relist, |_| {}), case);
     }
+    let (restart, transfer) = standby_outcomes(None, |_| None, |_| {});
+    assert_eq!(
+        (restart.state, restart.reason, &restart.admitted),
+        (State::Held, Some(Reason::ControlPlane), &Vec::new()),
+        "a listing that failed shows no standby of the host's own shards"
+    );
+    assert_eq!(
+        transfer.decisions,
+        [Decision::Refused(Reason::ControlPlane)]
+    );
 }
 
 /// Host 2's report is stale and still lists shard 6's volume. The wave holds `Stale` on host 2's unknown build,
@@ -2154,7 +2163,7 @@ fn a_retired_volume_of_an_omitted_shard_is_read_in_no_listing() {
         |world| world.entry(6).volume_state = Some(Deleted),
     ];
     for (at, spoil) in cases.into_iter().enumerate() {
-        let outcomes = standby_outcomes(None, |_| None, spoil);
+        let outcomes = standby_outcomes(None, rowless, spoil);
         assert_admitted(&outcomes, &format!("case {at}"));
     }
 }

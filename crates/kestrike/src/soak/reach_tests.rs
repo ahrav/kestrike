@@ -4582,6 +4582,21 @@ fn aborted_unfailed(
     assert!(line.contains("\"lifecycle\": \"drained\""), "{line}");
 }
 
+fn leave_the_close_one_held_write(soak: &mut SimSoak<'_, '_>) {
+    for n in 0..CONFIG.keys.get() {
+        soak.invalidate(n).expect("premise: an invalidation");
+    }
+    let published = soak.published.iter().flatten().count();
+    let fill = soak.filling.as_ref().expect("premise: an open fill");
+    let outstanding = fill.fill.outstanding_commands(&soak.volume);
+    assert_eq!(
+        (published, soak.reads.len(), outstanding, soak.failure()),
+        (0, 0, 1, None),
+        "premise: (the keys to read back, the live reads, the fill's outstanding commands, the failure) ahead \
+         of the close"
+    );
+}
+
 #[test]
 fn a_fill_whose_write_is_outstanding_at_the_close_s_bound_fails_the_run_and_leaves_its_command_pending()
  {
@@ -4612,6 +4627,7 @@ fn a_fill_whose_write_is_outstanding_at_the_close_s_bound_fails_the_run_and_leav
                 "premise: the held write has no terminal"
             );
             assert_eq!(scene.soak.failure(), None);
+            leave_the_close_one_held_write(&mut scene.soak);
             scene.soak.config.patience = std::time::Duration::from_millis(20);
         })
         .unwrap();
@@ -4777,6 +4793,7 @@ fn a_report_basis_close_with_an_open_fill(history: History, old: bool) {
             }
             Pending => {
                 assert!(!collected(soak), "premise: the held write has no terminal");
+                leave_the_close_one_held_write(soak);
                 soak.config.patience = std::time::Duration::from_millis(20);
             }
         }

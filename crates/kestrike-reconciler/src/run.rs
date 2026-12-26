@@ -27,6 +27,9 @@
 //!
 //! SCHEMA-LINE: the run prints `status_schema=<n>` ([`status::schema_line`]) once, ahead of the status line of the
 //! first tick whose sealed status it published. `<n>` is the schema of that status.
+//!
+//! REFUSED-REPORT: After each tick's status line, the run prints `tick <number>: <change>` for each
+//! [`RefusedChange`](kestrike::failover::zone_loop::observe::RefusedChange) of the tick's observation.
 
 use std::fmt;
 use std::fs::File;
@@ -42,14 +45,14 @@ use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::ZoneLoop;
 use kestrike::failover::zone_loop::directory::{Directory, ReconcilerProjection};
 use kestrike::failover::zone_loop::evidence::{LISTING_GAP_TICKS, gap_origin};
-use kestrike::failover::zone_loop::observe::Source;
+use kestrike::failover::zone_loop::observe::{RefusedReports, Source};
 use kestrike::failover::zone_loop::sources::{InstanceSource, Unreachable, VolumeSource};
 use kestrike::storage::store::Client;
 use kestrike::storage::store::dynamo::{Dynamo, Exchange};
 use kestrike_aws::CallFaults;
 
 use crate::change::{self, Keyed};
-use crate::config::{ConfigError, Service};
+use crate::config::{ConfigError, GuardError, Service};
 use crate::directory::SUCCESSION;
 use crate::sources::{Failures, Marks, NoReports, Noted, Refused, STORE, Sources};
 use crate::state::{LockedState, StateError, Watermarks};
@@ -197,8 +200,10 @@ where
         Ok(locked) => locked,
         Err(error) => return Exit::State(error),
     };
-    if let Err(error) = service.outside(&locked) {
-        return Exit::Config(error);
+    match service.outside(&locked) {
+        Ok(()) => {}
+        Err(GuardError::Input(refused)) => return Exit::Config(refused),
+        Err(GuardError::State(error)) => return Exit::State(error),
     }
     let state = match locked.swept() {
         Ok(state) => state,
@@ -278,8 +283,9 @@ where
     };
     let mut previous: Option<u64> = None;
     let mut admitted: Option<Keyed> = None;
-    cli::report(format_args!("{}", service.times()));
+    cli::report(format_args!("{}", service.opening()));
     let mut unread = status::Unread::default();
+    let mut refused = RefusedReports::default();
     loop {
         if signal::stopping() {
             return Exit::Stopped;
@@ -289,6 +295,7 @@ where
             Err(exit) => return exit,
         };
         marks.take();
+        marks.spans();
         if let Some(previous) = previous
             && now_us.saturating_sub(previous) > gap_us
         {
@@ -306,6 +313,7 @@ where
         };
         let tick = zone_loop.tick(read, sources, now_us);
         let (failed, lost) = (sources.failures.take(), faults());
+        let spans = marks.spans();
         let report_failed = || {
             let number = tick.survey.status().tick;
             let mut lost = lost.as_ref();
@@ -364,6 +372,9 @@ where
         if let (Ok(view), Some(keys)) = (&tick.survey.observation().zone, keys) {
             name_admitted(&mut admitted, &view.directory, keys, &directory_path);
         }
+        for change in refused.changes(tick.survey.observation()) {
+            cli::report(format_args!("tick {}: {change}", tick.survey.status().tick));
+        }
         if alarm != StoreAlarm::Clear {
             return Exit::Withdrawn(alarm);
         }
@@ -376,9 +387,14 @@ where
         }
         if context.overran() {
             cli::report(format_args!(
-                "tick {} took {} us, longer than tick_us ({tick_us} us)",
+                "tick {} took {} us, longer than tick_us ({tick_us} us): instances {} us, volumes {} us, store {} us in \
+                 {} reads",
                 tick.survey.status().tick,
-                context.duration_us()
+                context.duration_us(),
+                spans.instances_us,
+                spans.volumes_us,
+                spans.store_us,
+                spans.store_reads
             ));
         }
         let number = tick.survey.status().tick;
