@@ -2086,13 +2086,9 @@ impl<N: Native> SpdkDisk<'_, N> {
     /// A driver that left `State::Running` and has not proven its stop answers `DeviceGone` ([`abandon_statistics`](Self::abandon_statistics)).
     /// A stopped driver consumes no request and publishes nothing: behind `Shared::stop` each request consumes its own flag and publishes in one hold of the `latest` mutex, and a consumption here would publish in a later hold, where a request with a later receipt can have published first.
     fn serve_statistics(&mut self) {
-        match self.state {
-            State::Running => {}
-            State::Gone(_) | State::Stopping => {
-                self.abandon_statistics();
-                return;
-            }
-            State::Stopped | State::Detached => return,
+        if self.state != State::Running {
+            self.serve_not_running();
+            return;
         }
         if let LogPage::Outstanding(request, _) | LogPage::Listing(request) = self.log_page {
             let ctrlr = self.ctrlr.as_ptr();
@@ -2141,6 +2137,16 @@ impl<N: Native> SpdkDisk<'_, N> {
                 self.gone_failure()
             };
             self.statistics.publish(answered, Err(failure));
+        }
+    }
+
+    /// The service call of a driver that left `State::Running`: it abandons unless the stop is proven, since `Shared::stop` has run in `State::Stopped` and `State::Detached`.
+    /// The function is cold and out of line so that a running driver's call tests its state with one compare; inlined, the test for the two stopped states adds a decode of the state to that path.
+    #[cold]
+    #[inline(never)]
+    fn serve_not_running(&mut self) {
+        if !matches!(self.state, State::Stopped | State::Detached) {
+            self.abandon_statistics();
         }
     }
 
