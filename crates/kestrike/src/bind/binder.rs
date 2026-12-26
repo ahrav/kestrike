@@ -884,12 +884,15 @@ fn canonical_where(
     Ok((walk.opened.swap_remove(*end).path, held))
 }
 
-pub(super) fn pinned(path: &Path) -> Option<(PathBuf, File)> {
+pub(super) fn pinned(path: &Path) -> io::Result<(PathBuf, File)> {
     let opened = |entry: &Path, opened: Option<&Entry>| match opened {
         Some(_) => Ok(()),
         None => Err(Untrusted::at(entry, PathFault::Unread)),
     };
-    canonical_where(path, opened).ok()
+    canonical_where(path, opened).map_err(|refused| {
+        let unnamed = || io::Error::from_raw_os_error(libc::ENOENT);
+        refused.cause.unwrap_or_else(unnamed)
+    })
 }
 
 /// Creates `state_dir` where it is missing and checks that only root or

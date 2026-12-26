@@ -15,7 +15,12 @@ const IDS: [&str; 2] = [
 
 #[test]
 fn an_id_file_replaced_behind_the_mount_table_s_judgment_is_not_the_text_read() {
-    for file in IDS {
+    type Reader = fn(&Host) -> Option<(String, String)>;
+    let readers: [(&str, Reader); 2] = [
+        ("a bind's and a start's read", Host::shown_instance_and_boot),
+        ("a soak's read", |host| host.read_instance_and_boot().ok()),
+    ];
+    for (file, (reader, read)) in IDS.iter().flat_map(|file| readers.map(|read| (file, read))) {
         let fixture = Fixture::new(512);
         let recorded = fixture.host.instance_and_boot();
         assert!(recorded.is_some(), "premise: {file}");
@@ -31,11 +36,11 @@ fn an_id_file_replaced_behind_the_mount_table_s_judgment_is_not_the_text_read() 
             }
         };
         JUDGED.set(Some(Box::new(swap)));
-        let shown = fixture.host.shown_instance_and_boot();
+        let shown = read(&fixture.host);
         JUDGED.set(None);
         let named = fs::read_to_string(&entry).unwrap();
-        assert_eq!(named, "another\n", "{file}: the swap ran");
-        assert_eq!(shown, recorded, "{file}");
+        assert_eq!(named, "another\n", "{file}, {reader}: the swap ran");
+        assert_eq!(shown, recorded, "{file}, {reader}");
     }
 }
 

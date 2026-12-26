@@ -2551,18 +2551,20 @@ impl Host {
         Self::read(self.kernel(entry).ok()?)
     }
 
-    pub(super) fn shown_text(&self, entry: &Path, limit: u64) -> Option<String> {
+    pub(super) fn shown_text(&self, entry: &Path, limit: u64) -> io::Result<String> {
         let (resolved, pin) = super::binder::pinned(entry)?;
-        let table = self.mount_table().ok()?;
-        let mounts = Mounts::of(&table, self).ok()?;
-        self.shown(&mounts, entry).ok()?;
+        let table = self.mount_table()?;
+        let mounts = Mounts::of(&table, self)?;
+        self.shown(&mounts, entry)?;
         if !self.stands(&mounts, entry, &resolved, &pin) {
-            return None;
+            return Err(io::Error::other("a mount covers the entry"));
         }
         #[cfg(test)]
         JUDGED.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(entry)));
-        let file = reopened_regular(entry.as_os_str(), &pin, false).ok()?;
-        Some(Self::bounded(file, limit)?.trim().to_owned())
+        let file = reopened_regular(entry.as_os_str(), &pin, false)?;
+        let text = Self::fitting(file, limit)?;
+        let text = text.ok_or_else(|| io::Error::other("the file exceeds its bound"))?;
+        Ok(text.trim().to_owned())
     }
 
     fn stands(&self, mounts: &Mounts<'_>, entry: &Path, resolved: &Path, pin: &File) -> bool {
