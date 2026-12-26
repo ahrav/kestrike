@@ -1930,8 +1930,7 @@ fn listed_calls(tokens: &Tokens, text: &str, entries: &[(usize, &Entry)]) -> Vec
 
 const SOURCE: &str = "crates/kestrike/src";
 
-/// `CITED_BYTES` caps the bytes of one file that [`cited_alone`] passes to the tokenizer, which
-/// bounds the token table a call holds at one time.
+/// `CITED_BYTES` limits how many bytes per file [`ended`] passes to the tokenizer.
 const CITED_BYTES: usize = 8 << 20;
 
 /// `definition` returns the indexes of the name and the body of the `macro_rules!` definition
@@ -2862,9 +2861,8 @@ fn stem(file: &str) -> &str {
     module.strip_suffix("/mod").unwrap_or(module)
 }
 
-/// `listed_path` returns the module path that libtest lists for `file`, a keeper file's path
-/// relative to the directory of `net`, `storage` or `failover`: `planned/request.rs` gives
-/// `planned::request`, and `type.rs` gives `r#type`.
+/// `listed_path` returns the module path that libtest lists for `file` when `mod` items use Rust's
+/// default file lookup.
 fn listed_path(file: &str) -> String {
     let names: Vec<String> = stem(file).split('/').map(listed_name).collect();
     names.join("::")
