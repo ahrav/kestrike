@@ -7,7 +7,7 @@
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"step": "1", "field": "Action"}],
    "starts": "first read the format comparison record and the release descriptor: `TBD - BLOCKS EXECUTION`. If either read is incomplete or unavailable, if the record does not match the release id, target digest and whole format list entry by entry, or if the record does not show that every listed set matched its artifact in every format family, stop with the current artifact in place and send no `Rollback`.",
-   "in": ["Otherwise, check that the format comparison record holds a verified set for every digest a fresh host of the zone reports. If a digest has no verified set, record the digest, stop with the current artifact in place, send no `Rollback` and move no host outside the gate. Apply this stop also when a late report is checked in this step's Deviation. A missing set is a failed proof, so the GD-13 exception for a demonstrated incompatibility does not apply.",
+   "in": ["Where no stop above applies, check that the format comparison record holds a verified set for every digest a fresh host of the zone reports. If a digest has no verified set, record the digest, stop with the current artifact in place, send no `Rollback` and move no host outside the gate. Apply this stop also when a late report is checked in this step's Deviation. A missing set is a failed proof, so the GD-13 exception for a demonstrated incompatibility does not apply.",
           "The comparison tool: `TBD - BLOCKS EXECUTION` (no production command prints a build's format set)."],
    "order": ["A missing set is a failed proof",
           "Then compare the earlier artifact's set"]},
