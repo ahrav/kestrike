@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 52 |
+| Revision | 53 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. |
@@ -2131,7 +2131,7 @@ What the read does not see:
       `; --help prints the usage and requirements`. Give the command as the Action writes it.
     - `kestrike-bind: choose one action; give ...`, with exit 2: the cause names `--eni` with no `--peer`, `--peer`
       with no `--eni`, a command that gives none of `--release`, `--volume` and `--eni`, or `--release` with an
-      option of a bind, one of them or more. Give the command as the planned bind writes it, which carries no
+      option that a bind alone takes, one of them or more. Give the command as the planned bind writes it, which carries no
       `--release`: `--eni` with a `--peer` for each peer it reaches, as the operator file gives them, where the bind
       takes the ENI, and no ENI option where it does not.
     - `kestrike-bind: must run as root` or `kestrike-bind: must run in the host's PID namespace`: take the Required
@@ -2264,6 +2264,12 @@ What the read does not see:
 - **Retry or reconcile:** each run of this step follows a fresh read of step 2.
 - **Rollback or roll-forward:** `kestrike-bind --release --state-dir {bind_state_dir}`, with
   `--other-state-dir {other_state_dir}` for each other owner as in the bind, returns the controller to `nvme`.
+  The same command takes `--volume {volume_id}` behind `--release`: the release then compares that ID with the
+  volume the record names, behind its checks of the record's instance and boot and ahead of every device lock, and
+  where the record names another volume, or none, as the record of an ENI alone does, it prints
+  `kestrike-bind: OtherVolume { expected: "<volume>", recorded: Some("<volume>") }`, with `recorded: None` for a
+  record that names none, restores and clears nothing and keeps the record; behind that print, make no further
+  release and escalate to `{escalation_owner}` with the output.
   Over a record of another boot of this instance, which the Deviation's item on `AlreadyBound` tells by the
   read's line `record: of another boot`, the same command restores no device: it clears the record, prints
   `cleared the record of the earlier boot <boot>` and exits 0, or refuses and keeps it, as that item states; where

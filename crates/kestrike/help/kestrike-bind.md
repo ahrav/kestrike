@@ -5,7 +5,8 @@ kernel drivers.
 ```text
 kestrike-bind --wc-manifest <file> <devices> [--allow-no-iommu] [--state-dir /run/kestrike]
     [--other-state-dir <dir>]...
-kestrike-bind --release [--state-dir /run/kestrike] [--other-state-dir <dir>]...
+kestrike-bind --release [--volume vol-0123456789abcdef0] [--state-dir /run/kestrike]
+    [--other-state-dir <dir>]...
 kestrike-bind --help
 kestrike-bind --version
 
@@ -730,7 +731,8 @@ no directory (`Mappings(Format("state directory"))`); a record of another
 format than this build writes (`Mappings(Version)`), at a release and,
 for the record of an `--other-state-dir`, at a bind as well; a record of
 another instance or of another boot at a release (`Mappings(Instance)`,
-`Mappings(Boot)`); the identity codes
+`Mappings(Boot)`); a record of another volume than a release's `--volume`
+names, or of none (`OtherVolume`); the identity codes
 `not-found`, `duplicate`, `serial-stated` and `serial-missing`, and
 `kind-model` and `kind-pci` with the model or pair they read; and
 `Eni(NotFound)`, `Eni(Primary)`, `Eni(NextHop(..))`, `Eni(Management)`
@@ -883,6 +885,9 @@ these codes:
 - `NotRecorded(<device>)`: at a release, the device at a recorded address
   has other PCI IDs than the record's, or sits on a driver other than
   `vfio-pci` and the recorded one.
+- `OtherVolume { expected: .., recorded: .. }`: at a release with
+  `--volume`, the record names another volume than the one the command
+  named, or none, as stated below.
 - `Network(<device>)`: the ENI's device did not return under its MAC
   behind a release, so its network state was not restored.
 - `Unrestored((<first>, <second>))`: a bind failed with the first code,
@@ -941,6 +946,20 @@ holds other PCI IDs, sits on another driver or on none, as one bound to
 `vfio-pci` again does, or whose driver link could not be read. For a
 device, the cause line names it with the PCI IDs and the driver the
 release read and the original driver the record names.
+
+A release with `--volume <id>` names the volume it expects the record to
+name, in either form of the ID. Behind its checks of the record's
+instance and boot and ahead of every device lock, the release compares
+that ID, in its `vol-` form, with the volume the record names. Where the
+record names that volume, the release goes on as one with no `--volume`
+does: it restores a record of this boot and clears a record of an earlier
+boot. Where the record names another volume, or none, as the record of an
+ENI alone does, the release refuses with
+`OtherVolume { expected: .., recorded: .. }`, which prints both in the
+`vol-` form, keeps the record byte for byte, takes no device lock, reads
+no record of an `--other-state-dir`, writes no driver file and runs no
+command. A release takes no `--kind` and no `--serial`: under every kind
+a record names its volume by the ID that the bind's `--volume` gave.
 
 Beside the bind's record the state directory holds three files that
 `kestrike-bind` neither reads nor writes. An owner's fresh attach of the

@@ -102,6 +102,7 @@ enum Action {
 /// together choose one action.
 struct Arguments {
     action: Action,
+    /// The volume a bind binds, or the volume a release expects its record to name.
     volume: Option<String>,
     kind: Option<DeviceKind>,
     serial: Option<String>,
@@ -121,7 +122,7 @@ impl Arguments {
 
 fn usage(message: &str) -> ExitCode {
     eprintln!(
-        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements"
+        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release [--volume <id>]; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements"
     );
     ExitCode::from(2)
 }
@@ -202,7 +203,6 @@ fn choose_one(given: &Given) -> Option<Slip> {
     let mut parts = Vec::new();
     if given.release {
         let bind = [
-            (given.volume, "--volume"),
             (given.eni, "--eni"),
             (given.peers, "--peer"),
             (given.manifest, "--wc-manifest"),
@@ -899,6 +899,16 @@ fn bind_slip(
             record_slip(error, arguments)
         }
         BindError::EarlierBoot(kept) => earlier_boot_slip(kept, arguments),
+        BindError::OtherVolume { expected, recorded } => {
+            let names = match recorded {
+                Some(volume) => format!("the volume {volume}"),
+                None => "no volume, as the record of an ENI alone does".to_owned(),
+            };
+            Slip::of(
+                format!("the record {record} names {names}, and --volume gave {expected}"),
+                left_in_place(&record),
+            )
+        }
         BindError::Wc(WcError::Kernel(fault)) => kernel_slip(fault, arguments),
         BindError::Wc(WcError::Interface(symbol)) => interface_slip(symbol, arguments, manifest),
         BindError::Wc(WcError::Loaded(name)) => loaded_slip(name, arguments, manifest),
@@ -1610,7 +1620,10 @@ fn main() -> ExitCode {
     let (result, kept) = match &arguments.action {
         Action::Release => {
             outlast_signals();
-            let (released, kept) = binder.release_kept(&arguments.others);
+            let (released, kept) = match &arguments.volume {
+                Some(volume) => binder.release_expecting(&arguments.others, volume),
+                None => binder.release_kept(&arguments.others),
+            };
             (released.map(verdict), kept)
         }
         Action::Bind(manifest_path) => {
