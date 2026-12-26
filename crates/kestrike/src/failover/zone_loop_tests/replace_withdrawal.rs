@@ -1046,15 +1046,22 @@ fn a_rejection_that_leaves_the_receipt_as_it_was_ends_the_attempt_for_the_next_a
     let (mut cell, lost, _) = barrier_due();
     let third = free_host(&cell, &[]);
     assert_eq!(turn(&mut cell).detaches.len(), 2);
+    let store = cell.store().clone();
+    let version = || {
+        let read = reconciler_client(&store).read::<Receipt>(Key::Replacement(shard(1)));
+        read.unwrap().version()
+    };
     cell.fixture.world.volume(lost.active, in_use());
+    let detached = version();
+    turn(&mut cell);
+    assert_eq!(version(), detached, "the loop's survey read this version");
     let mut census = reconciler_client(cell.store());
     let zone = super::super::super::super::super::observe::ZONE;
     let read = census.read::<Census>(Key::Standbys(zone)).unwrap();
     let moved = crate::failover::standbys::tests::rehosted(read.value(), shard(1), third);
     census.replace(&read, moved.unwrap()).unwrap();
-    let left = receipt(&cell, 1);
     rejects(cell.store().clone())();
-    assert_eq!(receipt(&cell, 1), left);
+    assert_eq!(version(), detached, "the rejection leaves the receipt");
     for pending in [true, false] {
         let survey = cell.survey();
         let due = survey.plan().steps.iter().any(|step| {
