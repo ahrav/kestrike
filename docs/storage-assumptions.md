@@ -7,7 +7,7 @@ promise that the places do not make. Twelve rows are the exception, DETACH-RELEA
 FENCE-EXCLUSION, UNWRITTEN-BYTES, ROW-PER-CONTROLLER, ONE-TIME-NAMESPACE, RECORD-FORMAT, ONE-PREFIX, SHARD-ROOM, REGISTRATION-END,
 ONE-RECORD-CAP and CLOSED-END-BUILD-ORDER, which the next eleven paragraphs describe, and one clause each of two more,
 STORE-CONTRACT and STOPPED-ENDS-LANDING, which the two paragraphs behind them describe. The cited places were read at commit
-`f6c42c9c83348a3a0594a19ba208519c387652e0`, for the device kind `ebs`. One change adds this record,
+`49d336a6233a69dc3c5c8876c0cf43d0b39e1732`, for the device kind `ebs`. One change adds this record,
 `docs/durability-guarantees.md` and the section of decisions that names them, so a citation of one of the three
 resolves in the tree that holds the citing text, and every other place resolves at the commit above.
 `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
