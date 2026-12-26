@@ -373,6 +373,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) next_deadline: u64,
     /// Dropping the volume is a use of its storage and arena borrows.
     _borrows: (BorrowUntilDrop<'s>, BorrowUntilDrop<'a>),
+    /// Each `tick` stores the result of its `pick` here, or `false` when `out` has fewer than two spare slots and the tick skips the pick.
     pub(super) pick_drained: std::cell::Cell<bool>,
     /// `metadata_step` uses samples at or above `sample_floor` for deadline checks and command stamps.
     pub(super) sample_floor: std::cell::Cell<super::metadata::Sample>,
