@@ -112,8 +112,8 @@ fn step(draw: &mut Draw, crowded: bool) -> Step {
         88..=93 if crowded => Step::Crowd(draw.below(3) != 0),
         94..=95 => Step::Removed(at),
         88..=89 => Step::Cold(row),
-        96..=97 => Step::Cancelled(row),
-        98..=99 => Step::Hold(draw.below(2) == 0),
+        90..=91 => Step::Cancelled(row),
+        96..=99 => Step::Hold(draw.below(2) == 0),
         _ => Step::Wait,
     }
 }
@@ -213,6 +213,15 @@ fn opening(seed: u64, crowded: bool) -> (usize, Vec<Timed>) {
             ],
         ),
         0 if seed.is_multiple_of(32) => (0, even(vec![install(false), renew(false), renew(true)])),
+        0 if seed % 32 == 16 => (
+            0,
+            vec![
+                (handoff(1), 120, None),
+                (Step::Abandon(0), 20, None),
+                (Step::Cancelled(0), 20, None),
+                (Step::Clear(1), 20, None),
+            ],
+        ),
         _ => return (seed as usize / 8 % 4, Vec::new()),
     };
     if crowded {
