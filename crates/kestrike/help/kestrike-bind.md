@@ -354,7 +354,10 @@ aliases with no newline, and aliases with no backslash ahead of
 `altname`; names
 files in which each name stands for one value and no name spells
 another value's number, with each built-in name at its built-in value
-and each recorded name at its value through the release; and
+and each recorded name at its value through the release; one device
+lock directory, `/run/kestrike-bind`, that every release and every
+rollback of the host reaches, so that all share its entry
+`route-step.lock`; and
 mappings files that the
 bind tool alone writes. The host gate that admits a host to serve
 establishes none of them.
@@ -371,13 +374,29 @@ times that: a bind of a volume on a host that keeps starting tasks can
 run more than 90 seconds before it answers, and it holds its owner
 lock, its device locks and its record that long. A check also reads
 the host's count of device events ahead of its three readings and
-behind them and refuses the bind as `loops` where that count moved, so
-a check that waits longer leaves such an event more time to fall
-inside it.
+behind them. The tool makes the whole check again from its first
+reading where no reading found the volume in use and one of three
+causes ended the check: that count moved between its two readings of
+the loop devices (`loops`), or every listing of the process table that
+a reading of the rings or of the open descriptors allows found a new
+process (the two `listing` labels below). A check is made four times in
+all at the most, whatever mix of the three causes ended its tries, and
+the bind is then refused under the cause of the fourth. Ahead of a
+check made again behind a listing the tool waits 10 seconds, and behind
+a moved count it waits none. A check that waits longer leaves such an
+event more time to fall inside it, and a bind whose checks are made
+again holds its locks and its record for each of them and for each
+wait. Behind the bind, ahead of a refusal's line and beside a `bound`
+line, the tool prints `identity: asked again what=<cause> count=<n>` on
+standard error, once for each check it made again, with the cause that
+ended the check before it, where `<n>` counts them through the run;
+the exit status is the bind's.
 A reading that has no answer refuses the bind before any driver write,
 and the tool prints `identity: unverifiable what=<label>` with the
 label of the reading's cause. The list of labels is closed, and of a
-check's three readings the first that has no answer names the label.
+check's three readings the first that has no answer names the label,
+but for a listing: a check whose reading ended on one makes its other
+readings, and a use they find or another label of theirs is its answer.
 Ahead of the first
 reading each check tests the tool's capability and user namespace,
 and a tool without them prints the capability's label, whatever a
@@ -544,8 +563,38 @@ that the ENI's own listing already holds, appends one that it does not
 hold behind the other route, and replaces every other recorded route. It
 tells the ENI's routes in the host's listing by the name the ENI's link
 line gives in that same read, and writes over no route it read as
-another device's. What it can still write over, or fail on: a route
-gained between that read and a route's command; a route that stood
+another device's. From ahead of that read to behind its last route
+command a release holds one host-wide lock, the entry `route-step.lock`
+of the device lock directory `/run/kestrike-bind`, and so does the
+rollback of a failed bind: a release waits there while another owner's
+release or rollback reads and writes its routes, for one route read and
+the route commands behind it, and then reads the routes that owner
+wrote. It waits for each holder ahead of it in turn, for 180 seconds at
+the most in each replay of its network state, prints nothing while it
+waits and keeps its owner lock and its
+device locks that long; a release that is stopped and has not ended
+keeps the lock, and while it does each other owner's release waits its
+180 seconds and then fails its `network` step with the mappings file
+kept. So the
+route commands of two owners released at once write over no route the
+other's wrote, where both reach that same entry: a
+release whose `/run/kestrike-bind` is another directory than the other
+owner's shares no lock with it. The `ip` that writes a release's routes
+holds the lock as well, until it exits, also where its release is
+killed while it writes or gives that `ip` up unreaped: no other owner's
+release reads the routes while that `ip` can still write, and an `ip`
+that does not exit keeps the lock. A release that cannot take that lock,
+as where the device lock directory no longer passes its checks or the
+entry has a second name, or that has waited for it for 180 seconds,
+fails at its `network` step
+behind its addresses and before its route read, with the mappings file
+kept, and its line names `the route-step lock in <directory>` ahead of
+the error. What it can still write over, or fail on: a route
+gained between that read and a route's command, the prefix route that
+the kernel derives from an address another owner's release puts back
+ahead of its own hold of the lock among them (that owner's release
+appends it again where its record holds that route, and no command
+puts it back where its record holds none); a route that stood
 through the read while the kernel's listing left it out, as the listing
 of a route table that changes while it is listed can; and the route of a
 device whose routes `ip` printed under a name that the ENI holds once
@@ -813,9 +862,13 @@ these codes:
   the bind refuses and leaves in place. `Limit("<what>")`: the metadata
   lists more interfaces than the bind reads (`listing`), or its requests
   ended past their bound (`deadline`).
-- `Changed`: the device is off its kernel driver, or its identity, driver
-  or override changed between the bind's two checks; at a release, the
-  device sits on a driver that a release does not unbind.
+- `Changed`: at a bind, the request named another controller once a
+  check of the volume's use had passed, in either of the bind's two
+  checks; the device is off its kernel driver; the controller, its
+  driver or its override differs between the two checks; or the ENI,
+  its driver or its network configuration differs from its first check.
+  At a release, the device sits on a driver that a release does not
+  unbind, or its driver could not be read.
 - `Posture` and `Group`: stated above.
 - `Host`: the host's instance ID or boot ID could not be read.
 - `Mappings(<code>)`. `Io(<error>)`: the record, or another owner's state

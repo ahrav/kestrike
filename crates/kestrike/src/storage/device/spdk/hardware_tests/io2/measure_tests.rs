@@ -2083,9 +2083,9 @@ fn an_input_that_is_a_hard_link_of_a_record_of_the_store_is_refused_ahead_of_the
     assert_eq!((named.get(), read.get()), (None, 1), "other numbers");
 }
 
-/// When an entry at a reserved name or its `.tmp` form shares the input's device and inode, `aliased_input` returns `None` for `cell-measures`, `cell-tape`, `bind.lock`, and their `.tmp` forms. For the remaining reserved names and their `.tmp` forms, it returns the input's variable name.
+/// When an entry at a reserved name or its `.tmp` form shares the input's device and inode, `aliased_input` returns `None` for `cell-measures`, `cell-tape`, `bind.lock`, `cell-discard`, and their `.tmp` forms. For the remaining reserved names and their `.tmp` forms, it returns the input's variable name.
 #[test]
-fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_three() {
+fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_four() {
     use super::super::cell::binding::HANDOFF;
     use super::super::cell::record::{IDENTITY, RECORD, SAMPLES};
     use super::super::cell::state::{OWNER, SCOPE};
@@ -2109,6 +2109,7 @@ fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_thre
         ("state::OWNER", OWNER),
         ("state::SCOPE", SCOPE),
         ("binding::HANDOFF", HANDOFF),
+        ("binding::DISCARD", "cell-discard"),
     ];
     let named = |item: &'static str| match item.strip_prefix('"') {
         Some(quoted) => quoted.strip_suffix('"').expect(item),
@@ -2119,7 +2120,7 @@ fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_thre
     };
     let items = listed.split(',').map(str::trim);
     let reserved: Vec<&str> = items.filter(|item| !item.is_empty()).map(named).collect();
-    let left_out = [MEASURES, TOOL_TAPE, "bind.lock"];
+    let left_out = [MEASURES, TOOL_TAPE, "bind.lock", "cell-discard"];
     for name in [RECORD, "mappings"].into_iter().chain(left_out) {
         assert!(reserved.contains(&name), "{name}: {reserved:?}");
     }
@@ -2380,8 +2381,10 @@ fn the_targets_file_is_read_bounded_and_as_a_regular_file() {
         refused
     );
     let pipe = dir.path().join("pipe");
-    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
-    assert!(made.is_ok_and(|status| status.success()), "premise: a pipe");
+    let name = std::ffi::CString::new(pipe.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: `mkfifo` reads the NUL-terminated path `name` and keeps no pointer.
+    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "premise: a pipe");
     assert_eq!(targets_read(&pipe).err().map(|error| error.kind()), refused);
     let unread = Inputs {
         targets: Some(pipe),

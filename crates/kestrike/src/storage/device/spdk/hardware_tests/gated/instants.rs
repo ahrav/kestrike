@@ -8,7 +8,8 @@
 //! - UNARMED-FREE: the serving turn calls [`turned`] once, which reads [`WATCH`]. The thread-local holds nothing
 //!   unless [`watching`] installed a watch on the owner's thread, and the call then builds no view and reads no
 //!   counter. An installed watch is handed a [`Turn`] every turn, armed or not: the wire's counts, a copy of the
-//!   volume's report and the command table's count. On the turn of an acknowledgment it takes one try of the
+//!   volume's report, the command table's count and the capture mutex's lost tries from the owner's report. On the
+//!   turn of an acknowledgment it takes one try of the
 //!   capture mutex for the journal's end. At most once in [`ASK_PERIOD_US`] it reads the state directory for an
 //!   ask, and for an ask it answers it takes one try of the capture mutex, copies the slot facts where its tenure
 //!   stands behind an earlier start, and writes and syncs the record on the owner's thread, inside the turn.
@@ -20,7 +21,9 @@
 //!   so its asker ends at its limit. A hold parks no owner whose stop the hold's own read has seen: it reads the
 //!   tenure's stop and the host loop's exit predicate as its last step ahead of its record. A stop behind that
 //!   read meets a parked owner.
-//! - HOLD-OBSERVES: a watch reads the volume's report, the journal's words and the lenses, and a hold reads, at
+//! - HOLD-OBSERVES: a watch reads the volume's report, the journal's words and the lenses, for a record the
+//!   counts of failed tries in the pool's telemetry record and in the shards' reports, each with no lock, and a
+//!   hold reads, at
 //!   its decision, the tenure's stop and the host loop's exit predicate. A watch submits no command, completes
 //!   none and changes no slot. The predicate's read of a lost volume withdraws the storage's readiness, as the
 //!   host loop's own read at the end of that turn does.
@@ -46,6 +49,7 @@ use super::super::cell::rules::Opening;
 use super::super::cell::said;
 use super::super::cell::state;
 use super::ops::Counts;
+use crate::storage::checkpoint::LostTries;
 use crate::storage::lenses::{HeldExtent, SlotFact};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::suffix::SuffixLog;
@@ -614,6 +618,51 @@ pub(crate) struct Journal {
     pub(crate) head: u64,
 }
 
+/// The storage's counts of failed and lost lock tries at the record's turn. `pool_gate` is the pool gate's failed
+/// tries as the pool's telemetry record counts them, and `shard_gates` sums the failed tries of the shards that
+/// report; a gate's failed try found the gate busy or poisoned. A record is written behind a sample of the log,
+/// which a live pool alone gives, so `pool_gate` reads 0 for a drained storage in no record, and `shard_gates` is 0
+/// where the storage holds no index. Both are read with no lock. `capture_owner` and `capture_lane` are the capture
+/// mutex's lost tries at its two ends, from the owner's report: the owner thread's as the pool counts them, and the
+/// store lane's by kind as the owner adopted them with its jobs' completions. The gates' counts and
+/// `capture_owner` run from the storage's initialization, across every owner and tenure over it, and
+/// `capture_lane` from the owner's start. The reads of the log that the tenure's rig and its watch make through the
+/// uncounted suffix entry stand in neither count of the capture mutex.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Tries {
+    pub(crate) pool_gate: u64,
+    pub(crate) shard_gates: u64,
+    pub(crate) capture_owner: u64,
+    pub(crate) capture_lane: LostTries,
+}
+
+impl Tries {
+    /// The counts at `turn`: the two gates' from the storage and the capture mutex's from the owner's report.
+    fn of(turn: &Turn<'_>) -> Self {
+        let storage = turn.storage;
+        let shards = storage
+            .index_geometry()
+            .map_or(0, |index| index.shards().len());
+        let failed = |shard| storage.shard_report(crate::index::ShardIndex(shard));
+        let shard_gates = (0..shards).filter_map(failed).fold(0_u64, |sum, shard| {
+            sum.saturating_add(shard.failed_tries as u64)
+        });
+        let pool_gate = storage.live_pool().map_or(0, |pool| {
+            pool.telemetry()
+                .failed_tries
+                .load(std::sync::atomic::Ordering::Relaxed) as u64
+        });
+        let (capture_lane, capture_owner) = turn.capture_lost;
+        Self {
+            pool_gate,
+            shard_gates,
+            capture_owner,
+            capture_lane,
+        }
+    }
+}
+
 /// The fill or invalidation in flight at the record's turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -658,6 +707,7 @@ pub(crate) struct Record {
     pub(crate) session: u64,
     pub(crate) outstanding: Outstanding,
     pub(crate) journal: Journal,
+    pub(crate) tries: Tries,
     /// The count of the fills and invalidations that the owner's wire ended as acknowledged in this tenure, in
     /// the order it ended them. The wire counts an act where it ends it, ahead of the reply's write on the cell's
     /// socket, so the count holds an act whose reply was never written and whatever a client read of a reply.
@@ -740,6 +790,8 @@ pub(super) struct Turn<'t> {
     pub(super) acts: Counts,
     pub(super) report: VolumeReport,
     pub(super) table_commands: u64,
+    /// The capture mutex's lost tries in the owner's report: the store lane's by kind, and the owner thread's.
+    pub(super) capture_lost: (LostTries, u64),
     pub(super) storage: &'t Storage<TestPlatform>,
     pub(super) session: u64,
     pub(super) ending: bool,
@@ -768,9 +820,16 @@ impl Drop for Watching {
 
 /// `watching` installs `watch` for the tenure that runs next on the calling thread, which holds no other watch.
 pub(crate) fn watching(watch: Watch) -> Watching {
-    let standing = WATCH.replace(Some(watch));
-    debug_assert!(standing.is_none(), "the thread already holds a watch");
+    WATCH.with_borrow_mut(|held| {
+        assert!(held.is_none(), "the thread already holds a watch");
+        *held = Some(watch);
+    });
     Watching(std::marker::PhantomData)
+}
+
+#[cfg(test)]
+pub(super) fn watched() -> Option<u64> {
+    WATCH.with_borrow(|watch| watch.as_ref().map(|watch| watch.ordinal))
 }
 
 /// `turned` hands the thread's watch the turn that `turn` builds. With no watch installed it reads [`WATCH`] and
@@ -1049,6 +1108,7 @@ impl Watch {
             session: turn.session,
             outstanding: Outstanding::of(&turn.report, turn.table_commands),
             journal,
+            tries: Tries::of(turn),
             acked: turn.acts.acked,
             owed: owed(&self.ends, journal.persisted),
             in_flight: turn.acts.flight.map(|request| Flight {

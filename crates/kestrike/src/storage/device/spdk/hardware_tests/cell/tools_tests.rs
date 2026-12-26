@@ -325,6 +325,32 @@ pub(crate) fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
     crate::exact_child::run(id, CHILD_WAIT, body);
 }
 
+pub(crate) trait ChildValue {
+    fn of(value: &OsStr) -> &Self;
+}
+
+impl ChildValue for OsStr {
+    fn of(value: &OsStr) -> &Self {
+        value
+    }
+}
+
+impl ChildValue for str {
+    fn of(value: &OsStr) -> &Self {
+        value
+            .to_str()
+            .expect("a child's environment value is UTF-8")
+    }
+}
+
+pub(crate) fn child_env<'a, V: ChildValue + ?Sized>(
+    env: &[(&'a str, &'a OsStr)],
+) -> Vec<(&'a str, &'a V)> {
+    env.iter()
+        .map(|&(key, value)| (key, V::of(value)))
+        .collect()
+}
+
 /// Runs only case `id` in a child with `env` and returns the lines the case reports.
 ///
 /// # Panics
@@ -332,7 +358,7 @@ pub(crate) fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
 /// Panics unless the child reports its entry into `id` and its one case passes.
 pub(crate) fn told_by_a_child_this_process_reaps(id: &str, env: &[(&str, &OsStr)]) -> Vec<String> {
     this_process_reaps();
-    let child = crate::exact_child::ExactChild::spawn(id, env).unwrap();
+    let child = crate::exact_child::ExactChild::spawn(id, child_env(env).as_slice()).unwrap();
     let outcome = child.finish(Instant::now() + CHILD_WAIT);
     let credited = crate::exact_child::credited(id, &outcome);
     assert!(credited, "{id} in a fresh child: {outcome:?}");
@@ -414,12 +440,16 @@ pub(super) fn fresh(said: &Path) -> Command {
         .env_remove("EXACT_CHILD")
         .env_remove("KESTRIKE_EXACT_CHILD")
         .stderr(File::create_new(said).unwrap());
+    without_case_markers(&mut launched);
+    launched
+}
+
+pub(super) fn without_case_markers(launched: &mut Command) {
     for (name, _) in std::env::vars_os() {
         if name.as_encoded_bytes().starts_with(b"KESTRIKE_CELL_CASE_") {
             launched.env_remove(name);
         }
     }
-    launched
 }
 
 fn launcher_under_signals(id: &str, said: &Path, marker: Option<&str>) -> Command {
@@ -692,7 +722,7 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
         (FILTERED_MERGE, 1),
         (OUTLIVED, 3),
         (STARTED_MERGE, 2),
-        (UNREAD_WRITER, 1),
+        (UNREAD_WRITER, 4),
     ];
     let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
     let other_kinds = [
@@ -1060,7 +1090,8 @@ fn the_case_launcher_scrubs_an_inherited_case_marker() {
         super::owner_tests::private(&made);
         let made = made.as_os_str();
         let inherited = [(DIGEST_LAUNCH, made), ("TMPDIR", made)];
-        let child = crate::exact_child::ExactChild::spawn(CASE, &inherited).unwrap();
+        let inherited = child_env(&inherited);
+        let child = crate::exact_child::ExactChild::spawn(CASE, inherited.as_slice()).unwrap();
         let outcome = child.finish(Instant::now() + Duration::from_secs(LIMIT_S));
         assert!(crate::exact_child::credited(CASE, &outcome), "{outcome:?}");
         return;
@@ -1278,8 +1309,13 @@ fn a_stream_of_signals_does_not_hold_a_tool_s_capture_past_its_limit() {
 
 /// The clock starts the silent child's 300-millisecond capture limit on the first clock read that observes `sent > 0`. The sender sleeps 200 microseconds between `SIGUSR1` attempts; repeated signals must preserve the capture deadline. The case unblocks `SIGUSR1` on the capturing thread itself, and the handler's count shows that signals reached that thread inside the capture.
 fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    struct Stopping<'a>(&'a AtomicBool);
+    impl Drop for Stopping<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
     let scratch = Quoted::new();
     let inputs = inputs(scratch.path());
     let held = sh();
@@ -1296,41 +1332,40 @@ fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
     assert!(!listed("SigBlk:", libc::SIGUSR1));
     // SAFETY: `pthread_self` reads the calling thread's own handle.
     let capturing = unsafe { libc::pthread_self() };
-    let (sent, done) = (
-        Arc::new(AtomicU64::new(0)),
-        Arc::new(AtomicBool::new(false)),
-    );
-    let (counted, stopped) = (sent.clone(), done.clone());
-    let sender = std::thread::spawn(move || {
-        let mut refused = 0u64;
-        while !stopped.load(Ordering::SeqCst) {
-            if pid.exists() {
-                // SAFETY: the capturing thread joins this one before it ends, so `capturing` names a live thread.
-                let code = unsafe { libc::pthread_kill(capturing, libc::SIGUSR1) };
-                refused += u64::from(code != 0);
-                counted.fetch_add(1, Ordering::SeqCst);
+    let (sent, done) = (AtomicU64::new(0), AtomicBool::new(false));
+    let (ended, during, taken, refused) = std::thread::scope(|scope| {
+        let sender = scope.spawn(|| {
+            let mut refused = 0u64;
+            while !done.load(Ordering::SeqCst) {
+                if pid.exists() {
+                    // SAFETY: the capturing thread joins this one before it ends, so `capturing` names a live thread.
+                    let code = unsafe { libc::pthread_kill(capturing, libc::SIGUSR1) };
+                    refused += u64::from(code != 0);
+                    sent.fetch_add(1, Ordering::SeqCst);
+                }
+                std::thread::sleep(Duration::from_micros(200));
             }
-            std::thread::sleep(Duration::from_micros(200));
-        }
-        refused
+            refused
+        });
+        let stopping = Stopping(&done);
+        let mut first = None;
+        let mut clock = || {
+            if first.is_none() && sent.load(Ordering::SeqCst) > 0 {
+                first = Some(Instant::now());
+            }
+            Some(first.map_or(0, |first| first.elapsed().as_micros() as u64))
+        };
+        let words: [&OsStr; 1] = ["word".as_ref()];
+        let ended = tool(
+            (&inputs, &held),
+            &words,
+            ("cell-out", 4096),
+            (&mut clock, 300_000),
+        );
+        let (during, taken) = (sent.load(Ordering::SeqCst), NOTED.load(Ordering::SeqCst));
+        drop(stopping);
+        (ended, during, taken, sender.join().unwrap())
     });
-    let mut first = None;
-    let mut clock = || {
-        if first.is_none() && sent.load(Ordering::SeqCst) > 0 {
-            first = Some(Instant::now());
-        }
-        Some(first.map_or(0, |first| first.elapsed().as_micros() as u64))
-    };
-    let words: [&OsStr; 1] = ["word".as_ref()];
-    let ended = tool(
-        (&inputs, &held),
-        &words,
-        ("cell-out", 4096),
-        (&mut clock, 300_000),
-    );
-    let (during, taken) = (sent.load(Ordering::SeqCst), NOTED.load(Ordering::SeqCst));
-    done.store(true, Ordering::SeqCst);
-    let refused = sender.join().unwrap();
     assert_eq!(ended, Err("cell-out: unfinished at the limit".to_owned()));
     assert!(during > 0, "the capture ended ahead of the first signal");
     assert!(
@@ -1711,6 +1746,7 @@ struct Scripted {
     pauses: Vec<Duration>,
     refused: Option<i32>,
     lost: Option<i32>,
+    unreaped: bool,
 }
 
 impl Scripted {
@@ -1721,6 +1757,7 @@ impl Scripted {
             pauses: Vec::new(),
             refused: None,
             lost: None,
+            unreaped: false,
         }
     }
 }
@@ -1748,9 +1785,9 @@ impl Watched for Scripted {
             .map_or(Ok(()), |code| Err(io::Error::from_raw_os_error(code)))
     }
 
-    fn wait(&mut self) -> io::Result<ExitStatus> {
+    fn wait(&mut self) -> io::Result<Option<ExitStatus>> {
         self.calls.push("wait");
-        let killed = ExitStatus::from_raw(libc::SIGKILL);
+        let killed = (!self.unreaped).then(|| ExitStatus::from_raw(libc::SIGKILL));
         self.lost
             .map_or(Ok(killed), |code| Err(io::Error::from_raw_os_error(code)))
     }
@@ -1847,59 +1884,36 @@ fn a_refused_kill_is_named_with_one_more_reading_of_the_child_and_no_wait_that_c
     assert_eq!(ended, Err(late));
     assert_eq!(child.calls, ["try_wait", "kill", "wait"]);
 
+    let mut child = Scripted::new([running()]);
+    child.unreaped = true;
+    let ended = watched(named, &mut child, |_| Ok(Output::Quiet), || Duration::ZERO);
+    let late = "cell-out: unfinished at the limit; it still runs behind its kill";
+    assert_eq!(ended, Err(late.to_owned()));
+    assert_eq!(child.calls, ["try_wait", "kill", "wait"]);
+    assert_eq!(children_awaited(), Ok(()));
+    let mut quiet = super::binding::spawn_quiet();
+    let sleeper = super::binding::spawned(
+        &mut quiet,
+        Command::new("sleep")
+            .arg("60")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .stdout(Stdio::null()),
+    );
+    drop(quiet);
+    let mut sleeper = sleeper.unwrap();
+    let running = super::tools::exited_within(&mut sleeper, 3);
+    assert!(matches!(running, Ok(None)), "{running:?}");
+    sleeper.kill().unwrap();
+    let killed = Watched::wait(&mut sleeper).unwrap();
+    let killed = killed.and_then(|status| status.signal());
+    assert_eq!(killed, Some(libc::SIGKILL));
+
     let mut child = Scripted::new([exited()]);
     child.refused = Some(libc::EPERM);
     let ended = watched(named, &mut child, |_| Ok(Output::Over), || AMPLE);
     assert_eq!(ended, Err("cell-out: printed more than 9 bytes".to_owned()));
     assert_eq!(child.calls, ["try_wait"]);
-}
-
-struct Unended {
-    calls: Vec<&'static str>,
-    readings: usize,
-    pauses: Vec<Duration>,
-    exits_at: Option<usize>,
-    lost_at: Option<usize>,
-}
-
-impl Unended {
-    fn new(exits_at: Option<usize>, lost_at: Option<usize>) -> Self {
-        Self {
-            calls: Vec::new(),
-            readings: 0,
-            pauses: Vec::new(),
-            exits_at,
-            lost_at,
-        }
-    }
-}
-
-impl Watched for Unended {
-    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        self.calls.push("try_wait");
-        self.readings += 1;
-        let reading = self.readings;
-        let most = 4 * usize::try_from(super::tools::REAP_POLLS).unwrap();
-        assert!(
-            reading <= most,
-            "the wait behind the kill made {reading} readings"
-        );
-        if self.lost_at == Some(reading) {
-            return Err(io::Error::from_raw_os_error(libc::ECHILD));
-        }
-        let exited = self.exits_at.is_some_and(|at| reading >= at);
-        Ok(exited.then(|| ExitStatus::from_raw(libc::SIGKILL)))
-    }
-
-    fn pause(&mut self, most: Duration) {
-        self.calls.push("pause");
-        self.pauses.push(most);
-    }
-
-    fn kill(&mut self) -> io::Result<()> {
-        self.calls.push("kill");
-        Ok(())
-    }
 }
 
 #[test]
@@ -1928,62 +1942,24 @@ fn a_poll_s_wait_rounds_up_to_whole_milliseconds_and_stops_at_the_call_s_largest
 }
 
 #[test]
-fn a_child_that_an_accepted_kill_does_not_end_is_named_unreaped_behind_a_fixed_count_of_readings() {
-    use super::tools::{REAP_POLLS, stopped};
+fn the_unit_runner_s_reap_names_a_child_that_still_runs_behind_its_kill_and_no_wait_blocks() {
     use super::units::reaped;
-    let late = "cell-out: unfinished at the limit";
-    let polls = usize::try_from(REAP_POLLS).unwrap();
-    let grace = POLL * REAP_POLLS;
-    assert_eq!(grace, Duration::from_secs(5));
-    let unreaped = format!("{late}; unreaped behind the kill: it still ran {grace:?} later");
-
-    let mut child = Unended::new(None, None);
-    assert_eq!(stopped(late.to_owned(), &mut child), unreaped);
-    let mut order = vec!["kill"];
-    order.extend((0..polls).flat_map(|_| ["try_wait", "pause"]));
-    order.push("try_wait");
-    assert_eq!(
-        child.calls, order,
-        "a kill, then each reading with its pause, then a last reading"
-    );
-    assert_eq!(child.pauses, vec![POLL; polls]);
-
-    let mut child = Unended::new(Some(3), None);
-    assert_eq!(stopped(late.to_owned(), &mut child), late);
-    let reaped_at_the_third = ["kill", "try_wait", "pause", "try_wait", "pause", "try_wait"];
-    assert_eq!(child.calls, reaped_at_the_third);
-
-    let mut child = Unended::new(Some(polls + 1), None);
-    assert_eq!(
-        stopped(late.to_owned(), &mut child),
-        late,
-        "an exit at the last reading"
-    );
-    assert_eq!(child.calls, order);
-
-    let mut child = Unended::new(None, Some(2));
-    let lost = io::Error::from_raw_os_error(libc::ECHILD).kind();
-    let failed = format!("{late}; its wait behind the kill: {lost:?}");
-    assert_eq!(stopped(late.to_owned(), &mut child), failed);
-    assert_eq!(child.calls, ["kill", "try_wait", "pause", "try_wait"]);
-
-    let mut child = Unended::new(None, None);
+    let late = "cell-out: unfinished at the limit; it still runs behind its kill";
+    let mut child = Scripted::new([Ok(None)]);
+    child.unreaped = true;
     let mut clock = || Some(10_u64);
     let ended = reaped(&mut child, "cell-out", (&mut clock, 10), &mut || Ok(()));
-    assert_eq!(ended, Err(Ran::Unknown(unreaped)), "the unit runner's reap");
-    let mut behind_the_limit = vec!["try_wait"];
-    behind_the_limit.extend(order);
-    assert_eq!(child.calls, behind_the_limit);
+    let unknown = Ran::Unknown(late.to_owned());
+    assert_eq!(ended, Err(unknown), "the unit runner's reap");
+    assert_eq!(child.calls, ["try_wait", "kill", "wait"]);
 
     let source = include_str!("tools.rs");
-    let own = &source[source.find("\nimpl Watched for Child {").unwrap()..];
-    let own = &own[..own.find("\n}\n").unwrap()];
-    assert_eq!(
-        own.matches("fn wait(").count(),
-        0,
-        "a child takes the trait's wait: {own}"
-    );
     assert_eq!(source.matches("Child::wait(").count(), 0);
+    assert_eq!(
+        source.matches(".wait()").count(),
+        1,
+        "the one wait of `stopped`"
+    );
     assert_eq!(include_str!("units.rs").matches(".wait()").count(), 0);
 }
 
@@ -2060,7 +2036,7 @@ impl Watched for Traced<'_> {
         self.0.kill()
     }
 
-    fn wait(&mut self) -> io::Result<ExitStatus> {
+    fn wait(&mut self) -> io::Result<Option<ExitStatus>> {
         self.1.borrow_mut().push("wait");
         self.0.wait()
     }
@@ -2187,7 +2163,7 @@ impl Watched for Spending<'_> {
         self.child.kill()
     }
 
-    fn wait(&mut self) -> io::Result<ExitStatus> {
+    fn wait(&mut self) -> io::Result<Option<ExitStatus>> {
         self.child.wait()
     }
 }
@@ -2884,7 +2860,7 @@ pub(crate) fn ended_by(
     env: &[(&str, &OsStr)],
     limit: Duration,
 ) -> Result<Option<i32>, String> {
-    let child = crate::exact_child::ExactChild::spawn(id, env)
+    let child = crate::exact_child::ExactChild::spawn(id, child_env(env).as_slice())
         .map_err(|error| format!("the child's start: {error}"))?;
     match child.finish(Instant::now() + limit) {
         crate::exact_child::Outcome::Completed { .. } => Ok(None),
@@ -3004,7 +2980,7 @@ fn the_cell_s_sources_name_no_standard_output_of_the_library_and_one_read_of_the
     assert_eq!(naming(&["println", "!"]), Vec::<&str>::new());
     assert_eq!(
         naming(&["Printed"]).len(),
-        4,
+        5,
         "premise: the scan reads the commands' sources"
     );
     let images = sources().map(|(_, text)| text.matches("/proc/self/exe").count());

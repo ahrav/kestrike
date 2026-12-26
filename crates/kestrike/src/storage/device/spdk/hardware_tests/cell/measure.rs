@@ -213,6 +213,14 @@ pub(crate) fn outside_run(path: &Path) -> bool {
     !(path.starts_with("/run") || path.starts_with("/var/run"))
 }
 
+#[cfg(test)]
+pub(crate) fn owner_apart(owner: u32, overflow: Option<&str>) -> bool {
+    let digits = overflow.and_then(|text| text.strip_suffix('\n'));
+    let digits = digits.filter(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()));
+    let id = digits.and_then(|digits| digits.parse::<u32>().ok());
+    id.is_some_and(|id| id != owner && id != 0)
+}
+
 pub(crate) fn state_rule(dir: &Path, owner: u32) -> Result<(), String> {
     let meta = fs::symlink_metadata(dir).map_err(|error| format!("{:?}", error.kind()))?;
     if !meta.is_dir() || meta.uid() != owner || meta.mode() & 0o7777 != 0o700 {
@@ -1227,7 +1235,8 @@ pub(crate) fn bind(
         }
         Binding::RemoveThenBind | Binding::Bind => {}
     }
-    cleared(device.step, &lock).map_err(|why| (why, stood_under(&lock, binder)))?;
+    cleared(device.step, &lock, device.bound.as_ref())
+        .map_err(|why| (why, stood_under(&lock, binder)))?;
     binding::state_held(Some(&lock), &inputs.state)
         .map_err(|why| (why, stood_under(&lock, binder)))?;
     drop(lock);
@@ -2564,6 +2573,7 @@ pub(crate) fn owned(state: &Path, entry: &Path) -> bool {
         "mappings",
         "bind.lock",
         binding::HANDOFF,
+        binding::DISCARD,
     ];
     let below = entry.strip_prefix(state).ok();
     let first = below.and_then(|below| below.components().next());
@@ -2721,7 +2731,7 @@ pub(crate) fn stepping((go, ready): (OwnedFd, OwnedFd)) -> Result<StepEnds, Stri
 
 const SIDE: &str = "KESTRIKE_CELL_STEP: a descriptor that is no open pipe end of its side";
 
-/// `taken` keeps `go` and `ready` open and passes close-on-exec duplicates to [`stepping`]. After validation, `taken` sets `FD_CLOEXEC` on both originals before passing the duplicates to [`Step::new`].
+/// `taken` passes close-on-exec duplicates of `go` and `ready` to [`stepping`]. After validation, `taken` closes both originals; [`Step`] owns the duplicates.
 fn taken((go, ready): (i32, i32)) -> Result<Step, String> {
     let copied = |fd: i32| {
         // SAFETY: `F_DUPFD_CLOEXEC` takes only the descriptor, command and lowest-number arguments.
@@ -2734,10 +2744,8 @@ fn taken((go, ready): (i32, i32)) -> Result<Step, String> {
     };
     let ends = stepping((held_go, held_ready))?;
     for fd in [go, ready] {
-        // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
-        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
-            return Err("KESTRIKE_CELL_STEP: close-on-exec".to_owned());
-        }
+        // SAFETY: The starter must transfer ownership of the original `fd` to the command and leave it open until `taken` closes it.
+        drop(unsafe { OwnedFd::from_raw_fd(fd) });
     }
     Step::new(ends)
         .map_err(|error| format!("KESTRIKE_CELL_STEP: the gate's start: {:?}", error.kind()))

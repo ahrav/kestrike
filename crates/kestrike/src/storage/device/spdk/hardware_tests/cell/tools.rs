@@ -19,6 +19,8 @@ use super::tape::Tape;
 pub(crate) const TAPE: &str = "cell-tape";
 pub(crate) const MEASURES: &str = "cell-measures";
 pub(crate) const POLL: Duration = Duration::from_millis(5);
+/// A `Child`'s `Watched::wait` makes at most `REAPS` exit checks, one `POLL` apart.
+const REAPS: u32 = 2_000;
 const BLOCK: usize = 1 << 16;
 pub(crate) const MEASURES_BYTES: u64 = 1 << 16;
 
@@ -512,7 +514,8 @@ pub(crate) fn turn(
     }
 }
 
-/// After the child's output ends, the capture uses `pause(most)` between exit checks.
+/// After the child's output ends, the capture uses `pause(most)` between exit checks. `wait` returns `Ok(None)` for a
+/// child that still runs when its bounded exit checks end.
 pub(crate) trait Watched {
     fn try_wait(&mut self) -> io::Result<Option<ExitStatus>>;
 
@@ -520,23 +523,8 @@ pub(crate) trait Watched {
 
     fn kill(&mut self) -> io::Result<()>;
 
-    /// After [`REAP_POLLS`] pauses of [`POLL`] each, `wait` returns `TimedOut` if the final `try_wait` returns `Ok(None)`.
-    fn wait(&mut self) -> io::Result<ExitStatus> {
-        for _ in 0..REAP_POLLS {
-            if let Some(status) = self.try_wait()? {
-                return Ok(status);
-            }
-            self.pause(POLL);
-        }
-        match self.try_wait()? {
-            Some(status) => Ok(status),
-            None => Err(io::ErrorKind::TimedOut.into()),
-        }
-    }
+    fn wait(&mut self) -> io::Result<Option<ExitStatus>>;
 }
-
-/// [`Watched::wait`] requests at most `REAP_POLLS * POLL` of cumulative pause time.
-pub(crate) const REAP_POLLS: u32 = 1_000;
 
 impl Watched for Child {
     fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
@@ -550,6 +538,24 @@ impl Watched for Child {
     fn kill(&mut self) -> io::Result<()> {
         Child::kill(self)
     }
+
+    fn wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        exited_within(self, REAPS)
+    }
+}
+
+/// `exited_within` returns the child's exit status, or `Ok(None)` after `checks` exit checks, one `POLL` apart, each
+/// find it running.
+pub(crate) fn exited_within(child: &mut Child, checks: u32) -> io::Result<Option<ExitStatus>> {
+    for check in 0..checks {
+        if check > 0 {
+            std::thread::sleep(POLL);
+        }
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+    }
+    Ok(None)
 }
 
 /// `watched` passes `min(POLL, latest left() result)` to `output` and `pause`. Even at zero remaining time, `watched` polls `output` and checks the child before evaluating the deadline. After `Output::Ended`, `pause` spaces further exit checks. On a capture error, `watched` calls `stopped` only if the last `try_wait` returned `Ok(None)`.
@@ -639,15 +645,12 @@ pub(crate) fn read_apart<C: Watched>(
     watched((name, budget), &mut child, output, left)
 }
 
-/// `stopped` attempts to kill a child the capture last observed running. If the kernel accepts the kill, `stopped` calls [`Watched::wait`] and returns `error` on success. It appends an unreaped-child diagnostic on `TimedOut` or the error kind on another wait failure. If the kernel refuses the kill, the child may continue running, so `stopped` calls `try_wait` once and appends both the refusal and the poll result to `error`.
+/// `stopped` ends a child that the capture's last turn read as running, and returns `error` with what the ending left unknown. Behind a kill that the kernel accepted it waits for the child within the bound of `Watched::wait`, and names a wait that failed and a child that still runs at that bound. Behind a kill that was refused the child may run on, so `stopped` makes no wait that can sleep: it reads the child's state once and names the refusal with that reading.
 pub(crate) fn stopped(error: String, child: &mut dyn Watched) -> String {
     let Err(refused) = child.kill() else {
         return match child.wait() {
-            Ok(_) => error,
-            Err(lost) if lost.kind() == io::ErrorKind::TimedOut => format!(
-                "{error}; unreaped behind the kill: it still ran {:?} later",
-                POLL * REAP_POLLS
-            ),
+            Ok(Some(_)) => error,
+            Ok(None) => format!("{error}; it still runs behind its kill"),
             Err(lost) => format!("{error}; its wait behind the kill: {:?}", lost.kind()),
         };
     };
@@ -659,7 +662,7 @@ pub(crate) fn stopped(error: String, child: &mut dyn Watched) -> String {
     format!("{error}; no kill reached it ({:?}): {left}", refused.kind())
 }
 
-/// Runs the sealed image of `tools` with `inputs.top` and `words`, and returns its exit code with its standard output. `inputs.tools` names the operator's file in a refused start and is not opened. When the capture ends in an error and last read the child as running, it sends the child a kill; the limit, an output past `budget` bytes and an output error each end it so. It waits for the child only behind a kill that the kernel accepted, through [`Watched::wait`]. `Err` names a refused kill, a failed wait or a child that wait left unreaped, and a child whose kill was refused or that an accepted kill did not end within that wait can outlive the call.
+/// Runs the sealed image of `tools` with `inputs.top` and `words`, and returns its exit code with its standard output. `inputs.tools` names the operator's file in a refused start and is not opened. When the capture ends in an error and last read the child as running, it sends the child a kill; the limit, an output past `budget` bytes and an output error each end it so. It waits for the child only behind a kill that the kernel accepted, within the bound of `Watched::wait`. `Err` names a refused kill, a failed wait or a child that still runs at that bound, and a child whose kill was refused or that still runs at the bound can outlive the call.
 pub(crate) fn tool(
     (inputs, tools): (&Inputs, &Tools),
     words: &[&OsStr],

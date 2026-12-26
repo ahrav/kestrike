@@ -908,9 +908,14 @@ fn three_detaches_that_stay_listed_take_the_tick_s_one_call_in_turn() {
     let bounds = config.validate_under_settle_floor(0).unwrap();
     let mut cell = Cell::with(12, 3, true, bounds.with_calls(1));
     spread_partitions(&mut cell);
+    let owners = [1, 2, 3].map(|number| cell.shard(number).owner);
+    for owner in owners {
+        cell.drain(owner);
+    }
     cell.run_until(400, Cell::designated);
     let standbys = [1, 2, 3].map(|number| cell.shard(number).standby.unwrap());
     assert!(standbys[0] != standbys[1] && standbys[1] != standbys[2] && standbys[0] != standbys[2]);
+    assert!(standbys.iter().all(|standby| !owners.contains(standby)));
     cell.drops = false;
     for standby in standbys {
         cell.lose(standby.get());
@@ -920,6 +925,8 @@ fn three_detaches_that_stay_listed_take_the_tick_s_one_call_in_turn() {
     });
     (cell.fixture.world.faults.detach).extend([DetachFault::Lingers; 64]);
     cell.drops = true;
+    let held = cell.fixture.listing.as_mut().unwrap();
+    (held.version, held.zone_hold) = (held.version + 1, true);
     let mut turns: Vec<Vec<u32>> = Vec::new();
     for _ in 0..60 {
         let from = cell.fixture.world.events().len();
@@ -1009,7 +1016,7 @@ fn attach_and_release_in_one_call(behind: impl Fn(&mut Cell, Host)) -> (Option<R
         let fresh = steps.iter().any(attaches) && steps.iter().any(releases);
         let requests = cell.attach_calls().len();
         if fresh {
-            assert!(cell.zone.clean.contains_key(&(volume(1), seq)));
+            assert!(cell.zone.clean.contains_key(&(shard(1), volume(1), seq)));
             behind(&mut cell, first);
         }
         let outcomes = cell.actuate(&survey);
@@ -1018,7 +1025,7 @@ fn attach_and_release_in_one_call(behind: impl Fn(&mut Cell, Host)) -> (Option<R
                 let found = outcomes.iter().find(|outcome| wanted(&outcome.step));
                 found.map(|outcome| outcome.verdict)
             };
-            let kept = cell.zone.clean.contains_key(&(volume(1), seq));
+            let kept = cell.zone.clean.contains_key(&(shard(1), volume(1), seq));
             let sent = cell.attach_calls().len() - requests;
             read = Some((verdict(&attaches), verdict(&releases), kept, sent));
             break;
@@ -1639,7 +1646,7 @@ fn a_release_reads_the_listing_its_volume_s_attach_step_left_unread_at_a_spent_c
             }
             continue;
         }
-        assert!(cell.zone.clean.contains_key(&(volume(1), seq)));
+        assert!(cell.zone.clean.contains_key(&(shard(1), volume(1), seq)));
         cell.fixture.world.attach(volume(1), shown);
         let from = cell.fixture.world.events().len();
         let outcomes = cell.actuate(&survey);
@@ -1647,7 +1654,7 @@ fn a_release_reads_the_listing_its_volume_s_attach_step_left_unread_at_a_spent_c
             let found = outcomes.iter().find(|outcome| wanted(&outcome.step));
             found.map(|outcome| outcome.verdict)
         };
-        let kept = cell.zone.clean.contains_key(&(volume(1), seq));
+        let kept = cell.zone.clean.contains_key(&(shard(1), volume(1), seq));
         let sent = calls_since(&cell, from);
         read = Some((sent, verdict(&attaches), verdict(&releases), kept));
         break;
@@ -2156,6 +2163,7 @@ fn a_fresh_need_s_retry_that_runs_behind_its_shard_s_failing_end_still_sends_its
     let end = Step::End {
         shard: shard(2),
         host: third,
+        fenced: false,
     };
     let detaches = |step: &Step| matches!(step, Step::Detach { shard: of, .. } if *of == shard(3));
     let list = |cell: &mut Cell, shown: bool| {
@@ -2230,6 +2238,7 @@ fn a_detach_that_returns_unknown_ahead_of_its_shard_s_end_leaves_the_end_its_wri
     let end = Step::End {
         shard: shard(1),
         host: third,
+        fenced: false,
     };
     let mut read = None;
     for _ in 0..60 {

@@ -51,11 +51,12 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `staging_refused`, `install_refused`, `installed_unsynced` | the typed cause of the record writer's error: the staging name, or the record's name, links another file than the one written, or the record's name links the written file and the directory sync failed | `false`: the start commit's writer carries no typed cause |
 | `unstaged` | nothing: the head's record writer removes the staging file it created where a write fails | the unlink of the staging name behind a failed write, where the start commit's writer leaves its staging file |
 | `records_refused` | whether a draw's panic payload is the soak's `RecordsRefused`, which the opener's draw raises where the store's own records give no session | `false`: the start commit's opener raises no typed refusal, so no opener refusal answers the removal behind a refused draw |
-| `held_state` | the directory the owner lock holds, as the path of its descriptor under `/proc/thread-self/fd`: the measure's seal and the merge publish and remove through it, the measure's tenure begins and ends its custody mark through it, the measure's bench zeroes and opens through it, with the owner-file and scope writes of each tenure, the device rig's draw reads and removes the retirement marker and removes the store behind a refused draw through it, the tenure's store recovery (`recover_held_store`) resolves each of its names under it, and the release reads the stop mark and clears, creates and fills its handoff directory `cell-release` through it | the lock's state path, which the tenure's store recovery (`recover_store`) takes |
+| `held_state` | the directory the owner lock holds, as the path of its descriptor under `/proc/thread-self/fd`: the measure's seal and the merge publish and remove through it, the measure's tenure begins and ends its custody mark through it, the measure's bench zeroes and opens through it, with the owner-file and scope writes of each tenure, the device rig's draw reads and removes the retirement marker and removes the store behind a refused draw through it, the tenure's store recovery (`recover_held_store`) resolves each of its names under it, and the release reads the stop mark and clears, creates and fills its handoff directory `cell-release` through it; under it the discard renames the mappings record to `cell-discard`, reads the entry there and, where that entry is no copy of the admitted record, renames it back where the mappings name is free; under it the owner lock's acquire reads the entry at `cell-discard` and renames one that decodes as a mappings record back where the mappings name is free; and the readers that hold no owner lock read a record at `cell-discard` under the state path they are given while the mappings name is free | the lock's state path, which the tenure's store recovery (`recover_store`), those reads and those renames take |
 | `state_held` | the refusal of a state path whose entry, read with no link followed at its last component, is another than the directory the owner lock holds, so a link at the path is refused. The measure reads it on both sides of its judge's run, and the device rig's `Sessions::draw` reads it ahead of its draws | `Ok`: the start form's acts all go by the path |
 | `removed` | an unlink and a sync through one held descriptor of the directory, where `NotFound` counts as removed at the unlink alone | the path writer's discard, with `NotFound` from any of its steps answered by a sync of the directory by its path |
-| `record_discarded` | the unlink of the mappings record in the directory the owner lock holds | the discard of the mappings record by the state path |
-| `state_admitted` | the soak store's rule for its state directory, `OwnerLock::check_authority_directory` on the directory the owner lock holds: its owner and mode, its ancestors, the volatile roots by path and by identity, and a file system type other than tmpfs and ramfs, so the measure's admission refuses ahead of its device probe a directory the store's draw would refuse behind the volume's zeroing | the start commit's `OwnerLock::check_authority_directory` on the lock's state path, which reads the volatile roots by path alone, then the type `fstatfs` reads through a descriptor of that path, refused where it reads tmpfs or ramfs or the read fails |
+| `record_discarded` | the unlink of `cell-discard`, the name the discard moved the mappings record to, in the directory the owner lock holds, and that directory's sync behind it | the unlink of `cell-discard` by the state path, and the sync of that path's directory behind it |
+| `state_admitted` | the soak store's rule for its state directory, `OwnerLock::check_authority_directory` on the directory the owner lock holds: its owner and mode, its ancestors, the volatile roots by path and by identity, and a file system type other than tmpfs and ramfs, so the measure's admission refuses ahead of its device probe a directory the store's draw would refuse behind the volume's zeroing | the start commit's `OwnerLock::check_authority_directory` on the lock's state path, which reads the volatile roots by path alone, then the type `fstatfs` reads through a descriptor of that path, refused where it reads tmpfs or ramfs or the read fails, and refused as well where `owner_ruled` refuses the user that check returned |
+| `private_state_dir`, `prepare_state_dir` | the binder's check of the way to a state path and its preparation of one, each of which refuses an entry whose owner reads as the kernel's overflow user ID | the start commit's check and preparation, each behind the start form's own refusal where `/proc/sys/kernel/overflowuid` is unread or holds the given user ID or 0 (`owner_ruled`, which reads the file, and `owner_apart` of `cell/measure.rs`, which judges its text): the check then names the state path itself, and the preparation returns `PermissionDenied` with nothing made. The start commit's binder reads no overflow user ID, and an owner outside the caller's user namespace reads as that ID |
 | `scratch_base`, `Roots`, `volatile_at`, `Typed`, `typed_as` | the cases' scratch base, `bind::fixture::disk_base` of the given base: that base, or a directory under the home directory where the base reads tmpfs or ramfs; the bind module's stand-in volatile root on the calling thread; and its answer for every type read of one directory | the temporary directory; a value that does nothing, so the case of a volatile root's link target returns at once in the start tree; and an answer for the start form's own type read |
 | `parsed`, `restated` | the binder's parser over the text of the `ebs` stop's one read, and a format 3 text read with the three volume fields that format 4 adds | the start commit's `Mappings::read` over a memory file that holds the text, under `/proc/self/fd`, and a format 4 text read with those three fields checked and cut |
 | `head_form!` | expands its tokens | expands to nothing |
@@ -141,13 +142,45 @@ stand in `cell/binding/forward_tests.rs`, which the one line `mod forward_tests;
 none of the four, and the form holds no `mod forward_tests;` line, so the start tree leaves the cases' file as
 text. The head's command table reads `drained` behind each pick of a poll. It reads `lost` in three places:
 behind each pick and each accepted submit while it has recorded no loss; at each call of its own loss query,
-`CommandTable::lost`, while its admission is open, which the volume makes at a read's admission and the cell's
-settle makes in a turn, each while the volume has observed no loss; and ahead of a quiesce call's stop request,
+`CommandTable::lost`, while its admission is open; and ahead of a quiesce call's stop request,
 where the table still reaches its driver, a command is still outstanding behind that call's pick and the table
-has recorded no loss. It hands out `loss_word` at each call of `CommandTable::loss_word`. A timed span's polls,
-submits, read admissions and settles are among those calls. The volume also makes that loss query at a
+has recorded no loss. It hands out `loss_word` at each call of `CommandTable::loss_word`. The volume makes that
+loss query by four lines: `volume.table.lost()` of `Volume::is_lost` and of `Volume::close`
+(`storage/volume/attach.rs`), each while the volume has observed no loss and holds no arm,
+`self.observe_loss(CommandTable::lost)` of `observe_driver_loss`, while the volume has observed no loss, and
+`spare(out) < 2 && self.table.lost()` of `lost_at_turn`, while the table has recorded no loss (both
+`storage/volume/tick.rs`). The cell hands `poll_storage` an output of 16 slots that each settle empties, so
+its polls pass the line of `lost_at_turn` with no query. Inside a timed span these lines reach the other
+three. A read: `if self.is_lost()` of `past_gate`, which `admission` calls at the read's
+admission; `Err(unsubmitted) if !self.is_lost() && unsubmitted.waits()` and
+`Unsubmitted::Refused(refusal) if !self.is_lost()` of `Volume::begin`, which `Volume::read` calls, where the
+submit of the read's first command fails, the second where that failure does not leave the read waiting;
+and `let lost = self.is_lost();` of `Volume::grant_read`, at each
+grant of a later command. A fill's receive, `WritableFill::receive_piece` of `storage/writable.rs`:
+`if volume.is_lost()` ahead of its copy loop and again at the top of each pass of that loop, and
+`ReceiveError::of_submit(refusal, volume.is_lost())` of `submit_segment`, where the volume refuses a
+segment's write. A fill's publication, `WritableFill::publish` of `storage/publication.rs`:
+`if volume.is_lost()` ahead of its authority check, and `&& !volume.is_lost()` in the closure that `install`
+calls inside the visibility step. A poll, `poll_storage` of `storage/volume/tick.rs`:
+`let lost = self.observe_driver_loss();` of `apply_run` (`storage/volume/write.rs`), at a write run's
+`Written` terminal. A write's submit, which a fill's receive reaches through `write_at` and a poll through
+`flush_runs` (`storage/volume/write.rs`): `self.flush_reads_loss()` of `ending_before_submit`, where the
+volume ends a segment or a run ahead of its submit for a closed volume or storage, a withheld or closed
+readiness, metadata that is not open or a refused authority, and `let lost = self.flush_reads_loss();` of
+`flush_runs`, where the table refuses a run's submit. The cell's settle, `settle` of
+`cell/ops.rs`: `!journaled && !self.volume.is_lost()`, in a turn whose `journaled` reads `false`. An open,
+which the intervals of the `restart` span and of the `refill` span each hold, reaches the query on its own
+lines where its path runs them:
+`self.observe_loss_between_ticks()`, which calls `is_lost`, in `format_from` (`storage/volume/metadata.rs`)
+at an open that formats, and in `begin_replay` and `complete_replay` (`storage/volume/readiness.rs`); and
+`self.observe_driver_loss()` in `pass_gate` (`storage/volume/fence.rs`), in `authority_terminal` behind the
+terminal of the gate's Report (`storage/volume/authority.rs`), and in `metadata_step` at
+the bootstrap's expired deadline and in `confirmed` (`storage/volume/metadata.rs`). The `restart` span's
+interval also holds the first `Volume::close` of a refused warm load's teardown. A timed
+span's polls, submits, read admissions and grants, fills' receives and publications, and settles are among
+the table's reads of `lost`. The volume makes the query of `apply_unit` (`storage/volume/metadata.rs`) at a
 checkpoint-unit command's success while it has observed no loss, for a loss the driver latched behind the
-table's last record. A run whose success a pick delivers as the inner driver latches its loss ends `Failed`
+table's last record; the cell stages those commands in a clean stop, between spans. A run whose success a pick delivers as the inner driver latches its loss ends `Failed`
 through the read behind that pick: the poll records the loss, the volume's tick observes the recorded loss and
 halts its metadata ahead of applying the pick's terminals, and `apply_unit` then reads the volume's own loss
 flag, with no query of the driver, and keeps the run's `Failed`. A clean stop whose run ends `Failed` is cut
@@ -469,7 +502,9 @@ environment that its command line names, with the block's text in a file:
 It hands the block the calling shell's `TMPDIR`, or `/tmp` where that shell holds none or an empty one: the
 cell's cases make their scratch directories under it, and `Scratch::new` takes an absolute value as given and
 resolves a relative one against the test process's working directory, so an empty value, which the form
-replaces with `/tmp`, puts a case's scratch directory in that working directory itself.
+replaces with `/tmp`, puts a case's scratch directory in that working directory itself. The scratch path is
+UTF-8 text: the start tree's cases hand a child's environment entries to the start commit's launcher as text,
+through `child_env` of `cell/tools_tests.rs`, and a case panics there on an entry outside UTF-8.
 The form passes no `CARGO_HOME`, `RUSTUP_HOME` or `RUSTUP_TOOLCHAIN`: under it Cargo's home is `$HOME/.cargo`,
 whose configuration file is the one the operator keeps empty, rustup's home is `$HOME/.rustup`, and the
 toolchain is the one rustup selects there.
@@ -526,7 +561,7 @@ set -e -o pipefail
 hash -r
 shopt -u nocasematch
 set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure sown noted \
-  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside blank filed tallied \
+  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside filed tallied \
   digest binder second sums locksum listsum treesum compared counts mask CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
   CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL
 unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \
@@ -728,7 +763,7 @@ undo() {
     earlier=
   fi
   case "$copy_read:$kept_read" in *2*) earlier= ;; esac
-  owned "$earlier" "$aside" || owned "$earlier" "$blank" || earlier=
+  owned "$earlier" "$aside" || earlier=
   owned "$staged" "$made" || staged=
   owned "$paired" "$mated" || paired=
   owned "$summed" "$filed" || summed=
@@ -798,12 +833,12 @@ else
   whole="$(sha256sum < Cargo.lock)"
   listed="$(listing | tee /dev/fd/8 | sha256sum)"
   chmod 0644 /dev/fd/7 /dev/fd/8
-  exec 7<&- 8<&-
   mv -T "$closure" "$kind/closure.txt"; closure=
   mv -T "$seeded" "$kind/start-form.lock" || {
     if owned "$kind/start-form.lock" "$sown"; test "$?" = 1 && owned "$kind/closure.txt" "$noted"; then rm -f -- "$kind/closure.txt"; fi
     false; }
   trap - EXIT
+  exec 7<&- 8<&-
   env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt seed "$kind" "$head" "${whole%% *}" "${listed%% *}"
   env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt check "$kind"
   printf 'start-form.lock is seeded from the tracked Cargo.lock of %s\n' "$head"
@@ -832,7 +867,7 @@ compiler
 measured="$(KESTRIKE_MEASURE_INSTALL_RUN=shipped CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 cargo test -v --locked -p kestrike --lib --release --no-run \
   2>&1 | units)"
 copy="$kind/measure-$start-$head" kept="$kind/bind-$start-$head" pair="$kind/pair-$start-$head.sha256"
-staged= paired= earlier= summed= counted= made= mated= aside= blank= filed= tallied=
+staged= paired= earlier= summed= counted= made= mated= aside= filed= tallied=
 trap undo EXIT
 staged="$(mktemp -u "$kind/measure.XXXXXX")"
 set -C; mask="$(umask)"; umask 077; exec 7> "$staged"; umask "$mask"; set +C
@@ -883,8 +918,9 @@ fresh "$counted" 5
 printf '%s  codegen-units=1\n' "${digest%% *}" >&5
 chmod 0644 /dev/fd/5
 exec 5< /dev/fd/5
+test ! -e "$copy" || { exec 4< "$copy"; test -f /dev/fd/4; aside="$(stat -L -c %d:%i /dev/fd/4)"; }
 trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
-test ! -e "$copy" || { aside="$(stat -c %d:%i -- "$copy")"; earlier="$(mktemp "$kind/measure.XXXXXX")"; blank="$(stat -c %d:%i -- "$earlier")"; ln -f -T "$copy" "$earlier"; blank=; owned "$earlier" "$aside" || { printf '%s does not hold the earlier copy of %s\n' "$earlier" "$copy" >&2; earlier= aside=; false; }; }
+test -z "$aside" || { earlier="$(mktemp -u "$kind/measure.XXXXXX")"; ln -T "$copy" "$earlier"; owned "$earlier" "$aside" || { printf '%s does not hold the earlier copy of %s\n' "$earlier" "$copy" >&2; earlier= aside=; false; }; }
 mv -f -T "$staged" "$copy"; staged=
 mv -f -T "$paired" "$kept"; paired=
 if owned "$earlier" "$aside"; then rm -f -- "$earlier"; fi; earlier=
@@ -926,7 +962,7 @@ set -e -o pipefail
 hash -r
 shopt -u nocasematch
 set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure sown noted \
-  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside blank filed tallied \
+  listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside filed tallied \
   digest binder second sums locksum listsum treesum compared counts mask CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
   CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL symbols vetted sealed placed renamed left
 unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \
@@ -1297,7 +1333,9 @@ descriptor at the moment of that read.
 Behind both checks it has `cp` write
 the lock's copy to `/dev/fd/7` and `tee` write the listing to `/dev/fd/8`, each of which on Linux opens
 the file of that descriptor again, for writing, whatever entry the staging name then holds; and it sets
-both files' mode to 0644 through `/dev/fd/7` and `/dev/fd/8` ahead of its close of the two descriptors.
+both files' mode to 0644 through `/dev/fd/7` and `/dev/fd/8`. It holds both descriptors open across both
+renames of the seeding and closes them behind the trap's disarm, so the seeding's two starts of the tool,
+`seed` and `check`, find both closed.
 The copy, the listing and both modes therefore go to the files the checks passed, and the target of a
 link put at either staging name behind its check keeps its bytes and its mode. Behind both renames of
 the seeding it has the tool `kind-receipt` write the receipt from those two digests, as
@@ -1821,12 +1859,18 @@ as no pair.
   and prints the commit whose tracked file seeded it. A kind directory that holds `start-form.lock` therefore
   holds the whole listing. A block that ends between its staging and the lock file's rename removes each
   staging name that holds the file it staged there, by the device and inode it recorded from the file's
-  descriptor behind `fresh`, and leaves every other entry at a staging name as it stands, an entry at whose
+  descriptor ahead of `fresh`, and leaves every other entry at a staging name as it stands, an entry at whose
   name the exclusive create was refused and a name whose read fails included. Where the lock file's rename returns a failure, the block
   removes `$kind/closure.txt` where that name holds the listing it staged and `$kind/start-form.lock`
   holds another entry or none, and leaves both final names where `$kind/start-form.lock` holds the lock
   file it staged, as a rename that took effect and then reported a failure leaves them, or where the read
-  of `$kind/start-form.lock` fails. A block that ends behind both renames
+  of `$kind/start-form.lock` fails. The seeding's two records are `sown`, the device and inode of the lock's
+  staged file, and `noted`, those of the listing's. The block compares a name with `sown` at the trap's read
+  of the lock's staging name and at the failed rename's read of `$kind/start-form.lock`, and with `noted` at
+  the trap's read of the listing's staging name and at the failed rename's read of `$kind/closure.txt`.
+  Descriptor 7 holds the file of `sown` and descriptor 8 the file of `noted` from each file's creation to the
+  close behind the trap's disarm, which follows each of those comparisons, so an entry that reads as either
+  record is a name of the file the block staged. A block that ends behind both renames
   removes nothing of the kind, and a later form's run on that kind ends at the receipt's check unless the
   receipt stands and the kind's two files are the ones it names, each of at most 4,194,304 bytes. The next
   run of this block then ends at `git worktree add`, since the start tree
@@ -2045,14 +2089,22 @@ as no pair.
 - Ahead of the first rename the block takes the three SHA-256 values it prints at its end, and ahead of each
   of its reads of the kind's two files it ends where `$kind/start-form.lock` or `$kind/closure.txt` is a link or no regular file,
   so a later build ends ahead of both renames where either is missing. It ends where a final name stands as
-  a link or as anything but a regular file. In the first block, where an earlier measure copy stands, the block records its
-  device and inode from its final name and keeps it under a fresh name in `$kind` while it renames, by a
+  a link or as anything but a regular file. In the first block, where an earlier measure copy stands, the block opens it
+  on descriptor 4, ends where that descriptor holds no regular file, and records its device and inode from that
+  descriptor, the record `aside`. The open needs read access to the earlier copy: where the block's user lacks it,
+  the block ends there, ahead of both renames, with the final names as they stood. The open and the record stand
+  ahead of the line that ignores the twelve signals named below, so an open that waits, as on a FIFO put at the
+  final name behind the block's `plain` check, ends at one of them. Behind that line the block keeps the earlier
+  copy under a fresh name in `$kind` while it renames, by a
   hard link, and ends, with a message and ahead of the renames, where that fresh name does not hold the
   file whose device and inode it recorded, with the entry there left as it stands; behind both renames it removes the fresh name where that name
-  holds that file. Ahead of the link it records, by the fresh name, the device and inode of the empty file
-  `mktemp` creates there, so where the link is refused the trap removes that file; behind a link that
-  takes effect the fresh name holds the earlier copy, and the block clears that record, since the link
-  frees the empty file's inode, which a file created behind it can carry. From the line ahead of that keep to the
+  holds that file. It takes the fresh name with `mktemp -u`, which creates no file, and its link replaces no
+  entry: where an entry stands at the fresh name, the link is refused, the block ends there and that entry
+  stays as it is. The block compares a name with
+  `aside` at the keep's read of the fresh name behind the link, at the removal of the fresh name behind both
+  renames, and in the trap at the put-back and ahead of the trap's removal of the fresh name. Descriptor 4
+  holds the earlier copy from its open to the block's end, which follows each of those comparisons,
+  so an entry that reads as `aside` is a name of the earlier copy. From the line ahead of that keep to the
   pair file's rename the block ignores `HUP`, `INT`, `QUIT`, `TERM`, `USR1`, `USR2`, `ALRM`, `VTALRM`, `PROF`,
   `XCPU`, `XFSZ` and `PIPE`, and the commands it starts there inherit that, so an interrupt sent to the
   block's process group ends neither the block nor a rename's child there; an `INT` that reaches the shell

@@ -358,8 +358,29 @@ row to [Rules held twice](#rules-held-twice).
    its `mod h;` would read `tests/h.rs`, itself a case; an inline `mod h { ... }` is fine. A helper
    that several cases share is a case of its own, which the others reach as `crate::<helper>`.
    A case takes the directory for its scratch files from `scratch_root` of
-   `crates/kestrike-tools/tests/scratch_support.rs` and makes a directory of its own there; a case of
-   that file fails where another file names `CARGO_TARGET_TMPDIR` in a string. The first call of
+   `crates/kestrike-tools/tests/scratch_support.rs` and makes a directory of its own there through
+   the checked helper, `crate::paths::tests::Scratch::within(scratch_root(), label)`, where the
+   helper takes the parent; a case that
+   needs the temporary directory takes `Scratch::new(label)`. The helper's text is
+   `crates/kestrike-tools/tests/paths/scratch.rs`: the library's unit tests include it from
+   `src/paths_tests.rs` and the case directory `tests/paths/` declares it, so both test builds name
+   it `crate::paths::tests::Scratch`. It refuses a parent whose lineage holds a directory owned by
+   an account other than the three it trusts (this user's real id, 0 and the id that its `root_id`
+   returns), or one that group or others can write without the sticky bit. It also refuses a
+   parent whose resolved path holds `:` or is no UTF-8 text, and a label that holds `/`; for a root
+   whose resolved path is no UTF-8 text, `Tree::under` of `crates/kestrike-tools/tests/review_workflow/mod.rs` checks
+   the root and takes `fresh`, the exception that the entry of 2026-12-19 under "Tests" in
+   `docs/DECISIONS.md` states. It reads the owner and the mode
+   bits of each directory as the process sees them.
+   The helper's value tries to remove its directory when it drops, so a case keeps the value for
+   as long as the directory is used; a type that removes the directory itself takes the path
+   through `released()` at the making, and a copy of the value's `.0` hands nothing over.
+   The helper's removal, on the value's drop and through `removed`, does not stop at a mount point
+   that the process sees below the directory: a case that mounts there unmounts ahead of the
+   removal, on an unwinding too, and gives the path up with `disowned` where the unmount fails.
+   A case of
+   `crates/kestrike-tools/tests/scratch_support.rs` fails where another file names
+   `CARGO_TARGET_TMPDIR` in a string. The first call of
    `scratch_root` in a process judges the root's lineage, and every call panics where the judgment
    refused it, so each case under that root stands under a judged lineage. A new fixture that
    starts a child under a root of its own, or that makes its first directory under the resolved
@@ -393,6 +414,13 @@ A fork copies the page tables of the process's resident memory, so a start behin
 costs time in proportion to what the process holds resident. The case
 `a_freed_block_leaves_the_mmap_threshold_and_a_fork_returns_freed_chunks` checks both settings in a
 process of its own, since its readings count the whole process's allocator and resident memory.
+On Linux the stand-in writer of `crates/kestrike-tools/tests/stand_in/` carries no hook: its
+working directory is the staging directory's descriptor under `/proc/self/fd`, which needs procfs
+at `/proc`. The standard library then starts the writer through `posix_spawn` where the C library
+gives that call a working directory, as a dynamically linked glibc from 2.29 does, and forks
+elsewhere; on both paths the writer enters the directory the stage holds open. On every other
+target the writer starts through a `pre_exec` hook that calls `fchdir` on the directory's descriptor,
+and the standard library forks for it.
 
 A unit test file runs in the library's test executable, a second executable beside `tools`. On Linux
 outside Miri, each process of that executable, a role that a case starts again included, arranges
@@ -426,9 +454,27 @@ of the executable, whether or not the case uses `Start`:
   exit of its forking thread is then the only cleanup, and a child whose request the kernel
   cleared is not ended.
 
+Ahead of a start through `Start::of` (`crates/kestrike-tools/src/restart/mod.rs`), the process the
+handlers were registered in also asks the allocator to return free memory to the system
+(`malloc_trim`), once it has entered `fork` through the C library, at most one claim in two seconds
+and on glibc alone (`trim_ahead_of_a_start` of `crates/kestrike-tools/src/restart/watcher.rs`): a
+`fork` costs what the process holds resident, and under the whole line most of that is memory the
+cases have freed. The trim runs in normal context. The executable `tools` trims in its fork handler,
+ahead of one in 64 of its forks; the library's executable trims in `Start::of`, since its fork
+handlers call async-signal-safe functions alone and `malloc_trim` takes the allocator's locks. The
+fork handler that runs in the parent stores the process's id and does nothing else, and the case
+`the_prepare_handler_stores_the_forker_alone_and_a_trim_is_claimed_once_when_due` of
+`crates/kestrike-tools/src/restart/watcher_tests.rs` holds it to that. A case that reads its own
+process's resident size, its mapped size or the allocator's free bytes reads it in a process it starts
+again, which trims nothing until two seconds have passed since its first `Start::of` behind a `fork`
+of its own through the C library.
+
 A child that the standard library starts through `posix_spawn`, a
 process that left its starter's group and a child of a process that forked and ran on without `exec`
-are outside the arrangement. So is a start inside `crate::restart::exempt`: use it for a child that
+are outside the arrangement. The stand-in writer of `crates/kestrike-tools/tests/stand_in/`, which
+this executable builds too, is such a child on Linux where the standard library starts it through
+`posix_spawn`; the writer's own limit of 10 seconds, behind which its starter stops and reaps it,
+is then its one bound. So is a start inside `crate::restart::exempt`: use it for a child that
 must outlive the process that starts it, and for a child whose own parent-death setting the case
 observes. The cases of `restart::watcher::tests` that end a role and require its stand-ins' end need
 Linux 6.9. Three cases of the failure line need Linux 6.4, where a pipe takes a write with
@@ -456,10 +502,26 @@ The guest binder cases use the tracked `crates/kestrike-tools/tests/guest_binder
 case makes; some cases also ask `git` about the checkout itself and write no tracked file there, as
 `crates/kestrike-tools/src/hook_tests.rs`, `crates/kestrike-tools/src/rust_tokens_tests.rs` and
 `crates/kestrike-tools/tests/mutants_diff/functions.rs` list its tracked files.
-No tool of the crate sends Python text to an interpreter, and none starts one. The tool
-`measurement-frame` and the three tools that run its check read Rust sources alone: each refuses an
-anchor whose path ends in `.py` with
+In the `tools` executable, a fixture's own Git that commits, merges or fetches in a scratch tree
+starts through `unmaintained` of `crates/kestrike-tools/tests/git_support.rs`, which turns Git's
+automatic maintenance off for that command. With maintenance on, such a command can start a
+detached maintenance process; a test executable that a fixture has made a child subreaper adopts
+it, and no case waits for it. These starts stay as they are: the fixtures of `pre_push_checks`,
+which turn maintenance off in the repository's own configuration and read that setting back; a
+commit that runs the hook under test, as in `agent_hooks.rs`; the Git that a tool, a workflow step
+or a stand-in script under test starts itself; and a file that the library's test executable
+also builds, which cannot name the helper and spells the option itself, as
+`crates/kestrike-tools/tests/verify_receipts_replay/runner.rs` does.
+No tool of the crate sends Python text to an interpreter, and none starts one: the tool
+`measurement-frame` and the three tools that run its check take declarations from Rust sources
+alone. The anchor
+resolution of `measurement-frame` refuses an anchor whose symbol is a declaration or an enum
+variant and whose path ends in `.py` with
 `source <path> is a Python file, and this check reads Rust sources alone`, whatever the file holds.
+That sentence is the resolution's alone. A check that stands ahead of the resolver refuses such a
+path in its own words: a structural input of the sizing worksheet named `missing.py` gets the
+refusal of a path that does not resolve, and a runbook's action on a `.py` file above the input
+bound gets the size's refusal. No interpreter starts in either.
 One case of `crates/kestrike-tools/src/measurement_frame/sources_tests.rs` puts a stand-in named
 `python3` ahead of the `PATH` it gives the tool and holds by the stand-in's log that the tool does not
 start it. Of the cases of the test files that follow, none
@@ -468,8 +530,8 @@ interpreter is added to no file.
 The three process cases of `crates/kestrike-tools/tests/fis_controller/judged.rs`, which are
 ignored by default, run the registry check of the controller's judgment in the controller's process
 over the checkout's own registry files. They put a stand-in named `python3`, which logs its start and
-ends with status 1, ahead of the episode's `PATH`, and hold by its log that the episode starts an
-interpreter for no step.
+ends with status 1, ahead of the episode's `PATH`, and hold by its log that no step of the episode
+called that stand-in through the given `PATH`.
 The tool `suite-with-selection` judges its run with the selector library in its own process, and the
 cases of `crates/kestrike-tools/tests/suite_with_selection/` read the declared inventory from the tools
 binary's `select-tests inventory`; they start no interpreter. The cases' stand-in
@@ -530,12 +592,17 @@ evidence they build.
 The cases of the red-green tool (`children.rs`, `defects.rs`, `directories.rs`, `git_steps.rs`,
 `lock.rs`, `proven.rs`, `reds.rs`, `rejected.rs`, `signals.rs` and `trees.rs` under
 `crates/kestrike-tools/tests/red_green/`) run the tool, whose legs start the built binary as the tool
-`reproduce-test`, with a test executable and a `cargo` that are POSIX `sh` stand-ins, each of which
-starts the test executable in a role (`crates/kestrike-tools/tests/red_green/standins.rs`); they start no
-interpreter. `crates/kestrike-tools/tests/red_green/children.rs` gives the run of one case a `PATH` of
+`reproduce-test`, with a test executable and a `cargo` that are POSIX `sh` stand-ins: each starts the
+test executable in a role of `crates/kestrike-tools/tests/red_green/standins.rs`, and a held attempt or
+build starts `/usr/bin/sleep` by its whole path. They start no interpreter, and no case of the module
+lays or links one. One case of `standins.rs` starts a stand-in through `/usr/bin/env`, by its whole
+path, with SIGSEGV blocked. `crates/kestrike-tools/tests/red_green/children.rs` gives the run of one case a `PATH` of
 one directory that holds a Git wrapper alone, so that both legs run their stand-ins with no other
 program on it, and in two more cases names as the legs' program a shell wrapper
-that records its signal mask or writes a marker and then runs the built binary. The cases that stub the
+that records which signals it ignores or writes a marker and then runs the built binary. One case of
+`crates/kestrike-tools/tests/red_green/signals.rs` starts the test executable in the role of a parent
+recorder from two shell texts, one that starts it as the shell's child and one that becomes it through
+`exec`, as one case of `standins.rs` does from the `exec` text. The cases that stub the
 runner name as the legs' program a POSIX `sh` stub that starts the test executable in a role, which runs
 the built binary and changes what it printed or left. The cases of `crates/kestrike-tools/tests/plant_runner/`
 run the plant runner, whose proof reruns start the built binary again as the tool `reproduce-test`, with a
@@ -626,7 +693,7 @@ and the library `crates/kestrike-tools/src/verus/` is the one implementation of 
 The Kani judge's script and its self-test left the tree with the change
 that made the tool `judge-kani` the one implementation of the Kani judge.
 
-The `quint` lane runs `bash scripts/tool.sh quint-check`. The Rust runner selects all 45
+The `quint` lane runs `bash scripts/tool.sh quint-check`. The Rust runner selects all 46
 families through `RUN_TABLE` and preserves the declaration order. The `cases` word prints one
 JSON array in that order with case fields, input texts and the projection module for each join
 projection. `cases --fields` prints every case from its declaration alone, with empty `inputs` and a
@@ -712,17 +779,15 @@ registry leaves that blob as it is.
 A recording whose header holds `again` took the rows it names over a later tree: each path of
 `again.paths` taken from the commit `again.commit`, at the blob that `again.blobs` names, or the
 head's `blobs` where `again` holds none, and each path of `again.changed` written from the
-document that holds its text. The fenced tenure model and its
-23 replay traces were laid this way under the 493 tenure rows of `sweep_listing_recorded.json` and
-of `sweep_recorded.json`, the tenure rows of `traces_recorded.json`, `run_recorded.json` and
-`judge_quint/view_recorded.json`,
-every row of `tests/quint_tenure_replay_recorded.json` and the two tenure rows of
-`tests/quint_check_command_recorded.json`. Each states in `again.command` how the tool
-or the frozen script gave the rows. The frozen tree's `tenure_fixtures.py` is the
-frozen writer with the recipes of the 23 traces, whose lines
-`tests/tenure_fixtures_program_recorded.json` holds, and the frozen tree's `tenure_check.py` is the frozen check
-program whose case generator yields the tenure cases the tool lists at the head, field for field,
-whose lines `tests/tenure_check_program_recorded.json` holds.
+document that holds its text. The tenure model whose takeover fences every host other than the
+successor and its 21 replay traces were laid this way under the 500 tenure rows of
+`sweep_listing_recorded.json` and of `sweep_recorded.json`, the tenure rows of
+`traces_recorded.json`, `run_recorded.json` and `judge_quint/view_recorded.json` and every row of
+`tests/quint_tenure_replay_recorded.json`. The rows `the-workers-option` and
+`the-tenure-family-runs-a-case` of `tests/quint_check_command_recorded.json` took the model alone.
+Each of these recordings states in `again.command` how the tool gave the rows. The tool
+`tenure-fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
+recording is `quint_check/tenure/writer_recorded.json`.
 
 A header that holds a `note` on the loss family beside `over` was taken with that family's files
 laid over the same tree, as the note states them: `quint/loss.qnt` and the traces of
@@ -913,6 +978,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/chaos_contract/projection.rs` | `scripts/tool.sh` | Which line of `.github/workflows/agent-checks.yml` pins the toolchain: the text splits at each `"`, and a pin is a field that a `"` follows, of one byte or more with no line feed or carriage return, behind a field that ends in `STABLE: ` with spaces and tabs alone between that and its line's start, where a line starts at the text's start and behind each line feed and carriage return; both refuse a text with no pin or several. `prepare` of the launcher builds with the pin, and `pin` of the Rust module gives the pin's line to both chaos digests. Both hold the one pin to the ASCII graphic bytes, 0x21 to 0x7E, and refuse a pin with any other byte: a space, a control byte, a NUL byte, which the launcher reads as 0x02, and each byte above 0x7E. The launcher tests the pin in `/usr/bin/grep`, which `/usr/bin/env -i LC_ALL=C` starts in the build's shell, so it reads bytes under every locale of its caller, and the Rust module reads the file's bytes: the launcher builds with each pin whose line the module hashes and refuses each pin the module refuses. `the_pin_line_is_the_line_of_the_launcher_s_one_pin` of `crates/kestrike-tools/src/chaos_contract/projection_tests.rs` gives the Rust module the workflow texts of `the_pin_is_read_by_the_line_rule` of `crates/kestrike-tools/tests/launcher.rs`, which runs the launcher on them with an empty environment, so under the C locale; the two tables are kept alike by hand: the launcher's holds each row of the module's, and two rows whose pin holds several bytes outside 0x21 to 0x7E. `a_pin_the_chaos_digests_hash_is_the_launcher_s_pin_under_each_locale` of `launcher.rs` runs the launcher under `LC_ALL=C` and under `LC_ALL=C.UTF-8` on a plain pin and on a pin with U+2003, with a byte that is no UTF-8, with a tab, a DEL byte, a space, the byte 0x1f or the byte 0x80 and, where `nocasematch` is set, with U+212A, and compares each of its verdicts with the module's. |
 | `crates/kestrike-tools/src/chaos_judges/ordering/records.rs` | `crates/campaign-supervisor/src/campaign/seeds.rs` | The suspect classes of a missed control run, the totals keys that give a sweep its exit 1 and the `uncredited` key of a plant that took no effect: `MISSED`, `FLAGS` and `NO_EFFECT` in the Rust module; `MISSED` and the keys `carries_verdict` tests in the supervisor's file, which writes an `uncredited` key as `unsuccessful: ` and its rule, with `NO_EFFECT` of `crates/campaign-supervisor/src/campaign/calibration/controls.rs` as that rule. `the_suspect_classes_the_no_effect_ending_and_the_flags_are_the_supervisor_s` in `crates/kestrike-tools/src/chaos_judges/ordering/records_tests.rs` compares the literals of the three sources; it runs no code of the supervisor. |
 | `crates/kestrike-tools/src/fis_controller/mappings.rs` | `crates/kestrike/src/bind/mappings.rs` | The byte bound on a mappings file, `MAPPINGS_BYTES` in both: the next hops of `MAX_PEERS` peers at `NEXT_HOP_BYTES`, 34 bytes each, plus 1 MiB, 3,276,766 bytes. The binder's constant is `pub(crate)` in a private module and is built from its own `NEXT_HOP_BYTES` and from `MAX_PEERS` of `crates/kestrike/src/net/datagram.rs`; the reader's is the number `65535 * 34 + (1 << 20)`. `the_reader_s_byte_bound_is_the_binder_s_declared_bound` in `crates/kestrike-tools/src/fis_controller/mappings_tests.rs` reads the binder's declarations of `NEXT_HOP_BYTES` and `MAPPINGS_BYTES`, its `use` of `MAX_PEERS` and the declaration of `MAX_PEERS` as source text, each as a whole line that stands once outside comments and literals, requires the `pub use datagram::{...}` group of `crates/kestrike/src/net/mod.rs` to list `MAX_PEERS` under its own name, and compares the reader's constant with `usize::from(u16::MAX) * 34 + (1 << 20)`. |
+| `crates/kestrike-tools/src/fis_controller/mappings.rs` | `crates/kestrike/src/bind/mappings.rs` | The split of a mappings text into fields: `fields` of the Rust module and `parse_under` of the binder's both end a line at LF or CRLF, as `str::lines` does, take a line's key ahead of its first `=`, and read every other line boundary (a lone CR, U+000B, U+000C, U+001C to U+001E, U+0085, U+2028 and U+2029) as an ordinary character of the key or the value it stands in. The two differ in what they take of the lines. The binder refuses a line with no `=`, a key its format does not name and a key that stands twice. The tools crate's two readers of the fields give a line with no `=` its key with an empty value, take the first `nvme.volume` and the first `eni.ipv4`, collect every `nvme.bdf` and `eni.bdf`, and count every `nvme.kind` and `nvme.pci`: `record` of the Rust module reads the kinds, the pairs and the volume through `fields` for the fault controller's target check and launch, and `facts` of `crates/kestrike-tools/src/hardware_host/launch.rs` reads the functions, the volume and the address through it for the launch identity and for the hardware lane. `every_other_line_boundary_stays_inside_its_field` in `crates/kestrike-tools/src/fis_controller/mappings_tests.rs` holds `fields` to the nine other boundaries and to a CRLF. No case compares the two sources for the split, so an editor of one reads the other. |
 | `crates/kestrike-tools/src/genmc/identity.rs` | `crates/kestrike-tools/src/tools/genmc_record/record.rs` | The toolchain record that the recipe `verification/genmc/provision.sh` writes through the tool `genmc-record` and the judge's module checks: the digest of the `genmc-std` tree, which the tool takes from the judge's own `tree`; the libLLVM that `ldd` reports for the `genmc` binary, `loaded_llvm` in both, the first line whose name starts with `libLLVM`, resolved, where the judge's module passes over such a line with no target and the tool takes it; and the fields `release`, `commit-hash` and `LLVM version` of `rustc -vV`, which the tool records, refusing a `rustc` that lacks one, and `rustc_identity` reads as `null` where a line is absent. The record's member `recipe` is the SHA-256 of `provision.sh`, so a change of the recipe's text selects a fresh cache entry and a new record. The GenMC lane's cache key digests `record.rs` beside the recipe and its patches, so a change of the record's writer selects both as well. |
 | `crates/kestrike-tools/src/hook/table.rs` | `crates/kestrike-tools/src/verify_receipts/admit.rs` | `selection_input` lists the changed-path triggers for `select-tests check` and `verify-receipts admit`; the [pre-push guide](ci.md#pre-push-checks) lists these paths and the separate ignore-change rule. The hook groups paths in `SELECTION_INPUTS`, `SELECTION_PATTERN`, `ADMISSION_MODULES`, `CENSUS_DIRS`, `CENSUS_READS` and its prefixes. Under `tla/`, the entire subtree selects; under `quint/`, direct `.qnt` children select. Admission also reads regression and history sources selected by the inventory and intake register. The tests `each_admission_input_runs_its_checks`, `each_module_the_admission_reads_in_its_own_process_runs_the_admission` and `the_quint_runner_s_library_and_models_select_the_admission` verify selection. When admission gains a fixed input or in-process module, check its selection rule and update the selection cases and guide; the cases exercise the hook rather than tracing the verifier’s reads. |
 | `crates/kestrike-tools/src/judge_quint/command.rs` | `crates/kestrike-tools/src/verify_receipts/checker.rs` | The two words of the tool `judge-quint` the receipt verifier starts for the job `quint`, each from its own image through `bounded-start` under the limit its caller holds, crediting exit 0 with an empty standard error alone: `derive --evidence=<directory>`, with `--revision=<revision>` for a given revision, in `derive_checker_receipt`, whose one line is a JSON object with the members `report` and `receipt`, for an aggregate run, the join's run handed to the tool as `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT` with `QUINT_HOST_RUN` removed; direct credit uses the caller's run environment; and `model-files` in `checker_inputs`, one repository path a line, each line ended by a line feed, which `model_files` of the tool's module writes and `repository_paths` of the verifier's module reads. The verifier refuses, with `judge-quint model-files printed <text>, which is no list of repository paths`, an output with no final line feed, a line that stands twice, and a line that is blank, absolute or holds an empty, `.` or `..` component, and joins each path to the checkout's top. `the_quint_lane_binds_each_path_the_built_judge_lists` of `crates/kestrike-tools/tests/verify_receipts_starts.rs` holds the pair for `model-files` on the built binary. Every other end of a start is the verifier's `Crash`. |
@@ -938,6 +1004,9 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/lane_read/unheld.rs` | `crates/kestrike/src/bind/fixture.rs` | The line a case that mounts prints once its body ran, `body ran <case>`: `body_ran` of the binder's fixture writes it, and `gap` of the tool's module requires it once for each listed case and counts each line that starts with `body ran `. No test holds the pair: the cases of `crates/kestrike-tools/src/tools/lane_read/unheld_tests.rs` and of `crates/kestrike-tools/tests/mount_cases/` write the line themselves, and the workspace lane's own run of the listed cases outside its hold is the one place where the fixture's line meets the tool. |
 | `crates/kestrike-tools/src/tools/lane_supervise/` | `scripts/rust-lane.sh` | The run of a lane's command under a limit. `deadline` of the lane script starts `bash "$LAUNCHER" lane-supervise` with its own words, `--drain` first where the caller gave it, then the limit and the command, and returns the tool's exit; the lane reads 124 as a command stopped at its limit (`step` writes it to `exit.txt`, and each lane's own failure sentence names the deadline) and 125 as an exit that was not read or a stop or a drain that did not complete, `TIMED_OUT` and `UNREAD` of the Rust module. The limit's forms: `seconds_of` of the lane script admits one to six digits and at most one of `s`, `m` and `h` for `KANI_TOTAL` in the Kani lane, whose batch loop hands `deadline` the count of seconds that `judge-kani record remaining` prints, and `kani-compare` hands `deadline` its `KANI_TOTAL` as written; `limit` of the Rust module admits each of them. The grace of 30 seconds and the reap of 10 seconds, `GRACE` and `REAP` of the Rust module, which the comments of `deadline` and `on_signal` state as the bound of the shell's two waits for the tool, with the 60 seconds of the launch, `LAUNCH`, the probe's two waits of 10 seconds and the two waits of 10 seconds for the end file's create and for its write and close, `STATED`, in the comment of `deadline`. The line `deadline: <command> passed <limit>; stopping it`, which the cases of `crates/kestrike-tools/tests/rust_lane_deadline.rs` and `crates/kestrike-tools/tests/rust_lane_suite.rs` read from a lane's output. The end file: the Kani batch loop and `kani-compare` give `deadline` the words `--end` and the file, behind `--drain` in the batch loop, as `run` of the Rust module reads them; the tool makes the file ahead of the command's start and writes `exit <code>` or `signal <number>` with one line feed behind its reap (`stated` of the Rust module) and closes the file, the create on one thread and the write with the close, or the close alone of a run with no line, on another, each inside a wait of 10 seconds on the monotonic clock that ends in exit 125, and behind a wait that returns 137 the lane starts `lane-read killed` with the batch's or the arm's name and the file, which reads `signal 9` as the command's end, `exit 137` as the command's own exit, an empty or absent file and another line of `exit` or `signal` with a number of 0 to 255 as the supervisor's end, and every other content and a file it could not read as unknown. `Line` of `crates/kestrike-tools/src/tools/lane_supervise/end.rs` holds the line's form for both: `stated` writes the bytes its `text` gives, and the word reads them through its `read`, which accepts those bytes alone. The Kani lane removes `kani.end` and `kani-*.end` with the batch files at its start, and the opening removal of `kani-compare` names `compare-<arm>.end` of both arms. The cases of `crates/kestrike-tools/tests/lane_supervise.rs` hold the tool's side, those of `crates/kestrike-tools/src/tools/lane_read/killed_tests.rs` each reading of the word, and those of `crates/kestrike-tools/tests/rust_lane_checkers/kani.rs` and `kani/batches.rs` the lane's start of the word for two of them. |
 | `crates/kestrike-tools/src/tools/lane_supervise/` | `verification/reach/measure.sh` | The run of each start of `reach-measure` under a bound. Each of the script's two starts is the command of `reach-measure hold` whose words `"$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds"` name `$bash`, the absolute pathname of the first `bash` on `PATH`, and the launcher of `reach-measure` as the command, and the script ends with the answer that `reach-measure hold` writes on its status end: 124 for a start stopped at its bound, 125 for an exit that was not read or a group that was not emptied, `TIMED_OUT` and `UNREAD` of the Rust module, and 128 plus the number of a SIGHUP, SIGINT or SIGTERM, the codes the script's own traps exit with where the tool gives no answer; behind a signal that one of the script's stop traps names to it, `reach-measure hold` writes 125 where its own reading of the start is 125, as where the supervisor exited with 125, where the tool's SIGKILL ended the supervisor or where the tool read no exit of it, and that signal's code else, and a signal that reaches the script behind an answer other than 0 and the script's close of the stop end leaves that answer. The bound's form: the script admits `TOOL_SECONDS` as digits with no leading zero, each of which `limit` of the Rust module reads as a count of seconds; the tool exits 125 and starts no command for digits past `u64::MAX`, which `limit` refuses, and for a count that the monotonic clock cannot add to its reading with a day to spare. The session of its own that the tool gives its command, which leaves a start with no controlling terminal. The cases of `verification/reach/tool/tests/measure.rs` run the script over the built tool and read 124 at the bound, 125 for a bound the tool refuses, the three signal codes and the end of the group's members, and 125 at a signal over a stand-in for the tool and under signals that follow a stand-in's 125; they run in no lane. |
+| `crates/kestrike-tools/src/tools/measure_composed/member.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/input.rs` | The member `composition` of a composed workload file, `split` in both: the file's last member, whose text runs from the comma ahead of its key through its closing brace; exactly the four members `retired_units` (an integer from 1 to 4294967295), `invalidate_share` and `replace_share` (each a decimal from 0 to below 1 in 0 to 9 digits, the two summing to at most 1) and `attach_budget_bytes` (a power of two from 2^28 to 2^32); and the text with the member cut, which each hands to its crate's workload reader. Both read each file under `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/fixtures/members/` against the list `expected.txt` there, which states for each file `refused` or `taken` with the SHA-256 of the cut text and the four values: `the_split_takes_and_refuses_each_file_of_the_cell_s_members_fixtures_as_their_list_states` of the tool's `member_tests.rs` and `the_split_takes_and_refuses_each_file_of_the_members_fixtures_as_their_list_states` of the cell's `input_tests.rs`. The list holds no refusal's text, so the two word a refusal each in its own way. |
+| `crates/kestrike-tools/src/tools/measure_composed/tape.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/tape.rs` | The two words of a composed tape's open section, in the row form `[offset,"<word>",key,class,version]`: `invalidate` at version 1 and `replace` at version 2 or above, where the tool writes a replace of the row at index `i` at version `i + 2`. `write` of the tool's module writes them in place of gets of loaded keys, and `Taped::read` of the cell's module takes a row of either word in that written form and hands every other row to the cell's tape reader. The header names the SHA-256 of the whole composed file: the tool writes it, and `of_run` of the cell's `measure.rs` holds a run's tape to it. `the_fixture_workload_s_tape_is_the_cell_s_fixture_tape_byte_for_byte` of the tool's `tape_tests.rs` writes `fixtures/tape.jsonl` of the cell's module from `fixtures/workload.json` at seed 34, and the cell's cases read that tape. |
+| `crates/kestrike-tools/src/tools/measure_composed/third.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/file.rs` | The file `cell-composed` of a composed run, form 1, `FORM` in both: the run line's members `attach_budget_bytes`, `form`, `kind`, `low_units`, `reserve_units`, `retired_units`, `run`, `seed` and `workload_sha256`; a phase line's thirteen members `absent`, `elapsed_us`, `ended`, `evicted`, `history`, `issued`, `maintained`, `open`, `phase`, `refused`, `restarted`, `rows` and `writes_failed`; a mutation's row `[intended_us,start_us,end_us,"<word>",key,bytes,"<outcome>"]`; and the last line of a published file, `{"composed_sha256":"<hex>","samples_sha256":"<hex>"}`, the SHA-256 of the bytes ahead of that line and of the run's `cell-samples`. `seal` of the cell's module writes that line, the case `the_digest_line_names_the_bytes_ahead_of_it_and_the_samples_as_the_sealed_golden_file_holds_them` holds it to `fixtures/composed-sealed.jsonl`, and the tool's `command_tests.rs` judges that file. `Lines` of the cell's module writes the file and `Composed::read` of the tool's module reads it. `the_fixture_s_run_writes_the_samples_and_the_composed_text_of_the_golden_files` of the cell's `run_tests.rs` holds a simulated run to `fixtures/composed.jsonl` and `fixtures/samples.jsonl` byte for byte in the head's tree, and to the run line and five phase lines in the start form's tree, and the cases of the tool's `command_tests.rs` judge those two files. |
 | `crates/kestrike-tools/src/tools/measure_judge.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/io2/characterize.rs` | Four refusals that `fio-run` makes before it starts fio, which the characterization of the kind `io2` makes ahead of its state directory's creation, since it reads each exit of `fio-run` other than 0 as a writer whose end is not proven and keeps its mark of an unproven stop. The three of fio's path and of the mount list, which `fio_named` of the second file makes, it makes once more through `fio_of`, behind that directory's making and ahead of its read of fio's program. A `--fio` whose resolution meets an entry on a mount of type proc of `/proc/self/mountinfo`: `guarded` of the Rust module refuses it by `walked` over the devices of `mount_devices`, and `fio_named` of the second file refuses `KESTRIKE_CELL_FIO` by `through_procfs` over the devices of `procfs_devices`. A mount list that cannot be read: `mounted_procfs` of the Rust module refuses where it cannot open the list, and `fio_listed` of the second file, which `fio_named` hands its read of the list, refuses `KESTRIKE_CELL_FIO` for a read that fails. A mount list of more than 1 MiB, and one that is no regular file: `listed` of the Rust module reads the list through `input::bounded` at `MOUNTS_MAX_BYTES` and refuses a longer one, and `fio_named_by` of the second file reads the list through the cell's `regular`, a reader of regular files with no link followed at the name and the same bound of 1 MiB, by the length the file states at its open and by the bytes the read returns, so `fio_listed` refuses `KESTRIKE_CELL_FIO` for a longer list and for an entry of another type. The Rust module also refuses a list it reads from a file off the procfs at `/proc`, a list of another form than the kernel writes and an entry on a device that no row names, and the second file reads on at all three. A workload whose `rates.miss_share` is 0: `fit` of `crates/kestrike-tools/src/measure/fio.rs`, which `fitted` of the Rust module reaches through `job_file`, refuses a share whose numerator is 0, and `misses_admitted` of the second file refuses a share whose digits are all zeros. No test holds the pair: the cases of `crates/kestrike/src/storage/device/spdk/hardware_tests/io2/characterize_tests.rs` hold the second file's side alone. |
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike-tools/src/measure/fio.rs` | The seconds of a workload's timed sections: `timed_s` of `crates/kestrike-tools/src/tools/measure_raw/run.rs` gives three of `durations.steady_s` and two of `durations.saturation_s`, the `runtime=` values of the job file that `jobs` of the measure module prints, each section behind a stonewall. `the_timed_seconds_are_the_runtimes_of_the_job_file` of `crates/kestrike-tools/src/tools/measure_raw/run_tests.rs` sums the `runtime=` lines of `fio::job_file` for the golden workload. The prefill, the job file's first section, writes the span in blocks of 1 MiB and holds no `runtime=`: `prefill_s` of the tool's `run.rs` counts it by the span, one second for each 4 GiB, rounded up, and `the_prefill_s_seconds_are_one_for_each_four_gib_of_the_span_rounded_up` of the same case file reads that section of `fio::job_file` for the golden workload. |
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike-tools/src/measure/fio.rs` | The fio release the raw judge takes, `fio-3.32`: `RELEASE` in both. `judged` of the measure module holds the `fio version` member of fio's output to it, behind fio's run, and `taken` of `crates/kestrike-tools/src/tools/measure_raw/run.rs` holds the one line the fio program writes for `--version` to it, ahead of fio's writes. `the_release_the_command_takes_is_the_one_the_judge_takes` of `crates/kestrike-tools/src/tools/measure_raw/run_tests.rs` gives the judge an output that states another release and reads the judge's refusal, which names the judge's release, and gives it an output that states the tool's release, which the judge reads past. |
@@ -2149,7 +2218,8 @@ it and, for a relative path, the working directory.
 bash scripts/tool.sh no-python (--staged | --pushed | --commit COMMIT [--since BASE])
 ```
 
-No tree that an entry below reads holds Python. One function, `judged` of
+No tree that an entry below judges holds Python; under `--since`, a first parent that the range does
+not hold is read for the comparison alone and gets no verdict. One function, `judged` of
 `crates/kestrike-tools/src/tools/no_python/tree.rs`, reads one tree and returns its faults. The
 hooks, the build script and a bare `--commit` call it. With `--since`, the tool reads each commit's
 tree by the same rule and compares the commit's port list and shell files with its first parent's.
@@ -2174,7 +2244,13 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   named alone or by a path, which may open with `::`, with a type in angle brackets, as
   `<Runner as Tool>::PROGRAM`, or in a macro's text with `$crate`, and hold a generic list behind
   any word; `<Command>::new` is read as the plain form, and so is a generic list behind `new` in
-  which each `<` opens a list and each `>` closes one.
+  which each `<` opens a list and each `>` closes one. A generic list behind `new` runs to the
+  `>` that closes it: a `>` of an arrow or inside parentheses, brackets or braces closes nothing.
+  A macro's repetition whose separator holds an angle bracket, as `>`, `<` and `=>` do, can be the
+  exception: where the separator stands in the list itself, inside no parentheses, brackets or
+  braces, the reader may not find the end of the list, behind `new` or in an
+  argument's path, and such a start then passes; where a bracketed group of the list holds the
+  repetition, as a macro's call does, the reading passes over it and the start is read.
   The second is the value of a constant or
   static: a string literal that spells an absolute path whose last part is the name. The third is a
   string literal that spells a script's text, its first line opening with `#!` and a word, in which
@@ -2210,26 +2286,53 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   `exec` of the bare name in a script's text, which the `PATH` resolves, a script's text with no
   `#!` line, a line of a script's text that the shell itself joins with the next, the code of a
   doctest, which stands in a comment, a start by `Command::new` with its literal in parentheses, and
-  a start through an alias of `Command`. Two texts are refused though they may start nothing: an
-  `exec` of such a path in a comment of a script's text, and a start by a constant where another
-  constant of the source under the same name holds the interpreter's name. A start by a
+  a start through an alias of `Command`. Among the texts that are refused though they may start
+  nothing are: an `exec` of such a path in a comment of a script's text; a word behind an `exec`
+  that is such a path by one of its two readings alone, as `exec '/usr/bin/python3'x`; a start by
+  a constant where another constant of the source under the same name holds the interpreter's
+  name; a call behind the `>` at which the count of `<` and `>` alone ends a generic list behind
+  `new`, as `Command::new::<{ a > ("python3") }>(x);` holds one inside the list's braces; and a
+  start whose argument's path ends, where each `>` is taken for the end of a list, at a name that
+  holds the interpreter's, as `Command::new(Wrap::<{ a > ::PROGRAM) }>::OTHER)`. A start by a
   constant, named alone or by a path, is refused where any constant or static of the source
   under that name holds the interpreter's name, whatever path names it: module paths do not tell
   two constants apart. A name that a `use` renames with `as` counts as the name it was brought
   from, so a start by the new name is refused where a constant of the source under the old name
-  holds the interpreter's name. A name spelled with a byte above 127 counts as any name, since
+  holds the interpreter's name. A `use` in a macro's text is read through a repetition in its
+  path, `$(..)` with a separator of one piece that is no bracket, of `::` or none, and its mark,
+  and a rename behind it or inside it counts as any other where the source spells the name it
+  brings. Behind a repetition's mark and as its first piece, `as` renames each spelled word that
+  may end the path there, the words ahead of a repetition that may stand no time among them. A
+  `$(` of another form, a separator of two other pieces as `=>` among them, ends the `use`. No
+  macro is expanded. A name spelled with a byte above 127 counts as any name, since
   the compiler compares names in their composed form and the reader holds no table of it. So a
   path to another module's constant of the same name,
   `Command::new(vcs::PROGRAM)` beside another module's `PROGRAM = "python3"`, is refused though
   it starts nothing, as a bare name, `Self`, `crate` and a type's word are. The remedy is to
-  rename one of the two constants and its uses or, where a trait fixes the name, to move one
+  give the two constants distinct names in ASCII, with their uses, or, where a trait fixes the name, to move the
+  constant that holds the interpreter's name, or the other one with each start that names it,
   into another source. A harmless constant that stores the interpreter's bare name as data is
   no fault of a source: the remedy is for the collision of two names alone. A start inside a
   macro's call is read as the pieces the source holds, and the reader expands no macro.
+  A start with an empty generic list directly behind `Command` passes, in any spelling, as
+  `Command::<>::new`, `<Command<>>::new` and `<Command::<>>::new`. So can a start behind a
+  generic list, of `new` or of an argument's path, that holds a macro's repetition whose separator
+  holds an angle bracket and stands inside no parentheses, brackets or braces of the list, as
+  `Command::new::<$($t)>+>` does, and a start that holds a repetition
+  itself, in its receiver, around the list behind `new` or in its argument's path; a repetition
+  that ends ahead of the word `Command`, or that stands inside a group in angle brackets of the
+  argument's path, hides nothing. A separator that holds `>` or `<` can hide a list's end, as `>`,
+  `<` and `=>` do. A repetition separated by the arrow
+  `->` is read, since the arrow's `>` closes nothing, and its start is refused. The three forms
+  of a repetition in the start itself are: in the argument's path,
+  `Command::new($($module::PROGRAM)::+)`; in the receiver,
+  `$($module::Command)::+::new("python3")`; and around the list behind `new`,
+  `Command::new$(::<$t>)?("python3")`.
   The tree holds no such start: the tool `measurement-frame` refuses an anchor whose
-  path ends in `.py` with
+  symbol is a declaration or an enum variant and whose path ends in `.py` with
   `source <path> is a Python file, and this check reads Rust sources alone`, and starts nothing
-  to read one;
+  to read one: judging an anchor can start the build of the source lister, the lister itself and
+  Git's listing of the tracked files, and no interpreter;
 - a start of Python in a file outside the classes above, as a source in another language than Rust;
 - a new helper written in shell that starts no Python, at the hooks and in the build: the rule on a
   tree fails no file for being a shell file, and
@@ -2275,7 +2378,9 @@ readings of the checkout's list to the same rows.
 
 The hosted step runs on a pull request of this repository, on a push to `main`, on the workflow's
 schedule and on a manual start, and reads the head each time. With `--since` it reads a range as
-well: each commit on the head's first-parent chain that the base does not reach. On a pull request
+well: each commit on the head's first-parent chain that the base does not reach. Where the base
+reaches the head, the range holds no commit, and the tool judges the head's own tree alone, with no
+comparison. On a pull request
 that is the test merge, read against the base branch's tip, and on a push to `main` it is each commit
 the push adds to `main`'s first-parent chain, after the push. Each commit of the range is held to the
 rule by its own tree, so a Python file that one commit of a push adds and a later one deletes fails
@@ -2287,7 +2392,10 @@ fault `the commit adds a shell file`. A shell file is an entry whose path ends i
 file whose first line opens with `#!` and a word that does not open with `[` and holds a piece that
 ends in `sh`, the line behind `#!` cut at white space, `/`, `=` and quote marks. A commit whose first
 parent holds no port list, as the commit that brought the rule, is held to no list but its own, and a
-commit with no parent is read by its tree alone. A first parent that the range does not hold is
+commit whose stored header names no parent is read by its tree alone. A first parent outside the judged range that holds
+a directory at the port list's path counts as a parent with no port list for the comparison of rows.
+A link or a submodule's entry there gives no verdict, and every judged tree still needs a regular
+file of its own at that path. A first parent that the range does not hold is
 read for that comparison alone: its port list, and at each path that is a shell file in the commit
 whether the parent holds a shell file. Git is asked for the port list and for the files at those
 paths alone, and a path that ends in `.sh` tells a shell file with no byte of it read. No Rust
@@ -2340,13 +2448,28 @@ each with its path and its line, and a tree whose findings take more has no verd
 lines of one run, of every tree it reads, are charged against 134,217,728 bytes too, each with its
 bytes as written and a fixed charge for its record, and in the tool's run with the words that name
 its tree, and a run whose charges take more has no verdict.
+The lists read from a port list are charged against 134,217,728 bytes for each tree that is judged:
+the rows of its list, the view and the count that its verdict makes of them and, under `--since`,
+the rows of its first parent's list and the count made of them. A tree whose lists take more, or
+for which the memory is refused, has no verdict in one line.
 The pieces that the rule cuts one Rust source into and the lists that its reader makes of them are
 held to 134,217,728 bytes together. The bytes counted are the room the reader asks for them ahead
 of each growth, not the bytes they fill, so a source whose pieces and lists would fit in less can
 pass the limit; a source whose request passes it, and one for which the memory is refused, has no
-verdict in one line that names it. A fault shows its path and its line within 4,096 bytes each,
+verdict in one line that names it.
+The lists that the reader makes of a source's pieces are charged to the same room, among them one
+name for each rename it follows, the words that may end the path of a `use` with a repetition and,
+for a source with a start, or a `$(` of a `use`, that asks where a group ends, two indexes for each
+piece, and one more where a `>` stands directly behind a start's `Command` ahead of a list that the
+two readings end apart.
+A fault shows its path and its line within 4,096 bytes each,
 counted as the fault writes them, and a gained row of the range check shows its path and its line
-the same way. The bound counts neither the sentence nor the count behind a cut, which gives the
+the same way.
+Three refusals that name a path of the tree show it within 4,096 bytes the same way, counted ahead
+of the tool's escape of the whole line: of a record that repeats a path or breaks Git's order, of a
+file or a first line larger than the bound on one file, and of a Rust source whose pieces and lists
+pass their room.
+The bound counts neither the sentence nor the count behind a cut, which gives the
 bytes of the path or of the line that the fault leaves out.
 
 Every entry starts Git with `-c core.useReplaceRefs=false` ahead of the subcommand and with
@@ -2379,9 +2502,9 @@ index is outside every entry until `git add` stages it.
 
 | Exit | Meaning | Output |
 | --- | --- | --- |
-| 0 | Every tree read passes | One line on standard output for each tree: `no-python: TREE: the tree holds no Python`, where `TREE` is `the index` or the commit's full id |
+| 0 | Every tree judged passes; a first parent that is read for the comparison alone is no such tree | One line on standard output for each tree judged: `no-python: TREE: the tree holds no Python`, where `TREE` is `the index` or the full id the entry judged by, a commit's but for a pushed annotated tag, whose own id it is |
 | 1 | A tree holds a fault | One line on standard error for each fault, by path: `no-python: TREE: PATH: FAULT`. A control character of a path or a line is written as its escape |
-| 2 | A tree has no verdict: Git does not start, fails, gives no sign for 120 seconds or reports an error line with a successful exit, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, a listing repeats a path, breaks Git's order or holds ids of another length than the commit's id, the tree's port list has another form than the rule reads, the rule would hold more than 134,217,728 bytes of one file, of the tree's findings, of the pieces and lists of one Rust source or of the run's fault lines, or the file does not fit in memory, `COMMIT` or `BASE` names no single commit, a ref line does not end in a local id, a remote ref name and a remote id of the local id's length, or, on Linux, SIGCHLD is ignored | One line on standard error |
+| 2 | A tree has no verdict: Git does not start, fails, gives no sign for 120 seconds or reports an error line with a successful exit, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, a listing repeats a path, breaks Git's order or holds ids of another length than the commit's id, the tree's port list has another form than the rule reads, the rule would hold more than 134,217,728 bytes of one file, of the tree's findings, of the pieces and lists of one Rust source, of the lists read from port lists for one tree or of the run's fault lines, or the file does not fit in memory, `COMMIT` or `BASE` names no single commit, a ref line does not end in a local id, a remote ref name and a remote id of the local id's length, or, on Linux, SIGCHLD is ignored. A commit of the range to which Git gives no parent is held to its stored header: where the header names a parent, as at the boundary of a shallow history, or is not whole, the range has no verdict in one line that names the commit. Where the base's history is cut and the range's oldest commit does not descend from each commit at the cut, the range has no verdict in one line that asks for the base's history. Fetch the history below the commit or the base and run again. A shallow history that is cut below the range and its base keeps its verdict. Where Git's reply to the question of a shallow repository is neither `true` nor `false`, the range has no verdict either | One line on standard error |
 | 2 | The command line is refused | The usage line and the refusal on standard error |
 | 120 | A write to standard output or standard error fails | What reached the stream |
 
@@ -2394,13 +2517,21 @@ Python file that a later one deletes, on a commit that adds a starting line toge
 row, and on a commit that adds a shell file with no Python. The cases `no_python::readers` hold
 the build script to the index of each build, the listings to Git's order, the ref lines to Git's
 fields and the repository's id length, the reads to the bound on one file, and each Git child to
-its limit and to no fetch. The cases `no_python::rule` hold the class on Rust sources to nine forms
+its limit and to no fetch. Two more of them hold the range check and the reader's limit through
+the tool:
+`a_file_of_a_first_parent_that_the_comparison_does_not_read_keeps_no_commit_from_its_verdict`
+holds that a file of a first parent which the comparison does not read keeps no commit of the
+range from its verdict, and
+`a_dense_rust_source_whose_lists_pass_the_limit_has_no_verdict_in_one_line` holds the tool to no
+verdict, in one line that names the source, for a Rust source whose lists pass the limit. The cases
+`no_python::rule` hold the class on Rust sources to nine forms
 that stood in the tools crate before the class, each as it was written, to the two forms of a name
 looked up at run time, which it passes, to a stand-in planted on a scratch path and to words that
 start nothing, and hold its reader to sources worked by hand. They hold the lookup of a constant to
 a name of the source, whatever path names it, with the remedy of a rename, to a name that a `use`
 renames, to a whole qualified path and to a name spelled above byte 127, and hold the reader's
-lists, the fault lines of a run, a fault's path and a gained row's path to their bounds. The cases
+lists, the fault lines of a run, a fault's path and a gained row's path to their bounds. A case of
+`no_python::readers` holds the fault lines of a range to one room across its commits. The cases
 `no_python::entries` hold a gained row's line to its bound and the range check to a first parent
 whose Rust source passes a limit of the reader.
 
@@ -2703,7 +2834,7 @@ The tool `fis-controller` and its cases name Python in these places:
   controller.
 - The three process cases of `crates/kestrike-tools/tests/fis_controller/judged.rs` put a stand-in
   named `python3`, which logs its start and ends with status 1, ahead of the controller's `PATH` and
-  hold that no step starts it. Two also
+  hold by its log that no step of the episode called that stand-in through the given `PATH`. Two also
   grade an episode through `readiness::fis_episode` and `readiness::fis_grade` with the same
   `registry_rows`.
 - The supervisor's vectors for the lane: `argv` in `crates/campaign-supervisor/src/hardware/controller.rs`
@@ -2750,18 +2881,20 @@ in the hold of the directory a nonempty `PEAK_RSS_HOLD` names, waits for it, and
 `ru_maxrss` of the runner's `wait4`: the largest resident set among BINARY and the descendants it waited
 for, so a compiler that a test case starts and waits for reads there. `run` also makes a directory of
 mode 0700 under a fresh name in the temporary directory, `TMPDIR` where it is set and not empty and
-`/tmp` otherwise, taken as an absolute path, and an empty file `own` of mode 0600 in it. It sets both
+`/tmp` otherwise, resolved to its canonical path, so that the path names one directory in the runner and in
+BINARY whatever BINARY's working directory, and an empty file `own` of mode 0600 in it. It sets both
 modes through the made entries, so the caller's umask narrows neither. It gives BINARY the file's path
 in `PEAK_RSS_OWN` and the runner's process ID in `PEAK_RSS_RUNNER`, in place of the values an outer
 runner gave. A BINARY that
 writes its own peak there, as 1 to 19 decimal digits of KiB and a line feed, gets a row of four fields,
-`<basename>\t<exit N | signal N>\t<peak KiB>\t<own peak KiB>`. The test executables of the `kestrike`
+`<basename>\t<exit N>\t<peak KiB>\t<own peak KiB>`. The test executables of the `kestrike`
 crate write it from an exit handler, as the `ru_maxrss` of `getrusage(RUSAGE_SELF)`, which counts no
 child, where the runner is their parent (`crates/kestrike/src/own_peak.rs`); a child that inherits the
 two variables has another parent and writes nothing. The figure is the process's own statement of its
 high-water mark when the handler runs: memory it takes behind the handler shows in the first figure
-alone, and the runner holds no second reading of the process without its children. A BINARY that ends
-without running its exit handlers or that carries no such handler leaves the file empty and gets a row
+alone, and the runner holds no second reading of the process without its children. A BINARY that
+writes nothing there, as one that ends ahead of its exit handlers or that carries no writer does, leaves
+the file empty and gets a row
 of three fields, and a BINARY that a signal ends gets a row of three fields whatever the file holds.
 `run` reads the file through the descriptor it made it with and removes the file and the directory;
 content of another form, or a figure above the wait's, gives a row of three fields behind one line on
@@ -2778,7 +2911,8 @@ expression of the subset `crates/kestrike-tools/src/peak_rss/pattern.rs` compile
 BOUND_MIB, 1 above it or on a record it refuses, 2 for a NAME outside that subset and 120 where it cannot
 write the verdict line. `check` reads rows of three fields alone and refuses a record that holds a row of
 four, so it judges the records of the build steps, whose Cargo leaves no own peak. `own` reads rows of
-either form, refuses a row whose own peak is above its third field, and judges the rows NAME matches:
+either form, refuses a row whose own peak is above its third field or stands beside a signal's end, and
+judges the rows NAME matches:
 it exits 1 where one of them holds no own peak, and names that row; otherwise it holds the greatest own
 peak to BOUND_MIB and the greatest third field, the tree's largest process, to TREE_BOUND_MIB, prints
 both figures with their bounds on one line, and exits 0 where both stand within and 1 where either is
@@ -3302,7 +3436,7 @@ export attribute off `SHELLOPTS` and `BASHOPTS` (`export -n`), so a Bash that th
 no option from the script's `SHELLOPTS` or `BASHOPTS`: under an exported `SHELLOPTS` that held `monitor`, each batch's
 shell started with job control on and put its worker in a process group apart from the pool's, which
 the script's signal to the pool's group did not reach. The script turns job control off at
-its entry (`set +m`), so the supervisor stays in the script's process group, also where Bash started
+its entry (`builtin set +m`), so the supervisor stays in the script's process group, also where Bash started
 the script with `monitor` set (`bash -m`, or an exported `SHELLOPTS` that holds it), and
 starts the launcher of `reach-measure` at the head of a session and process group of its own. That
 session has no controlling terminal, so a write of the start to a terminal with `stty tostop` set gets
@@ -3325,7 +3459,12 @@ the tool. The
 tool checks that both descriptors are pipe ends of the right side, refuses an `O_PATH` descriptor and
 the two ends of one pipe with exit 2, takes the two descriptors once in a process and only where its
 words are the words behind `TOP reach-measure hold` on its own process's command line, with exit 2
-else, so an in-process call closes no descriptor of its caller, marks them close-on-exec, starts its command as its child with
+else, so a call in a process with another command line closes no descriptor of its caller. The entry
+is a safe function that adopts the status end on that evidence, so its caller passes it sole
+ownership of that descriptor. `main` of the tools binary is the one caller that meets the condition:
+it passes the words of its own command line, and the process inherited the descriptors they name. A
+process with a hold's command line that owns those two numbers itself would have its status end
+closed by a call of the entry; no code of the repository is such a caller. The tool marks the two descriptors close-on-exec, starts its command as its child with
 the tool's standard streams on a thread of its own and holds the child by a process descriptor from
 the start's return to its reap. That thread lives until the reap, since the kernel sends a child the
 parent-death signal it asked for when the thread that forked it ends. The tool keeps SIGHUP, SIGINT and SIGTERM blocked outside its waits,
@@ -3500,8 +3639,8 @@ ahead of it and one that it reads itself as the last line of the status end, and
 code: the tool answers a named stop with 125 or with 128 plus a signal's number. The trap returns to no line of the script, so the
 script keeps no record of a signal. Outside POSIX mode Bash runs a trap inside
 `read`, so the script turns POSIX mode off at its entry
-(`set +o posix`) and ends with 2 where it stays on. The
-script removes a function named `exec` at its entry (`unset -f exec`), so each move and close of a
+(`builtin set +o posix`) and ends with 2 where it stays on. The
+script removes a function named `exec` at its entry (`builtin unset -f exec`), so each move and close of a
 descriptor is the builtin's. At its entry the script also unsets 42 names: the 41 it assigns
 behind that point and `holder_PID`, which Bash assigns at each `coproc holder`.
 Among them are `status` and `line`,

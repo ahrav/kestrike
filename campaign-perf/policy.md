@@ -353,7 +353,9 @@ holds.
   while a run directory under `CAMPAIGN_PERF_STATE_ROOT` holds such a mark of the current
   boot, or of no boot. A run killed between its bind and the cell's mark, or between its
   release's restore and the removal of its bind record, leaves the record `mappings` in
-  its state directory or in its handoff `cell-release/`: `check verify` and the driver
+  its state directory or in its handoff `cell-release/`, or leaves it in its state
+  directory as `cell-discard`, the name the cell's discard moves the record to ahead of
+  its removal: `check verify` and the driver
   start no measure while a run directory holds such a record of the current boot, or of
   no boot, until the cell's pass that empties that directory or a reboot ends it. Each
   reads a mark or a record through one descriptor opened without blocking and refuses one

@@ -39,7 +39,7 @@ use crate::storage::{
     Refusal, ReservationLimits, ServingAuthority,
 };
 
-const WATCHDOG: Duration = Duration::from_secs(60);
+pub(super) const WATCHDOG: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Unstopped {
@@ -6389,7 +6389,7 @@ fn a_page_the_store_rolls_back_behind_the_vetting_step_s_read_is_a_regression_to
     );
     assert_eq!(
         (tenured.open, tenured.code.as_str()),
-        (Opened::Refused, "Exit::Rerun"),
+        (Opened::Refused, "Exit::Rerun Unactivated"),
         "{tenured:?}"
     );
     let reason = tenured.reason.as_deref().unwrap_or_default();
@@ -7986,7 +7986,7 @@ fn a_fallback_that_unwinds_ahead_of_its_commit_or_after_it_ends_unknown_with_one
             (
                 Opened::Refused,
                 "LoadRefusal::StaleWrite cause=Saved",
-                Some("Exit::Rerun"),
+                Some("Exit::Rerun Unwound"),
                 &Stopped::Clean,
                 1
             ),

@@ -1339,7 +1339,7 @@ fn the_input_reader_refuses_a_state_path_at_inside_or_above_the_fixed_device_dir
 #[test]
 fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_before_any_effect() {
     use std::io::{Read, Write};
-    use std::os::fd::AsRawFd;
+    use std::os::fd::{AsRawFd, IntoRawFd};
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
     let form = Some("KESTRIKE_CELL_STEP".to_owned());
@@ -1407,18 +1407,21 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
     }));
     assert_eq!(refusal(&whole, &[("STEP", &pair)]), one);
     assert_eq!(status(), before);
-    // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
-    let closing = unsafe { libc::fcntl(release.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
-    assert_eq!(closing, 0);
+    for number in [go.as_raw_fd(), release.as_raw_fd()] {
+        // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
+        let closing = unsafe { libc::fcntl(number, libc::F_SETFD, libc::FD_CLOEXEC) };
+        assert_eq!(closing, 0);
+    }
     assert!(!scratch.path().join("state").exists());
 
-    let numbers = [go.as_raw_fd(), ready.as_raw_fd()];
     let mut changed = whole.clone();
-    changed.insert(
-        "KESTRIKE_CELL_STEP".to_owned(),
-        format!("{go_fd},{ready_fd}"),
-    );
     for _ in 0..2 {
+        let numbers = [
+            go.try_clone().unwrap().into_raw_fd(),
+            ready.try_clone().unwrap().into_raw_fd(),
+        ];
+        let handed = format!("{},{}", numbers[0], numbers[1]);
+        changed.insert("KESTRIKE_CELL_STEP".to_owned(), handed);
         for number in numbers {
             // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
             assert_eq!(unsafe { libc::fcntl(number, libc::F_SETFD, 0) }, 0);
@@ -1429,7 +1432,7 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
         assert!(checked.step.is_some());
         for (number, on_pipe) in numbers.into_iter().zip([held_on(&go), held_on(&ready)]) {
             assert_eq!(on_pipe.len(), 3, "{on_pipe:?}");
-            assert!(on_pipe.contains(&number), "{number} {on_pipe:?}");
+            assert!(!on_pipe.contains(&number), "{number} {on_pipe:?}");
             for fd in on_pipe {
                 // SAFETY: `F_GETFD` takes only the descriptor and command arguments.
                 let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };

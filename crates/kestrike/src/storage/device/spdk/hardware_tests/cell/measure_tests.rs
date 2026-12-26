@@ -1876,6 +1876,7 @@ fn a_refused_input_is_named_before_any_effect() {
         "cell-measures",
         "mappings",
         "cell-release",
+        "cell-discard",
     ] {
         let inside = state.join(own);
         let inside = inside.to_str().unwrap();

@@ -6,7 +6,7 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::binding::{Host, OwnerLock, Record};
+use super::binding::{Check, Host, OwnerLock, Record};
 use super::commands_tests::listed as entries;
 use super::device::state_of;
 use super::inputs::{Inputs, USAGE};
@@ -2110,13 +2110,28 @@ fn a_stale_mappings_file_is_discarded_and_every_other_step_leaves_the_file() {
     let lock =
         freed(|| OwnerLock::acquire(scratch.path()).map_err(|_| "the owner lock".to_owned()));
     let lock = lock.unwrap();
+    let (stale, _) = mappings.standing(Check::Current).unwrap();
+    let stale = Some(&stale);
     for step in [Binding::Bind, Binding::Reuse, Binding::Refuse] {
-        assert_eq!(cleared(step, &lock), Ok(()));
+        assert_eq!(cleared(step, &lock, stale), Ok(()));
         assert!(path.exists(), "{step:?}");
     }
-    assert_eq!(cleared(Binding::RemoveThenBind, &lock), Ok(()));
-    assert!(!path.exists());
-    assert!(cleared(Binding::RemoveThenBind, &lock).is_err());
+    let standing = std::fs::read(&path).unwrap();
+    let other = mappings.swapped("vol0123456789abcdef1", "0000:00:1e.0");
+    let (other, _) = other.standing(Check::Current).unwrap();
+    let replaced = Err("the mappings file: mappings-replaced".to_owned());
+    assert_eq!(
+        cleared(Binding::RemoveThenBind, &lock, Some(&other)),
+        replaced
+    );
+    let unread = Err("the mappings file: no record was read".to_owned());
+    assert_eq!(cleared(Binding::RemoveThenBind, &lock, None), unread);
+    assert_eq!(std::fs::read(&path).ok(), Some(standing));
+    assert_eq!(cleared(Binding::RemoveThenBind, &lock, stale), Ok(()));
+    assert_eq!(entries(scratch.path()), ["bind.lock"]);
+    let gone = cleared(Binding::RemoveThenBind, &lock, stale).unwrap_err();
+    let unread = "the mappings file: unread, Io(";
+    assert!(gone.starts_with(unread), "{gone}");
 }
 
 #[test]
@@ -2134,7 +2149,11 @@ fn a_stale_mappings_file_is_discarded_in_the_locked_directory_behind_a_re_pointe
     std::fs::create_dir(&state).unwrap();
     Record::sample().write(&scratch.held_at(&state));
     let stand_in = std::fs::read(super::binding::mappings_path(&state)).unwrap();
-    assert_eq!(cleared(Binding::RemoveThenBind, &lock), Ok(()));
+    let (stale, _) = Record::sample().standing(Check::Current).unwrap();
+    assert_eq!(
+        cleared(Binding::RemoveThenBind, &lock, Some(&stale)),
+        Ok(())
+    );
     assert!(!super::binding::mappings_path(&aside).exists());
     assert_eq!(
         std::fs::read(super::binding::mappings_path(&state)).ok(),
@@ -5027,7 +5046,7 @@ fn a_stale_record_whose_removal_fails_to_sync_reads_as_no_bind_standing() {
             .err()
             .map(|(why, standing)| (why, standing == Standing::None));
         let eio = std::io::Error::from_raw_os_error(libc::EIO).kind();
-        let unsynced = (format!("mappings: {eio:?}"), true);
+        let unsynced = (format!("the mappings file: {eio:?}"), true);
         let driver = ("wc-manifest: Wc(Kernel)".to_owned(), true);
         match at_state {
             true => assert_eq!(why, Some(unsynced), "the state directory's sync fails"),

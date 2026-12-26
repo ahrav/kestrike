@@ -354,6 +354,12 @@ fn a_unit_is_a_start_s_own_only_with_its_state_directory_and_ordinal_in_its_envi
         "no state"
     );
     assert!(!own_unit("", state, 3, None), "a unit with no environment");
+    let replaced = Path::new("/var/lib/cell\u{fffd}");
+    let shown = |state: &str| format!("\"KESTRIKE_CELL_STATE={state}\" KESTRIKE_CELL_ORDINAL=3\n");
+    let outside = own_unit(&shown("/var/lib/cell\\377"), replaced, 3, None);
+    assert!(!outside, "a byte outside UTF-8 is no replacement character");
+    let literal = own_unit(&shown("/var/lib/cell\u{fffd}"), replaced, 3, None);
+    assert!(literal, "a shown replacement character is the path's own");
     let quoted = "KESTRIKE_CELL_STATE=/var/lib/other \
                   \"KESTRIKE_CELL_WORKLOAD=/w/a KESTRIKE_CELL_STATE=/var/lib/cell KESTRIKE_CELL_ORDINAL=3 b\" \
                   KESTRIKE_CELL_ORDINAL=4\n";
@@ -2776,9 +2782,9 @@ impl Watched for Watch {
         }
     }
 
-    fn wait(&mut self) -> std::io::Result<ExitStatus> {
+    fn wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
         self.ran.push("wait");
-        Ok(ExitStatus::from_raw(9))
+        Ok(Some(ExitStatus::from_raw(9)))
     }
 }
 
@@ -3182,10 +3188,48 @@ fn a_unit_is_launched_over_a_state_directory_only_where_one_entry_states_its_dev
             format!("\"{name}=64768:77"),
             "a quote that never closes",
         ),
+        (
+            "each lettered escape",
+            format!("\"{name}=\\a\\b\\t\\n\\v\\f\\r\""),
+            "directory, \"\\u{7}\\u{8}\\t\\n\\u{b}\\u{c}\\r\"",
+        ),
+        (
+            "each escaped printable byte",
+            format!("\"{name}=\\\\\\\"\\`\\$\""),
+            "directory, \"\\\\\\\"`$\"",
+        ),
+        (
+            "the octal escapes at their bounds",
+            format!("\"{name}=\\033\\037\\177\""),
+            "directory, \"\\u{1b}\\u{1f}\\u{7f}\"",
+        ),
+        (
+            "an octal escape of a byte outside UTF-8",
+            format!("\"{name}=64768:7\\3777\""),
+            "directory, \"64768:7\u{fffd}7\"",
+        ),
     ];
+    let shown = format!("\"{name}=64768:7\\0017\"");
+    for held in [(64_768, 70_017), held] {
+        let refused = stated_over(&shown, held).expect_err("an octal escape of a control byte");
+        let another = format!("its {name} names another state directory, \"64768:7\\u{{1}}7\"");
+        assert_eq!(refused, another, "{held:?}");
+    }
     for (what, environment, why) in rows {
         let refused = stated_over(&environment, held).expect_err(what);
         assert!(refused.contains(why), "{what}: {refused}");
+    }
+    let unwritten = [
+        "\\q", "\\'", "\\x01", "\\8", "\\04", "\\048", "\\400", "\\067", "\\012", "\\", "\\e",
+        "\\040", "\\176",
+    ];
+    for escape in unwritten {
+        let environment = format!("\"{name}=64768:7{escape}7\"");
+        let refused = stated_over(&environment, held).expect_err(escape);
+        assert!(
+            refused.contains("an escape systemctl does not write"),
+            "{escape}: {refused}"
+        );
     }
     let quoted = format!("KESTRIKE_CELL_RUN=r\t\"{name}=64768:77\"\n");
     assert_eq!(stated_over(&quoted, held), Ok(()), "a quoted entry");
@@ -3428,7 +3472,8 @@ fn a_unit_gone_behind_its_refused_read_is_no_unit_left_running() {
         &[&[&gone], &[&own]],
         &[(&gone, ""), (&own, &launched_at(STATE))],
     );
-    failing.failing.push(own.clone());
+    let failed = format!("systemctl stop {own}: exit status: 1");
+    failing.stops.push((own.clone(), Err(failed)));
     let refused = failing.ended(&base);
     assert_eq!(
         refused,
@@ -3452,8 +3497,7 @@ const UNSCRIPTED: &str = "the stand-in holds no further listing";
 struct Scripted {
     listings: std::collections::VecDeque<Result<Vec<Live>, String>>,
     launches: Vec<(String, String)>,
-    failing: Vec<String>,
-    absent: Vec<String>,
+    stops: Vec<(String, Result<Stopped, String>)>,
     log: Rc<RefCell<Vec<String>>>,
     listed: Rc<Cell<u64>>,
 }
@@ -3497,14 +3541,8 @@ impl Units for Scripted {
 
     fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
         self.log.borrow_mut().push(format!("stop {unit}"));
-        if self.failing.iter().any(|failing| failing == unit) {
-            return Err(format!("systemctl stop {unit}: exit status: 1"));
-        }
-        match self.absent.iter().position(|absent| absent == unit) {
-            Some(at) => {
-                self.absent.remove(at);
-                Ok(Stopped::Absent)
-            }
+        match self.stops.iter().position(|(stopped, _)| stopped == unit) {
+            Some(at) => self.stops.remove(at).1,
             None => Ok(Stopped::Ended),
         }
     }
@@ -3683,13 +3721,17 @@ fn a_name_whose_stop_answers_not_loaded_is_read_again_at_the_next_listing() {
     let base = base(scratch.path());
     let (named, other) = (unit_name(&base, 1), unit_name(&base, 2));
     let (own, foreign) = (launched_at(STATE), launched_at((STATE.0, STATE.1 + 1)));
-    let ended = |listings: &[&[&String]], launches: &[(&String, &str)]| {
+    let ended_behind = |absent: usize, listings: &[&[&String]], launches: &[(&String, &str)]| {
         let mut units = Scripted::of(listings, launches);
-        units.absent.push(named.clone());
+        let absent = std::iter::repeat_n((named.clone(), Ok(Stopped::Absent)), absent);
+        units.stops.extend(absent);
         let outcome = units.ended(&base);
         let log = units.log.borrow().clone();
+        assert_eq!(units.stops, [], "each scripted answer");
         (outcome, log)
     };
+    let ended =
+        |listings: &[&[&String]], launches: &[(&String, &str)]| ended_behind(1, listings, launches);
     let (list, pause) = ("list".to_owned(), format!("pause {POLL:?}"));
     let (read, stop) = (format!("read {named}"), format!("stop {named}"));
 
@@ -3714,6 +3756,12 @@ fn a_name_whose_stop_answers_not_loaded_is_read_again_at_the_next_listing() {
     let stopped_twice = [
         &list, &read, &stop, &pause, &list, &read, &stop, &pause, &list,
     ];
+    assert_eq!(log, stopped_twice.map(String::clone), "{what}");
+
+    let launches = [(&named, own.as_str()), (&named, own.as_str())];
+    let (outcome, log) = ended_behind(2, &[&[&named], &[&named], &[]], &launches);
+    let what = "a listed name that answers not loaded twice";
+    assert_eq!(outcome, Ok(false), "{what}");
     assert_eq!(log, stopped_twice.map(String::clone), "{what}");
 
     let (outcome, log) = ended(&[&[&named], &[]], &[(&named, own.as_str())]);

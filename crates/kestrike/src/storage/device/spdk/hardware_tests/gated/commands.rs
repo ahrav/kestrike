@@ -26,6 +26,7 @@ use super::super::cell::measure::{
 use super::super::cell::ops::Op;
 use super::super::cell::owner::{Cpus, OpenRecord, Opened, Refused, Shape};
 use super::super::cell::rules::Composition;
+use super::super::cell::said::Deferred;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::{Systemd, unit_name};
 use super::hold::{self, Arming, Header, WRITES, Writes};
@@ -922,16 +923,24 @@ pub(super) fn holding(
     arming
 }
 
+/// `handed` pairs the shape a tenure runs over with what [`carried`] returned for it: the wide shape, whose width is
+/// the workload's PUT width, beside the pattern. The tenure's sizing, its check of the arena and its endpoint
+/// read the width from the wide shape, and the shape's own concurrency stays the exercise's.
+pub(super) fn handed(shape: &Shape, (pattern, width): (Pattern, u32)) -> (Wide<'_>, Pattern) {
+    (Wide { shape, width }, pattern)
+}
+
 fn tenure(
     exercise: &Exercise,
     (ordinal, lock): (u64, OwnerLock),
     (serial, workload_sha256): (&str, &str),
-    (shape, (pattern, width)): (&Shape, (Pattern, u32)),
+    (shape, carried): (&Shape, (Pattern, u32)),
     binder: &dyn Owner,
     records: &Records<'_>,
     armed: hold::Armed,
 ) -> bool {
-    let shape = &Wide { shape, width };
+    let (wide, pattern) = handed(shape, carried);
+    let shape = &wide;
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let noted = |record: &OpenRecord| open_published(base, ordinal, record, &mut commands::put);
     let hand = Hand {
@@ -1006,7 +1015,7 @@ fn tenure(
         }
     };
     let guard = AbortOnUnwind;
-    let unwound = super::super::cell::said::Deferred::begin();
+    let unwound = Deferred::begin();
     let parting = hand.looked();
     let readying = std::cell::RefCell::new(None);
     let ready_dir = std::cell::RefCell::new(Some(Readying::held(&lock)));

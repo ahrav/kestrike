@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
 use std::io::{PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -17,8 +18,8 @@ use super::ops::Class;
 use super::owner::{CellRig, Cut, Opened, Refused, Shape, Turn};
 use super::owner_tests::{Exchange, Scratch};
 use super::phases::{
-    Bench, FLOOR, PHASES, Peer, Plan, Ran, Runner, Step, Stretch, WATCH, five_phases, gate_turn,
-    gated, packet_bytes,
+    Bench, FLOOR, PHASES, Peer, Plan, Ran, Runner, STEP_HELD, Step, Stretch, WATCH, five_phases,
+    gate_turn, gated, read_whole as read_at_once,
 };
 use super::samples::{FILE_LIMIT, LINE_LIMIT, Samples, row_bytes, unwritten};
 use super::sim::Sim;
@@ -27,7 +28,7 @@ use super::tape::{Header, Tape};
 use super::timed::Sample;
 use super::tools::readable;
 use crate::storage::device::sim::{QuiesceMode, SimControl};
-use crate::storage::os::{LinuxPlatform, OsCode, Platform};
+use crate::storage::os::{LinuxPlatform, Platform};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{BufferArena, Operation, ReadEvent, ServingAuthority, Storage};
@@ -2904,15 +2905,58 @@ fn stepping_refuses_one_pipe_s_two_ends_with_their_status_flags_unchanged_and_a_
     assert_eq!(flags(&looks), before.map(|flags| flags | libc::O_NONBLOCK));
 }
 
+/// A pipe that grows between the reading of its capacity and the read of `go` can hold more than `room` bytes.
 #[test]
-fn the_go_read_buffer_holds_one_page_and_no_less_than_pipe_buf_and_an_unread_page_size_is_refused()
-{
-    let sized = |page| packet_bytes(page).map_err(|error| error.raw_os_error());
-    assert_eq!(libc::PIPE_BUF, 4096);
-    assert_eq!(sized(Ok(4096)), Ok(4096));
-    assert_eq!(sized(Ok(65_536)), Ok(65_536));
-    assert_eq!(sized(Ok(1024)), Ok(4096));
-    assert_eq!(sized(Err(OsCode(libc::EINVAL))), Err(Some(libc::EINVAL)));
+fn a_read_of_go_returns_what_its_room_holds_and_refuses_one_byte_more() {
+    let room = LinuxPlatform.page_size().unwrap();
+    let read_of = |bytes: usize| {
+        let (go, mut release) = std::io::pipe().unwrap();
+        release.write_all(&vec![b'x'; bytes]).unwrap();
+        drop(release);
+        let read = read_at_once(&go, room);
+        read.map(|read| read.len()).map_err(|error| error.kind())
+    };
+    assert_eq!(read_of(0), Ok(0));
+    assert_eq!(read_of(room), Ok(room));
+    let over = Err(std::io::ErrorKind::InvalidData);
+    assert_eq!(read_of(room + 1), over);
+}
+
+fn resized(end: &impl AsRawFd, bytes: usize) {
+    let size = libc::c_int::try_from(bytes).unwrap();
+    // SAFETY: `F_SETPIPE_SZ` takes only the descriptor, command and size arguments, and `end` holds the descriptor open.
+    let set = unsafe { libc::fcntl(end.as_raw_fd(), libc::F_SETPIPE_SZ, size) };
+    assert_eq!(set, size, "{}", std::io::Error::last_os_error());
+}
+
+#[test]
+fn a_wait_takes_a_packet_whole_behind_every_count_of_stream_pages_its_pipe_can_hold() {
+    const SLOTS: usize = 16;
+    let page = LinuxPlatform.page_size().unwrap();
+    for made in [SLOTS, 2] {
+        for ahead in 0..SLOTS - 1 {
+            let (go, mut release) = std::io::pipe().unwrap();
+            let (_word, ready) = std::io::pipe().unwrap();
+            resized(&release, made * page);
+            let mut step = Step::new(stepped(go, ready)).unwrap();
+            resized(&release, SLOTS * page);
+            let stream = "s".repeat(ahead * page + 4);
+            release.write_all(format!("{stream}\n").as_bytes()).unwrap();
+            // SAFETY: `F_SETFL` takes only the descriptor, command and flag arguments, and `release` holds the descriptor open.
+            let set = unsafe { libc::fcntl(release.as_raw_fd(), libc::F_SETFL, libc::O_DIRECT) };
+            assert_eq!(set, 0);
+            let packet = "p".repeat(page - 1);
+            let sent = release.write(format!("{packet}\n").as_bytes());
+            assert_eq!(sent.ok(), Some(page));
+            let mut clock = ticks(1);
+            for word in [&stream, &packet] {
+                let waited = released(&mut step, word, (&mut clock, secs(80)), &mut || {});
+                let read = waited.map_err(|cut| cut.what);
+                let row = format!("made at {made} slots, {ahead} pages ahead: {}", word.len());
+                assert_eq!(read, Ok(()), "{row}");
+            }
+        }
+    }
 }
 
 /// `packet_pipe` returns the read end and the write end of a packet-mode pipe, whose write end holds `O_DIRECT` in its status flags.
@@ -3208,6 +3252,114 @@ fn a_wait_on_an_empty_pipe_turns_until_its_word_arrives_whole_or_in_two_parts() 
             }
         });
         assert_eq!((waited, turns), (Ok(()), 1), "{ahead:?}");
+    }
+}
+
+/// A peer's blocking `splice` holds the kernel lock of its pipe while the socket at the other end of the `splice` makes no progress. Closing `far` ends that wait and the `splice`.
+pub(crate) struct PipeLock {
+    far: Option<UnixStream>,
+    peer: Option<std::thread::JoinHandle<()>>,
+}
+
+impl PipeLock {
+    /// The peer holds `pipe`'s lock while `splice` waits for data from the empty socket.
+    pub(crate) fn on_write(pipe: PipeWriter) -> Self {
+        let (near, far) = UnixStream::pair().unwrap();
+        Self::over(far, near.into(), pipe.into())
+    }
+
+    /// The peer holds `pipe`'s lock while `splice` waits for room in the full socket. The caller leaves a byte in `pipe` for the `splice` to take.
+    pub(crate) fn on_read(pipe: PipeReader) -> Self {
+        let (mut near, far) = UnixStream::pair().unwrap();
+        near.set_nonblocking(true).unwrap();
+        for room in [1 << 16, 1] {
+            while near.write(&vec![0; room]).is_ok() {}
+        }
+        near.set_nonblocking(false).unwrap();
+        Self::over(far, pipe.into(), near.into())
+    }
+
+    fn over(far: UnixStream, from: OwnedFd, to: OwnedFd) -> Self {
+        let (tell, told) = channel();
+        let peer = std::thread::spawn(move || {
+            // SAFETY: `gettid` takes no argument.
+            let _ = tell.send(unsafe { libc::gettid() });
+            let (from, to, none) = (from.as_raw_fd(), to.as_raw_fd(), std::ptr::null_mut());
+            // SAFETY: this closure owns both descriptors, and `splice` accepts a null offset for a pipe or a socket.
+            unsafe { libc::splice(from, none, to, none, 1, 0) };
+        });
+        let tid = told.recv_timeout(HELD).expect("the peer's thread");
+        let lock = Self {
+            far: Some(far),
+            peer: Some(peer),
+        };
+        let until = Instant::now() + HELD;
+        let asleep = || {
+            let stat = std::fs::read_to_string(format!("/proc/self/task/{tid}/stat")).unwrap();
+            stat.rsplit(") ")
+                .next()
+                .is_some_and(|rest| rest.starts_with('S'))
+        };
+        while !asleep() {
+            assert!(Instant::now() < until, "the peer sleeps in its splice");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        lock
+    }
+}
+
+impl Drop for PipeLock {
+    fn drop(&mut self) {
+        drop(self.far.take());
+        let peer = self.peer.take().map(|peer| peer.join());
+        assert!(std::thread::panicking() || peer.is_some_and(|ended| ended.is_ok()));
+    }
+}
+
+#[test]
+fn a_gate_whose_worker_a_peer_holds_in_the_pipe_lock_ends_at_one_watch_with_step_held() {
+    let _quiet = super::binding::spawn_quiet();
+    for on_go in [true, false] {
+        let (go, mut release) = std::io::pipe().unwrap();
+        let (word, mut ready) = std::io::pipe().unwrap();
+        release.write_all(b"lo").unwrap();
+        ready.write_all(b"-").unwrap();
+        let mut step = Step::new(stepped(go, ready)).unwrap();
+        let lock = match on_go {
+            true => PipeLock::on_write(release.try_clone().unwrap()),
+            false => PipeLock::on_read(word.try_clone().unwrap()),
+        };
+        let ended = within(move || {
+            let waited = released(&mut step, "load", (&mut ticks(1), secs(4)), &mut || {});
+            let start = Instant::now();
+            let ended = step.end();
+            let took = start.elapsed();
+            drop(step);
+            let what = |end: Result<(), Cut>| end.map_err(|cut| cut.what);
+            (what(waited), what(ended), took, start.elapsed())
+        });
+        let said = Some(b"-load\n".to_vec());
+        let open = held_on(&word).len();
+        let word = match on_go {
+            true => {
+                assert_eq!(
+                    read_whole(word),
+                    said,
+                    "ready ends while go holds the worker"
+                );
+                None
+            }
+            false => Some(word),
+        };
+        drop(lock);
+        let (waited, ended, took, dropped) = ended.expect("the gate's end ahead of the peer's");
+        assert_eq!(waited, Err("limit".to_owned()), "{on_go}");
+        assert_eq!(ended, Err(STEP_HELD.to_owned()), "{on_go}");
+        assert!(WATCH <= took && dropped < 2 * WATCH, "{took:?} {dropped:?}");
+        assert_eq!(open, if on_go { 1 } else { 3 }, "{on_go}");
+        if let Some(word) = word {
+            assert_eq!(read_whole(word), said, "ready ends behind the peer's read");
+        }
     }
 }
 
@@ -3883,7 +4035,7 @@ fn a_wait_whose_first_reading_fails_or_is_at_the_limit_writes_no_word() {
 const CAPTURE: usize = 4096;
 
 /// `captured` retries interrupted reads and returns the captured bytes at EOF. It returns `None` on overflow, timeout, polling errors, or other read errors. A poll started before the `until` deadline can finish after it.
-fn captured(pipe: &mut PipeReader, until: Instant) -> Option<Vec<u8>> {
+pub(crate) fn captured(pipe: &mut PipeReader, until: Instant) -> Option<Vec<u8>> {
     captured_on(pipe, until, &mut Instant::now, &mut readable)
 }
 
@@ -3917,7 +4069,7 @@ fn read_whole(mut pipe: PipeReader) -> Option<Vec<u8>> {
 const LINE_MOST: usize = 64;
 
 /// `line_of` includes the line feed and leaves subsequent bytes for the next call. At EOF it returns the accumulated text, including an empty string at immediate EOF. It returns `None` if the pre-poll clock reading exceeds `until`, if a poll fails, or if all `LINE_MOST` bytes precede the line feed.
-fn line_of(word: &mut PipeReader, until: Instant) -> Option<String> {
+pub(crate) fn line_of(word: &mut PipeReader, until: Instant) -> Option<String> {
     line_on(word, until, &mut Instant::now, &mut readable)
 }
 
@@ -4195,8 +4347,8 @@ fn released_over(
     let (dir, clock) = (scratch.path(), walled(&now));
     let ran = gated(&mut rig, dir, plan, &tape, clock, Some(&mut step));
     assert_eq!(rig.starts, rig.sim.stops, "every driver started is stopped");
+    let written = read_whole(word).expect("the words' end within the bound, with the step held");
     drop(step);
-    let written = read_whole(word).expect("the words' end within the bound");
     (ran, String::from_utf8(written).unwrap())
 }
 
