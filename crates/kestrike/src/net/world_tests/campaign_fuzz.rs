@@ -194,10 +194,14 @@ fn class_of(
     };
     match (refused, closed.terminal) {
         (Some((_, ChoiceError::Short)), _) => cut_short(name, closed),
-        (Some((defect, _)), _) => Class::Failure {
-            claim: format!("{name}: the chooser refused a decision: {defect:?}"),
-            bundle: closed.sink,
-        },
+        (Some((defect, _)), _) => {
+            let loaded = load(&closed.sink, u64::MAX);
+            let identity = loaded.map(|loaded| identified(&loaded)).unwrap_or_default();
+            Class::Failure {
+                claim: format!("{name}: the chooser refused a decision: {defect:?}{identity}"),
+                bundle: closed.sink,
+            }
+        }
         (_, terminal) if terminal.counts() => credited(name, closed, finished),
         (
             _,

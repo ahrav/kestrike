@@ -1805,7 +1805,8 @@ holds the obligation or the audit class, the site and the digest of the
 rule, so two rules that one scenario breaks are two keys. The claim of an infrastructure
 defect names the run's stop ahead of the identity, and has no identity
 where the run recorded no violation. A violation that its feed's end cut
-names the identity behind its obligation.
+names the identity behind its obligation, and a run whose chooser
+refused a decision for another cause names it behind that refusal.
 
 A panic's message can hold values of its input, so its key holds the
 first line of the message with `#` in place of each value. A value is a

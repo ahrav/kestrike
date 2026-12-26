@@ -432,6 +432,21 @@ fn two_violations_cut_at_the_feed_s_end_have_two_claims() {
 }
 
 #[test]
+fn two_violations_ahead_of_a_refused_decision_have_two_claims() {
+    let end = End::Defect(Defect::Choice(ChoiceError::Identity));
+    let claims = ["corrupted", "misread"].map(|scenario| {
+        let (_, closed) = ran_over(scenario, &input(0, 0)[2..]);
+        let identity = recorded_identity(&closed.sink);
+        let claim = claimed("faulted", end, closed);
+        let named =
+            format!(": the chooser refused a decision: Choice(Identity), identity {identity}");
+        assert!(claim.ends_with(&named), "{claim}");
+        claim
+    });
+    assert_ne!(claims[0], claims[1], "two identities, one claim");
+}
+
+#[test]
 fn two_defects_of_one_scenario_have_two_claims() {
     let end = End::Defect(Defect::Due { now: 1, due: 1 });
     let defect = |scenario: &str| {
