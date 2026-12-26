@@ -84,7 +84,9 @@ The tool holds the bytes of the two records and of one cited file at a time, eac
 134,217,728 bytes. It reads at most one byte more than that bound of a working-tree file, the
 byte that shows a larger file, and it takes a committed
 file's size from Git, refuses a larger file ahead of the read of its bytes, and ends that read
-one byte past the stated size.
+one byte past the stated size. A reading keeps at most 1,048,576 line numbers for all its
+quotations together and at most 16,777,216 bytes of report lines above the count lines, and
+has no verdict past either.
 
 A reading holds for a tree that no other process changes while it runs: the tool reads each
 file once, at its own moment, and takes no lock.
@@ -117,7 +119,9 @@ a file and a directory of one name or holds an entry whose own name has a `/` wi
 directory of the tree at the path ahead of the name's last part, a cited file of the listing
 at whose path Git's look-up finds another object than the listing gives, or none, a Git
 command that fails or answers in another form than the tool reads, a file that cannot be
-read or holds more than 134,217,728 bytes, and on Linux a start of `pinned` with SIGCHLD
+read or holds more than 134,217,728 bytes, quotations that stand on more than 1,048,576 lines
+in all, report lines above the count lines that hold more than 16,777,216 bytes, and on Linux
+a start of `pinned` with SIGCHLD
 ignored or under `SA_NOCLDWAIT`, where a child's exit cannot be read; `moved` starts no
 child. Exit 2 with the usage line and the refusal where the command line is refused. Exit 120
 where a write to a stream fails.

@@ -11,17 +11,25 @@ use std::{
     path::Path,
 };
 
+use super::committed;
 #[cfg(target_os = "linux")]
 use super::in_tree;
-use super::{committed, standing};
 use crate::paths::tests::Scratch;
 #[cfg(target_os = "linux")]
 use crate::tools::no_python::WHOLE;
+
+fn standing(text: &[u8], words: &str) -> Vec<usize> {
+    super::standing(text, words, usize::MAX).expect("the lines fit")
+}
 
 #[test]
 fn words_stand_on_each_line_that_holds_them_whole() {
     let text = b"first line\nthe words here\nagain the words\nthe\nwords\n";
     assert_eq!(standing(text, "the words"), [2, 3]);
+    assert_eq!(super::standing(text, "the words", 2), Some(vec![2, 3]));
+    assert_eq!(super::standing(text, "the words", 1), None);
+    assert_eq!(super::standing(text, "absent", 0), Some(Vec::new()));
+    assert_eq!(super::standing(text, "first line", 0), None);
     assert_eq!(standing(text, "first line"), [1]);
     assert_eq!(standing(text, "the\nwords"), []);
     assert_eq!(standing(text, "absent"), []);

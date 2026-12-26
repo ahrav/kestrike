@@ -4032,6 +4032,8 @@ path is a fault of both readings, the cell word `not stated` aside, which is cou
 form of a record, the report's lines, the exit statuses and what a pass leaves unchecked.
 
 The tool holds the two records and one cited file at a time, each of at most 134,217,728 bytes. A
+reading keeps at most 1,048,576 line numbers for all its quotations together and at most 16,777,216
+bytes of report lines above the count lines, and has no verdict, exit 2, past either. A
 path of the working tree names no file where a part of it reads `.git` in letters of either case
 once its trailing dots are taken off. A reading holds for a tree that no other process changes
 while it runs.

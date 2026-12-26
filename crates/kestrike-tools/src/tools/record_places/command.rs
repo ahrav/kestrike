@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::Stdio;
 
 use super::NAME;
-use super::judge::{Reading, judged};
+use super::judge::{KEPT, Reading, judged};
 use super::top::{ALTERNATES, CEILING, LEVEL, apart, ceiling, unredirected};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Word};
 use crate::git::{caller_environ, git_spawned};
@@ -126,7 +126,7 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
             return refused(&sentence);
         }
     }
-    let verdict = match judged(&start, top, reading, WHOLE) {
+    let verdict = match judged(&start, top, reading, WHOLE, KEPT) {
         Ok(verdict) => verdict,
         Err(sentence) => return refused(&sentence),
     };

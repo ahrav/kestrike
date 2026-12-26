@@ -1,4 +1,5 @@
-//! [`standing`] matches `words` only within individual lines of `text`.
+//! [`standing`] matches `words` within individual lines of `text` and returns `None` if more
+//! than `most` lines match.
 //!
 //! [`in_tree`] and [`committed`] return one file as a [`Body`] of at most `most` bytes.
 //! [`in_tree`] reads up to `most.saturating_add(1)` bytes to detect an oversized file.
@@ -71,12 +72,13 @@ fn position(text: &[u8], needle: &[u8]) -> Option<usize> {
     (!found.is_null()).then(|| found.addr() - text.as_ptr().addr())
 }
 
-/// `standing` returns the 1-based line numbers in `text` that contain `words`. Empty `words`
-/// and `words` that hold a line feed match nothing.
-pub(super) fn standing(text: &[u8], words: &str) -> Vec<usize> {
+/// `standing` returns the 1-based line numbers in `text` that contain `words`, or `None` if
+/// more than `most` lines contain them. Empty `words` and `words` that hold a line feed match
+/// nothing.
+pub(super) fn standing(text: &[u8], words: &str, most: usize) -> Option<Vec<usize>> {
     let needle = words.as_bytes();
     if needle.is_empty() || needle.contains(&b'\n') {
-        return Vec::new();
+        return Some(Vec::new());
     }
     let mut found = Vec::new();
     // `rest` starts at the first byte of line `line`.
@@ -87,6 +89,9 @@ pub(super) fn standing(text: &[u8], words: &str) -> Vec<usize> {
             line += 1;
             ahead = &ahead[feed + 1..];
         }
+        if found.len() == most {
+            return None;
+        }
         found.push(line);
         let Some(feed) = position(behind, b"\n") else {
             break;
@@ -94,7 +99,7 @@ pub(super) fn standing(text: &[u8], words: &str) -> Vec<usize> {
         line += 1;
         rest = &behind[feed + 1..];
     }
-    found
+    Some(found)
 }
 
 /// `commit` succeeds when `id` is the full id of a commit in the object store.
