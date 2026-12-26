@@ -18,15 +18,7 @@ use crate::process::{Environment, exec_last};
 use crate::tools::json_field::document::Stop;
 
 /// The variables `cleared` passes from its own environment to its command.
-pub const KEPT: [&str; 7] = [
-    "PATH",
-    "HOME",
-    "TMPDIR",
-    "PIP_CONFIG_FILE",
-    "CC",
-    "CFLAGS",
-    "LDFLAGS",
-];
+pub const KEPT: [&str; 6] = ["PATH", "HOME", "TMPDIR", "CC", "CFLAGS", "LDFLAGS"];
 
 /// `cleared` returns where the start of `command` fails.
 ///

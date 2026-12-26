@@ -56,6 +56,7 @@ pub enum StateError {
     ),
     /// The reader preserves the watermark when it encounters an unreadable format.
     Unread(UnreadFormat),
+    Entry(String, io::Error),
 }
 
 impl StateError {
@@ -120,6 +121,10 @@ impl fmt::Display for StateError {
             Self::Unread(cause) => write!(
                 f,
                 "the file `{WATERMARK}`: {cause}; run the binary that wrote it; the file stands as it was written"
+            ),
+            Self::Entry(name, error) => write!(
+                f,
+                "the entry `{name}` could not be compared with the input files: {error}"
             ),
         }
     }
@@ -219,14 +224,7 @@ impl LockedState {
         self.identity == directory
     }
 
-    /// Whether `file`, a device and an inode number, is the entry at a name the service writes in the directory:
-    /// the watermark and its staging name, and the two status files with their staged names. Each name is looked
-    /// up through the held descriptor with no link followed, so a link there is an entry of its own.
-    ///
-    /// # Errors
-    ///
-    /// The error of a lookup that fails for another reason than a missing entry.
-    pub(crate) fn writes(&self, file: (u64, u64)) -> io::Result<bool> {
+    pub(crate) fn writes(&self, file: (u64, u64)) -> Result<bool, StateError> {
         let names = [WATERMARK, crate::status::JSON, crate::status::SEALED];
         let staged = [crate::status::JSON, crate::status::SEALED].map(crate::status::staged);
         let staging = format!("{WATERMARK}.tmp");
@@ -235,11 +233,14 @@ impl LockedState {
             .chain([staging.as_str()])
             .chain(staged.iter().map(String::as_str));
         for name in written {
-            match within(&self.state.handle, name).symlink_metadata() {
-                Ok(entry) if (entry.dev(), entry.ino()) == file => return Ok(true),
-                Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
+            let entry = within(&self.state.handle, name);
+            for looked in [entry.symlink_metadata(), entry.metadata()] {
+                match looked {
+                    Ok(found) if (found.dev(), found.ino()) == file => return Ok(true),
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(StateError::Entry(name.to_owned(), error)),
+                }
             }
         }
         Ok(false)
