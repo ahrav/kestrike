@@ -3,10 +3,10 @@
 //! retry in `Received`, which is how a lost PUT RESULT is recovered.
 //!
 //! The scenario drives one upload core over a client namespace with no network: BEGIN, AUTHORITY, PREPARE
-//! and READY, then the one fragment of an 8192-byte object is supplied and a PUT ACK whose receipt index
-//! is the fragment count arrives at `RECEIPT_US`. From there each test plays a list of events, a tick and
-//! a poll at a time or a PUT RESULT at a time, and records what each one showed: the kinds of the frames
-//! the poll staged and the upload's outcome.
+//! and READY, then the one fragment of an 8192-byte object is supplied and handed to a send, and a PUT ACK
+//! whose receipt index is the fragment count arrives at `RECEIPT_US`. From there each test plays a list of
+//! events, a tick and a poll at a time or a PUT RESULT at a time, and records what each one showed: the kinds
+//! of the frames the poll staged and the upload's outcome.
 //!
 //! - The RESULT is lost. The upload stays undecided, stages nothing before `RETRY_US` has passed since
 //!   the receipt, then one PUT PREPARE at each retry interval. A RESULT that then arrives decides it
@@ -76,6 +76,8 @@ enum Seen {
 struct Receipt {
     /// The supply of the object's one fragment.
     supplied: Result<usize, SupplyRefused>,
+    /// The DATA frames a send took behind the supply, which the full receipt answers.
+    sent: usize,
     /// Whether the core took the PUT ACK.
     taken: bool,
     /// The upload's outcome right after the ACK.
@@ -85,9 +87,9 @@ struct Receipt {
 }
 
 impl Receipt {
-    /// A full receipt taken with the fragment supplied, which decides nothing.
+    /// A full receipt taken with the fragment supplied and sent, which decides nothing.
     fn undecided(&self) -> bool {
-        self.supplied == Ok(OBJECT_LEN) && self.taken && self.outcome.is_none()
+        self.supplied == Ok(OBJECT_LEN) && self.sent == 1 && self.taken && self.outcome.is_none()
     }
 }
 
@@ -130,8 +132,8 @@ fn turn(core: &mut UploadCore<'_>, requests: &mut ClientRequests<'_>, now_us: u6
     kinds
 }
 
-/// Drives an upload to `Ready`, supplies its fragment, delivers the full receipt at [`RECEIPT_US`] and
-/// plays `events` in order.
+/// Drives an upload to `Ready`, supplies its fragment and hands its DATA frame to a send, delivers the full
+/// receipt at [`RECEIPT_US`] and plays `events` in order.
 fn played(events: &[Event]) -> (Receipt, Vec<Seen>) {
     let shared = arena(2);
     let mut budget = EngineBudget::new(1 << 20);
@@ -142,6 +144,7 @@ fn played(events: &[Event]) -> (Receipt, Vec<Seen>) {
     let (mut core, id) = ready_core(slots, &mut requests, &mut budget, OBJECT_LEN as u32);
 
     let supplied = core.supply(&mut requests, id, 0, &payload(OBJECT_LEN, 35));
+    let sent = core.data(&mut requests, 8, |_, _, _, _| true);
     let full = reply(id, &requests, Kind::PutAck, |reply| {
         reply.index = 1;
         reply.grant = 64;
@@ -149,6 +152,7 @@ fn played(events: &[Event]) -> (Receipt, Vec<Seen>) {
     let taken = core.receive(&mut requests, SESSION, &full, RECEIPT_US);
     let receipt = Receipt {
         supplied,
+        sent,
         taken,
         outcome: core.outcome(&requests, id),
         wake: core.wake(&requests),

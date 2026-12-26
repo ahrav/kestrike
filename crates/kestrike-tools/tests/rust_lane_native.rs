@@ -1934,6 +1934,7 @@ fn a_part_0xd84_build_keeps_and_passes_the_record_of_a_part_0xd4f_build() {
         ("SPDK_COMMIT", rig.spdk.as_str()),
         ("DPDK_COMMIT", rig.dpdk.as_str()),
     ];
+    fs::remove_file(lane.bin().join("git")).expect("the build's stand-in git is removed");
     let (step, record, evidence) =
         preflight_under(&lane, &rig.machine, &built, Some(&one_patch), &pins);
     let failure = kept(&evidence.join("failure.txt"), &step, "part 0xd84");
