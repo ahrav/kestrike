@@ -161,7 +161,7 @@ impl Dispatch {
     /// `replay_traces` propagates refusals from `family_checks` and the `Bound` function. A replay named
     /// [`DETECT_WITNESS_REPLAY`] requires committed traces unless the table registers `detect` as
     /// `Traces::Bound`. Other replays require committed traces when their family is `Traces::Pending`. A replay that
-    /// binds committed traces is refused by `unaltered`.
+    /// binds committed traces gives the refusal of `unaltered` where it carries what its test would not apply.
     pub fn replay_traces(&self, case: &Case) -> Result<Option<Declaration>, Refusal> {
         let f = case.fields();
         if f.command != Command::Replay {
