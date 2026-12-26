@@ -1008,7 +1008,8 @@ fn owner_command(var: Var<'_>) -> i32 {
 }
 
 fn start_command(var: Var<'_>) -> i32 {
-    start_of(var, &|binder, word| owned(var, binder, word))
+    let kind = |binder, word: Option<&str>| owned(var, binder, word);
+    start_of(var, &super::super::holds::owning(var, &kind))
 }
 
 /// `stop_by` runs `stopping` before `stop_run` acquires the lifecycle lock. `stop_run` repeats the preflight under the lifecycle lock before listing units. Each preflight reads the mappings record. If `identity_serial` returns a serial for the command's base, which it does for an identity record that is present, well formed and of this run, cycle, size and device, `stopping` requires it to match `local.stated.serial`. Otherwise, `stopping` continues with the remaining checks. If the mappings record is missing or its boot ID differs from the host's, `stopping` passes `local.stated.serial` to `stated_location`, satisfying its serial check. `stopping` rejects the stop on `Mismatch` and permits it on an `Identity` error. `stop_run` chooses between ending the units alone and settling the device by its own reread of the identity record under the lifecycle lock.

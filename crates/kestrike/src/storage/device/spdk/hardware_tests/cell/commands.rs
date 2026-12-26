@@ -101,9 +101,7 @@ impl<'p> Seam<'p> {
     /// judgment, with the `Book` that holds that lock. The rows that the judgment itself appended, one for
     /// each refill that its owner acknowledged, stand in the file and not in that ledger. The lock is the
     /// caller's from there: no other command opens the ledger until the caller drops the `Book`. Where
-    /// `checked` exits above 0 it leaves `kept` as it stood and lets the lock go as it returns. The crash
-    /// exercise's `check` is the one caller, and it compiles in tests alone.
-    #[cfg(test)]
+    /// `checked` exits above 0 it leaves `kept` as it stood and lets the lock go as it returns.
     pub(crate) fn keeping(publisher: Publish<'p>, kept: &'p mut Option<(Ledger, Book)>) -> Self {
         let (publisher, kept) = (Some(publisher), Some(kept));
         Self { publisher, kept }
@@ -1783,7 +1781,13 @@ pub(crate) fn owner_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
 }
 
 pub(crate) fn owner_with(var: Var<'_>, caller: (u32, (u32, &Host)), kind: Kind<'_>) -> i32 {
-    owner_by(var, caller, kind, served)
+    owner_by(var, caller, kind, |exercise, given, binder| {
+        let (ordinal, (_, loaded), _) = given;
+        match super::holds::arm(var, exercise, (ordinal, loaded)) {
+            Ok(_hold) => served(exercise, given, binder),
+            Err(reason) => usage(&reason),
+        }
+    })
 }
 
 #[cfg(test)]
@@ -2187,7 +2191,7 @@ pub(crate) fn opened_by(opened: OpenResult, out: &mut impl Write) -> Result<(), 
 }
 
 pub(crate) fn start_command(var: Var<'_>) -> i32 {
-    start_of(var, &ebs)
+    start_of(var, &super::holds::owning(var, &ebs))
 }
 
 pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
@@ -2947,10 +2951,13 @@ pub(crate) fn fill_as<C: Call>(
     (owner, caller): (u32, (u32, &Host)),
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
 ) -> i32 {
-    commanded(var, (owner, caller), |exercise| filled(&exercise, connect))
+    commanded(var, (owner, caller), |exercise| {
+        let mut out = super::holds::Lined(exercise.base.limit_s);
+        super::holds::filled(var, (&exercise, owner), connect, (&mut out, &mut clock_us))
+    })
 }
 
-fn inputs(exercise: &Exercise) -> Vec<(&'static str, &Path)> {
+pub(crate) fn inputs(exercise: &Exercise) -> Vec<(&'static str, &Path)> {
     let mut inputs = vec![("WORKLOAD", exercise.workload.as_path())];
     if let Some((open, ledger)) = &exercise.peer {
         inputs.push(("PEER_OPEN", open.as_path()));
@@ -2987,9 +2994,21 @@ fn historied(
     case.history()
 }
 
+#[cfg(test)]
 pub(crate) fn filled<C: Call>(
     exercise: &Exercise,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+) -> i32 {
+    filled_by(exercise, connect, |call, book, (_, _, session), pattern| {
+        super::exercise::filled(call, book, session, pattern)
+    })
+}
+
+/// `acts` receives the last start's open record, its ordinal and that record's session as `(open, last, session)`.
+pub(crate) fn filled_by<C: Call>(
+    exercise: &Exercise,
+    connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+    acts: impl FnOnce(&mut C, &mut Book, (&Opening, u64, u64), &Pattern) -> Result<(), String>,
 ) -> i32 {
     let read = outside_state(&exercise.base.state, &inputs(exercise)).and_then(|()| {
         reserved(&exercise.base.state, "fill", FILL_RESERVE)?;
@@ -3041,7 +3060,7 @@ pub(crate) fn filled<C: Call>(
         let session = opening.session.ok_or("the open record names no session");
         session
             .map_err(str::to_owned)
-            .and_then(|session| super::exercise::filled(&mut call, &mut book, session, &pattern))
+            .and_then(|session| acts(&mut call, &mut book, (&opening, last, session), &pattern))
             .map_err(|error| (1, error))
     });
     match filled {
@@ -3166,7 +3185,16 @@ pub(crate) fn check_as<C: Call>(
             boot: boot_id(),
             host_time: in_host_time(Path::new("/proc")).unwrap_or(false),
         };
-        checked_held(exercise, owner, &seen, seams, clock, out)
+        let held = (owner, &seen);
+        match super::holds::checked_ahead(var, &exercise) {
+            Ok(None) => super::holds::plain_check(var, seams, |seams| {
+                checked_held(exercise, owner, &seen, seams, clock, out)
+            }),
+            Ok(Some(instant)) => {
+                super::holds::held_check(var, exercise, held, seams, clock, out, instant)
+            }
+            Err(reason) => usage(&reason),
+        }
     })
 }
 

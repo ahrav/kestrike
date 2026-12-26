@@ -10,7 +10,7 @@ use super::ops::{Local, Op, Ops, Request};
 use super::owner::{
     CellRig, Cpus, Cut, FORM, OpenRecord, Opened, OwnerFile, Shape, Tenure, clean_stop, stop,
 };
-use super::pattern::{DEFAULT_KEYS, Pattern};
+use super::pattern::{Act, DEFAULT_KEYS, Pattern};
 use super::rules::{
     Answer, Arm, Case, Composition, Event, Opening, Peer, UNREAD, admitted, unwritten,
 };
@@ -563,10 +563,8 @@ pub(crate) fn identity_serial(dir: &Path, base: &Base) -> Result<String, String>
         .ok_or("the state directory holds no identity record")?;
     let value: Value = serde_json::from_str(&text).map_err(|_| "the identity record")?;
     let serial = value["serial"].as_str().ok_or("the identity record")?;
-    let namespace = (base.device.file_name())
-        .and_then(|name| name.to_str())
-        .ok_or("the device's name")?;
-    if super::record::identity(base, serial, namespace) != text {
+    let recorded = value["namespace"].as_str().ok_or("the identity record")?;
+    if super::record::identity(base, serial, recorded) != text {
         return Err("the state directory is of another run, cycle, size or device".to_owned());
     }
     Ok(serial.to_owned())
@@ -1160,6 +1158,21 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
     if open.owner_file {
         return Ok(true);
     }
+    Ok(preceding(dir, ordinal, base)?.is_some_and(|(_, ended)| ended == Some(0)))
+}
+
+/// `preceding` returns the tenure before `ordinal` with the status of its end record: the latest earlier start
+/// whose open record reads warm or cold. The search passes a start with a refused open and a start with neither
+/// an open record nor a tenure record, and ends with `None` at a start with a tenure record alone.
+///
+/// # Errors
+///
+/// As [`clean`].
+pub(crate) fn preceding(
+    dir: &Path,
+    ordinal: u64,
+    base: &Base,
+) -> Result<Option<(u64, Option<i64>)>, String> {
     let listed = |kind| {
         ordinals(dir, kind).map_err(|error| format!("the {kind} records: {:?}", error.kind()))
     };
@@ -1185,7 +1198,7 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
             .map_or((None, false), |(status, claimed)| (Some(status), claimed));
         let entered = match opening(dir, before, base)? {
             Some((open, _)) if open.open == Opened::Refused => false,
-            Some(_) => return Ok(ended == Some(0)),
+            Some(_) => return Ok(Some((before, ended))),
             None => tenured,
         };
         if claimed {
@@ -1195,10 +1208,10 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
             ));
         }
         if entered {
-            return Ok(false);
+            return Ok(None);
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 pub(crate) fn entered(dir: &Path, ordinal: u64, base: &Base) -> Result<bool, String> {
@@ -1381,14 +1394,26 @@ pub(super) fn filled(
     pattern: &Pattern,
 ) -> Result<(), String> {
     for act in pattern.acts() {
-        book.room(act.op, act.key, act.version, session)?;
-        let reply = call.call(asked(pattern, act.op, act.key, act.version))?;
-        if reply.replied != Replied::Acked {
-            return Err(format!("the owner answered {:?} to {act:?}", reply.replied));
-        }
-        pinned(Some(session), &reply)?;
-        book.append(act.op, act.key, act.version, reply.session)?;
+        acted(call, book, session, pattern, act)?;
     }
+    Ok(())
+}
+
+/// `acted` appends the ledger row only after the owner acknowledges the request for `act` under `session`.
+pub(crate) fn acted(
+    call: &mut dyn Call,
+    book: &mut Book,
+    session: u64,
+    pattern: &Pattern,
+    act: Act,
+) -> Result<(), String> {
+    book.room(act.op, act.key, act.version, session)?;
+    let reply = call.call(asked(pattern, act.op, act.key, act.version))?;
+    if reply.replied != Replied::Acked {
+        return Err(format!("the owner answered {:?} to {act:?}", reply.replied));
+    }
+    pinned(Some(session), &reply)?;
+    book.append(act.op, act.key, act.version, reply.session)?;
     Ok(())
 }
 
