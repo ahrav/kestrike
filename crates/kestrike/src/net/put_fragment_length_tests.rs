@@ -18,9 +18,7 @@
 
 use super::auth::KeyRing;
 use super::datagram::{HEADER_LEN, PeerId};
-use super::frame::{
-    AUTHENTICATED_LEN, Direction, Field, FrameError, Header, Kind, MacInput, parse,
-};
+use super::frame::{AUTHENTICATED_LEN, Direction, Field, FrameError, Header, Kind, parse};
 use super::frame_tests::{bitwise_crc32c, crc, reseal};
 use super::geometry::FRAGMENT_LEN;
 use super::owner_tests::{OWNER, PRINCIPALS, payload};
@@ -48,12 +46,16 @@ fn resized(ring: &KeyRing, datagram: &[u8], cut: usize) -> Vec<u8> {
     bytes[BODY_CRC_AT..BODY_CRC_AT + 4].copy_from_slice(&body_crc.to_be_bytes());
     reseal(&mut bytes);
     let (head, body) = bytes.split_at(HEADER_LEN);
-    let input = MacInput {
-        endpoint: OWNER.endpoint,
-        direction: Direction::ClientToOwner,
-        header: head[..AUTHENTICATED_LEN].try_into().unwrap(),
-        body: [body, &[]],
-    };
+    let mut digest = [0; 16];
+    let input = ring
+        .mac_input(
+            PeerId(0),
+            head.try_into().unwrap(),
+            [body, &[]],
+            (OWNER.endpoint, Direction::ClientToOwner),
+            &mut digest,
+        )
+        .unwrap();
     let tag = ring.tag(PeerId(0), &input).unwrap();
     bytes[AUTHENTICATED_LEN..HEADER_LEN].copy_from_slice(&tag);
     bytes

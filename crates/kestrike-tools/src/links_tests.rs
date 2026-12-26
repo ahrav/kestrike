@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::host_stop::{Disk, Files};
 use crate::paths::tests::Scratch;
+use crate::red_green::evidence::tests::on_a_network_file_system;
 use crate::text::Text;
 
 fn mkfifo(path: &std::path::Path) {
@@ -769,19 +770,6 @@ impl Drop for Lease {
             panic!("the write lease stood for {LEASE_RESCUE:?}, and its watchdog removed it");
         }
     }
-}
-
-/// Whether `file` stands on NFS or SMB, whose clients answer `F_SETLEASE` with `EAGAIN` where the
-/// server grants no delegation.
-fn on_a_network_file_system(file: &fs::File) -> bool {
-    // SAFETY: all-zero bytes are a valid `statfs`, which `fstatfs` overwrites for the open descriptor
-    // of `file`.
-    let kind = unsafe {
-        let mut status: libc::statfs = std::mem::zeroed();
-        assert_eq!(libc::fstatfs(file.as_raw_fd(), &mut status), 0);
-        status.f_type
-    };
-    [0x6969, 0x517b, 0xff53_4d42_u32 as _, 0xfe53_4d42_u32 as _].contains(&kind)
 }
 
 fn leased(label: &str) -> Option<(Scratch, std::path::PathBuf, Lease)> {

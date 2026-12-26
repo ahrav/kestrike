@@ -16,6 +16,7 @@ use super::recovery::{RecoveryEpisode, RecoveryStage, RecoveryWatch};
 use super::registration::{ArenaRegistration, DeviceId, DeviceLease};
 use super::registration_tests::ready;
 use super::watchdog::{Rearmable, Shared, State, Supervisor, Timer};
+use super::watchdog_tests::Hold;
 use super::wire::{Refused, RxMeta, Station, Wire};
 use crate::net::{
     DatagramError, Datagrams, FRAGMENT_LEN, FRAME_OVERHEAD, HEADER_LEN, Header, INDEX_AT, KIND_AT,
@@ -2593,12 +2594,7 @@ struct StallState {
     armed: Mutex<Option<Shared>>,
     /// Watchdog workers the watch started.
     starts: Mutex<u32>,
-    /// The worker records each requested `timeout` before blocking on `wake`.
-    waits: Mutex<Vec<Duration>>,
-    waited: Condvar,
-    /// The worker counts each return from `wake.wait` while holding the watchdog's lock.
-    wakes: Mutex<u32>,
-    crossed: Mutex<bool>,
+    hold: Hold,
     /// `pending` stores the designated thread, its remaining `now` calls before the crossing, and the clock value to install at the crossing.
     pending: Mutex<Option<(std::thread::ThreadId, u32, Duration)>>,
 }
@@ -2610,7 +2606,7 @@ impl Timer for StallClock {
             && *reader == std::thread::current().id()
         {
             if *first == 0 {
-                *self.0.crossed.lock().unwrap() = true;
+                self.0.hold.set(true);
                 *self.0.reading.lock().unwrap() = Some(*reading);
                 *pending = None;
             } else {
@@ -2623,19 +2619,11 @@ impl Timer for StallClock {
 
     fn wait<'a>(
         &self,
-        mut state: MutexGuard<'a, State>,
+        state: MutexGuard<'a, State>,
         wake: &Condvar,
         timeout: Duration,
     ) -> MutexGuard<'a, State> {
-        self.0.waits.lock().unwrap().push(timeout);
-        self.0.waited.notify_all();
-        loop {
-            state = wake.wait(state).unwrap_or_else(PoisonError::into_inner);
-            *self.0.wakes.lock().unwrap() += 1;
-            if state.decided() || !*self.0.crossed.lock().unwrap() {
-                return state;
-            }
-        }
+        self.0.hold.wait(state, wake, timeout)
     }
 }
 
@@ -2645,13 +2633,13 @@ impl StallClock {
         let armed = self.0.armed.lock().unwrap().clone();
         let shared = armed.expect("the episode armed its watchdog");
         let guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
-        *self.0.crossed.lock().unwrap() = false;
+        self.0.hold.set(false);
         *self.0.reading.lock().unwrap() = Some(deadline + Duration::from_millis(1));
         shared.1.notify_all();
         drop(guard);
     }
 
-    /// Once the worker's latest recorded wait equals `deadline`, `cross` sets `crossed` to `true` and `reading`
+    /// Once the worker's latest recorded wait equals `deadline`, `cross` sets the hold and sets `reading`
     /// to `Some(reading)` under the watchdog's lock. A reader holding that lock observes the two changes
     /// together.
     pub(super) fn cross(&self, deadline: Duration, reading: Duration) {
@@ -2659,7 +2647,7 @@ impl StallClock {
         let armed = self.0.armed.lock().unwrap().clone();
         let shared = armed.expect("the watch started its watchdog");
         let guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
-        *self.0.crossed.lock().unwrap() = true;
+        self.0.hold.set(true);
         *self.0.reading.lock().unwrap() = Some(reading);
         drop(guard);
     }
@@ -2671,9 +2659,10 @@ impl StallClock {
     }
 
     fn timing(&self, deadline: Duration) {
-        let waits = self.0.waits.lock().unwrap();
+        let waits = self.0.hold.waits.lock().unwrap();
         let (waits, timeout) = self
             .0
+            .hold
             .waited
             .wait_timeout_while(waits, Duration::from_secs(20), |waits| {
                 waits.last() != Some(&deadline)
@@ -2688,18 +2677,7 @@ impl StallClock {
     pub(super) fn wake(&self) {
         let armed = self.0.armed.lock().unwrap().clone();
         let shared = armed.expect("the watch started its watchdog");
-        let guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = *self.0.wakes.lock().unwrap();
-        shared.1.notify_all();
-        drop(guard);
-        let notified = std::time::Instant::now();
-        while *self.0.wakes.lock().unwrap() == before {
-            assert!(
-                notified.elapsed() < Duration::from_secs(20),
-                "the worker returned from its wait"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        self.0.hold.wake(&shared, || {});
     }
 
     pub(super) fn published(&self) -> bool {
