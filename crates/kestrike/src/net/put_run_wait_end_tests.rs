@@ -155,7 +155,7 @@ fn scene(exit: Exit, audited: bool) -> Seen {
             escrow(&scene),
         );
         // A second PUT begins to wait.
-        let at = request(2, 1);
+        let at = request(0, 1);
         let serial = scene.begin(1, at, 11);
         let before_second = scene.owner.put_report();
         let prepare = scene.frame(1, Kind::PutPrepare, at, 11, three_extents(serial));

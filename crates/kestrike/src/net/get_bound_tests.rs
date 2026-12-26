@@ -445,6 +445,8 @@ fn the_bound_counts_the_response_buffers_where_they_back_fewer_gets_than_the_rea
 }
 
 /// Under the standard owner, whose every request slot a read backs, the bound changes no answer. With the table full of GETs the count stands at the bound, and a GET past its peer's share keeps the share's refusal. An `admissible` that left the table's room unasked would count it under `reads`.
+///
+/// Peer 0's two GETs fill its share. After a CANCEL of one of those GETs, the draining GET still counts against the peer's share and the table limit while the device holds its read.
 #[test]
 fn a_table_whose_every_slot_a_read_backs_refuses_at_the_bound_as_it_does_without_it() {
     scene_with(OWNER, &PRINCIPALS, |mut scene: Scene<'_, '_>| {
@@ -454,7 +456,23 @@ fn a_table_whose_every_slot_a_read_backs_refuses_at_the_bound_as_it_does_without
             scene.polls(2);
         }
         assert_eq!((scene.live(), scene.owner.live_gets()), (4, 4));
-        let past = scene.get(0, request(2, 1), 1);
+        let cancel = Header {
+            kind: Kind::Cancel,
+            status: Status::Cancelled as u16,
+            metadata_len: 0,
+            body_len: 0,
+            grant: 0,
+            remaining_ms: 0,
+            ..scene.get(0, request(1, 1), 1)
+        };
+        scene.inject(0, &cancel);
+        scene.polls(2);
+        assert_eq!(
+            (scene.live(), scene.owner.live_gets()),
+            (4, 4),
+            "the cancelled GET's record stands while the device holds its read"
+        );
+        let past = scene.get(0, request(1, 2), 1);
         scene.inject(0, &past);
         scene.polls(2);
         assert_eq!(errors(&scene.sent(0), &past), [Status::RequestPressure]);

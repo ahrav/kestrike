@@ -19,11 +19,13 @@ use super::put_tests::{
 };
 use super::requests::GENERATION_LIMIT;
 use super::serve::ServeReport;
+use super::session::Caps;
 
 const SECOND: u64 = 1_000_000_000;
 
 const TURN_US: u64 = 100;
 
+/// Peer 0's two GETs fill its share and the table. After CANCEL on wire slot 1, the draining GET still counts against both limits while the device holds its read.
 fn saturate(scene: &mut Scene<'_, '_>) {
     for slot in [0, 1] {
         scene.owner.start_request_slot_at(slot, GENERATION_LIMIT);
@@ -36,8 +38,8 @@ fn saturate(scene: &mut Scene<'_, '_>) {
     }
     assert_eq!(scene.owner.census().retired, 2);
     scene.refresh(0);
-    for slot in [2, 3] {
-        let get = scene.get(0, request(slot, 1), 1);
+    for at in [request(0, 1), request(1, 3)] {
+        let get = scene.get(0, at, 1);
         scene.inject(0, &get);
     }
     scene.polls(2);
@@ -45,6 +47,23 @@ fn saturate(scene: &mut Scene<'_, '_>) {
         scene.owner.census().live(),
         2,
         "peer 0 fills its share and the table"
+    );
+    let cancel = Header {
+        kind: Kind::Cancel,
+        status: Status::Cancelled as u16,
+        metadata_len: 0,
+        body_len: 0,
+        grant: 0,
+        remaining_ms: 0,
+        ..scene.get(0, request(1, 3), 1)
+    };
+    scene.inject(0, &cancel);
+    scene.polls(2);
+    let census = scene.owner.census();
+    assert_eq!(
+        (census.active, census.draining),
+        (1, 1),
+        "the cancelled GET drains while the device holds its read"
     );
 }
 
@@ -85,9 +104,9 @@ fn each_get_refusal_counts_once_under_its_status_and_pressure_cause() {
         assert_eq!(one_turn.refused_of(Status::RequestPressure), 2);
         assert_eq!(one_turn.requests, quiet.requests);
 
-        let busy = scene.get(0, request(2, 2), 1);
+        let busy = scene.get(0, request(0, 2), 1);
         scene.inject(0, &busy);
-        let stale = scene.get(0, request(3, 0), 1);
+        let stale = scene.get(0, request(0, 0), 1);
         scene.inject(0, &stale);
         let invalid = scene.get(0, request(9, 1), 1);
         scene.inject(0, &invalid);
@@ -106,8 +125,8 @@ fn each_get_refusal_counts_once_under_its_status_and_pressure_cause() {
         );
 
         let dropped = mixed.dropped_replies;
-        for slot in [2, 3] {
-            let get = scene.get(1, request(slot, 1), 1);
+        for at in [request(0, 1), request(1, 2)] {
+            let get = scene.get(1, at, 1);
             scene.inject(1, &get);
         }
         scene.polls(1);
@@ -171,7 +190,7 @@ fn each_fresh_begin_counts_once_under_its_cause() {
     scene_with(OWNER, &PRINCIPALS, |mut scene| {
         assert_eq!(begin(&mut scene, 1, request(1, 1), 5), None);
         assert_eq!(
-            begin(&mut scene, 1, request(2, 1), 6),
+            begin(&mut scene, 1, request(0, 1), 6),
             Some(Status::RequestPressure)
         );
         assert_eq!(scene.owner.put_report().refused_peer_share, 1);
@@ -180,9 +199,9 @@ fn each_fresh_begin_counts_once_under_its_cause() {
             Some(Status::InProgress)
         );
         assert_eq!(scene.owner.put_report().refused_in_progress, 1);
-        assert_eq!(begin(&mut scene, 0, request(2, 1), 6), None);
+        assert_eq!(begin(&mut scene, 0, request(0, 1), 6), None);
         assert_eq!(
-            begin(&mut scene, 0, request(3, 1), 7),
+            begin(&mut scene, 0, request(1, 2), 7),
             Some(Status::RequestPressure)
         );
         let report = scene.owner.put_report();
@@ -191,12 +210,12 @@ fn each_fresh_begin_counts_once_under_its_cause() {
             (1, 1),
             "both caps spent count under the global cap"
         );
-        let stop = scene.frame(0, Kind::PutCancel, request(2, 1), 6, |header| {
+        let stop = scene.frame(0, Kind::PutCancel, request(0, 1), 6, |header| {
             header.allocation = 0
         });
         assert_eq!(error(&scene.one(0, &stop)), Some(Status::Cancelled));
         assert_eq!(
-            begin(&mut scene, 0, request(3, GENERATION_LIMIT), 7),
+            begin(&mut scene, 0, request(1, GENERATION_LIMIT), 7),
             Some(Status::CounterExhausted)
         );
         assert_eq!(scene.owner.put_report().refused_namespace, 1);
@@ -214,7 +233,7 @@ fn each_fresh_begin_counts_once_under_its_cause() {
         };
         assert_eq!(fill, crate::storage::BeginError::FillSlotsFull);
         assert_eq!(
-            begin(&mut scene, 0, request(0, 1), 8),
+            begin(&mut scene, 0, request(0, 2), 8),
             Some(Status::StoragePressure)
         );
         assert_eq!(scene.owner.put_report().refused_fill_slots, 1);
@@ -268,10 +287,10 @@ fn a_begin_is_admitted_below_the_get_backlog_and_refused_at_it_without_taking_a_
         }
         assert_eq!(scene.live(), 1, "the cancelled PUTs left the table");
 
-        live_get(&mut scene, 0, 2);
+        live_get(&mut scene, 0, 0);
         assert_eq!(scene.live(), 2);
         assert_eq!(
-            begin(&mut scene, 1, request(2, 1), 6),
+            begin(&mut scene, 1, request(1, 2), 6),
             Some(Status::RequestPressure),
             "two live GETs reach the backlog and peer 1's one GET passes half its share"
         );
@@ -293,7 +312,7 @@ fn a_begin_is_admitted_below_the_get_backlog_and_refused_at_it_without_taking_a_
             .expect("the refused BEGIN took no fill authority over its key")
             .abort();
 
-        let get = scene.get(0, request(2, 1), 1);
+        let get = scene.get(0, request(0, 1), 1);
         let cancel = Header {
             kind: Kind::Cancel,
             status: Status::Cancelled as u16,
@@ -312,7 +331,7 @@ fn a_begin_is_admitted_below_the_get_backlog_and_refused_at_it_without_taking_a_
             "the cancelled GET drains while the link holds its bytes"
         );
         assert_eq!(
-            begin(&mut scene, 1, request(3, 1), 7),
+            begin(&mut scene, 1, request(1, 3), 7),
             Some(Status::RequestPressure),
             "a draining GET counts toward the backlog"
         );
@@ -320,10 +339,14 @@ fn a_begin_is_admitted_below_the_get_backlog_and_refused_at_it_without_taking_a_
     });
 }
 
-/// Peer 0's unacknowledged GETs keep the backlog of three full across every BEGIN attempt. Over two peers, half an even share is three quarters of a GET, so the check refuses the BEGIN of a peer that holds one live GET. A peer's count is its live GETs alone: peer 1 with one live PUT counts zero, and the check admits its second BEGIN.
+/// Peer 0's unacknowledged GETs keep the backlog of three full across every BEGIN attempt. Over two peers, half an even share is three quarters of a GET, so the check refuses the BEGIN of a peer that holds one live GET. A peer's count is its live GETs alone: peer 1 with one live PUT counts zero, and the check admits its second BEGIN. Peer 0's GETs bind its three wire slots, so its own BEGIN names one of them under the next generation; the backlog check runs ahead of the namespace and counts the refusal.
 #[test]
 fn one_peers_gets_at_the_backlog_refuse_its_own_begin_and_leave_another_peers_begin_admitted() {
     let config = OwnerConfig {
+        caps: Caps {
+            slots: 3,
+            ..OWNER.caps
+        },
         request_slots: 6,
         peer_requests: 3,
         put: PutConfig {
@@ -336,7 +359,7 @@ fn one_peers_gets_at_the_backlog_refuse_its_own_begin_and_leave_another_peers_be
     };
     let storage = crate::storage::owner_fixture::storage_for_puts(6, 4);
     scene_over(storage, config, &PRINCIPALS, |mut scene| {
-        for slot in [1, 2, 3] {
+        for slot in [0, 1, 2] {
             let get = scene.get(0, request(slot, 1), 1);
             scene.inject(0, &get);
         }
@@ -348,11 +371,11 @@ fn one_peers_gets_at_the_backlog_refuse_its_own_begin_and_leave_another_peers_be
             "peer 1 holds no GET, below half its share of the backlog"
         );
         assert_eq!(
-            begin(&mut scene, 1, request(3, 1), 8),
+            begin(&mut scene, 1, request(2, 1), 8),
             None,
             "peer 1's live PUT is no GET, so peer 1 still holds none of the backlog"
         );
-        for (slot, name) in [(1, 5), (3, 8)] {
+        for (slot, name) in [(1, 5), (2, 8)] {
             let stop = scene.frame(1, Kind::PutCancel, request(slot, 1), name, |header| {
                 header.allocation = 0
             });
@@ -364,12 +387,12 @@ fn one_peers_gets_at_the_backlog_refuse_its_own_begin_and_leave_another_peers_be
         scene.polls(2);
         assert_eq!(scene.live(), 4);
         assert_eq!(
-            begin(&mut scene, 1, request(2, 1), 6),
+            begin(&mut scene, 1, request(2, 2), 6),
             Some(Status::RequestPressure),
             "peer 1's one GET reaches half its share of the backlog"
         );
         assert_eq!(
-            begin(&mut scene, 0, request(0, 1), 7),
+            begin(&mut scene, 0, request(0, 2), 7),
             Some(Status::RequestPressure),
             "peer 0 holds the backlog's GETs"
         );

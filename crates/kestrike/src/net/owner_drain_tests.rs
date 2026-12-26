@@ -172,7 +172,7 @@ fn control_a_stage_one_admitting_a_begin_fails_the_stage_test() {
 #[test]
 fn stage_one_ends_an_unpublished_fill_and_keeps_a_published_one() {
     scene(&PRINCIPALS, |mut scene| {
-        let at = request(3, 1);
+        let at = request(0, 1);
         let serial = scene.begin(1, at, 6);
         let header = scene.frame(1, Kind::PutPrepare, at, 6, prepare(serial, 0, 60_000));
         scene.inject(1, &header);
@@ -185,7 +185,7 @@ fn stage_one_ends_an_unpublished_fill_and_keeps_a_published_one() {
         );
         let pending = vec![0; 2 * super::geometry::FRAGMENT_LEN as usize];
         let (ready, _) = ready_upload(&mut scene, &pending);
-        let begun = request(2, 1);
+        let begun = request(1, 1);
         let _ = scene.begin(0, begun, 7);
         scene.owner.drain(DrainStage::Fills, scene.turn * 100);
         let resent = scene.frame(1, Kind::PutPrepare, at, 6, prepare(serial, 0, 60_000));
@@ -228,7 +228,7 @@ fn stage_one_ends_an_unpublished_fill_and_keeps_a_published_one() {
 fn stage_one_sends_a_published_fill_s_queued_result() {
     use super::link::Faults;
     scene(&PRINCIPALS, |mut scene| {
-        let at = request(3, 1);
+        let at = request(0, 1);
         let serial = scene.begin(1, at, 6);
         let blocked = Faults {
             would_block: 100,
@@ -264,7 +264,7 @@ fn stage_one_sends_a_published_fill_s_queued_result() {
 fn a_queued_put_result_reads_queued_until_it_is_sent() {
     use super::link::Faults;
     scene(&PRINCIPALS, |mut scene| {
-        let at = request(3, 1);
+        let at = request(0, 1);
         let serial = scene.begin(1, at, 6);
         assert!(!scene.owner.put_results_queued());
         let blocked = Faults {
@@ -303,7 +303,7 @@ fn replay_during_the_drain() -> Vec<String> {
     use super::link::Faults;
     let mut failures = Vec::new();
     scene(&PRINCIPALS, |mut scene| {
-        let at = request(3, 1);
+        let at = request(0, 1);
         let serial = scene.begin(1, at, 6);
         let header = scene.frame(1, Kind::PutPrepare, at, 6, prepare(serial, 0, 60_000));
         scene.inject(1, &header);
@@ -362,7 +362,7 @@ fn control_a_reading_that_counts_replays_fails_the_replay_test() {
 fn a_planned_withdrawal_leaves_a_published_fill_s_queued_result_unsent() {
     use super::link::Faults;
     scene(&PRINCIPALS, |mut scene| {
-        let at = request(3, 1);
+        let at = request(0, 1);
         let serial = scene.begin(1, at, 6);
         let blocked = Faults {
             would_block: 100,
@@ -436,7 +436,7 @@ fn stage_one_ends_an_unwound_publication_unknown() {
         let object = payload(super::geometry::FRAGMENT_LEN as usize, 18);
         let (at, serial) = upload_within(&mut scene, &object, 20);
         let pending = vec![0; 2 * super::geometry::FRAGMENT_LEN as usize];
-        let ready = request(2, 1);
+        let ready = request(1, 1);
         let _ = ready_upload_from(&mut scene, 0, ready, 7, &pending);
         let (header, body) = scene.fragment(at, serial, &object, 0);
         crate::storage::owner_fixture::cut_next_publication();
@@ -991,7 +991,7 @@ fn resume_reopens_a_begin_from_either_stage_with_no_session_ended() {
                 exit(&scene),
                 Some((operation(), ExitStatus::Resumed(reason)))
             );
-            let _ = scene.begin(1, request(2, 1), 6);
+            let _ = scene.begin(1, request(0, 1), 6);
             let after: Vec<_> = (0..2)
                 .map(|peer| scene.owner.session_epoch(PeerId(peer)))
                 .collect();
