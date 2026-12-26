@@ -1703,7 +1703,7 @@ it shows neither that the evaluator accepted the status, since a tick
 whose seal failed writes `status.json` and no sealed status, nor whether
 a firing already stood. Read the unit's state and its journal first, as
 step 1 of `docs/runbooks/failover/RB-control-plane.md` does, for every row:
-behind an exit 2 or 4 of the unit's last run with no status line of a
+behind an exit 2, 4 or 126 of the unit's last run with no status line of a
 later run, read no `status.json`. The
 columns read this way:
 
