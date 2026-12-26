@@ -194,7 +194,10 @@ fn a_name_in_braces_is_a_role_slot_and_every_other_backticked_span_is_text() {
     assert_eq!(read(&long), Err("it holds more than 256 steps".to_owned()));
     // The form's check comes first: a line outside the form behind the 257th step is refused.
     let late = format!("{long}- **Evidence:** a ~ b\n");
-    assert_eq!(read(&late), Err("line 1073: the mark `~`".to_owned()));
+    assert_eq!(
+        read(&late),
+        Err("line 1073: the mark `~` outside a code span".to_owned())
+    );
     // A role slot is a code span of the marked step's Action item, and of no other item.
     let beside = changed(
         "steps 1 to 8 hold with evidence.",
@@ -246,7 +249,7 @@ fn a_line_outside_the_form_behind_the_marked_step_is_refused_ahead_of_any_readin
         (read(&late).err(), read(&beside).err())
     };
     for (evidence, refusal) in [
-        ("a ~ b", "line 85: the mark `~`"),
+        ("a ~ b", "line 85: the mark `~` outside a code span"),
         ("a_b", "line 85: `_` outside a code span"),
         (
             "a\n   b",
@@ -327,6 +330,7 @@ fn a_line_behind_the_header_table_that_is_not_blank_is_refused() {
 }
 
 /// A character reference writes a brace, a hyphen or a digit that the raw line does not hold.
+/// Outside a code span its `&` is refused, and an Effect item holds none of its characters.
 #[test]
 fn a_character_reference_is_refused() {
     refuses(&[
@@ -340,18 +344,12 @@ fn a_character_reference_is_refused() {
             EFFECT_9,
             "- **Effect:** IRREVERSIBLE, TWO-PERSON&#45;REQUIRED\n",
             76,
-            "the mark `&`",
+            EFFECT_FORM,
         ),
         (
             "| Revision | 4 |",
             "| Revision | &#52; |",
             6,
-            "the mark `&`",
-        ),
-        (
-            "(`Incarnation::next`)",
-            "(`Incarnation&colon;&colon;next`)",
-            21,
             "the mark `&`",
         ),
     ]);
@@ -449,7 +447,11 @@ fn crlf_and_lone_cr_line_ends_read_as_line_feeds() {
         let (spaced, marked) = (spaced.replace('\n', end), marked.replace('\n', end));
         assert_eq!(read(&spaced).as_ref(), Ok(&plain), "{end:?}");
         let refusal = read(&marked);
-        assert_eq!(refusal, Err("line 78: the mark `<`".to_owned()), "{end:?}");
+        assert_eq!(
+            refusal,
+            Err("line 78: the mark `<` outside a code span".to_owned()),
+            "{end:?}"
+        );
     }
     // The three line ends in one text, each ending one line in three, in an order in which no
     // two of them read as one line end around an empty line.
@@ -459,10 +461,14 @@ fn crlf_and_lone_cr_line_ends_read_as_line_feeds() {
     };
     assert_eq!(read(&mixed(FIXTURE)).as_ref(), Ok(&plain));
     let refusal = mixed(&marked);
-    assert_eq!(read(&refusal), Err("line 78: the mark `<`".to_owned()));
+    assert_eq!(
+        read(&refusal),
+        Err("line 78: the mark `<` outside a code span".to_owned())
+    );
 }
 
-/// A `<` or a `>` is refused wherever it stands, in a code span too, by a line that names it.
+/// A `<` or a `>` outside a code span is refused by a line that names it, and a line of raw
+/// HTML at a step's margin is no item line.
 #[test]
 fn an_angle_bracket_is_refused_and_the_line_names_it() {
     refuses(&[
@@ -472,13 +478,11 @@ fn an_angle_bracket_is_refused_and_the_line_names_it() {
             78,
             "the mark `<`",
         ),
-        ("(`Incarnation::next`)", "(`Vec<u8>`)", 21, "the mark `<`"),
-        ("(`Incarnation::next`)", "(`a -> b`)", 21, "the mark `>`"),
         (
             "trusted clock\n\n",
             "trusted clock\n\n<!-- hidden -->\n",
             68,
-            "the mark `<`",
+            ITEMLESS,
         ),
         (
             "Effect item is not marked.",
@@ -487,6 +491,17 @@ fn an_angle_bracket_is_refused_and_the_line_names_it() {
             "the mark `>`",
         ),
     ]);
+    // Inside a code span each mark is text, which a page shows as it stands.
+    for span in [
+        "(`Vec<u8>`)",
+        "(`a -> b`)",
+        "(`~/records`)",
+        "(`Incarnation&colon;&colon;next`)",
+        "(`a | b`)",
+    ] {
+        let text = changed("(`Incarnation::next`)", span);
+        assert_eq!(read(&text), read(FIXTURE), "{span}");
+    }
 }
 
 /// A bracket that closes a label, of a link reference definition or of a reference link, is no
@@ -588,7 +603,7 @@ fn a_brace_outside_a_code_span_is_refused() {
 }
 
 /// A table stands ahead of the first step alone, so a row behind a step's heading, a table
-/// behind the last step and a `|` in a step's text or in a paragraph are each refused.
+/// behind the last step and a `|` outside a code span in a paragraph are each refused.
 #[test]
 fn a_pipe_outside_a_table_ahead_of_the_first_step_is_refused() {
     let first = "### Step 1: The supervisor retries\n";
@@ -598,23 +613,21 @@ fn a_pipe_outside_a_table_ahead_of_the_first_step_is_refused() {
     refuses(&[
         (first, "### Step 1: The supervisor retries\n\n| Revision | 5 |\n", 18, outside),
         (last, "- **Evidence:** the signed record.\n\n| Row | Content |\n| --- | --- |\n| Revision | 5 |", 82, outside),
-        ("(`Incarnation::next`)", "(`a | b`)", 21, outside),
         ("Effect item is not marked.", "Effect item | is not marked.", 14, outside),
     ]);
 }
 
-/// `~` strikes a name through on a page and fences a block, so it is refused wherever it
-/// stands, in a code span too.
+/// `~` strikes a name through on a page and fences a block, so it is refused outside a code
+/// span, and a line of it at a step's margin is no item line.
 #[test]
-fn a_tilde_is_refused_wherever_it_stands() {
+fn a_tilde_is_refused_outside_a_code_span() {
     #[rustfmt::skip]
     refuses(&[
         ("`{approver}` rechecks", "~~`{approver}`~~ rechecks", 78, "the mark `~`"),
-        ("(`Incarnation::next`)", "(`~/records`)", 21, "the mark `~`"),
         ("| Status | DRAFT |", "| Status | ~~DRAFT~~ |", 7, "the mark `~`"),
         ("### Step 9: Decide", "### Step 9: ~~Decide~~", 74, "the mark `~`"),
-        (EFFECT_9, "- **Effect:** IRREVERSIBLE, ~~TWO-PERSON-REQUIRED~~\n", 76, "the mark `~`"),
-        ("trusted clock\n\n", "trusted clock\n\n~~~\n", 68, "the mark `~`"),
+        (EFFECT_9, "- **Effect:** IRREVERSIBLE, ~~TWO-PERSON-REQUIRED~~\n", 76, EFFECT_FORM),
+        ("trusted clock\n\n", "trusted clock\n\n~~~\n", 68, ITEMLESS),
         ("# RB-activation: a fixture", "# RB-activation: ~a~ fixture", 1, "the mark `~`"),
     ]);
 }
@@ -684,6 +697,7 @@ fn a_table_ahead_of_the_first_step_holds_its_heads_count_of_cells_in_each_line()
         ("| Status | DRAFT |", "| Status |  |", 7, "a table line that is no `| cell | cell |`"),
         ("| Status | DRAFT |", "| Highest  effect and overlays | none |", 7, "two blanks in a row outside a code span"),
         (lead, &second("| a read | {x} | 61 |\n"), 18, "`{` outside a code span"),
+        (lead, &second("| a read | `x|y` | 61 |\n"), 18, "a table line that is no `| cell | cell |`"),
         (lead, &format!("{lead}\n| **Row** | **Content** |\n| --- | --- |\n| Revision | 5 |\n"), 16, "markup in a table's head"),
         (lead, &format!("{lead}\n| `Row` | `Content` |\n| --- | --- |\n| Revision | 5 |\n"), 16, "markup in a table's head"),
         (lead, &format!("{lead}\n| Row | **Content** |\n| --- | --- |\n| Revision | 5 |\n"), 16, "markup in a table's head"),
@@ -845,24 +859,29 @@ const fn lined(margin: bool, step: &'static str) -> [&'static str; 5] {
 /// the place's line or at that line's end, and its verdict at each of [`PLACES`], an empty one
 /// for a text that reads.
 #[rustfmt::skip]
-const TABLE: [(&str, bool, [&str; 5]); 93] = [
+const TABLE: [(&str, bool, [&str; 5]); 98] = [
     ("a\tb", false, everywhere("a tab")),
     ("caf\u{e9}", false, everywhere("a byte outside printable ASCII")),
     ("a\u{1f}b", false, everywhere("a byte outside printable ASCII")),
     ("a\u{7f}b", false, everywhere("a byte outside printable ASCII")),
-    ("a\\b", false, everywhere("the mark `\\`")),
-    ("&amp;", false, everywhere("the mark `&`")),
-    ("<b>", false, everywhere("the mark `<`")),
-    ("a > b", false, everywhere("the mark `>`")),
-    ("~~a~~", false, everywhere("the mark `~`")),
-    ("![a](b)", false, everywhere("the mark `!`")),
-    ("a?", false, everywhere("the mark `?`")),
+    ("a\\b", false, spanless("the mark `\\`")),
+    ("&amp;", false, spanless("the mark `&`")),
+    ("<b>", false, spanless("the mark `<`")),
+    ("a > b", false, spanless("the mark `>`")),
+    ("~~a~~", false, spanless("the mark `~`")),
+    ("![a](b)", false, marked_up("the mark `!`")),
+    ("a?", false, spanless("the mark `?`")),
     ("a@b.c", false, spanless("`@` outside a code span")),
     ("`kestrike-owner@.service`", false, marked_up("")),
-    ("[^1]", false, everywhere("the mark `^`")),
-    ("`a<b`", false, everywhere("the mark `<`")),
+    ("[^1]", false, marked_up("the mark `^`")),
+    ("`a<b`", false, marked_up("")),
+    ("`a\\b &c <d> ~e !f g? ^h`", false, marked_up("")),
+    ("`a\\`", false, marked_up("")),
+    ("a\\`b`", false, marked_up("the mark `\\`")),
+    ("`t=$(stat -c '%F' -- \"$name\") && printf '%s\\n' \"$t\" && [ \"$t\" = 'regular file' ]`", false, marked_up("")),
+    ("`printf '%s\\n' \"$r\" | awk '$2 ~ /^[0-9]+$/ && $2 != \"3\"'`", false, ["a table line of another count of cells than its head's", TITLE, "", EFFECT_FORM, ""]),
     ("", false, [CELLS, "a blank at the line's end", "a blank at the line's end", "a blank at the line's end", "a blank at the line's end"]),
-    ("`a|b`", false, [CELLS, OUTSIDE, OUTSIDE, OUTSIDE, OUTSIDE]),
+    ("`a|b`", false, [CELLS, TITLE, "", EFFECT_FORM, ""]),
     ("a = b", false, spanless("`=` outside a code span")),
     ("a_b", false, spanless("`_` outside a code span")),
     ("{a}", false, spanless("`{` outside a code span")),
@@ -917,7 +936,7 @@ const TABLE: [(&str, bool, [&str; 5]); 93] = [
     ("---", true, [TABLED, RULE, RULE, RULE, RULE]),
     ("- - -", true, [TABLED, RULE, RULE, RULE, RULE]),
     ("***", true, [TABLED, RULE, RULE, RULE, RULE]),
-    ("> quote", true, [TABLED, "the mark `>`", "the mark `>`", "the mark `>`", "the mark `>`"]),
+    ("> quote", true, lined(true, ITEMLESS)),
     ("| a | b |", true, ["", OUTSIDE, OUTSIDE, OUTSIDE, OUTSIDE]),
     ("* an item", true, lined(true, "the list marker `+` or `*`")),
     ("+ an item", true, lined(true, "the list marker `+` or `*`")),

@@ -24,6 +24,7 @@ const BRACKET: &str = "a `[` or a `]` that is no part of an inline link `[text](
 const UNDELIMITED: &str = "a table's head with no delimiter line of `---` cells behind it";
 const MARGIN: &str = "a list marker at the margin that opens no item line `- **Label:** text` \
                       of a step";
+const BAR: &str = "a `|` outside a table ahead of the first step and outside a code span";
 
 /// The class of one line of a runbook in the strict form. Every line has exactly one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,21 +110,15 @@ fn marker(text: &str) -> Result<Option<(Option<u64>, &str)>, &'static str> {
     }
 }
 
-/// `characters` refuses the first byte of `line` that no line of the form holds, a blank at the
-/// line's end, and a text that holds `-`, `=`, `*` or `_` alone, or `-` and `:` alone: every
-/// line that underlines a heading, draws a rule or delimits a table with no vertical bar is
-/// such a line, and the form refuses each of them, whatever a page makes of it. `tabled`
-/// is whether the line is a table's, which holds `|`.
-fn characters(line: &str, tabled: bool) -> Result<(), String> {
+/// `characters` refuses the first byte of `line` that no line of the form holds, in a code
+/// span too, a blank at the line's end, and a text that holds `-`, `=`, `*` or `_` alone, or
+/// `-` and `:` alone: every line that underlines a heading, draws a rule or delimits a table
+/// with no vertical bar is such a line, and the form refuses each of them, whatever a page
+/// makes of it.
+fn characters(line: &str) -> Result<(), String> {
     for byte in line.bytes() {
         match byte {
             b'\t' => return Err("a tab".to_owned()),
-            b'\\' | b'&' | b'<' | b'>' | b'~' | b'!' | b'?' | b'^' => {
-                return Err(format!("the mark `{}`", char::from(byte)));
-            }
-            b'|' if !tabled => {
-                return Err("a `|` outside a table ahead of the first step".to_owned());
-            }
             b' '..=b'~' => {}
             _ => return Err("a byte outside printable ASCII".to_owned()),
         }
@@ -230,6 +225,14 @@ fn inline(text: &str, link: &mut bool) -> Result<(), String> {
             b'=' | b'_' | b'{' | b'}' | b'$' | b'%' | b'@' => {
                 return Err(format!("`{}` outside a code span", char::from(byte)));
             }
+            // A code span's text is read as it stands, and a mark is refused outside one.
+            b'\\' | b'&' | b'<' | b'>' | b'~' | b'!' | b'?' | b'^' => {
+                return Err(format!(
+                    "the mark `{}` outside a code span",
+                    char::from(byte)
+                ));
+            }
+            b'|' => return Err(BAR.to_owned()),
             b':' if text[at..].starts_with("://") => {
                 return Err("`://` outside a code span".to_owned());
             }
@@ -347,7 +350,7 @@ impl Form {
     }
 
     fn title<'a>(&mut self, line: &'a str) -> Result<Line<'a>, String> {
-        characters(line, false)?;
+        characters(line)?;
         let title = line.strip_prefix("# ");
         headed(title.ok_or("a first line that is no `# ` and the runbook's title")?)?;
         self.part = Part::Header;
@@ -375,9 +378,13 @@ impl Form {
         if self.table.is_some() && !tabled {
             return Err("a line behind a table that is neither empty nor a line of it".to_owned());
         }
-        characters(line, tabled)?;
+        characters(line)?;
         if tabled {
             return self.tabled(line);
+        }
+        // A line that opens with a bar is a table's line on a page, and a step holds none.
+        if line.starts_with('|') {
+            return Err(BAR.to_owned());
         }
         if self.part == Part::Header {
             return Err(format!(
@@ -570,7 +577,7 @@ impl Form {
         if rest.starts_with('#') || !matches!(marker(rest), Ok(None)) {
             return Err("a heading or a second list marker behind a list marker".to_owned());
         }
-        characters(rest, false)?;
+        characters(rest)?;
         self.open.truncate(owner + 1);
         self.open.push(Open {
             column: indent + text.len() - rest.len(),
