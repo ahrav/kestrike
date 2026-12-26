@@ -56,7 +56,7 @@ use super::admit::{Checkout, INVENTORY, WORKFLOW};
 use super::command::judged;
 use super::evidence::read_once;
 use super::fault::Fault;
-use super::pointer::WORKSPACE;
+use super::pointer::{self, WORKSPACE};
 use super::pointer_links::{Selection, record, texts};
 use super::row::{Arm, LOCK, Run, Verdict};
 use super::row_copy::Scratch;
@@ -1507,6 +1507,24 @@ pub(super) fn stepped(
     copy.held()?;
     copy.entire()?;
     Ok(stopped)
+}
+
+pub(super) fn first_ended(beside: &Path) -> String {
+    let read = match read_once(beside, "lane-0.stderr", STREAM_LIMIT) {
+        Ok(read) => read,
+        Err(unread) => {
+            let why = unread.reason();
+            return format!("the error stream of the lane's first step could not be read: {why}");
+        }
+    };
+    let text = String::from_utf8_lossy(&read);
+    match text.lines().rev().find(|line| !line.trim().is_empty()) {
+        Some(line) => format!(
+            "the lane's first step ended its error stream with: {}",
+            pointer::shown(line.trim_end())
+        ),
+        None => "the lane's first step wrote nothing to its error stream".to_owned(),
+    }
 }
 
 impl Arm for Workspace {

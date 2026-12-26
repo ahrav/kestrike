@@ -64,7 +64,7 @@ use super::row_loom::Loom;
 use super::row_quint::Quint;
 use super::row_receipt::{Outcome, Receipt, absolute, keyed, placed, refusal, written};
 use super::row_tlc::Tlc;
-use super::row_workspace::{STARTUP_FILES, Workspace};
+use super::row_workspace::{STARTUP_FILES, Workspace, first_ended};
 use super::unheld::LANE_SCRIPT;
 use super::values::{members, said};
 use crate::args::Values;
@@ -796,7 +796,17 @@ fn live(
     Scratch::within(run.top, run.environ, run.commit, |copy| {
         let evidence = copy.beside("evidence");
         match arm.recipe(run, copy, &evidence)? {
-            None => judged_from(&evidence, true),
+            None => {
+                let mut judged = judged_from(&evidence, true)?;
+                let report = fs::symlink_metadata(named(&evidence, "report.json"));
+                let unreported = report.is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+                if judged.outcome == Outcome::Failure && unreported {
+                    let tree = copy.tree();
+                    let ended = first_ended(tree.parent().unwrap_or(&tree));
+                    judged.said = format!("{}; {ended}", judged.said);
+                }
+                Ok(judged)
+            }
             Some(reason) => {
                 let stopped = Outcome::Incomplete;
                 Ok(Verdict::ended(run.judge, stopped, "interrupted", &reason))
@@ -816,10 +826,10 @@ fn live(
 /// # Errors
 ///
 /// The commit holds no such file, or the file gives no list that the pointer rule reads.
-fn frozen(run: &Run<'_>) -> Result<(String, bool), Fault> {
-    let beside = beside(run.judge.ledger, "project.yaml");
-    let project = run.judge.project.unwrap_or(&beside);
-    let source = run.side.file(project)?;
+fn frozen(judge: &Judge<'_>, side: &Side<'_>, target: &str) -> Result<(String, bool), Fault> {
+    let beside = beside(judge.ledger, "project.yaml");
+    let project = judge.project.unwrap_or(&beside);
+    let source = side.file(project)?;
     let unfiled = || {
         refusal(format!(
             "the project file {project} is no file of the judged commit"
@@ -834,7 +844,6 @@ fn frozen(run: &Run<'_>) -> Result<(String, bool), Fault> {
     let text = std::str::from_utf8(&source);
     let text = text.map_err(|error| unlisted(format!("it is no UTF-8: {error}")))?;
     let items = frozen_paths(text).map_err(unlisted)?;
-    let target = run.mutant.path;
     let covers = |item: &String| {
         let rest = target.strip_prefix(item.as_str());
         rest.is_some_and(|rest| item.ends_with('/') || rest.is_empty() || rest.starts_with('/'))
@@ -1215,6 +1224,38 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     let mut rooted = environ.clone();
     environ::set(&mut rooted, "TMPDIR", root.clone().into_os_string());
     let environ = &rooted;
+    let (project, covered) = frozen(&asked, &side, mutant.path)?;
+    let mutated = values.flag("--mutant");
+    if mutated {
+        let path = mutant.path;
+        if !covered {
+            return Err(refusal(format!(
+                "no item of frozen_paths of the project file {project} covers the mutant's target {path}"
+            )));
+        }
+        let text = String::from_utf8(target);
+        let text = text.map_err(|_| refusal(format!("{path} is no UTF-8 text")))?;
+        mutant.applied(&text)?;
+    }
+    if let Some(named) = &stored {
+        let shown = named.display();
+        let stands = match fs::metadata(named) {
+            Ok(found) if found.is_dir() => None,
+            Ok(_) => Some("is no directory".to_owned()),
+            Err(error) => Some(format!("cannot be read as a directory: {error}")),
+        };
+        if let Some(why) = stands {
+            return Err(refusal(format!(
+                "EVIDENCE names {shown}, which {why}; name the evidence directory of a stored lane run, or unset EVIDENCE to run the lane's recipe"
+            )));
+        }
+        let saved = fs::symlink_metadata(named.join("receipt.json"));
+        if saved.is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+            return Err(refusal(format!(
+                "EVIDENCE names {shown}, which holds no receipt.json: a stored lane run holds the receipt that the lane's receipt step, {TOOL} credit, saved in its evidence directory"
+            )));
+        }
+    }
     let checkout = Checkout::read(top)?;
     if let Some(refused) = admission_refusals(&checkout, &root)?.first() {
         let (code, reason) = (refused.code, said(&refused.reason));
@@ -1239,25 +1280,12 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
         mutant,
         reported: None,
     };
-    let (project, covered) = frozen(&run)?;
-    let mutated = values.flag("--mutant");
     // Every run holds the handlers from here. A run on a stored lane run that judges a record
     // makes no scratch copy, and its closing comparison still takes the time in which a signal
     // can arrive.
     let unheld = |error| refusal(format!("no signal handler stands: {error}"));
     process::install_handlers().map_err(unheld)?;
     let mut stopped = None;
-    if mutated {
-        let path = run.mutant.path;
-        if !covered {
-            return Err(refusal(format!(
-                "no item of frozen_paths of the project file {project} covers the mutant's target {path}"
-            )));
-        }
-        let text = String::from_utf8(target);
-        let text = text.map_err(|_| refusal(format!("{path} is no UTF-8 text")))?;
-        run.mutant.applied(&text)?;
-    }
     // The judge's own target is resolved ahead of the lane's run, which takes the lane's whole
     // time from a clean tree: a target that the judged commit does not hold, or that the
     // lane's run reports under no one name, credits nothing.
