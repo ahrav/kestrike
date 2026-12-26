@@ -19,6 +19,9 @@ RestartPreventExitStatus=2 3 4
 KillSignal=SIGTERM
 TimeoutStopSec=300
 UMask=0077
+# One journal stream keeps each diagnostic in order with the status lines.
+StandardOutput=journal
+StandardError=inherit
 NoNewPrivileges=yes
 ProtectSystem=strict
 # The state directory is the one path the run writes. ReadWritePaths= preserves its owner and mode, which the run

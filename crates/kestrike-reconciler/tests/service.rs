@@ -1698,7 +1698,7 @@ mod runs {
         );
     }
 
-    /// The shared output file models the journal's order across standard output and standard error.
+    /// The shared file preserves the relative order of status lines and diagnostics for `ahead_of`.
     #[test]
     fn a_failed_check_prints_ahead_of_its_tick_s_status_line_and_a_refusal_by_succession_behind_it()
     {
@@ -1734,11 +1734,12 @@ mod runs {
             .filter(|&at| lines[at].contains("tick="))
             .collect();
         let ahead_of = |status: usize, words: &str| {
-            lines[statuses[status - 1]..statuses[status]]
+            lines[statuses[status - 1] + 1..statuses[status]]
                 .iter()
                 .any(|line| line.contains(words))
         };
         assert!(ahead_of(broken, ": missing field `format`"), "{printed}");
+        assert!(!ahead_of(admitted, ": missing field `format`"), "{printed}");
         let refusal = ": refused by succession (Version)";
         assert!(!ahead_of(refused, refusal), "{printed}");
         assert!(ahead_of(refused + 1, refusal), "{printed}");

@@ -330,7 +330,7 @@ with no operator, each kept entry `omitted`, never `expired`; a present pair or 
 `unrestorable` with the cause `clock`. While an owner's reader reads the clock untrusted, a FILL ends as it ends under a trusted reading and its object is served by its monotonic deadline; a FILL that is published takes an absent
 portable expiry pair (`Absent::Untrusted` of `portable` in `storage/portable/expiry.rs`) and is counted in the volume's own clock report
 (`ClockReport::absent`). Recovery follows the pair stored at that publication: no later load restores an entry
-whose stored pair is absent, whatever the clock reads at that load, and a load that converts the entry counts it
+whose stored pair is absent, whatever the clock reads at that load, and a load whose conversion ends counts the entry
 in `entries.retention.omitted` of the owner's entry, with every other entry it omits. No report row tells such an
 entry from another omitted one: read a load behind an untrusted span as a cold start for the objects published in
 it.

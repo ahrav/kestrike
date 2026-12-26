@@ -75,9 +75,10 @@ word can name a fault of the host and none of the key. One check that reads
 no store tells the two apart: `printf x | kestrike-record 'shard#1'` gives
 the command one byte under a key it takes. Where that ends with status 1 and
 the line `kestrike-record: the 1 bytes do not decode as the record of
-shard#1: Length`, the command runs on this host and `key refused` names the
-key that was entered; where it ends with another status or another line, the
-fault is the host's or the build's.
+shard#1: Length`, the command runs on this host now, and the key's line is at
+fault or the shell is: enter the key again on one whole line in a new shell.
+Where the check ends with another status or another line, the fault is the
+host's or the build's.
 `no decoder` leaves the record unread too: the command did not run, or its
 key check ended with a status other than 0, 1 and 2, or with status 1 and
 another message than its refusal of the one byte it is given, and no read is

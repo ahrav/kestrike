@@ -668,8 +668,9 @@ and none of the key. One check that reads no store tells the two apart:
 `printf x | kestrike-record 'shard#1'` gives the decoder one byte under a key
 it takes. Where that ends with status 1 and the line
 `kestrike-record: the 1 bytes do not decode as the record of shard#1: Length`,
-the decoder runs on this host and `key refused` names the key that was
-entered; where it ends with another status or another line, the fault is the
+the decoder runs on this host now, and the key's line is at fault or the
+shell is: enter the key again on one whole line in a new shell. Where the
+check ends with another status or another line, the fault is the
 host's or the build's. A decoder that does not run, or whose key
 check ends with a status other than 0, 1 and 2, or with status 1 and another
 message than its refusal of the one byte it is given, prints `no decoder`, each ahead of
@@ -1039,8 +1040,10 @@ The rules below state what each part shows and where the edit stops:
   directory of its own, which is no parent directory of `{config}`
   ([the reconciler guide](../../agents/reconciler.md#directory-file) gives the
   layout), and the operator file names `{directory_edit}`, which a step makes
-  and removes, and a `{directory_lock}` that part 1 creates, outside every
-  parent directory of `{config}` as well. Where `{directory_file}` stands in a
+  and removes, and a `{directory_lock}` that part 1 creates, each in a
+  directory that is no parent directory of `{config}` either. `TMPDIR` of the
+  operator's shell names such a directory as well, since part 4 makes its file
+  there. Where `{directory_file}` stands in a
   parent directory of `{config}`, the first edit behind a start of the unit
   leaves the comparison unmet until the unit starts again, for the next edit's
   proof and for every other step that takes it: stop there, change nothing and
@@ -1146,7 +1149,12 @@ The rules below state what each part shows and where the edit stops:
   `tick=N` and behind its status line of the tick before, or behind the
   journal's start for the run's first tick, and a refusal by succession
   prints its line behind the status line `tick=N` and ahead of the next
-  tick's. A line at another place is another tick's. The read can start, with
+  tick's. A line at another place is another tick's. The place shows the tick
+  only where both streams of the unit reach the journal as one:
+  `systemctl show -p StandardOutput -p StandardError kestrike-reconciler`
+  prints `StandardOutput=journal` and `StandardError=inherit`, as the shipped
+  unit sets them. Where it prints another value, the tick is not shown. The
+  read can start, with
   `--since @<seconds>` behind the ID, at the whole seconds of a document of
   the same `InvocationID` whose `tick` reads below N, as part 2's document is
   for a refusal of this edit's file. The bound shortens the read and decides

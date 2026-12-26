@@ -1130,7 +1130,8 @@ field tells a failed read from two reads that differ.
 - **Action:** read the shard record ([reading a store record](README.md#reading-a-store-record)) and note the
   named checkpoint, the cut and each suffix's `start`, `certified` and `end`, which the decoder prints in the
   lines `checkpoint:`, `cut:` and `suffix:`. Where the record is unread or undecoded those fields are unread, and
-  so is the test of a suffix past the delta region. Read `entries.retention`: `unread_units` counts the slot's unread units and `suffix_unread`
+  so is the test of a suffix past the delta region. The `layout:` line of the active volume's record gives that
+  test's `M`, `K` and `S` as `units`, `slots` and `slot_units`; where that record is unread, the test is too. Read `entries.retention`: `unread_units` counts the slot's unread units and `suffix_unread`
   the unread suffix blocks. The account names neither the unit nor the LSN. The read of the device's error for a
   warm load's read reads `TBD - BLOCKS EXECUTION`: no report field carries it, and `RB-route-device` reads the
   volume's state and the served reads' defects alone. Where a suffix's

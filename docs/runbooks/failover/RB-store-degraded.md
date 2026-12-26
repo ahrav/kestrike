@@ -142,7 +142,9 @@
   - No client withdrew and the unit does not run: it reads `failed` after exit 2 or 4, `inactive` after a
     stop, or `activating (auto-restart)` between two runs, since it starts again every 75 s after exit 1,
     another exit status or a signal (`Restart=always`,
-    `RestartSec=75`, `RestartPreventExitStatus=2 3 4`). `status.json` is then the last run's document and shows
+    `RestartSec=75`, `RestartPreventExitStatus=2 3 4`). The unit sends both streams of a run to one journal
+    stream (`StandardOutput=journal`, `StandardError=inherit`), so its lines stand there in the order the run
+    wrote them. `status.json` is then the last run's document and shows
     nothing of this outage: read the outage from the hosts' entries and the provider's check. The unit's exit
     status and `InvocationID` stand in `systemctl status` and `systemctl show` only on an enabled unit or on
     one that ended `failed`; for a unit that is not enabled and reads `inactive (dead)` with no status, read

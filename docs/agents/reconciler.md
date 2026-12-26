@@ -965,8 +965,10 @@ On a host whose directory file stands in a parent directory of the
 configuration file, an operator makes no edit behind the first one of a
 run: the edit stops at its target proof, changes nothing and escalates
 ([the edit's rule](../runbooks/failover/README.md#editing-the-directory-file)).
-The path shows that layout: the directory of the file that `directory`
-names is one of the directories above the configuration file. The stop
+The layout shows by device and inode, `sudo stat -L -c '%d %i' --` on each
+directory, since a link or a bind mount spells one directory in two ways:
+the directory of the file that `directory` names is one of the directories
+above the configuration file. The stop
 lasts until the service's next start, behind which the comparison can hold
 for one edit more. Moving the file changes `directory`, restarts the
 service and removes a file that holds keys. No runbook holds that move as
@@ -1891,7 +1893,8 @@ adds one keeps it above what a run takes:
   those. A start takes more than a tick: until the state directory's check
   has compared them, it holds one descriptor for each of its three input
   files and one for each directory of each file's path, the root among them,
-  so three files under `/etc/kestrike-reconciler` take twelve beside the
+  so a configuration file and a status key file in `/etc/kestrike-reconciler`
+  and a directory file in its `directory` take thirteen beside the
   streams and the state directory's own. A start that meets the limit there
   exits 2, which the unit leaves to an operator. These are counts of the
   runs measured and of the code, and no bound of a run. The

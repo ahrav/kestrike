@@ -322,12 +322,15 @@
   reading of the start. Where `{config}` changed since
   the start, or the change or the resolution of its path cannot be shown as that step asks, stop.
 - **Action:** set `population_cap` in the configuration file to the new value, or remove it so the service takes
-  the directory's shard count at its start; then, once `date -u +%s` on `{reconciler_host}` reads 2 or more above
-  the changes of `{config}` and of the directory that holds it (`sudo stat -c '%Z' --` on each),
+  the directory's shard count at its start. Keep the previous file first, in a directory that is no parent
+  directory of `{config}`. Then, once `date -u +%s` on `{reconciler_host}` reads 2 or more above
+  the changes of `{config}` and of each parent directory of its path (`sudo stat -c '%Z' --` on each),
   `sudo systemctl restart kestrike-reconciler`. The wait keeps the edit two whole seconds below the new run's
   start, which the comparison of
   [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
-  asks of a change that it counts as ahead of the start. The service reads
+  asks of a change that it counts as ahead of the start. Each start behind the previous file put back takes the
+  same wait, ahead of its read of step R1's evidence. Where the clock does not read so behind `sleep 10`, put
+  the previous file back, start nothing and escalate to `{escalation_owner}`. The service reads
   its configuration once, at its start ([the reconciler guide](../../agents/reconciler.md#configuration-file)).
   The restart starts the file that the unit's `ExecStart=` names as it stands on disk and waits for no reader
   check: the status reader entry of
@@ -423,7 +426,8 @@
   counts for that document only where the three things that
   [editing the directory file](README.md#editing-the-directory-file) asks are shown: the unit reads `active`
   under one `InvocationID` ahead of the journal's read and ahead of the restore, the line's path is
-  `{directory_file}`, and the line stands at the place of the document's tick in the journal read by that ID. Where one of them is not shown, change
+  `{directory_file}`, and the line stands at the place of the document's tick in the journal read by that ID. The place counts only where the unit's
+  `StandardOutput` reads `journal` and its `StandardError` reads `inherit`, as that section reads them. Where one of them is not shown, change
   nothing and escalate to `{escalation_owner}`, with the line where one was read. Follow that rule for a
   refused file only where a line that meets the three names a check that this file failed. The wait for a later document ends three
   tick periods behind the baseline: then release `{directory_lock}`, change nothing, and escalate to `{escalation_owner}` with the baseline, the counts and
@@ -434,7 +438,7 @@
   no read of `status.json` or of any other name in `{state_dir}` behind that exit, as
   [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service) rules. An exit
   2 is the refusal of any check of the load, so restore the previous `{config}`, and start
-  it behind the Action's read of step R1's evidence alone, only where the
+  it behind the Action's wait and its read of step R1's evidence, only where the
   line names a check that this edit failed: `zone configuration refused: Zero(PopulationCap)`, a cap of 0 or
   a removed `population_cap` over a directory file that lists no shard;
   `zone configuration refused: PopulationCap`, a cap above 4096; a `configuration file: ...` line that names

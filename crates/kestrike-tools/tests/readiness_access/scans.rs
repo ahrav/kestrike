@@ -48,8 +48,8 @@ const DIRECTORY_EDIT: &[&str] = &[
     "the operator hold with [RB-zone-hold]",
 ];
 const EC2_READ: &[&str] = &["aws ec2 ", "{ec2_read_profile}"];
-const DECODER: &str = "kestrike-record";
-const DECODER_READ: &[&str] = &[DECODER, "(README.md#reading-a-store-record)"];
+const DECODER: &str = "The decoder `kestrike-record`";
+const DECODER_READ: &[&str] = &["kestrike-record", "(README.md#reading-a-store-record)"];
 const GUIDE_READS: Reads = &[
     (
         "{store_read_role}",

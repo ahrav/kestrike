@@ -53,6 +53,18 @@ fn restarts_later_than_the_window(unit: &str, catalog: &str) -> Result<bool, Str
 }
 
 #[test]
+fn the_unit_joins_both_streams_in_one_journal_stream() {
+    let streams = |unit: &str| {
+        ["StandardOutput", "StandardError"].map(|name| setting(unit, name).map(str::to_owned))
+    };
+    let joined = [Ok("journal".to_owned()), Ok("inherit".to_owned())];
+    assert_eq!(streams(UNIT), joined);
+    for line in ["\nStandardOutput=journal\n", "\nStandardError=inherit\n"] {
+        assert_ne!(streams(&UNIT.replace(line, "\n")), joined, "{line:?}");
+    }
+}
+
+#[test]
 fn the_unit_restarts_a_run_later_than_the_status_absent_window() {
     assert_eq!(restarts_later_than_the_window(UNIT, CATALOG), Ok(true));
     assert_eq!(
