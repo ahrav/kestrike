@@ -5,18 +5,24 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::fs::{self, File};
+use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
-use super::binder::{BindError, BindRequest, Binder, mappings_path};
-use super::binder_tests::{ALLOWLISTED, new_binder, observed, untouched};
+use super::binder::{BindError, BindRequest, Binder, EniRequest, SESSION_SPAN, mappings_path};
+use super::binder_tests::{ALLOWLISTED, PEERS, new_binder, observed, untouched};
+use super::eni::EniError;
 use super::entering_task_tests::{Step as Read, played};
-use super::fixture::{BDF, FakeKernel, Fixture, VOLUME, hold_ring, ring_info};
+use super::fixture::{
+    BDF, ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, hold_ring, ring_info,
+};
 use super::identity::{IdentityError, LISTING_PAUSE, UNUSED_TRIES, listed, ring_label, walk_label};
 use super::kind::DeviceRequest;
+use super::metadata::Metadata;
 use super::replay_control::{Ahead, ahead_of};
 use super::rings::thread_listing_tests::unpaired;
 use super::walk::Unanswered;
@@ -1122,6 +1128,162 @@ fn a_kernel_whose_wait_ends_at_once_refuses_the_bind_under_the_listing_s_label()
             (expected, !ends_early, 2 * ROUNDS),
             "the wait ends at once: {ends_early}, in the bind's second check: {second_check}: \
              (the bind, a second try began, rounds that listed a new process)"
+        );
+    }
+}
+
+struct Sessions {
+    inner: FakeMetadata,
+    ends: Mutex<Instant>,
+    ended: AtomicBool,
+    opened: AtomicU32,
+    refuses: bool,
+}
+
+impl Metadata for Sessions {
+    fn get(&self, path: &str) -> io::Result<String> {
+        if self.ended.load(Ordering::SeqCst) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.inner.get(path)
+    }
+
+    fn cover(&self, until: Instant) -> io::Result<()> {
+        let mut ends = self.ends.lock().unwrap();
+        if *ends >= until {
+            return Ok(());
+        }
+        if self.refuses {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.opened.fetch_add(1, Ordering::SeqCst);
+        self.ended.store(false, Ordering::SeqCst);
+        *ends = until + Duration::from_secs(3600);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_session_that_ends_before_the_eni_s_second_check_is_opened_again_ahead_of_the_first_driver_write()
+ {
+    const HOUR: Duration = Duration::from_secs(3600);
+    const SHORT: Duration = Duration::from_secs(5);
+    assert!(SHORT < LISTING_PAUSE && LISTING_PAUSE + SESSION_SPAN < HOUR);
+    let token = || BindError::Eni(EniError::Metadata("api/token".to_owned()));
+    type Expected = (Option<BindError>, u32);
+    let rows: [(&str, bool, Duration, bool, Expected); 6] = [
+        (
+            "a session that outlasts the bind",
+            true,
+            HOUR,
+            false,
+            (None, 0),
+        ),
+        (
+            "a session that ends inside the listing pause",
+            true,
+            SHORT,
+            false,
+            (None, 1),
+        ),
+        (
+            "a session that ends there, and a refused request for a new one",
+            true,
+            SHORT,
+            true,
+            (Some(token()), 0),
+        ),
+        (
+            "the ENI alone, with a session that outlasts the bind",
+            false,
+            HOUR,
+            false,
+            (None, 0),
+        ),
+        (
+            "the ENI alone, with a session that ends between its two checks",
+            false,
+            SHORT,
+            false,
+            (None, 1),
+        ),
+        (
+            "the ENI alone, with such a session and a refused request for a new one",
+            false,
+            SHORT,
+            true,
+            (Some(token()), 0),
+        ),
+    ];
+    for (name, volume, left, refuses, (refusal, opened)) in rows {
+        let fixture = Rc::new(Fixture::new(4096));
+        let binder = new_binder(&fixture);
+        let sessions = Rc::new(Sessions {
+            inner: FakeMetadata::new(),
+            ends: Mutex::new(binder.kernel.clock.get() + left),
+            ended: AtomicBool::new(false),
+            opened: AtomicU32::new(0),
+            refuses,
+        });
+        let ran = Rc::new(Cell::new(0));
+        let end = |at: &'static str| {
+            let ending = Rc::clone(&sessions);
+            let act = move || ending.ended.store(left < HOUR, Ordering::SeqCst);
+            (at, Box::new(act) as Box<dyn FnOnce()>)
+        };
+        let mut steps: VecDeque<Step> = VecDeque::new();
+        if volume {
+            steps.push_back(("secondCapture", Box::new(|| ())));
+            steps.extend(entering(&fixture, RING_ROUND, 2 * ROUNDS, &ran));
+            steps.push_back(end(NEXT_TRY));
+        } else {
+            steps.push_back(end("resolveHops"));
+        }
+        let manifest = Fixture::manifest_of(&binder.host);
+        let request = BindRequest {
+            device: volume.then(|| DeviceRequest::ebs(VOLUME)),
+            eni: Some(EniRequest {
+                id: ENI,
+                peers: &PEERS,
+                metadata: &*sessions,
+            }),
+            posture: ALLOWLISTED,
+            wc: &manifest,
+            others: &[],
+        };
+        let (answer, _, _, asked) = under(steps, || binder.bind_listed(&request));
+        let answer = answer.map(drop).map_err(|refusal| format!("{refusal:?}"));
+        assert_eq!(
+            (asked.len(), ran.get()),
+            if volume { (1, 2 * ROUNDS) } else { (0, 0) },
+            "premise: {name}: (checks made again, rounds that listed a new process)"
+        );
+        assert_eq!(
+            sessions.ended.load(Ordering::SeqCst),
+            refuses,
+            "premise: {name}: the session in hand ended, and only a new one stands"
+        );
+        let moved = refusal.is_none();
+        let driver = |kernel: &str| Some(if moved { "vfio-pci" } else { kernel }.to_owned());
+        assert_eq!(
+            (
+                answer,
+                sessions.opened.load(Ordering::SeqCst),
+                untouched(&binder),
+                mappings_path(&fixture.state_dir()).exists(),
+                volume.then(|| observed(&fixture, BDF).0),
+                observed(&fixture, ENI_BDF).0,
+            ),
+            (
+                refusal.map_or(Ok(()), |refusal| Err(format!("{refusal:?}"))),
+                opened,
+                !moved,
+                moved,
+                volume.then(|| driver("nvme")),
+                driver("ena"),
+            ),
+            "{name}: (the bind, sessions opened, no driver write, the record, the controller's \
+             driver, the ENI's driver)"
         );
     }
 }

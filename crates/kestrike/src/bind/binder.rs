@@ -83,6 +83,14 @@ type Recorded<'m> = (&'m String, &'m String, &'static str, &'m [(u16, u16)]);
 const NETDEV_RETURN: u32 = 50;
 const NETDEV_INTERVAL: Duration = Duration::from_millis(100);
 
+/// A bind with an ENI calls [`Metadata::cover`] with the kernel's clock
+/// plus `SESSION_SPAN` before its first driver write.
+pub const SESSION_SPAN: Duration = Duration::from_secs(300);
+
+/// [`EniError::Metadata`] carries `SESSION_PATH` when [`Metadata::cover`]
+/// returns an error.
+const SESSION_PATH: &str = "api/token";
+
 /// The dataplane ENI a bind moves, the peers whose next hops it records,
 /// and the metadata service that resolves it.
 #[derive(Clone, Copy)]
@@ -1092,6 +1100,23 @@ impl<K: Kernel> Binder<K> {
         IpShows::start(&self.kernel).ok()
     }
 
+    /// # Errors
+    ///
+    /// `Eni(Metadata(SESSION_PATH))` when [`Metadata::cover`] returns an
+    /// error or the clock cannot represent the end of [`SESSION_SPAN`].
+    fn cover_session(&self, eni: Option<&EniRequest<'_>>) -> Result<(), BindError> {
+        let Some(eni) = eni else {
+            return Ok(());
+        };
+        let covered = (self.kernel.now().checked_add(SESSION_SPAN))
+            .is_some_and(|until| eni.metadata.cover(until).is_ok());
+        if covered {
+            Ok(())
+        } else {
+            Err(BindError::Eni(EniError::Metadata(SESSION_PATH.to_owned())))
+        }
+    }
+
     /// Builds the ENI record the bind writes: the resolution, the network
     /// state read beside its metadata requests, and the driver state release
     /// restores, with the peers' next hops left for `bind` to resolve under
@@ -1460,6 +1485,7 @@ impl<K: Kernel> Binder<K> {
         read: &Cell<Listings>,
         asked: &RefCell<Vec<&'static str>>,
     ) -> Result<(), BindError> {
+        let session = eni.as_ref().map(|(eni, _)| eni);
         if let Some((device, controller, original, first_claim)) = controller {
             drop(first_claim);
             let (again, state, claim, node) =
@@ -1472,6 +1498,7 @@ impl<K: Kernel> Binder<K> {
             self.host
                 .check_wc_loaded(request.wc)
                 .map_err(BindError::Wc)?;
+            self.cover_session(session)?;
             // The walk's readings can miss an open file that no table
             // shows as they read it. The kernel's own count misses none
             // that exists from the count's set of the size to the claim's
@@ -1487,6 +1514,8 @@ impl<K: Kernel> Binder<K> {
             }
             moved.push(controller.bdf.clone());
             self.move_to_vfio(&controller.bdf, KERNEL_DRIVER, Some(claim))?;
+        } else {
+            self.cover_session(session)?;
         }
         if let Some((eni, checked)) = eni {
             let bdf = checked.binding.eni.bdf.clone();
