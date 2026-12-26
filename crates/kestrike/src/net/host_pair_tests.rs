@@ -128,6 +128,7 @@ use crate::storage::owner_fixture::{
 use crate::storage::{
     BufferArena, BufferConfig, Disk, EngineBudget, FillReserveError, HugepageSize, Maintained,
     NodeMask, PoolKind, QuiesceStatus, SpdkDisk, Storage, TickConfig, Volume, WorkBudget,
+    WritableFill,
 };
 
 /// The body and metadata lengths of the served records, keyed `key(n)` for
@@ -605,24 +606,10 @@ fn serve_the_volume<'e>(
     for (n, &(body, metadata)) in RECORDS.iter().enumerate() {
         let bytes = record(n);
         let mut fill = reserve(storage, &key(n as u8 + 1), metadata, body).expect("a fill");
-        let mut taken = 0;
-        while !owner.fill_progress(&fill).is_ready() {
-            assert!(
-                !owner.fill_progress(&fill).failed,
-                "every write of record {n} succeeds"
-            );
-            if taken < bytes.len()
-                && let Ok(count) = owner.receive_fill(
-                    &mut fill,
-                    &bytes[taken..],
-                    &mut crate::storage::WorkBudget::with_io(0, usize::MAX, usize::MAX),
-                )
-            {
-                taken += count;
-            }
+        fill_record(&mut owner, &mut fill, n, &bytes, |owner| {
             owner.poll(now_us(start));
             assert!(start.elapsed() < PATIENCE, "record {n}'s writes finished");
-        }
+        });
         drop(
             owner
                 .publish_fill(fill, u64::MAX, 4, &mut WorkBudget::new(1 << 16))
@@ -712,6 +699,45 @@ fn serve_the_volume<'e>(
     );
     controller.disk = Some(disk);
     port
+}
+
+/// Streams record `n`'s `bytes` into `fill` through `owner` until the fill
+/// reads ready, every unit of the record written. A pass hands the owner's
+/// receive the bytes not yet taken, which is an empty slice once every byte
+/// is taken, and then runs `turn`, which polls the owner, behind whatever its
+/// device needs to end commands, and bounds the fill.
+///
+/// A submit the volume refuses for want of a write slot leaves its segment
+/// staged, and the receive that takes the record's last byte returns `Ok` all
+/// the same. Only a later receive submits a staged segment: `fill_progress`
+/// observes, and `poll` applies the terminals of submitted commands. So the
+/// receive runs in every pass, with no input once every byte is taken.
+///
+/// # Panics
+///
+/// When a write of the record failed, and where `turn` panics.
+fn fill_record<'s, 'a, 'm, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'s, 'a, 'm, TestPlatform, D, T>,
+    fill: &mut WritableFill<'s, 'a, TestPlatform>,
+    n: usize,
+    bytes: &[u8],
+    mut turn: impl FnMut(&mut Owner<'s, 'a, 'm, TestPlatform, D, T>),
+) {
+    let mut taken = 0;
+    while !owner.fill_progress(fill).is_ready() {
+        assert!(
+            !owner.fill_progress(fill).failed,
+            "every write of record {n} succeeds"
+        );
+        if let Ok(count) = owner.receive_fill(
+            fill,
+            &bytes[taken..],
+            &mut WorkBudget::with_io(0, usize::MAX, usize::MAX),
+        ) {
+            taken += count;
+        }
+        turn(owner);
+    }
 }
 
 /// The burst logic over `port` from this host's `station` toward `stations`.
@@ -1723,6 +1749,72 @@ impl<'m> Pump<'m, LinkEnd<'m>> for Simulated<'_, '_, '_, '_, '_> {
             self.owner_turn(Actor::Harness(0), || net.borrow_mut().clear(CLIENT_SIDE));
         }
     }
+}
+
+/// The fill of [`the_owner_serves_the_volume`] over the simulated owner, with
+/// its disk ending one write command a turn: [`fill_record`] streams the
+/// corpus's large record through a volume with fewer write slots than the
+/// record has write commands. The slots stay full while bytes remain, so the
+/// receive that takes the record's last byte returns with two of the record's
+/// writes unsubmitted for want of a slot. The fill reads ready all the same,
+/// every unit submitted and no write failed, inside its bound on turns: the
+/// receives with no input submit those writes, one for each slot a turn
+/// frees. A loop that receives only while bytes remain leaves the fill short
+/// of them, with no write failed, and ends at the bound.
+#[test]
+fn the_record_fill_submits_a_write_refused_at_its_last_byte() {
+    /// Units of 4,096 bytes the record occupies on the device.
+    const UNITS: u32 = 59;
+    /// Write slots the volume leaves the fill, and write commands the record takes: 7 < 15.
+    const WRITE_SLOTS: u64 = 7;
+    const WRITE_COMMANDS: u64 = 15;
+    const { assert!(WRITE_SLOTS < WRITE_COMMANDS) };
+    /// Receive-write buffers of the arena, at least the header's, one for each write slot and one for a write that waits, so the write slots are what stops the stream.
+    const BUFFERS: u32 = 16;
+    const { assert!(WRITE_SLOTS + 2 <= BUFFERS as u64) };
+    /// Turns the fill gets. The record needs 15 completions, and the disk gives one a turn.
+    const TURNS: u64 = 30;
+    // The corpus's large record: 241,011 bytes of body with 48 of metadata.
+    let n = 2;
+    let (body, metadata) = RECORDS[n];
+    let storage = heap_storage_on(SIM_PAYLOAD, BODY_CAP);
+    let buffers = arena_on(TestPlatform::heap(4096), 16, BUFFERS);
+    let receive = pool();
+    let (_client_end, owner_end, _net) = network(64, 8384, SESSION, [Faults::default(); 2]);
+    let (mut owner, control) = start(&storage, &buffers, &receive, &[], vec![owner_end]);
+    assert_eq!(
+        owner.volume_write_room() as u64,
+        WRITE_SLOTS,
+        "the write slots the volume leaves the fill"
+    );
+    let written = owner.volume_report().writes_submitted;
+    let bytes = record(n);
+    let mut fill = reserve(&storage, &key(n as u8 + 1), metadata, body).expect("a fill");
+    let mut turn = 0;
+    fill_record(&mut owner, &mut fill, n, &bytes, |owner| {
+        assert!(
+            turn < TURNS,
+            "record {n}'s fill is ready within {TURNS} turns: {} of its {WRITE_COMMANDS} write commands are submitted",
+            owner.volume_report().writes_submitted - written
+        );
+        round(&mut [
+            Act::new(Actor::Disk(0), &mut || control.tick(1)),
+            Act::new(Actor::Owner(0), &mut || owner.poll(turn * TURN_US)),
+        ]);
+        turn += 1;
+    });
+    let (progress, report) = (owner.fill_progress(&fill), owner.volume_report());
+    assert_eq!(
+        (progress.submitted_units, progress.len_units),
+        (UNITS, UNITS),
+        "every unit of the record is submitted"
+    );
+    assert!(progress.is_ready(), "the fill reads ready");
+    assert_eq!(
+        (report.writes_submitted - written, report.writes_failed),
+        (WRITE_COMMANDS, 0),
+        "the record's write commands, none of them failed"
+    );
 }
 
 #[test]
