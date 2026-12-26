@@ -1172,9 +1172,10 @@ variable on both starts of the cycle and on `fill`, and leaves `KESTRIKE_CELL_IN
 read it under either arm. One cycle is `prepare`, `start`, `fill`, `kill`, the host's restart on a host with
 no IOMMU, `start`, `reuse`, `check` and `stop`. `fill` is run until its `INSTANT` line stands on its output,
 and `kill` is started then. At eight points the hold comes under an act of the pattern, and `fill` ends
-with 0 once the kill ends its channel. At `checkpoint-write` and `checkpoint-landed` the hold comes a
-ceiling or two behind the pattern's last act: `fill` has sent every act, waits for the hold, and ends with
-0 at its `INSTANT` line, ahead of the kill.
+with 0 once the kill ends its channel. At `checkpoint-write` and `checkpoint-landed` the hold comes at the
+next capture, inside one ceiling behind the first publication. Where the pattern's acts end inside that
+ceiling, `fill` has sent every act, waits for the hold, and ends with 0 at its `INSTANT` line, ahead of the
+kill; where they do not, the hold comes under an act there too.
 
 | Variable | Value |
 | --- | --- |
@@ -1273,9 +1274,10 @@ first of these:
   start and its point, or states a hold that waited for no publication; no `cell-trip` stands, or it is
   unconfirmed, of another tenure than `cell-writes` or of another hold than the record's last line;
 - `cell-trip` states one image for the held range ahead of the write and in it: the device held the
-  write's bytes ahead of the hold, so the two ends of the write read alike. A payload's bytes follow from
-  the seed, the key, the version and the length, and a placement repeats, so a later cycle on one volume
-  takes another seed or a payload range that was cleared;
+  write's bytes ahead of the hold, so the two ends of the write read alike. A placement repeats, and a
+  suffix block, a removal's block and a checkpoint unit hold no byte of the seed. So a later cycle on one
+  volume takes a fresh volume, or one cleared from unit 9 through the payload range; another seed serves
+  the segment and header points alone;
 - at an invalidation's point, `cell-trip` states a removal that no INVALIDATE which the ledger shows sent
   asked for: among the pattern's acts up to the first one the ledger lacks, none invalidates that key at
   or above that version;
