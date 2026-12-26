@@ -1300,6 +1300,41 @@ fn the_fence_sends_no_detach_over_a_displaced_or_spare_record_that_names_another
         let displaced = matches!(foreign, Foreign::Displaced);
         assert_eq!(state == named, displaced, "{foreign:?}: {state:?}");
     }
+
+    // The name lands on the displaced volume's record behind the survey that planned the step. The step's own
+    // reads refuse the volume: it raises the alarm and sends no detach, and no record changes.
+    let Fenced {
+        mut cell,
+        lost,
+        spare,
+        ..
+    } = fenced_zone();
+    let keys = [
+        Key::Shard(shard(1)),
+        Key::Volume(lost.active),
+        Key::Volume(spare),
+    ];
+    let survey = cell.survey();
+    let planned = (survey.plan().steps.iter()).any(|step| {
+        matches!(step, crate::failover::zone_loop::plan::Step::Replace { .. })
+            && step.shard() == shard(1)
+    });
+    assert!(planned, "the survey ahead of the name plans the step");
+    plant_record(&cell, lost.active, |held| held.shard = Some(shard(2)));
+    let before = versions(&cell, &keys);
+    let from = cell.fixture.world.events().len();
+    let outcomes = cell.actuate(&survey);
+    let refused = replace_of(&outcomes, 1).map(|step| step.verdict);
+    let refusal = Verdict::Alarm(Reason::Step(ReconcileError::ForeignVolume));
+    assert_eq!(refused, Some(refusal), "the name behind the survey");
+    let events = cell.fixture.world.events();
+    let detached = |event: &Event| matches!(event, Event::Detach(..));
+    assert!(
+        !events[from..].iter().any(detached),
+        "the name behind the survey: the fence sent a detach"
+    );
+    assert!(!flipped(&cell, &lost), "the name behind the survey");
+    assert_eq!(versions(&cell, &keys), before, "the name behind the survey");
 }
 
 #[derive(Debug, Clone, Copy)]
