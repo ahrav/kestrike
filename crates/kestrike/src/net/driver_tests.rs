@@ -401,7 +401,7 @@ fn scene_of(
         &owner_receive,
         owner_ends,
         (asked, &PRINCIPALS[..1 + usize::from(sizes.uploader)]),
-        fixed(0xA0),
+        crate::entropy::fixed_draws([0xA0; 16]),
     )
     .map_err(|(refused, _)| refused)
     .expect("the owner starts");
@@ -678,7 +678,7 @@ pub(crate) fn linked(
         &owner_receive,
         vec![owner_end],
         (OWNER, &PRINCIPALS[..1]),
-        fixed(0xA0),
+        crate::entropy::fixed_draws([0xA0; 16]),
     )
     .map_err(|(refused, _)| refused)
     .expect("the owner starts");
@@ -935,7 +935,7 @@ impl<'m> Scene<'_, 'm> {
     /// Starts the next owner at the address, over a spare storage and from a boot nonce of its own: it holds no session, no object and no coverage, and serves a later tenure of the shard.
     fn launch(&mut self) {
         let (storage, device) = self.spares.pop().expect("a spare storage");
-        let nonce = fixed(0xA0 + self.launched);
+        let nonce = crate::entropy::fixed_draws([0xA0 + self.launched; 16]);
         self.launched += 1;
         let (owner, control) = super::put_tests::start_on(
             device,
@@ -2044,6 +2044,100 @@ fn an_invalidated_behind_the_replacing_ready_in_one_poll_ends_its_invalidate_fai
         (Outcome::Failed, None, 0),
         "the READY came first, so the engine admitted no INVALIDATED of the session it replaced"
     );
+}
+
+/// A CHALLENGE that echoes the last CONFIRM, read behind the replacing READY in one poll, hides no activation from the driver. An invalidate is sent under the first session, whose INVALIDATED the link drops, and the policy opens again. Once the second session's READY stands on the link, unread, the link queues behind it a CHALLENGE that no conforming owner sends: the owner's boot under the next epoch with the echo of the CONFIRM that READY answers, which is the client's last bootstrap frame, sealed as `net::auth_tests` seals a bootstrap frame. The next poll takes the READY, and the session table refuses the CHALLENGE as stale. So the client stays active, the driver counts the activation the table counts, and that turn ends the invalidate `Failed` once: a cancel behind it is refused, and a turn later the terminal reads as that turn wrote it.
+#[test]
+fn a_challenge_behind_the_replacing_ready_in_one_poll_hides_no_activation() {
+    use super::auth_tests::bootstrap_datagram;
+    use super::frame::Direction;
+    scene(0x2A8, |mut scene| {
+        scene.open(1);
+        let rule = Rule::new(Selector::Kind(Kind::Invalidated), Effect::Drop);
+        let chain = Chain::new(vec![rule], &[], &MANIFEST).expect("a chain within the manifest");
+        scene.net.borrow_mut().set_rules(chain);
+        let id = scene.submit(key(1), Request::Invalidate { low: 0, high: 9 }, &[], 20_000);
+        scene.round();
+        let now = scene.now();
+        scene.counted(|driver| driver.lose_session(now));
+        let mut standing = Vec::new();
+        for _ in 0..10 {
+            scene.round();
+            standing.clear();
+            sent_by_the_owner(&scene, &mut standing);
+            if standing.iter().any(|header| header.kind == Kind::Ready) {
+                break;
+            }
+        }
+        let [ready] = &standing[..] else {
+            panic!("premise: one datagram stands toward the driver: {standing:?}");
+        };
+        let counts = |scene: &Scene<'_, '_>| {
+            let client = scene.driver.client();
+            let report = client.session_report();
+            let generation = scene.driver.session_generation(0);
+            (generation, report.activations, client.state(), report.stale)
+        };
+        let before = counts(&scene);
+        let sessions = scene.driver.client_mut().sessions_mut();
+        let drawn = sessions.view(PeerId(0)).bootstrap_sent;
+        assert_eq!(
+            (
+                ready.kind,
+                ready.sequence,
+                (before.0, before.1, before.2),
+                scene.take(id)
+            ),
+            (
+                Kind::Ready,
+                drawn,
+                (1, 1, SessionState::Opening),
+                Taken::Pending
+            ),
+            "premise: the replacing READY stands on the link, unread, with the echo of the client's last bootstrap frame, and the invalidate is pending under the first session"
+        );
+        let echoing = super::session::Bootstrap {
+            tenure: None,
+            peer: PeerId(0),
+            kind: Kind::Challenge,
+            owner_nonce: ready.owner_nonce,
+            client_nonce: ready.client_nonce,
+            epoch: ready.epoch + 1,
+            caps: OWNER.caps,
+            sequence: ready.sequence,
+        };
+        let mut budget = EngineBudget::new(1 << 20);
+        let ring = super::auth::KeyRing::load(&PRINCIPALS[..1], &entries()[..1], 1, &mut budget)
+            .expect("the owner's key");
+        let challenge = bootstrap_datagram(&ring, PeerId(0), &echoing, Direction::OwnerToClient);
+        scene.net.borrow_mut().inject(0, &challenge);
+        let turn_us = scene.now();
+        scene.round();
+        assert_eq!(
+            (counts(&scene), scene.net.borrow().pending(0)),
+            ((2, 2, SessionState::Active, before.3 + 1), 0),
+            "the poll took the READY and the session table refused the CHALLENGE behind it as stale: the client stays active, and the driver counts the activation the table counts"
+        );
+        assert!(
+            !scene.cancel(id),
+            "the turn that took the READY ended the invalidate, so a cancel behind it is refused"
+        );
+        scene.round();
+        let Taken::Done(terminal) = scene.take(id) else {
+            panic!("the turn that took the activating READY ends the invalidate sent before it");
+        };
+        assert_eq!(
+            (terminal.outcome, terminal.endpoint, terminal.decided_us),
+            (Outcome::Failed, None, turn_us),
+            "the invalidate ends `Failed` in the turn that took the READY, and neither the cancel nor the next turn wrote it again"
+        );
+        assert_eq!(
+            (scene.take(id), scene.driver.counters().late_results),
+            (Taken::Gone, 0),
+            "the invalidate had the one terminal, and no result was dropped behind it"
+        );
+        scene.drain();
+    });
 }
 
 /// A result behind a terminal is dropped and counted. A put and an invalidate are each submitted with a deadline at the time of the round whose poll brings the owner's result: that round's step ends the operation `Expired` first, with no endpoint, and counts the result. A get's reply in the poll of its deadline's turn is dropped inside the engine, so a get is cancelled just ahead of the round that brings its COMPLETE, ends `Cancelled`, and the engine's result is the dropped one. The round is taken from a first, undisturbed scene of the same seed.

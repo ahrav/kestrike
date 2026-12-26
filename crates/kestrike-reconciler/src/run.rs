@@ -56,7 +56,7 @@ use crate::config::{ConfigError, GuardError, Service};
 use crate::directory::SUCCESSION;
 use crate::sources::{Failures, Marks, NoReports, Noted, Refused, STORE, Sources};
 use crate::state::{LockedState, StateError, Watermarks};
-use crate::{cli, directory, signal, status};
+use crate::{check, cli, directory, signal, status};
 
 /// How a run ended.
 #[derive(Debug)]
@@ -121,19 +121,11 @@ fn wall_us() -> u64 {
 /// differs from `zone`, naming the failed check on standard error, so an operator's edit takes effect at the next
 /// tick and a broken edit leaves the shards unobserved.
 fn read_directory(path: &Path, zone: Zone) -> Result<Keyed, Unreachable> {
-    let refused = |error: &dyn fmt::Display| {
+    let refused = |error: &check::Unread| {
         cli::report(format_args!("directory file {}: {error}", path.display()));
         Unreachable
     };
-    let keyed = directory::read_keyed(path).map_err(|error| refused(&error))?;
-    if keyed.0.zone() != zone {
-        let found = keyed.0.zone().0;
-        return Err(refused(&format_args!(
-            "zone {found}, the configuration's zone is {}",
-            zone.0
-        )));
-    }
-    Ok(keyed)
+    check::read(path, zone).map_err(|error| refused(&error))
 }
 
 fn name_admitted(
