@@ -744,7 +744,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     }
 }
 
-/// Callers strip comments and literal contents from `code`. After removing whitespace, `direct_child_starts` reports `ExactChild::spawn` and `ExactChild::spawn_under` references that violate the call contract: the last argument must be `&[]`, contain `child_env(`, or name a local whose `let` initializer contains `child_env(`. The local's `let` is the last one ahead of the call whose block is still open at the call. Local references may include a leading `&` and a trailing `.as_slice()`.
+/// Callers strip comments and literal contents from `code`. After removing whitespace, `direct_child_starts` reports `ExactChild::spawn` and `ExactChild::spawn_under` references that violate the call contract: the last argument must be `&[]`, be the whole call `child_env(..).as_slice()` with or without the prefix `super::tools_tests::`, or name a local whose `let` initializer contains `child_env(`. The local's `let` is the last one ahead of the call whose block is still open at the call. Local references may include a leading `&` and a trailing `.as_slice()`.
 fn direct_child_starts(code: &str) -> Vec<String> {
     let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
     let name = concat!("ExactChild", "::spawn");
@@ -788,10 +788,22 @@ fn direct_child_starts(code: &str) -> Vec<String> {
             }
             false
         };
+        let adapted = |env: &str| {
+            let call = env.strip_prefix("super::tools_tests::").unwrap_or(env);
+            let inner = call.strip_prefix("child_env(");
+            let inner = inner.and_then(|rest| rest.strip_suffix(").as_slice()"));
+            let mut depth = 0_i32;
+            inner.is_some_and(|inner| {
+                let open = inner.chars().all(|c| {
+                    depth += i32::from("([{".contains(c)) - i32::from(")]}".contains(c));
+                    depth >= 0
+                });
+                open && depth == 0
+            })
+        };
         let env = arguments.iter().rev().find(|argument| !argument.is_empty());
         let called = behind.starts_with('(') && end.is_some();
-        let through =
-            env.is_some_and(|env| *env == "&[]" || env.contains("child_env(") || bound(env));
+        let through = env.is_some_and(|env| *env == "&[]" || adapted(env) || bound(env));
         if !(called && through) {
             let shown = end.map_or(call.len(), |end| head + end + 1);
             direct.push(call[..shown].to_owned());
@@ -803,7 +815,7 @@ fn direct_child_starts(code: &str) -> Vec<String> {
 
 #[test]
 fn each_child_a_shared_file_of_the_cell_starts_takes_its_environment_through_child_env() {
-    let rows: [(&str, &[&str]); 16] = [
+    let rows: [(&str, &[&str]); 21] = [
         ("let child = ExactChild::spawn(ID, &[]).unwrap();", &[]),
         ("ExactChild::spawn(id, child_env(env).as_slice())", &[]),
         (
@@ -858,6 +870,28 @@ fn each_child_a_shared_file_of_the_cell_starts_takes_its_environment_through_chi
         (
             "let env = child_env(&given); { let env = other; } ExactChild::spawn(id, &env)",
             &[],
+        ),
+        (
+            "ExactChild::spawn(id, my_child_env(env).as_slice())",
+            &["ExactChild::spawn(id,my_child_env(env).as_slice())"],
+        ),
+        (
+            "ExactChild::spawn(id, { child_env(env); raw })",
+            &["ExactChild::spawn(id,{child_env(env);raw})"],
+        ),
+        (
+            "ExactChild::spawn(id, child_env(a).into_iter().chain(raw).collect::<Vec<_>>().as_slice())",
+            &[
+                "ExactChild::spawn(id,child_env(a).into_iter().chain(raw).collect::<Vec<_>>().as_slice())",
+            ],
+        ),
+        (
+            "ExactChild::spawn_under(program, &WORDS, id, child_env(env).iter().as_slice())",
+            &["ExactChild::spawn_under(program,&WORDS,id,child_env(env).iter().as_slice())"],
+        ),
+        (
+            "ExactChild::spawn_under(program, &WORDS, id, other::child_env(env).as_slice())",
+            &["ExactChild::spawn_under(program,&WORDS,id,other::child_env(env).as_slice())"],
         ),
     ];
     for (code, direct) in rows {
@@ -1311,7 +1345,8 @@ fn the_kind_nvme_s_attach_budget_stands_in_the_binding_file_and_the_measure_read
     crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
     let calling = (tree.iter())
         .filter(|(path, text)| !path.ends_with("_tests.rs") && text.contains("attach_budget("));
-    let calling: Vec<&str> = calling.map(|(path, _)| path.as_str()).collect();
+    let mut calling: Vec<&str> = calling.map(|(path, _)| path.as_str()).collect();
+    calling.sort_unstable();
     assert_eq!(calling, ["binding.rs", "binding_start.rs", "measure.rs"]);
     let (measure, device) = (include_str!("measure.rs"), include_str!("device.rs"));
     let read = [
@@ -6795,10 +6830,15 @@ fn ran_under(
     bash.envs(set.iter().copied());
     let output = output_quiet(&mut bash).expect("bash starts");
     let text = [output.stdout, output.stderr].concat();
-    (
-        output.status.code(),
-        String::from_utf8_lossy(&text).into_owned(),
-    )
+    let text = String::from_utf8_lossy(&text);
+    let kept = text.split_inclusive('\n').filter(|line| !unlocalized(line));
+    (output.status.code(), kept.collect())
+}
+
+/// `ran_under` filters bash's `setlocale` warnings when the requested locale is unavailable on the host.
+fn unlocalized(line: &str) -> bool {
+    let warned = line.contains("warning: setlocale: ") && line.contains(": cannot change locale (");
+    line.starts_with("bash: ") && warned
 }
 
 fn os(text: &str) -> &std::ffi::OsStr {
@@ -6977,6 +7017,12 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
     let scratch = Scratch::new();
     let dir = scratch.path();
     let strict = "set -e -o pipefail\n";
+    let nested = "LC_ALL=other bash -c 'echo passed'\n";
+    assert_eq!(
+        ran(dir, nested, &[]),
+        (Some(0), "passed\n".to_owned()),
+        "a shell under a locale that the host lacks: its warning is no line of the output"
+    );
     assert_ne!(
         function(first, "units"),
         function(later, "units"),

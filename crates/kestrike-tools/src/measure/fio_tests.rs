@@ -2944,11 +2944,18 @@ fn a_byte_paced_split_is_judged_at_each_bound_of_its_request_cap_and_refused_one
     }
 }
 
-const EBS: &str = include_str!("../../../../verification/measurement/targets/workload-ebs.json");
+fn ebs() -> String {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../verification/measurement/targets/workload-ebs.json"
+    );
+    std::fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("the workload file {path}: {:?}", error.kind()))
+}
 
 #[test]
 fn each_rated_section_of_the_ebs_job_file_issues_its_request_cap_in_its_size_split() {
-    let workload = Workload::read(EBS.as_bytes()).expect("the ebs workload reads");
+    let workload = Workload::read(ebs().as_bytes()).expect("the ebs workload reads");
     let text = job_file(&workload).expect("the ebs workload fits");
     let split = split(&workload);
     assert_eq!(split, [(8192, 50), (16_384, 25), (241_664, 25)]);

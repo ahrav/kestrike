@@ -1,6 +1,5 @@
 //! The warm recovery limits cover `min(READ_DEPTH, table_depth)` read windows, and the cell's arena holds a maintenance
-//! buffer for each of those reads. Each committed workload's warm attach charge stays within `ENGINE_BUDGET` for
-//! its measurement shape, over the cell's arena and the stand's. A composed workload file is held to its member's
+//! buffer for each of those reads. A composed workload file is held to its member's
 //! budget over the cell's arena by the case of the composed module that reads it.
 
 use std::path::Path;
@@ -98,7 +97,7 @@ fn each_committed_workload_s_dry_warm_charge_stays_within_the_engine_budget() {
         .filter(|name| name.starts_with("workload-") && name.ends_with(".json"))
         .collect();
     files.sort();
-    for kind in ["ebs", "io2", "nvme"] {
+    for kind in ["ebs", "ebs-full", "hdd", "io2", "nvme"] {
         assert!(files.contains(&format!("workload-{kind}.json")), "{kind}");
     }
     let contract = (

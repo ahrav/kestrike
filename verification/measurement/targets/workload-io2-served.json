@@ -19,11 +19,11 @@
   },
   {
    "path": "crates/kestrike-tools/src/hit_gate/mod.rs",
-   "sha256": "032319969b6747fff6c96c532a221ccc245cd494795664892e6cc9e6acd82972"
+   "sha256": "1b564a8a1d27c23533e1f32af5116bef0f3a42c9d1d69188be266b18df76d70c"
   },
   {
    "path": "crates/kestrike-tools/src/hit_gate/parse.rs",
-   "sha256": "cd2973d9f71e2e5ba8c0fb467b61ef0bba3f1ee27729b0cfaa9a05aebffd4680"
+   "sha256": "3646fbf017844e2b6c712063876393708aa27ca80b1cff40e51d9c90d8762d6a"
   },
   {
    "path": "crates/kestrike-tools/src/hit_gate/refusal.rs",
@@ -43,7 +43,7 @@
   },
   {
    "path": "crates/kestrike-tools/src/measure/fio.rs",
-   "sha256": "d955860455b5464ab1f1448e969ef78ebef53e30ae4701b068a31e603c19418e"
+   "sha256": "44c660188761f6fff988ee94d0387560f68f3f8eb1f6905fd9369a1fa4311bc8"
   },
   {
    "path": "crates/kestrike-tools/src/measure/input.rs",
@@ -63,7 +63,7 @@
   },
   {
    "path": "crates/kestrike-tools/src/measure/samples.rs",
-   "sha256": "39fea061e95b312349d2a283abf20756bdfc12ef64bb1b9ba64135a82088a143"
+   "sha256": "29a8816f0069741fb1257919e39955b9b120936ff25cd848b527b9aa9bca946f"
   },
   {
    "path": "crates/kestrike-tools/src/measure/sha256.rs",
@@ -71,7 +71,7 @@
   },
   {
    "path": "crates/kestrike-tools/src/measure/tape.rs",
-   "sha256": "b8f9e4db4d2b3d239ed5e4fb42de4b0d2341c2d0da8acaaca7693a6f8a4ce6e2"
+   "sha256": "ee3661550ef4be90aa2d5ddb385155340a5ed7067471a10ca6d4f0f8b28bf777"
   },
   {
    "path": "crates/kestrike-tools/src/measure/targets.rs",
@@ -91,15 +91,15 @@
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_drive/client.rs",
-   "sha256": "7d449b8982e13f722743d35f646c4713aa5f80c192cf8ef1c371742f17554ce1"
+   "sha256": "1f13ae4afccb5a13ae94fdd8b9f07cdfcd49889fad49ba7f874f4f4072c701d3"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_drive/closed.rs",
-   "sha256": "576173199553506ecc8d10c8ee096da75a938049ebd9ab7aae423578175140af"
+   "sha256": "1782b4530abd845928ee5274778b2eb7e6b6d441b6fa57cc5b87196c5f9a9b76"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_drive/command.rs",
-   "sha256": "6cdd3da69bc104c50c85a3db7a59ba4bfa05330870067b7e9d4db7400f904b9a"
+   "sha256": "4ea6fd68d3d3ad078fad60932954d04dfdf347b12e64588269f9e707f77f3d0d"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_drive/content.rs",
@@ -107,27 +107,27 @@
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_drive/driver.rs",
-   "sha256": "e4c6982828ad2b9e56dadfa420d91d7491cb58836ed0910f2ede8aaeffb406bc"
+   "sha256": "70c65abaeba9b18cd50e895b636c8cf581d49e4c9d4f7280e829a7949f857bc1"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_drive/mod.rs",
-   "sha256": "6346af0e07a687b0031c9035712a015c98a60d229db304be7669aa32c9e4bf19"
+   "sha256": "9df983cb805518bcb2d9ab738708e37f460ecfb2dabcef309e10dc0c933db28d"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_drive/plan.rs",
-   "sha256": "2798d91e7f4f40d51748fbeb9045e3113f96323407e99caf3c3abd8c17581e0d"
+   "sha256": "e84e6f22b311ea4ed656d8bb206f76ee211b090ee164b22d062457b3f128db25"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_drive/samples.rs",
-   "sha256": "33791875c95fbd6e0dca2a5c8ef8cf7811ad2a814eb73427fa17f8c4019d8eec"
+   "sha256": "469ac765bd2f7b516b6e01d03d92c0aaab6f00ae1b1c357c42cc9abcb7f5bed0"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_drive/stand_in.rs",
-   "sha256": "f4ecdbd3348acff255cfe74cdb02fd08ee19ee80479f2a82f32067ef747fd9eb"
+   "sha256": "c55dda02eed671df765245935a3c34d47caeda8e8e401dd53a044a1f1efc0a39"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_drive/steady.rs",
-   "sha256": "74c029347849db2ad7058ea4d767a05bad3c3c450df1325ea440c7bdcf35d435"
+   "sha256": "a6c501d2c3d87fa8bc6dac197bc380809964566bfd8f0c62a809bdd5e135130b"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_drive/tape.rs",
@@ -135,39 +135,39 @@
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_pair/arrivals.rs",
-   "sha256": "cf8db5252a4089a0f38737aa740bb3303658e92e81fc4e50feaeda385ab1368e"
+   "sha256": "04e4e84f80b4034375d4ebdafa32b08858f9314759931acbc87ef81454200567"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_pair/command.rs",
-   "sha256": "3baccd8d594ae26f3349dd5ba4910ee90e990284cf349cf4629c201fddec8d12"
+   "sha256": "b87f7244ba4b5045648a0fba5982d09b9fc939427f4f655480cac40dfb104f99"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_pair/driven.rs",
-   "sha256": "3ff648b2be20df1fcef8ae559c00f3101c255191157089ec137e25cfbb3e10e8"
+   "sha256": "93048067a5f7aae1c48a8ff9e949f1708af5c60acfa053ac889c22beb1602d62"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_pair/gate.rs",
-   "sha256": "595a2c7435587a693ba400400d6ee382b0bc765b2b0c2648af11cf9b393a1589"
+   "sha256": "5cf8d45050ae15cc3212a1a381cf5053a12d620758b63366ef9a0b861dee4cf6"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_pair/mod.rs",
-   "sha256": "5b9022a9ca5a27046c6141da318d50aa21e2198189aa182189a42c1019c46eac"
+   "sha256": "0dacb05665ba5d066e20bfe0b18a9513fae764d0ba7053f87a926b73ddb000d8"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_pair/record.rs",
-   "sha256": "d193e0b8b69691c2ba464a827c1c1a594343695ab7ddf2e732f018adc2918039"
+   "sha256": "5f04978a7aa224feb0d56469701cde262be71fbd0a6e416e48f7b5cb1eda64e0"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_pair/rows.rs",
-   "sha256": "f8a4a208e1cafd3a302cf54d0cdd2eb86f5fb1ce7e7b9fa56ea3c49b4304b1b8"
+   "sha256": "64b676af5c40254799545cc5a19fb96d03198be1f14cd03331a8382d91857f49"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_pair/run.rs",
-   "sha256": "0069793f8910b676b531a46a11b9a6f26e812467533030bbd25fd30ac3b1c8e7"
+   "sha256": "0929b34b0ec4e0c1fa47755f067db30f534369e4d15fa2ee72703eadf033daba"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_pair/schedule.rs",
-   "sha256": "52e539a66690f3f9a00a533445d56212f7e16914854245503fd444166b172c70"
+   "sha256": "5954ab77b15fbdcde88099d60c654fd1cc58d111466d68c608522e8ddbd639d4"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_pair/tape.rs",
@@ -175,27 +175,27 @@
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_raw_pair/command.rs",
-   "sha256": "17b4e087fbdaf3898d4fd7d10260c0302ccfa4c72d13a6cc14006aaf472e868f"
+   "sha256": "fead2d38bd37ccc3c62511d094997908a45c713488a2112302dc95c5272821a0"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_raw_pair/derive.rs",
-   "sha256": "7e98dda2d15f5c04b1367044a99a5c225edbe9b07389bc3f7e8b18d3cf3778e5"
+   "sha256": "465ef783beb4ef858be27021f64121d826ece5b65a6ff7aea01cb6df6358c26c"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_raw_pair/mod.rs",
-   "sha256": "1eb927db44ea507690438d688ae8b6ae93941965c1d21ee5de27b785d4d738dc"
+   "sha256": "0edd1c901f8af006b89cdc0a189ab7872a6bca8d1781081e0c60017a08d64dab"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_raw_pair/plan.rs",
-   "sha256": "c5feab9de4db2ac4a0915a2d29dd9b04bc7c999025d0036a486e7f52139ea35c"
+   "sha256": "8630edac1a833e35c37f3f4e1b2275ee17e3535e46e7a467cc923e1a083957aa"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_raw_pair/raw.rs",
-   "sha256": "7bea7e24bac816d0a99201581179adb7e730855e9f828e532387829bf406db1f"
+   "sha256": "0fdea854e33421191679084ee3f3e4cf1f1d61506f6e2d3e89db09602a611978"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_raw_pair/record.rs",
-   "sha256": "a631ab85ed0f906e1c417577fa23ba8eff9716b412310b8ea340b47aca8c3ec4"
+   "sha256": "6dfb3ae3a8fc01908795321ad7f0d7a798de8c7b6be71e078effc069d2a155c9"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_raw_pair/schedule.rs",
@@ -203,15 +203,15 @@
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_tape.rs",
-   "sha256": "eae6abaf8873f2d484e668fb8d3b179402881f040173d08bb6fae7a040e74e32"
+   "sha256": "04472a5e0830e11ed2bc51a6ef6739d0e6bf8487b9bc91906f676cf7f5190c44"
   },
   {
    "path": "crates/kestrike/src/net/host_pair_tests/raw_wire.rs",
-   "sha256": "4edc016244a1b97a1433d6849a61ac4474fffff202cece66138d0efb6c8cc581"
+   "sha256": "3feea7957a85be755647dc28af02fe25f586688e2309fb3bf7f6bcafcc5f126a"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/raw_volume.rs",
-   "sha256": "d0748d4f04f9d105aaae0273e27d8dfd6efc0c5c4cdc95178fade9405e4a1b72"
+   "sha256": "c142f73430b0b7f6b6510790aab6587419c10eed7f677e099919a4f2302e97f2"
   },
   {
    "path": "verification/measurement/targets/value-rules-io2-served.md",
