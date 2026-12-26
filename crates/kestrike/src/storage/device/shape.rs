@@ -6,6 +6,8 @@
 //! `granted` argument, and `admit_granted` checks only the shape [`AttachShape::granted`] returns.
 //! `AttachShape::granted` uses the shape for `facts.kind` when `attach_facts()` returns `Some(facts)` and
 //! `max_transfer >= shape.buffer_bytes`; otherwise it calls `select(max_transfer, chunk)`.
+//! [`AttachShape::expected`] derives the pre-attach shape from the device kind
+//! and the record chunk length.
 
 use super::super::geometry::EXTENT_CHARGE_LIMIT;
 use super::super::os::Platform;
@@ -50,6 +52,8 @@ pub enum ShapeMember {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShapeRefusal {
+    /// The driver's attach facts report `DeviceKind::Nvme` or `DeviceKind::Hdd`.
+    Kind(DeviceKind),
     /// The attach's inputs give `held` for `member`; the shape holds `shape`.
     Departs {
         member: ShapeMember,
@@ -212,6 +216,21 @@ impl AttachShape {
         }
     }
 
+    /// The grant is the largest usable transfer expected for `kind`, in bytes.
+    pub(crate) const fn expected_grant(kind: DeviceKind) -> u32 {
+        match kind {
+            DeviceKind::Nvme => 131_072,
+            DeviceKind::Ebs | DeviceKind::Hdd => 262_144,
+        }
+    }
+
+    pub(crate) const fn expected(kind: DeviceKind, chunk: u32) -> Self {
+        match Self::select(Self::expected_grant(kind), chunk) {
+            Ok(shape) => shape,
+            Err(_) => Self::EBS,
+        }
+    }
+
     /// # Errors
     ///
     /// The refusals come in this order: `Table(Geometry(..))` and [`ShapeRefusal::HeaderFit`] from
@@ -227,5 +246,82 @@ impl AttachShape {
         let shape = Self::granted(disk, storage.record.chunk_len())?;
         shape.admit(storage, arena, disk, depth)?;
         Ok(shape)
+    }
+
+    /// # Errors
+    ///
+    /// `admit_serving` returns [`ShapeRefusal::Kind`] when the driver's attach facts report `DeviceKind::Nvme`
+    /// or `DeviceKind::Hdd`, before shape validation. When attach facts report `DeviceKind::Ebs` or are absent,
+    /// it returns the refusals of [`admit_granted`](Self::admit_granted).
+    pub fn admit_serving<P: Platform, D: Disk>(
+        storage: &Storage<P>,
+        arena: &BufferArena<P>,
+        disk: &D,
+        depth: u16,
+    ) -> Result<Self, ShapeRefusal> {
+        match disk.attach_facts().map(|facts| facts.kind) {
+            Some(DeviceKind::Ebs) | None => Self::admit_granted(storage, arena, disk, depth),
+            Some(kind @ (DeviceKind::Nvme | DeviceKind::Hdd)) => Err(ShapeRefusal::Kind(kind)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::acceptance_tests::fields_of;
+    use super::{AttachShape, ShapeRefusal};
+    use crate::bind::{DeviceKind, identities};
+
+    const CHUNK: u32 = 8192;
+
+    #[test]
+    fn each_kind_s_expected_grant_is_the_largest_command_of_the_identify_fixture_of_each_of_its_rows()
+     {
+        let rows: Vec<_> = identities().collect();
+        assert_eq!(rows.len(), 4, "premise: the identity table's rows");
+        for (kind, _, pci) in rows {
+            assert_eq!(
+                AttachShape::expected_grant(kind),
+                fields_of(kind, pci).limits.command,
+                "{kind} at {pci:04x?}"
+            );
+        }
+    }
+
+    #[test]
+    fn nvme_expects_the_24_command_shape_of_131_072_byte_buffers_and_ebs_and_hdd_the_ebs_shape() {
+        let nvme = AttachShape {
+            read_ops: 8,
+            read_commands: 16,
+            read_ahead: 1,
+            buffer_bytes: 131_072,
+            table_depth: 24,
+            metadata_commands: 1,
+            write_join: 0,
+        };
+        assert_eq!(AttachShape::expected(DeviceKind::Nvme, CHUNK), nvme);
+        for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
+            assert_eq!(
+                AttachShape::expected(kind, CHUNK),
+                AttachShape::EBS,
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_kind_whose_expected_grant_holds_no_chunk_expects_the_ebs_shape() {
+        assert_eq!(
+            AttachShape::select(131_072, 262_144),
+            Err(ShapeRefusal::HeaderFit {
+                granted: 131_072,
+                chunk: 262_144
+            }),
+            "premise: a 131,072-byte grant holds no chunk of 262,144 bytes"
+        );
+        assert_eq!(
+            AttachShape::expected(DeviceKind::Nvme, 262_144),
+            AttachShape::EBS
+        );
     }
 }

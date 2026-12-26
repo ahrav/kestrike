@@ -124,7 +124,7 @@ impl HostGate {
     /// # Errors
     ///
     /// A gate from `HostGate::qualified` always returns `Ok(())`. All other gates propagate any [`ShapeRefusal`]
-    /// from [`AttachShape::admit_granted`].
+    /// from [`AttachShape::admit_serving`].
     pub(super) fn admit<P: Platform, D: Disk>(
         &self,
         storage: &Storage<P>,
@@ -136,7 +136,7 @@ impl HostGate {
         if matches!(self.0, Held::Fixture) {
             return Ok(());
         }
-        AttachShape::admit_granted(storage, arena, disk, depth).map(|_| ())
+        AttachShape::admit_serving(storage, arena, disk, depth).map(|_| ())
     }
 
     /// The gate of a lab build. The constructor requires a qualification as its evidence and keeps nothing of it:

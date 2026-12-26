@@ -49,11 +49,11 @@ use crate::net::{
     Status, UploadOutcome,
 };
 use crate::storage::checkpoint::SlotReader;
-use crate::storage::device::DeviceAcceptance;
 use crate::storage::device::identify_fixture::{NVME_CD01, facts_sized};
 use crate::storage::device::sim::{
     Media, Mode, SCRIPT, SimConfig, SimControl, StatusForm, media, sim_attached,
 };
+use crate::storage::device::DeviceAcceptance;
 use crate::storage::gate_fixture::{Control, OwnerClock, Strategy, reserving_as};
 use crate::storage::owner_fixture::{set_clock, storage_watched};
 use crate::storage::page_coverage::{Coverage, Interval};
