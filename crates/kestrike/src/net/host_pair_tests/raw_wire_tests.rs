@@ -5845,8 +5845,12 @@ fn the_pinger_takes_the_answer_of_its_word_and_its_bound_alone() {
         "five zeros are five counts"
     );
     assert_eq!(took_of(&probes[0], ASK), 3, "one ask a bound");
-    // The counting transport gives each datagram its link drew, which its probe counted as handed on.
-    rx_drawn_stands(&mut near.link, near.pool, probes[0].received.get() as u64);
+    // The counting transport gives each datagram its link drew, which its probe counted as handed on. The probe's count is taken and set to zero, so a member that gave that tally in the link's place reads zero.
+    rx_drawn_stands(
+        &mut near.link,
+        near.pool,
+        probes[0].received.replace(0) as u64,
+    );
 }
 
 /// COUNTERS: the ask's second is held to the microsecond, on a clock whose reads stand off the stepped

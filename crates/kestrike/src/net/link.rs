@@ -1238,7 +1238,7 @@ impl<'a> Datagrams<'a> for LinkEnd<'a> {
         self.ring as u32
     }
 
-    /// Each datagram a receive took off the queue toward this end's side: one written into a slot and one that found no posted buffer alike.
+    /// Each datagram a receive took off the queue toward this end's side: one written into a slot and one that found no posted buffer alike. The count is the side's: every end of the side reads it.
     fn rx_drawn(&self) -> u64 {
         let report = self.net.borrow().report(self.side);
         report.delivered + report.missed
@@ -1352,7 +1352,7 @@ impl<'a> LinkEnd<'a> {
     }
 }
 
-/// Holds a transport whose receive calls drew `drawn` frames to [`Datagrams::rx_drawn`]: the count reads `drawn`, and a receive into no slot, a reclaim and a send of no datagram each leave it there. A count of the last call's draw reads zero behind the receive into no slot.
+/// Holds a transport whose receive calls drew `drawn` frames to [`Datagrams::rx_drawn`]: the count reads `drawn`, and a receive into no slot, a reclaim and a send of no datagram each leave it there. Where that receive reaches the transport's draw, as the native transport's does, a count of the last call's draw reads zero behind it.
 pub(crate) fn rx_drawn_stands<'a, D: Datagrams<'a>>(
     transport: &mut D,
     pool: &PacketPool<'a>,
@@ -1364,5 +1364,5 @@ pub(crate) fn rx_drawn_stands<'a, D: Datagrams<'a>>(
     transport.reclaim();
     let _ = transport.send(&[]);
     let after = transport.rx_drawn();
-    assert_eq!(after, drawn, "a call that draws none left the count");
+    assert_eq!(after, drawn, "a call that drew no frame left the count");
 }

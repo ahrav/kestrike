@@ -223,7 +223,7 @@ fn a_poll_counts_each_datagram_it_did_not_drop_as_accepted_at_each_of_its_four_c
             ("a verified pair and a third alone", (3, 3, 0)),
         ],
     );
-    // The relabelled end gives each datagram the link handed the client's end, whatever label its receive wrote, and so does a second one over that end's side.
+    // The relabelled end gives each datagram the link handed the client's end, and so does a second one over that end's side.
     let drawn = scene.net.borrow().report(0).delivered;
     assert_eq!(scene.client.transport().rx_drawn(), drawn);
     let (end, labels) = (scene.client.transport().end.rejoin(), scene.labels.clone());

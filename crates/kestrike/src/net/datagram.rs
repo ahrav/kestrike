@@ -155,12 +155,12 @@ pub trait Datagrams<'a> {
 
     /// The frames this transport's receive calls drew so far: every frame a
     /// call removed from the device or the link, counted at the draw and
-    /// ahead of any check, the ones the receive refused or missed among them.
-    /// The count never falls. A receive call that drew none leaves it as it
-    /// was, and so do a send and a reclaim, so its rise across a turn's
-    /// receive call is what that call drew, whatever the call handed in. A
-    /// transport that wraps another gives the count of the one under it,
-    /// also for a lease it does not hand on.
+    /// ahead of any check, the ones the call refused or handed to no slot
+    /// among them. The count never falls. A receive call that drew none
+    /// leaves it as it was, and so do a send and a reclaim, so its rise across
+    /// a turn's receive call is what that call drew, whatever the call handed
+    /// in. A transport that wraps another gives the count of the one under
+    /// it, also for a lease it does not hand on.
     fn rx_drawn(&self) -> u64;
 
     /// Returns the device references of transmits the device finished

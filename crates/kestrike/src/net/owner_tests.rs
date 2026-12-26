@@ -2136,7 +2136,9 @@ fn drain_with_last(last: usize) {
 
 /// A burst's lookahead covers only GETs that parse: datagrams whose kind
 /// byte says GET but that fail to parse, from a peer or from a source
-/// outside the peer list, hint no index line, and each is dropped.
+/// outside the peer list, hint no index line, and each is dropped. The
+/// multiplexer's count of drawn frames holds its stranger's link with its
+/// peer's.
 #[test]
 fn a_burst_of_unparseable_gets_prepares_no_lookup() {
     use super::frame::{KEY_AT, KIND_AT, Kind};
@@ -2209,6 +2211,9 @@ fn a_burst_of_unparseable_gets_prepares_no_lookup() {
         (5, 0, 0),
         "every datagram is dropped, and the GETs of a source outside the peer list add no hint"
     );
+    let handed = |net: &Rc<RefCell<Net<'_>>>| net.borrow().report(1).delivered;
+    let drawn = handed(&peer_net) + handed(&stranger_net);
+    assert_eq!(owner.transport().rx_drawn(), drawn, "both links' draws");
 }
 
 /// A turn's frames reach the transport as one batch: serving a 40,000-byte GET over a clean link, whose 16 KiB buffers yield two whole fragments per turn, the owner hands batches of two datagrams to `send`, and the client receives the exact bytes.
