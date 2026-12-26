@@ -116,6 +116,9 @@ mod canonical_status_tests;
 mod challenge_epoch_tests;
 #[cfg(test)]
 mod chunk_device_hold_tests;
+mod cipher_tag;
+#[cfg(test)]
+mod cipher_tag_tests;
 mod client;
 #[cfg(test)]
 mod client_bootstrap_resend_tests;
@@ -514,6 +517,7 @@ pub use auth::{
     AuthError, Authenticated, EntropyError, KEY_LEN, KeyEntry, KeyError, KeyRing, TAG_LEN,
     boot_nonce,
 };
+pub use cipher_tag::CipherTags;
 pub use client::{
     ActiveSession, AdmissionRefusals, Client, ClientConfig, ClientConfigField, ClientError,
     ClientMemory, GetRefused, Invalidated, PollReport, PutRefused, SessionObserved, SessionState,
