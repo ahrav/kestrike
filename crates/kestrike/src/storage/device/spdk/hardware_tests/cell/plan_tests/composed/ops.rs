@@ -79,11 +79,19 @@ pub(super) struct Tally {
 
 pub(super) trait Reporting: Ops {
     fn writes_failed(&self) -> u64;
+
+    fn hit_versions(&mut self) -> Vec<(u64, u64)> {
+        Vec::new()
+    }
 }
 
 impl<'a, R: Rig<'a>> Reporting for Local<'_, '_, 'a, R> {
     fn writes_failed(&self) -> u64 {
         self.report().writes_failed
+    }
+
+    fn hit_versions(&mut self) -> Vec<(u64, u64)> {
+        std::mem::take(self.versions.get_or_insert_with(Vec::new))
     }
 }
 
@@ -105,6 +113,7 @@ struct Flight {
     /// `invalidated` records whether the phase has accepted an invalidation of `request.key` since the current attempt began.
     invalidated: bool,
     absent: bool,
+    floor: u64,
 }
 
 pub(super) struct Counted<'c, 's, O> {
@@ -125,12 +134,14 @@ pub(super) struct Counted<'c, 's, O> {
     cut_us: u64,
     stopped: bool,
     failed: u64,
+    versions: Vec<(u64, u64)>,
+    replaced: BTreeMap<u64, u64>,
     pub(super) tally: Tally,
 }
 
 impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
     pub(super) fn over(
-        ops: O,
+        mut ops: O,
         (storage, classes, cut_us): (&'s Storage<TestPlatform>, &'c [Class], u64),
         clock: &'c mut dyn FnMut() -> Option<u64>,
         ended: &'c Ended,
@@ -138,6 +149,8 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
     ) -> Option<Self> {
         Some(Self {
             failed: ops.writes_failed(),
+            versions: ops.hit_versions(),
+            replaced: BTreeMap::new(),
             ops,
             storage,
             probe: storage.register().ok()?,
@@ -241,14 +254,26 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         }
     }
 
+    fn older(&mut self, flight: &Flight) -> bool {
+        self.versions.extend(self.ops.hit_versions());
+        let at = (self.versions.iter()).position(|&(id, _)| id == flight.id);
+        let reported = at.map(|at| self.versions.swap_remove(at).1);
+        reported.is_some_and(|version| version < flight.floor)
+    }
+
     fn handed(&mut self, flight: Flight, outcome: Outcome, started: bool) -> Option<Outcome> {
         let Flight { request, word, .. } = flight;
         let fill = matches!(word, Word::Fill | Word::Replace);
         let revoked = fill && outcome == Outcome::Error && flight.invalidated;
-        let outcome = match revoked {
-            true => Outcome::Refused,
-            false => outcome,
+        let outcome = match (word, outcome) {
+            _ if revoked => Outcome::Refused,
+            (Word::Get, Outcome::Hit) if self.older(&flight) => Outcome::Mismatched,
+            _ => outcome,
         };
+        if (word, outcome) == (Word::Replace, Outcome::Acked) {
+            let last = self.replaced.entry(request.key).or_default();
+            *last = (*last).max(request.version);
+        }
         if outcome == Outcome::Refused {
             let cause = match (revoked, started) {
                 (true, _) => "revoked".to_owned(),
@@ -358,6 +383,7 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
             word,
             invalidated: false,
             absent,
+            floor: self.replaced.get(&request.key).copied().unwrap_or(0),
         };
         let started = self.ops.start(id, request);
         if word == Word::Invalidate && matches!(started, None | Some(Outcome::Acked)) {

@@ -305,6 +305,7 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     pub(crate) keep_hits: bool,
     /// With `keep_hits`, a read's `Done` sets `verified` to `Some` for a complete read under the requested key and to `None` for every other end. The caller takes `verified` after the `settle` that reports that get: in the `Done` turn, or in a later turn for a get that drains. `verified` is one slot and holds the bytes of one get in flight.
     pub(crate) verified: Option<Verified>,
+    pub(crate) versions: Option<Vec<(u64, u64)>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -351,6 +352,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             prepared: None,
             keep_hits: false,
             verified: None,
+            versions: None,
         })
     }
 
@@ -602,6 +604,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     };
                     let mut reading = self.reads.swap_remove(at);
                     let outcome = judge(&reading, info, status);
+                    if let (Some(versions), Outcome::Hit, Some(info)) =
+                        (self.versions.as_mut(), outcome, info)
+                    {
+                        versions.push((reading.id, info.identity().version));
+                    }
                     if keep {
                         let read = info.filter(|info| {
                             status == ReadStatus::Complete

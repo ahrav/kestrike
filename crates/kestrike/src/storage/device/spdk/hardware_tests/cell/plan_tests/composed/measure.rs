@@ -86,6 +86,9 @@ history where the storage's suffix is required and closed, as behind a warm open
 publication otherwise. A fill or a replace that ends in error behind an accepted invalidation of its key counts
 as refused with the cause revoked; a failed write of such a fill reads the same. An invalidation counts as
 accepted where its start stays in flight or is acknowledged; one whose start ends in error revokes nothing.
+A get that completes as a hit at an older version than the last replace of its key that was acknowledged
+ahead of the get's start ends mismatched: it is a mismatched row of the samples and counts under get and
+mismatched, and it is a hit of no measure.
 An invalidation's absence lookup is taken at its preparation, outside its row's span, and the row of a refused
 start includes the second ask.
 cell-samples and cell-record hold what the cell's measure command writes. The samples hold gets and fills

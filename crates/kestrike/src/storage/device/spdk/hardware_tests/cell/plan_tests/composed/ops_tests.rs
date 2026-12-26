@@ -25,6 +25,11 @@ struct Scripted {
     answers: HashMap<u64, VecDeque<Answer>>,
     flights: Vec<(u64, u32, Outcome)>,
     log: Rc<RefCell<Vec<String>>>,
+    hits: Vec<(u64, u64)>,
+}
+
+thread_local! {
+    static REPORTED: RefCell<HashMap<u64, VecDeque<u64>>> = RefCell::new(HashMap::new());
 }
 
 impl Scripted {
@@ -35,6 +40,7 @@ impl Scripted {
                 .collect(),
             flights: Vec::new(),
             log: Rc::clone(log),
+            hits: Vec::new(),
         }
     }
 }
@@ -49,6 +55,13 @@ impl Ops for Scripted {
         let started = format!("start {}", named(&request));
         self.log.borrow_mut().push(started);
         let scripted = (self.answers.get_mut(&request.key)).and_then(VecDeque::pop_front);
+        let reported = REPORTED.with_borrow_mut(|reported| {
+            let of_the_key = reported
+                .get_mut(&request.key)
+                .filter(|_| request.op == Op::Get);
+            of_the_key.and_then(VecDeque::pop_front)
+        });
+        self.hits.extend(reported.map(|version| (id, version)));
         match scripted.unwrap_or(Answer::Later(1, Outcome::Acked)) {
             Answer::Now(outcome) => Some(outcome),
             Answer::Later(settles, outcome) => {
@@ -76,6 +89,10 @@ impl Ops for Scripted {
 impl Reporting for Scripted {
     fn writes_failed(&self) -> u64 {
         0
+    }
+
+    fn hit_versions(&mut self) -> Vec<(u64, u64)> {
+        std::mem::take(&mut self.hits)
     }
 }
 
@@ -372,6 +389,76 @@ fn a_replace_is_a_fill_of_version_two_or_more_and_each_refusal_is_counted_by_its
     assert_eq!(causes, [("publication", 1), ("revoked", 1)]);
     assert_eq!(ran.tally.issued, [1, 3, 2, 2]);
     assert_eq!((ran.tally.history, ran.tally.absent), (0, 2));
+}
+
+#[test]
+fn a_hit_of_an_older_version_than_the_last_replace_acknowledged_ahead_of_its_get_ends_mismatched() {
+    let get = |key: u64| row(Op::Get, key, 1);
+    let rows = [
+        fill(0, 7),
+        get(0),
+        get(0),
+        get(1),
+        fill(2, 9),
+        get(2),
+        fill(3, 8),
+        get(3),
+    ];
+    let hit: &[Answer] = &[Answer::Later(1, Outcome::Hit)];
+    let answers: [(u64, &[Answer]); 4] = [
+        (0, &[Answer::Now(Outcome::Acked), hit[0], hit[0]]),
+        (1, hit),
+        (
+            2,
+            &[Answer::Now(Outcome::Refused), Answer::Now(Outcome::Hit)],
+        ),
+        (3, &[Answer::Later(3, Outcome::Acked), hit[0]]),
+    ];
+    let reported = [(0, vec![1, 7]), (1, vec![1]), (2, vec![1]), (3, vec![1])];
+    REPORTED.set(
+        reported
+            .into_iter()
+            .map(|(key, versions)| (key, versions.into()))
+            .collect(),
+    );
+    let ran = looped(&rows, &answers, false);
+    let unread = REPORTED.take();
+    assert!(
+        unread.values().all(VecDeque::is_empty),
+        "each get took its version: {unread:?}"
+    );
+    assert_eq!(ran.ran.as_ref().err(), None);
+    let gets = |key: u64| -> Vec<Outcome> {
+        let of_the_key = |(word, sample): &&(Word, Sample)| *word == Word::Get && sample.key == key;
+        (ran.samples.iter().filter(of_the_key))
+            .map(|(_, sample)| sample.outcome)
+            .collect()
+    };
+    assert_eq!(
+        gets(0),
+        [Outcome::Mismatched, Outcome::Hit],
+        "behind an acknowledged replace"
+    );
+    assert_eq!(gets(1), [Outcome::Hit], "a key with no replace");
+    assert_eq!(gets(2), [Outcome::Hit], "behind a refused replace");
+    assert_eq!(
+        gets(3),
+        [Outcome::Hit],
+        "a get started ahead of the replace's acknowledgment"
+    );
+    let ended = ran.tally.ended[Word::Get as usize];
+    let count = |outcome: Outcome| {
+        ended[super::ops::OUTCOMES
+            .iter()
+            .position(|&of| of == outcome)
+            .unwrap()]
+    };
+    assert_eq!((count(Outcome::Hit), count(Outcome::Mismatched)), (4, 1));
+
+    let silent = looped(&rows, &answers, false);
+    assert_eq!(silent.ran.as_ref().err(), None);
+    let hits = silent.tally.ended[Word::Get as usize][0];
+    assert_eq!(hits, 5, "a hit with no reported version stays a hit");
 }
 
 #[test]
