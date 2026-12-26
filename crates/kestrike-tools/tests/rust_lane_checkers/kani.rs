@@ -94,13 +94,24 @@ fn kani_command(
         .arg(SCRIPT)
         .args(words)
         .current_dir(cwd);
-    for name in ["CARGO_BUILD_JOBS", "KANI_JOBS", "KANI_TOTAL"] {
+    for name in ["CARGO_BUILD_JOBS", "KANI_JOBS", "KANI_TOTAL", "RUNNER_TEMP"] {
         command.env_remove(name);
     }
     command
         .env("GIT_CEILING_DIRECTORIES", lane.dir())
         .envs(env.iter().copied());
     command
+}
+
+#[test]
+fn a_kani_case_s_lane_takes_no_target_directory_from_the_test_process() {
+    let lane = Lane::new();
+    let command = kani_command(&lane, lane.dir(), &[], &["kani", "pr"], &[]);
+    let held: Vec<_> = command
+        .get_envs()
+        .filter(|(name, _)| *name == "RUNNER_TEMP")
+        .collect();
+    assert_eq!(held, [(OsStr::new("RUNNER_TEMP"), None)]);
 }
 
 fn kani_lane(lane: &Lane, cwd: &Path, words: &[&str], env: &[(&str, &OsStr)]) -> Run {
@@ -116,6 +127,7 @@ fn cancelled_kani_step_leaves_no_process() {
         ("CARGO_BUILD_JOBS", OsStr::new("")),
         ("KANI_JOBS", OsStr::new("")),
         ("KANI_TOTAL", OsStr::new("")),
+        ("RUNNER_TEMP", lane.dir().as_os_str()),
         ("GIT_CEILING_DIRECTORIES", lane.dir().as_os_str()),
     ]);
     let root = tools_in(private_top(&lane));
