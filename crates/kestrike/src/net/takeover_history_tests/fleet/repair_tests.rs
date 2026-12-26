@@ -3206,7 +3206,7 @@ fn the_repair_and_host_scenarios_pass_on_their_scheduled_roots() {
             super::successive_tests::successive_controls_on(root)
         }),
         ("rerun-and-retake-controls", 1, |root| {
-            let rerun = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window";
+            let rerun = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window, other than the lost-write cell";
             assert_eq!(super::oracles::RESTART_RERUN, rerun);
             let retake = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the first reply to its read of the shard's record was other than the last version of that record at the attempt count it read or that version named another standby than its host or another generation than the target it returned, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands were other than the refused one and that takeover, or its incarnations over every host and process of the log were other than the refused takeover, that wait and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or that agent addressed it none that names that target before the refused takeover's round, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
             assert_eq!(super::oracles::TAKEOVER_RETAKEN, retake);
@@ -3646,6 +3646,27 @@ fn silent_runs(report: &Report) -> Vec<(u32, u64, Option<u64>)> {
         .collect()
 }
 
+/// `MARK_ROUNDS` bounds the delay from the fence's mark of the deposed owner to the standby's takeover.
+const MARK_ROUNDS: u64 = 200;
+
+fn retaken(report: &Report) -> Vec<(u32, u64, u64)> {
+    // The test treats the last advanced `ReleaseAttach` for the shard and deposed owner at or before takeover as
+    // the fence's mark.
+    (report.hosts.takeovers.iter())
+        .filter(|attempt| attempt.refused.is_none())
+        .filter_map(|attempt| {
+            let owner = attempt.consumed?.nomination.3.owner;
+            let mut marks = (report.recon.outcomes.iter()).filter(|row| {
+                row.advanced()
+                    && row.round <= attempt.round
+                    && matches!(row.step, Step::ReleaseAttach { shard, host }
+                        if shard.get() == attempt.shard && host == owner)
+            });
+            Some((attempt.shard, marks.next_back()?.round, attempt.round))
+        })
+        .collect()
+}
+
 #[test]
 fn two_hosts_that_stand_for_each_other_and_each_hold_a_shard_yield_their_roles_and_both_shards_are_taken_over()
  {
@@ -3690,6 +3711,15 @@ fn two_hosts_that_stand_for_each_other_and_each_hold_a_shard_yield_their_roles_a
              in round {taken}"
         );
     }
+    let retaken = retaken(&report);
+    let mut marked: Vec<u32> = retaken.iter().map(|&(shard, ..)| shard).collect();
+    marked.sort_unstable();
+    assert!(
+        marked == [first, second]
+            && (retaken.iter()).all(|&(_, marked, taken)| taken - marked <= MARK_ROUNDS),
+        "a standby retries its takeover at the fence's mark and takes the shard within {MARK_ROUNDS} rounds of \
+         it, as (shard, mark, takeover): {retaken:?}"
+    );
     assert_eq!(standby_silent_counts(&report), [0, 3, 0]);
 }
 
@@ -3778,9 +3808,9 @@ fn a_successor_whose_wait_runs_ahead_of_its_attachment_enrolls_behind_it_and_tak
 }
 
 #[test]
-fn control_a_successor_that_enrolls_with_no_device_reading_is_named_with_no_attachment_and_takes_nothing_over()
+fn a_successor_that_enrolls_with_no_device_reading_is_attached_ahead_of_its_designation_and_takes_its_shard_over()
  {
-    let [(first, h0), _] = hosts::RING;
+    let [(first, _), _] = hosts::RING;
     let ahead = owners::Ahead::unread(first as usize - 1);
     let report = run(&Config::held_ring(1));
     let enrolled = owners::Ahead::enrolled();
@@ -3796,36 +3826,35 @@ fn control_a_successor_that_enrolls_with_no_device_reading_is_named_with_no_atta
             "host {successor}'s pair commits while the double lists no attachment: {enrolled:?}"
         );
     };
-    assert!(round < named.round, "{round} {}", named.round);
-    let requested = report.recon.outcomes.iter().any(|outcome| {
-        matches!(outcome.step, Step::Attach { shard, host, .. }
-            if shard.get() == first && host.get() == successor)
-    });
-    assert!(!requested, "host {successor}'s attach is requested");
-    let last = last_records(&report)[first as usize - 1];
-    assert_eq!(
-        (last.owner.get(), last.standby.map(Host::get)),
-        (h0, Some(successor)),
-        "the record names the unattached host standby to the end of the run"
-    );
-    let attempts = (report.hosts.takeovers.iter()).filter(|attempt| attempt.shard == first);
-    let attempts: Vec<_> = attempts.collect();
-    let wrote =
-        |attempt: &&hosts::Attempt| attempt.consumed.is_some_and(|read| read.wrote.is_some());
+    let attach = |outcome: &&reconcile::Stepped| {
+        outcome.verdict == StepVerdict::Advance
+            && matches!(outcome.step, Step::Attach { shard, host, .. }
+                if shard.get() == first && host.get() == successor)
+    };
+    let requested = report.recon.outcomes.iter().find(attach);
+    let requested = requested.expect("the successor's attach request").round;
     assert!(
-        !attempts.is_empty()
-            && attempts
-                .iter()
-                .all(|attempt| attempt.host == successor && attempt.refused.is_some())
-            && !attempts.iter().any(wrote),
-        "{attempts:?}"
+        round < requested && requested < named.round,
+        "host {successor} enrolls in round {round} with no attachment listed, its attach is requested in round \
+         {requested} and it is named in round {}",
+        named.round
     );
-    assert_eq!(hosts::expected(&report), Verdict::Unrun(hosts::RING_MOVED));
-    assert_eq!(report.credit().rule(), Some(oracles::UNSETTLED));
-    let extra = "missing [] extra [\"fence-overdue\"]";
     assert_eq!(
-        report.alarms(),
-        Verdict::Fail(alarms::ALARM_SET, extra.to_owned())
+        report.credit(),
+        Verdict::Pass,
+        "{}",
+        report.lines().join("\n")
+    );
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+    assert_eq!(report.alarms(), Verdict::Pass);
+    let mut acquired = (report.hosts.takeovers.iter())
+        .filter(|attempt| attempt.shard == first && attempt.refused.is_none());
+    let taken = acquired.next().expect("the shard's takeover");
+    assert!(
+        taken.host == successor && named.round < taken.round && taken.round <= hosts::RING_ROUNDS,
+        "host {} takes shard {first} over in round {}",
+        taken.host,
+        taken.round
     );
 }
 
@@ -3869,8 +3898,18 @@ fn control_without_the_unhealthy_count_two_holding_hosts_keep_their_roles_and_ne
     UNCOUNTED.set(false);
     let report = report.expect("a run inside the limits");
     assert_eq!(hosts::expected(&report), Verdict::Unrun(hosts::RING_MOVED));
-    assert_eq!(report.credit().rule(), Some(oracles::UNSETTLED));
     let [(first, h0), (second, h3)] = hosts::RING;
+    let held_restart = Some(Blocker::RestartHeld);
+    assert_eq!(
+        (blocked(&report, first), blocked(&report, second)),
+        (held_restart, held_restart),
+        "each held restart is its shard's named blocker, so the settle rule passes"
+    );
+    assert_eq!(
+        report.credit(),
+        Verdict::Unrun(hosts::RING_MOVED),
+        "the credit reads the ring's witness missing"
+    );
     let held: Vec<(u64, u32)> = (report.hosts.held.iter())
         .map(|&(_, host, shard)| (host, shard))
         .collect();
@@ -3884,7 +3923,7 @@ fn control_without_the_unhealthy_count_two_holding_hosts_keep_their_roles_and_ne
     );
     assert_eq!(silent_runs(&report), []);
     assert_eq!(standby_silent_counts(&report), [0]);
-    let missing = "missing [\"standby-silent\"] extra []";
+    let missing = "missing [\"owner-attach-ended\", \"shard-silent\", \"standby-silent\"] extra []";
     assert_eq!(
         report.alarms(),
         Verdict::Fail(alarms::ALARM_SET, missing.to_owned())

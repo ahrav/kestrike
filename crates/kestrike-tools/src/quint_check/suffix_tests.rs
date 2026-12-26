@@ -10,9 +10,9 @@ use super::*;
 use crate::json::{Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
-use crate::quint_check::case_tests::{array, count, fields, object, text, violation};
+use crate::quint_check::case_tests::{array, count, fields, object, text};
 use crate::quint_check::recorded_tests::{other_blob, unmutated};
-use crate::quint_check::{DISPATCH, Refused, SessionModel, judge, recorded_tests};
+use crate::quint_check::{DISPATCH, recorded_tests};
 
 const RECORDED: &str = include_str!("suffix_recorded.json");
 
@@ -125,7 +125,7 @@ fn paired() -> Vec<(Case, &'static Object)> {
 }
 
 #[test]
-fn the_cases_are_the_recorded_cases_in_order() {
+fn the_cases_follow_the_recorded_cases_in_order_and_each_run_s_twin_departs_by_its_trace() {
     assert_eq!(
         CASES.len(),
         120,
@@ -613,40 +613,11 @@ fn every_run_s_twin_and_every_mutant_declares_its_recipe_s_length_plus_one_state
         let f = case.fields();
         assert_eq!(f.trace.is_some(), declared.contains(&f.name), "{}", f.name);
     }
-}
-
-/// A reach twin's witness includes the initial state and one state per recipe action.
-#[test]
-fn the_judge_passes_a_run_s_twin_on_its_recipe_s_whole_trace_and_refuses_a_shorter_or_longer_one() {
-    let generated = generated();
-    let session = SessionModel::no_session();
-    let failed = Value::Integer(Integer::from(1u64));
-    let judged =
-        |case: &Case, states: usize| judge(&DISPATCH, case, &violation(states), &failed, &session);
     for &(run, recipe, _) in RUNS.iter().chain(HANDOFF_RUNS) {
-        let name = format!("suffix-run-{run}-reached");
-        let case = generated
-            .iter()
-            .find(|case| case.fields().name == name)
-            .unwrap();
-        let whole = recipe.concat().len() + 1;
-        assert!(whole > 2, "{name}");
-        let facts = judged(case, whole).unwrap();
-        assert_eq!(
-            facts.get("trace"),
-            Some(&Value::Integer(Integer::from(whole))),
-            "{name}"
-        );
-        for states in [2, whole - 1, whole + 1] {
-            assert_eq!(
-                judged(case, states),
-                Err(Refused::Mismatch(format!(
-                    "{name}: the violation's trace holds {states} states, not states 1 to {whole} in order"
-                ))),
-                "{name}"
-            );
-        }
+        let twin = named(&generated, &format!("suffix-run-{run}-reached"));
+        assert_eq!(twin.recipe, recipe.concat(), "{run}");
     }
+    assert_eq!((RUNS.len(), HANDOFF_RUNS.len()), (26, 4));
     let tomb_lost = named(&generated, "suffix-run-tombLost-reached");
     assert_eq!(tomb_lost.trace, Some(Integer::from(9u64)));
 }
@@ -687,6 +658,7 @@ fn every_prefixed_violation_declares_the_states_its_trace_may_hold() {
                 f.trace.clone(),
             )
         })
+        .filter(|row| !crate::quint_check::names_tests::added(row.1))
         .collect();
     for family in ["detect", "tenure", "suffix"] {
         assert!(

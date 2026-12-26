@@ -7,10 +7,11 @@
    "in": [
     "\nWants=kestrike-clock-record.service\n",
     "\nRuntimeDirectory=kestrike-clock\nRuntimeDirectoryMode=0750\nRuntimeDirectoryPreserve=yes\n",
-    "\nExecStartPre=+/bin/chmod a+r /dev/vmclock0\nExecStartPre=+/bin/rm -f /run/kestrike-clock-writer\n",
-    "\nExecStart=/usr/local/bin/kestrike-clockbound --max-drift-rate 50\nRestart=always\n"
+    "\nExecStartPre=+/bin/chmod a+r /dev/vmclock0\nExecStartPre=+/bin/rm -rf /run/kestrike-clock-writer\n",
+    "\nExecStartPre=/bin/sh -c 'f=/run/kestrike-clock/shm0; [ ! -e \"$$f\" ] || [ \"$$(stat -c %%s \"$$f\")\" = 80 ] || rm -f \"$$f\"'\n",
+    "\nExecStartPre=+/bin/sh -c 'c=$$(/usr/sbin/chronyd -p) && [ \"$$(echo \"$$c\" | grep -i \"^maxclockerror \" | tail -n 1)\" = \"maxclockerror 50\" ] && ! echo \"$$c\" | grep -qi \"^refclock PHC \" || { echo \"chronyd runs without maxclockerror 50, or with a refclock PHC\" >&2; exit 1; }'\nExecStart=/usr/local/bin/kestrike-clockbound --max-drift-rate 50\nRestart=always\nRestartSec=1\n"
    ],
-   "count": {"ExecStartPre=": 2, "ExecStart=": 1}
+   "count": {"ExecStartPre=": 4, "ExecStart=": 1}
   },
   {
    "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
@@ -19,7 +20,7 @@
    "in": [
     "\nBindsTo=kestrike-clock.service\nAfter=kestrike-clock.service\n",
     "ExecStart=/bin/sh -c 'new=/run/kestrike-clock-writer.new; until pid=$$(systemctl show -p MainPID --value kestrike-clock.service) && ",
-    "/usr/local/bin/kestrike-inspect clock-writer --pid \"$$pid\" --segment /run/kestrike-clock/shm0 > \"$$new\" && [ -s \"$$new\" ] && mv -f \"$$new\" /run/kestrike-clock-writer; do sleep 1; done'\n",
+    "/usr/local/bin/kestrike-inspect clock-writer --pid \"$$pid\" --segment /run/kestrike-clock/shm0 > \"$$new\" && [ -s \"$$new\" ] && mv -fT \"$$new\" /run/kestrike-clock-writer; do sleep 1; done'\n",
     "\nTimeoutStartSec=30\nRestart=on-failure\nRestartSec=1\n"
    ],
    "count": {"ExecStart=": 1}
@@ -71,14 +72,21 @@
     "-C target-feature=+crt-static -C relocation-model=static\"",
     "cargo +1.99.0 build --locked --release --target $target -p clock-bound-d --bin clockbound",
     "SHA-256 `1bfd26ab3d8e509336e78ceca26ac4d777a1183c36f4a05573a983e81795af4b`",
-    "It holds no entry at this revision"
+    "It holds one entry, the executable above: its SHA-256, the release `2.0.3` and the commit"
    ]
   },
   {
    "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
    "document": "crates/kestrike/clock-daemon/README.md",
    "region": [{"section": "## The units"}],
-   "in": ["Do not run the vendor's daemon beside this one on a host."]
+   "in": [
+    "removes a segment file whose size is not the segment's 80 bytes",
+    "reading of its configuration (`chronyd -p`) and starts the daemon only where the last `maxclockerror` line",
+    "that chronyd takes reads `maxclockerror 50` and chronyd takes no `refclock PHC` line",
+    "Each source that chronyd can select therefore has `maxpoll` 6 or less",
+    "where the unit gives the daemon 50 ppm (`--max-drift-rate 50`)",
+    "Do not run the vendor's daemon beside this one on a host."
+   ]
   },
   {
    "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
@@ -96,9 +104,81 @@
    "in": [
     "Install it at `/usr/local/bin/kestrike-clockbound`, the path the unit's `ExecStart=` names",
     "Install `kestrike-inspect` at `/usr/local/bin/kestrike-inspect`, the path the record's unit names",
-    "Name `After=kestrike-clock-record.service` and `Wants=kestrike-clock-record.service` in each owner's",
+    "Write the line `maxclockerror 50` to `/etc/chrony.d/90-kestrike-clock.conf` and run",
+    "`systemctl restart chronyd`, ahead of the unit's first start",
+    "Put the `ExecStartPre=` line of \"The units\" in each owner's unit, which waits at most 30 s for the record,",
     "Read `/run/kestrike-clock-writer`"
    ]
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "crates/kestrike/clock-daemon/README.md",
+   "region": [{"section": "## What second writer is left"}],
+   "in": [
+    "`lsof /run/kestrike-clock/shm0`, run as root",
+    "`systemctl show -p ExecStart,DropInPaths kestrike-clock.service`",
+    "`systemctl is-enabled clockbound.service`",
+    "`systemctl is-active clockbound.service` prints `inactive`"
+   ]
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "crates/kestrike/clock-daemon/README.md",
+   "region": [{"section": "## The build"}],
+   "in": [
+    "`bash scripts/tool.sh clock-daemon-build <dir>`",
+    "It exits 0 where the two are equal.",
+    "writes the `table` line to standard error and exits 1",
+    "that executable is not the audited one, and it is not installed",
+    "Behind every end but exit 0, see that no `cargo` of `<dir>` and no compiler it started still runs"
+   ],
+   "order": ["Build with the tool", "The recipe is the reference for what the tool runs"]
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "crates/kestrike/clock-daemon/README.md",
+   "region": [{"section": "## Laying the build on a host"}],
+   "in": [
+    "`systemctl disable --now clockbound.service` and `systemctl mask clockbound.service`",
+    "behind each start of `kestrike-clock.service`, by a rule of its own supervisor",
+    "Build the executable with `bash scripts/tool.sh clock-daemon-build <dir>`"
+   ],
+   "order": ["`systemctl disable --now clockbound.service`", "Install it at `/usr/local/bin/kestrike-clockbound`"]
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "crates/kestrike/clock-daemon/README.md",
+   "region": [{"section": "## What the reader says of the writer"}],
+   "in": [
+    "run no restart of the record's unit, which is bound to the daemon's (`BindsTo=`) and would start it",
+    "start the container again"
+   ]
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "crates/kestrike/clock-daemon/README.md",
+   "region": [{"section": "## A record that cannot be made"}],
+   "in": [
+    "`journalctl -u kestrike-clock-record.service -n 20`",
+    "`holds no exclusive lock on the segment file it maps`",
+    "`maps no shared writable mapping of the segment`"
+   ]
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "crates/kestrike/clock-daemon/README.md",
+   "region": [{"section": "## A daemon replaced in service"}],
+   "in": ["restart of the record's unit asks the inspector the same question and changes nothing while the cause stands"]
+  },
+  {
+   "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
+   "document": "docs/runbooks/failover/RB-rollback.md",
+   "region": [{"step": "1", "field": "Action"}],
+   "in": [
+    "The stop on the clock:",
+    "Where read 3 of a run does not pass as check 12.2 passes it, or does not end in `writer=admitted`, or a run cannot be made,"
+   ],
+   "order": ["The stop on the clock:", "Where no stop above applies, check that the format comparison record holds a verified set"]
   }
  ]
 }

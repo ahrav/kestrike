@@ -508,6 +508,47 @@ pub fn names(rows: &str, name: &str) -> bool {
     stated(rows, name).next().is_some()
 }
 
+/// The lane records archive digests in `rows`. `digest`, the SHA-256 of the build's copy of
+/// `libdir.join(name)`, must match the digest in the sole row for `name`.
+pub fn measured(rows: &str, libdir: &Path, name: &str, digest: &str) -> Result<(), String> {
+    let archive = libdir.join(name);
+    let mut stated = stated(rows, name);
+    match (stated.next(), stated.next()) {
+        (Some(row), None) if row == digest => Ok(()),
+        (Some(row), None) => Err(std::format!(
+            "the copy of {} has the SHA-256 {digest}, and the lane measured {row} for that \
+             archive, so the archive changed behind the lane's measure",
+            archive.display()
+        )),
+        (None, _) => Err(std::format!(
+            "the lane's measure holds no row for {}, which the build copies",
+            archive.display()
+        )),
+        (Some(_), Some(_)) => Err(std::format!(
+            "the lane's measure holds two rows for {}",
+            archive.display()
+        )),
+    }
+}
+
+/// `copies` pairs each staged path with its archive's installed file name. `digest` receives the
+/// staged path, and [`measured`] receives the staged file's digest under the archive's installed
+/// name.
+pub fn each_measured(
+    rows: &str,
+    libdir: &Path,
+    copies: &[(PathBuf, String)],
+    digest: impl Fn(&Path) -> io::Result<String>,
+) -> Result<(), String> {
+    for (copy, name) in copies {
+        let archive = libdir.join(name);
+        let digest = digest(copy)
+            .map_err(|error| std::format!("reading the copy of {}: {error}", archive.display()))?;
+        measured(rows, libdir, name, &digest)?;
+    }
+    Ok(())
+}
+
 /// The install's digest as the build hands it to the library: `patches`,
 /// the record's, where the record describes the archives the build links,
 /// and `None` where it does not. `measured` is the value of

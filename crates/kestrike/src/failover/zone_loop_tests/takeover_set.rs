@@ -633,13 +633,17 @@ fn an_unenrolled_displaced_host_ends_under_the_fence_and_is_released_to_gone() {
 #[test]
 fn a_gone_mark_refused_at_its_newest_listing_under_a_statement_returns_its_write_and_keeps_its_first_listing()
  {
-    let (mut cell, _, standby) = marked_owner();
-    let third = free_host(&cell, &[]);
-    let fourth = free_host(&cell, &[third]);
-    let seq = planted(&cell, third, EventKind::Ended, Some(third));
-    planted(&cell, fourth, EventKind::Ended, None);
-    cell.fixture.stated.insert(fourth.get(), instance(99));
-    let active = cell.shard(1).active;
+    let scene = || {
+        let (cell, _, standby) = marked_owner();
+        let third = free_host(&cell, &[]);
+        let fourth = free_host(&cell, &[third]);
+        let seq = planted(&cell, third, EventKind::Ended, Some(third));
+        planted(&cell, fourth, EventKind::Ended, None);
+        (cell, standby, third, fourth, seq)
+    };
+    let (mut twin, standby, third, fourth, seq) = scene();
+    twin.fixture.stated.insert(fourth.get(), instance(99));
+    let active = twin.shard(1).active;
     let kept = (shard(1), active, seq);
     let release = Step::ReleaseAttach {
         shard: shard(1),
@@ -649,15 +653,22 @@ fn a_gone_mark_refused_at_its_newest_listing_under_a_statement_returns_its_write
         let mut found = outcomes.iter().filter(|of| of.step == release);
         found.next().map(|of| of.verdict)
     };
-    let first_kept = |cell: &Cell| cell.zone.clean.contains_key(&kept);
-    let seen = run(&mut cell, Some(standby), TICKS, first_kept);
-    assert!(cell.zone.clean.contains_key(&kept), "no first listing");
-    let first = seen.last().unwrap().0;
-    let settle = cell.bounds.config().detach_settle_us;
-    while cell.now_us < first + settle {
-        let (_, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
-        assert_eq!(read(&outcomes), Some(Verdict::Wait(Reason::Settling)));
+    let mut waits = 0;
+    loop {
+        let (_, outcomes) = nominated_tick(&mut twin, standby, FRESH_US);
+        if read(&outcomes) == Some(Verdict::Advance) {
+            break;
+        }
+        waits += 1;
+        assert!(waits < TICKS, "the twin writes no gone mark");
     }
+    let (mut cell, ..) = scene();
+    cell.fixture.stated.insert(fourth.get(), instance(99));
+    for _ in 0..waits {
+        let (_, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+        assert_ne!(read(&outcomes), Some(Verdict::Advance));
+    }
+    assert!(cell.zone.clean.contains_key(&kept), "no first listing");
     let entry = nomination(&cell, FRESH_US);
     let survey = cell.survey_of(|number| match number == standby.get() {
         true => vec![entry],

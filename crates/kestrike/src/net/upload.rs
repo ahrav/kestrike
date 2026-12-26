@@ -68,7 +68,7 @@ use super::slot_index::{Marks, Timers};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UploadConfig {
-    /// Microseconds a sent BEGIN, PREPARE or PUT CANCEL waits for its reply before the next resend; the interval, from entering `Ready`, the last PREPARE send, or the last ACK that advanced the receipt base, before a `Ready` or `Received` upload resends its PREPARE, in `Ready` with every held fragment the receipt has not passed; the least time between two receipt masks marking one fragment they name as a hole due; and how long the client sleeps before it retries a PUT frame the transport refused or that failed to seal.
+    /// Microseconds a sent BEGIN, PREPARE or PUT CANCEL waits for its reply before the next resend; the interval, from entering `Ready`, the last PREPARE send, or the last ACK that advanced the receipt base, before a `Ready` or `Received` upload resends its PREPARE, in `Ready` with every held fragment the receipt has not passed; the least time between two receipt masks marking one fragment they name as a hole due; and how long the client sleeps before it retries a PUT frame the transport refused or that failed to seal. At least 1: [`Client::initialize`](super::Client::initialize) refuses zero, under which a resend falls due again at each poll with no time passed.
     pub retry_us: u64,
     /// Resends of a BEGIN, PREPARE or PUT CANCEL after its first send before a silent owner ends the upload `Unknown`, or `NotStarted` when no send call reached any of its frames; a READY or ACK resets the count.
     pub attempts: u32,
@@ -1036,6 +1036,7 @@ impl<'a> UploadCore<'a> {
         };
         let retry_us = self.config.retry_us;
         let settled = !upload.undecided();
+        let mut refused = false;
         match (header.kind, upload.phase) {
             _ if settled && !matches!(header.kind, Kind::PutResult | Kind::PutError) => {
                 return false;
@@ -1115,7 +1116,10 @@ impl<'a> UploadCore<'a> {
             (Kind::PutError, phase) => match Status::from_wire(header.status) {
                 Some(Status::UnknownOutcome) => upload.decide(UploadOutcome::Unknown),
                 Some(_) if phase != Phase::Begin && header.allocation == 0 => return false,
-                Some(status) => upload.decide(UploadOutcome::Failed(status)),
+                Some(status) => {
+                    upload.decide(UploadOutcome::Failed(status));
+                    refused = status == Status::RequestPressure;
+                }
                 None => return false,
             },
             _ => return false,
@@ -1134,6 +1138,9 @@ impl<'a> UploadCore<'a> {
             self.parked |= Self::release(&mut self.slots, &mut self.free, upload);
         }
         self.mark_data(id.slot(), upload);
+        if refused {
+            requests.mark_refused(session.peer, header.request);
+        }
         true
     }
 
