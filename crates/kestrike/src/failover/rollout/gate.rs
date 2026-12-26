@@ -168,7 +168,7 @@ use crate::failover::report::{
 use crate::failover::rollout::formats::{Family, FormatRefusal, FormatSet, compatible};
 use crate::failover::rollout::grade::{
     Grade, active, admitted_entries, entry_of, exiting, exiting_entry, grade, graded, owner_entry,
-    standby_of, target,
+    standby_of, target, transfer_entries,
 };
 use crate::failover::serving::State as Serving;
 use crate::failover::standbys::{MAX_SLOTS, Zone};
@@ -237,6 +237,9 @@ pub enum ActionKind {
 /// retry carries its parent's (BOUND).
 /// `seen` holds the `(boot, sequence)` of the serving host's report at admission: the host itself for a restart, the
 /// target for a transfer.
+/// `saved` holds whether the record at admission named a checkpoint; a retry keeps its parent's `true`.
+/// `Gate::handoff` sets `saved` true for every transfer.
+/// `Gate::grade_all` sets a restart's `saved` true once `named_ahead` holds for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Action {
     pub id: ExitOperation,
@@ -247,6 +250,7 @@ pub struct Action {
     pub seen: Option<([u8; 16], u64)>,
     pub admitted_us: u64,
     pub retry: u8,
+    pub saved: bool,
 }
 
 impl Action {
@@ -1257,6 +1261,7 @@ fn repeats(known: &Admitted, logged: &Action, logged_us: u64) -> bool {
         && known.action
             == Action {
                 admitted_us: known.action.admitted_us,
+                saved: known.action.saved || logged.saved,
                 ..*logged
             }
 }
@@ -1846,6 +1851,9 @@ impl Gate {
                 }
                 if !replaces(&parent.action, row) {
                     continue;
+                }
+                if parent.action.saved && !row.saved {
+                    return Err(RebuildError::Conflict(row.id));
                 }
                 // A newly added first retry conflicts with a verified or abandoned parent.
                 let settled = matches!(
@@ -2469,6 +2477,9 @@ impl Gate {
             .collect();
         let mut verified = Vec::new();
         for (admitted, backed) in self.actions.iter_mut().zip(backed) {
+            if !admitted.action.saved && named_ahead(&admitted.action, observation) {
+                admitted.action.saved = true;
+            }
             let ended = self.began.ended.contains(&admitted.action.id.bytes());
             if ended && target(&admitted.action).is_some() {
                 let mut latched = admitted.latched;
@@ -3438,6 +3449,7 @@ impl Gate {
             seen: seen(observation, target),
             admitted_us: observation.now_us,
             retry: 0,
+            saved: true,
         };
         let flight = self.flight(observation);
         match self.check(&action, observation, &flight, &observation.pairs()) {
@@ -3749,18 +3761,19 @@ impl Gate {
         }
         let action = admitted.action;
         let serving = target(&action).unwrap_or(action.host);
+        let (shard, generation, attempts) = action.shard;
+        let record = observation.shard(shard).and_then(|fact| fact.record);
         let retry = Action {
             id: retry_identity(action.id, 1),
             retry: 1,
             seen: seen(observation, serving),
             admitted_us: observation.now_us,
+            saved: action.saved || record.is_some_and(saved),
             ..action
         };
         if self.find(retry.id).is_some() {
             return (State::Held, Some(Reason::Resumed));
         }
-        let (shard, generation, attempts) = action.shard;
-        let record = observation.shard(shard).and_then(|fact| fact.record);
         let standing = record.is_some_and(|record| {
             record.owner == action.host
                 && record.generation == generation
@@ -3837,9 +3850,9 @@ impl Gate {
                 .filter(|record| self.verified(release.id, fact.host, record).is_none())
                 .map(|record| {
                     let shard = (record.shard, record.generation, record.attempts);
-                    (shard, record.active)
+                    (shard, record.active, saved(record))
                 })
-                .map(|(shard, volume)| Action {
+                .map(|(shard, volume, saved)| Action {
                     id: identity(release.id, fact.host, shard),
                     host: fact.host,
                     shard,
@@ -3851,6 +3864,7 @@ impl Gate {
                     seen: seen(observation, fact.host),
                     admitted_us: observation.now_us,
                     retry: 0,
+                    saved,
                 })
                 .find(|action| self.row(action.id, |row| replaces(action, row)).is_none());
             out.extend(next);
@@ -4375,9 +4389,16 @@ fn standby_ready(
     if !room {
         return Err(Reason::Headroom);
     }
-    let placement = observation.host(standby).ok_or(Reason::Stale)?.placement;
+    let listed = observation.host(standby).ok_or(Reason::Stale)?;
+    let placement = listed.placement;
     if placement.color == own.color || placement.partition == own.partition {
         return Err(Reason::Placement);
+    }
+    let rows = observation.volumes;
+    let rows = rows.and_then(|rows| ListedVolume::attachments_of(rows, record.active));
+    let ids = rows.ok_or(Reason::ControlPlane)?;
+    if !ids.iter().any(|id| id == listed.instance.as_str()) {
+        return Err(Reason::Enrolling);
     }
     Ok(())
 }
@@ -4608,6 +4629,23 @@ fn seen(observation: &Observation<'_>, host: Host) -> Option<([u8; 16], u64)> {
     Some((report.writer.boot, report.sequence))
 }
 
+fn saved(record: &ShardRecord) -> bool {
+    #[cfg(test)]
+    if super::tests::planted(super::tests::Plant::SavedUnread) {
+        return false;
+    }
+    record.checkpoint.is_some()
+}
+
+fn named_ahead(action: &Action, observation: &Observation<'_>) -> bool {
+    let (shard, generation, attempts) = action.shard;
+    let record = observation.shard(shard).and_then(|fact| fact.record);
+    let named = record.is_some_and(|record| {
+        (record.generation, record.attempts) == (generation, attempts) && saved(record)
+    });
+    named || handled(action, observation)
+}
+
 /// Whether the action host's fresh report holds, on one entry of the action's shard, the action's exit as
 /// withdrawn, waiting or exited and the planned cause as that entry's withdrawal.
 fn handled(action: &Action, observation: &Observation<'_>) -> bool {
@@ -4654,9 +4692,9 @@ fn resumed(action: &Action, observation: &Observation<'_>) -> bool {
         })
     };
     match (target(action), record) {
-        (Some(_), record) => admitted_entries(report, action)
-            .filter(|entry| record.is_none_or(|record| entry.volume == record.active))
-            .any(reads),
+        (Some(_), record) => {
+            transfer_entries(report, action, record.map(|record| record.active)).any(reads)
+        }
         (None, Some(record)) => entry_of(report, record).is_some_and(reads),
         (None, None) => admitted_entries(report, action)
             .filter(|entry| entry.volume == action.volume)
