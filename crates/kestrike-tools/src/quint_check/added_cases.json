@@ -19,6 +19,7 @@
 {"family": "watermark", "name": "watermark-mutant-drop-clears-at-the-capturing-value", "after": "watermark-mutant-drop-clears-a-capture-at-the-flips-zero", "outcome": "violation DropClearsActivated", "shard": 0},
 {"family": "watermark", "name": "watermark-mutant-floor-ignores-the-flips-zero", "after": "watermark-mutant-refused-drop-loses-the-floor", "outcome": "violation runSafety", "shard": 0},
 {"family": "watermark", "name": "watermark-mutant-drop-timeout-commits-at-any-version", "after": "watermark-mutant-floor-ignores-the-flips-zero", "outcome": "violation runSafety", "shard": 1},
+{"family": "watermark", "name": "watermark-mutant-floor-binds-every-generation-behind-a-restart", "after": "watermark-mutant-drop-clears-at-the-capturing-value", "outcome": "violation ClearIsAdmitted", "shard": 1},
 {"family": "watchdog", "name": "watchdog-run-latch-at-deadline", "after": "watchdog-run-disarm-then-rearm-reached", "outcome": "ok runSafety", "shard": 1},
 {"family": "watchdog", "name": "watchdog-run-latch-at-deadline-reached", "after": "watchdog-run-latch-at-deadline", "outcome": "violation runWitness", "shard": 0},
 {"family": "watchdog", "name": "watchdog-run-disarm-at-deadline", "after": "watchdog-run-latch-at-deadline-reached", "outcome": "ok runSafety", "shard": 0},

@@ -35,6 +35,8 @@ use crate::host::incarnation::Begun;
 use crate::host::link::Run;
 use crate::host::{self, Exit, HostGate, Role};
 use crate::oracle::Tenure;
+use crate::storage::SpdkAttachError;
+use crate::storage::device::connect::ConnectError;
 use crate::storage::device::sim::{SimControl, sim_attached};
 use crate::storage::gate_fixture::{OwnerClock, Reserving, limits, reserving_as};
 use crate::storage::owner_fixture::TestPlatform;
@@ -319,8 +321,12 @@ where
         tries: HAND_OVER_TRIES,
         taken_us: 1,
     };
+    let gone = super::ended::absent(cell.placement.volume, of.host);
     let device = host::incarnation::Device {
-        connect: move || Ok((disk, pair)),
+        connect: move || match gone {
+            true => Err(ConnectError::Attach(SpdkAttachError::Connect)),
+            false => Ok((disk, pair)),
+        },
         arena: &grounds.buffers,
         clock: &grounds.fencer,
     };
@@ -392,6 +398,7 @@ where
         )
     });
     cell.mark(of.host, recovery);
+    cell.keep_unheld(of.host, None);
     // The fencer reads its clock only inside `begin`.
     drop(released);
     let (requests, commands) = counted();
@@ -423,8 +430,10 @@ where
                 refusal,
                 role,
                 unpublished,
+                unheld,
                 ..
             } = *ended;
+            cell.keep_unheld(of.host, unheld);
             assert!(
                 unpublished.is_none(),
                 "the volume's cell refused the held status of an incarnation on every try"
@@ -666,6 +675,9 @@ where
         let own = acked.is_some_and(|acked| acked.last_acknowledged(shard));
         if !follows(met, host, own) {
             early_call.set(Some(met));
+        }
+        if super::ended::absent(cell.placement.volume, host) {
+            return Err(ConnectError::Attach(SpdkAttachError::Connect));
         }
         let (disk, control) = device(cell, pair);
         grounds.fencer.drive(&control);
@@ -915,6 +927,10 @@ impl Fleet<'_> {
         let mut budget = EngineBudget::new(1 << 26);
         let cell = &mut self.cells[at];
         let restores = tenure.warm().map(crate::storage::WarmSource::named);
+        let journal = tenure.named().map(|read| {
+            let record = read.value();
+            (record.cut, record.ancestry)
+        });
         // The owner's boot nonce is the one of the count this tenure takes once it has started.
         let nonce = super::super::boot_nonce(cell.world.served + 1, 1);
         let started = host::serve::start_up_with_nonce(
@@ -955,6 +971,7 @@ impl Fleet<'_> {
         );
         serving.rising = Some(target);
         serving.restores = restores;
+        serving.journal = journal.unwrap_or_default();
         live[at] = Some(serving);
         Some(tenure)
     }
@@ -1627,20 +1644,14 @@ impl Fleet<'_> {
         {
             return None;
         }
-        let status = self.cells[at].marked(host);
-        let (part, target) = status.takeover(self.round * ROUND_US)?;
-        let refused = part.outcome == Some(crate::failover::report::RecoveryOutcome::Refused);
-        if !refused || target != Target::of(&record) {
-            return None;
-        }
         let store = self.store.0.borrow();
         let volume = store.current(&crate::storage::store::Key::Volume(record.active));
         let volume = volume.and_then(|item| VolumeRecord::decode(&item.value).ok())?;
         volume.enrolled(host)?;
-        volume.deposed(target.owner)?;
+        volume.deposed(record.owner)?;
         Some(crate::failover::detect::host::Revalidated {
             shard: record.shard,
-            target,
+            target: Target::of(&record),
             until_us: 0,
         })
     }
