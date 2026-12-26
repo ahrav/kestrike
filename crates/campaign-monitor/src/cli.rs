@@ -55,6 +55,11 @@ prints its full report first when only recording the sample failed),
 pub const USAGE_POINTER: &str =
     "`campaign-monitor --help` prints the sources, the options and the exit codes.";
 
+/// What `watch` says, with exit [`EXIT_TERMINAL`], where standard output is
+/// no terminal.
+pub const NO_TERMINAL: &str = "watch draws on a terminal, and standard output is not one; \
+     `campaign-monitor check` prints the signals once";
+
 pub const EXIT_WARNING: u8 = 1;
 pub const EXIT_CRITICAL: u8 = 2;
 pub const EXIT_SNAPSHOT: u8 = 3;

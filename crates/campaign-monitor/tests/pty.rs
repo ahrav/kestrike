@@ -162,6 +162,29 @@ fn a_usage_error_echoes_its_argument_without_control_characters() {
     );
 }
 
+/// `watch` draws on standard output. With a pipe there, as under cron or
+/// behind `ssh` with no terminal, a start that goes on to the terminal's
+/// modes ends `No such device or address (os error 6)` with its mode
+/// switches in the pipe, or, in a process with a controlling terminal,
+/// draws each frame into the pipe until a key ends it.
+#[test]
+fn watch_with_no_terminal_on_standard_output_names_check_and_writes_nothing_there() {
+    let path = snapshot("no-terminal");
+    let output = std::process::Command::new(BIN)
+        .args(["--file", path.to_str().unwrap(), "--no-history"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(5), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "campaign-monitor: watch draws on a terminal, and standard output is not one; \
+         `campaign-monitor check` prints the signals once\n"
+    );
+    assert!(output.stdout.is_empty(), "{output:?}");
+    std::fs::remove_file(path).unwrap();
+}
+
 /// A usage error's message above the whole usage text, 38 lines in all,
 /// leaves a terminal of 24 rows. The error stream holds the message, the
 /// usage line and the pointer to `--help`, and nothing else.

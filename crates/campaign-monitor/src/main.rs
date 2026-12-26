@@ -1,6 +1,7 @@
 //! `campaign-monitor`: parses the command line, then runs `check` once or
 //! the terminal monitor until it quits.
 
+use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use campaign_monitor::check;
@@ -35,6 +36,14 @@ fn main() -> ExitCode {
         }
     };
     let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+    // `watch` draws its screen on standard output and nowhere else. Where
+    // that is no terminal, as under cron, behind `ssh` with no terminal or
+    // before a redirect, the start is refused ahead of the history file
+    // and of every mode switch, with the mode that needs no terminal.
+    if options.mode == Mode::Watch && !out.is_terminal() {
+        eprintln!("campaign-monitor: {}", cli::NO_TERMINAL);
+        return ExitCode::from(cli::EXIT_TERMINAL);
+    }
     let history = match check::open_history(&options, &mut out, &mut err) {
         Ok(history) => history,
         Err(code) => return ExitCode::from(code),
