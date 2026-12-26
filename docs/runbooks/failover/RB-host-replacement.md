@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 67 |
+| Revision | 68 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -293,12 +293,15 @@
 - **Timeout:** the wait above, then the reads of the Action, then the reclaim times of [RB-attach-slots](RB-attach-slots.md).
 - **Deviation:** The directory edit is refused (a document that counts reads `refused` under
   `directory_read.outcome`; one that reads `unread` takes that rule's escalation and no restore): apply the
-  README's rule for a refused file. Only where that rule restored the previous content, and a later document
+  README's repair of a refused edit. Only where that rule restored the previous content, and a later document
   that counts reads `admitted` with the restored `version`,
   start the old host's processes again,
   which the reversible stop allows, and enter this step again. Hold `{directory_lock}` from the restore through
-  that start, in place of the release of part 6: where the lock was released or its shell is gone, take it
-  again and read the host's `state` in `{directory_file}` afresh, and start nothing where it reads `retired`.
+  that start, in place of the release of part 6. A lost lock or a lost shell ends the proof of that admission: take
+  the lock again, and under it repeat the reading. Go on only where both replies read `active` with one
+  `InvocationID`, `run.invocation` equals it, `run.directory` reads `{directory_file}`, and `directory_read` reads
+  `admitted` with the `version` that the file holds. Read the host's `state` in that file, the one that this run
+  admits, and start nothing where it reads `retired`.
   The lock holds off the operators who take it and no other writer. Started again, the host is the named standby, and
   behind a mark of a fence the loop started before the stop, or behind its own nomination after the start, its
   takeover commits and makes it an owner: hand each such shard off by step 2 before this step again. On every other
@@ -678,10 +681,11 @@ For the shard of each role, the named host:
    `jq '.observed_us - .started_us'` on a document prints the run age, and either count divided by 1000000
    reads in seconds. An `InvocationID` that reads as recorded shows one run from the first document
    on, whatever a clock reads.
-   The hold has run once two documents that count for the recorded `InvocationID`, each by its own
-   `run.invocation` between two replies as this item states, each read a run age of at least
-   `debt_max_us` and, unless a restart is shown, an `observed_us` at or above the deadline while the
-   `InvocationID` reads as recorded. Where neither one run nor a restart is shown, begin the hold again at a
+   The hold has run once two documents of distinct ticks show it, each counted by its own `run.invocation`
+   between two replies as this item states, and each at a `directory_version` that still omits the shard. With no
+   restart shown, both count for the recorded `InvocationID` and read an `observed_us` at or above the deadline.
+   Behind a shown restart, both count for one new `InvocationID` whose replies read `active`, and each reads a run
+   age of at least its own `run.debt_max_us`. Where neither one run nor a restart is shown, begin the hold again at a
    fresh document that omits the shard. A closing reply that reads another state than `active`, or prints no
    `InvocationID`, is such a reading; where the unit's reply fails again at the new beginning, stop the
    capacity proof and escalate to `{escalation_owner}`. Read the hold's end from these tick times and not from the
