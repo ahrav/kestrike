@@ -1441,7 +1441,7 @@ fn a_name_linked_or_replaced_after_a_read_s_open_refuses_the_read_ahead_of_its_w
     let other = Key::Shard(Shard::new(SHARD + 1).unwrap());
     let sync = SlotStep::Sync;
     let wrote = SlotStep::Write {
-        at: 0,
+        at: SECOND,
         len: SLOT_HEAD + 1,
     };
     let mut seen = Vec::new();
@@ -1461,6 +1461,15 @@ fn a_name_linked_or_replaced_after_a_read_s_open_refuses_the_read_ahead_of_its_w
                 "{case}: premise: the record and the replacement"
             );
         }
+        let second = Write::Exact {
+            expect: Version::FIRST,
+            value: b"a".to_vec(),
+        };
+        assert_eq!(
+            writer.write(&key, &second),
+            Outcome::Committed(Version::FIRST.next().unwrap()),
+            "{case}: premise: a record above its first version, whose slot a settling read writes back"
+        );
         drop(writer);
         let [record, replacement, aside] =
             ["shard-1", "shard-2", "aside"].map(|name| state.join(name));
@@ -3709,6 +3718,226 @@ fn a_run_behind_a_shard_publication_whose_directory_sync_failed_publishes_the_re
     );
 }
 
+/// The inode at a record's name ahead of each record step of `body`, and whether the watermark marks the shard then.
+fn entry_steps<T>(
+    record: &Path,
+    marked: impl Fn() -> bool + 'static,
+    body: impl FnOnce() -> T,
+) -> (T, Vec<(RecordStep, Option<u64>, bool)>) {
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (steps, name) = (std::rc::Rc::clone(&seen), record.to_owned());
+    let observe = move |step| {
+        let inode = fs::symlink_metadata(&name).ok().map(|entry| entry.ino());
+        steps.borrow_mut().push((step, inode, marked()));
+    };
+    let (done, _) = scripted_run(&[], observe, body);
+    (done, seen.take())
+}
+
+/// Whether the entry that `steps` start from is replaced and a directory sync follows with the shard still unmarked.
+/// Behind a failed directory sync only a changed entry is dirty again, so a sync ahead of the change proves nothing.
+fn synced_again(first: u64, steps: &[(RecordStep, Option<u64>, bool)]) -> bool {
+    let changed = |inode: &Option<u64>| inode.is_some_and(|inode| inode != first);
+    (steps.iter()).any(|(step, inode, marked)| {
+        *step == RecordStep::DirectorySync && changed(inode) && !marked
+    })
+}
+
+#[test]
+fn a_run_over_a_shard_name_that_outlived_a_failed_directory_sync_syncs_a_new_entry_ahead_of_its_mark()
+ {
+    let state = state("sync-name-stands");
+    let store = state.join(STORE_DIR);
+    let mut lock = lock(&state);
+    let mut outcomes = vec![(RecordStep::DirectorySync, Scripted::Pass); 4];
+    outcomes.push((RecordStep::DirectorySync, Scripted::Errno(libc::EIO)));
+    outcomes.push((RecordStep::Unlink, Scripted::Errno(libc::EIO)));
+    let (failed, _) = scripted_run(
+        &outcomes,
+        |_| {},
+        || volume_session(&mut lock, "vol-0a").map(|session| session.get()),
+    );
+    let shard = Shard::new(SHARD).unwrap();
+    let log = store.join("watermark");
+    let marked = move || {
+        let mark = FileLog::new(log.clone()).and_then(|log| log.load());
+        mark.is_ok_and(|mark| mark.shard_mark(shard).is_some())
+    };
+    let record = store.join("shard-1");
+    let (left, first) = (marked(), fs::metadata(&record).unwrap().ino());
+    let attempts = shard_record(&state).attempts;
+    let (next, steps) = entry_steps(&record, marked.clone(), || {
+        volume_session(&mut lock, "vol-0a").map(|session| session.epoch().get())
+    });
+    let after = (marked(), shard_record(&state).attempts);
+    let again = volume_session(&mut lock, "vol-0a").map(|session| session.epoch().get());
+    drop(lock);
+    remove(&state);
+    assert_eq!(
+        (failed, left, attempts),
+        (Err("soak store: Unknown".to_owned()), false, 0),
+        "premise: the first run's directory sync and its unlink failed, and the shard record stands unmarked"
+    );
+    assert_eq!(
+        (synced_again(first, &steps), next, after, again),
+        (true, Ok(2), (true, 1), Ok(4)),
+        "(whether the next run syncs a new entry of the shard record ahead of its mark; its session; the mark \
+         and the record's attempts behind it; the session of the run behind that): steps {steps:?}"
+    );
+}
+
+#[test]
+fn a_store_over_a_name_that_another_key_s_failed_sync_refused_syncs_a_new_entry_ahead_of_its_first_use()
+ {
+    let key = |shard| Key::Shard(Shard::new(shard).unwrap());
+    let mut seen = Vec::new();
+    for exact in [false, true] {
+        let state = state(&format!("sync-other-names-{exact}"));
+        let (staged, record) = (
+            state.join(format!("shard-2{}", crate::bind::STAGING_SUFFIX)),
+            state.join("shard-2"),
+        );
+        let (from, to, mut cut) = (staged, record.clone(), true);
+        let outcomes = [
+            (RecordStep::Rename, Scripted::Errno(libc::EIO)),
+            (RecordStep::DirectorySync, Scripted::Errno(libc::EIO)),
+        ];
+        let observe = move |step| {
+            if step == RecordStep::Rename && std::mem::take(&mut cut) {
+                fs::rename(&from, &to).unwrap();
+            }
+        };
+        let open = || LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
+        let (made, _) = scripted_run(&outcomes, observe, || {
+            let mut store = open();
+            [2, 1].map(|shard| store.write(&key(shard), &Write::Create(b"one".to_vec())))
+        });
+        assert_eq!(
+            made,
+            [Outcome::Unknown; 2],
+            "premise: the create of shard 2 ends ahead of its sync, and that of shard 1 at its failed sync"
+        );
+        let first = fs::metadata(&record).unwrap().ino();
+        let mut store = open();
+        let (used, steps) = entry_steps(
+            &record,
+            || false,
+            || match exact {
+                false => format!(
+                    "{:?}",
+                    store.read(&key(2)).map(|item| item.map(|item| item.value))
+                ),
+                true => {
+                    let write = Write::Exact {
+                        expect: Version::FIRST,
+                        value: b"two".to_vec(),
+                    };
+                    format!("{:?}", store.write(&key(2), &write))
+                }
+            },
+        );
+        let held = store.load(&key(2)).unwrap().unwrap();
+        let names = names(&state);
+        drop(store);
+        remove(&state);
+        seen.push((
+            synced_again(first, &steps),
+            used,
+            (held.version.get(), held.value),
+            names,
+        ));
+    }
+    let stands = || vec!["shard-2".to_owned()];
+    assert_eq!(
+        seen,
+        [
+            (
+                true,
+                format!("{:?}", Ok::<_, Unavailable>(Some(b"one".to_vec()))),
+                (1, b"one".to_vec()),
+                stands()
+            ),
+            (
+                true,
+                format!("{:?}", Outcome::Committed(Version::FIRST.next().unwrap())),
+                (2, b"two".to_vec()),
+                stands()
+            ),
+        ],
+        "a later store value's first read or exact write of the key: (whether it syncs a new entry of the \
+         record; its answer; the record behind it; the directory's names)"
+    );
+}
+
+#[test]
+fn a_store_that_publishes_a_record_again_leaves_a_file_that_took_its_name_and_no_file_of_its_own() {
+    let state = state("renewal-taken");
+    let key = |shard| Key::Shard(Shard::new(shard).unwrap());
+    let open = || LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
+    let create = |value: &[u8]| Write::Create(value.to_vec());
+    let mut made = open();
+    let written = [(1, &b"ours"[..]), (2, b"theirs")];
+    let written = written.map(|(shard, value)| made.write(&key(shard), &create(value)));
+    assert_eq!(written, [Outcome::Committed(Version::FIRST); 2], "premise");
+    drop(made);
+    let (record, theirs) = (state.join("shard-1"), state.join("shard-2"));
+    let taken = fs::metadata(&theirs).unwrap().ino();
+    let (from, to, mut once) = (theirs, record.clone(), true);
+    let observe = move |step| {
+        if step == RecordStep::Exchange && std::mem::take(&mut once) {
+            fs::rename(&from, &to).unwrap();
+        }
+    };
+    let mut store = open();
+    let (read, _) = scripted_run(&[], observe, || store.read(&key(1)).map(drop));
+    let stands = fs::metadata(&record).unwrap().ino() == taken;
+    let held = store.load(&key(1)).unwrap().map(|item| item.value);
+    let names = names(&state);
+    drop(store);
+    remove(&state);
+    assert_eq!(
+        (read, stands, held, names),
+        (
+            Err(Unavailable),
+            true,
+            Some(b"theirs".to_vec()),
+            vec!["shard-1".to_owned()]
+        ),
+        "(the read; whether the file that took the name behind the read's look stands there, by its inode; \
+         the record it holds; the directory's names)"
+    );
+}
+
+#[test]
+fn a_store_whose_renewal_of_a_record_ends_at_a_failed_directory_sync_refuses_the_key_and_the_next_store_takes_it()
+ {
+    let state = state("renewal-unsynced");
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let open = || LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
+    let made = open().write(&key, &Write::Create(b"one".to_vec()));
+    assert_eq!(made, Outcome::Committed(Version::FIRST), "premise");
+    let fault = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let value = |item: Option<Item>| item.map(|item| item.value);
+    let mut store = open();
+    let (failed, _) = scripted_run(&fault, |_| {}, || store.read(&key).map(value));
+    let refused = store.read(&key).map(value);
+    drop(store);
+    let next = open().read(&key).map(value);
+    let names = names(&state);
+    remove(&state);
+    assert_eq!(
+        (failed, refused, next, names),
+        (
+            Err(Unavailable),
+            Err(Unavailable),
+            Ok(Some(b"one".to_vec())),
+            vec!["shard-1".to_owned()]
+        ),
+        "(the read whose directory sync failed; a later read of the same store value; the next store value's \
+         read; the directory's names)"
+    );
+}
+
 /// `HeldDir::at` admits each name the store builds and panics on a name that is not one plain path component,
 /// which would lead out of the held directory or name the directory itself.
 #[test]
@@ -4400,12 +4629,16 @@ fn a_failed_write_of_the_shared_log_refuses_every_live_client_and_every_join() {
         );
     }
     let fault = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
-    let (failed, _) = scripted_run(&fault, |_| {}, || {
-        one.read_all::<ShardRecord>(&[key(2), key(3)])
-            .into_iter()
-            .map(|read| read.map(|read| read.version()))
-            .collect::<Vec<_>>()
-    });
+    let (failed, _) = scripted_run(
+        &fault,
+        |_| {},
+        || {
+            one.read_all::<ShardRecord>(&[key(2), key(3)])
+                .into_iter()
+                .map(|read| read.map(|read| read.version()))
+                .collect::<Vec<_>>()
+        },
+    );
     let before = entries(&store);
     let read = two.read::<ShardRecord>(key(1)).map(|read| read.version());
     let four = ShardRecord {
@@ -5767,21 +6000,8 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_the_ent
     remove(&state);
 }
 
-/// A staging entry that the sweep of the store's records keeps, under the exact staging name of a record a
-/// first run creates: a cut one of the shard record's, and a cut one of the first coverage page's where no
-/// page stands. The session's create of that record cannot link its staging name over the entry and answers
-/// `Unknown`, so the open refuses the store. The watermark beside the entry loads and holds no mark, and the
-/// reset's order removes the entry ahead of the local records. The reset refuses the plan with nothing
-/// removed. The open over the shard record's entry creates the first page ahead of its refused create of
-/// the shard, so that page stands beside the entry when the reset looks. A staging entry the sweep removes
-/// guards nothing: over an empty one of the shard record and a whole staged first page, with no page
-/// standing, the reset completes. The link count is the sweep's: an empty staging entry of the shard record
-/// that has a second name is one the sweep keeps, where it removes the empty one of one name, so the reset
-/// refuses the plan over it. An entry that takes no open for reading is one the look counts as kept: the
-/// third row is a cut entry of the shard record at mode 0000, which the sweep keeps too; a user that opens
-/// a file whatever its mode reads the entry in both, and it is kept for its bytes. The first page's staging
-/// entry guards the create of the page alone: a cut one beside a complete empty first page is kept by the
-/// sweep and refuses no open, which takes the store, so the reset goes on over it.
+/// A retained staging entry prevents the create from linking its staging name. The reset refuses a plan that removes
+/// such an entry.
 #[test]
 fn a_reset_refuses_a_plan_that_removes_a_kept_staging_entry_of_a_record_the_first_run_creates() {
     let rows = [
@@ -5824,33 +6044,16 @@ fn a_reset_refuses_a_plan_that_removes_a_kept_staging_entry_of_a_record_the_firs
     assert_eq!(names(&store), [""; 0]);
     drop(lock);
     remove(&state);
-    // A page that stands beside a cut staging entry of its own: the open takes the image, and the reset
-    // over its twin goes on.
-    let beside_a_page = |name: &str| {
-        let (state, lock) = shardless(name);
-        let store = state.join(STORE_DIR);
-        plant_first_page(&store, &empty_first_page(), 0o600);
-        staged(&store.join("page-1-0.tmp"), b"a cut record");
-        (state, lock, store)
+    let beside_a_page = |state: &Path, store: &Path| {
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        plant_first_page(store, &empty_first_page(), 0o600);
+        let staging = store.join("page-1-0.tmp");
+        staged(&staging, b"a cut record");
+        staging
     };
-    let (state, mut lock, store) = beside_a_page("reset-plan-page-stands-open");
-    let taken = volume_session(&mut lock, "vol-0a").unwrap();
-    assert_eq!(taken.epoch().get(), 2, "the open takes the image");
-    let kept = store.join("page-1-0.tmp");
-    assert!(kept.exists(), "the sweep of that open kept the entry");
-    drop(lock);
-    remove(&state);
-    let (state, mut lock, store) = beside_a_page("reset-plan-page-stands");
-    fs::write(state.join("authority"), b"a local record").unwrap();
-    let ended = emptied(&mut lock, &[]);
-    assert_eq!(
-        ended,
-        Ok(4),
-        "the reset goes on over a kept staging entry of a page that stands"
-    );
-    assert_eq!(names(&store), [""; 0]);
-    drop(lock);
-    remove(&state);
+    let entry = "the staging entry \"page-1-0.tmp\" of a record its first run creates";
+    let unavailable = ("soak store: Unavailable", false);
+    plan_refused("reset-plan-page-stands", beside_a_page, entry, unavailable);
 }
 
 /// A lookup of the user the log runs as that fails inside the reset's look states nothing of the watermark's

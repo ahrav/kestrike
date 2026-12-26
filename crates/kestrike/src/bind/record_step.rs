@@ -88,8 +88,7 @@ pub(crate) enum RecordStep {
     FileSync,
     Link,
     Rename,
-    /// `Exchange` swaps the entries at two names in one call. The write for a
-    /// caller that replaces the file it read reaches it, and no other write.
+    /// `Exchange` swaps the entries at two names in one call.
     Exchange,
     DirectoryOpen,
     DirectorySync,

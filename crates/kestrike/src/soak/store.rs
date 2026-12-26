@@ -381,6 +381,8 @@ pub(super) struct LocalStore {
     /// A directory sync failure in [`LocalStore::named`] or [`LocalStore::created`] moves the key to `unsynced`.
     /// [`LocalStore::read_settled`] then returns an error for the key and `write` returns `Refusal::Unsent`.
     unsynced: BTreeSet<Key>,
+    /// `entered` holds each key whose directory entry this store value wrote, in a create or in [`LocalStore::renewed`].
+    entered: BTreeSet<Key>,
     /// DIRECTORY-LOCK: `_locked` holds the store directory lock for the lifetime of `LocalStore`.
     _locked: DirectoryLock,
 }
@@ -401,6 +403,7 @@ impl LocalStore {
             settled: BTreeMap::new(),
             unnamed: BTreeSet::new(),
             unsynced: BTreeSet::new(),
+            entered: BTreeSet::new(),
             _locked: locked,
         })
     }
@@ -496,16 +499,41 @@ impl LocalStore {
             let back = true;
             #[cfg(test)]
             let back = !tests::failed_sync::planted();
-            if back {
-                write_slot(&file, &slot(at, &item), at)?;
+            if self.unentered(key, (at, item.version)) {
+                self.renewed(key, &file, &item)?;
+            } else {
+                if back {
+                    write_slot(&file, &slot(at, &item), at)?;
+                }
+                sync_slots(&file)?;
+                self.named(key)?;
             }
-            sync_slots(&file)?;
-            self.named(key)?;
         }
         self.settled.insert(*key, (at, item.version));
         #[cfg(test)]
         let item = tests::failed_sync::returned(item);
         Ok(Some(item))
+    }
+
+    fn unentered(&self, key: &Key, current: (u64, Version)) -> bool {
+        current == (0, Version::FIRST) && !self.entered.contains(key)
+    }
+
+    /// Before settling a record found at [`Version::FIRST`], the store syncs the directory after writing the record's
+    /// entry. The create that left the record can have ended at a failed directory sync, and a later sync of the
+    /// unchanged entry can succeed while the entry is still off the device. An exact-version write follows this step or
+    /// the store value's own create, so the device holds the entry of a record above [`Version::FIRST`].
+    fn renewed(&mut self, key: &Key, file: &File, item: &Item) -> io::Result<File> {
+        let name = record_name(key);
+        let renewed = Mappings::renewed_in(&self.held, &name, &slot(0, item), file);
+        if renewed.as_ref().is_err_and(unconfirmed) {
+            self.unsynced.insert(*key);
+            self.unsynced.append(&mut self.unnamed);
+        }
+        let renewed = renewed?;
+        self.admits(&name, &renewed)?;
+        self.entered.insert(*key);
+        Ok(renewed)
     }
 
     fn unshared(&self, name: &OsStr, file: &File) -> io::Result<bool> {
@@ -575,12 +603,11 @@ impl LocalStore {
             Ok(file) => file,
             Err((error, _)) if crate::bind::Taken::of(&error) => return Err(error),
             Err((error, published)) => {
-                let installed = Unconfirmed::of(&error) == Some(Unconfirmed::Installed);
-                let failed = Unsynced::ran(&error) || Unlooked::ran(&error);
+                self.entered.insert(*key);
                 if let (true, Some(published)) = (Unsynced::ran(&error), &published) {
                     self.withdrawn(&name, &bytes, published);
                 }
-                if failed || installed {
+                if unconfirmed(&error) {
                     self.unsynced.insert(*key);
                     self.unsynced.append(&mut self.unnamed);
                 } else {
@@ -590,9 +617,15 @@ impl LocalStore {
             }
         };
         self.unnamed.remove(key);
+        self.entered.insert(*key);
         self.admits(&name, &file)?;
         Ok((0, item.version))
     }
+}
+
+fn unconfirmed(error: &io::Error) -> bool {
+    let installed = Unconfirmed::of(error) == Some(Unconfirmed::Installed);
+    Unsynced::ran(error) || Unlooked::ran(error) || installed
 }
 
 fn unfit(name: &OsStr, cause: impl FnOnce(String) -> UnfitRecord) -> io::Error {
@@ -938,7 +971,16 @@ impl Store for LocalStore {
                 // SETTLED-READ: an unsettled base slot may exist only in clean cache pages while the target slot
                 // holds the device's only copy of the record. The base slot reaches the device before the write
                 // overwrites the target slot.
-                let based = kept == Some((at, held.version))
+                let settled = kept == Some((at, held.version));
+                let renewed = (!settled && self.unentered(key, (at, held.version)))
+                    .then(|| self.renewed(key, file, &held));
+                let file = match &renewed {
+                    Some(Ok(renewed)) => renewed,
+                    Some(Err(_)) => return Outcome::NotCommitted(Refusal::Unsent),
+                    None => file,
+                };
+                let based = settled
+                    || renewed.is_some()
                     || write_slot(file, &slot(at, &held), at)
                         .and_then(|()| sync_slots(file))
                         .is_ok();
@@ -2320,13 +2362,13 @@ fn unguarded(
             }
         }
     }
-    // The records a first run creates, each through its exact staging name: the shard record, which is
-    // absent here, and the first coverage page where no page stands.
+    // A first run stages the shard record, which is absent here, and a first coverage page that is absent or empty at
+    // its first version.
     let staged = |key: Key| match stage_kept(store, &name_of(&key), stored) {
         Err(error) => Err(unheld(&error)),
         Ok(None) => Ok(()),
         Ok(Some(name)) => Err(format!(
-            "soak store: with no shard record the next open refuses this store for the staging entry {name:?} of a record its first run creates, which the sweep of that open keeps; {stopped}: remove that entry, with no owner started over the store meanwhile, and run the reset again"
+            "soak store: with no shard record the next open refuses this store for the staging entry {name:?} of a record its first run creates or publishes again, which the sweep of that open keeps; {stopped}: remove that entry, with no owner started over the store meanwhile, and run the reset again"
         )),
     };
     staged(Key::Shard(shard))?;
@@ -2343,7 +2385,7 @@ fn unguarded(
             let empty =
                 CoveragePage::decode(&value).is_ok_and(|page| page == CoveragePage::default());
             if version == Version::FIRST && empty {
-                return Ok(());
+                return staged(Key::Page(shard, 0));
             }
             "it is no empty page at its first version".to_owned()
         }

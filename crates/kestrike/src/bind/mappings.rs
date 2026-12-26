@@ -598,7 +598,6 @@ pub(crate) enum Unconfirmed {
     /// at the entry it displaced. The record's name links what it linked: the write renamed nothing there, or
     /// swapped the two names back. Nothing of the write is left in the directory: it unlinked its own file, or
     /// found the name that file stood at linking nothing or another file.
-    /// Only [`Mappings::write_kept_over`] returns it, in an error of kind `NotFound`.
     Displaced,
     /// The refusal of [`Displaced`](Self::Displaced) with its cleanup unconfirmed: the look at the name the
     /// write's file stood at, or the unlink of that file, failed with the kind this carries. The record's name
@@ -1461,6 +1460,45 @@ impl Mappings {
         read: Option<&File>,
         publication: Publication,
     ) -> io::Result<File> {
+        let (staging, file) = Self::staged_in(directory, name, bytes, private)?;
+        let renamed = match read {
+            None => step(RecordStep::Rename, || {
+                publication(directory, &staging, name)
+            }),
+            Some(read) => match Self::moved(directory, &staging, name, read) {
+                Ok(displaced) => {
+                    return Self::exchanged(directory, (&displaced, name), read, file);
+                }
+                Err(error) => Err(error),
+            },
+        };
+        if let Err(error) = renamed {
+            return Err(Self::refused(directory, &staging, &file, error));
+        }
+        Ok(file)
+    }
+
+    /// `renewed_in` syncs the directory after exchanging the entry at `name`. A file system can report a failed
+    /// directory writeback once and leave the entry clean, and the exchange makes the entry dirty for the sync.
+    /// `bytes` and `read`, the file at `name`, must hold the same record: a crash leaves either file at `name`.
+    pub(crate) fn renewed_in(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        bytes: &[u8],
+        read: &File,
+    ) -> io::Result<File> {
+        let (staging, file) = Self::staged_in(directory, name, bytes, true)?;
+        let file = Self::exchanged(directory, (&staging, name), read, file)?;
+        Self::settled(directory, directory.links(name, &file))?;
+        Ok(file)
+    }
+
+    fn staged_in(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        bytes: &[u8],
+        private: bool,
+    ) -> io::Result<(OsString, File)> {
         HeldDirectory::admits(name)?;
         check_record_name(name)?;
         let mut staging = name.to_owned();
@@ -1492,25 +1530,12 @@ impl Mappings {
         if let Some(act) = LINKED.take() {
             act();
         }
-        let renamed = match directory.links(&staging, &file) {
-            Ok(true) => match read {
-                None => step(RecordStep::Rename, || {
-                    publication(directory, &staging, name)
-                }),
-                Some(read) => match Self::moved(directory, &staging, name, read) {
-                    Ok(displaced) => {
-                        return Self::exchanged(directory, (&displaced, name), read, file);
-                    }
-                    Err(error) => Err(error),
-                },
-            },
-            Ok(false) => Err(Unconfirmed::Staging.error()),
-            Err(error) => Err(error),
+        let error = match directory.links(&staging, &file) {
+            Ok(true) => return Ok((staging, file)),
+            Ok(false) => Unconfirmed::Staging.error(),
+            Err(error) => error,
         };
-        if let Err(error) = renamed {
-            return Err(Self::refused(directory, &staging, &file, error));
-        }
-        Ok(file)
+        Err(Self::refused(directory, &staging, &file, error))
     }
 
     /// The first half of the publication of a write with `read`, the file its caller read at `name`: the look
