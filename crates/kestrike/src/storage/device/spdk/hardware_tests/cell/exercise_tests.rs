@@ -293,12 +293,13 @@ impl Cycle {
             clean: clean(dir, last, &noted, &self.base).unwrap(),
             event,
             peer: None,
+            boundary: None,
             start_us: None,
         };
         let (ledger, mut book) = self.ledger();
         let held = (ledger, &mut book);
         super::exercise::judged_under(&scene, held, None, &mut || None, arm)
-            .map(|(result, _)| result)
+            .map(|(result, ..)| result)
     }
 
     fn judged(
@@ -329,6 +330,7 @@ impl Cycle {
             clean: clean(dir, last, &noted, &self.base).unwrap(),
             event,
             peer: peer.and_then(|(open, ledger)| beside(open, ledger)),
+            boundary: None,
             start_us: start_reading(&start, Some(BOOT), true),
         };
         let (ledger, mut book) = self.ledger();
@@ -565,6 +567,7 @@ fn a_refused_return_reads_every_key_where_an_owner_answers_and_a_hit_fails_rule_
         clean: true,
         event: Event::Return,
         peer: None,
+        boundary: None,
         start_us: Some(0),
     };
     let (ledger, mut book) = cycle.ledger();
@@ -950,12 +953,16 @@ fn fill_ends_where_the_owner_refuses_and_check_where_no_owner_answers() {
         clean: true,
         event: Event::Plain,
         peer: None,
+        boundary: None,
         start_us: Some(0),
     };
     let (ledger, mut book) = cycle.ledger();
     let unanswered = check(&scene, (ledger, &mut book), None, &mut || Some(9));
     assert_eq!(unanswered, Err("no owner answers".to_owned()));
     let mut foreign = cycle.base.clone();
+    foreign.run.push('x');
+    assert!(serial_held(cycle.dir(), &foreign).is_err());
+    foreign = cycle.base.clone();
     foreign.cycle += 1;
     assert!(serial_held(cycle.dir(), &foreign).is_err());
     foreign = cycle.base.clone();
@@ -963,7 +970,11 @@ fn fill_ends_where_the_owner_refuses_and_check_where_no_owner_answers() {
     assert!(serial_held(cycle.dir(), &foreign).is_err());
     foreign = cycle.base.clone();
     foreign.device = "/dev/nvme2n1".into();
-    assert!(serial_held(cycle.dir(), &foreign).is_err());
+    assert_eq!(
+        serial_held(cycle.dir(), &foreign).unwrap(),
+        super::sim::SERIAL,
+        "the same volume under another node"
+    );
     assert_eq!(
         serial_held(cycle.dir(), &cycle.base).unwrap(),
         super::sim::SERIAL
@@ -1002,6 +1013,7 @@ fn admitted_times_of(
             clean: clean(dir, last, &noted, &cycle.base).unwrap(),
             event: Event::Plain,
             peer: None,
+            boundary: None,
             start_us: start_reading(&start, boot, host_time),
         };
         let (ledger, mut book) = cycle.ledger();
@@ -1253,6 +1265,7 @@ fn the_workload_file_gives_the_pattern_and_the_owners_shape() {
         event: Event::Plain,
         arm: super::rules::Arm::Event,
         peer: None,
+        boundary: None,
     };
     assert_eq!(exercise.loaded(), Err("KESTRIKE_CELL_BYTES".to_owned()));
     exercise.base.bytes = 1 << 30;
@@ -1290,6 +1303,7 @@ fn the_kind_word_comes_with_the_pattern_and_shape_of_the_same_bytes() {
         event: Event::Plain,
         arm: super::rules::Arm::Event,
         peer: None,
+        boundary: None,
     };
     exercise.base.bytes = 1 << 30;
     let text = include_str!("fixtures/workload.json");
@@ -1347,6 +1361,7 @@ fn a_kinded_shape_that_holds_a_pair_is_planned_on_that_pair() {
             event: Event::Plain,
             arm: super::rules::Arm::Event,
             peer: None,
+            boundary: None,
         };
         exercise.base.bytes = 1 << 30;
         let text = include_str!("fixtures/workload.json");
@@ -1523,7 +1538,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "start exits 1 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the open record fails, where an identity record that start wrote stays behind a failed sync of the state directory, where the entry at the identity's name is unread behind start's link, and where the claim's mark cell-identity.tmp held start's line under a second link (an earlier claim that ended unresolved or stopped before the mark's removal), stood as no regular file or unread, or had an unproven removal behind a claimed verdict or by the admission; a refusal of the identity record comes first, exit 2. Where the state directory's sync for a standing identity record of start's line fails, the state directory is refused, exit 2, and so it is for a mark under a second link that holds another line and for an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync. While cell-identity.tmp holds start's line under a second link, each later start of that run, cycle, size and device that reaches the mark exits 1 the same way, until the operator on the rig at rest removes the entry of the mark's device and inode number at cell-identity or at cell-identity.<pid>.aside and then the mark. A cell-identity of another device or inode number stays, and where a mappings record of this boot stands the operator removes the mark alone: a start that finds a bound volume and no identity record exits 2.",
         "its path spelled as its components, with no parent step, no final link",
         "/var/run as spelled and as resolved",
-        "An input file (the workload, the manifest, the peer's two files) whose path lies in the state directory or passes through an entry of it is refused with exit 2 by each command that reads it",
+        "An input file (the workload, the manifest, the peer's two files, the boundary record) whose path lies in the state directory or passes through an entry of it is refused with exit 2 by each command that reads it",
         "Behind a failed launch or wait, start releases the device only where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1, and stop ends the unit and releases",
         "fill and check exit 2 where a record of the cycle that they read is refused: an open, end, tenure, took or ready record above the last start; the last start's start, open, tenure or ready record, an open record of the last start with no tenure record, and a warm or cold open with no ready record; and, where the last open names no owner file, a record of an earlier start",
         "check exits 2 too behind a warm or cold open with no pattern record, which it reads ahead of the end record",
@@ -2335,6 +2350,7 @@ fn a_warm_open_under_a_higher_generation_fails_rule_4() {
             clean: true,
             event: Event::Replace,
             peer: None,
+            boundary: None,
             start_us: None,
         };
         let lines = ledger.lines.len();
@@ -2549,6 +2565,7 @@ fn a_workload_past_one_mebibyte_or_of_no_regular_file_is_refused() {
         event: Event::Plain,
         arm: super::rules::Arm::Event,
         peer: None,
+        boundary: None,
     };
     exercise.base.bytes = 1 << 30;
     std::fs::write(&exercise.workload, padded(1 << 20)).unwrap();
@@ -3300,6 +3317,7 @@ fn check_refuses_a_peer_of_another_seed_before_its_first_request() {
         clean: true,
         event: Event::Successor,
         peer: beside(&peer, &foreign),
+        boundary: None,
         start_us: Some(0),
     };
     let (ledger, mut book) = cycle.ledger();
@@ -4171,6 +4189,7 @@ fn a_book_one_byte_short_of_a_row_s_room_sends_no_request_in_fill_and_in_check()
             clean: false,
             event: Event::Plain,
             peer: None,
+            boundary: None,
             start_us: None,
         };
         check(
@@ -4229,6 +4248,7 @@ fn a_refused_record_that_names_a_session_leaves_the_reads_unpinned_and_a_hit_fai
         clean: true,
         event: Event::Return,
         peer: None,
+        boundary: None,
         start_us: Some(0),
     };
     for hits in [false, true] {
