@@ -3593,6 +3593,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if !record.value().storable() {
             return Err(ReconcileError::Conflict);
         }
+        if record.value().reach != Reach::Shared {
+            return self.retire_single(read, record, None);
+        }
         let retired = read.value().state >= VolumeState::Retired;
         if record.value().active == volume || (!retired && named(record.value(), volume)) {
             return Err(ReconcileError::Named);
@@ -3603,6 +3606,51 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             self.write_retired(read)?;
         }
         self.settle_on(record, volume)
+    }
+
+    pub fn retire_created(
+        &mut self,
+        _gate: &StandbyGate,
+        observed: &Receipt,
+    ) -> Result<Retired, ReconcileError> {
+        let shard = observed.request.shard;
+        let volume = observed.phase.volume().ok_or(ReconcileError::Stale)?;
+        let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
+        let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        single(record.value())?;
+        self.retire_single(&read, &record, Some(observed))
+    }
+
+    fn retire_single(
+        &mut self,
+        read: &Read<VolumeRecord>,
+        record: &Read<ShardRecord>,
+        abandoned: Option<&Receipt>,
+    ) -> Result<Retired, ReconcileError> {
+        let (held, tenure) = (read.value(), record.value());
+        let (shard, volume) = (tenure.shard, held.volume);
+        if tenure.active == volume {
+            return Err(ReconcileError::Named);
+        }
+        belongs(held, shard)?;
+        let retired = Retired { shard, volume };
+        if held.state >= VolumeState::Retired {
+            return Ok(retired);
+        }
+        let receipt = self.receipt(shard)?;
+        let pending = (receipt.as_ref().map(Read::value))
+            .filter(|receipt| next_generation(tenure, receipt.request));
+        match abandoned {
+            Some(_) if pending != abandoned => return Err(ReconcileError::Stale),
+            Some(observed) if observed.held => return Err(ReconcileError::Held),
+            None if pending.is_some_and(|receipt| awaits(receipt, held)) => {
+                return Err(ReconcileError::Conflict);
+            }
+            Some(_) | None => {}
+        }
+        self.client.replace(record, *tenure)?;
+        self.write_retired(read)?;
+        Ok(retired)
     }
 
     /// Removes the spare `request` names and retires it. The step reads the volume record before the shard record, as
@@ -3677,9 +3725,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let volume = request.volume;
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
-        if !record.value().storable() {
-            return Err(ReconcileError::Conflict);
-        }
+        shared(record.value())?;
         if record.value().active == volume {
             return Err(ReconcileError::Named);
         }
@@ -3938,6 +3984,20 @@ fn next_generation(record: &ShardRecord, request: Request) -> bool {
 pub(crate) fn flip_pends(tenure: &ShardRecord, receipt: &Receipt) -> bool {
     let named = |(spare, _)| receipt.phase == Phase::Created(spare);
     tenure.spare.is_some_and(named) && next_generation(tenure, receipt.request)
+}
+
+/// `awaits` returns true when `receipt` records the volume of `held` or can still adopt that volume. While the receipt
+/// reads issued, every volume of its shard waits.
+fn awaits(receipt: &Receipt, held: &VolumeRecord) -> bool {
+    match receipt.phase {
+        Phase::Issued => true,
+        Phase::Created(volume) => volume == held.volume,
+        Phase::Open => {
+            held.state == VolumeState::Provisioning
+                && held.events.is_empty()
+                && held.layout == receipt.layout
+        }
+    }
 }
 
 /// The receipt at the attempt after `current`'s, held while `others` other volumes of the AZ are impaired or lost and

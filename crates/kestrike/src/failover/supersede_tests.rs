@@ -2,7 +2,7 @@ use super::flip::{FlipRefusal, superseded};
 use super::loss::tests::single_reach::single;
 use super::loss::tests::{Plant, with_plant};
 use super::loss::{Decision, Evidence, Phase, Receipt, Request as Replacement, single_reach};
-use super::reconcile::{ReconcileError, Reconciler};
+use super::reconcile::{ReconcileError, Reconciler, StandbyGate};
 use super::records::{
     Ancestry, EventKind, Execution, Host, Layout, NamedCheckpoint, Reach, Record, ShardRecord,
     Suffix, TenureBinding, VolumeId, VolumeRecord, VolumeState,
@@ -421,6 +421,273 @@ fn put_volume(store: &Shared, volume: VolumeRecord) {
     client(store)
         .create(Key::Volume(volume.volume), volume)
         .unwrap();
+}
+
+fn recorded(recorder: &Recorder) -> Reconciler<Recorder, MemLog> {
+    Reconciler::new(Client::open(recorder.clone(), MemLog::default()).unwrap())
+}
+
+fn requests(recorder: &Recorder) -> Vec<(bool, Key)> {
+    let sent = recorder.take().into_iter();
+    sent.map(|request| match request {
+        Request::Read(key) => (false, key),
+        Request::Write(key, _) => (true, key),
+        Request::Device(command) => panic!("a store step sends no device command: {command}"),
+    })
+    .collect()
+}
+
+#[test]
+fn a_single_reach_retirement_writes_the_shard_record_back_and_then_retires_the_volume() {
+    for reach in REACHES {
+        let store = world(reach);
+        let disk = successor("vol-0c");
+        let left = made(disk, VolumeState::Fresh);
+        put_volume(&store, left.clone());
+        let (at, volume) = (Key::Shard(shard()), Key::Volume(disk.volume));
+        let before = (stored(&store).1, version_of(&store, at));
+        let recorder = Recorder::new(&store);
+        recorded(&recorder).retire(shard(), disk.volume).unwrap();
+        assert_eq!(
+            requests(&recorder),
+            [
+                (false, volume),
+                (false, at),
+                (false, Key::Replacement(shard())),
+                (true, at),
+                (true, volume),
+            ],
+            "{reach:?}"
+        );
+        assert_eq!(stored(&store).1, before.0, "{reach:?}");
+        assert_eq!(version_of(&store, at), before.1.next().unwrap());
+        let mut retired = VolumeRecord {
+            state: VolumeState::Retired,
+            ..left
+        };
+        retired.events[0].kind = EventKind::Ended;
+        assert_eq!(volume_now(&store, disk.volume), retired, "{reach:?}");
+        recorded(&recorder).retire(shard(), disk.volume).unwrap();
+        assert_eq!(
+            requests(&recorder),
+            [(false, volume), (false, at)],
+            "{reach:?}: a retired volume of this shard takes no second retirement"
+        );
+    }
+}
+
+#[test]
+fn a_single_reach_retirement_takes_no_volume_that_is_active_or_that_names_another_shard_or_none() {
+    let disk = successor("vol-0c");
+    let other = crate::net::ownership::Shard::new(8).unwrap();
+    for reach in REACHES {
+        for state in [
+            VolumeState::Provisioning,
+            VolumeState::Fresh,
+            VolumeState::Retired,
+        ] {
+            for named in [None, Some(other)] {
+                let store = world(reach);
+                let left = VolumeRecord {
+                    shard: named,
+                    ..made(disk, state)
+                };
+                put_volume(&store, left.clone());
+                let before = commits(&store);
+                assert_eq!(
+                    reconciler(&store).retire(shard(), disk.volume),
+                    Err(ReconcileError::ForeignVolume),
+                    "{reach:?} {state:?} {named:?}"
+                );
+                assert_eq!(volume_now(&store, disk.volume), left);
+                assert_eq!(commits(&store), before);
+            }
+        }
+        let store = world(reach);
+        let before = commits(&store);
+        assert_eq!(
+            reconciler(&store).retire(shard(), record().active),
+            Err(ReconcileError::Named),
+            "{reach:?}"
+        );
+        assert_eq!(volume_now(&store, record().active), displaced());
+        assert_eq!(commits(&store), before);
+    }
+}
+
+#[test]
+fn the_sweep_spares_a_volume_that_a_pending_receipt_records_or_could_adopt() {
+    let disk = successor("vol-0c");
+    let elsewhere = VolumeId::new("vol-0d").unwrap();
+    let wider = Layout {
+        entries: disk.layout.entries + 1,
+        ..disk.layout
+    };
+    let (blank, used) = (VolumeState::Provisioning, VolumeState::Fresh);
+    let rows = [
+        ("open, adoptable", 1, disk.layout, Phase::Open, blank, true),
+        ("open, attached", 1, disk.layout, Phase::Open, used, false),
+        ("open, another layout", 1, wider, Phase::Open, blank, false),
+        (
+            "issued, adoptable",
+            1,
+            disk.layout,
+            Phase::Issued,
+            blank,
+            true,
+        ),
+        (
+            "issued, attached",
+            1,
+            disk.layout,
+            Phase::Issued,
+            used,
+            true,
+        ),
+        (
+            "created here, adoptable",
+            1,
+            disk.layout,
+            Phase::Created(disk.volume),
+            blank,
+            true,
+        ),
+        (
+            "created here, attached",
+            1,
+            disk.layout,
+            Phase::Created(disk.volume),
+            used,
+            true,
+        ),
+        (
+            "created elsewhere",
+            1,
+            disk.layout,
+            Phase::Created(elsewhere),
+            blank,
+            false,
+        ),
+        ("settled, open", 0, disk.layout, Phase::Open, blank, false),
+        (
+            "settled, created here",
+            0,
+            disk.layout,
+            Phase::Created(disk.volume),
+            used,
+            false,
+        ),
+    ];
+    for reach in REACHES {
+        for (name, ahead, layout, phase, state, spared) in rows {
+            let store = world(reach);
+            let left = made(disk, state);
+            put_volume(&store, left.clone());
+            put_receipt(&store, receipt_of(ahead, layout, phase));
+            let before = commits(&store);
+            let retired = reconciler(&store).retire(shard(), disk.volume);
+            let after = volume_now(&store, disk.volume);
+            match spared {
+                true => {
+                    assert_eq!(retired, Err(ReconcileError::Conflict), "{reach:?} {name}");
+                    assert_eq!(after, left, "{reach:?} {name}");
+                    assert_eq!(commits(&store), before, "{reach:?} {name}");
+                }
+                false => {
+                    assert!(retired.is_ok(), "{reach:?} {name}: {retired:?}");
+                    assert_eq!(after.state, VolumeState::Retired, "{reach:?} {name}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_abandon_retires_the_one_volume_that_the_pending_receipt_records() {
+    let gate = StandbyGate::qualified();
+    let disk = successor("vol-0c");
+    let receipt = receipt_of(1, disk.layout, Phase::Created(disk.volume));
+    let later = Receipt {
+        attempt: 2,
+        phase: Phase::Open,
+        ..receipt.clone()
+    };
+    let held = Receipt {
+        held: true,
+        ..receipt.clone()
+    };
+    let settled = receipt_of(0, disk.layout, Phase::Created(disk.volume));
+    for (stored, observed, ends) in [
+        (&receipt, &receipt, None),
+        (&later, &receipt, Some(ReconcileError::Stale)),
+        (&receipt, &later, Some(ReconcileError::Stale)),
+        (&held, &receipt, Some(ReconcileError::Stale)),
+        (&held, &held, Some(ReconcileError::Held)),
+        (&settled, &settled, Some(ReconcileError::Stale)),
+    ] {
+        let store = world(Reach::Instance);
+        let left = made(disk, VolumeState::Fresh);
+        put_volume(&store, left.clone());
+        put_receipt(&store, stored.clone());
+        let before = commits(&store);
+        let retired = reconciler(&store).retire_created(&gate, observed);
+        assert_eq!(retired.err(), ends, "{stored:?} {observed:?}");
+        let after = volume_now(&store, disk.volume);
+        match ends {
+            None => assert_eq!(
+                (after.state, commits(&store)),
+                (VolumeState::Retired, before + 1)
+            ),
+            Some(_) => assert_eq!((after, commits(&store)), (left, before)),
+        }
+    }
+}
+
+#[test]
+fn no_retirement_writes_beside_a_wide_single_reach_shard_record_and_none_removes_a_spare() {
+    use super::attachments::Mismatch;
+    use super::retire::{Retirement, Role, Target, Trigger};
+    let gate = StandbyGate::qualified();
+    let disk = successor("vol-0c");
+    let store = world(Reach::Instance);
+    let left = made(disk, VolumeState::Fresh);
+    put_volume(&store, left.clone());
+    let receipt = receipt_of(1, disk.layout, Phase::Created(disk.volume));
+    put_receipt(&store, receipt.clone());
+    let trigger = Trigger::Attachment(Mismatch::Duplicate);
+    let target = Target::of(&stored(&store).1);
+    let request = Retirement::new(shard(), disk.volume, Role::Spare, target, trigger).unwrap();
+    assert_eq!(
+        reconciler(&store).retire_spare(shard(), &request),
+        Err(ReconcileError::SingleReach)
+    );
+    widen(&store);
+    let recorder = Recorder::new(&store);
+    let mut steps = recorded(&recorder);
+    assert_eq!(
+        steps.retire(shard(), disk.volume),
+        Err(ReconcileError::Conflict)
+    );
+    assert_eq!(
+        steps.retire_created(&gate, &receipt),
+        Err(ReconcileError::Conflict)
+    );
+    assert!(requests(&recorder).iter().all(|(writes, _)| !writes));
+    assert_eq!(volume_now(&store, disk.volume), left);
+}
+
+fn widen(store: &Shared) {
+    let held = stored(store).1;
+    let mut chain = held.ancestry.as_slice().to_vec();
+    chain[0].end = (1 << 32) + 5;
+    let wide = ShardRecord {
+        ancestry: Ancestry::new(&chain).unwrap(),
+        ..held
+    };
+    crate::storage::store_tests::plant_chain(store, &wide);
+    let held = store.0.borrow();
+    let bytes = &held.current(&Key::Shard(shard())).unwrap().value;
+    assert_eq!(bytes[4..6], [0, 7], "premise: format 7");
 }
 
 fn attached(
