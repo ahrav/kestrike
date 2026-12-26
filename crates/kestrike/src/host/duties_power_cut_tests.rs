@@ -37,7 +37,7 @@ use crate::failover::records::Reach;
 use crate::host::fallback::{Fallback, fall_back};
 use crate::host::serve::Custody;
 use crate::host::serve::loop_tests::{
-    TRUSTED, staged_fresh, staged_over_on, staged_reading_on, staged_restart_as,
+    TRUSTED, staged_fresh, staged_over_on, staged_reading_on, staged_restart_as, staged_short_on,
     staged_single_reach,
 };
 use crate::storage::device::BlockWrite;
@@ -1111,15 +1111,9 @@ fn restart_over(store: &Shared, media: &Media, wide: bool, acquire: &Start) -> O
     let volume = (store.clone(), media.clone());
     let ran = crate::sim::unwind::caught(|| {
         replaying(|| match (acquire, wide) {
-            (Start::Owner, true) => staged_over_on(
-                volume,
-                registry,
-                crate::storage::warm_sim::wide_storage,
-                read_keys,
-            ),
-            (Start::Owner, false) => staged_reading_on(volume, registry, TRUSTED, probed),
+            (Start::Owner, wide) => staged_short_on(volume, registry, storage_of(wide), probed),
             (Start::Fresh | Start::Table(..), _) => {
-                staged_over_on(volume, registry, plain_storage, read_keys)
+                staged_short_on(volume, registry, plain_storage, probed)
             }
             (Start::Single(kind), _) => staged_single_reach(
                 volume,
@@ -3131,6 +3125,26 @@ fn control_a_lost_durable_delta_block_fails_the_warm_sweep() {
         failure.contains("OPENS: the restart ended short of Live"),
         "{failure}"
     );
+}
+
+#[test]
+fn control_a_lost_durable_delta_block_ends_a_wide_and_a_saved_table_restart_short_of_live() {
+    let wide = planted(Planted::DurableBlock, || {
+        swept(1, 1, 8, TWO_UNITS, Base::Warm)
+    });
+    let sealed = planted(Planted::DurableBlock, || {
+        swept(1, 1, 8, PLAIN, Base::Sealed)
+    });
+    for (name, swept) in [("two-unit bodies", &wide), ("sealed", &sealed)] {
+        let failure = failure_of(name, swept);
+        assert!(
+            failure.contains("OPENS: the restart ended short of Live"),
+            "{failure}"
+        );
+        assert_eq!(swept.marked("PANIC"), 0, "{failure}");
+        let dropped = swept.rows.iter().filter(|row| row.dropped).count();
+        assert_eq!(dropped, swept.marked("OPENS"), "{failure}");
+    }
 }
 
 #[test]
