@@ -452,6 +452,7 @@ pub(super) fn asked_standby(
         instance: InstanceId::new(successor).ok_or("the successor's instance ID")?,
         unbound: &[],
         listing: None,
+        stated: &[],
     };
     let bounds = Bounds::new(2, 1, 10_000_000, 10, 100_000, 0);
     let bounds = bounds.map_err(|error| shown("bounds", &error))?;

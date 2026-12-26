@@ -78,7 +78,7 @@ use crate::host::duties::{Open, Periods};
 use crate::host::fallback::Fallback;
 use crate::host::fencer::{Admit, Admitted, Connect, Connected, Kept};
 use crate::host::incarnation::{
-    self, Announce, Composition, Device, Fell, Held, Incarnated, Opening, Point, Single, incarnate,
+    self, Announce, Composition, Device, Fell, Held, Opening, Point, Single, incarnate,
 };
 use crate::host::link::Status;
 use crate::host::recover::Role;
@@ -1696,6 +1696,7 @@ where
         witness_us: &mut || boot_ticks().map_or(u64::MAX, |ticks| ticks / 1_000),
         window_us: 0,
         persist: &mut |_| Err(AdmissionError::AttemptConsumed),
+        attached: &mut || false,
         record: &mut recovery,
         sink: &mut discarded,
         opens: &mut unprinted,
@@ -2051,6 +2052,7 @@ where
     });
     let incarnation::Ending {
         exit,
+        role: read,
         left,
         open: outcome,
         fallback,
@@ -2058,11 +2060,14 @@ where
         stopped: released,
         client,
         refusal: class,
-        ..
-    } = match incarnated {
-        Incarnated::Waits { .. } => return Err(clocked(Ending::clean(WAITS))),
-        Incarnated::Ended(ending) => ending,
-    };
+    } = incarnated;
+    let waited = matches!(
+        (&exit, &outcome),
+        (Exit::Stopped, Opening::Refused(Cause::Exit(Exit::Stopped)))
+    );
+    if read == Some(Role::Unnamed) && waited {
+        return Err(clocked(Ending::clean(WAITS)));
+    }
     PARKED.set(Some((left, link.status.take())));
     if fallback.is_some() {
         UNBROUGHT_EXIT.set(Some(exit.clone()));

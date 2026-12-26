@@ -334,6 +334,7 @@ fn a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies(
         b"fleet-v115-a-nomination-starts-the-fence-only-where-the-standby-s-detector-stands-behind-it-at-the-seal-and-each-activation-names-how-its-bring-up-ended",
         b"fleet-v116-each-hold-publishes-the-status-the-product-builds-and-a-held-restart-on-an-impaired-volume-runs-again-with-its-owner-in-place",
         b"fleet-v116-a-nomination-starts-the-fence-only-where-the-standby-s-detector-stands-behind-it-at-the-seal-each-activation-names-how-its-bring-up-ended-no-silent-suspect-heard-again-is-nominated-and-a-returning-cell-s-witness-is-held-by-its-store-outage",
+        b"fleet-v117-each-hold-publishes-the-status-the-product-builds-a-held-restart-on-an-impaired-volume-runs-again-with-its-owner-in-place-and-no-silent-suspect-heard-again-is-nominated-while-a-returning-cell-s-witness-is-held-by-its-store-outage",
     ] {
         let fenceless = Recording {
             identity: config.identity_tagged(tag),
@@ -1194,6 +1195,34 @@ fn names(version: &ShardRecord, tenure: Tenure) -> bool {
     super::owners::tenure_at(crate::failover::retire::Target::of(version)) == tenure
 }
 
+fn looks_of(report: &Report, shard: u32, tenure: Tenure) -> Vec<u64> {
+    let looks = report.evidence.looks.iter();
+    let own = looks.filter(|(of, named, _)| (of.get(), *named) == (shard, tenure));
+    own.map(|&(.., version)| version).collect()
+}
+
+fn mark_of(report: &Report, volume: crate::failover::records::VolumeId, host: Host) -> u64 {
+    use crate::failover::records::EventKind;
+    let mut histories = report.evidence.volume_histories.iter();
+    let (_, versions) = histories
+        .find(|(of, _)| *of == volume)
+        .expect("the volume's history");
+    let mut ended = versions.iter().filter(|(_, held)| {
+        (held.latest_entry(host)).is_some_and(|(_, entry)| entry.kind == EventKind::Ended)
+    });
+    let first = ended
+        .next()
+        .expect("a version that holds the host's entry ended");
+    first.0
+}
+
+fn relook(report: &mut Report, shard: u32, tenure: Tenure, version: u64) {
+    let looks = report.evidence.looks.iter_mut();
+    for look in looks.filter(|(of, named, _)| (of.get(), *named) == (shard, tenure)) {
+        look.2 = version;
+    }
+}
+
 fn unname_the_loaded_checkpoint(report: &mut Report, at: usize, tenure: Tenure) {
     let (_, versions) = &mut report.evidence.histories[at];
     let first = versions.iter_mut().find(|version| names(version, tenure));
@@ -1723,6 +1752,13 @@ fn misread_of_a_host_loss() -> Vec<(String, Judgment)> {
     let entry = (hosted.evidence.activations.iter())
         .position(|(of, tenure, ..)| (of.get(), *tenure) == (1, boot));
     let entry = entry.expect("the boot tenure's activation");
+    let booted = hosted.shards[0].recoveries[0].host;
+    let mark = mark_of(&hosted, hosted.shards[0].placement.volume, booted);
+    let swept = looks_of(&hosted, 1, boot);
+    assert!(
+        matches!(swept[..], [look] if look < mark),
+        "{swept:?} ahead of {mark}"
+    );
     misread(
         &hosted,
         &[
@@ -1731,6 +1767,15 @@ fn misread_of_a_host_loss() -> Vec<(String, Judgment)> {
                 &|report| {
                     without_the_boot(report);
                     report.evidence.activations[entry].3 = BringUp::Fenced;
+                },
+                unborne(1, boot, BringUp::Fenced),
+            ),
+            (
+                "that report with the boot tenure's look moved to the version that ended its host's attach",
+                &|report| {
+                    without_the_boot(report);
+                    report.evidence.activations[entry].3 = BringUp::Fenced;
+                    relook(report, 1, boot, mark);
                 },
                 (Verdict::Pass, Verdict::Pass),
             ),
@@ -1795,6 +1840,15 @@ fn misread_of_a_deposed_bring_up() -> Vec<(String, Judgment)> {
     assert_eq!(reread.shards[at].recoveries.len(), 2);
     let own = reread.shards[at].recoveries[1].tenure;
     assert!(reread.duties.lines.contains(&(shard.get(), own)));
+    let (_, versions) = &reread.evidence.histories[at];
+    let named = versions.iter().find(|version| names(version, deposed));
+    let named = named.expect("a version that names the fenced tenure");
+    let mark = mark_of(&reread, named.active, named.owner);
+    let looked = looks_of(&reread, shard.get(), deposed);
+    assert!(
+        mark > 1 && matches!(looked[..], [look] if mark <= look),
+        "{looked:?} behind {mark}"
+    );
     let refiled: Edit<'_> = &|report| {
         report
             .duties
@@ -1818,6 +1872,19 @@ fn misread_of_a_deposed_bring_up() -> Vec<(String, Judgment)> {
                     report.evidence.activations[fenced].3 = BringUp::Deposed;
                 },
                 failing(oracles::UNSERVED_RECOVERY, shard.get()),
+            ),
+            (
+                "the look of the tenure the fence ended, moved to the version ahead of the one that ended its host's attach",
+                &|report| relook(report, shard.get(), deposed, mark - 1),
+                unborne(shard.get(), deposed, BringUp::Fenced),
+            ),
+            (
+                "the look of the tenure the fence ended left out",
+                &|report| {
+                    let looks = &mut report.evidence.looks;
+                    looks.retain(|&(of, tenure, _)| (of, tenure) != (shard, deposed));
+                },
+                unborne(shard.get(), deposed, BringUp::Fenced),
             ),
         ],
     )
@@ -5207,6 +5274,11 @@ fn a_first_fresh_activation_ends_each_recovery_status_of_the_displaced_volume() 
             ),
             "the activation's own attempt"
         );
+        assert_eq!(
+            fleet.volume_now(0).enrolled(waiter),
+            None,
+            "H3 keeps its standby role of s0 behind its hold, so the loop enrolls no pair of H1 there"
+        );
         assert_eq!(fleet.cells[0].marked(waiter), aged, "another cell's volume");
         Ok(())
     });
@@ -5308,6 +5380,7 @@ fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_ro
     let config = Config::lost_alone(1);
     let at = hosts::FAULTED;
     let mut due = None;
+    let mut beside = None;
     let ran = at_the_due_fresh_activation(&config, |fleet, _, _| {
         let record = fleet.record_now(at);
         assert_eq!(record.attempts, 0, "the flip's record");
@@ -5346,36 +5419,44 @@ fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_ro
         commit_volume(fleet, &holding(EventKind::Attach));
         fleet.hosts[member].up = hosts::Up::Down;
         fleet.hosts[member].stopped = fleet.round;
-        let unbumped = fleet.end_due();
+        let others = |fleet: &Fleet<'_>| -> Vec<usize> {
+            let cells = 0..fleet.cells.len();
+            cells
+                .filter(|&cell| cell != at && fleet.end_due_at(cell))
+                .collect()
+        };
+        let while_down = others(fleet);
+        let unbumped = fleet.end_due_at(at);
         let bumped = ShardRecord {
             attempts: 1,
             ..record
         };
         commit_shard(fleet, &bumped);
-        let down = (fleet.end_due(), fleet.unwinding());
+        let down = (fleet.end_due_at(at), fleet.unwinding());
         let crashed = fleet.round;
         fleet.hosts[member].stopped = crashed - reconcile::LOSS_ROUNDS;
-        let at_the_bound = fleet.end_due();
+        let at_the_bound = fleet.end_due_at(at);
         fleet.hosts[member].stopped = crashed - reconcile::LOSS_ROUNDS - 1;
-        let past_the_bound = fleet.end_due();
+        let past_the_bound = fleet.end_due_at(at);
         fleet.recon.retired = vec![other.get()];
-        let retired = fleet.end_due();
+        let retired = fleet.end_due_at(at);
         fleet.recon.retired.clear();
         fleet.hosts[member].stopped = crashed;
         fleet.hosts[member].up = hosts::Up::Running;
-        let running = fleet.end_due();
+        let running = fleet.end_due_at(at);
+        beside = Some((while_down, others(fleet)));
         fleet.hosts[member].up = hosts::Up::Paused;
-        let paused = fleet.end_due();
+        let paused = fleet.end_due_at(at);
         fleet.hosts[member].up = hosts::Up::Down;
         let named = ShardRecord {
             standby: Some(other),
             ..bumped
         };
         commit_shard(fleet, &named);
-        let standby = fleet.end_due();
+        let standby = fleet.end_due_at(at);
         commit_shard(fleet, &bumped);
         commit_volume(fleet, &holding(EventKind::Ended));
-        let ended = (fleet.end_due(), fleet.unwinding());
+        let ended = (fleet.end_due_at(at), fleet.unwinding());
         fleet.hosts[member].up = hosts::Up::Running;
         let bound = (at_the_bound, past_the_bound, retired);
         due = Some((unbumped, down, bound, running, paused, standby, ended));
@@ -5385,6 +5466,13 @@ fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_ro
     let (down, bound, ended) = ((true, false), (true, false, true), (false, true));
     let expected = (false, down, bound, false, false, false, ended);
     assert_eq!(due, Some(expected));
+    assert_eq!(
+        beside,
+        Some((vec![], vec![])),
+        "H3 holds s3 on the lost volume and reads healthy, so the records of shards 1 and 2 keep it standby: \
+         its live attaches of their volumes stand inside those records' roles, and no end of them is due \
+         while H3 is down"
+    );
 }
 
 /// A first fresh activation that waits for a tenure slot holds the host loop open, as a held restart's rerun does.
