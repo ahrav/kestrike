@@ -856,6 +856,7 @@ pub(crate) fn media(capacity: u64) -> Media {
 /// When `media` and `with` share an allocation, `substitute` returns before checking `devices`. Otherwise,
 /// `substitute` panics if the lengths differ, if any named device uses a different medium, or if
 /// `Rc::strong_count(media) != 1 + devices.len()`.
+/// When `media` and `with` refer to distinct allocations, `substitute` panics if `devices` repeats a device or a named device has a command in `pending` or `posted`.
 pub(crate) fn substitute(media: &Media, with: &Media, devices: &[&SimControl]) {
     if Rc::ptr_eq(media, with) {
         return;
