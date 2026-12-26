@@ -136,7 +136,6 @@ impl Keys {
 /// its pair, so its words differ from process to process; a caller whose
 /// choice by a key is stored or shared between processes holds one of these
 /// under a pair of its own.
-#[derive(Clone, Copy)]
 pub(crate) struct FixedPass(State);
 
 impl FixedPass {

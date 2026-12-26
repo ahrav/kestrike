@@ -21,9 +21,10 @@ fn key(rng: &mut SplitMix64, page: u16) -> [u8; 32] {
     key_among(rng, PAGES, page)
 }
 
-/// A key of `rng`'s bytes that lies on page `page` of `pages`: the first such draw.
+/// A key of `rng`'s bytes that lies on page `page` of `pages`: the first such draw of 4,096 for each page of the
+/// shard, which a page function that never gives `page` exhausts.
 pub(super) fn key_among(rng: &mut SplitMix64, pages: NonZeroU16, page: u16) -> [u8; 32] {
-    loop {
+    for _ in 0..4096 * u32::from(pages.get()) {
         let mut key = [0; 32];
         for byte in &mut key {
             *byte = rng.next_u64() as u8;
@@ -32,6 +33,7 @@ pub(super) fn key_among(rng: &mut SplitMix64, pages: NonZeroU16, page: u16) -> [
             return key;
         }
     }
+    panic!("no drawn key lies on page {page} of {pages}");
 }
 
 pub(super) fn interval(low: u64, high: u64) -> Interval {
@@ -39,7 +41,9 @@ pub(super) fn interval(low: u64, high: u64) -> Interval {
 }
 
 /// On an unsaturated page, coverage requires the full key and a version within one of that key's intervals or its
-/// hull; another key of the covered key's page is covered once the page saturates.
+/// hull; another key of the covered key's page is covered once the page saturates. The sibling is the covered
+/// key with its last bit flipped, so a membership that read less than the whole key would take it for the
+/// covered one.
 #[test]
 fn membership_over_intervals_hulls_and_saturation() {
     let mut rng = SplitMix64::new(0x1289);
@@ -49,9 +53,15 @@ fn membership_over_intervals_hulls_and_saturation() {
     };
     for case in 0..512 {
         let mut coverage = Coverage::new(PAGES, limits);
-        let covered = key(&mut rng, 0);
+        let (covered, sibling) = loop {
+            let covered = key(&mut rng, 0);
+            let mut sibling = covered;
+            sibling[31] ^= 1;
+            if page_of(&sibling, PAGES) == 0 {
+                break (covered, sibling);
+            }
+        };
         let other = key(&mut rng, 1);
-        let sibling = key(&mut rng, 0);
         assert_eq!(
             (
                 page_of(&covered, PAGES),

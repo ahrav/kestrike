@@ -2175,8 +2175,7 @@ fn unguarded(
     let refused = match page {
         Ok(None) => return staged(Key::Page(shard, 0)),
         Ok(Some(Item { version, value })) => {
-            let empty =
-                CoveragePage::decode(&value).is_ok_and(|page| page == CoveragePage::default());
+            let empty = CoveragePage::decode(&value).is_ok_and(|page| page.blank());
             if version == Version::FIRST && empty {
                 return Ok(());
             }

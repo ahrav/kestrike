@@ -2426,6 +2426,12 @@ impl VolumeRecord {
 }
 
 impl CoveragePage {
+    /// Whether the page is the empty page a shard starts with, in either format: no fence, no saturation and no
+    /// entry. It blocks no key under either placement.
+    pub fn blank(&self) -> bool {
+        self.fence == 0 && !self.saturated && self.entries.is_empty()
+    }
+
     pub fn encoded_len(&self) -> usize {
         PAGE_FIXED + self.entries.len()
     }

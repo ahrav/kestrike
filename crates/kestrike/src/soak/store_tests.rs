@@ -4547,6 +4547,15 @@ fn empty_first_page() -> Vec<u8> {
     slot(0, &item)
 }
 
+/// The empty first page as a build of page format 1 created it, at its first version in the file's first slot.
+fn empty_first_page_of_format_1() -> Vec<u8> {
+    let item = Item {
+        version: Version::FIRST,
+        value: crate::storage::store_tests::stored_page(1, 0, false, &[]),
+    };
+    slot(0, &item)
+}
+
 /// Writes the first coverage page's file in the store directory `store` with `bytes` and exactly `mode`.
 fn plant_first_page(store: &Path, bytes: &[u8], mode: u32) {
     use std::io::Write;
@@ -4903,36 +4912,40 @@ fn a_reset_s_look_at_a_marked_staged_watermark_beside_the_live_log_writes_and_re
 /// shard record, the store a first run leaves when it stops between its first page and its shard record. The
 /// next open takes that store, so no refusal rests on the page: a reset over it is no refused plan, a reset
 /// stopped behind its first removal removed the page and left the local record, and the next open takes what
-/// stands for a first run, as it took the store before the reset.
+/// stands for a first run, as it took the store before the reset. The page a build of page format 1 left is
+/// taken the same way: the create of the shard counts it as unwritten, and the look judges it as the create
+/// does.
 #[test]
 fn a_reset_over_a_first_run_s_empty_page_and_no_shard_record_goes_on_and_the_open_takes_the_store()
 {
-    let (state, mut lock) = shardless("reset-plan-control-open");
-    let store = state.join(STORE_DIR);
-    plant_first_page(&store, &empty_first_page(), 0o600);
-    let resumed = volume_session(&mut lock, "vol-0a").unwrap();
-    assert_eq!(resumed.epoch().get(), 2, "the open takes the page");
-    assert_eq!(names(&store), ["page-1-0", "shard-1", "watermark"]);
-    drop(lock);
-    remove(&state);
+    for (format, page) in [(2, empty_first_page()), (1, empty_first_page_of_format_1())] {
+        let (state, mut lock) = shardless(&format!("reset-plan-control-open-{format}"));
+        let store = state.join(STORE_DIR);
+        plant_first_page(&store, &page, 0o600);
+        let resumed = volume_session(&mut lock, "vol-0a").unwrap();
+        assert_eq!(resumed.epoch().get(), 2, "the open takes the page");
+        assert_eq!(names(&store), ["page-1-0", "shard-1", "watermark"]);
+        drop(lock);
+        remove(&state);
 
-    let (state, mut lock) = shardless("reset-plan-control");
-    let store = state.join(STORE_DIR);
-    plant_first_page(&store, &empty_first_page(), 0o600);
-    fs::write(state.join("authority"), b"a local record").unwrap();
-    let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
-    let ended = ended.unwrap_err();
-    assert!(
-        removal && ended.contains("the entry \"authority\" is not removed"),
-        "{ended}"
-    );
-    assert_eq!(names(&store), ["watermark"], "the page went first");
-    assert!(state.join("authority").exists(), "the local record stands");
-    let first = volume_session(&mut lock, "vol-0a").unwrap();
-    assert_eq!(first.epoch().get(), 2, "a first run, as before the reset");
-    drop(lock);
-    fs::remove_file(state.join("authority")).unwrap();
-    remove(&state);
+        let (state, mut lock) = shardless(&format!("reset-plan-control-{format}"));
+        let store = state.join(STORE_DIR);
+        plant_first_page(&store, &page, 0o600);
+        fs::write(state.join("authority"), b"a local record").unwrap();
+        let (ended, removal) = reset_stopped_behind_its_first_removal(&mut lock);
+        let ended = ended.unwrap_err();
+        assert!(
+            removal && ended.contains("the entry \"authority\" is not removed"),
+            "format {format}: {ended}"
+        );
+        assert_eq!(names(&store), ["watermark"], "the page went first");
+        assert!(state.join("authority").exists(), "the local record stands");
+        let first = volume_session(&mut lock, "vol-0a").unwrap();
+        assert_eq!(first.epoch().get(), 2, "a first run, as before the reset");
+        drop(lock);
+        fs::remove_file(state.join("authority")).unwrap();
+        remove(&state);
+    }
 }
 
 /// The create of the shard opens a first coverage page that stands for reading and writing, and the reset's

@@ -241,7 +241,10 @@ impl FormatSet {
     ///
     /// The coverage page's row reads formats 1 and 2 and writes format 2, the format that places a key's page by a
     /// hash of the whole key. The two formats hold one layout, so only the version tells them apart, and
-    /// [`compatible`] refuses this build beside a build that reads format 1 alone, in both directions.
+    /// [`compatible`] refuses this build beside a build that reads format 1 alone, in both directions. The read
+    /// of format 1 is narrower than the row states: a tenure takes a format-1 page of a one-page shard and an
+    /// empty unsaturated one, and refuses the shard for any other (PLACEMENT in `storage::cache::coverage`), so
+    /// the row admits a writer of format 1 whose pages on a shard of two or more pages this build would refuse.
     pub fn current() -> Self {
         let version = u32::from;
         Self(Family::ALL.map(|family| match family {

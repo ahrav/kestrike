@@ -4843,8 +4843,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         };
         let pages = fencing.pages();
         let page = |(entry, _): &Held| page_of(&entry.0, pages);
-        // A stable order: a page's entries reach its write in the order they were held, so the write merges them as the holds did and blocks what the coverage already blocks, no further hull.
-        self.invalidations.sort_by_key(page);
+        // A stable order: a page's entries reach its write in the order they were held, so the write merges them as the holds did and blocks what the coverage already blocks, no further hull. The sort reads each held entry's page once, since the page function hashes the whole key.
+        self.invalidations.sort_by_cached_key(page);
         let next = (self.invalidations.iter())
             .position(|held| after.is_none_or(|after| page(held) > after));
         let Some(from) = next else {

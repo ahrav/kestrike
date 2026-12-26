@@ -11138,6 +11138,16 @@ fn a_page_write_acknowledges_each_carried_entry_once_in_held_order() {
             (58, 2),
             "premise: the keys of each page"
         );
+        // The class of a key under the owner's filter of the entries it acknowledged, by the filter's own multiplier.
+        let class = |n: &u8| {
+            let head = u64::from_le_bytes(*key(*n).first_chunk::<8>().unwrap());
+            head.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 57
+        };
+        let classes: std::collections::BTreeSet<u64> = zero.iter().map(class).collect();
+        assert!(
+            classes.len() < zero.len(),
+            "premise: two keys of page 0 share a class of the filter"
+        );
         for peer in [0, 1] {
             let frame = scene.frame(peer, Kind::Invalidate, request(1, 1), zero[7], |header| {
                 header.allocation = 3;

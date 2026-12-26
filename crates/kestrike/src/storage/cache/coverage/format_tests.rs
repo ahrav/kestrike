@@ -9,7 +9,7 @@ use std::num::NonZeroU16;
 
 use super::super::super::store::sim::{Arm, Counting, MemLog, Requests, Shared};
 use super::super::super::store::{Client, Key, Outcome, Store, Write};
-use super::super::super::store_tests::{record, shard};
+use super::super::super::store_tests::{record, shard, stored_page};
 use super::{Entry, FenceRefused, Fencing, Interval, Progress, Withdraw, encode_entries};
 use crate::failover::records::ShardRecord;
 use crate::storage::{CacheVersion, Session, session_at};
@@ -52,17 +52,9 @@ fn entry(key: [u8; 32], low: u64, high: u64) -> Entry {
     )
 }
 
-/// The bytes of a page stored in format `version`: the magic, the version, the fence, the saturation flag, the
-/// length of the entry bytes and the entry bytes.
+/// The bytes of a page stored in format `version` with `entries`, from the layout's hand-built bytes.
 fn stored(version: u16, fence: u64, saturated: bool, entries: &[Entry]) -> Vec<u8> {
-    let entries = encode_entries(entries);
-    let mut bytes = b"PAGE".to_vec();
-    bytes.extend(version.to_be_bytes());
-    bytes.extend(fence.to_be_bytes());
-    bytes.push(u8::from(saturated));
-    bytes.extend((entries.len() as u32).to_be_bytes());
-    bytes.extend(entries);
-    bytes
+    stored_page(version, fence, saturated, &encode_entries(entries))
 }
 
 /// A store holding the shard's pages as `pages` gives their bytes, each by a direct store write, and the record
@@ -297,4 +289,52 @@ fn a_format_1_shard_with_an_unread_page_is_left_unwritten_until_every_page_is_re
             }
         }
     }
+}
+
+/// The hold counts the pages of the shard that are neither fenced nor read in the pass. On a format-1 shard of two
+/// empty pages a fence of page 0 alone reads it and writes nothing, since page 1 is unread. A pass that read both
+/// writes both; page 1's write ends unknown and uncommitted, so page 0 stands fenced in format 2 and page 1 as
+/// planted. The next pass reads page 1 alone and writes it: every other page of the shard is fenced. A hold that
+/// counted the pass's reads against the shard's pages would hold that pass at every attempt, and one that counted
+/// them against the pages the pass asked for would let the fence of one page store it.
+#[test]
+fn the_hold_counts_every_page_neither_fenced_nor_read_in_the_pass() {
+    let pages = [
+        stored(1, earlier().get(), false, &[]),
+        stored(1, earlier().get(), false, &[]),
+    ];
+    let (store, record) = planted(&pages);
+    let (mut client, requests) = counted(&store);
+    let mut fencing = Fencing::new(&record, &later(), INTERVALS).unwrap();
+    let opened = requests.seen();
+    assert_eq!(fencing.fence(&mut client, 0), Ok(Progress::Unresolved));
+    assert_eq!(
+        requests.seen(),
+        (opened.0 + 1, opened.1),
+        "the fence read page 0 and wrote nothing"
+    );
+    assert_as_planted(&store, &pages, "a fence of page 0 alone");
+
+    let fenced = stored(2, later().get(), false, &[]);
+    for arm in [
+        Arm::Pass,
+        Arm::Pass,
+        Arm::Pass,
+        Arm::Timeout { commit: false },
+    ] {
+        store.schedule(arm);
+    }
+    let opened = requests.seen();
+    assert_eq!(fencing.fence_all(&mut client), Ok(Progress::Unresolved));
+    assert_eq!(requests.seen(), (opened.0 + 2, opened.1 + 2));
+    assert_eq!(held(&store, 0), (fenced.clone(), 2));
+    assert_eq!(held(&store, 1), (pages[1].clone(), 1));
+
+    assert_eq!(fencing.fence_all(&mut client), Ok(Progress::Done));
+    assert_eq!(
+        requests.seen(),
+        (opened.0 + 3, opened.1 + 3),
+        "the pass read page 1 alone and wrote it"
+    );
+    assert_eq!(held(&store, 1), (fenced, 2));
 }

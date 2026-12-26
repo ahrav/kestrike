@@ -1139,13 +1139,9 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.mark
             .check(key, (version, (page.fence, 0)))
             .map_err(|regression| self.regress(regression))?;
-        // An empty page blocks nothing under either format, so the empty page a build of the earlier format created
-        // counts as unwritten.
-        let empty = CoveragePage {
-            format: page.format,
-            ..CoveragePage::default()
-        };
-        Ok(version == Version::FIRST && page == empty)
+        // The empty page a build of the earlier format created blocks nothing under either format, so it counts as
+        // unwritten as this build's does.
+        Ok(version == Version::FIRST && page.blank())
     }
 
     /// Writes `next` over `read` by an exact-version compare-and-swap on `read`'s version, after the caller checked

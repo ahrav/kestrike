@@ -53,7 +53,10 @@
 //!   form and answers [`Withdraw::Placement`] for any other page. A pass that read a page of format 1 writes no
 //!   page until every page of the shard is fenced or was read in that pass, and a fence write is the one write that
 //!   stores in format 2 a page the tenure read in format 1. So where a shard stored in format 1 holds a page the
-//!   table refuses, the tenure withdraws before it writes any page of the shard.
+//!   table refuses, the tenure withdraws before it writes any page of the shard. That holds while no writer of
+//!   format 1 runs beside the tenure, which the rollout gate's refusal of such a build gives: a format-1 write
+//!   between a pass's read of a page and its fence write fails that page's write alone, and the next read of
+//!   the page can then refuse a shard whose other pages the pass stored in format 2.
 
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
@@ -201,13 +204,13 @@ fn keeps_meaning(page: &CoveragePage, pages: NonZeroU16) -> bool {
     }
 }
 
-/// The keys that [`page_of`] places on page `page` of `pages`, among the keys whose first 8 bytes count up from 0
-/// as a little-endian `u64` over 24 zero bytes, in that order: a case that names the page of its keys draws them
-/// here.
+/// The keys that [`page_of`] places on page `page` of `pages`, among the first 2^20 keys whose first 8 bytes count
+/// up from 0 as a little-endian `u64` over 24 bytes of `0x5a`, in that order: a case that names the page of its
+/// keys draws them here.
 #[cfg(test)]
 pub(crate) fn keys_on(page: u16, pages: NonZeroU16) -> impl Iterator<Item = [u8; 32]> {
-    let counted = (0u64..).map(|n| {
-        let mut key = [0; 32];
+    let counted = (0u64..1 << 20).map(|n| {
+        let mut key = [0x5a; 32];
         key[..8].copy_from_slice(&n.to_le_bytes());
         key
     });
@@ -219,7 +222,7 @@ pub(crate) fn keys_on(page: u16, pages: NonZeroU16) -> impl Iterator<Item = [u8;
 pub(crate) fn key_on(page: u16, pages: NonZeroU16, nth: usize) -> [u8; 32] {
     keys_on(page, pages)
         .nth(nth)
-        .expect("the counted keys reach every page")
+        .expect("the counted keys hold more keys of the page")
 }
 
 /// The key of one encoded entry.
@@ -603,12 +606,14 @@ fn merge_each(
     draft.next()
 }
 
-/// The saturated page with fence `fence`: no entries, and every version of every key on it blocked.
-fn saturated(fence: u64) -> CoveragePage {
+/// The saturated page with fence `fence` over `basis`, the value it replaces, whose format it keeps: no entries,
+/// and every version of every key on it blocked.
+fn saturated(fence: u64, basis: &CoveragePage) -> CoveragePage {
     CoveragePage {
         fence,
         saturated: true,
-        ..CoveragePage::default()
+        entries: Vec::new(),
+        format: basis.format,
     }
 }
 
@@ -2380,11 +2385,11 @@ impl Fencing {
         if let Some(read) = read {
             self.set_known(page, read);
         }
-        let next = saturated(self.own);
-        self.coverage.absorb_accepted(page, &next);
         let basis = self.known[usize::from(page)]
             .clone()
             .expect("cover fenced every page first");
+        let next = saturated(self.own, basis.value());
+        self.coverage.absorb_accepted(page, &next);
         let write = Op::Write {
             basis,
             next: Next::Whole(next),

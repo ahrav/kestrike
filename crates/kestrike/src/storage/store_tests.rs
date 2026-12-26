@@ -2573,13 +2573,14 @@ fn create_shard_passes_an_empty_first_version_page_it_holds_no_mark_for() {
     );
 }
 
-/// The bytes of a page stored in format 1 with fence 0 and the entry bytes `entries`, built by hand from the
-/// layout: the magic, the version, the fence, the saturation flag, the length of the entry bytes and the bytes.
-fn format_1_page(entries: &[u8]) -> Vec<u8> {
+/// The bytes of a page stored in format `version`, built by hand from the layout: the magic, the version, the
+/// fence, the saturation flag, the length of the entry bytes and the bytes. A case that plants them holds a page
+/// in the format it names, whatever the encoder writes.
+pub(crate) fn stored_page(version: u16, fence: u64, saturated: bool, entries: &[u8]) -> Vec<u8> {
     let mut bytes = b"PAGE".to_vec();
-    bytes.extend(1u16.to_be_bytes());
-    bytes.extend(0u64.to_be_bytes());
-    bytes.push(0);
+    bytes.extend(version.to_be_bytes());
+    bytes.extend(fence.to_be_bytes());
+    bytes.push(u8::from(saturated));
     bytes.extend((entries.len() as u32).to_be_bytes());
     bytes.extend(entries);
     bytes
@@ -2594,7 +2595,7 @@ fn create_shard_passes_an_empty_first_version_page_of_format_1_and_refuses_a_wri
     let page = Key::Page(shard(), 1);
     for (entries, passes) in [(Vec::new(), true), (vec![1], false)] {
         let store = Shared::new();
-        let found = format_1_page(&entries);
+        let found = stored_page(1, 0, false, &entries);
         let planted = store.clone().write(&page, &Write::Create(found.clone()));
         assert!(matches!(planted, Outcome::Committed(_)), "{planted:?}");
         let created = client(&store).create_shard(record()).map(drop);

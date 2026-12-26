@@ -15,8 +15,9 @@ use crate::host::serve::loop_tests::{ROUND_US, Stage, TestOwner, staged};
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::DrainStage;
 use crate::net::ownership::session_of;
+pub(super) use crate::storage::page_coverage::key_on;
 use crate::storage::page_coverage::{
-    Cover, Entry, Interval, PageRequest, Withdraw, decode_entries, page_len, page_of,
+    Cover, Entry, Interval, PageRequest, Withdraw, decode_entries, page_len,
 };
 use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store::{Client, Item, Key, Outcome, Read, Store, Unavailable, Write};
@@ -130,18 +131,6 @@ pub(super) fn exclusive<S: Store>(duties: &Duties<'_, S, MemLog, TestPlatform>) 
         !duties.paging || duties.lane.outstanding() == 1,
         "a page job beside another unadopted job"
     );
-}
-
-pub(super) fn key_on(page: u16, pages: NonZeroU16, skip: usize) -> [u8; 32] {
-    (0_u64..)
-        .map(|n| {
-            let mut key = [0x5a; 32];
-            key[..8].copy_from_slice(&n.to_le_bytes());
-            key
-        })
-        .filter(|key| page_of(key, pages) == page)
-        .nth(skip)
-        .unwrap()
 }
 
 pub(super) fn entry(key: [u8; 32]) -> Entry {
