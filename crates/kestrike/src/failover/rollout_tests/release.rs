@@ -528,6 +528,55 @@ fn a_color_no_zone_host_holds_reads_done_on_the_tick_of_its_start_with_no_restar
 }
 
 #[test]
+fn a_rollback_of_a_new_release_id_installs_past_an_absent_first_color_and_past_no_color_that_owns_a_shard()
+ {
+    let absent = Color(9);
+    let grant = |color: Color| granted(color, NEW, 1_000_000_000);
+    let installed = |gate: &Gate| {
+        let held = gate.installed();
+        held.map(|(release, granted)| (release.id, granted.wave.color))
+    };
+    let another = |gate: &mut Gate, world: &mut World| {
+        let earlier = vec![start(A, release(7, NEW))];
+        let shown = run(gate, world, earlier, 12, World::complete);
+        assert_eq!(shown.last(), (State::Done, None));
+    };
+    let gates: [(&str, fn(&mut Gate, &mut World)); 2] = [
+        ("a fresh gate", |_, _| ()),
+        ("a gate that holds another release", another),
+    ];
+    for (way, prepare) in gates {
+        let (mut gate, mut world) = (gate(), World::new());
+        prepare(&mut gate, &mut world);
+        let held = installed(&gate);
+        let populated = back(ordered(2, vec![B, absent, A]), grant(A));
+        let refused = run(&mut gate, &mut world, vec![populated], 1, World::complete);
+        assert_eq!(
+            refused.decisions,
+            [Decision::Refused(Reason::Order)],
+            "{way}"
+        );
+        assert_eq!(installed(&gate), held, "{way}");
+        let order = || ordered(3, vec![absent, A, B]);
+        let first = back(order(), grant(A));
+        let shown = run(&mut gate, &mut world, vec![first], 12, World::complete);
+        assert_eq!(shown.decisions, [Decision::Accepted], "{way}");
+        assert_eq!(shown.restarts(), [(1, 1), (1, 5), (2, 2)], "{way}");
+        assert_eq!(shown.last(), (State::Done, None), "{way}");
+        assert_eq!(installed(&gate), Some((3, A)), "{way}");
+        let passed = back(order(), grant(absent));
+        let copy = run(&mut gate, &mut world, vec![passed], 1, World::complete);
+        assert_eq!(copy.decisions, [Decision::Accepted], "{way}");
+        assert_eq!(installed(&gate), Some((3, A)), "{way}");
+        let next = back(order(), grant(B));
+        let last = run(&mut gate, &mut world, vec![next], 12, World::complete);
+        assert_eq!(last.decisions, [Decision::Accepted], "{way}");
+        assert_eq!(last.restarts(), [(3, 3), (4, 4)], "{way}");
+        assert_eq!(last.last(), (State::Done, None), "{way}");
+    }
+}
+
+#[test]
 fn a_refused_format_list_names_the_digest_its_host_the_family_and_the_build_that_reads_less() {
     let current = FormatSet::current();
     let frame = current.versions(Family::Frame);
