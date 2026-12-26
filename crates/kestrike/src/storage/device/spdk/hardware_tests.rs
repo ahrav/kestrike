@@ -99,7 +99,7 @@ use super::disk_tests::{SCRIPT, Scripted, limits};
 #[cfg(test)]
 use super::native::{Native, Spdk};
 #[cfg(test)]
-use crate::bind::{Host, Mappings, OwnerLock};
+use crate::bind::{Host, Mappings, MappingsError, OwnerLock};
 #[cfg(test)]
 use crate::native::{
     ArenaRegistration, DmaPolicy, EnvConfig, Environment, RegistrationStep, Reserved, Watchdog,
@@ -597,14 +597,14 @@ fn mapped() -> (std::path::PathBuf, Mappings) {
     (path, mappings)
 }
 
-/// The owner lock over the volume `KESTRIKE_MAPPINGS` names and an environment allowing only its controller. The
-/// mappings read through the variable's path, ahead of the lock, are held to the ones the lock reads
-/// ([`locked_as_read`]) before the environment is given their address.
+/// The owner lock over the volume `KESTRIKE_MAPPINGS` names and an environment allowing only its controller, the
+/// one the mappings of [`locked`] record for the running instance and boot.
 #[cfg(test)]
 fn bound() -> (OwnerLock, Environment) {
-    let (path, mappings) = mapped();
-    let lock = OwnerLock::acquire(path.parent().unwrap()).unwrap();
-    locked_as_read(&lock, &mappings).unwrap_or_else(|why| panic!("{why}"));
+    let path =
+        std::env::var("KESTRIKE_MAPPINGS").expect("set KESTRIKE_MAPPINGS; see the module docs");
+    let (instance, boot) = Host::system().instance_and_boot().unwrap();
+    let (lock, mappings) = locked(Path::new(&path), (&instance, &boot), || {}).unwrap();
     // SAFETY: reads this thread's CPU.
     let core = u32::try_from(unsafe { libc::sched_getcpu() }).unwrap();
     let allowed = [address(
@@ -621,6 +621,119 @@ fn bound() -> (OwnerLock, Environment) {
     })
     .unwrap();
     (lock, env)
+}
+
+/// The mappings file at `path`, held to `instance` and `boot`, and the owner lock of the directory that holds it.
+/// The file is read by its path and checked ahead of the lock, `ahead_of_the_lock` runs between that read and the
+/// lock's acquisition, and the record read is then held to the one the lock reads ([`locked_as_read`]).
+///
+/// # Errors
+///
+/// The errors of [`Mappings::read`]; `Instance`, then `Boot`, for a record of another instance or boot; and `Io`
+/// for a lock that is not acquired and, with the words of [`locked_as_read`], for a lock that holds another
+/// record than the one read.
+#[cfg(test)]
+fn locked(
+    path: &Path,
+    (instance, boot): (&str, &str),
+    ahead_of_the_lock: impl FnOnce(),
+) -> Result<(OwnerLock, Mappings), MappingsError> {
+    let mappings = Mappings::read(path)?;
+    mappings.check_current(instance, boot)?;
+    ahead_of_the_lock();
+    let lock = OwnerLock::acquire(path.parent().unwrap()).map_err(MappingsError::Io)?;
+    locked_as_read(&lock, &mappings)
+        .map_err(|why| MappingsError::Io(std::io::Error::other(why)))?;
+    Ok((lock, mappings))
+}
+
+/// The record a volume case starts from is the `mappings` entry of the directory whose owner lock the fixture
+/// took, as that entry stands under the lock, and the fixture checks the instance and the boot on that read.
+/// The rows, in their order:
+/// - the state directory holds a record of another instance. An act between the lock and the read exchanges the
+///   directory under the state path for a stand-in that holds a record of another boot, and writes a record of
+///   the running instance and boot into the locked directory: the fixture returns that record and keeps the lock
+///   of the directory it read, and the stand-in's lock has no holder;
+/// - the path names another entry of a directory no row has locked by then, which holds that directory's own
+///   record: the fixture refuses the name and makes no lock file;
+/// - an act between the lock and the read writes a record of another boot, then one of another instance, over
+///   the locked directory's record of the running host: the fixture refuses each by its check.
+///
+/// The first row rejects each fixture that reads by the path, or ahead of the act: the state path names a record
+/// of another instance ahead of the lock and one of another boot behind the exchange, and the locked directory
+/// holds the record the row expects only behind the act. The last row rejects a check made on a read taken
+/// ahead of its act, and its two refusals take one directory's lock in turn, so the second shows that the first
+/// ended its lock.
+#[test]
+fn the_fixture_reads_and_checks_the_mappings_of_the_directory_it_locked() {
+    use crate::bind::mappings_tests::sample;
+    use std::io::ErrorKind::{InvalidInput, WouldBlock};
+    let _live = crate::bind::fixture::Live::enter();
+    let [held, behind] = [None, Some("a-later-driver")].map(sample);
+    let other_boot = Mappings {
+        boot: "another-boot".into(),
+        ..held.clone()
+    };
+    let other_instance = Mappings {
+        instance: "another-instance".into(),
+        ..held.clone()
+    };
+    let current = (held.instance.as_str(), held.boot.as_str());
+    let scratch = crate::scratch::own_dir(&std::env::temp_dir(), "spdk-fixture", 0o700);
+    let [state, aside, stand_in, checked] =
+        ["state", "aside", "stand-in", "checked"].map(|name| scratch.join(name));
+    let seeded = [
+        (&state, &other_instance),
+        (&stand_in, &other_boot),
+        (&checked, &held),
+    ];
+    for (directory, record) in seeded {
+        std::fs::create_dir(directory).unwrap();
+        record.write(&directory.join("mappings")).unwrap();
+    }
+    let mut named = None;
+    let exchanged = locked(&state.join("mappings"), current, || {
+        std::fs::rename(&state, &aside).unwrap();
+        std::fs::rename(&stand_in, &state).unwrap();
+        behind.write(&aside.join("mappings")).unwrap();
+        named = Some(Mappings::read(&state.join("mappings")));
+    });
+    let kept = OwnerLock::acquire(&aside).map(drop);
+    let free = OwnerLock::acquire(&state).map(drop);
+    let exchanged = exchanged.map(|(_, read)| read);
+    held.write(&checked.join("copy")).unwrap();
+    let misnamed = locked(&checked.join("copy"), current, || {}).map(|(_, read)| read);
+    let lock_file = checked.join(crate::bind::LOCK_NAME).exists();
+    let entry = checked.join("mappings");
+    let [boot, instance] = [&other_boot, &other_instance].map(|foreign| {
+        held.write(&entry).unwrap();
+        locked(&entry, current, || foreign.write(&entry).unwrap()).map(|(_, read)| read)
+    });
+    std::fs::remove_dir_all(&scratch).unwrap();
+    assert!(
+        matches!(
+            (&exchanged, &misnamed, &boot, &instance),
+            (
+                Ok(read),
+                Err(MappingsError::Io(refusal)),
+                Err(MappingsError::Boot),
+                Err(MappingsError::Instance),
+            ) if *read == behind && refusal.kind() == InvalidInput
+        ),
+        "the exchange: {exchanged:?}; an entry of another name: {misnamed:?}; a record of another boot: \
+         {boot:?}; a record of another instance: {instance:?}"
+    );
+    assert!(
+        matches!(&named, Some(Ok(read)) if *read == other_boot),
+        "the premise of the exchange: behind it the state path names the stand-in's record: {named:?}"
+    );
+    let kind = |taken: std::io::Result<()>| taken.map_err(|error| error.kind());
+    assert_eq!(
+        (kind(kept), kind(free), lock_file),
+        (Err(WouldBlock), Ok(()), false),
+        "the lock of the directory read behind the exchange, the stand-in's lock, and a lock file made for the \
+         refused name"
+    );
 }
 
 /// Holds the mappings a case read by the path `KESTRIKE_MAPPINGS` names, ahead of its owner lock, to the ones
