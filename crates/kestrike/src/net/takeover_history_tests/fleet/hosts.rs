@@ -1046,7 +1046,7 @@ impl Scenario {
                     ..crash(vec![0, 3], Trigger::When(booted))
                 };
                 let bump = Episode {
-                    action: Action::StoreWrite(crate::storage::store::sim::Arm::Timeout {
+                    action: Action::RestartArm(crate::storage::store::sim::Arm::Timeout {
                         commit: false,
                     }),
                     heal: None,
