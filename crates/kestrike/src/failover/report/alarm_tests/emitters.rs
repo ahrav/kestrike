@@ -794,6 +794,7 @@ mod survey {
             cap: 64,
             cap_below: None,
             inflight: Some(0),
+            holders: Some(Vec::new()),
             holds: Holds::default(),
             verdicts: Some(VerdictCounts::default()),
             complete: Completeness {
@@ -819,6 +820,7 @@ mod survey {
             shard: Shard::new(1).unwrap(),
             state,
             blocker,
+            limit: None,
             target: None,
             closed: None,
             exposure_us: Some(1),

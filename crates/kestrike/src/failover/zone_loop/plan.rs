@@ -351,7 +351,8 @@ use crate::failover::zone_loop::sources::{
     InstanceSource, ReportSource, Unreachable, VolumeSource,
 };
 use crate::failover::zone_loop::status::{
-    Blocker, EnrollPhase, Exposure, Holds, ShardState, ShardStatus, VerdictCounts, ZoneStatus,
+    Blocker, EnrollPhase, Exposure, Holds, Limit, ShardState, ShardStatus, VerdictCounts,
+    ZoneStatus,
 };
 use crate::net::ownership::Shard;
 use crate::storage::store::{Store, StoreError, WatermarkLog};
@@ -442,6 +443,8 @@ pub struct ShardPlan {
     pub closed: Option<Closed>,
     /// What the shard's census slot reads of the in-flight units (UNITS).
     pub unit: Unit,
+    /// [`ShardStatus::limit`] reports the admission limit that held back this shard's step.
+    pub limit: Option<Limit>,
 }
 
 impl ShardPlan {
@@ -496,6 +499,8 @@ pub struct Plan {
     pub shards: Vec<ShardPlan>,
     pub holds: Holds,
     pub inflight: usize,
+    /// The shard and host of each unit `Zone::admit` counted beyond `inflight`, in admission order.
+    pub taken: Vec<(Shard, Host)>,
     pub starts: Vec<(Shard, Host, VolumeId)>,
 }
 
@@ -1805,6 +1810,7 @@ impl<'a> Zone<'a> {
             protected,
             closed: None,
             unit: Unit::Absent,
+            limit: None,
         }
     }
 
@@ -1822,6 +1828,7 @@ impl<'a> Zone<'a> {
                 protected,
                 closed: None,
                 unit: Unit::Absent,
+                limit: None,
             };
             (plan, Work::Idle, false)
         };
@@ -1918,6 +1925,7 @@ impl<'a> Zone<'a> {
             protected,
             closed,
             unit: Unit::Absent,
+            limit: None,
         };
         (plan, work, silent.is_some())
     }
@@ -2940,6 +2948,7 @@ impl<'a> Zone<'a> {
         let mut credits = 0;
         let mut skipped = Vec::new();
         let mut paced = Vec::new();
+        let mut taken = Vec::new();
         let mut waiting: Vec<Start<'a>> = Vec::new();
         let silenced = self.silent;
         let half = (config.attach_starts_per_window as usize).div_ceil(2);
@@ -3012,6 +3021,7 @@ impl<'a> Zone<'a> {
                         self.charge(&mut tally, host, record);
                         reserved += 1;
                         charged += 1;
+                        taken.push((shard, host));
                     }
                 }
             }
@@ -3023,6 +3033,9 @@ impl<'a> Zone<'a> {
             let exchange = exchanges.contains(&shard);
             let standby = charged > 0 && start.need == Need::Standby;
             if reserved >= config.enroll_inflight_max as usize && !exchange {
+                if matches!(shards[at].state, ShardState::Enrolling { .. }) {
+                    shards[at].limit = Some(Limit::EnrollInflightMax);
+                }
                 if standby {
                     // A hold or the full window that would stop this start's new attach with a unit free judges
                     // it: a start under a hold enters neither list, and one the window stops is the window's.
@@ -3065,9 +3078,10 @@ impl<'a> Zone<'a> {
             let key = (shard, host, record.active);
             let credit = match bars(attach, &key, shares(start.need, shard, held), opened) {
                 Ok(credit) => credit,
-                Err(Bar::Hold | Bar::Share) => continue,
-                Err(Bar::Window) => {
-                    if standby {
+                Err(Bar::Hold) => continue,
+                Err(bar) => {
+                    plan.limit = Some(Limit::AttachStartsPerWindow);
+                    if standby && matches!(bar, Bar::Window) {
                         paced.push(at);
                     }
                     continue;
@@ -3083,6 +3097,9 @@ impl<'a> Zone<'a> {
             }
             tally.added += usize::from(slot.is_none());
             reserved += usize::from(!exchange);
+            if !exchange {
+                taken.push((shard, host));
+            }
             steps.push(Step::Reserve {
                 shard,
                 host,
@@ -3096,6 +3113,7 @@ impl<'a> Zone<'a> {
             credits,
             skipped,
             paced,
+            taken,
         }
     }
 
@@ -3193,6 +3211,7 @@ struct Admission {
     credits: usize,
     skipped: Vec<usize>,
     paced: Vec<usize>,
+    taken: Vec<(Shard, Host)>,
 }
 
 /// What stops a start's new attach in [`Zone::admit`]: the operator or zone host hold (HOLDS), or the start window
@@ -3661,6 +3680,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         shards,
         holds,
         inflight,
+        taken: Vec::new(),
         starts: Vec::new(),
     };
     let Ok(view) = &observation.zone else {
@@ -3678,6 +3698,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         protected: false,
         closed: None,
         unit: Unit::Absent,
+        limit: None,
     };
     let census = match &view.census {
         Ok(census) => census,
@@ -3734,6 +3755,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 protected: false,
                 closed: None,
                 unit: Unit::Absent,
+                limit: None,
             }),
             Ok(Some(records)) if !records.record.storable() => {
                 shards.push(zone.unwritten(records));
@@ -3868,7 +3890,10 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
             Work::InFlight(_, Step::Designate { .. }) | Work::Start(_) if withheld => {}
             // UNITS: a slot that asked and found no unit free takes no attach record and no attach request.
             Work::InFlight(_, Step::RecordAttach { .. } | Step::Attach { .. })
-                if shards[at].unit == Unit::Waiting => {}
+                if shards[at].unit == Unit::Waiting =>
+            {
+                shards[at].limit = Some(Limit::EnrollInflightMax);
+            }
             Work::InFlight(need, step) => flight.push((need, step)),
             Work::Start(start) => queue.push((at, start)),
             Work::Parked(step, Parked::Listed) => parked.push(step),
@@ -3911,6 +3936,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         credits,
         skipped,
         paced,
+        taken,
     } = zone.admit(
         context,
         holds,
@@ -4004,6 +4030,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         shards,
         holds,
         inflight,
+        taken,
         starts: admitted,
     }
 }
@@ -4305,6 +4332,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut plan = plan(&observation, &context);
         super::deploy::withhold(self.deploy.as_ref(), &observation, &mut plan);
         let census = (observation.zone.as_ref().ok()).and_then(|zone| zone.census.as_ref().ok());
+        let holders = census.map(|census| {
+            let held = plan.units(census).map(|(shard, host, _)| (shard, host));
+            held.chain(plan.taken.iter().copied()).collect()
+        });
         if let Some(census) = census {
             memory.units.clear();
             if plan.inflight > 0 {
@@ -4326,6 +4357,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 protected: false,
                 closed: None,
                 unit: Unit::Absent,
+                limit: None,
             };
             plan.shards = held.shards().iter().map(unobserved).collect();
             plan.holds.operator = held.zone_hold();
@@ -4350,6 +4382,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 shard: shard.shard,
                 state: shard.state,
                 blocker: shard.blocker,
+                limit: shard.limit,
                 target: shard.target,
                 closed: shard.closed,
                 exposure_us,
@@ -4371,6 +4404,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             cap: config.population_cap,
             cap_below,
             inflight: census.map(|_| plan.inflight),
+            holders,
             holds: plan.holds,
             verdicts,
             complete: observation.complete,

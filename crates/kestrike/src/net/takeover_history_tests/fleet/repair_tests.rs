@@ -587,6 +587,7 @@ fn two_reconcilers_statuses_stand_apart_in_the_cap_warning_and_the_hold_count() 
         cap: 5,
         cap_below: below.then_some(CapBelowShards { cap: 5, shards: 6 }),
         inflight: Some(0),
+        holders: Some(Vec::new()),
         holds: Holds {
             zone_host: held,
             ..Holds::default()

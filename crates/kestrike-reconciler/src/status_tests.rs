@@ -13,7 +13,7 @@ use kestrike::failover::zone_loop::config::CapBelowShards;
 use kestrike::failover::zone_loop::directory::SuccessionRefusal;
 use kestrike::failover::zone_loop::observe::{Completeness, Source};
 use kestrike::failover::zone_loop::status::{
-    Blocker, EnrollPhase, Holds, ShardState, ShardStatus, VerdictCounts, ZoneStatus,
+    Blocker, EnrollPhase, Holds, Limit, ShardState, ShardStatus, VerdictCounts, ZoneStatus,
 };
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::StoreError;
@@ -28,6 +28,7 @@ fn row(shard: u32, state: ShardState, blocker: Option<Blocker>) -> ShardStatus {
         shard: Shard::new(shard).unwrap(),
         state,
         blocker,
+        limit: None,
         target: None,
         closed: None,
         exposure_us: None,
@@ -137,6 +138,7 @@ fn status() -> ZoneStatus {
         cap: 4,
         cap_below: Some(CapBelowShards { cap: 4, shards: 5 }),
         inflight: Some(1),
+        holders: Some(vec![(Shard::new(2).unwrap(), host)]),
         holds: Holds {
             warm_up: true,
             zone_host: true,
@@ -166,12 +168,12 @@ fn status() -> ZoneStatus {
 fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     let status = status();
     let rendered = document(&status, &part(), &context(StoreAlarm::Clear));
-    let empty = |shard: u32, state: &str, class: &str| json!({ "shard": shard, "state": state, "blocker": null, "closed": null, "target": null, "exposure_us": null, "overdue": false, "class": class });
+    let empty = |shard: u32, state: &str, class: &str| json!({ "shard": shard, "state": state, "blocker": null, "limit": null, "closed": null, "target": null, "exposure_us": null, "overdue": false, "class": class });
     let mut no_candidate = empty(1, "NoCandidate", "Served");
     no_candidate["blocker"] = json!("CensusFull");
     let enrolling = json!({
         "shard": 2, "state": "Enrolling", "need": "Standby", "phase": "Reserved", "host": 12, "blocker": null,
-        "closed": null,
+        "limit": null, "closed": null,
         "target": { "generation": 3, "owner": 11, "attempts": 4 }, "exposure_us": 70, "overdue": true,
         "class": "Recovering",
     });
@@ -193,10 +195,11 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     assert_eq!(
         rendered,
         json!({
-            "format": 6, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
+            "format": 7, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
             "observed_us": 90, "observed_at_us": 1_000,
             "directory_version": 7, "client": "Admitted", "store_alarm": "Clear", "census": 2, "cap": 4,
-            "cap_below": { "cap": 4, "shards": 5 }, "inflight": 1, "owed": 0,
+            "cap_below": { "cap": 4, "shards": 5 }, "inflight": 1,
+            "unit_holders": [{ "shard": 2, "host": 12 }], "owed": 0,
             "holds": { "warm_up": true, "zone_host": true, "operator": false },
             "verdicts": { "live": 1, "lost": 3, "conflict": 0, "unknown": 2 },
             "complete": { "reports": false, "instances": true, "volumes": false, "store": true },
@@ -652,8 +655,8 @@ fn the_line_counts_states_and_blockers_and_names_the_holds_sources_and_client() 
     assert_eq!(
         line(&status, &context(StoreAlarm::Clear)),
         "tick=5 zone=1 shards=6 states=Enrolling:1,NoCandidate:1,Replacing:1,Unobserved:3 \
-         blockers=CensusFull:1 census=2 cap=4 inflight=1 owed=0 holds=warm_up,zone_host complete=instances,store \
-         client=Admitted"
+         blockers=CensusFull:1 limits=- census=2 cap=4 inflight=1 owed=0 holds=warm_up,zone_host \
+         complete=instances,store client=Admitted"
     );
     let mut empty = status;
     empty.shards.clear();
@@ -664,8 +667,8 @@ fn the_line_counts_states_and_blockers_and_names_the_holds_sources_and_client() 
     empty.complete = Completeness::default();
     assert_eq!(
         line(&empty, &context(StoreAlarm::Log)),
-        "tick=5 zone=1 shards=0 states=- blockers=- census=- cap=4 inflight=unread owed=0 holds=- complete=- \
-         client=ClientWithdrawn(Log)"
+        "tick=5 zone=1 shards=0 states=- blockers=- limits=- census=- cap=4 inflight=unread owed=0 holds=- \
+         complete=- client=ClientWithdrawn(Log)"
     );
 }
 
@@ -698,6 +701,7 @@ fn a_tick_whose_survey_read_no_directory_prints_the_owed_count_its_status_holds(
         ],
         census: None,
         inflight: None,
+        holders: None,
         verdicts: None,
         complete: Completeness::default(),
         owed: 2,
@@ -709,7 +713,13 @@ fn a_tick_whose_survey_read_no_directory_prints_the_owed_count_its_status_holds(
         ..context(StoreAlarm::Clear)
     };
     let rendered = document(&status, &part(), &context);
-    for unread in ["census", "inflight", "verdicts", "directory_version"] {
+    for unread in [
+        "census",
+        "inflight",
+        "unit_holders",
+        "verdicts",
+        "directory_version",
+    ] {
         assert_eq!(rendered[unread], Value::Null, "{unread}");
     }
     assert_eq!(rendered["owed"], json!(2));
@@ -718,6 +728,50 @@ fn a_tick_whose_survey_read_no_directory_prints_the_owed_count_its_status_holds(
         line.contains(" census=- cap=4 inflight=unread owed=2 holds="),
         "{line}"
     );
+}
+
+/// The fixture places shard 7 before shard 4 to verify that `document` preserves `status.holders` order.
+#[test]
+fn a_waiting_row_names_its_limit_and_the_document_lists_the_unit_holders_in_the_status_s_order() {
+    let host = |number| Host::new(number).unwrap();
+    let enrolling = |shard: u32, phase, limit| {
+        let need = Need::Standby;
+        let host = host(12);
+        let state = ShardState::Enrolling { need, phase, host };
+        ShardStatus {
+            limit,
+            ..row(shard, state, None)
+        }
+    };
+    let (window, units) = (Limit::AttachStartsPerWindow, Limit::EnrollInflightMax);
+    let mut status = status();
+    status.shards = vec![
+        enrolling(1, EnrollPhase::Unreserved, Some(window)),
+        enrolling(2, EnrollPhase::Unreserved, Some(units)),
+        enrolling(3, EnrollPhase::Reserved, Some(units)),
+        enrolling(4, EnrollPhase::Unreserved, None),
+    ];
+    let unit = |shard: u32, number| (Shard::new(shard).unwrap(), host(number));
+    status.holders = Some(vec![unit(7, 14), unit(4, 12)]);
+    let context = Context {
+        classes: &ROWS[..4],
+        ..context(StoreAlarm::Clear)
+    };
+    let rendered = document(&status, &part(), &context);
+    let rows = rendered["shards"].as_array().unwrap();
+    let limits: Vec<&Value> = rows.iter().map(|row| &row["limit"]).collect();
+    let (window, units) = (json!("AttachStartsPerWindow"), json!("EnrollInflightMax"));
+    assert_eq!(limits, [&window, &units, &units, &Value::Null]);
+    assert_eq!(
+        rendered["unit_holders"],
+        json!([{ "shard": 7, "host": 14 }, { "shard": 4, "host": 12 }])
+    );
+    let printed = line(&status, &context);
+    let counted = " blockers=- limits=AttachStartsPerWindow:1,EnrollInflightMax:2 census=2 ";
+    assert!(printed.contains(counted), "{printed}");
+    status.holders = None;
+    let unread = document(&status, &part(), &context);
+    assert_eq!(unread["unit_holders"], Value::Null);
 }
 
 /// The line counts every shard a blocker holds and lists the blockers by name, and names the operator hold and the
@@ -741,8 +795,8 @@ fn the_line_counts_each_blocker_and_names_every_hold_and_source() {
     assert_eq!(
         line(&status, &context(StoreAlarm::Clear)),
         "tick=5 zone=1 shards=4 states=NoCandidate:2,OwnerUnknown:1,Protected:1 \
-         blockers=CensusFull:2,OwnerNotReady:1 census=2 cap=4 inflight=1 owed=0 holds=warm_up,zone_host,operator \
-         complete=reports,instances,volumes,store client=Admitted"
+         blockers=CensusFull:2,OwnerNotReady:1 limits=- census=2 cap=4 inflight=1 owed=0 \
+         holds=warm_up,zone_host,operator complete=reports,instances,volumes,store client=Admitted"
     );
 }
 

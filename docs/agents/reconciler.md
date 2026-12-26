@@ -1627,7 +1627,7 @@ RB-control-plane holds both lines.
 
 Each tick replaces two files in the state directory, each by a rename,
 and then prints one line of `key=value` fields: `tick`, `zone`,
-`shards`, `states` and `blockers` (each name with its shard count, or
+`shards`, `states`, `blockers` and `limits` (each name with its shard count, or
 `-`), `census` (`-` when unread), `cap`, `inflight` (`unread` when the
 census was unread), `owed` (the count of abandons the loop owes, a number
 on every tick), `holds` (the holds that apply),
@@ -1667,7 +1667,7 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 6`: the tick's `ZoneStatus`. Per zone: `zone`
+- `status.json`, `"format": 7`: the tick's `ZoneStatus`. Per zone: `zone`
   (the zone's number), `tick`,
   `started_us` (the run's first tick), `observed_us` (the tick's start)
   and `ended_us` (the tick's end, read after its survey and seal) on the
@@ -1676,7 +1676,9 @@ The files:
   `directory_version` (the directory the tick admitted, `null` when it
   admitted none), `census` (the census length, `null` when unread), `cap`,
   `cap_below`, `inflight` (the in-flight count, `null` when the census was
-  unread), `owed` (the count of abandons the zone loop owes when the tick's
+  unread), `unit_holders` (the shard and host of each unit the tick's
+  admission counted, `null` when the census was unread, as the paragraph
+  on the two limits below states), `owed` (the count of abandons the zone loop owes when the tick's
   survey runs, as the paragraph on the count below states), `holds`,
   `verdicts` (`live`, `lost`, `conflict` and `unknown`
   host counts, `null` when the tick admitted no directory and so formed no
@@ -1689,7 +1691,10 @@ The files:
   opens), and `client` with `store_alarm`. Per shard:
   `shard`, `state` with its fields (`need`, `phase`, `host` for
   `Enrolling`; `phase` and `volume` for `Replacing`; `source`, `error` and
-  `ticks` for `Unobserved`), `blocker`, `closed` (for a shard that reads `Closed`
+  `ticks` for `Unobserved`), `blocker`, `limit` (the limit of the
+  configuration that the shard's start or attach step waits behind,
+  `AttachStartsPerWindow` or `EnrollInflightMax`, and `null` for every
+  other shard), `closed` (for a shard that reads `Closed`
   on its active volume's attach bound, the bound: `LiveCap`, `EntryCap`,
   `PairCap`, `OwnEntry` or `KeyTaken`; `EntryCap` for a shard that reads
   `Protected` while its record has no row for a mark the takeover fence
@@ -1771,6 +1776,40 @@ The files:
   field, and no alarm row reads it. A document carries `owed` from format
   6 on, and a reader that requires it refuses a document of a lower
   format by its `format`.
+
+  The members `limit` and `unit_holders`: the plan admits a new start
+  under two limits of the configuration, and a row names the one its
+  shard waits behind (`ShardStatus::limit`). A row reads
+  `EnrollInflightMax` in two cases. In the first the admission had counted
+  `enroll_inflight_max` units when it reached the shard's start, so the
+  plan reserves no host for the shard on this tick and the row reads
+  `Enrolling` in phase `Unreserved`. In the second the shard's census
+  slot asked for a unit and found none free, so its attach record or its
+  attach request waits and the row reads phase `Reserved` or `Recorded`.
+  A row reads `AttachStartsPerWindow` where a unit was free, the shard's
+  start opens a new attach, and the loop already holds
+  `attach_starts_per_window` starts inside `attach_window_us`, or, for a
+  shard whose named standby reads silent, the half of them that such
+  shards take. The admission judges the units ahead of the window
+  (`Zone::admit` in `crates/kestrike/src/failover/zone_loop/plan.rs`), so
+  a row that names the units can name the window on a later tick, once a
+  unit is free. A start that the operator hold or the zone host hold
+  stops names no limit, and `holds` reports the hold. A row that names a
+  limit keeps the state and the blocker it has: a limit is no blocker,
+  and the sealed status counts none for it. `unit_holders` lists the
+  units the admission counted, each as the `shard` and the `host` of its
+  census slot: first the slots that `inflight` counts, by shard, then
+  each fresh need the plan charged for a place and each reservation it
+  admitted, in the order of their admission. Both members stand in
+  `status.json` alone, and the status line counts the rows of each limit
+  under `limits`: `status.sealed` and its schema hold neither, and no
+  alarm row reads them. A document carries `limit` and `unit_holders`
+  from format 7 on, and a reader that requires them refuses a document of
+  a lower format by its `format`. A plan under the warm-up hold admits no
+  start and gives no slot a step, so its rows name no limit and its
+  `unit_holders` are the slots that `inflight` counts. This service's
+  loop stays under that hold while its admitted directory lists a host
+  in the zone, as the paragraph on the report source below states.
 - `status.sealed`: the tick's reconciler status, sealed under the key the
   status key file derives and named for the configured `writer`, in the
   layout `crates/kestrike/src/failover/report/status_contract.json`
