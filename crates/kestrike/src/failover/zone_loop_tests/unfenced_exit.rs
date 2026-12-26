@@ -1003,26 +1003,32 @@ fn an_exit_keeps_a_call_for_its_create_its_attach_and_its_detach_behind_the_seal
 
 #[test]
 fn an_exit_s_attach_its_naming_and_its_flip_designate_and_its_seal_does_not() {
-    let _open = open();
-    let (mut cell, named) = unfenced_zone(released());
-    let mut seen = Vec::new();
-    for _ in 0..FLIP_TICKS {
-        let (tick, outcomes) = round(&mut cell);
-        let designates = cell.zone.designates(&tick.survey);
-        for effect in effects(&outcomes) {
-            seen.push((kind(effect), designates));
+    for unlisted in [false, true] {
+        let _open = open();
+        let (mut cell, named) = unfenced_zone(released());
+        let mut seen = Vec::new();
+        for _ in 0..FLIP_TICKS {
+            let (tick, outcomes) = round(&mut cell);
+            let designates = cell.zone.designates(&tick.survey);
+            for effect in effects(&outcomes) {
+                seen.push((kind(effect), designates));
+                if unlisted && effect == Replaced::Named {
+                    let owner = instance(named.owner.get());
+                    cell.fixture.world.detach(named.active, owner);
+                }
+            }
+            if cell.shard(1).generation > named.generation {
+                break;
+            }
         }
-        if cell.shard(1).generation > named.generation {
-            break;
-        }
+        let of = |wanted: &str| {
+            let found = seen.iter().find(|(kind, _)| *kind == wanted);
+            found.unwrap_or_else(|| panic!("no {wanted}: {seen:?}")).1
+        };
+        assert_eq!(
+            (of("attach"), of("name"), of("seal"), of("flip")),
+            (true, true, false, true),
+            "unlisted {unlisted}: {seen:?}"
+        );
     }
-    let of = |wanted: &str| {
-        let found = seen.iter().find(|(kind, _)| *kind == wanted);
-        found.unwrap_or_else(|| panic!("no {wanted}: {seen:?}")).1
-    };
-    assert_eq!(
-        (of("attach"), of("name"), of("seal"), of("flip")),
-        (true, true, false, true),
-        "{seen:?}"
-    );
 }
