@@ -3132,7 +3132,7 @@ What the read does not see:
   holds a custody notice, the second read shows no
   owner process of the shard, the owner's operator's confirmation and account come inside the clock's bound
   with
-  no veto, and the release prints
+  no veto, the vouch for the directory comes inside that bound, and the release prints
   `released` and exits 0 within `{bind_wait}`.
 - **Timeout:** one clock, the operator's, anchored at the time of the refusal's print, with `{bind_wait}` as
   its unit. At entry: the first read of the lines, and the requests for the confirmation, the account and the
@@ -3254,6 +3254,8 @@ What the read does not see:
   commands as run, with their output, their exit statuses and their start and end times; the owner's
   operator's confirmation and account, each with its
   time and who gave it, or that none came, and the report that ended the hold on new starts, with its time;
+  the vouch for the directory, with its time and who gave it, or that none came, and the report that ended
+  the hold on the directory, with its time;
   each decision of this step with the clause it rests on; and, where a release was run,
   its command as run with its start time, the time of its return as the operator confirmed it, its output and
   its exit status, and, where it did not return within
