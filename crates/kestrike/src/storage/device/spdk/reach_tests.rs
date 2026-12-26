@@ -1853,8 +1853,15 @@ fn remapped_restart(
     } else {
         "0000:5e:13.1"
     };
-    let setup = recorded_attach(1, Live::Recorded, bdf);
-    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let setup = recorded_attach(3, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Hdd);
+    let mapped = setup.lock.mappings().unwrap().nvme.unwrap();
+    assert_eq!(
+        crate::bind::identity_reach(mapped.kind, mapped.pci),
+        crate::failover::records::Reach::Attached,
+        "premise: the mappings record a device of another reach than the record's"
+    );
+    assert_ne!(instance(), crate::failover::records::Reach::Attached);
     let record = crate::failover::single_reach::tests::single(
         crate::failover::restart::tests::shard_record(3),
         instance(),
@@ -1881,19 +1888,22 @@ fn remapped_restart(
                 held,
                 limits(),
             ),
-            false => SpdkDisk::<Scripted>::attach_restart(
-                host,
-                lock,
-                &mut registration,
-                CONFIG,
-                held.0,
-                limits(),
-            )
-            .map(|disk| {
-                let own = disk.own();
-                (disk, own, super::connect::Compared::assumed())
-            })
-            .map_err(crate::storage::device::connect::ConnectError::Attach),
+            false => {
+                let _mapped = assume_supplies(DeviceKind::Hdd);
+                SpdkDisk::<Scripted>::attach_restart(
+                    host,
+                    lock,
+                    &mut registration,
+                    CONFIG,
+                    held.0,
+                    limits(),
+                )
+                .map(|disk| {
+                    let own = disk.own();
+                    (disk, own, super::connect::Compared::assumed())
+                })
+                .map_err(crate::storage::device::connect::ConnectError::Attach)
+            }
         }
     };
     let built = crate::bind::NvmeBinding {

@@ -1217,6 +1217,9 @@ fn an_authority_attaches_no_nvme_or_hdd_device_and_with_none_the_nvme_record_acc
         assert!(attached().remove(&bdf));
         let limits = crate::storage::ReservationLimits::new(case.registrants, 2, 10, 10).unwrap();
         assert_eq!(limits.report_bytes(), case.report_bytes, "{}", case.name);
+        let under_authority = name != "qualification";
+        let held_lock =
+            under_authority.then(|| super::connect_tests::held_device_lock(&setup, &bdf));
         let ended = match name {
             "fresh" => SpdkDisk::<Scripted>::attach(
                 &host,
@@ -1243,6 +1246,7 @@ fn an_authority_attaches_no_nvme_or_hdd_device_and_with_none_the_nvme_record_acc
                 limits,
             ),
         };
+        drop(held_lock);
         let order = calls();
         let identity = AcceptedIdentity {
             address: bdf.clone(),
@@ -1291,7 +1295,7 @@ fn an_authority_attaches_no_nvme_or_hdd_device_and_with_none_the_nvme_record_acc
     assert_eq!(
         wrong,
         Vec::<String>::new(),
-        "an admission that follows the table attaches nvme under an authority and confirms nothing of its owner"
+        "an admission that follows the table attaches nvme under an authority and confirms nothing of its owner, and one that refuses behind the device lock reads the lock the case holds"
     );
 }
 

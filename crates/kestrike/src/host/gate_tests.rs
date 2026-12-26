@@ -719,6 +719,18 @@ fn the_serving_gate_refuses_a_driver_of_kind_nvme_or_hdd_by_its_kind_before_the_
             Err(refusal),
             "{kind}: a gate that admits by the attach shape alone passes this driver"
         );
+        assert!(
+            matches!(
+                HostGate::serving().admit(&storage, &arena, &ebs, depth - 1),
+                Err(ShapeRefusal::Departs { .. })
+            ),
+            "premise: one slot below the shape's depth the shape refuses the ebs driver"
+        );
+        assert_eq!(
+            HostGate::serving().admit(&storage, &arena, &disk, depth - 1),
+            Err(refusal),
+            "{kind}: a gate that checks the shape ahead of the kind reads the shape's refusal here"
+        );
         assert_eq!(
             HostGate::qualified().admit(&storage, &arena, &disk, depth),
             Ok(()),

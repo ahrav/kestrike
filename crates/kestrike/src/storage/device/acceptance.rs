@@ -492,8 +492,26 @@ pub(crate) fn attaches_kind(kind: DeviceKind, pci: (u16, u16)) -> bool {
 /// when [`attaches_kind`] returns `true` and the calling thread holds an [`Assumption`] for `kind`.
 pub(crate) fn serves_kind(kind: DeviceKind, pci: (u16, u16)) -> bool {
     let shared = crate::bind::identity_reach(kind, pci) == Reach::Shared;
-    attaches_kind(kind, pci) && (shared || (cfg!(test) && assumed(kind)))
+    attaches_kind(kind, pci) && (shared || serving_selected(kind))
 }
+
+#[cfg(test)]
+fn serving_selected(kind: DeviceKind) -> bool {
+    assumed(kind)
+}
+
+#[cfg(not(test))]
+const fn serving_selected(_: DeviceKind) -> bool {
+    false
+}
+
+#[cfg(not(test))]
+const _: () = assert!(
+    !serving_selected(DeviceKind::Ebs)
+        && !serving_selected(DeviceKind::Nvme)
+        && !serving_selected(DeviceKind::Hdd),
+    "only the crate's tests select a single-reach kind that a serving admission accepts"
+);
 
 /// `shared_namespace` tests NMIC bit 0 at byte 30 of the Identify Namespace structure `page`.
 fn shared_namespace(page: &[u8; IDENTIFY_LEN]) -> bool {
