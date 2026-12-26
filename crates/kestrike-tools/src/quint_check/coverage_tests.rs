@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 
 use super::super::case_tests::{array, fields, object, text};
 use super::super::dispatch::Family;
-use super::super::{Case, DISPATCH, InputTexts, Refusal, recorded_tests};
+use super::super::{Case, DISPATCH, InputTexts, Refusal, Traces, names_tests, recorded_tests};
 use super::super::{CaseFields, Command, forms};
 use super::FAMILY;
 use crate::json::{self, Value};
@@ -164,6 +164,7 @@ fn notices(recorded: &Recorded) -> Vec<String> {
     recorded.passed.iter().map(notice).collect()
 }
 
+/// Holds the family's cases to their recorded rows. A case of `added_cases.json` has no row and is left out.
 pub(in crate::quint_check) fn holds_recording(
     family: &Family,
     direct: &[Case],
@@ -176,8 +177,12 @@ pub(in crate::quint_check) fn holds_recording(
     let source = source();
     let evidence = Path::new("/evidence");
     let quint = OsStr::new("quint");
+    let recorded_of = |cases: &[Case]| -> Vec<Case> {
+        let held = |case: &&Case| !names_tests::added(&case.fields().name);
+        cases.iter().filter(held).cloned().collect()
+    };
     compare(
-        direct,
+        &recorded_of(direct),
         &recorded.cases,
         holds,
         |case| (family.inputs)(case, &source),
@@ -186,7 +191,7 @@ pub(in crate::quint_check) fn holds_recording(
     .unwrap();
     let through = |rows: &[Value]| {
         compare(
-            &DISPATCH.family_cases(&direct[0], None).unwrap(),
+            &recorded_of(&DISPATCH.family_cases(&direct[0], None).unwrap()),
             rows,
             holds,
             |case| DISPATCH.inputs(case, &source),
@@ -282,7 +287,9 @@ pub(in crate::quint_check) fn command_failure(
 
 /// For a `tlc` probe with a nonempty step and no invariant, a family whose argv holds the step
 /// under a named invariant records the script's argv, and a family whose argv drops the step
-/// records the script's refusal. The command rows declare `probes`, each once and in the given order.
+/// records the script's refusal. The command rows declare `probes`, each once and in the given order. The script gave
+/// a stray replay the argv of a search; a family that binds traces gives it the Cargo argv of its replay's test, which
+/// the family's own cases hold to the test's name.
 pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
     recorded: &Recorded,
     family: &str,
@@ -303,6 +310,11 @@ pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
         walked.push(declared.clone());
         let case = Case::try_from(declared.clone()).unwrap();
         let result = DISPATCH.command(&case, quint, evidence, Some(1), None);
+        let binds = DISPATCH.family_checks(&case).unwrap().binds_traces;
+        if declared.command == Command::Replay && !matches!(binds, Traces::None) {
+            assert_eq!(result.unwrap()[..2], ["cargo", "test"], "{row:?}");
+            continue;
+        }
         let no_invariant = format!("stray: the {family} command names no invariant");
         let unnamed = declared.invariant.as_deref().unwrap_or_default().is_empty();
         let step = declared.step.as_deref().filter(|step| !step.is_empty());
