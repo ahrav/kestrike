@@ -239,6 +239,9 @@ const SHARE_INTERVAL_US: u64 = 10 * ROUND_US;
 const REPAIR_SLOTS: usize = 6;
 /// The rounds `serve::teardown` drains an ended tenure's owner before it gives up and keeps the owner.
 const TEARDOWN_ROUNDS: u64 = 64;
+/// When every GET still in flight at an exited tenure's cell is a watch GET, [`Fleet::tear_down_ended`] interrupts
+/// them after this many rounds, counted from the first round a GET delays that teardown.
+const EXIT_GET_ROUNDS: u64 = 8;
 /// The static bound on a host's roles, owned shards and census entries together, in every fleet shape.
 pub(crate) const ROLES_MAX: u32 = 6;
 
@@ -4241,6 +4244,9 @@ struct Fleet<'c> {
     /// The kept-owner case's knob: every teardown after a `Rerun` or `Held` exit reads as one whose owner kept its
     /// custody, as a teardown that ran past its patience does.
     kept_owner: bool,
+    /// For each cell whose tenure named an exit with a GET in flight at the cell: that tenure, and the round at which
+    /// [`Fleet::tear_down_ended`] first held its teardown for the GET.
+    exit_waits: std::collections::BTreeMap<usize, (Tenure, u64)>,
     /// The retired-park control's knob: a retired serving tenure's parked process publishes no status.
     park_unpublished: bool,
     /// When true, [`Fleet::control_wave`] sends the apart case's restart on the first tick at which
@@ -4494,6 +4500,7 @@ impl<'c> Fleet<'c> {
             horizon: hosts::HORIZON_ROUNDS,
             witness_hold: None,
             kept_owner: false,
+            exit_waits: std::collections::BTreeMap::new(),
             park_unpublished: false,
             restart_in_sweep: false,
             held_witness: None,
@@ -5265,7 +5272,9 @@ impl<'c> Fleet<'c> {
     }
 
     /// Ends each shard's current tenure whose serving turn named a `Rerun`, a `Deposed` or a `Retire` exit, as `serve`
-    /// does ([`Fleet::tear_down`]). A tenure with a GET in flight waits for the GET's outcome. A `Stopped` exit keeps
+    /// does ([`Fleet::tear_down`]). A tenure with a GET in flight waits for the GET's outcome. Where every GET in
+    /// flight at its cell is a loss's watch GET, the tenure waits [`EXIT_GET_ROUNDS`] rounds, and each watch GET
+    /// still in flight then settles as interrupted ([`Fleet::interrupt`]). A `Stopped` exit keeps
     /// the tenure in its slot. After a `Retire` exit whose owner shut down, the process parks with the tenure's last
     /// status (`Fleet::park_retired`), which carries the flip request. After a `Rerun` exit, when the owner shut down
     /// and the shard record still names the tenure's host owner, the process's next incarnation is queued
@@ -5285,13 +5294,34 @@ impl<'c> Fleet<'c> {
         let ended: Vec<usize> = (0..self.cells.len())
             .filter(|&at| live[at].as_ref().is_some_and(awaits_teardown) && self.stepping(at))
             .collect();
+        // A wait belongs to the tenure that opened it, for as long as that tenure holds its slot under its exit.
+        self.exit_waits.retain(|at, (tenure, _)| {
+            let holds = |serving: &Serving<'_>| serving.tenure == *tenure;
+            ended.contains(at) && live[*at].as_ref().is_some_and(holds)
+        });
         for at in ended {
-            if self.flights.iter().any(|flight| flight.at == at)
-                || self.recovering == Some(at)
-                || self.rising_at(at)
-            {
+            if self.recovering == Some(at) || self.rising_at(at) {
                 continue;
             }
+            if self.flights.iter().any(|flight| flight.at == at) {
+                let tenure = live[at].as_ref().expect("the ended tenure").tenure;
+                let (_, since) = *(self.exit_waits.entry(at)).or_insert((tenure, self.round));
+                let watch = |flight: &Flight| {
+                    matches!(flight.purpose, Purpose::Neighbour | Purpose::Beside)
+                };
+                let mut here = self.flights.iter().filter(|flight| flight.at == at);
+                if !here.all(watch) || self.round < since.saturating_add(EXIT_GET_ROUNDS) {
+                    continue;
+                }
+                let (cut, kept): (Vec<Flight>, Vec<Flight>) = std::mem::take(&mut self.flights)
+                    .into_iter()
+                    .partition(|flight| flight.at == at);
+                self.flights = kept;
+                for flight in cut {
+                    self.interrupt(flight);
+                }
+            }
+            self.exit_waits.remove(&at);
             let serving = live[at].take().expect("the ended tenure");
             let rerun = (serving.duty_exit.clone())
                 .filter(|exit| matches!(exit, crate::host::Exit::Rerun(_)));
