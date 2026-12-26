@@ -44,7 +44,13 @@
   attach whose enrolled pair the record holds once the record's owner serves (`end_deferred` in `failover/zone_loop/plan.rs`), releases its census entries by their recorded rule and enrolls new standbys (`Reconciler::end_attach`,
   `release`, `reserve`, `designate`). Beside a shard record of single reach the loop keeps both: `end_attach`
   and `release` refuse `SingleReach`, so the host's live attach of that shard's active volume stays live and its
-  census entry stays listed. On this tree each of those steps takes `StandbyGate`, whose constructors compile
+  census entry stays listed. On a volume whose record names another shard than the shard record's
+  (HOLD-UNDER-NAMED-SHARD in `failover/flip.rs`) the loop ends no attach, detaches nothing and releases no
+  attach entry but the attach of the shard's own census candidate, where that host holds no pair in the record
+  and the named shard's record and census slot name it in no role, and an end of another entry that meets the
+  name behind the survey raises `Step(ForeignVolume)`; the shard's row carries the blocker `ForeignVolume`
+  where the plan gave it no other ([RB-route-ownership](RB-route-ownership.md), row `foreign-volume`). On this
+  tree each of those steps takes `StandbyGate`, whose constructors compile
   in test builds and, under the lab cfg `kestrike_lab`, in a lab build, which no shipped binary is, so the
   reconciler service runs none of them: every expectation of the loop below reads
   `TBD - BLOCKS EXECUTION` here.

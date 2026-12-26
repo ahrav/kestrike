@@ -1707,6 +1707,11 @@
      "path": "crates/kestrike/src/failover/takeover.rs",
      "symbol": "pub enum Next",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/flip.rs",
+     "symbol": "pub fn volume_state",
+     "sha256": null
     }
    ],
    "alarms": [],

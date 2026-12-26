@@ -93,7 +93,9 @@ that no live attach holds and no retained detach or force-detach event carries (
 shard whose candidates all read closed reads `Closed` with the blocker `AttachClosed` and the bound in `closed`:
 `LiveCap`, `EntryCap`, `PairCap`, `OwnEntry` or `KeyTaken` (`Closed` in `failover/standbys.rs`). A shard whose
 active volume's record admits no census reservation reads `Closed` with that blocker and no bound (`reservable`
-in `failover/reconcile.rs`).
+in `failover/reconcile.rs`). `Reconciler::reserve` refuses one record more than `reservable` does, a record that
+names another shard than the shard record's, as a `Conflict`: the plan holds that step back as a refused line,
+and the shard's row keeps its state and carries the blocker `ForeignVolume` where the plan gave it no other.
 
 The figures this runbook states for `detach_settle_us` (300 s) and `attach_stuck_us` (900 s) are the defaults.
 `owner.registrant_max` has no default: the configuration file must set it, and the pair cap is
@@ -296,12 +298,21 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       end runs while `holds.warm_up` reads true: a plan under warm-up holds no step (`plan` in
       `failover/zone_loop/plan.rs`). On this tree both ends are behind `StandbyGate`
       (`TBD - BLOCKS EXECUTION`) and no process runs them: do not wait for the end, and escalate to
-      `{escalation_owner}` with the record.
+      `{escalation_owner}` with the record. On a volume whose record names another shard than the shard
+      record's (HOLD-UNDER-NAMED-SHARD in `failover/flip.rs`) the loop ends no attach, detaches nothing and
+      releases no attach entry, but for one: the attach of the shard's own census candidate takes its end, its
+      detach and its gone mark where that host holds no pair in the record, its entry binds an instance, and
+      the named shard's record and census slot name it in no role (`Zone::exits`). `Zone::ends`,
+      `Zone::crowded` and `Zone::unwinds` plan nothing else over a survey that shows the name, and an end of
+      another entry that meets the name behind the survey raises `Step(ForeignVolume)`. Such a shard's row
+      carries the blocker `ForeignVolume` in the place of `AttachClosed`: the row `foreign-volume` of
+      [RB-route-ownership](RB-route-ownership.md) says what to read.
     - none of them is: each binds no instance, or its pair carries another key that is not spent. An attach
       with no enrolled pair that binds no instance is ended once it is in the planner's stuck set
       ([RB-host-replacement](RB-host-replacement.md) states when an entry enters it), with the instance the
       directory lists for its host bound to it. Until then no step of the shard is planned for that attach,
-      and the shard shows its `LiveCap` row alone. Only where that host holds the shard's census slot, which
+      and the shard shows its `LiveCap` row alone. On a volume whose record names another shard no entry but
+      that candidate's is ended, a stuck one included. Only where that host holds the shard's census slot, which
       is no shard that reads `LiveCap`, its attach step alarms `Binding` on every tick outside warm-up.
       Where the directory lists no entry for that host, another attach or ended entry of the record binds
       the instance it lists, or the volume's listing refuses the directory's rows (BIND-LISTED, the two
