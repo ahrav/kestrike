@@ -8,7 +8,7 @@
 //! client uploads an object of three fragments, and the script waits until the client holds the owner's
 //! receipt of every fragment and then until the client decided the upload.
 //!
-//! - `lo1-put-every-result-dropped`: the rule drops every RESULT. The client's resends run out
+//! - `lo1-put-every-result-dropped`: the rule drops every RESULT. The client's deadline passes
 //!   with no RESULT delivered, so the only outcome that states what the client knows is `Unknown`.
 //!   `Failed(_)` or `NotStarted` is the rule. The kill counts only with its premises marked: the drop
 //!   armed, the receipt of every fragment, and a RESULT the link dropped.

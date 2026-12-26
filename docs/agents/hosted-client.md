@@ -459,7 +459,7 @@ Outcome numbers and wire status numbers are two lists. Outcome 3 is `Published` 
 | 7 | `RequestPressure` | A failed put; a get refused under pressure |
 | 11 | `TooLarge` | A get whose object is above either byte limit; a put the store refused for size |
 | 16 | `IntegrityError` | A failed get that ends with the integrity status; its caller refills it as for a miss |
-| 17, 18 | `TimedOut`, `Cancelled` | 17: a get the owner ended at its own longest wait. Both: the statuses a settled give-up of a put can carry, which is stated ahead of its code |
+| 17, 18 | `TimedOut`, `Cancelled` | 17: a get the owner ended at its own longest wait, and a put the runtime gave up, which the owner ended on the runtime's PUT CANCEL. 18: the status of a caller's PUT CANCEL, whose answer a hosted cancel discards |
 | 19 | `OwnerUnavailable` | A get whose retry ladder ran out unanswered |
 | 20 | `SessionMismatch` | A get whose session ended |
 | 22 | `CounterExhausted` | The owner's status for a retired wire identity |
@@ -488,7 +488,7 @@ Outcome numbers and wire status numbers are two lists. Outcome 3 is `Published` 
 - Where present, `attempted_us <= admitted_us <= decided_us <= end_us`. `intended_us` stands in no order.
 - A terminal is written once, under the lock, by whoever comes first, and it stays: the polling thread at the end of the deciding turn; the polling thread at the start of a turn, for a request still queued at or past its deadline, which ends unsent, as `Expired` or, for a put, as `NotStarted`; a `wait` or a `take` at or after the deadline; the stop. The last three stamp both instants with one clock read of their own. A later engine result is dropped and, where a reply of the owner decided it, counted in `late_results`.
 - "Where present, `admitted_us` is the time the client's engine admitted the request: not its first send, not the owner's admission and not the start of device work. Absent means unknown, never that there was none." It is absent where the terminal came ahead of the polling thread's publication of the admission, and also where the engine never admitted the request.
-- A request still in its entry at its deadline never starts. A put the owner settled is decided in the turn that reads the owner's result; an `Unknown` put in the local turn that finds its retries spent or its session ended.
+- A request still in its entry at its deadline never starts. A put the owner settled is decided in the turn that reads the owner's result; an `Unknown` put in the local turn that finds the resends of its PUT CANCEL spent, reads the owner's answer that it cannot tell, or finds its session ended.
 
 ### Buffers and copies
 
@@ -591,9 +591,15 @@ So the two orders can read differently at one deadline, for a put the engine nev
 
 "`NotStarted` says not published. It can arrive at or after your deadline and says nothing of room now. Writing again is a fresh decision of the service, with its own deadline." "`NotStarted` means no frame was offered to a send call. A missing `admitted_us` does not prove that."
 
-In this engine, an upload that has offered a frame can spend its retries and report `Unknown` without asking the owner for settlement.
+**A put the runtime gives up.** When the upload's retry budget runs out with no reply, the engine stops resending BEGIN, PREPARE and DATA. What it does next turns on what the owner can do with what the client sent.
 
-**Stated ahead of its code.** A later change of the engine seeks settlement of that same put within the caller's deadline, before it reports `Unknown`. It starts no fresh write to settle the old one, and no fixed round-trip bound holds for settlement. With that change, if settlement runs out unanswered before the deadline, the put ends `Unknown` in that turn, not `Failed` or `NotStarted`. If a timely reply confirms that the runtime's PUT CANCEL ended the live put, `Failed` carries the owner's status and endpoint. PUT CANCEL allows `TimedOut` (17) or `Cancelled` (18); there the status describes the runtime's give-up, not a cancel by the caller. The engine's settlement does not discard the caller's ticket. None of this is the behaviour of the engine this runtime turns.
+- A put of which no frame reached a send call ends `NotStarted`.
+- The owner can still publish a nonempty put whose fragments all reached send calls, and an empty prepared put. The engine keeps such a put open in its session and sends no PUT CANCEL. A late matching PUT RESULT or PUT ERROR still settles it where the engine reads it before the caller's deadline. A put that still awaits that reply at its deadline ends `Expired`.
+- The owner cannot publish a put whose BEGIN went unanswered, or one with a fragment no send call reached. The engine seeks settlement of that put once, in the same session: it sends only PUT CANCEL, a header-only frame, at the upload's retry interval and within its resend limit. It starts no fresh write to settle the old one, and no fixed round-trip bound holds for settlement. Where a timely reply confirms that this PUT CANCEL ended the live put, the put ends `Failed` with status 17 (`TimedOut`) and the owner's endpoint. That wire status marks the runtime's give-up; a caller's PUT CANCEL carries 18 (`Cancelled`). Where the owner answers that it holds no evidence of the put, or no reply comes before the CANCEL's own resends run out, the put ends `Unknown` in that turn, not `Failed` or `NotStarted`. Where the caller's deadline comes first, the put ends `Expired`.
+
+The runtime sends a PUT CANCEL for a put only before it reports that put's outcome, never after it. The engine's settlement does not discard the caller's ticket. A service's deadline bounds the retries and the wait for settlement, not how long the owner may hold the put.
+
+The test for the wait reads the engine's count of the put's fragments that a send call took. A transport that reports a datagram it sent as left unsent makes that count run low, and the engine then sends a PUT CANCEL for a put the owner could have published.
 
 ### A put that ends `Failed`
 
@@ -620,7 +626,7 @@ In this engine, an upload that has offered a frame can spend its retries and rep
 
 > The owner may still hold this attempt. A fresh put can fail on the peer's share or on the key; it is not a query of the first put.
 
-- When the upload retry budget is shorter than a placement or priming wait, a put can end `Unknown` with a live owner. This can happen on a lossless link. `Unknown` does not prove that the owner is dead. `Expired` on a put says nothing of what its owner settled.
+- When the upload retry budget is shorter than a placement or priming wait, the runtime gives the put up while its owner works. This can happen on a lossless link. The put ends `Failed` with status 17 where the owner confirms the runtime's PUT CANCEL, which frees the peer's share and the key for a fresh put, and `Unknown` where no reply settles it. `Unknown` does not prove that the owner is dead. `Expired` on a put says nothing of what its owner settled.
 - A nonempty put can end `Unknown` even if the client never sent all the fragments the owner needs to publish it. A prepared empty put can publish without DATA.
 - `Unknown` carries no status or endpoint, even when the owner answers that it has no evidence of the outcome.
 - Do not read `Unknown` as permission to retry blindly. The service orders a fresh put with the key's other writers. A get completion carries no cache version, so a get does not tell which write it read.

@@ -20,7 +20,7 @@
 //!   `Published` with a RESULT that crossed the link and that the client accepted. `Published` without
 //!   one fails UNBACKED, the rule of `histories/receipts.rs`. `NotStarted` and `Failed`, after the
 //!   owner's receipt of every fragment, and `Unknown` after an accepted RESULT fail UNPUBLISHED.
-//!   `Unknown` with no RESULT accepted ends the run unsuccessful: an upload whose resends run out
+//!   `Unknown` with no RESULT accepted ends the run unsuccessful: an upload whose deadline passes
 //!   before its RESULT arrives ends that way with the write released in time.
 //! - `lr1-put-late-as-published` and `lr1-put-late-as-no-effect`: controls over the steps of
 //!   `lr1-put-result-late` that judge the timed-out upload as `Published` and as `NotStarted`.

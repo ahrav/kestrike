@@ -6,8 +6,8 @@
 //! Both histories run one upload of version B under key 1 from the uploading client of the single-owner world.
 //!
 //! - `ru1-put-result-after-unknown`: a link rule delays every PUT RESULT toward the client by
-//!   the request's wait and half the owner's retention, behind the upload's deadline, so the client's
-//!   PREPARE resends run out and the upload ends `Unknown` while its
+//!   the request's wait and half the owner's retention, behind the upload's deadline, so the
+//!   deadline ends the upload `Unknown` while its
 //!   RESULT is in flight. The history marks that, records how many RESULT frames the client's uploads had
 //!   accepted, and waits until that count rose or the owner's retention of the result passed. The count
 //!   rising is a premise: a run in which the delayed RESULT never reached the client ends unsuccessful under

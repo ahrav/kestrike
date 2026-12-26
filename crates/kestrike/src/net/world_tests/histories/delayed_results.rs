@@ -1,4 +1,4 @@
-//! A RESULT delayed past the client's resends resolves an abandoned Unknown upload Published while the
+//! A RESULT delayed past the upload's deadline resolves an abandoned Unknown upload Published while the
 //! client still holds the request; with every RESULT dropped the upload stays Unknown past the owner's
 //! retention.
 //!
@@ -7,7 +7,8 @@
 //!
 //! The histories run one upload of the long object in the single-owner world. The client supplies every
 //! fragment and the owner acknowledges them all, so the owner publishes the object and answers with PUT RESULT
-//! frames. The client's PREPARE resends run out and the upload ends `Unknown`. The history then abandons the
+//! frames. The client's PREPARE resends run out, the upload waits for its RESULT with nothing more sent, and
+//! its deadline ends it `Unknown`. The history then abandons the
 //! upload and leaves it unretired, which is a premise, and records the count of RESULT frames the client's
 //! uploads accepted. The histories differ in what the link does with the RESULT frames toward the client.
 //!

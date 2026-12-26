@@ -2041,8 +2041,8 @@ const I3_PUT_ACK_RESULT_JUDGED_REGRESSED: [Step; 9] = replaced(
 /// owner's settles it, and is `Published` only once a PUT RESULT reaches
 /// the client. The link delays every PUT RESULT toward the client
 /// by the request's wait and half the owner's retention, behind the
-/// upload's deadline, so the one-fragment upload ends `Unknown` when
-/// its resends run out, with no RESULT accepted. The history then waits
+/// upload's deadline, so the one-fragment upload ends `Unknown` at
+/// its deadline, with no RESULT accepted. The history then waits
 /// for the first of three ends: the upload's outcome is no longer
 /// `Unknown`, a RESULT is accepted, or the owner's retention of the result
 /// has passed. `i3-put-late` waits for the RESULT or the retention alone;
@@ -2054,8 +2054,8 @@ const I3_PUT_ACK_RESULT_JUDGED_REGRESSED: [Step; 9] = replaced(
 ///
 /// The property is the one the `net::upload` module documentation states:
 /// PUT RESULT is the only reply that publishes, and a PUT RESULT or PUT
-/// ERROR in the same session still settles an upload its deadline or
-/// resends ended `Unknown`. The history judges it through the rule "an
+/// ERROR in the same session still settles an upload that ended
+/// `Unknown`. The history judges it through the rule "an
 /// upload resolved its unknown outcome before its RESULT was received",
 /// which `i3-put-late` also raises.
 const I3_PUT_UNTIL_RESULT: [Step; 8] = [
