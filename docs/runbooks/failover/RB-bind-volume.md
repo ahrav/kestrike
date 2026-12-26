@@ -2504,6 +2504,10 @@ What the read does not see:
   line. A line of a lab build of `kestrike-owner` that ends
   `the process keeps its custody until the host is contained` is a custody notice as well: that program's
   `run` writes it, once, as it parks, by a park of its own and not through the storage side's `hold`.
+  The soak's line of its park's act,
+  `kestrike-soak: remedy: this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, and escalate with these lines`,
+  is a custody notice as well: the soak leaves it for its park, which writes it ahead of the park's own
+  notice, and a stream can take it and refuse the notice behind it.
   A thread that parks through `hold` (`storage/device/spdk/connect.rs`) attempts its notice at once, and
   again one period of 60 seconds behind the return of each attempt, a refused one among them, for as long as
   its process lives. A write that never returns holds the thread at that attempt, and the thread keeps the

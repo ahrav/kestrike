@@ -4500,6 +4500,11 @@
    "region": [{"written": true}],
    "count": {"\"kestrike-owner: run: {why}{panicked}; the process keeps its custody until the host is contained\"": 1}},
   {"case": "the_committed_bind_runbook_quotes_the_custody_notice_as_the_park_s_source_writes_it",
+   "document": "crates/kestrike/src/soak/bound.rs",
+   "region": [{"written": true}],
+   "count": {"const PARK_ACT: &str = \"this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, and escalate with these lines\";": 1,
+             "kestrike-soak: remedy: {PARK_ACT}\"": 2}},
+  {"case": "the_committed_bind_runbook_quotes_the_custody_notice_as_the_park_s_source_writes_it",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"flat": true}, {"after": "## What has been run"}, {"before": "### Step 1:"}],
    "in": ["That a park of the storage side attempts its notice again 60 seconds behind the return of each attempt, a refused one among them, is the code of `hold`, which one scripted case holds over a stream that refuses its first write, with no real wait: no case waits a period, and none reads a later attempt on a process's own error stream."]},
@@ -4512,5 +4517,6 @@
           "`kestrike: the refused attach kept the controller attached; custody stays held until the host is contained`,",
           "and a line that a failed write cut short behind their opening words, `kestrike: the refused attach kept the controller attached`, is a custody notice as well, read as the third line.",
           "A line of a lab build of `kestrike-owner` that ends `the process keeps its custody until the host is contained` is a custody notice as well: that program's `run` writes it, once, as it parks, by a park of its own and not through the storage side's `hold`.",
+          "The soak's line of its park's act, `kestrike-soak: remedy: this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, and escalate with these lines`, is a custody notice as well: the soak leaves it for its park, which writes it ahead of the park's own notice, and a stream can take it and refuse the notice behind it.",
           "A thread that parks through `hold` (`storage/device/spdk/connect.rs`) attempts its notice at once, and again one period of 60 seconds behind the return of each attempt, a refused one among them, for as long as its process lives."]}
 ]}
