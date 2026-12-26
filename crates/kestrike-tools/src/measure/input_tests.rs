@@ -23,10 +23,41 @@ fn a_source_two_bytes_past_its_reported_length_is_refused_inside_the_reservation
         assert_eq!(bytes_asked, 0, "a source of {length} bytes");
         let bytes = reserved(length).expect("reserved");
         let shrunk = filled(&source[..length - 1], bytes, reported);
-        assert_eq!(shrunk.expect("the source reads").len(), length - 1);
+        let refused = shrunk.expect_err("the source shrank").to_string();
+        assert_eq!(
+            refused,
+            "the file yields fewer bytes than the length it reported"
+        );
     }
     assert!(refusals[0] < 1024, "{refusals:?}");
     assert_eq!(refusals, [refusals[0]; 3]);
+}
+
+#[test]
+fn a_file_cut_between_its_status_and_its_read_is_refused() {
+    use std::io::{Seek, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_TMPFILE)
+        .open(std::env::temp_dir())
+        .expect("a file with no name");
+    file.write_all(&[7; 4096]).expect("written");
+    file.rewind().expect("rewound");
+    let reported = file.metadata().expect("the status").len();
+    assert_eq!(reported, 4096);
+    file.set_len(1024).expect("cut");
+    let cut = filled(&file, reserved(4096).expect("reserved"), reported);
+    let refused = cut.expect_err("the file was cut").to_string();
+    assert_eq!(
+        refused,
+        "the file yields fewer bytes than the length it reported"
+    );
+    file.set_len(4096).expect("extended");
+    file.rewind().expect("rewound");
+    let whole = filled(&file, reserved(4096).expect("reserved"), reported);
+    assert_eq!(whole.expect("the file reads").len(), 4096);
 }
 
 #[test]
