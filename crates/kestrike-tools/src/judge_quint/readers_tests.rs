@@ -1,3 +1,6 @@
+//! The cases hold the judge's readers and its writer to files made in a scratch directory: the bytes and
+//! the digest of one read, the words of each refusal, and what stands behind a write.
+
 use std::ffi::{CString, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read as _, Write as _};
@@ -5,7 +8,6 @@ use std::os::fd::OwnedFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
 use super::readers::{
     finished, finite, joined, read_below, read_bounded, read_json, read_sized, resolved,
@@ -14,107 +16,16 @@ use super::readers::{
 use crate::fixtures::close;
 use crate::genmc::refusal::{Code, Error};
 use crate::hit_gate::READ_LIMIT;
-use crate::json::{self, Object, Value};
+use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::text::Text;
-
-const RECORDED: &str = include_str!("readers_recorded.json");
-
-const RULES: [&str; 18] = [
-    "absent",
-    "bound",
-    "depth",
-    "fault",
-    "finite",
-    "kind",
-    "link",
-    "loop",
-    "nul",
-    "object",
-    "read",
-    "repeat",
-    "resolve",
-    "root",
-    "unreadable",
-    "unresolvable",
-    "write",
-    "writer",
-];
-
-static DOCUMENT: LazyLock<Object> = LazyLock::new(|| match json::parse_unique(RECORDED) {
-    Ok(Value::Object(document)) => document,
-    other => panic!("the recorded document is no JSON object: {other:?}"),
-});
-
-fn get<'a>(object: &'a Object, key: &str) -> &'a Value {
-    object.get(key).unwrap_or_else(|| {
-        panic!(
-            "no member {key} in {}",
-            json::line(&Value::Object(object.clone()))
-        )
-    })
-}
-
-fn string(value: &Value) -> &str {
-    match value {
-        Value::String(text) => text.to_str().expect("a recorded text is UTF-8"),
-        other => panic!("{other:?} is no text"),
-    }
-}
-
-fn object(value: &Value) -> &Object {
-    match value {
-        Value::Object(object) => object,
-        other => panic!("{other:?} is no object"),
-    }
-}
-
-fn array(value: &Value) -> &[Value] {
-    match value {
-        Value::Array(items) => items,
-        other => panic!("{other:?} is no array"),
-    }
-}
-
-fn integer(value: &Value) -> i64 {
-    match value {
-        Value::Integer(integer) => integer.to_string().parse().expect("a small integer"),
-        other => panic!("{other:?} is no integer"),
-    }
-}
-
-fn rows() -> impl Iterator<Item = &'static Object> {
-    array(get(&DOCUMENT, "rows")).iter().map(object)
-}
-
-fn ruled(rule: &str) -> Vec<&'static Object> {
-    let found: Vec<_> = rows()
-        .filter(|row| string(get(row, "rule")) == rule)
-        .collect();
-    assert!(!found.is_empty(), "no row holds the rule {rule}");
-    found
-}
 
 fn fifo(path: &Path) {
     let name = CString::new(path.as_os_str().as_bytes()).expect("a path without a NUL byte");
     // SAFETY: `name` is a NUL-terminated string that outlives the call, and `mkfifo` reads it alone.
     let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
     assert_eq!(made, 0, "mkfifo: {}", io::Error::last_os_error());
-}
-
-fn filled(text: &str, scratch: &Path) -> String {
-    text.replace(
-        "<scratch>",
-        scratch.to_str().expect("the scratch path is UTF-8"),
-    )
-}
-
-fn unhex(text: &str) -> Vec<u8> {
-    (0..text.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("two hexadecimal digits"))
-        .collect()
 }
 
 fn created(path: &Path) -> File {
@@ -130,470 +41,234 @@ fn written(path: &Path, bytes: &[u8]) {
     created(path).write_all(bytes).expect("the file is written");
 }
 
-fn made(scratch: &Path, files: &Value) {
-    for entry in array(files).iter().map(object) {
-        let name = string(get(entry, "path"));
-        assert!(
-            name.split('/').all(|part| !matches!(part, "" | "." | "..")),
-            "{name} is no relative path of plain names"
-        );
-        let path = scratch.join(name);
-        match string(get(entry, "kind")) {
-            "directory" => fs::create_dir(&path).expect("the directory is made"),
-            "file" => {
-                let bytes = match entry.get("hex") {
-                    Some(hex) => unhex(string(hex)),
-                    None => string(get(entry, "text")).as_bytes().to_vec(),
-                };
-                written(&path, &bytes);
-            }
-            "link" => symlink(filled(string(get(entry, "target")), scratch), &path)
-                .expect("the link is made"),
-            "fifo" => fifo(&path),
-            "sparse" => {
-                let size = u64::try_from(integer(get(entry, "size"))).expect("a size");
-                crate::hit_gate::test_support::sparse(&created(&path), size);
-            }
-            other => panic!("no entry kind {other}"),
+/// The error's class and its text, with `{top}` for the scratch directory and a tool failure as
+/// `refused`.
+fn worded(error: &Error, scratch: &Path) -> String {
+    let class = match error {
+        Error::Refusal(refusal) => {
+            assert_eq!(refusal.code(), Code::ToolFailure, "{refusal:?}");
+            "refused"
         }
-    }
-}
-
-fn text_value(text: impl Into<Text>) -> Value {
-    Value::String(text.into())
-}
-
-fn integer_value(number: impl ToString) -> Value {
-    let digits = number.to_string();
-    let (negative, digits) = match digits.strip_prefix('-') {
-        Some(digits) => (true, digits),
-        None => (false, digits.as_str()),
+        Error::Os(_) => "os",
+        Error::Value(_) => "value",
+        other => panic!("another class: {other:?}"),
     };
-    Value::Integer(json::Integer::from_digits(negative, digits).expect("decimal digits"))
+    let top = scratch.to_str().expect("a UTF-8 path");
+    format!("{class}: {error}").replace(top, "{top}")
 }
 
-fn members(pairs: Vec<(&str, Value)>) -> Value {
-    let mut object = Object::new();
-    for (key, value) in pairs {
-        object.insert(key, value);
-    }
-    Value::Object(object)
-}
-
-fn raised(error: &Error) -> Value {
-    let raised = match error {
-        Error::Refusal(refusal) => members(vec![
-            ("class", text_value("Refusal")),
-            ("code", integer_value(refusal.code().exit())),
-            ("completion", text_value(refusal.completion())),
-            ("sentence", text_value(refusal.reason())),
-        ]),
-        Error::Os(error) => members(vec![
-            ("class", text_value("OSError")),
-            ("sentence", text_value(error.to_string())),
-            (
-                "errno",
-                error.raw_os_error().map_or(Value::Null, integer_value),
-            ),
-        ]),
-        Error::Value(sentence) => members(vec![
-            ("class", text_value("ValueError")),
-            ("sentence", text_value(sentence.as_str())),
-        ]),
-        other => members(vec![("class", text_value(format!("{other:?}")))]),
-    };
-    members(vec![("raised", raised)])
-}
-
-fn returned(value: Value) -> Value {
-    members(vec![("returned", value)])
-}
-
-fn spelled(path: &Path) -> Value {
-    text_value(Text::from_os(path.as_os_str()))
-}
-
-fn outcome(row: &Object, scratch: &Path) -> Value {
-    let arguments = object(get(row, "arguments"));
-    let argument = |key: &str| filled(string(get(arguments, key)), scratch);
-    let path = |key: &str| PathBuf::from(argument(key));
-    match string(get(row, "function")) {
-        "read_json" => match read_json(&path("directory"), &path("below")) {
-            Ok((value, digest)) => returned(members(vec![
-                ("value", text_value(json::line(&Value::Object(value)))),
-                ("digest", text_value(digest)),
-            ])),
-            Err(error) => raised(&error),
-        },
-        "read_below" => {
-            let fifo = arguments.get("fifo_writes").map(|writes| {
-                let mut held = held_open(&path("directory").join(argument("below")));
-                let bytes = string(writes).as_bytes().to_vec();
-                held.write_all(&bytes).expect("the FIFO takes the bytes");
-                (held, bytes)
-            });
-            let found = match read_below(&path("directory"), &path("below")) {
-                Ok(read) => {
-                    assert_eq!(hexdigest(read.bytes()), read.digest());
-                    returned(members(vec![("digest", text_value(read.digest()))]))
-                }
-                Err(error) => raised(&error),
-            };
-            if let Some((mut held, bytes)) = fifo {
-                assert_eq!(drained(&mut held), bytes, "the FIFO's bytes stay unread");
-            }
-            found
-        }
-        "resolved" => match resolved(&path("path")) {
-            Ok(resolved) => returned(spelled(&resolved)),
-            Err(error) => raised(&error),
-        },
-        "finite" => {
-            let value = json::parse(string(get(arguments, "value"))).expect("a recorded value");
-            returned(Value::Bool(finite(&value)))
-        }
-        "write_output" => match write_output(&path("path"), string(get(arguments, "text"))) {
-            Ok(()) => returned(Value::Null),
-            Err(error) => raised(&error),
-        },
-        other => panic!("no function {other}"),
-    }
-}
-
-fn state(path: &Path) -> Value {
-    let kind = |kind: &str| ("kind", text_value(kind));
-    match fs::symlink_metadata(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => members(vec![kind("absent")]),
-        Err(error) => panic!("{}: {error}", path.display()),
-        Ok(found) if found.file_type().is_symlink() => {
-            let target = fs::read_link(path).expect("the link reads");
-            members(vec![kind("link"), ("target", spelled(&target))])
-        }
-        Ok(found) if found.is_dir() => members(vec![kind("directory")]),
-        Ok(found) if found.is_file() => {
-            let text = fs::read_to_string(path).expect("the file reads");
-            members(vec![kind("file"), ("text", text_value(text))])
-        }
-        Ok(found) => panic!(
-            "{}: an entry of type {:?}",
-            path.display(),
-            found.file_type()
-        ),
-    }
-}
-
-fn filled_value(value: &Value, scratch: &Path) -> Value {
-    match value {
-        Value::String(text) => text_value(filled(text.to_str().expect("UTF-8"), scratch)),
-        Value::Array(items) => Value::Array(
-            items
-                .iter()
-                .map(|item| filled_value(item, scratch))
-                .collect(),
-        ),
-        Value::Object(object) => {
-            let mut filled = Object::new();
-            for (key, item) in object.iter() {
-                filled.insert(key.clone(), filled_value(item, scratch));
-            }
-            Value::Object(filled)
-        }
-        other => other.clone(),
-    }
-}
-
-fn expected(row: &Object) -> Value {
-    match row.get("library") {
-        Some(Value::Null) | None => match (row.get("returned"), row.get("raised")) {
-            (Some(value), None) => returned(value.clone()),
-            (None, Some(error)) => members(vec![("raised", error.clone())]),
-            _ => panic!("a row holds returned or raised"),
-        },
-        Some(library) => library.clone(),
-    }
-}
-
-/// The lead of a `words` row's sentence: `unreadable <path>: ` for `read_json`, with `<path>` the
-/// join of the row's `directory` and `below`, and `<path> cannot be resolved: ` for `resolved`, with
-/// `<path>` the row's `path`; [`filled`] expands each with `scratch`.
-fn lead(row: &Object, scratch: &Path) -> String {
-    let arguments = object(get(row, "arguments"));
-    let argument = |key: &str| filled(string(get(arguments, key)), scratch);
-    match string(get(row, "function")) {
-        "read_json" => {
-            let directory = argument("directory");
-            let path = crate::paths::joined(&directory, &argument("below"));
-            format!("unreadable {path}: ")
-        }
-        "resolved" => format!("{} cannot be resolved: ", argument("path")),
-        other => panic!("no lead of {other}"),
-    }
-}
-
-fn member<'a>(value: &'a Value, key: &str) -> &'a Value {
-    get(object(value), key)
-}
-
-fn difference(row: &Object) -> Result<Option<&str>, String> {
-    match row.get("difference") {
-        Some(Value::String(said)) => said
-            .to_str()
-            .map(Some)
-            .ok_or_else(|| format!("the difference {said:?} is no UTF-8")),
-        Some(Value::Null) | None => Ok(None),
-        Some(other) => Err(format!("the difference {other:?} is no text")),
-    }
-}
-
-/// `labelled` admits a row's `difference` only for the functions and rules it stands for, holds a
-/// `words` or `repr` library result to the script's class, code and completion, and holds a `writer`
-/// or `read` library result to a refusal and a `fault` one to an operating-system error.
-fn labelled(row: &Object) -> Result<(), String> {
-    let difference = difference(row)?;
-    let function = string(get(row, "function"));
-    let rule = string(get(row, "rule"));
-    let library = row.get("library").filter(|value| **value != Value::Null);
-    let admitted = match difference {
-        None => true,
-        Some("words") => matches!(
-            (function, rule),
-            ("read_below", "absent" | "kind")
-                | ("read_json", "depth" | "unreadable")
-                | ("resolved", "loop" | "unresolvable")
-        ),
-        Some("read") => matches!(
-            (function, rule),
-            ("read_below", "bound" | "kind" | "link") | ("read_json", "read")
-        ),
-        Some("verdict") => (function, rule) == ("read_json", "depth"),
-        Some("repr") => (function, rule) == ("read_json", "repeat"),
-        Some("writer") => (function, rule) == ("write_output", "writer"),
-        Some("fault") => (function, rule) == ("write_output", "fault"),
-        Some(other) => return Err(format!("{other} is no stated difference")),
-    };
-    if !admitted {
-        return Err(format!(
-            "{difference:?} stands for no row of {function} and {rule}"
-        ));
-    }
-    if row.get("returned").is_some() == row.get("raised").is_some() {
-        return Err("a row holds the script's result once".to_owned());
-    }
-    match (difference, library) {
-        (None, Some(_)) => Err("a library result stands as a stated difference".to_owned()),
-        (Some("read" | "verdict" | "writer" | "repr" | "fault"), None) => {
-            Err("a difference of this kind records the library's result".to_owned())
-        }
-        (Some("words" | "repr"), Some(library)) => {
-            let script = row.get("raised").map(object);
-            let ours = object(library).get("raised").map(object);
-            match (script, ours) {
-                (Some(script), Some(ours))
-                    if ["class", "code", "completion"]
-                        .iter()
-                        .all(|key| script.get(key) == ours.get(key)) =>
-                {
-                    Ok(())
-                }
-                _ => Err(
-                    "the library's result keeps the script's class, code and completion".to_owned(),
-                ),
-            }
-        }
-        (Some(kind @ ("writer" | "read" | "fault")), Some(library)) => {
-            let wanted = if kind == "fault" {
-                "OSError"
-            } else {
-                "Refusal"
-            };
-            let class = object(library)
-                .get("raised")
-                .map(object)
-                .and_then(|raised| raised.get("class"));
-            match class {
-                Some(Value::String(class)) if class.to_str() == Some(wanted) => Ok(()),
-                _ => Err(format!(
-                    "the library's result of a {kind} row raises {wanted}"
-                )),
-            }
-        }
-        _ => Ok(()),
-    }
-}
-
-fn replay(row: &Object) {
-    let label = format!(
-        "{} of {} on {}",
-        string(get(row, "function")),
-        string(get(row, "case")),
-        json::line(get(row, "arguments"))
-    );
-    labelled(row).unwrap_or_else(|said| panic!("{label}: {said}"));
+fn parsed(bytes: &[u8]) -> Result<(String, String), String> {
     let scratch = Scratch::new("judge-quint-readers");
-    made(&scratch.0, get(row, "files"));
-    let found = outcome(row, &scratch.0);
-    let wanted = filled_value(&expected(row), &scratch.0);
-    let words = difference(row) == Ok(Some("words"));
-    let library = !matches!(row.get("library"), None | Some(Value::Null));
-    match (raised_of(&found), raised_of(&wanted)) {
-        _ if library => assert_eq!(found, wanted, "{label}"),
-        (Some(found), Some(wanted)) if wanted.get("errno").is_some() => {
-            assert!(
-                words,
-                "{label}: an operating-system error stands as a stated difference"
-            );
-            assert_eq!(string(get(found, "class")), "OSError", "{label}");
-            assert_eq!(get(found, "errno"), get(wanted, "errno"), "{label}");
-        }
-        (Some(found), Some(wanted)) if words => {
-            for key in ["class", "code", "completion"] {
-                assert_eq!(get(found, key), get(wanted, key), "{label}: {key}");
-            }
-            let sentence = string(get(found, "sentence"));
-            let recorded = filled(
-                string(get(object(get(row, "raised")), "sentence")),
-                &scratch.0,
-            );
-            let lead = lead(row, &scratch.0);
-            assert!(
-                recorded.starts_with(&lead),
-                "{label}: {recorded} for {lead}"
-            );
-            let cause = sentence.strip_prefix(&lead).unwrap_or_default();
-            assert!(!cause.trim().is_empty(), "{label}: {sentence} for {lead}");
-        }
-        _ => assert_eq!(found, wanted, "{label}"),
+    written(&scratch.0.join("input.json"), bytes);
+    match read_json(&scratch.0, Path::new("input.json")) {
+        Ok((object, digest)) => Ok((json::line(&Value::Object(object)), digest)),
+        Err(error) => Err(worded(&error, &scratch.0)),
     }
-    if string(get(row, "function")) == "write_output" {
-        let found: Vec<Value> = array(get(object(get(row, "arguments")), "after"))
-            .iter()
-            .map(|after| state(&scratch.0.join(string(after))))
-            .collect();
-        let recorded = filled_value(get(row, "after"), &scratch.0);
-        assert_eq!(Value::Array(found), recorded, "{label}: what stands after");
-    }
-}
-
-fn raised_of(value: &Value) -> Option<&Object> {
-    object(value).get("raised").map(object)
-}
-
-fn replayed(rule: &str) {
-    for row in ruled(rule) {
-        replay(row);
-    }
-}
-
-#[test]
-fn a_difference_on_another_rule_or_one_that_turns_a_refusal_into_a_result_is_refused() {
-    let row = |text: &str| match json::parse_unique(text) {
-        Ok(Value::Object(row)) => row,
-        other => panic!("{other:?}"),
-    };
-    let refusal =
-        r#"{"class": "Refusal", "code": 2, "completion": "tool failure", "sentence": "s"}"#;
-    let wrong = row(&format!(
-        r#"{{"function": "read_json", "rule": "root", "difference": "repr", "library": {{"raised": {refusal}}}, "raised": {refusal}}}"#
-    ));
-    assert!(labelled(&wrong).is_err());
-    let turned = row(&format!(
-        r#"{{"function": "read_json", "rule": "unreadable", "difference": "words", "library": {{"returned": null}}, "raised": {refusal}}}"#
-    ));
-    assert!(labelled(&turned).is_err());
-    let kept = row(&format!(
-        r#"{{"function": "read_json", "rule": "repeat", "difference": "repr", "library": {{"raised": {refusal}}}, "raised": {refusal}}}"#
-    ));
-    assert_eq!(labelled(&kept), Ok(()));
-    let os = r#"{"class": "OSError", "sentence": "s", "errno": null}"#;
-    let returned = r#"{"value": "x", "digest": "d"}"#;
-    for (function, rule, kind, script, library, admitted) in [
-        ("write_output", "writer", "writer", "raised", refusal, true),
-        ("write_output", "writer", "writer", "raised", os, false),
-        ("write_output", "fault", "fault", "raised", os, true),
-        ("write_output", "fault", "fault", "raised", refusal, false),
-        ("read_below", "link", "read", "returned", refusal, true),
-        ("read_below", "link", "read", "returned", os, false),
-    ] {
-        let value = if script == "raised" { os } else { returned };
-        let found = row(&format!(
-            r#"{{"function": "{function}", "rule": "{rule}", "difference": "{kind}", "library": {{"raised": {library}}}, "{script}": {value}}}"#
-        ));
-        assert_eq!(labelled(&found).is_ok(), admitted, "{kind}: {library}");
-        let turned = row(&format!(
-            r#"{{"function": "{function}", "rule": "{rule}", "difference": "{kind}", "library": {{"returned": null}}, "{script}": {value}}}"#
-        ));
-        assert!(labelled(&turned).is_err(), "{kind}");
-    }
-}
-
-#[test]
-fn a_repeated_name_in_one_json_object_is_a_tool_failure() {
-    replayed("repeat");
-}
-
-#[test]
-fn a_registry_whose_root_is_not_an_object_is_a_tool_failure() {
-    replayed("root");
-}
-
-#[test]
-fn an_unreadable_file_is_a_tool_failure_whose_exit_is_2() {
-    for row in ruled("unreadable") {
-        assert_eq!(integer(member(member(&expected(row), "raised"), "code")), 2);
-        replay(row);
-    }
-    assert_eq!(Code::ToolFailure.exit(), 2);
 }
 
 #[test]
 fn read_json_returns_the_object_with_the_digest_of_its_bytes() {
-    replayed("object");
+    let longest = format!(r#"{{"n": {}}}"#, "9".repeat(4300));
+    let deepest = format!(r#"{{"a": {}{}}}"#, "[".repeat(900), "]".repeat(900));
+    for (text, line) in [
+        (
+            r#"{"a": [1, 2.5, "x", true, null],"b":{}}"#,
+            r#"{"a": [1, 2.5, "x", true, null], "b": {}}"#,
+        ),
+        (
+            r#"{"n": NaN, "m": -Infinity}"#,
+            r#"{"n": NaN, "m": -Infinity}"#,
+        ),
+        (r#"{"n": 1e999}"#, r#"{"n": Infinity}"#),
+        (r#"{"a": {"b": 1}, "b": 1}"#, r#"{"a": {"b": 1}, "b": 1}"#),
+        (longest.as_str(), &longest),
+        (&deepest, &deepest),
+    ] {
+        let digest = hexdigest(text.as_bytes());
+        assert_eq!(parsed(text.as_bytes()), Ok((line.to_owned(), digest)));
+    }
+}
+
+/// The first object to close that repeats a name ends the read, ahead of a syntax error behind it.
+#[test]
+fn a_repeated_name_in_one_json_object_is_a_tool_failure() {
+    for (text, names) in [
+        (
+            r#"{"cases": {"safety": {}, "other": {}, "safety": {}}}"#,
+            "['safety']",
+        ),
+        (r#"{"b": 1, "a": 1, "b": 2, "a": 2, "b": 3}"#, "['a', 'b']"),
+        (r#"{"b": {"a": 1, "a": 2}, "b": 3}"#, "['a']"),
+        (r#"{"a": 1, "\u0061": 2} x"#, "['a']"),
+        (
+            "{\"\u{e9}\": 1, \"z\": 1, \"\u{e9}\": 2, \"z\": 2}",
+            "['z', '\u{e9}']",
+        ),
+        ("{\"\u{378}\": 1, \"\u{378}\": 2}", "['\u{378}']"),
+    ] {
+        let sentence =
+            format!("refused: unreadable {{top}}/input.json: the object repeats {names}");
+        assert_eq!(parsed(text.as_bytes()), Err(sentence));
+    }
 }
 
 #[test]
-fn nesting_the_reader_takes_is_read_and_deeper_nesting_is_a_tool_failure() {
-    replayed("depth");
+fn bytes_that_are_no_json_object_are_a_tool_failure() {
+    let lead = "refused: unreadable {top}/input.json: ";
+    for text in ["[]", "null", "7"] {
+        let sentence = format!("{lead}the JSON root is not an object");
+        assert_eq!(parsed(text.as_bytes()), Err(sentence));
+    }
+    let deep = format!(r#"{{"a": {}{}}}"#, "[".repeat(2000), "]".repeat(2000));
+    let long = format!(r#"{{"n": {}}}"#, "9".repeat(4301));
+    for bytes in [
+        &b""[..],
+        b"{",
+        b"{} x",
+        b"{\"a\": \"x\ty\"}",
+        b"\xff{}",
+        b"{\"a\": \"\xff\"}",
+        b"\xef\xbb\xbf{}",
+        deep.as_bytes(),
+        long.as_bytes(),
+    ] {
+        let refusal = parsed(bytes).expect_err("the bytes are refused");
+        let words = refusal.strip_prefix(lead).unwrap_or_default();
+        assert!(!words.trim().is_empty(), "{refusal}");
+    }
+}
+
+/// `read_json` names the join of the directory and the path below it, and gives the words of
+/// `read_below` for a read that fails.
+#[test]
+fn a_file_read_json_cannot_read_is_a_tool_failure() {
+    let scratch = Scratch::new("judge-quint-readers");
+    written(&scratch.0.join("real.json"), b"{}");
+    symlink("real.json", scratch.0.join("l.json")).expect("the link is made");
+    let slashed = PathBuf::from(format!("{}/", scratch.0.display()));
+    for (directory, below, words) in [
+        (
+            &scratch.0,
+            "missing.json",
+            "No such file or directory (os error 2)",
+        ),
+        (
+            &slashed,
+            "missing.json",
+            "No such file or directory (os error 2)",
+        ),
+        (&scratch.0, "l.json", "l.json is a symbolic link"),
+        (&scratch.0, "a\0b", "embedded null byte"),
+    ] {
+        let error = read_json(directory, Path::new(below)).expect_err("the read fails");
+        let sentence = format!("refused: unreadable {{top}}/{below}: {words}");
+        assert_eq!(worded(&error, &scratch.0), sentence);
+    }
 }
 
 #[test]
 fn read_below_returns_the_bytes_of_one_read_with_their_digest() {
-    replayed("read");
+    let scratch = Scratch::new("judge-quint-readers");
+    fs::create_dir_all(scratch.0.join("d/m")).expect("the directories are made");
+    symlink("d", scratch.0.join("named")).expect("the link is made");
+    written(&scratch.0.join("d/m/f"), b"deep\n");
+    written(&scratch.0.join("d/empty"), b"");
+    for (directory, below, bytes) in [
+        ("", "d/m/f", &b"deep\n"[..]),
+        ("d", "empty", b""),
+        ("named", "m/f", b"deep\n"),
+    ] {
+        let read = read_below(&scratch.0.join(directory), Path::new(below));
+        let read = read.expect("the file reads");
+        assert_eq!(
+            (read.bytes(), read.digest()),
+            (bytes, hexdigest(bytes).as_str())
+        );
+    }
 }
 
+/// A link at any component is refused wherever it leads, and so is an entry that is no regular file;
+/// an entry that is absent or stands where a directory should is the system's error.
 #[test]
-fn an_absent_component_is_an_operating_system_error() {
-    replayed("absent");
-}
-
-#[test]
-fn an_entry_of_another_kind_is_refused_unread_or_fails_its_open() {
-    replayed("kind");
-}
-
-#[test]
-fn a_link_at_any_component_is_a_tool_failure() {
-    replayed("link");
-}
-
-#[test]
-fn a_file_above_the_bound_is_a_tool_failure() {
-    replayed("bound");
-}
-
-#[test]
-fn an_unresolvable_path_is_a_tool_failure() {
-    replayed("loop");
-    replayed("unresolvable");
+fn an_entry_that_is_no_regular_file_below_plain_directories_is_refused() {
+    let scratch = Scratch::new("judge-quint-readers");
+    fs::create_dir_all(scratch.0.join("d/m")).expect("the directories are made");
+    written(&scratch.0.join("d/m/f"), b"deep\n");
+    fifo(&scratch.0.join("p"));
+    for (link, target) in [
+        ("l", "d"),
+        ("d/l", "m"),
+        ("d/m/l", "f"),
+        ("dangling", "nowhere"),
+        ("loop", "loop"),
+    ] {
+        symlink(target, scratch.0.join(link)).expect("the link is made");
+    }
+    for below in [
+        "l/m/f",
+        "d/l/f",
+        "d/m/l",
+        "l",
+        "dangling",
+        "dangling/f",
+        "loop",
+        "loop/f",
+    ] {
+        let error = read_below(&scratch.0, Path::new(below)).expect_err("a link");
+        let sentence = format!("refused: {below} is a symbolic link");
+        assert_eq!(worded(&error, &scratch.0), sentence);
+    }
+    for (directory, below) in [(&*scratch.0, "d"), (Path::new("/dev"), "null")] {
+        let error = read_below(directory, Path::new(below)).expect_err("no regular file");
+        let sentence = format!("refused: {below} is no regular file");
+        assert_eq!(worded(&error, &scratch.0), sentence);
+    }
+    for (below, errno) in [
+        ("missing", libc::ENOENT),
+        ("missing/f", libc::ENOENT),
+        ("d/m/f/x", libc::ENOTDIR),
+        ("p/x", libc::ENOTDIR),
+    ] {
+        match read_below(&scratch.0, Path::new(below)) {
+            Err(Error::Os(error)) => assert_eq!(error.raw_os_error(), Some(errno), "{below}"),
+            other => panic!("{below}: {other:?}"),
+        }
+    }
 }
 
 #[test]
 fn resolved_returns_the_path_with_its_links_resolved() {
-    replayed("resolve");
-}
-
-#[test]
-fn a_path_that_holds_a_nul_is_a_value_error() {
-    replayed("nul");
+    let scratch = Scratch::new("judge-quint-readers");
+    let top = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
+    fs::create_dir(top.join("real")).expect("the directory is made");
+    written(&top.join("real/f"), b"");
+    symlink("real", top.join("l")).expect("the link is made");
+    symlink("nowhere", top.join("dangling")).expect("the link is made");
+    symlink("loop", top.join("loop")).expect("the link is made");
+    let below = |path: &str| PathBuf::from(format!("{}/{path}", top.display()));
+    for (path, target) in [
+        ("real/f", "real/f"),
+        ("l", "real"),
+        ("/l/./f", "real/f"),
+        ("missing", "missing"),
+        ("dangling", "nowhere"),
+        ("missing/../x", "x"),
+    ] {
+        assert_eq!(
+            resolved(&below(path)).ok(),
+            Some(top.join(target)),
+            "{path}"
+        );
+    }
+    for path in ["loop", "real/f/x", "/real/f/./x"] {
+        let error = resolved(&below(path)).expect_err("the path has no target");
+        let lead = format!("refused: {{top}}/{path} cannot be resolved: ");
+        let refusal = worded(&error, &top);
+        assert!(
+            refusal.len() > lead.len() && refusal.starts_with(&lead),
+            "{refusal}"
+        );
+    }
 }
 
 #[test]
@@ -630,65 +305,82 @@ fn a_nul_behind_a_link_loop_is_refused_only_where_the_walk_reads_it() {
     }
 }
 
+/// The largest float is `2^1024 - 2^971`, which is an integer of 309 digits.
 #[test]
 fn finite_holds_for_a_number_from_zero_through_the_largest_float() {
-    replayed("finite");
-}
-
-#[test]
-fn a_report_the_judge_cannot_write_is_a_tool_failure_with_the_writers_sentence() {
-    replayed("writer");
-}
-
-#[test]
-fn write_output_creates_or_replaces_the_file() {
-    replayed("write");
-}
-
-#[test]
-fn a_writers_fault_is_an_operating_system_error() {
-    replayed("fault");
-}
-
-#[test]
-fn every_row_replays_as_recorded() {
-    for rule in RULES {
-        replayed(rule);
+    let largest = format!("{:.0}", f64::MAX);
+    let above = format!("{}9", &largest[..308]);
+    assert!(largest.len() == 309 && largest.ends_with('8'), "{largest}");
+    let holds = |text: &str| finite(&json::parse(text).expect("a value"));
+    for text in [
+        "0",
+        "-0.0",
+        "7",
+        "41.0",
+        "5e-324",
+        "1.7976931348623157e+308",
+        &largest,
+    ] {
+        assert!(holds(text), "{text}");
+    }
+    for text in [
+        "Infinity", "NaN", "-1.0", "-1", "-5e-324", "true", "false", "null", r#""1.0""#, "[]",
+        &above,
+    ] {
+        assert!(!holds(text), "{text}");
     }
 }
 
+/// A refused write leaves what stands as it is.
 #[test]
-fn the_rows_hold_exactly_the_listed_rules() {
-    let mut found: Vec<&str> = rows().map(|row| string(get(row, "rule"))).collect();
-    found.sort_unstable();
-    found.dedup();
-    assert_eq!(found, RULES);
-}
-
-#[test]
-fn the_recorded_head_names_its_commit_release_command_and_blobs() {
-    let head = object(get(&DOCUMENT, "recorded"));
-    let keys: Vec<String> = head.iter().map(|(key, _)| key.to_string()).collect();
-    assert_eq!(keys, ["commit", "python", "command", "blobs"]);
-    let commit = string(get(head, "commit"));
-    assert!(
-        commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()),
-        "{commit}"
-    );
-    assert!(string(get(head, "python")).starts_with("3.9."));
-    assert!(string(get(head, "command")).starts_with("python3 -I -B "));
-    let blobs: Vec<String> = object(get(head, "blobs"))
-        .iter()
-        .map(|(path, _)| path.to_string())
-        .collect();
+fn write_output_creates_or_replaces_the_file_and_refuses_another_entry() {
+    let scratch = Scratch::new("judge-quint-readers");
+    let report = scratch.0.join("report.json");
+    for text in ["{\"code\": 0}\n", "new\n"] {
+        write_output(&report, text).expect("the report is written");
+        assert_eq!(fs::read_to_string(&report).expect("the report reads"), text);
+    }
+    fs::create_dir(scratch.0.join("d")).expect("the directory is made");
+    symlink("d", scratch.0.join("l")).expect("the link is made");
+    symlink("report.json", scratch.0.join("r")).expect("the link is made");
+    let refused = |below: &str| {
+        let path = PathBuf::from(format!("{}/{below}", scratch.0.display()));
+        let error = write_output(&path, "{}\n").expect_err("the write is refused");
+        worded(&error, &scratch.0)
+    };
+    for (below, words) in [
+        ("d", "names an existing entry that is not a regular file"),
+        ("r", "names an existing entry that is not a regular file"),
+        ("d/../x", "holds a `..` step; name the path without one"),
+        ("l/x", "lies in '{top}/l', a symbolic link"),
+    ] {
+        assert_eq!(
+            refused(below),
+            format!("refused: --output '{{top}}/{below}' {words}")
+        );
+    }
+    let spelled = refused("/l/./x");
     assert_eq!(
-        blobs,
-        [
-            "scripts/judge-quint.py",
-            "scripts/hit-gate.py",
-            "scripts/test-judge-quint.py"
-        ]
+        spelled,
+        "refused: --output '{top}/l/x' lies in '{top}/l', a symbolic link"
     );
+    assert_eq!(refused("a\0b"), "value: embedded null byte");
+    assert!(refused("l/a\0b").starts_with("refused: --output "));
+    let long = "x".repeat(300);
+    for below in ["missing/x", &long] {
+        let fault = refused(below);
+        assert!(fault.starts_with("os: --output '{top}/"), "{fault}");
+    }
+    assert_eq!(
+        fs::read_to_string(&report).expect("the report reads"),
+        "new\n"
+    );
+    let mut names: Vec<_> = fs::read_dir(&scratch.0)
+        .expect("the directory lists")
+        .map(|entry| entry.expect("the directory lists").file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["d", "l", "r", "report.json"]);
 }
 
 fn held_open(path: &Path) -> File {

@@ -1,884 +1,708 @@
-//! The cases replay the rows of `identity_recorded.json`. Each row holds the files a case makes below
-//! a scratch directory of its own, the arguments, the shard, the listing and the environment of one
-//! call, plus the outcome, the tools in execution order, and the evidence path's entries. When
-//! `difference` is null, the case requires a byte-for-byte match with the recording.
+//! The cases run [`identity`] over four stand-in tools in a scratch directory and hold it to the record
+//! and the pin lines it writes, the tools it starts, the first error that ends it and what stands
+//! behind that error.
 
-use std::ffi::OsString;
-use std::fs::{self, DirBuilder, File};
-use std::io::{self, Write as _};
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 use std::time::Duration;
-
-use sha1::Sha1;
 
 use super::identity::{Paths, Shard, identity, identity_within};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
-use crate::genmc::refusal::{Error, tool_failure};
+use crate::genmc::refusal::{Code, Error, tool_failure};
 use crate::install_digest::DigestError;
 use crate::json::{self, Object, Value};
 use crate::ownership::real_uid;
 use crate::paths::tests::Scratch;
-use crate::red_green::tree::blob_id;
+use crate::python::hexdigest;
 use crate::text::Text;
 
-const RECORDED: &str = include_str!("identity_recorded.json");
+const JAVA: &str =
+    "#!/bin/sh\necho java >> \"${0%/*}/../../ran\"\necho 'openjdk 21' >&2\necho 'build 21+7' >&2\n";
+const NODE: &str = "#!/bin/sh\necho node >> \"${0%/*}/../../ran\"\necho v24\n";
+const QUINT: &str = "#!/bin/sh\necho quint >> \"${0%/*}/../../../ran\"\necho 0.33.0\n";
+const APALACHE: &str = "#!/bin/sh\nexec java\n";
+const TAG: &str = "exports.DEFAULT_APALACHE_VERSION_TAG = '0.62.1';\n";
+const TAG_FILE: &str = "npm/node_modules/@informalsystems/quint/dist/src/apalache.js";
+const REGISTRY: &str = "{\"workers\": 2}\n";
+const HOST: &str = "host-20261204T112307Z-9f2c61ab";
+const GITHUB: Variables = [Some("42"), Some("3"), None];
+const HOSTED: Variables = [None, None, Some(HOST)];
 
-const RULES: [(&str, usize); 21] = [
-    ("bound", 1),
-    ("decode", 3),
-    ("digest", 2),
-    ("distribution", 4),
-    ("environment", 1),
-    ("evidence", 4),
-    ("listing", 4),
-    ("loop", 3),
-    ("modules", 3),
-    ("nul", 2),
-    ("output", 10),
-    ("pins", 3),
-    ("refused", 5),
-    ("registry", 3),
-    ("run", 3),
-    ("start", 5),
-    ("surrogate", 1),
-    ("tag", 10),
-    ("tree", 3),
-    ("unsharded", 2),
-    ("writer", 4),
-];
+/// The values of `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT` and `QUINT_HOST_RUN`.
+type Variables = [Option<&'static str>; 3];
 
-const RUN_VARIABLES: [&str; 3] = ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "QUINT_HOST_RUN"];
-
-static DOCUMENT: LazyLock<Object> = LazyLock::new(|| match json::parse_unique(RECORDED) {
-    Ok(Value::Object(document)) => document,
-    other => panic!("the recorded document is no JSON object: {other:?}"),
-});
-
-fn get<'a>(object: &'a Object, key: &str) -> &'a Value {
-    object.get(key).unwrap_or_else(|| {
-        panic!(
-            "no member {key} in {}",
-            json::line(&Value::Object(object.clone()))
-        )
-    })
+/// The four stand-in tools with their install trees, a checkout's top that holds a registry, and the
+/// arguments of one call.
+struct Made {
+    scratch: Scratch,
+    paths: [OsString; 5],
+    shard: Option<(usize, Variables)>,
+    environ: Environ,
+    listing: fn() -> Result<Object, Error>,
 }
 
-fn text(value: &Value) -> &Text {
-    match value {
-        Value::String(text) => text,
-        other => panic!("{other:?} is no text"),
+fn listed() -> Result<Object, Error> {
+    let mut models = Object::new();
+    for (name, digest) in [
+        ("quint/b.qnt", "22"),
+        ("Cargo.toml", "33"),
+        ("quint/a.qnt", "11"),
+    ] {
+        models.insert(name, Value::String(digest.into()));
     }
+    Ok(models)
 }
 
-fn string(value: &Value) -> &str {
-    text(value).to_str().expect("a recorded text is UTF-8")
+fn written(path: &Path, bytes: &[u8]) {
+    let parent = path.parent().expect("a file below the scratch directory");
+    fs::create_dir_all(parent).expect("the directory is made");
+    fs::write(path, bytes).expect("the file is written");
 }
 
-fn object(value: &Value) -> &Object {
-    match value {
-        Value::Object(object) => object,
-        other => panic!("{other:?} is no object"),
+fn made() -> Made {
+    let scratch = Scratch::new("judge-quint-identity");
+    let made = Made {
+        paths: [
+            "jdk/bin/java",
+            "node/bin/node",
+            "dist",
+            "npm/node_modules/.bin/quint",
+            "evidence",
+        ]
+        .map(|below| scratch.0.join(below).into_os_string()),
+        shard: None,
+        environ: vec![("PATH".into(), "/usr/bin:/bin".into())],
+        listing: listed,
+        scratch,
+    };
+    for (below, text) in [
+        ("jdk/bin/java", JAVA),
+        ("node/bin/node", NODE),
+        ("dist/bin/apalache-mc", APALACHE),
+        ("npm/node_modules/.bin/quint", QUINT),
+    ] {
+        made.tool(below, text);
     }
-}
-
-fn array(value: &Value) -> &[Value] {
-    match value {
-        Value::Array(items) => items,
-        other => panic!("{other:?} is no array"),
+    for (below, text) in [
+        ("jdk/release", "21\n"),
+        ("dist/lib/apalache.jar", "jar"),
+        (TAG_FILE, TAG),
+        ("top/verification/quint/expected.json", REGISTRY),
+    ] {
+        written(&made.at(below), text.as_bytes());
     }
+    made
 }
 
-fn number(value: &Value) -> u32 {
-    match value {
-        Value::Integer(integer) => integer.to_string().parse().expect("a small integer"),
-        other => panic!("{other:?} is no integer"),
+/// The digest of an install tree of these files, each a path with its text, executable where the text
+/// starts a shell, in the order of their paths.
+fn tree(files: &[(&str, &str)]) -> String {
+    let line = |(path, text): &(&str, &str)| {
+        let mode = if text.starts_with("#!") { "x" } else { "-" };
+        format!("{mode} {} {path}\n", hexdigest(text.as_bytes()))
+    };
+    hexdigest(files.iter().map(line).collect::<String>().as_bytes())
+}
+
+/// The digests of the trees that [`made`] stages: the JDK's, Node.js's, Apalache's and that of the
+/// `node_modules` tree.
+fn trees() -> [String; 4] {
+    [
+        tree(&[("bin/java", JAVA), ("release", "21\n")]),
+        tree(&[("bin/node", NODE)]),
+        tree(&[("bin/apalache-mc", APALACHE), ("lib/apalache.jar", "jar")]),
+        tree(&[
+            (".bin/quint", QUINT),
+            ("@informalsystems/quint/dist/src/apalache.js", TAG),
+        ]),
+    ]
+}
+
+fn judge() -> &'static str {
+    crate::judges::digest("judge_quint").expect("the judge's digest")
+}
+
+impl Made {
+    fn at(&self, below: &str) -> PathBuf {
+        self.scratch.0.join(below)
     }
-}
 
-fn text_value(text: impl Into<Text>) -> Value {
-    Value::String(text.into())
-}
-
-fn integer_value(number: impl ToString) -> Value {
-    Value::Integer(json::Integer::from_digits(false, &number.to_string()).expect("decimal digits"))
-}
-
-fn members(pairs: Vec<(&str, Value)>) -> Value {
-    let mut object = Object::new();
-    for (key, value) in pairs {
-        object.insert(key, value);
+    fn tool(&self, below: &str, text: &str) {
+        let path = self.at(below);
+        fs::create_dir_all(path.parent().expect("a tool's directory")).expect("it is made");
+        let _ = fs::remove_file(&path);
+        script(&path, text);
     }
-    Value::Object(object)
-}
 
-fn rows() -> impl Iterator<Item = &'static Object> {
-    array(get(&DOCUMENT, "rows")).iter().map(object)
-}
-
-fn ruled(rule: &str) -> Vec<&'static Object> {
-    let found: Vec<_> = rows()
-        .filter(|row| string(get(row, "rule")) == rule)
-        .collect();
-    assert!(!found.is_empty(), "no row holds the rule {rule}");
-    found
-}
-
-fn os(text: &Text) -> OsString {
-    text.to_os().expect("a recorded text has bytes")
-}
-
-fn scratch_text(scratch: &Path) -> Text {
-    Text::from_os(scratch.as_os_str())
-}
-
-fn filled(text: &Text, scratch: &Path) -> OsString {
-    os(&text.replace(&Text::from("<scratch>"), &scratch_text(scratch)))
-}
-
-/// `named` writes `<scratch>` in each text of `value` that holds the scratch directory's path, as
-/// written or as a JSON string writes it, so a file's text that holds an escaped path maps alike.
-fn named(value: &Value, scratch: &Path) -> Value {
-    match value {
-        Value::String(text) => {
-            let marker = Text::from("<scratch>");
-            let spelled = scratch_text(scratch);
-            let quoted = json::line(&Value::String(spelled.clone()));
-            let escaped = Text::from(&quoted[1..quoted.len() - 1]);
-            text_value(text.replace(&spelled, &marker).replace(&escaped, &marker))
-        }
-        Value::Array(items) => {
-            Value::Array(items.iter().map(|item| named(item, scratch)).collect())
-        }
-        Value::Object(object) => {
-            let mut named_object = Object::new();
-            for (key, item) in object.iter() {
-                named_object.insert(key.clone(), named(item, scratch));
+    fn ended(&self, limit: Option<Duration>) -> Result<(), Error> {
+        let [java, node, apalache, quint, evidence] = &self.paths;
+        let paths = Paths {
+            java,
+            node,
+            apalache,
+            quint,
+            evidence,
+        };
+        let (index, variables) = self.shard.unwrap_or_default();
+        let [run_id, attempt, host] = variables.map(|value| value.map(Text::from));
+        let shard = self.shard.map(|_| Shard {
+            index,
+            run_id: run_id.as_ref(),
+            attempt: attempt.as_ref(),
+            host: host.as_ref(),
+        });
+        let (top, listing) = (self.at("top"), (self.listing)());
+        let listing = match &listing {
+            Ok(listing) => Ok(listing),
+            Err(_) => (self.listing)().map(|_| unreachable!("the listing fails each time")),
+        };
+        match limit {
+            None => identity(&top, &paths, shard.as_ref(), listing, &self.environ),
+            Some(limit) => {
+                identity_within(&top, &paths, shard.as_ref(), listing, &self.environ, limit)
             }
-            Value::Object(named_object)
-        }
-        other => other.clone(),
-    }
-}
-
-fn unhex(text: &str) -> Vec<u8> {
-    assert!(text.len().is_multiple_of(2), "{text:?} holds whole bytes");
-    (0..text.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("two hexadecimal digits"))
-        .collect()
-}
-
-/// `within` holds where the relative `target` of a link at the plain path `below`, read name by name
-/// from the link's directory with each `..` taking one name off, stays at or below the directory
-/// that `below` is relative to.
-fn within(below: &Path, target: &Path) -> bool {
-    let mut depth = below
-        .parent()
-        .map_or(0, |parent| parent.components().count());
-    for part in target.components() {
-        match part {
-            std::path::Component::Normal(_) => depth += 1,
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => match depth.checked_sub(1) {
-                Some(less) => depth = less,
-                None => return false,
-            },
-            std::path::Component::RootDir | std::path::Component::Prefix(_) => return false,
         }
     }
-    true
-}
 
-/// `made` makes each entry of `files` below `scratch` with its missing parents. It writes a file
-/// that carries an execute bit through [`script`], so this process holds no descriptor that is
-/// open for writing on a file a case then starts.
-fn made(scratch: &Path, files: &Value) {
-    let mut links: Vec<PathBuf> = Vec::new();
-    let mut entries: Vec<PathBuf> = Vec::new();
-    for entry in array(files).iter().map(object) {
-        let below = os(text(get(entry, "path")));
-        assert!(
-            below
-                .as_bytes()
-                .split(|&byte| byte == b'/')
-                .all(|name| !matches!(name, b"" | b"." | b"..") && !name.contains(&0)),
-            "{below:?} is no relative path of plain names"
-        );
-        assert!(
-            links
-                .iter()
-                .all(|link| !Path::new(&below).starts_with(link)),
-            "{below:?} stands at or below a link"
-        );
-        assert!(
-            !entries.iter().any(|made| made == Path::new(&below)),
-            "{below:?} stands twice"
-        );
-        entries.push(PathBuf::from(&below));
-        let path = scratch.join(&below);
-        DirBuilder::new()
-            .mode(0o700)
-            .recursive(true)
-            .create(path.parent().expect("a path below the scratch directory"))
-            .expect("the parents are made");
-        match string(get(entry, "kind")) {
-            "directory" => DirBuilder::new()
-                .mode(0o700)
-                .create(&path)
-                .expect("the directory is made"),
-            "link" => {
-                let target = os(text(get(entry, "target")));
-                assert!(
-                    within(Path::new(&below), Path::new(&target)),
-                    "{below:?} links to {target:?} outside the scratch directory"
-                );
-                symlink(&target, &path).expect("the link is made");
-                links.push(PathBuf::from(below));
+    /// Runs the identity, which passes, and reads the record it wrote.
+    fn record(&self) -> Object {
+        self.ended(None).expect("the identity is written");
+        let text = self.text("identity.json");
+        match json::parse_unique(&text) {
+            Ok(Value::Object(record)) => record,
+            other => panic!("{other:?} is no record"),
+        }
+    }
+
+    /// Runs the identity, which fails, and words its error: the class with the errno of a system error
+    /// or with the error's own text, where `{top}` stands for the scratch directory.
+    fn refusal(&self) -> String {
+        self.worded(&self.ended(None).expect_err("the identity fails"))
+    }
+
+    fn worded(&self, error: &Error) -> String {
+        let class = match error {
+            Error::Refusal(refusal) => {
+                assert_eq!(refusal.code(), Code::ToolFailure, "{refusal:?}");
+                "refused"
             }
-            "file" => {
-                let mode = number(get(entry, "mode"));
-                if mode & 0o111 == 0 {
-                    let bytes = match entry.get("hex") {
-                        Some(hex) => unhex(string(hex)),
-                        None => string(get(entry, "text")).as_bytes().to_vec(),
-                    };
-                    File::options()
-                        .write(true)
-                        .create_new(true)
-                        .mode(0o600)
-                        .open(&path)
-                        .and_then(|mut file| file.write_all(&bytes))
-                        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-                } else {
-                    script(&path, string(get(entry, "text")));
-                }
-                fs::set_permissions(&path, fs::Permissions::from_mode(mode))
-                    .expect("the mode is set");
-            }
-            other => panic!("no entry kind {other}"),
-        }
+            Error::Os(error) => return format!("os: {:?}", errno(error)),
+            Error::Value(_) => "value",
+            Error::Index(_) => "index",
+            Error::Loop(_) => "loop",
+            other => panic!("another class: {other:?}"),
+        };
+        let top = self.scratch.0.to_str().expect("a UTF-8 path");
+        format!("{class}: {error}").replace(top, "{top}")
     }
-}
 
-/// What stands at `path`: nothing, a link with its target, a directory with its entries, or a
-/// file's text.
-fn state(path: &Path) -> Value {
-    let kind = |kind: &str| ("kind", text_value(kind));
-    if path.as_os_str().as_bytes().contains(&0) {
-        return members(vec![kind("absent")]);
+    fn text(&self, name: &str) -> String {
+        let path = self.at("evidence").join(name);
+        fs::read_to_string(path).expect("the evidence file reads")
     }
-    match fs::symlink_metadata(path) {
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            members(vec![kind("absent")])
-        }
-        Err(error) => panic!("{}: {error}", path.display()),
-        Ok(found) if found.file_type().is_symlink() => {
-            let target = fs::read_link(path).expect("the link reads");
-            let target = text_value(Text::from_os(target.as_os_str()));
-            members(vec![kind("link"), ("target", target)])
-        }
-        Ok(found) if found.is_dir() => {
-            let mut names: Vec<OsString> = fs::read_dir(path)
-                .expect("the directory lists")
-                .map(|entry| entry.expect("the directory lists").file_name())
-                .collect();
-            names.sort();
-            let mut entries = Object::new();
-            for name in names {
-                entries.insert(Text::from_os(&name), state(&path.join(&name)));
-            }
-            members(vec![kind("directory"), ("entries", Value::Object(entries))])
-        }
-        Ok(found) if found.is_file() => {
-            let text = fs::read_to_string(path).expect("the file reads as UTF-8");
-            members(vec![kind("file"), ("text", text_value(text))])
-        }
-        Ok(found) => panic!("{}: {:?}", path.display(), found.file_type()),
+
+    fn ran(&self) -> String {
+        let ran = fs::read_to_string(self.at("ran")).unwrap_or_default();
+        ran.lines().collect::<Vec<_>>().join(" ")
+    }
+
+    fn wrote_nothing(&self) -> bool {
+        fs::symlink_metadata(self.at("evidence")).is_err()
     }
 }
 
 fn errno(error: &io::Error) -> Option<i32> {
-    let Some(held) = error
+    match error
         .get_ref()
-        .and_then(|inner| inner.downcast_ref::<DigestError>())
-    else {
-        return error.raw_os_error();
-    };
-    match held {
-        DigestError::Entry(entry) => entry.error().raw_os_error(),
-        DigestError::Walk { error, .. } => error.raw_os_error(),
-        DigestError::NameNotUtf8 { .. } => panic!("{held} is held by no operating-system error"),
-    }
-}
-
-/// `raised` writes `error` as a row writes the script's end: the class, the sentence and the exit
-/// status a command gives that class, 2 for a refusal or an operating-system error and 1 for the
-/// classes the script ends on with a traceback.
-fn raised(error: &Error) -> Value {
-    let class = |name: &str, sentence: &str| {
-        members(vec![
-            ("class", text_value(name)),
-            ("sentence", text_value(sentence)),
-            ("exit", integer_value(1)),
-        ])
-    };
-    match error {
-        Error::Refusal(refusal) => members(vec![
-            ("class", text_value("Refusal")),
-            ("code", integer_value(refusal.code().exit())),
-            ("completion", text_value(refusal.completion())),
-            ("sentence", text_value(refusal.reason())),
-            ("exit", integer_value(refusal.code().exit())),
-        ]),
-        Error::Os(error) => members(vec![
-            ("class", text_value("OSError")),
-            ("errno", errno(error).map_or(Value::Null, integer_value)),
-            ("sentence", text_value(error.to_string())),
-            ("exit", integer_value(2)),
-        ]),
-        Error::Value(sentence) => class("ValueError", sentence),
-        Error::Index(sentence) => class("IndexError", sentence),
-        Error::Runtime(sentence) | Error::Loop(sentence) => class("RuntimeError", sentence),
-        other => panic!("{other:?} is no class the identity raises"),
-    }
-}
-
-/// `outcome` makes the row's files below `scratch`, calls [`identity`], or [`identity_within`] for
-/// a row with a bound, and returns how the call ended with the tools that ran and what stands at
-/// the evidence path.
-fn outcome(row: &Object, scratch: &Path) -> Value {
-    made(scratch, get(row, "files"));
-    let arguments = object(get(row, "arguments"));
-    let argument = |key: &str| filled(text(get(arguments, key)), scratch);
-    let (java, node, apalache) = (argument("java"), argument("node"), argument("apalache"));
-    let (quint, evidence) = (argument("quint"), argument("evidence"));
-    let paths = Paths {
-        java: &java,
-        node: &node,
-        apalache: &apalache,
-        quint: &quint,
-        evidence: &evidence,
-    };
-    let run = match get(row, "shard") {
-        Value::Null => None,
-        shard => Some(object(shard)),
-    };
-    let variable = |key: &str| {
-        run.and_then(|run| match get(run, key) {
-            Value::Null => None,
-            value => Some(text(value)),
-        })
-    };
-    let shard = run.map(|run| Shard {
-        index: usize::try_from(number(get(run, "index"))).expect("an index"),
-        run_id: variable(RUN_VARIABLES[0]),
-        attempt: variable(RUN_VARIABLES[1]),
-        host: variable(RUN_VARIABLES[2]),
-    });
-    let mut environ: Environ = object(get(row, "environ"))
-        .iter()
-        .map(|(name, value)| (os(name), os(text(value))))
-        .collect();
-    for key in RUN_VARIABLES {
-        if let Some(value) = variable(key) {
-            environ.push((OsString::from(key), os(value)));
-        }
-    }
-    let models = object(get(row, "models"));
-    let listing = match models.get("listing") {
-        Some(listing) => Ok(object(listing)),
-        None => Err(match string(get(models, "failure")) {
-            "absent" => Error::Os(io::Error::from_raw_os_error(libc::ENOENT)),
-            "refusal" => tool_failure("the listing's own refusal".to_owned()),
-            other => panic!("no listing failure {other}"),
-        }),
-    };
-    let top = scratch.join("top");
-    let ended = match get(row, "bound") {
-        Value::Null => identity(&top, &paths, shard.as_ref(), listing, &environ),
-        seconds => {
-            let limit = Duration::from_secs(u64::from(number(seconds)));
-            identity_within(&top, &paths, shard.as_ref(), listing, &environ, limit)
-        }
-    };
-    let ended = match ended {
-        Ok(()) => ("returned", integer_value(0)),
-        Err(error) => ("raised", raised(&error)),
-    };
-    let ran = match fs::read_to_string(scratch.join("ran")) {
-        Ok(marks) => marks.lines().map(text_value).collect(),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => panic!("the marks: {error}"),
-    };
-    let after = members(vec![
-        ("ran", Value::Array(ran)),
-        ("evidence", state(Path::new(&evidence))),
-    ]);
-    named(&members(vec![ended, ("after", after)]), scratch)
-}
-
-fn expected(row: &Object) -> Value {
-    match get(row, "library") {
-        Value::Null => {
-            let ended = match (row.get("returned"), row.get("raised")) {
-                (Some(value), None) => ("returned", value.clone()),
-                (None, Some(error)) => ("raised", error.clone()),
-                _ => panic!("a row holds returned or raised"),
-            };
-            members(vec![ended, ("after", bound(get(row, "after")))])
-        }
-        library => {
-            let mut library = object(library).clone();
-            if let Some(after) = library.get("after") {
-                let after = bound(after);
-                library.insert("after", after);
-            }
-            Value::Object(library)
-        }
-    }
-}
-
-fn bound(after: &Value) -> Value {
-    let mut after = object(after).clone();
-    let digest = crate::judges::digest("judge_quint").expect("the judge's digest");
-    let Some(Value::Object(evidence)) = after.get_mut("evidence") else {
-        return Value::Object(after);
-    };
-    let Some(Value::Object(entries)) = evidence.get_mut("entries") else {
-        return Value::Object(after);
-    };
-    let Some(Value::Object(identity)) = entries.get_mut("identity.json") else {
-        return Value::Object(after);
-    };
-    let Some(Value::String(text)) = identity.get_mut("text") else {
-        return Value::Object(after);
-    };
-    let Ok(Value::Object(mut record)) = json::parse_unique(text.to_str().expect("UTF-8")) else {
-        panic!("a recorded identity.json is a JSON object");
-    };
-    if let Some(Value::Object(models)) = record.get_mut("models") {
-        models.insert("judge_quint", Value::String(Text::from(digest)));
-    }
-    let mut written = json::indented_by_nonfinite(&Value::Object(record), 2);
-    written.push('\n');
-    *text = Text::from(written);
-    if let Some(Value::Object(pins)) = entries.get_mut("pins.txt")
-        && let Some(Value::String(text)) = pins.get_mut("text")
+        .and_then(|held| held.downcast_ref::<DigestError>())
     {
-        text.push_str(&format!(
-            "- crates/kestrike-tools/src/judge_quint sha256 {digest}\n"
-        ));
-    }
-    Value::Object(after)
-}
-
-fn difference(row: &Object) -> Option<&str> {
-    match get(row, "difference") {
-        Value::Null => None,
-        said => Some(string(said)),
+        None => error.raw_os_error(),
+        Some(DigestError::Entry(entry)) => entry.error().raw_os_error(),
+        Some(DigestError::Walk { error, .. }) => error.raw_os_error(),
+        Some(held) => panic!("{held} is no system error"),
     }
 }
 
-/// `unworded` is an outcome with its error's sentence removed: the class, the exit status, an
-/// operating-system error's number and what stands behind the call.
-fn unworded(outcome: &Value, label: &str) -> Value {
-    let mut outcome = object(outcome).clone();
-    let Some(Value::Object(raised)) = outcome.get_mut("raised") else {
-        panic!("{label}: a `words` row ends with an error");
-    };
-    let mut kept = Object::new();
-    for (key, value) in raised.iter().filter(|(key, _)| *key != "sentence") {
-        kept.insert(key.clone(), value.clone());
+/// `at` is the member of `record` at a path of names.
+fn at<'r>(record: &'r Object, path: &[&str]) -> &'r Value {
+    let (first, rest) = path.split_first().expect("a path of one name or more");
+    let value = record
+        .get(first)
+        .unwrap_or_else(|| panic!("no member {first}"));
+    match (rest, value) {
+        ([], value) => value,
+        (rest, Value::Object(object)) => at(object, rest),
+        (_, other) => panic!("{other:?} is no object"),
     }
-    *raised = kept;
-    Value::Object(outcome)
 }
 
-fn label(row: &Object) -> String {
-    format!(
-        "{} ({}) on {}",
-        string(get(row, "case")),
-        string(get(row, "rule")),
-        json::line(&Value::Object(row.clone()))
-    )
+fn text(value: &str) -> Value {
+    Value::String(value.into())
 }
 
-fn replay_in(row: &Object, scratch: &Path) {
-    let label = label(row);
-    let found = outcome(row, scratch);
-    let wanted = expected(row);
-    let (found, wanted) = match difference(row) {
-        Some("words") => (unworded(&found, &label), unworded(&wanted, &label)),
-        _ => (found, wanted),
-    };
-    assert_eq!(
-        json::line_sorted(&found),
-        json::line_sorted(&wanted),
-        "{label}"
-    );
-}
-
-/// Root opens a file of mode 0, so a row that holds one replays only for another user.
-fn needs_permissions(row: &Object) -> bool {
-    array(get(row, "files"))
-        .iter()
-        .map(object)
-        .any(|entry| entry.get("mode") == Some(&integer_value(0)))
-}
-
-fn replayed(rule: &str) {
-    let mut ran = 0;
-    for row in ruled(rule) {
-        if real_uid() == 0 && needs_permissions(row) {
-            eprintln!("{}: skipped, since root reads a file of mode 0", label(row));
-            continue;
-        }
-        let scratch = Scratch::new("judge-quint-identity");
-        replay_in(row, &scratch.0);
-        ran += 1;
-    }
-    assert!(ran > 0, "every row of the rule {rule} was skipped");
-}
-
+/// The record's members stand in sorted order at an indent of two. The pin lines name each tool, then
+/// each listed file under `quint/` in the listing's order, then the judge's own sources.
 #[test]
-fn the_identity_binds_the_whole_apalache_distribution() {
-    replayed("distribution");
+fn the_identity_records_each_tool_s_path_version_and_tree_and_the_listing() {
+    let made = made();
+    made.ended(None).expect("the identity is written");
+    let ([jdk, node, dist, modules], judge) = (trees(), judge());
+    let top = made.scratch.0.to_str().expect("a UTF-8 path");
+    let record = format!(
+        r#"{{
+  "apalache": {{
+    "install": {{
+      "files": 2,
+      "sha256": "{dist}"
+    }},
+    "path": "{top}/dist"
+  }},
+  "java": {{
+    "install": {{
+      "files": 2,
+      "sha256": "{jdk}"
+    }},
+    "path": "{top}/jdk/bin/java",
+    "version": "openjdk 21"
+  }},
+  "models": {{
+    "Cargo.toml": "33",
+    "judge_quint": "{judge}",
+    "quint/a.qnt": "11",
+    "quint/b.qnt": "22"
+  }},
+  "node": {{
+    "install": {{
+      "files": 1,
+      "sha256": "{node}"
+    }},
+    "path": "{top}/node/bin/node",
+    "version": "v24"
+  }},
+  "quint": {{
+    "apalache": "0.62.1",
+    "install": {{
+      "files": 2,
+      "sha256": "{modules}"
+    }},
+    "path": "{top}/npm/node_modules/.bin/quint",
+    "version": "0.33.0"
+  }}
+}}
+"#
+    );
+    assert_eq!(made.text("identity.json"), record);
+    let pins = format!(
+        "- openjdk 21 at {top}/jdk/bin/java; install sha256 {jdk}\n\
+         - node v24 at {top}/node/bin/node; install sha256 {node}\n\
+         - apalache at {top}/dist; install sha256 {dist}\n\
+         - quint 0.33.0; node_modules sha256 {modules}\n\
+         - model or runner quint/b.qnt sha256 22\n\
+         - model or runner quint/a.qnt sha256 11\n\
+         - crates/kestrike-tools/src/judge_quint sha256 {judge}\n"
+    );
+    assert_eq!(made.text("pins.txt"), pins);
+    assert_eq!(made.ran(), "java node quint");
 }
 
+/// A shard's record names its run by the run's own variables, and a host run binds the registry too.
 #[test]
 fn a_shard_identity_names_its_run_by_kind() {
-    replayed("run");
+    let mut made = made();
+    let top = made.scratch.0.display().to_string();
+    let ends = format!(
+        r#""output": "{top}/evidence/quint", "executable": "{top}/npm/node_modules/.bin/quint"}}"#
+    );
+    let registry = hexdigest(REGISTRY.as_bytes());
+    for (run, named) in [
+        (
+            GITHUB,
+            r#""ci": {"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "3"}"#.to_owned(),
+        ),
+        (
+            HOSTED,
+            format!(r#""host": {{"QUINT_HOST_RUN": "{HOST}"}}, "registry": "{registry}""#),
+        ),
+    ] {
+        made.shard = Some((1, run));
+        let wanted = json::parse(&format!(r#"{{"index": 1, {named}, {ends}"#));
+        let wanted = json::line_sorted(&wanted.expect("a shard"));
+        assert_eq!(json::line_sorted(at(&made.record(), &["shard"])), wanted);
+    }
+    made.shard = None;
+    made.environ.push(("GITHUB_RUN_ID".into(), "42".into()));
+    assert!(made.record().get("shard").is_none());
 }
 
 #[test]
-fn an_unsharded_identity_reads_no_run() {
-    replayed("unsharded");
+fn a_shard_under_no_one_run_is_refused_before_a_tool_runs() {
+    let mut made = made();
+    made.listing = || Err(tool_failure("the listing's own refusal".to_owned()));
+    let neither = "refused: Quint shards require a GitHub run and attempt";
+    let both = "refused: Quint shards name one run: QUINT_HOST_RUN is set beside GITHUB_RUN_ID";
+    for (variables, lead) in [
+        ([None, None, None], neither),
+        ([Some("42"), Some(HOST), None], neither),
+        ([Some("42"), None, Some(HOST)], both),
+        (
+            [None, None, Some("42")],
+            "refused: QUINT_HOST_RUN holds '42'",
+        ),
+    ] {
+        made.shard = Some((0, variables));
+        let refusal = made.refusal();
+        assert!(refusal.starts_with(lead), "{refusal}");
+    }
+    assert_eq!(made.ran(), "");
+    assert!(made.wrote_nothing());
+}
+
+/// A tool's text is its standard output and then its standard error, stripped at both ends, whatever
+/// its exit status; Java's is the first line of that text.
+#[test]
+fn a_tool_s_version_is_its_stripped_output_then_its_error() {
+    let made = made();
+    for (words, whole, first) in [
+        (r"printf 'e\n' >&2; printf ' o\r\n'; exit 3", "o\ne", "o"),
+        (r"printf '\n\t a b \n\n'", "a b", "a b"),
+        (r"printf 'a\rb\n'", "a\nb", "a"),
+        (r"printf 'a\342\200\250b'", "a\u{2028}b", "a"),
+        (r"printf 'a\013b'", "a\u{b}b", "a"),
+        (":", "", ""),
+    ] {
+        let tool = format!("#!/bin/sh\n{words}\n");
+        made.tool("jdk/bin/java", &tool);
+        made.tool("node/bin/node", &tool);
+        made.tool("npm/node_modules/.bin/quint", &tool);
+        let record = made.record();
+        for (tool, version) in [("java", first), ("node", whole), ("quint", whole)] {
+            assert_eq!(at(&record, &[tool, "version"]), &text(version), "{words}");
+        }
+    }
+    for words in [
+        r"printf '\377'",
+        r"printf 'a\303' >&2",
+        r"printf '\303'; printf '\251' >&2",
+    ] {
+        made.tool("node/bin/node", &format!("#!/bin/sh\n{words}\n"));
+        let refusal = made.refusal();
+        assert!(
+            refusal.starts_with("value: {top}/node/bin/node --version writes"),
+            "{refusal}"
+        );
+    }
+}
+
+/// Each tool starts with the given environment alone, the null device as its standard input and one
+/// argument.
+#[test]
+fn each_tool_starts_with_the_given_environment_and_one_argument() {
+    let mut made = made();
+    made.environ.push(("GIVEN".into(), "value".into()));
+    let words = "read line && line=held; set -- \"$#\" \"$1\" \"$GIVEN\" \"${HOME-none}\"\n\
+                 echo \"$* ${line:-empty}\"";
+    let tool = format!("#!/bin/sh\n{words}\n");
+    for below in [
+        "jdk/bin/java",
+        "node/bin/node",
+        "npm/node_modules/.bin/quint",
+    ] {
+        made.tool(below, &tool);
+    }
+    let record = made.record();
+    for (tool, flag) in [
+        ("java", "-version"),
+        ("node", "--version"),
+        ("quint", "--version"),
+    ] {
+        let version = format!("1 {flag} value none empty");
+        assert_eq!(at(&record, &[tool, "version"]), &text(&version));
+    }
 }
 
 #[test]
-fn a_shard_identity_under_no_one_run_is_refused_before_a_tool_runs() {
-    replayed("refused");
+fn a_tool_that_cannot_start_ends_the_identity_behind_the_tools_ahead_of_it() {
+    let quint = "npm/node_modules/.bin/quint";
+    for (tool, ran) in [
+        ("jdk/bin/java", ""),
+        ("node/bin/node", "java"),
+        (quint, "java node"),
+    ] {
+        let made = made();
+        fs::remove_file(made.at(tool)).expect("the tool leaves");
+        assert_eq!(
+            made.refusal(),
+            format!("os: {:?}", Some(libc::ENOENT)),
+            "{tool}"
+        );
+        assert_eq!(made.ran(), ran);
+        assert!(made.wrote_nothing());
+    }
+    let made = made();
+    let node = made.at("node/bin/node");
+    fs::write(&node, "no program\n").expect("the file is written");
+    assert_eq!(made.refusal(), format!("os: {:?}", Some(libc::ENOEXEC)));
+    if real_uid() != 0 {
+        fs::set_permissions(node, fs::Permissions::from_mode(0o644)).expect("the mode is set");
+        assert_eq!(made.refusal(), format!("os: {:?}", Some(libc::EACCES)));
+    }
 }
 
+/// The first assignment of the tag in the installed Quint names the Apalache it launches.
 #[test]
-fn the_pin_lines_name_each_tool_and_each_listed_file_under_quint_in_the_listings_order() {
-    replayed("pins");
+fn the_launched_apalache_is_the_first_tag_of_its_file_or_null() {
+    let made = made();
+    let file = made.at(TAG_FILE);
+    let two = "DEFAULT_APALACHE_VERSION_TAG = 'a'; DEFAULT_APALACHE_VERSION_TAG = 'b'";
+    for (source, tag) in [
+        (two, text("a")),
+        ("DEFAULT_APALACHE_VERSION_TAG = \"a\"", Value::Null),
+        ("DEFAULT_APALACHE_VERSION_TAG = ''", Value::Null),
+        ("", Value::Null),
+        ("DEFAULT_APALACHE_VERSION_TAG = 'a\r\nb'", text("a\nb")),
+    ] {
+        fs::write(&file, source).expect("the file is written");
+        assert_eq!(at(&made.record(), &["quint", "apalache"]), &tag, "{source}");
+    }
+    fs::write(&file, b"\xff").expect("the file is written");
+    assert!(made.refusal().starts_with("value: "));
+    fs::rename(&file, made.at("moved")).expect("the file moves");
+    assert_eq!(made.refusal(), format!("os: {:?}", Some(libc::ENOENT)));
+    symlink(made.at("moved"), &file).expect("the link is made");
+    let linked = "refused: @informalsystems/quint/dist/src/apalache.js is a symbolic link";
+    assert_eq!(made.refusal(), linked);
 }
 
+/// The JDK's, Node.js's and Apalache's trees are those of the resolved paths, and the `node_modules`
+/// tree lies two names above Quint's path as given. The record holds the given paths of the three
+/// tools and Apalache's resolved one.
 #[test]
-fn a_tools_text_is_its_stripped_output_then_error_whatever_its_exit() {
-    replayed("output");
-}
-
-#[test]
-fn a_stream_that_is_no_utf8_is_a_value_error() {
-    replayed("decode");
+fn each_tree_is_found_from_its_tool_s_path() {
+    let mut made = made();
+    for (link, target) in [
+        ("java", "jdk/bin/java"),
+        ("node-link", "node"),
+        ("apalache", "dist"),
+    ] {
+        symlink(target, made.at(link)).expect("the link is made");
+    }
+    let dotted = made.at("npm/./node_modules//.bin/quint");
+    made.paths[0] = made.at("java").into();
+    made.paths[1] = made.at("node-link/bin/node").into();
+    made.paths[2] = made.at("apalache").into();
+    made.paths[3] = dotted.clone().into();
+    // A stand-in reached through a link of another depth marks no run.
+    made.tool("jdk/bin/java", "#!/bin/sh\necho 21\n");
+    let record = made.record();
+    let [_, node, dist, modules] = trees();
+    let jdk = tree(&[("bin/java", "#!/bin/sh\necho 21\n"), ("release", "21\n")]);
+    for (tool, digest) in [
+        ("java", jdk),
+        ("node", node),
+        ("apalache", dist),
+        ("quint", modules),
+    ] {
+        assert_eq!(
+            at(&record, &[tool, "install", "sha256"]),
+            &text(&digest),
+            "{tool}"
+        );
+    }
+    let path = |path: &Path| text(path.to_str().expect("a UTF-8 path"));
+    for (tool, given) in [
+        ("java", made.at("java")),
+        ("node", made.at("node-link/bin/node")),
+        ("apalache", made.at("dist")),
+        ("quint", dotted),
+    ] {
+        assert_eq!(at(&record, &[tool, "path"]), &path(&given), "{tool}");
+    }
+    made.paths[2] = made.at("absent").into();
+    let none = text(&hexdigest(b""));
+    assert_eq!(
+        at(&made.record(), &["apalache", "install", "sha256"]),
+        &none
+    );
+    made.paths[3] = "/quint".into();
+    let refusal = made.refusal();
+    let shallow = "index: /quint has fewer than two parents";
+    assert!(refusal.starts_with(shallow), "{refusal}");
+    // A relative path stands below the working directory, whose parents count as its own, so the
+    // identity goes on to the first tool.
+    made.paths[0] = made.at("absent").into();
+    made.paths[3] = "quint".into();
+    assert_eq!(made.refusal(), format!("os: {:?}", Some(libc::ENOENT)));
 }
 
 #[test]
 fn a_tree_that_cannot_be_digested_ends_the_identity_behind_its_tool() {
-    replayed("digest");
-}
-
-#[test]
-fn a_tool_that_cannot_start_is_an_operating_system_error() {
-    replayed("start");
-}
-
-#[test]
-fn the_launched_apalache_is_the_first_assignment_of_the_tag_file_or_null() {
-    replayed("tag");
-}
-
-#[test]
-fn the_modules_root_is_two_levels_above_the_quint_path_as_given() {
-    replayed("modules");
-}
-
-#[test]
-fn each_tree_is_digested_at_its_resolved_path() {
-    replayed("tree");
-}
-
-#[test]
-fn the_evidence_directory_is_made_and_both_files_are_replaced() {
-    replayed("evidence");
-}
-
-#[test]
-fn a_destination_the_writer_refuses_stays_as_it_stood() {
-    replayed("writer");
-}
-
-#[test]
-fn a_link_loop_at_the_output_of_a_shard_is_a_runtime_error() {
-    replayed("loop");
-}
-
-#[test]
-fn a_host_shard_binds_one_read_of_the_registry() {
-    replayed("registry");
+    let made = made();
+    let name = made.at("jdk").join(OsStr::from_bytes(b"raw\xff"));
+    fs::write(&name, "").expect("the file is written");
+    assert!(made.refusal().starts_with("value: "));
+    fs::remove_file(&name).expect("the file leaves");
+    assert_eq!(made.ran(), "java");
+    if real_uid() != 0 {
+        let release = made.at("jdk/release");
+        fs::set_permissions(release, fs::Permissions::from_mode(0o0)).expect("the mode is set");
+        assert_eq!(made.refusal(), format!("os: {:?}", Some(libc::EACCES)));
+    }
+    assert!(made.wrote_nothing());
 }
 
 #[test]
 fn a_failed_listing_ends_the_identity_behind_the_tools() {
-    replayed("listing");
+    let mut made = made();
+    made.listing = || Err(tool_failure("the listing's own refusal".to_owned()));
+    assert_eq!(made.refusal(), "refused: the listing's own refusal");
+    assert_eq!(made.ran(), "java node quint");
+    made.listing = || Err(Error::Os(io::Error::from_raw_os_error(libc::ENOENT)));
+    assert_eq!(made.refusal(), format!("os: {:?}", Some(libc::ENOENT)));
+    assert!(made.wrote_nothing());
 }
 
+/// The evidence directory is made with its parents, and an identity taken again replaces both files.
+/// A destination that the writer refuses stays as it stood, `identity.json` ahead of `pins.txt`.
 #[test]
-fn each_tool_runs_with_the_given_environment_the_null_device_and_one_argument() {
-    replayed("environment");
+fn the_evidence_files_are_made_or_replaced_and_a_refused_one_stays() {
+    let mut made = made();
+    made.paths[4] = made.at("a/b//./evidence").into();
+    made.ended(None).expect("the identity is written");
+    assert!(made.at("a/b/evidence/pins.txt").is_file());
+    made.paths[4] = made.at("evidence").into();
+    let (first, pins) = (made.record(), made.text("pins.txt"));
+    for name in ["identity.json", "pins.txt", "other"] {
+        fs::write(made.at("evidence").join(name), "old\n").expect("the file is written");
+    }
+    assert_eq!(made.record(), first);
+    assert_eq!(
+        (made.text("pins.txt"), made.text("other")),
+        (pins, "old\n".to_owned())
+    );
+
+    let refused = |name: &str| {
+        format!(
+            "refused: --output '{{top}}/evidence/{name}' names an existing entry that is not a \
+             regular file"
+        )
+    };
+    fs::write(made.at("evidence/identity.json"), "old\n").expect("the file is written");
+    fs::remove_file(made.at("evidence/pins.txt")).expect("the file leaves");
+    symlink("other", made.at("evidence/pins.txt")).expect("the link is made");
+    assert_eq!(made.refusal(), refused("pins.txt"));
+    assert_ne!(made.text("identity.json"), "old\n");
+    assert_eq!(made.text("other"), "old\n");
+    fs::remove_file(made.at("evidence/identity.json")).expect("the file leaves");
+    fs::create_dir(made.at("evidence/identity.json")).expect("the directory is made");
+    assert_eq!(made.refusal(), refused("identity.json"));
+
+    fs::rename(made.at("evidence"), made.at("moved")).expect("the directory moves");
+    symlink("moved", made.at("evidence")).expect("the link is made");
+    let lies = "refused: --output '{top}/evidence/identity.json' lies in '{top}/evidence', a \
+                symbolic link";
+    assert_eq!(made.refusal(), lies);
+    made.paths[4] = made.at("top/verification/quint/expected.json").into();
+    assert_eq!(made.refusal(), format!("os: {:?}", Some(libc::EEXIST)));
+}
+
+/// A shard's `output` is `quint` below the evidence directory with its links resolved, which a run
+/// without a shard leaves unread.
+#[test]
+fn a_shard_whose_output_or_registry_cannot_be_read_is_an_error() {
+    let mut made = made();
+    fs::create_dir(made.at("evidence")).expect("the directory is made");
+    symlink("quint", made.at("evidence/quint")).expect("the link is made");
+    made.ended(None).expect("a run without a shard passes");
+    made.shard = Some((1, GITHUB));
+    let refusal = made.refusal();
+    assert!(refusal.starts_with("loop: "), "{refusal}");
+    fs::remove_file(made.at("evidence/quint")).expect("the link leaves");
+    let registry = made.at("top/verification/quint/expected.json");
+    fs::rename(&registry, made.at("moved")).expect("the registry moves");
+    made.ended(None).expect("a GitHub run reads no registry");
+    made.shard = Some((1, HOSTED));
+    assert_eq!(made.refusal(), format!("os: {:?}", Some(libc::ENOENT)));
+    symlink(made.at("moved"), registry).expect("the link is made");
+    let linked = "refused: verification/quint/expected.json is a symbolic link";
+    assert_eq!(made.refusal(), linked);
 }
 
 #[test]
 fn a_nul_in_a_path_is_a_value_error() {
-    replayed("nul");
+    for at in [0, 1, 2, 3, 4] {
+        let mut made = made();
+        made.paths[at].push("\0x");
+        assert_eq!(made.refusal(), "value: embedded null byte", "{at}");
+    }
 }
 
+/// A path outside UTF-8 stands in `identity.json` with its bytes escaped, and the pin lines, which
+/// cannot hold it, stay unwritten.
 #[test]
 fn a_path_outside_utf8_is_recorded_escaped_and_ends_the_pin_lines() {
-    replayed("surrogate");
+    let mut made = made();
+    let raw = made.scratch.0.join(OsStr::from_bytes(b"raw\xff"));
+    fs::rename(made.at("node"), &raw).expect("the tree moves");
+    made.paths[1] = raw.join("bin/node").into();
+    let refusal = made.refusal();
+    let sentence = "value: the pin lines hold a lone surrogate, which UTF-8 cannot encode";
+    assert_eq!(refusal, sentence);
+    assert!(made.text("identity.json").contains(r"raw\udcff/bin/node"));
+    assert!(!made.at("evidence/pins.txt").exists());
 }
 
-fn alive(pid: u32) -> bool {
-    Path::new("/proc").join(pid.to_string()).exists()
+fn alive(pid: &str) -> bool {
+    Path::new("/proc").join(pid).exists()
 }
 
-/// The bound's row starts a `java` that writes its process id and replaces itself with `sleep 2`.
-/// Under a bound of one second the capture ends that process and reaps it, so no entry of `/proc`
-/// holds its id once the call returns. The control arm runs the same files with no bound: the
-/// probe reads that `java` as alive while it sleeps.
+/// The stand-in writes its process id and replaces itself with a sleep that outlasts the bound, so an
+/// entry of `/proc` holds that id while it runs. The control reads its own start as alive.
 #[test]
 fn a_tool_past_the_bound_is_ended_and_reaped_and_nothing_is_written() {
-    let [row] = ruled("bound")[..] else {
-        panic!("one row holds the rule bound");
+    let made = made();
+    made.tool(
+        "jdk/bin/java",
+        "#!/bin/sh\necho $$ > \"$0.pid\"\nexec sleep 30\n",
+    );
+    let pid = || {
+        let pid = fs::read_to_string(made.at("jdk/bin/java.pid")).unwrap_or_default();
+        pid.trim().to_owned()
     };
-    let pid = |scratch: &Path| -> Option<u32> {
-        let text = fs::read_to_string(scratch.join("java.pid")).ok()?;
-        text.trim().parse().ok()
-    };
-    let control = Scratch::new("judge-quint-identity");
-    made(&control.0, get(row, "files"));
-    let mut sleeper = std::process::Command::new(control.0.join("jdk/bin/java"))
-        .arg("-version")
+    let mut control = std::process::Command::new(&made.paths[0])
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .stdin(std::process::Stdio::null())
         .spawn()
         .expect("the stand-in starts");
     let started = std::time::Instant::now();
-    let id = loop {
-        if let Some(id) = pid(&control.0) {
-            break id;
-        }
+    while pid().is_empty() {
         assert!(
             started.elapsed() < Duration::from_secs(10),
-            "the stand-in wrote no process id"
+            "no process id is written"
         );
         std::thread::sleep(Duration::from_millis(5));
-    };
-    assert_eq!(id, sleeper.id());
-    assert!(alive(id), "the probe sees a stand-in that sleeps");
-    sleeper.wait().expect("the stand-in ends by itself");
-    assert!(!alive(id), "the probe sees no reaped stand-in");
-
-    let scratch = Scratch::new("judge-quint-identity");
-    replay_in(row, &scratch.0);
-    let id = pid(&scratch.0).expect("the stand-in ran and wrote its process id");
-    assert!(!alive(id), "the capture ended and reaped process {id}");
-}
-
-/// The case that holds the bound's row reads the row itself, since it probes the row's process.
-const BOUND_CASE: &str = "\n    let [row] = ruled(\"bound\")[..] else {\n";
-
-#[test]
-fn the_rows_hold_exactly_the_listed_rules() {
-    let mut found: Vec<&str> = rows().map(|row| string(get(row, "rule"))).collect();
-    found.sort_unstable();
-    found.dedup();
-    let listed: Vec<&str> = RULES.iter().map(|(rule, _)| *rule).collect();
-    assert_eq!(found, listed);
-}
-
-#[test]
-fn each_listed_rule_has_its_count_of_rows_and_one_case_that_replays_them() {
-    let source = include_str!("identity_tests.rs");
-    assert!(!source.contains(concat!("#[", "ignore")));
-    for (rule, count) in RULES {
-        assert_eq!(ruled(rule).len(), count, "the rows of {rule}");
-        let call = match rule {
-            "bound" => BOUND_CASE.to_owned(),
-            rule => format!("\n    replayed({rule:?});\n"),
-        };
-        let at = source
-            .find(&call)
-            .unwrap_or_else(|| panic!("no case calls {call}"));
-        let case = source[..at]
-            .rfind("\n}\n")
-            .expect("an item ahead of the case");
-        let head = &source[case..at];
-        assert!(
-            head.contains("\n#[test]\nfn ") && head.matches("\nfn ").count() == 1,
-            "{call} stands in no case"
-        );
-        assert_eq!(
-            source.matches(&call).count(),
-            1,
-            "the cases that call {call}"
-        );
     }
-}
+    assert_eq!(pid(), control.id().to_string());
+    assert!(alive(&pid()), "the probe sees a stand-in that sleeps");
+    control.kill().expect("the stand-in is ended");
+    control.wait().expect("the stand-in is reaped");
+    fs::remove_file(made.at("jdk/bin/java.pid")).expect("the control's id leaves");
 
-#[test]
-fn each_row_names_the_self_test_case_it_was_recorded_for_or_composed() {
-    let mut cases: Vec<&str> = rows().map(|row| string(get(row, "case"))).collect();
-    cases.sort_unstable();
-    cases.dedup();
-    assert_eq!(
-        cases,
-        [
-            "a_shard_identity_names_its_run_by_kind",
-            "a_shard_identity_under_no_one_run_is_refused_before_a_tool_runs",
-            "an_unsharded_identity_reads_no_run",
-            "composed",
-            "the_identity_binds_the_whole_apalache_distribution",
-        ]
-    );
-}
-
-fn raised_of(outcome: &Value) -> Option<&Object> {
-    object(outcome).get("raised").map(object)
-}
-
-/// A row states its difference from the script or none. `words` stands for an error whose class,
-/// exit status and effects are the script's and whose sentence is the library's own. `bound`,
-/// `read` and `writer` record the library's result: under a bound the script lacks, for a read
-/// the library refuses, and for the writer's sentence, which names the path as a text where the
-/// script's names it as `PosixPath('<path>')`.
-#[test]
-fn every_row_holds_one_result_and_a_stated_difference_or_none() {
-    for row in rows() {
-        let label = label(row);
-        assert!(
-            row.get("returned").is_some() != row.get("raised").is_some(),
-            "{label}: a row holds the script's result once"
-        );
-        let library = match get(row, "library") {
-            Value::Null => None,
-            library => Some(library),
-        };
-        let bounded = !matches!(get(row, "bound"), Value::Null);
-        assert_eq!(bounded, string(get(row, "rule")) == "bound", "{label}");
-        match (difference(row), library) {
-            (None, None) => {}
-            (Some("words"), None) => {
-                assert!(row.get("raised").is_some(), "{label}: a script's error")
-            }
-            (Some("bound"), Some(library)) => {
-                assert!(bounded && raised_of(library).is_some(), "{label}");
-            }
-            (Some("read"), Some(library)) => {
-                let raised = raised_of(library).expect("the library refuses the read");
-                assert_eq!(string(get(raised, "class")), "Refusal", "{label}");
-                assert_eq!(get(raised, "exit"), &integer_value(2), "{label}");
-                let sentence = string(get(raised, "sentence"));
-                assert!(
-                    sentence.ends_with(" is a symbolic link")
-                        || sentence.ends_with(" is no regular file"),
-                    "{label}"
-                );
-            }
-            (Some("writer"), Some(library)) => {
-                let script = object(get(row, "raised"));
-                let ours = raised_of(library).expect("the library's refusal");
-                let recorded = string(get(script, "sentence"));
-                let (lead, rest) = recorded
-                    .split_once("PosixPath('")
-                    .expect("the script names the path as PosixPath");
-                let (path, tail) = rest.split_once("')").expect("the path's end");
-                assert_eq!(
-                    string(get(ours, "sentence")),
-                    format!("{lead}'{path}'{tail}"),
-                    "{label}"
-                );
-                for key in ["class", "code", "completion", "exit"] {
-                    assert_eq!(get(ours, key), get(script, key), "{label}: {key}");
-                }
-                assert_eq!(
-                    json::line_sorted(get(object(library), "after")),
-                    json::line_sorted(get(row, "after")),
-                    "{label}"
-                );
-            }
-            (difference, library) => panic!(
-                "{label}: {difference:?} with the library's result {library:?} is no stated \
-                 difference"
-            ),
-        }
-    }
-}
-
-fn top() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-const LOADED: [&str; 2] = ["scripts/hit-gate.py", "scripts/judge-verus.py"];
-
-#[test]
-fn the_recorded_head_names_its_commit_release_command_method_and_blobs() {
-    let head = object(get(&DOCUMENT, "recorded"));
-    let keys: Vec<String> = head.iter().map(|(key, _)| key.to_string()).collect();
-    assert_eq!(keys, ["commit", "python", "command", "method", "blobs"]);
-    let commit = string(get(head, "commit"));
+    let error = made
+        .ended(Some(Duration::from_secs(1)))
+        .expect_err("the bound ends the tool");
+    let sentence = "refused: {top}/jdk/bin/java -version ran past the bound of 1s";
+    assert_eq!(made.worded(&error), sentence);
+    let pid = pid();
     assert!(
-        commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()),
-        "{commit}"
+        !pid.is_empty() && !alive(&pid),
+        "process {pid} is ended and reaped"
     );
-    assert!(string(get(head, "python")).starts_with("3.9."));
-    assert!(string(get(head, "command")).starts_with("python3 -I -B "));
-    let blobs: Vec<String> = object(get(head, "blobs"))
-        .iter()
-        .map(|(path, _)| path.to_string())
-        .collect();
-    assert_eq!(blobs, ["scripts/judge-quint.py", LOADED[0], LOADED[1]]);
-}
-
-/// The rows were recorded through the two files the script loads for a tree's digest and for a
-/// write. While either stands in the tree, its blob is the recorded one.
-#[test]
-fn the_recorded_blobs_of_the_loaded_scripts_are_the_blobs_in_the_tree() {
-    let blobs = object(get(object(get(&DOCUMENT, "recorded")), "blobs"));
-    for path in LOADED {
-        let script = match fs::read(top().join(path)) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => panic!("{path}: {error}"),
-        };
-        assert_eq!(string(get(blobs, path)), blob_id::<Sha1>(&script), "{path}");
-    }
-}
-
-/// `pins.txt` holds the literal scratch path, its double quote and its character outside ASCII
-/// included; `identity.json` holds the JSON string form, which escapes the double quote.
-#[test]
-fn the_scratch_path_maps_to_its_marker_as_written_and_as_a_json_string_writes_it() {
-    let scratch = Path::new("/s/a\"\u{e9}b");
-    let record = json::line(&text_value("/s/a\"\u{e9}b/evidence"));
-    assert_eq!(
-        named(&text_value(record.as_str()), scratch),
-        text_value("\"<scratch>/evidence\"")
-    );
-    assert_eq!(
-        named(&text_value("java /s/a\"\u{e9}b/jdk"), scratch),
-        text_value("java <scratch>/jdk")
-    );
+    assert_eq!(made.ran(), "");
+    assert!(made.wrote_nothing());
 }
