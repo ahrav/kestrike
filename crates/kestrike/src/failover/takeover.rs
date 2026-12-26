@@ -599,11 +599,8 @@ impl<'a> Takeover<'a> {
     }
 }
 
-/// The two checks of a record the takeover could not complete on, which `step_one` makes ahead of the
-/// compare-and-swap and the final shard read repeats (LAST-READ-JUDGED): `layout` must hold the checkpoint `record`
-/// names (`restart::layout_holds`), and the record's page cap must hold an empty coverage page
-/// (`Fencing::page_bytes`, the judgment step 9's fencing makes).
 fn completable(record: &ShardRecord, layout: &Layout) -> Result<(), Check> {
+    record.within_limit().map_err(Check::PastLimit)?;
     if !layout_holds(record, layout) {
         return Err(Check::Named);
     }

@@ -1196,6 +1196,7 @@ fn addressable(named: &NamedCheckpoint, layout: &Layout) -> bool {
 /// which its completion fences and reads the warm source from (LAST-READ-JUDGED); the sequence drops the record
 /// that its shard read ahead of the preempt returns and checks that read's tenure and active volume alone.
 fn completable(shard: &ShardRecord, layout: &Layout) -> Result<(), Check> {
+    shard.within_limit().map_err(Check::PastLimit)?;
     #[cfg(test)]
     if tests::planted(tests::Plant::NoPreflight) {
         return Ok(());

@@ -28,10 +28,7 @@
 //!   [`Fencing`](super::super::page_coverage::Fencing) returned beside the capability stays unchanged until then, so it
 //!   reaches the owner with no `hold`, `cover_begin` or `cover_page`, and once installed the owner refuses every
 //!   coverage hold while the readiness reads `Detached` or `Loading`. A record naming suffixes and no checkpoint mints no source: restart and takeover refuse it `SuffixOnly` at step 1, before any device command.
-//!   The write gives the tenure its session. A takeover and the restart's lineage arm read the record again behind
-//!   that write, and their source names what their last shard read returned at the tenure the write made, a
-//!   record they judge again by the layout and the page cap alone (LAST-READ-JUDGED in `failover::takeover` and
-//!   `failover::restart`); the suffix-only check is of the step-1 record.
+//!   The write gives the tenure its session.
 //! - ONE-CONTRACT: a checkpoint carries no clock contract; its portable expiry pairs convert under the shard's
 //!   configured [`ClockContract`], which the writer and the recovering host share and whose scale the attach checks the
 //!   clock against, so the conversion's contract comparison holds by construction and `Recovery` applies the local
