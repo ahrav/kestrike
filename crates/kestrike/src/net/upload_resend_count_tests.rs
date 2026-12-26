@@ -1,20 +1,23 @@
-//! Resends of an upload's BEGIN and PREPARE to a silent owner.
+//! Resends of an upload's BEGIN and PREPARE to a silent owner, and of the PUT CANCEL that follows them.
 //!
 //! A BEGIN or
-//! PREPARE is resent every `retry_us`, at most `attempts` times after its first send, before a silent owner
-//! ends the upload `Unknown`; and the count restarts at `prepare`.
+//! PREPARE is resent every `retry_us`, at most `attempts` times after its first send; the count restarts at
+//! `prepare`; and an upload that sent none of its fragments then sends PUT CANCEL, a first send and at most
+//! `attempts` resends one interval apart, before a silent owner ends it `Unknown`.
 //!
 //! One upload runs on an upload core of `ATTEMPTS` resends and a retry interval of `RETRY_US`. The scenario
 //! steps the core every half interval: a tick, a poll whose send takes every frame, and the transport's
 //! report that the frames were handed over. It records the time and kind of each frame sent and the step at
 //! which the upload was first decided.
 //!
-//! With no reply at all the BEGIN goes out `ATTEMPTS + 1` times, one interval apart, and the tick one
-//! interval after the last ends the upload `Unknown`. When the AUTHORITY arrives only after the BEGIN went
+//! With no reply at all the BEGIN goes out `ATTEMPTS + 1` times, one interval apart, the PUT CANCEL as often
+//! from one interval after the last BEGIN, and the tick one interval after the last CANCEL ends the upload
+//! `Unknown`. When the AUTHORITY arrives only after the BEGIN went
 //! out `begins` times, and `prepare` then queues the PREPARE, the PREPARE goes out `ATTEMPTS + 1` times as
-//! well, its first send and `ATTEMPTS` resends one interval apart, before the upload ends `Unknown`: the
-//! sends the BEGIN used do not count against the PREPARE. The scenario runs that with two BEGINs and with
-//! every BEGIN the budget allows.
+//! well, its first send and `ATTEMPTS` resends one interval apart, and the CANCEL's ladder follows it before
+//! the upload ends `Unknown`: the
+//! sends the BEGIN used do not count against the PREPARE, nor the PREPARE's against the CANCEL. The scenario
+//! runs that with two BEGINs and with every BEGIN the budget allows.
 //!
 //! The silent-owner test is also the counterpart: the same steps with no AUTHORITY and so no `prepare`.
 //!
@@ -116,8 +119,8 @@ fn episode(begins: Option<usize>) -> Seen {
     let wire = requests.upload(id).unwrap().wire();
     let mut sent = Vec::new();
     let (mut prepared, mut decided) = (None, None);
-    // Enough steps for every BEGIN, every PREPARE, the deciding tick and two intervals more.
-    let steps = (2 * u64::from(ATTEMPTS) + 5) * RETRY_US / STEP_US;
+    // Enough steps for every BEGIN, every PREPARE, every CANCEL, the deciding tick and two intervals more.
+    let steps = (3 * u64::from(ATTEMPTS) + 4) * RETRY_US / STEP_US;
     for step in 0..=steps {
         let now_us = step * STEP_US;
         core.tick(&mut requests, now_us);
@@ -164,30 +167,35 @@ fn one_interval_apart(kind: Kind, from_us: u64, count: u64) -> Vec<(u64, Kind)> 
         .collect()
 }
 
-/// A BEGIN no owner answers goes out `ATTEMPTS + 1` times, one retry interval apart, and the tick one
-/// interval after the last ends the upload `Unknown`. This is also the counterpart of the two tests below: the
-/// same steps with no AUTHORITY and no `prepare`.
+/// A BEGIN no owner answers goes out `ATTEMPTS + 1` times, one retry interval apart. The upload has no shape
+/// then, so its PUT CANCEL goes out as often from one interval after the last BEGIN, and the tick one
+/// interval after the last CANCEL ends the upload `Unknown`. This is also the counterpart of the two tests
+/// below: the same steps with no AUTHORITY and no `prepare`.
 #[test]
-fn a_begin_to_a_silent_owner_is_sent_attempts_plus_one_times_an_interval_apart_then_ends_unknown() {
+fn a_begin_to_a_silent_owner_and_then_its_cancel_are_each_sent_attempts_plus_one_times_an_interval_apart()
+ {
     let seen = episode(None);
     let sends = u64::from(ATTEMPTS) + 1;
+    let mut ladders = one_interval_apart(Kind::PutBegin, 0, sends);
+    ladders.extend(one_interval_apart(Kind::PutCancel, sends * RETRY_US, sends));
     assert_eq!(
-        seen.sent,
-        one_interval_apart(Kind::PutBegin, 0, sends),
-        "the BEGIN is sent once and resent {ATTEMPTS} times, one interval apart: {seen:?}"
+        seen.sent, ladders,
+        "the BEGIN and then the CANCEL are each sent once and resent {ATTEMPTS} times, one interval apart: \
+         {seen:?}"
     );
     assert_eq!(
         (seen.decided, seen.outcome),
         (
-            Some((sends * RETRY_US, UploadOutcome::Unknown)),
+            Some((2 * sends * RETRY_US, UploadOutcome::Unknown)),
             Some(UploadOutcome::Unknown)
         ),
-        "the tick one interval after the last resend ends the upload Unknown: {seen:?}"
+        "the tick one interval after the last CANCEL ends the upload Unknown: {seen:?}"
     );
 }
 
 /// What an episode whose AUTHORITY arrives after `begins` BEGINs shows: the PREPARE is sent
-/// `ATTEMPTS + 1` times, one interval apart, and the upload then ends `Unknown`.
+/// `ATTEMPTS + 1` times, one interval apart, then the PUT CANCEL as often, and the upload then ends
+/// `Unknown`.
 fn the_prepare_gets_its_own_resends_after(begins: usize) {
     let seen = episode(Some(begins));
     let at_us = (begins as u64 - 1) * RETRY_US;
@@ -213,11 +221,16 @@ fn the_prepare_gets_its_own_resends_after(begins: usize) {
         "premise: the AUTHORITY arrived in the step of the last BEGIN, with every BEGIN counted, and \
          `prepare` accepted the lengths: {seen:?}"
     );
+    let mut ladders = one_interval_apart(Kind::PutPrepare, at_us, sends);
+    ladders.extend(one_interval_apart(
+        Kind::PutCancel,
+        at_us + sends * RETRY_US,
+        sends,
+    ));
     assert_eq!(
-        after,
-        one_interval_apart(Kind::PutPrepare, at_us, sends),
-        "the PREPARE is sent once and resent {ATTEMPTS} times, one interval apart, whatever number of \
-         BEGINs went before: {seen:?}"
+        after, ladders,
+        "the PREPARE and then the CANCEL are each sent once and resent {ATTEMPTS} times, one interval apart, \
+         whatever number of BEGINs went before: {seen:?}"
     );
     assert_eq!(
         seen.prepared.as_ref().and_then(|step| step.sends_after),
@@ -227,10 +240,10 @@ fn the_prepare_gets_its_own_resends_after(begins: usize) {
     assert_eq!(
         (seen.decided, seen.outcome),
         (
-            Some((at_us + sends * RETRY_US, UploadOutcome::Unknown)),
+            Some((at_us + 2 * sends * RETRY_US, UploadOutcome::Unknown)),
             Some(UploadOutcome::Unknown)
         ),
-        "the tick one interval after the last PREPARE ends the upload Unknown: {seen:?}"
+        "the tick one interval after the last CANCEL ends the upload Unknown: {seen:?}"
     );
 }
 

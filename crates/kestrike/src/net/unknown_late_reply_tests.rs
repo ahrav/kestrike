@@ -1,9 +1,11 @@
-//! A PUT RESULT or PUT ERROR in the same session still settles an upload its deadline or
-//! resends ended `Unknown`.
+//! A PUT RESULT or PUT ERROR in the same session still settles an upload its deadline ended `Unknown`,
+//! whether or not its resends were spent first.
 //!
-//! One prepared upload of an `UploadCore` gets no reply to its PREPARE, as if the owner's replies were
-//! held back. `UploadCore::tick` then ends it `Unknown` on one of two routes: at its deadline, or when
-//! its resends run out before the deadline. The frames the owner held are delivered afterwards. A PUT
+//! One prepared upload of no fragment in an `UploadCore` gets no reply to its PREPARE, as if the owner's
+//! replies were held back. `UploadCore::tick` ends it `Unknown` at its deadline on one of two routes: with
+//! no retry timer served before it, or behind the spent resends of its PREPARE, where the upload sends
+//! nothing more and stays undecided, since the owner can publish an upload of no fragment on its PREPARE
+//! alone. The frames the owner held are delivered afterwards. A PUT
 //! RESULT of the upload's session decides it `Published`, a PUT ERROR with a refusal that names its
 //! serial decides it `Failed` with that status, and either frame under the same peer's next session
 //! leaves it `Unknown`. The control delivers nothing, and the upload stays `Unknown` through later ticks.
@@ -28,18 +30,22 @@ const NEXT: Admitted = FOREIGN;
 const RETRY_US: u64 = 1_000;
 const ATTEMPTS: u32 = 3;
 
-/// How `tick` ends the upload `Unknown`.
+/// How the upload reaches the deadline that ends it `Unknown`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Route {
     /// One tick at the deadline, before any retry timer was served.
     Deadline,
-    /// A tick at each retry time until the resend budget is spent.
+    /// A tick at each retry time through the resend budget and two retry times past it, then one tick at
+    /// the deadline.
     Resends,
 }
 
 /// What one run saw.
 #[derive(Debug, PartialEq, Eq)]
 struct Seen {
+    /// On the route of the spent resends: the frames the two ticks past the resend budget sent, counted,
+    /// and the outcome behind them.
+    spent: Option<(usize, Option<UploadOutcome>)>,
     /// The time of the tick that decided the upload, the PREPAREs resent before it, and the outcome.
     ended: (u64, usize, Option<UploadOutcome>),
     /// What `receive` answered each late frame, and the outcome after it.
@@ -84,23 +90,25 @@ fn timed_out(route: Route, late: &[(Admitted, Kind, Status)]) -> Result<Seen, St
     }
     let mut now_us = 20;
     let mut resends = 0;
-    match route {
-        Route::Deadline => {
-            now_us = DEADLINE_US;
+    let mut spent = None;
+    if route == Route::Resends {
+        for retry in 0..ATTEMPTS + 2 {
+            now_us += RETRY_US;
             core.tick(&mut requests, now_us);
-        }
-        Route::Resends => {
-            while core.outcome(&requests, id).is_none() && now_us + RETRY_US < DEADLINE_US / 2 {
-                now_us += RETRY_US;
-                core.tick(&mut requests, now_us);
-                let again = sent(&mut core, &mut requests, now_us);
-                if again.iter().any(|kind| *kind != Kind::PutPrepare) {
-                    return Err(format!("premise: a retry sent {again:?}"));
-                }
+            let again = sent(&mut core, &mut requests, now_us);
+            if again.iter().any(|kind| *kind != Kind::PutPrepare) {
+                return Err(format!("premise: a retry sent {again:?}"));
+            }
+            if retry < ATTEMPTS {
                 resends += again.len();
+            } else {
+                let (silent, _) = spent.unwrap_or((0, None));
+                spent = Some((silent + again.len(), core.outcome(&requests, id)));
             }
         }
     }
+    now_us = DEADLINE_US;
+    core.tick(&mut requests, now_us);
     let ended = (now_us, resends, core.outcome(&requests, id));
     let mut answers = Vec::new();
     for (at, &(session, kind, status)) in late.iter().enumerate() {
@@ -111,24 +119,27 @@ fn timed_out(route: Route, late: &[(Admitted, Kind, Status)]) -> Result<Seen, St
     core.tick(&mut requests, now_us + RETRY_US);
     core.tick(&mut requests, 2 * DEADLINE_US);
     Ok(Seen {
+        spent,
         ended,
         late: answers,
         end: core.outcome(&requests, id),
     })
 }
 
-/// The time, resend count and outcome with which `tick` ends the upload on `route`.
+/// The time, resend count and outcome with which `tick` ends the upload on `route`: at its deadline on
+/// either, behind every resend its budget allows on the route of the spent resends.
 fn unknown_on(route: Route) -> (u64, usize, Option<UploadOutcome>) {
-    match route {
-        Route::Deadline => (DEADLINE_US, 0, Some(UploadOutcome::Unknown)),
-        // The upload resends its PREPARE at each of `ATTEMPTS` retry times, and the retry time after
-        // the last resend ends it.
-        Route::Resends => (
-            20 + u64::from(ATTEMPTS + 1) * RETRY_US,
-            ATTEMPTS as usize,
-            Some(UploadOutcome::Unknown),
-        ),
-    }
+    let resends = match route {
+        Route::Deadline => 0,
+        Route::Resends => ATTEMPTS as usize,
+    };
+    (DEADLINE_US, resends, Some(UploadOutcome::Unknown))
+}
+
+/// What the two ticks past the resend budget show on `route`: on the route of the spent resends they send
+/// nothing and leave the upload undecided, and the other route has none.
+fn waited(route: Route) -> Option<(usize, Option<UploadOutcome>)> {
+    (route == Route::Resends).then_some((0, None))
 }
 
 const ROUTES: [Route; 2] = [Route::Deadline, Route::Resends];
@@ -143,8 +154,8 @@ fn an_upload_its_timer_ended_unknown_stays_unknown_without_a_reply() {
             "premise: tick ends the upload Unknown on {route:?}: {seen:?}"
         );
         assert!(
-            seen.ended.0 < DEADLINE_US || route == Route::Deadline,
-            "premise: the resends ran out before the deadline: {seen:?}"
+            seen.spent == waited(route),
+            "premise: behind its spent resends the upload sent nothing and stayed undecided: {seen:?}"
         );
         assert!(
             seen.ended.1 > 0 || route == Route::Deadline,
@@ -168,8 +179,8 @@ fn a_late_result_of_its_session_publishes_an_upload_its_timer_ended_unknown() {
             "premise: tick ends the upload Unknown on {route:?}: {seen:?}"
         );
         assert!(
-            seen.ended.0 < DEADLINE_US || route == Route::Deadline,
-            "premise: the resends ran out before the deadline: {seen:?}"
+            seen.spent == waited(route),
+            "premise: behind its spent resends the upload sent nothing and stayed undecided: {seen:?}"
         );
         assert_eq!(
             (seen.late.as_slice(), seen.end),
@@ -235,9 +246,13 @@ fn a_reply_under_the_next_session_leaves_the_upload_unknown_and_its_own_session_
 }
 
 #[test]
-fn the_timer_ends_the_upload_at_its_deadline_or_when_its_resend_budget_is_spent() {
+fn the_timer_ends_the_upload_at_its_deadline_and_not_where_its_resend_budget_is_spent() {
     for route in ROUTES {
         let seen = timed_out(route, &[]).unwrap();
-        assert_eq!(seen.ended, unknown_on(route), "{route:?}: {seen:?}");
+        assert_eq!(
+            (seen.spent, seen.ended),
+            (waited(route), unknown_on(route)),
+            "{route:?}: {seen:?}"
+        );
     }
 }

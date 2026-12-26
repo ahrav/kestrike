@@ -11,8 +11,35 @@
 //!   moves the upload to `Received`, which awaits PUT RESULT, the only reply
 //!   that publishes.
 //! - Outcomes. See [`UploadOutcome`]. A PUT RESULT or PUT ERROR in the same
-//!   session still settles an upload its deadline or resends ended
-//!   `Unknown`; every other outcome is final.
+//!   session still settles an upload that ended `Unknown`; every other
+//!   outcome is final.
+//! - Spent resends. Once an upload's BEGIN or PREPARE went out `attempts`
+//!   times beyond its first send with no reply, the timer pass decides by
+//!   what the owner can do with what was sent. The owner can publish an
+//!   upload whose every fragment counts as sent, and a prepared upload of no
+//!   fragment: such an upload sends no PUT CANCEL and resends nothing more on
+//!   its timer, keeps the source slots the receipt has not passed, and
+//!   stays undecided until a late PUT RESULT or PUT ERROR settles it or its
+//!   deadline ends it `Unknown`. A reply still acts on it: the READY that
+//!   moves it to `Ready`, or an ACK that moves its receipt base, starts its
+//!   resends again, and an ACK makes due the fragments it names as missing.
+//!   The owner cannot publish an upload that
+//!   has no shape yet or whose count of sent fragments is below its fragment
+//!   count: such an upload enters the cancel state once, as
+//!   [`UploadCore::cancel`] enters it, except that its PUT CANCEL carries
+//!   `TimedOut` where a caller's carries `Cancelled`, so the owner's answer
+//!   tells the two apart. The owner's PUT ERROR then decides it `Failed`
+//!   with the owner's status, or `Unknown` where the owner holds no evidence
+//!   of the put; a PUT RESULT decides it `Published`; and a CANCEL whose own
+//!   resends are spent, or the deadline where it comes first, ends it
+//!   `Unknown`. The owner holds an unsettled put until the deadline its
+//!   BEGIN named, so the CANCEL is what frees the peer's share of puts and
+//!   the key for a later put. The test reads the count of sent fragments as
+//!   an upper bound on what the transport took: where a transport reports a
+//!   datagram it sent as left unsent, the count runs low and a CANCEL goes
+//!   where the wait was owed. An upload no send call reached still ends
+//!   `NotStarted` there, and a refused send, the session's end and the
+//!   client's close send nothing.
 //! - Replies a conforming owner sends. The owner receipts only fragments it
 //!   received, and it can have published from `Prepared` only an upload of no
 //!   fragment, so the client drops two frames that its own sends rule out. A
@@ -87,7 +114,7 @@ use super::slot_index::{Marks, Timers};
 pub struct UploadConfig {
     /// Microseconds a sent BEGIN, PREPARE or PUT CANCEL waits for its reply before the next resend; the interval, from entering `Ready`, the last PREPARE send, or the last ACK that advanced the receipt base, before a `Ready` or `Received` upload resends its PREPARE, in `Ready` with every held fragment the receipt has not passed; the least time between two receipt masks marking one fragment they name as a hole due; and how long the client sleeps before it retries a PUT frame the transport refused or that failed to seal. At least 1: [`Client::initialize`](super::Client::initialize) refuses zero, under which a resend falls due again at each poll with no time passed.
     pub retry_us: u64,
-    /// Resends of a BEGIN, PREPARE or PUT CANCEL after its first send before a silent owner ends the upload `Unknown`, or `NotStarted` when no send call reached any of its frames; a READY or ACK resets the count.
+    /// Resends of a BEGIN, PREPARE or PUT CANCEL after its first send before the timer pass acts on a silent owner: an upload no send call reached ends `NotStarted`; one whose PUT CANCEL went unanswered ends `Unknown`; one the owner cannot publish on what was sent enters the cancel state, whose PUT CANCEL has this many resends of its own; and one the owner can publish sends nothing more and waits for its deadline. A READY or ACK resets the count.
     pub attempts: u32,
 }
 
@@ -102,10 +129,10 @@ pub enum UploadOutcome {
     /// No send call reached any frame of this upload, so the owner never saw it.
     NotStarted,
     /// A frame may have reached the owner and no reply settled the attempt:
-    /// the deadline passed, the resends ran out, the session or its send
-    /// sequence refused a send, the session ended, the shard route stopped
-    /// admitting the session's tenure, the client closed, or the owner could
-    /// not tell. The object may or may not be published.
+    /// the deadline passed, the resends of its PUT CANCEL ran out, the session
+    /// or its send sequence refused a send, the session ended, the shard route
+    /// stopped admitting the session's tenure, the client closed, or the owner
+    /// could not tell. The object may or may not be published.
     Unknown,
 }
 
@@ -183,6 +210,8 @@ pub struct Upload {
     /// The fragment count the owner's last READY or ACK admitted; a held fragment at or past it waits for a higher grant.
     grant: u32,
     cancelled: bool,
+    /// Whether the timer pass, and no caller, entered the cancel state, at spent resends: the upload's PUT CANCEL then carries `TimedOut` in place of `Cancelled`.
+    gave_up: bool,
     abandoned: bool,
     /// The first and last source slots this upload holds, a chain linked through each slot ascending by fragment index.
     first: Option<u32>,
@@ -286,9 +315,14 @@ impl Upload {
 
     fn frame(&self, now_us: u64) -> Header {
         if self.cancelled {
+            let status = if self.gave_up {
+                Status::TimedOut
+            } else {
+                Status::Cancelled
+            };
             return Header {
                 allocation: self.serial,
-                status: Status::Cancelled as u16,
+                status: status as u16,
                 ..header(Kind::PutCancel, self.wire, self.key)
             };
         }
@@ -590,6 +624,7 @@ impl<'a> UploadCore<'a> {
                 sent_prefix: 0,
                 grant: 0,
                 cancelled: false,
+                gave_up: false,
                 abandoned: false,
                 first: None,
                 last: None,
@@ -1211,7 +1246,7 @@ impl<'a> UploadCore<'a> {
         true
     }
 
-    /// Decides each upload whose deadline or retries ran out, makes due each one whose retry timer fired, and frees the source slots each upload no longer needs.
+    /// Decides each upload whose deadline passed, makes due each one whose retry timer fired, acts on each one whose resends are spent as the module's entry on spent resends states, and frees the source slots each upload no longer needs.
     #[inline]
     pub fn tick(&mut self, requests: &mut ClientRequests<'_>, now_us: u64) {
         self.check_pair(requests);
@@ -1255,9 +1290,25 @@ impl<'a> UploadCore<'a> {
             if now_us >= upload.deadline_us {
                 upload.decide(upload.uncertain());
             } else if upload.waits() && !upload.due && now_us >= upload.retry_us {
-                // `sends` counts the first send too, so the upload ends once it exceeds the resend budget.
+                // `sends` counts the first send too, so the resends are spent once it exceeds the budget.
                 if upload.sends > u64::from(attempts) {
-                    upload.decide(upload.uncertain());
+                    let publishable = upload
+                        .shape
+                        .is_some_and(|shape| upload.sent_prefix >= shape.count());
+                    if upload.cancelled || !upload.handed {
+                        // The CANCEL's own resends are spent, or no send call reached a frame.
+                        upload.decide(upload.uncertain());
+                    } else if publishable {
+                        // The owner can publish on what was sent, so the upload resends nothing more on its timer and awaits the owner's RESULT or ERROR: its retry timer rests at its deadline.
+                        upload.retry_us = upload.deadline_us;
+                    } else {
+                        // The owner cannot publish on what was sent, so the upload asks it to settle: the cancel state as `cancel` enters it, with `TimedOut` on its CANCEL.
+                        upload.cancelled = true;
+                        upload.gave_up = true;
+                        upload.due = true;
+                        upload.sends = 0;
+                        self.marked.set(slot as u16);
+                    }
                 } else {
                     upload.due = true;
                     upload.retry_us = now_us.saturating_add(retry_us);
@@ -1277,7 +1328,7 @@ impl<'a> UploadCore<'a> {
                     }
                 }
             }
-            if !upload.undecided() {
+            if upload.releases_all() {
                 self.parked |= Self::release(&mut self.slots, &mut self.free, upload);
             }
             self.timers.set(slot, upload.timer());

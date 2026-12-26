@@ -620,7 +620,7 @@ fn a_serial_zero_refusal_after_authority_keeps_the_upload() {
     assert_eq!(core.outcome(&requests, id), Some(UploadOutcome::Published));
 }
 
-/// `attempts` counts resends after the first send, as the fetch and bootstrap retries do: with one attempt a lost BEGIN is resent once, naming the same cache version as the first, and the upload ends `Unknown` at the retry after that.
+/// `attempts` counts resends after the first send, as the fetch and bootstrap retries do: with one attempt a lost BEGIN is resent once, naming the same cache version as the first; the upload, which has no shape, then sends PUT CANCEL at the retry after that and resends it once, and ends `Unknown` at the retry after the resend.
 #[test]
 fn attempts_count_resends_after_the_first_send() {
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
@@ -661,8 +661,17 @@ fn attempts_count_resends_after_the_first_send() {
     );
     core.handed(&mut requests, (PeerId(0), wire), true, true);
     assert_eq!(core.outcome(&requests, id), None);
-    core.tick(&mut requests, 2_000);
-    assert!(sent(&mut core, &mut requests, 2_000).is_empty());
+    for now_us in [2_000, 3_000] {
+        core.tick(&mut requests, now_us);
+        assert_eq!(
+            sent(&mut core, &mut requests, now_us),
+            [Kind::PutCancel],
+            "the CANCEL and its one resend"
+        );
+        assert_eq!(core.outcome(&requests, id), None);
+    }
+    core.tick(&mut requests, 4_000);
+    assert!(sent(&mut core, &mut requests, 4_000).is_empty());
     assert_eq!(core.outcome(&requests, id), Some(UploadOutcome::Unknown));
 }
 
@@ -673,7 +682,7 @@ struct Turn {
     outcome: Option<UploadOutcome>,
 }
 
-/// Runs turns `0..=attempts + 2` of one upload whose client resends `attempts` times, one turn per retry interval: a tick, a poll whose send call takes every frame, then `handed` for a BEGIN that reached the send call. The upload's deadline lies far past the last turn, so only the resend limit can end it. `answer` runs after turn 0 and may deliver the owner's reply.
+/// Runs turns `0..=2 * attempts + 3` of one upload whose client resends `attempts` times, one turn per retry interval: a tick, a poll whose send call takes every frame, then `handed` for a frame that reached the send call. The upload's deadline lies far past the last turn, so only the resend limit can end it, behind its BEGIN's ladder and its CANCEL's. `answer` runs after turn 0 and may deliver the owner's reply.
 fn begin_turns(
     attempts: u32,
     answer: impl FnOnce(&mut UploadCore<'_>, &mut ClientRequests<'_>, RequestId),
@@ -700,7 +709,7 @@ fn begin_turns(
     let wire = requests.upload(id).unwrap().wire();
     let mut answer = Some(answer);
     let mut observed = Vec::new();
-    for turn in 0..=u64::from(attempts) + 2 {
+    for turn in 0..=2 * u64::from(attempts) + 3 {
         let now = turn * 1_000;
         core.tick(&mut requests, now);
         let ticked = core.outcome(&requests, id);
@@ -718,43 +727,43 @@ fn begin_turns(
     observed
 }
 
-/// Every BEGIN is lost, at a resend limit of 2 and of 3: turns 0 to `attempts` each send exactly one BEGIN and leave the upload undecided, the first send and each resend; no later turn sends a BEGIN; and the tick of the turn after the last resend decides the upload `Unknown`, and no turn before it.
+/// Every BEGIN is lost, at a resend limit of 2 and of 3: turns 0 to `attempts` each send exactly one BEGIN, the first send and each resend; the upload has no shape, so the next `attempts + 1` turns each send one PUT CANCEL in the BEGIN's place; the tick of the turn after the CANCEL's last resend decides the upload `Unknown`, and no turn before it; and nothing is sent from that turn on.
 #[test]
-fn a_begin_lost_every_time_is_resent_to_the_limit_and_ends_unknown_a_turn_later() {
+fn a_begin_lost_every_time_is_resent_to_the_limit_then_its_cancel_and_ends_unknown_a_turn_later() {
     for attempts in [2, 3] {
         let observed = begin_turns(attempts, |_, _, _| {});
-        let per_turn: Vec<usize> = observed.iter().map(|turn| turn.sent.len()).collect();
+        let sent: Vec<&[Kind]> = observed.iter().map(|turn| &turn.sent[..]).collect();
         let outcomes: Vec<Option<UploadOutcome>> =
             observed.iter().map(|turn| turn.outcome).collect();
-        let resending = attempts as usize + 1;
+        let ladder = attempts as usize + 1;
+        assert_eq!(
+            sent[..ladder],
+            vec![&[Kind::PutBegin][..]; ladder],
+            "the first send and each of {attempts} resends, one BEGIN a turn: {sent:?}"
+        );
+        assert_eq!(
+            sent[ladder..2 * ladder],
+            vec![&[Kind::PutCancel][..]; ladder],
+            "the CANCEL and each of its {attempts} resends, one a turn and no BEGIN: {sent:?}"
+        );
         assert!(
-            (observed.iter().flat_map(|turn| &turn.sent)).all(|kind| *kind == Kind::PutBegin),
-            "an upload with no authority sends only BEGINs"
+            sent[2 * ladder..].iter().all(|kinds| kinds.is_empty()),
+            "the turns after the CANCEL's last resend send nothing: {sent:?}"
         );
         assert_eq!(
-            per_turn[..resending],
-            vec![1; resending],
-            "the first send and each of {attempts} resends, one a turn: {per_turn:?}"
+            outcomes[..2 * ladder],
+            vec![None; 2 * ladder],
+            "the upload is undecided through the last of the CANCEL's {attempts} resends"
         );
         assert_eq!(
-            per_turn[resending..],
-            [0, 0],
-            "the turns after the last of {attempts} resends send no BEGIN"
-        );
-        assert_eq!(
-            outcomes[..resending],
-            vec![None; resending],
-            "the upload is undecided through the last of its {attempts} resends"
-        );
-        assert_eq!(
-            observed[resending].ticked,
+            observed[2 * ladder].ticked,
             Some(UploadOutcome::Unknown),
-            "the tick after the last of {attempts} resends decides the upload"
+            "the tick after the CANCEL's last resend decides the upload"
         );
         assert_eq!(
-            outcomes[resending..],
+            outcomes[2 * ladder..],
             [Some(UploadOutcome::Unknown); 2],
-            "the upload stays Unknown after {attempts} resends"
+            "the upload stays Unknown behind its unanswered CANCEL"
         );
     }
 }
@@ -5538,18 +5547,19 @@ mod shared_oracle {
     /// One upload of a three-fragment object under key 6, over a link whose only rule applies an effect to
     /// every PUT RESULT, judged at the client's first decision and again 300 turns later. With every RESULT
     /// dropped and the full-receipt ACK delivered, the upload is `Unknown`, not `Published`, which only a
-    /// RESULT can say, and not `Failed`, which would report an object the owner binds as a failure: under a
-    /// 30 s deadline it is decided before the deadline, and under a 30 ms deadline on the first turn at or
-    /// after the deadline. The control delivers every RESULT through the same rule and ends `Published`, so
-    /// the lost RESULT is what the two cases turn on.
+    /// RESULT can say, and not `Failed`, which would report an object the owner binds as a failure: it is
+    /// decided on the first turn at or after its deadline, under a deadline of 30 ms, ahead of the 63 ms
+    /// after which its resends are spent, and under one of 300 ms, behind them, where the upload waits for
+    /// its RESULT with nothing more sent. The control delivers every RESULT through the same rule and ends
+    /// `Published`, so the lost RESULT is what the two cases turn on.
     #[test]
     fn every_result_lost_is_unknown_at_the_decision_and_a_delivered_result_publishes() {
         for (effect, wait_us, outcome, at) in [
             (
                 Effect::Drop,
-                30_000_000,
+                300_000,
                 UploadOutcome::Unknown,
-                "dropped, 30 s",
+                "dropped, 300 ms",
             ),
             (
                 Effect::Drop,
@@ -5597,17 +5607,10 @@ mod shared_oracle {
                     assert!(dropped == 0 && delivered > 0, "{at}: {dropped} {delivered}");
                 } else {
                     assert!(dropped > 0 && delivered == 0, "{at}: {dropped} {delivered}");
-                    if wait_us == 30_000 {
-                        assert!(
-                            (deadline_us..deadline_us + 100).contains(&decided_us),
-                            "{at}: decided at {decided_us}, the first turn at or after {deadline_us}"
-                        );
-                    } else {
-                        assert!(
-                            decided_us < deadline_us,
-                            "{at}: the resends ran out before the deadline"
-                        );
-                    }
+                    assert!(
+                        (deadline_us..deadline_us + 100).contains(&decided_us),
+                        "{at}: decided at {decided_us}, the first turn at or after {deadline_us}"
+                    );
                 }
                 drive(&mut scene, 300);
                 assert_eq!(

@@ -11,8 +11,9 @@
 //! - The RESULT is lost. The upload stays undecided, stages nothing before `RETRY_US` has passed since
 //!   the receipt, then one PUT PREPARE at each retry interval. A RESULT that then arrives decides it
 //!   `Published`, and a decided upload stages nothing more.
-//! - The RESULT stays lost. The upload sends its first PREPARE and `ATTEMPTS` resends, one per interval,
-//!   and only the retry after the last resend decides it `Unknown`.
+//! - The RESULT stays lost. The upload sends its first PREPARE and `ATTEMPTS` resends, one per interval.
+//!   The retry after the last resend sends nothing and leaves it undecided, since the owner holds every
+//!   fragment and can still publish, and only the upload's deadline decides it `Unknown`.
 //! - The RESULT arrives before the first retry. The upload is `Published` at once and never
 //!   stages a PREPARE.
 //!
@@ -45,9 +46,10 @@ const SESSION: Admitted = Admitted {
     },
 };
 
-/// The retry interval and the resend budget of the core `ready_core` builds.
+/// The retry interval, the resend budget and the deadline of the upload `ready_core` builds.
 const RETRY_US: u64 = 1_000;
 const ATTEMPTS: u64 = 3;
+const DEADLINE_US: u64 = 1_000_000;
 /// When the full receipt arrives; `ready_core` took READY at 30.
 const RECEIPT_US: u64 = 200;
 /// The upload's one fragment.
@@ -225,10 +227,10 @@ fn a_full_receipt_awaits_the_result_and_resends_prepare_each_retry_interval_unti
 }
 
 /// While the RESULT stays lost the upload asks for it with its first PREPARE and each resend the budget
-/// allows, one per interval and undecided throughout; the retry after the last resend ends it `Unknown`,
-/// never `Published`.
+/// allows, one per interval and undecided throughout. The retry after the last resend sends nothing and
+/// decides nothing: the upload waits for the RESULT, and its deadline ends it `Unknown`, never `Published`.
 #[test]
-fn a_result_that_stays_lost_is_asked_for_at_every_retry_until_the_resends_run_out() {
+fn a_result_that_stays_lost_is_asked_for_at_every_retry_and_then_awaited_until_the_deadline() {
     let last = 1 + ATTEMPTS;
     let (receipt, seen) = played(&[
         Event::Turn(retry(1)),
@@ -237,6 +239,8 @@ fn a_result_that_stays_lost_is_asked_for_at_every_retry_until_the_resends_run_ou
         Event::Turn(retry(4)),
         Event::Turn(retry(last + 1) - 1),
         Event::Turn(retry(last + 1)),
+        Event::Turn(DEADLINE_US - 1),
+        Event::Turn(DEADLINE_US),
     ]);
 
     assert!(
@@ -256,9 +260,12 @@ fn a_result_that_stays_lost_is_asked_for_at_every_retry_until_the_resends_run_ou
             Seen::Turn(retry(3), vec![Kind::PutPrepare], None),
             Seen::Turn(retry(4), vec![Kind::PutPrepare], None),
             Seen::Turn(retry(last + 1) - 1, vec![], None),
-            Seen::Turn(retry(last + 1), vec![], Some(UploadOutcome::Unknown)),
+            Seen::Turn(retry(last + 1), vec![], None),
+            Seen::Turn(DEADLINE_US - 1, vec![], None),
+            Seen::Turn(DEADLINE_US, vec![], Some(UploadOutcome::Unknown)),
         ],
-        "a lost PUT RESULT is asked for with PUT PREPARE at each retry while resends remain"
+        "a lost PUT RESULT is asked for with PUT PREPARE at each retry while resends remain, and awaited \
+         with nothing sent until the deadline"
     );
 }
 
