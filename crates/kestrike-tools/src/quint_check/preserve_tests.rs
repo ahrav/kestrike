@@ -8,7 +8,7 @@ use super::super::coverage::tests::{
     recorded_commands_give_the_scripts_argv_or_refuse, source, with_result,
 };
 use super::super::keyops::tests::bound;
-use super::super::{CaseFields, DISPATCH, Refused, SessionModel, judge, names_tests};
+use super::super::{CaseFields, DISPATCH, Refused, SessionModel, judge};
 use super::*;
 use crate::json::Value;
 use crate::python::hexdigest as hex;
@@ -34,9 +34,8 @@ fn refusals(op: &str) -> Vec<&crate::json::Object> {
 #[test]
 fn every_case_gives_the_recorded_fields_argv_and_instance_and_its_model_copy_while_the_model_is_recorded()
  {
-    let mut cases = (FAMILY.module.cases)(None).unwrap();
-    cases.retain(|case| !names_tests::added(&case.fields().name));
-    assert_eq!(cases.len(), 95);
+    let cases = (FAMILY.module.cases)(None).unwrap();
+    assert_eq!(cases.len(), 96);
     holds_recording(&FAMILY, &cases, &RECORDED, |name| {
         name == "case.qnt" || RECORDED.held.contains(name)
     });
