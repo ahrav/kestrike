@@ -229,15 +229,18 @@
 //!   ignores SIGXFSZ from ahead of its streams and locks, so a write of a
 //!   line or a record that meets the process's file size limit fails as
 //!   a write and ends no start by a signal. The helper threads that write
-//!   a start's lines block SIGXFSZ, SIGPIPE and SIGTTOU on themselves
-//!   ahead of their first write and for their lives, whatever
-//!   dispositions the process has: a line to a pipe whose reader closed
-//!   fails as a write, and a line of a background job goes to its
-//!   terminal under the terminal's `TOSTOP`, so the write of a line stops
-//!   or ends no thread of the process. A helper that could not block the
-//!   three writes nothing, and its line counts as one that did not go
-//!   out: for the ready line, a ready that went unreported. A `check`,
-//!   and a step whose
+//!   the lines of a start behind its guard, its ready line and its last
+//!   lines, block SIGXFSZ, SIGPIPE and SIGTTOU on themselves ahead of
+//!   their first write and for their lives, whatever dispositions the
+//!   process has: such a line to a pipe whose reader closed fails as a
+//!   write, and such a line of a background job goes to its terminal
+//!   under the terminal's `TOSTOP`, so the write of such a line stops or
+//!   ends no thread of the process. The line of a start that is refused
+//!   ahead of its guard is written on the thread that called
+//!   [`run_client`], with SIGPIPE and SIGTTOU as that caller left them.
+//!   A helper that could not block the three writes nothing, and its
+//!   line counts as one that did not go out: for the ready line, a ready
+//!   that went unreported. A `check`, and a step whose
 //!   words are refused, block SIGXFSZ on the calling thread ahead of what
 //!   they write and leave it blocked, so the line of a `check` and the
 //!   usage of refused words fail as a write at that limit too, and the
@@ -1697,8 +1700,8 @@ pub(crate) fn answered<T>(until: Instant, job: impl FnOnce() -> T, done: &mpsc::
 /// helper's send returns once this thread has taken the value, and gives
 /// the value back to the helper once this thread's end of the channel is
 /// dropped. So this thread drops what a job returned only where its wait
-/// took it inside the bound, and the helper drops it in every other
-/// ending, as it drops the job and what the job captured.
+/// took it, and the helper drops it in every other ending, as it drops
+/// the job and what the job captured.
 ///
 /// The helper's handle goes to [`HELPERS`] at its start and is never
 /// dropped. A job that has not returned by the deadline is left running

@@ -4558,11 +4558,14 @@ impl std::io::Write for Masked {
 /// SIGPIPE and SIGTTOU unblocked makes each write of a line with all
 /// three blocked on the writing thread: the ready line, on its helper,
 /// and the end line, on the helper of the last lines. Each stream reads
-/// the mask inside its `write`.
+/// the mask inside its `write`, and the starter reads its own mask behind
+/// the start: the three are as open on it as they were.
 ///
 /// The case rejects a helper that keeps the mask it was started with,
 /// which is its starter's: its write of a line is then answered with a
-/// signal whose default action stops or ends the process.
+/// signal whose default action stops or ends the process. It rejects a
+/// start that blocks the three on its starter for its helpers to inherit
+/// as well: a host's own thread would keep them blocked behind the start.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4592,6 +4595,8 @@ fn a_served_start_writes_each_line_with_the_write_signals_blocked() {
         let (out, err) = (stream(), stream());
         let read = scripted(&served_counts());
         let status = serve_over(&state, read, Some(&socket), Streams { out, err });
+        let behind = write_signals_masked();
+        assert_eq!(behind, [false; 3], "the starter's mask behind the start");
         stop.join().expect("the manager's thread saw ready");
         assert_eq!(status, 0);
         let taken = taken.lock().unwrap();
@@ -4788,13 +4793,11 @@ fn a_stream_whose_result_the_starter_took_inside_the_bound_is_the_starter_s_to_d
     assert_eq!(drops.try_recv(), Ok(starter), "the starter drops it");
 }
 
-/// How long a held write waits for its case's word: a call that waited
-/// for the write returns then, inside the case's deadline, and the case
-/// fails at its next assertion.
-const HELD: Duration = Duration::from_secs(15);
-
 /// A stream whose write says that it began and then returns only on its
-/// case's word, or once [`HELD`] has passed.
+/// case's word or once the case has dropped the word's sender, as a case
+/// that failed does. The write has no clock of its own: a call that
+/// waited for it stays with it, and the case then ends at the deadline of
+/// its process.
 struct Held {
     began: mpsc::Sender<()>,
     release: mpsc::Receiver<()>,
@@ -4805,7 +4808,7 @@ impl std::io::Write for Held {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         // A case that failed has dropped its ends: the write then returns at once.
         let _ = self.began.send(());
-        let _ = self.release.recv_timeout(HELD);
+        let _ = self.release.recv();
         self.returned.store(true, Ordering::SeqCst);
         Ok(bytes.len())
     }
