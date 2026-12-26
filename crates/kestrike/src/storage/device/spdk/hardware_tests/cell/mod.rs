@@ -26,6 +26,9 @@ mod exercise_tests;
 pub(super) mod extend;
 #[cfg(test)]
 mod extend_tests;
+pub(super) mod holds;
+#[cfg(test)]
+mod holds_tests;
 pub(super) mod inputs;
 #[cfg(test)]
 mod inputs_tests;
