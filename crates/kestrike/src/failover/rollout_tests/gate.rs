@@ -1051,7 +1051,10 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         let versions = current.versions(family);
         let reads = match family {
             Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
-            Family::Receipt => (range.0, crate::failover::loss::RECEIPT_FENCE_VERSION.into()),
+            Family::Receipt => (
+                range.0,
+                crate::failover::loss::RECEIPT_JUDGED_VERSION.into(),
+            ),
             Family::CheckpointUnit => (0, crate::storage::CHECKPOINT_READ_FORM),
             Family::Watermark => {
                 let (low, high) = crate::storage::store::WATERMARK_READS;
@@ -1386,7 +1389,7 @@ fn a_committed_transfer_keeps_its_slot_until_a_standby_is_enrolled_again() {
 #[test]
 fn each_admission_clause_refuses_alone_and_its_hold_clears_with_no_operator_action() {
     type Spoil = fn(&mut World);
-    let cases: [(&str, Spoil, State, Reason); 18] = [
+    let cases: [(&str, Spoil, State, Reason); 21] = [
         (
             "standby enrolling",
             |world| {
@@ -1442,6 +1445,18 @@ fn each_admission_clause_refuses_alone_and_its_hold_clears_with_no_operator_acti
             Reason::OwnerNotServing,
         ),
         (
+            "stood-by owner serving under the phase parked",
+            |world| world.entry(3).phase = Some(Phase::Parked),
+            State::Held,
+            Reason::OwnerNotServing,
+        ),
+        (
+            "stood-by owner serving under the phase held",
+            |world| world.entry(3).phase = Some(Phase::Held),
+            State::Held,
+            Reason::OwnerNotServing,
+        ),
+        (
             "stood-by owner rolling",
             |world| world.entry(3).roll_due = Some(true),
             State::Held,
@@ -1462,6 +1477,12 @@ fn each_admission_clause_refuses_alone_and_its_hold_clears_with_no_operator_acti
         (
             "own shard not serving",
             |world| world.entry(1).serving = Some(Serving::Recovering),
+            State::Held,
+            Reason::OwnerNotServing,
+        ),
+        (
+            "own shard serving under the phase parked",
+            |world| world.entry(1).phase = Some(Phase::Parked),
             State::Held,
             Reason::OwnerNotServing,
         ),
@@ -3371,19 +3392,24 @@ fn the_state_and_reason_tables_list_each_variant_once() {
 #[test]
 fn a_fleet_of_the_base_beside_the_receipt_reader_first_build_reads_every_receipt_either_stores() {
     let current = FormatSet::current();
-    let receipt = Versions::one(crate::failover::loss::RECEIPT_VERSION.into());
-    let rows: Vec<Versions> = (Family::ALL.iter())
-        .map(|&family| match family {
-            Family::Receipt => receipt,
-            _ => current.versions(family),
-        })
-        .collect();
-    let base = FormatSet::new(rows.try_into().unwrap()).unwrap();
-    assert_eq!(compatible(&base, &current), Ok(()));
-    assert_eq!(compatible(&current, &base), Ok(()));
-    let reads = current.versions(Family::Receipt).reads;
-    assert_eq!(
-        reads.1,
-        u32::from(crate::failover::loss::RECEIPT_FENCE_VERSION)
-    );
+    let receipts = |reads, writes| with_row(current, Family::Receipt, Versions { reads, writes });
+    let writer = receipts((1, 3), (1, 3));
+    assert_eq!(compatible(&current, &writer), Ok(()));
+    assert_eq!(compatible(&writer, &current), Ok(()));
+    for highest in [1, 2] {
+        let base = receipts((1, highest), (1, 1));
+        assert_eq!(compatible(&base, &current), Ok(()), "reads to {highest}");
+        assert_eq!(compatible(&current, &base), Ok(()), "reads to {highest}");
+        let refused = (
+            Err(FormatRefusal::PresentReads(Family::Receipt)),
+            Err(FormatRefusal::TargetReads(Family::Receipt)),
+        );
+        let paired = (compatible(&base, &writer), compatible(&writer, &base));
+        assert_eq!(paired, refused, "reads to {highest}");
+    }
+    let own = Versions {
+        reads: (1, 3),
+        writes: (1, 1),
+    };
+    assert_eq!(current.versions(Family::Receipt), own);
 }

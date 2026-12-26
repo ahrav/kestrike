@@ -3186,8 +3186,7 @@ impl<'w> Serving<'w> {
 
     /// The tenure records its suffix and opens its log through `checkpoint::open_suffix` over the store double, once
     /// per tenure. A warm load requires the log, so a membership change of the tenure publishes only once the log is
-    /// open. The call passes no certified ends, so it raises no predecessor suffix's certified end. Returns true when
-    /// the call recorded the suffix and opened the log, and false when the store refused the reservation `Chain`.
+    /// open.
     ///
     /// # Panics
     ///
@@ -3204,20 +3203,7 @@ impl<'w> Serving<'w> {
         records: &Shared,
         bounds: crate::storage::checkpoint::SuffixBounds,
     ) -> bool {
-        self.open_suffix_over(records, bounds, &[])
-    }
-
-    fn open_certifying(&self, records: &Shared, ends: &[(u64, u64)]) -> bool {
-        self.open_suffix_over(records, suffix_bounds(), ends)
-    }
-
-    fn open_suffix_over(
-        &self,
-        records: &Shared,
-        bounds: crate::storage::checkpoint::SuffixBounds,
-        ends: &[(u64, u64)],
-    ) -> bool {
-        let opened = self.open_suffix_refusal(records, bounds, ends);
+        let opened = self.open_suffix_refusal(records, bounds);
         opened.unwrap_or_else(|refused| panic!("the suffix reservation: {refused:?}"))
     }
 
@@ -3225,7 +3211,16 @@ impl<'w> Serving<'w> {
         &self,
         records: &Shared,
         bounds: crate::storage::checkpoint::SuffixBounds,
-        ends: &[(u64, u64)],
+    ) -> Result<bool, crate::storage::checkpoint::WriteRefused> {
+        let ends = (self.owner.certified()).expect("premise: the owner's attach committed");
+        self.open_certifying(records, bounds, &ends)
+    }
+
+    fn open_certifying(
+        &self,
+        records: &Shared,
+        bounds: crate::storage::checkpoint::SuffixBounds,
+        ends: &crate::storage::LoadedEnds,
     ) -> Result<bool, crate::storage::checkpoint::WriteRefused> {
         self.opened(records, bounds, ends, true)
     }
@@ -3234,9 +3229,9 @@ impl<'w> Serving<'w> {
         &self,
         records: &Shared,
         bounds: crate::storage::checkpoint::SuffixBounds,
-        ends: &[(u64, u64)],
     ) -> bool {
-        let opened = self.opened(records, bounds, ends, false);
+        let ends = (self.owner.certified()).expect("premise: the owner's attach committed");
+        let opened = self.opened(records, bounds, &ends, false);
         opened.unwrap_or_else(|refused| panic!("the suffix reservation: {refused:?}"))
     }
 
@@ -3244,10 +3239,10 @@ impl<'w> Serving<'w> {
         &self,
         records: &Shared,
         bounds: crate::storage::checkpoint::SuffixBounds,
-        ends: &[(u64, u64)],
+        ends: &crate::storage::LoadedEnds,
         ruled: bool,
     ) -> Result<bool, crate::storage::checkpoint::WriteRefused> {
-        use crate::storage::checkpoint::tests::{open_suffix, open_suffix_under_refused_bounds};
+        use crate::storage::checkpoint::tests::{open_loaded, open_loaded_under_refused_bounds};
         use crate::storage::checkpoint::{PossiblyNamed, WriteRefused};
         let mut host = store_client(records);
         let key = crate::storage::store::Key::Shard(self.shard);
@@ -3260,9 +3255,9 @@ impl<'w> Serving<'w> {
         let own = crate::failover::retire::Target::of(&record);
         let (tenure, storing) = ((read, own), (self.storage, ends));
         let opened = match ruled {
-            true => open_suffix(&mut host, &mut possible, tenure, storing, bounds),
+            true => open_loaded(&mut host, &mut possible, tenure, storing, bounds),
             false => {
-                open_suffix_under_refused_bounds(&mut host, &mut possible, tenure, storing, bounds)
+                open_loaded_under_refused_bounds(&mut host, &mut possible, tenure, storing, bounds)
             }
         }
         .0;
@@ -3274,6 +3269,11 @@ impl<'w> Serving<'w> {
             Err(WriteRefused::Chain) => Ok(false),
             Err(refused) => Err(refused),
         }
+    }
+
+    fn raised(&self) -> Vec<(u64, u64)> {
+        let ends = self.owner.certified();
+        ends.map_or(Vec::new(), |ends| ends.as_slice().to_vec())
     }
 
     fn fill(&mut self, world: &mut World, n: u8) -> bool {
