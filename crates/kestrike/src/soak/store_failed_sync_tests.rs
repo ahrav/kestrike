@@ -137,6 +137,7 @@ fn unhooked() {
 type Files = BTreeMap<String, Vec<u8>>;
 
 struct Image {
+    _file: File,
     device: Vec<u8>,
     /// Page numbers written since the file's last data sync.
     dirty: BTreeSet<u64>,
@@ -144,7 +145,7 @@ struct Image {
 
 struct Model {
     store: PathBuf,
-    /// Each record file's image by inode number.
+    /// Each image keeps its record file open, reserving the inode number for the image's lifetime.
     images: BTreeMap<u64, Image>,
     /// The record version whose slot write's data sync the model fails once.
     fails: Option<u64>,
@@ -231,6 +232,7 @@ impl Model {
             .images
             .entry(file.metadata().unwrap().ino())
             .or_insert_with(|| Image {
+                _file: file.try_clone().unwrap(),
                 device: bytes_of(file),
                 dirty: BTreeSet::new(),
             });
@@ -343,7 +345,7 @@ fn relabel(record: &Path, version: u64) {
 /// first takes another label under the same version. With [`Altered::Returned`], the next open and each cut's open
 /// run under [`Plant::other`].
 /// With [`Altered::Bound`], the same opens run under [`Plant::bound`]. With [`Altered::Empty`], the next open runs
-/// under [`Plant::empty`], so its first slot write, the read's write-back, writes no byte.
+/// under [`Plant::empty`], which drops every byte of the first slot write.
 fn unheld(reach: Reach, version: u64, altered: Altered) -> Vec<String> {
     let state = state("failed-sync");
     let store = state.join(STORE_DIR);
@@ -469,8 +471,8 @@ fn negative_control_a_store_that_skips_its_data_sync_marks_a_version_the_device_
         for version in versions {
             let found = unheld(reach, version, Altered::Unsynced);
             let wanted = format!(
-                "the watermark marks version {version} and the device holds version {}; the next open: Err({REGRESSION:?})",
-                version - 1
+                "the watermark marks version {} and the device holds version {version}; the next open: Err({REGRESSION:?})",
+                version + 1
             );
             assert!(
                 found.iter().any(|cut| cut.ends_with(&wanted)),
@@ -534,19 +536,20 @@ fn negative_control_a_read_that_returns_another_binding_at_the_same_version_is_r
 }
 
 #[test]
-fn negative_control_a_write_back_that_writes_no_byte_marks_a_version_the_device_lacks() {
+fn negative_control_a_slot_write_that_writes_no_byte_marks_a_version_the_device_lacks() {
     let found = unheld(Reach::Instance, 3, Altered::Empty);
     let wanted = format!(
-        "the watermark marks version 3 and the device holds version 2; the next open: Err({REGRESSION:?})"
+        "the watermark marks version 4 and the device holds version 3; the next open: Err({REGRESSION:?})"
     );
     assert!(found.iter().any(|cut| cut.ends_with(&wanted)), "{found:?}");
 }
 
-/// A store writes a record's current slot back once, with the bytes the file holds, on its first read of the record
-/// and on the first read after a write returned `Unknown` or `NotCommitted` or a read failed. A read after the
-/// store's own committed write, and each repeated read, runs one sync.
+/// A store value's first read of a record replaces the record's file with a synced copy. The first read after a
+/// write returned `Unknown` or `NotCommitted`, or after a read failed, writes the current slot back once. A read
+/// after the store's own committed write, and each repeated read, runs one sync.
 #[test]
-fn a_store_writes_a_slot_back_on_its_first_read_and_behind_each_write_or_read_that_failed() {
+fn a_store_renews_a_record_on_its_first_read_and_writes_a_slot_back_behind_each_write_or_read_that_failed()
+ {
     let state = state("settled-read");
     let image = super::state("settled-read-device");
     let key = Key::Shard(Shard::new(SHARD).unwrap());
@@ -575,12 +578,14 @@ fn a_store_writes_a_slot_back_on_its_first_read_and_behind_each_write_or_read_th
     seen.push(("write", format!("{written:?}"), heard()));
     seen.push(("read", format!("{:?}", read(&mut store)), heard()));
 
-    let held = fs::read(state.join(RECORD)).unwrap();
+    let first = File::open(state.join(RECORD)).unwrap();
+    let held = bytes_of(&first);
     drop(store);
     let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
     seen.push(("first read", format!("{:?}", read(&mut store)), heard()));
     seen.push(("read", format!("{:?}", read(&mut store)), heard()));
-    let rewritten = fs::read(state.join(RECORD)).unwrap() == held;
+    let rewritten =
+        fs::read(state.join(RECORD)).unwrap() == held && first.metadata().unwrap().nlink() == 0;
 
     model.borrow_mut().fails = Some(3);
     let unknown = store.write(&key, &exact(2, "six"));
@@ -631,7 +636,7 @@ fn a_store_writes_a_slot_back_on_its_first_read_and_behind_each_write_or_read_th
                 vec![sync, wrote(SECOND), sync]
             ),
             ("read", got(2, "two"), vec![sync]),
-            ("first read", got(2, "two"), vec![sync, wrote(SECOND), sync]),
+            ("first read", got(2, "two"), vec![sync]),
             ("read", got(2, "two"), vec![sync]),
             ("failed sync", text("Unknown"), vec![sync, wrote(0), sync]),
             ("read", got(3, "six"), vec![sync, wrote(0), sync]),
@@ -666,7 +671,7 @@ fn a_store_writes_a_slot_back_on_its_first_read_and_behind_each_write_or_read_th
     assert_eq!(
         (rewritten, before, behind, model.borrow().failed.clone()),
         (true, held(2, "two"), held(3, "six"), vec![3, 3, 4]),
-        "(the first read's write-back keeps the file's bytes, the device image's record before and behind the \
+        "(whether the first read put another file of the same bytes at the record's name, the device image's record before and behind the \
          read that follows the failed sync, the syncs the model failed)"
     );
     remove(&image);

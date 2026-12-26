@@ -12,10 +12,11 @@
 //!
 //! SETTLED-READ: a read returns a record after the device holds its slot. The store client raises its durable
 //! watermark to each version it reads. A slot whose data sync failed can remain in the page cache as clean pages,
-//! which a later sync skips. [`LocalStore::read_settled`] therefore writes the slot it returns over itself and syncs
-//! the file's data on the first read of a record through a store. It repeats the write-back on the first read of
-//! the record after a read of the same key returns `Ok(None)` or an error, or a write to that key returns
-//! `NotCommitted` or `Unknown`. A committed write's data sync establishes the slot's durability, so the next read
+//! which a later sync skips. When a key is outside `settled` and outside `entered`, [`LocalStore::read_settled`]
+//! replaces the record's file with a synced copy. When a key is in `entered` but outside `settled`, `read_settled`
+//! writes the current slot over itself and syncs the file's data. A key leaves `settled` when a read of the key
+//! returns `Ok(None)` or an error, or a write to that key returns `NotCommitted` or `Unknown`.
+//! A committed write's data sync establishes the slot's durability, so the next read
 //! can use the slot without a write-back. The write-back carries the bytes the read returned and relies, as the
 //! watermark log does, on the device writing a sector atomically: a crash during the write-back leaves each sector
 //! of the slot with the bytes the device held or the bytes the read returned. On a device that can leave a sector of
@@ -508,7 +509,7 @@ impl LocalStore {
             let back = true;
             #[cfg(test)]
             let back = !tests::failed_sync::planted();
-            if self.unentered(key, (at, item.version)) {
+            if back && !self.entered.contains(key) {
                 self.renewed(key, &file, &item)?;
             } else {
                 if back {
@@ -524,18 +525,13 @@ impl LocalStore {
         Ok(Some(item))
     }
 
-    fn unentered(&self, key: &Key, current: (u64, Version)) -> bool {
-        current == (0, Version::FIRST) && !self.entered.contains(key)
-    }
-
-    /// Before settling a record found at [`Version::FIRST`], the store syncs the directory after writing the record's
-    /// entry. The create that left the record can have ended at a failed directory sync, and a later sync of the
-    /// unchanged entry can succeed while the entry is still off the device. An exact-version write follows this step or
-    /// the store value's own create, so the device holds the entry of a record above [`Version::FIRST`].
+    /// A sync of an unchanged directory entry can succeed after a failed writeback while the entry is still off the
+    /// device.
     fn renewed(&mut self, key: &Key, file: &File, item: &Item) -> io::Result<File> {
         let name = record_name(key);
         self.cleared(&name, item);
-        let renewed = Mappings::renewed_in(&self.held, &name, &slot(0, item), file);
+        let bytes = Mappings::read_opened(file, RECORD_LIMIT, |_| true)?;
+        let renewed = Mappings::renewed_in(&self.held, &name, &bytes, file);
         if renewed.as_ref().is_err_and(unconfirmed) {
             self.unsynced.insert(*key);
             self.unsynced.append(&mut self.unnamed);
@@ -938,7 +934,7 @@ impl Store for LocalStore {
 
     /// A create writes the first slot through the crate's atomic writer and commits once [`LocalStore::admits`]
     /// passes the installed file. An exact-version write puts the record's current slot on the device, by a
-    /// write-back and data sync when the slot is outside `settled`, then overwrites the alternate slot and syncs the
+    /// renewal or a write-back when the key is outside `settled`, then overwrites the alternate slot and syncs the
     /// file's data. A slot write changes the bytes under every hard link of the file, so an exact-version write
     /// checks the open file's link count before writing its slot and returns `Refusal::Denied` for a count other
     /// than one. A value longer than [`ITEM_LIMIT`] returns `Refusal::Rejected` ahead of every file call. A failed
@@ -996,7 +992,7 @@ impl Store for LocalStore {
                 // holds the device's only copy of the record. The base slot reaches the device before the write
                 // overwrites the target slot.
                 let settled = kept == Some((at, held.version));
-                let renewed = (!settled && self.unentered(key, (at, held.version)))
+                let renewed = (!settled && !self.entered.contains(key))
                     .then(|| self.renewed(key, file, &held));
                 let file = match &renewed {
                     Some(Ok(renewed)) => renewed,

@@ -1436,20 +1436,16 @@ fn a_record_file_renamed_or_replaced_after_a_write_s_open_refuses_the_write_ahea
 }
 
 #[test]
-fn a_name_linked_or_replaced_after_a_read_s_open_refuses_the_read_ahead_of_its_write_back() {
+fn a_name_linked_or_replaced_after_a_read_s_open_refuses_the_read_ahead_of_its_renewal() {
     let key = Key::Shard(Shard::new(SHARD).unwrap());
     let other = Key::Shard(Shard::new(SHARD + 1).unwrap());
     let sync = SlotStep::Sync;
-    let wrote = SlotStep::Write {
-        at: SECOND,
-        len: SLOT_HEAD + 1,
-    };
     let mut seen = Vec::new();
     for case in [
         "linked",
         "renamed aside",
         "linked and replaced",
-        "failed write-back",
+        "failed renewal",
         "control",
     ] {
         let state = state(&format!("read-displaced-{}", case.replace(' ', "-")));
@@ -1468,7 +1464,7 @@ fn a_name_linked_or_replaced_after_a_read_s_open_refuses_the_read_ahead_of_its_w
         assert_eq!(
             writer.write(&key, &second),
             Outcome::Committed(Version::FIRST.next().unwrap()),
-            "{case}: premise: a record above its first version, whose slot a settling read writes back"
+            "{case}: premise: a record above its first version"
         );
         drop(writer);
         let [record, replacement, aside] =
@@ -1484,49 +1480,47 @@ fn a_name_linked_or_replaced_after_a_read_s_open_refuses_the_read_ahead_of_its_w
             _ => Box::new(|| ()),
         });
         let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let (steps, mut failing) = (std::rc::Rc::clone(&heard), case == "failed write-back");
+        let steps = std::rc::Rc::clone(&heard);
+        let fault = [(RecordStep::Write, Scripted::Errno(libc::EIO))];
+        let fault = &fault[..usize::from(case == "failed renewal")];
+        let stood = fs::metadata(&record).unwrap().ino();
         SLOT_STEPS.set(Some(Box::new(move |_, step| {
             if let Some(change) = change.take() {
                 change();
             }
             steps.borrow_mut().push(step);
-            if failing && matches!(step, SlotStep::Write { .. }) {
-                failing = false;
-                return Err(io::Error::from_raw_os_error(libc::EIO));
-            }
             Ok(())
         })));
         let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
         let text = |item: Item| String::from_utf8(item.value).unwrap();
-        let first = (store.read(&key).map(|item| item.map(text)), heard.take());
+        let (first, _) = scripted_run(fault, |_| {}, || store.read(&key));
+        let first = (first.map(|item| item.map(text)), heard.take());
         match case {
             "linked" => fs::remove_file(&aside).unwrap(),
             "renamed aside" | "linked and replaced" => fs::rename(&aside, &record).unwrap(),
             _ => {}
         }
+        let kept = fs::metadata(&record).unwrap().ino() == stood;
         let second = (store.read(&key).map(|item| item.map(text)), heard.take());
         drop(SLOT_STEPS.take());
-        seen.push((case, first, second));
+        seen.push((case, first, kept, second));
         remove(&state);
     }
     let held = || Ok(Some("a".to_owned()));
-    let refused = |steps| (Err(Unavailable), steps);
-    let settling = (held(), vec![sync, wrote, sync]);
+    let settled = || (held(), vec![sync]);
+    let refused = |case| (case, (Err(Unavailable), vec![sync]), true, settled());
     assert_eq!(
         seen,
         [
-            ("linked", refused(vec![sync]), settling.clone()),
-            ("renamed aside", refused(vec![sync]), settling.clone()),
-            ("linked and replaced", refused(vec![sync]), settling.clone()),
-            (
-                "failed write-back",
-                refused(vec![sync, wrote]),
-                settling.clone()
-            ),
-            ("control", settling, (held(), vec![sync])),
+            refused("linked"),
+            refused("renamed aside"),
+            refused("linked and replaced"),
+            refused("failed renewal"),
+            ("control", settled(), false, settled()),
         ],
         "a store's first read of a record whose name changes inside the read's first data sync, or whose \
-         write-back fails, and its next read under the restored name, each with its slot steps"
+         renewal fails, with its slot steps; whether the record's own file stands behind it; and the next read \
+         under the restored name with its slot steps"
     );
 }
 
@@ -1621,7 +1615,7 @@ fn a_store_value_in_another_process_is_refused_while_this_process_holds_the_dire
 }
 
 #[test]
-fn a_settling_read_admits_no_second_store_value_at_any_of_its_slot_steps() {
+fn a_settling_read_admits_no_second_store_value_at_any_of_its_steps() {
     let state = state("paused-read");
     let key = Key::Shard(Shard::new(SHARD).unwrap());
     let two = Item {
@@ -1644,34 +1638,47 @@ fn a_settling_read_admits_no_second_store_value_at_any_of_its_slot_steps() {
     drop(writer);
     let mut reader = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
     let paused = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let (noted, held) = (std::rc::Rc::clone(&paused), state.clone());
+    let pause = || {
+        let (noted, held) = (std::rc::Rc::clone(&paused), state.clone());
+        move |step: String| noted.borrow_mut().push((step, second(&held)))
+    };
+    let (slots, records) = (pause(), pause());
     SLOT_STEPS.set(Some(Box::new(move |_, step| {
-        noted.borrow_mut().push((step, second(&held)));
+        slots(format!("{step:?}"));
         Ok(())
     })));
-    let read = reader.read(&key);
+    let observe = move |step| records(format!("{step:?}"));
+    let (read, _) = scripted_run(&[], observe, || reader.read(&key));
     drop(SLOT_STEPS.take());
     let record = failed_sync::record_of(&File::open(state.join("shard-1")).unwrap());
     let refused = taken(&state);
     drop(reader);
     let behind = second(&state);
     remove(&state);
-    let wrote = SlotStep::Write {
-        at: SECOND,
-        len: SLOT_HEAD + 3,
-    };
+    let steps = [
+        "Sync",
+        "Create",
+        "Write",
+        "FileSync",
+        "Link",
+        "Exchange",
+        "Probe",
+        "Unlink",
+        "DirectoryOpen",
+        "DirectorySync",
+    ];
     assert_eq!(
         (paused.take(), read, record, behind),
         (
-            [SlotStep::Sync, wrote, SlotStep::Sync]
-                .map(|step| (step, refused.clone()))
+            steps
+                .map(|step| (step.to_owned(), refused.clone()))
                 .to_vec(),
             Ok(Some(two.clone())),
             Some(two),
             None
         ),
-        "each slot step of a settling read with the second construction made at it, the read, the record the \
-         file holds behind it, and a construction behind the reader's drop"
+        "each slot step and record step of a settling read with the second construction made at it, the read, \
+         the record the file holds behind it, and a construction behind the reader's drop"
     );
 }
 
@@ -2564,7 +2571,8 @@ fn a_page_write_that_ends_denied_or_unsent_commits_no_saturated_page() {
 }
 
 #[test]
-fn an_exact_write_whose_base_write_back_fails_is_unsent_and_leaves_the_other_slot_unwritten() {
+fn an_exact_write_whose_base_write_back_or_renewal_fails_is_unsent_and_leaves_the_other_slot_unwritten()
+ {
     let key = Key::Shard(Shard::new(SHARD).unwrap());
     let exact = |expect: u64, text: &str| Write::Exact {
         expect: Version::new(expect).unwrap(),
@@ -2573,7 +2581,15 @@ fn an_exact_write_whose_base_write_back_fails_is_unsent_and_leaves_the_other_slo
     let (sync, len) = (SlotStep::Sync, SLOT_HEAD + 3);
     let wrote = |at| SlotStep::Write { at, len };
     let mut seen = Vec::new();
-    for (case, fails) in [("base write", 2), ("base sync", 3), ("control", 0)] {
+    let eio = |step| Some((step, Scripted::Errno(libc::EIO)));
+    for (case, fails, renewal) in [
+        ("base write", 2, None),
+        ("base sync", 3, None),
+        ("control", 0, None),
+        ("renewal write", 0, Some(eio(RecordStep::Write))),
+        ("renewal sync", 0, Some(eio(RecordStep::FileSync))),
+        ("renewal", 0, Some(None)),
+    ] {
         let state = state(&format!("base-{}", case.replace(' ', "-")));
         let record = state.join("shard-1");
         let mut writer = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
@@ -2585,7 +2601,19 @@ fn an_exact_write_whose_base_write_back_fails_is_unsent_and_leaves_the_other_slo
             [1, 2].map(|at| Outcome::Committed(Version::new(at).unwrap())),
             "{case}: premise: the record stands at version 2 in its second slot"
         );
-        drop(writer);
+        let condition = Outcome::NotCommitted(Refusal::Condition);
+        assert_eq!(
+            writer.write(&key, &exact(1, "ten")),
+            condition,
+            "{case}: premise: a refused write leaves the record unsettled"
+        );
+        let mut store = match renewal {
+            None => writer,
+            Some(_) => {
+                drop(writer);
+                LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap()
+            }
+        };
         let before = fs::read(&record).unwrap();
         let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let steps = std::rc::Rc::clone(&heard);
@@ -2596,8 +2624,9 @@ fn an_exact_write_whose_base_write_back_fails_is_unsent_and_leaves_the_other_slo
                 false => Ok(()),
             }
         })));
-        let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
-        let written = (store.write(&key, &exact(2, "six")), heard.take());
+        let fault: Vec<_> = renewal.flatten().into_iter().collect();
+        let (written, _) = scripted_run(&fault, |_| {}, || store.write(&key, &exact(2, "six")));
+        let written = (written, heard.take());
         drop(SLOT_STEPS.take());
         let kept = fs::read(&record).unwrap() == before;
         let again = store.write(&key, &exact(2, "six"));
@@ -2632,11 +2661,32 @@ fn an_exact_write_whose_base_write_back_fails_is_unsent_and_leaves_the_other_slo
                 (third, vec![sync, wrote(SECOND), sync, wrote(0), sync]),
                 false,
                 Outcome::NotCommitted(Refusal::Condition),
+                six.clone()
+            ),
+            (
+                "renewal write",
+                (unsent, vec![sync]),
+                true,
+                third,
+                six.clone()
+            ),
+            (
+                "renewal sync",
+                (unsent, vec![sync]),
+                true,
+                third,
+                six.clone()
+            ),
+            (
+                "renewal",
+                (third, vec![sync, wrote(0), sync]),
+                false,
+                Outcome::NotCommitted(Refusal::Condition),
                 six
             ),
         ],
-        "an exact write at version 2 through a store value that has not settled the record, whose base slot \
-         stands at the second offset: the write with the slot steps it reached, the step that fails being its \
+        "an exact write at version 2 of a record whose base slot stands at the second offset, through the store \
+         value that wrote it and left it unsettled, and through a later one, which renews it: the write with the slot steps it reached, the step that fails being its \
          last; whether the record file keeps every byte; the same write again with no failure; and the record \
          the file holds behind both"
     );
@@ -3902,6 +3952,65 @@ fn a_store_whose_staging_name_another_file_takes_at_the_renewal_s_exchange_keeps
             Some(b"ours".to_vec())
         ),
         "(the read; the inodes at the record's name and at the staging name; the record a later store loads)"
+    );
+}
+
+#[test]
+fn a_store_value_syncs_a_new_entry_of_a_record_above_its_first_version_ahead_of_its_first_use() {
+    let key = Key::Shard(Shard::new(1).unwrap());
+    let exact = |expect: u64| Write::Exact {
+        expect: Version::new(expect).unwrap(),
+        value: format!("value {}", expect + 1).into_bytes(),
+    };
+    let mut seen = Vec::new();
+    for (version, write) in [(2, false), (2, true), (3, false), (3, true)] {
+        let state = state(&format!("renewal-version-{version}-{write}"));
+        let record = state.join("shard-1");
+        let open = || LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
+        let mut earlier = open();
+        earlier.write(&key, &Write::Create(b"value 1".to_vec()));
+        for expect in 1..version {
+            let written = earlier.write(&key, &exact(expect));
+            assert_eq!(
+                written,
+                Outcome::Committed(Version::new(expect + 1).unwrap()),
+                "premise"
+            );
+        }
+        drop(earlier);
+        let first = File::open(&record).unwrap();
+        let bytes = fs::read(&record).unwrap();
+        let mut store = open();
+        let (used, steps) = entry_steps(
+            &record,
+            || false,
+            || match write {
+                false => store.read(&key).is_ok_and(|item| item.is_some()),
+                true => matches!(store.write(&key, &exact(version)), Outcome::Committed(_)),
+            },
+        );
+        let kept = fs::read(&record).unwrap() == bytes;
+        drop(store);
+        let held = open().load(&key).unwrap().unwrap();
+        let names = names(&state);
+        let stood = first.metadata().unwrap().ino();
+        remove(&state);
+        seen.push((
+            (used, synced_again(stood, &steps), kept),
+            (held.version.get(), String::from_utf8(held.value).unwrap()),
+            names,
+        ));
+    }
+    let row = |write: bool, version: u64| {
+        let held = (version, format!("value {version}"));
+        ((true, true, !write), held, vec!["shard-1".to_owned()])
+    };
+    assert_eq!(
+        seen,
+        [row(false, 2), row(true, 3), row(false, 3), row(true, 4)],
+        "a later store value's first read or exact write of a record at version 2 or 3: ((whether it succeeds, \
+         whether it syncs a new entry of the record, whether the file keeps its bytes); the record behind it; \
+         the directory's names)"
     );
 }
 
