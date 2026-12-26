@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-standby-attach-binds-instance-the-last-statement-holds-the-unmarked-entry-s-detach",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record standby-attach-binds-instance in the clause on the fenced end's proof of the standby by its statement. The clause gave the standby's statement as what holds the detach of another host's unmarked ended entry on the stated instance, with no word on its age. The code reads the standby's last statement of any age there: reconcile::unmarkable asks reconcile::owner_shares_instance with the last statements, and the plan's unwind holds the Detach where reconcile::detach_ready refuses under them (plan::last_stated). No code changes. The clause read \"since that entry takes no mark while the statement holds its detach and a fenced end commits nothing beside such an entry\". It reads \"since that entry takes no mark while the standby's last statement, of whatever age (plan::last_stated), holds its detach and a fenced end commits nothing beside such an entry\". Every other clause stands as it was.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standby-attach-binds-instance",
+    "reason": "Its invariant states the reading in \"the standby's last statement, of whatever age\". The listed case failover::reconcile_deposition_tests::a_fenced_end_takes_the_standby_s_stated_instance_where_its_row_names_an_unlisted_one hands the end one report as the fresh and the last statements. LIMITS: no case hands the end a last statement with no fresh one for this scene, since the end's proof of the standby reads the fresh statement and refuses ahead of the set's check without it."
+  }
+}

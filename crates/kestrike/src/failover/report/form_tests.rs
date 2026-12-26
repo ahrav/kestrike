@@ -21,6 +21,7 @@ fn state() -> HostState {
         detector: Detector::UNAVAILABLE,
         producer_missing: Members::Unavailable,
         recovery_io: Gauge::Unavailable,
+        instance: None,
     }
 }
 
@@ -38,7 +39,7 @@ fn ended(status: ExitStatus) -> EndedExit {
     }
 }
 
-pub(crate) fn sealed_7(
+pub(crate) fn sealed_9(
     (writer, host_key, boot): (Host, &[u8; 32], [u8; 16]),
     state: &HostState,
     entries: &[VolumeEntry],
@@ -50,14 +51,14 @@ pub(crate) fn sealed_7(
         sealed_at_us,
         next_due: 0,
     };
-    let mut bytes = writer.encode_as::<ENTRY_7>(7, state, entries, slot);
+    let mut bytes = writer.encode_as::<ENTRY_9>(9, state, entries, slot);
     let tag = sha256::tag(&ReportKey::derive(host_key).0, DOMAIN, &bytes);
     bytes.extend_from_slice(&tag);
     bytes
 }
 
 #[test]
-fn a_reader_accepts_schema_6_and_schema_7_and_refuses_the_versions_beside_them() {
+fn a_reader_accepts_schema_8_and_schema_9_and_refuses_the_versions_beside_them() {
     let plain = bare("vol-0a", RecordedRole::Owner);
     let carrying = VolumeEntry {
         ended: Some(Ended::Takeover),
@@ -65,21 +66,21 @@ fn a_reader_accepts_schema_6_and_schema_7_and_refuses_the_versions_beside_them()
         ..plain
     };
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
-    let six = writer.seal(&state(), &[plain], 0, 0).unwrap();
-    let seven = sealed_7((host(1), &KEY, [9; 16]), &state(), &[carrying], (2, 0));
-    assert_eq!((six.len(), seven.len()), (306 + 509, 306 + 535));
+    let eight = writer.seal(&state(), &[plain], 0, 0).unwrap();
+    let nine = sealed_9((host(1), &KEY, [9; 16]), &state(), &[carrying], (2, 0));
+    assert_eq!((eight.len(), nine.len()), (326 + 518, 326 + 544));
     let mut reader = Reader::default();
-    let first = reader.accept(&six, key).unwrap();
-    let second = reader.accept(&seven, key).unwrap();
-    assert_eq!((first.schema, first.entries), (6, vec![plain]));
-    assert_eq!((second.schema, second.entries), (7, vec![carrying]));
-    let part = &seven[seven.len() - TAG_LEN - 26..seven.len() - TAG_LEN];
+    let first = reader.accept(&eight, key).unwrap();
+    let second = reader.accept(&nine, key).unwrap();
+    assert_eq!((first.schema, first.entries), (8, vec![plain]));
+    assert_eq!((second.schema, second.entries), (9, vec![carrying]));
+    let part = &nine[nine.len() - TAG_LEN - 26..nine.len() - TAG_LEN];
     let mut expected = vec![5];
     expected.extend([7; 16]);
     expected.extend([0, 0, 0, 3, 0, 0, 0, 8, 12]);
     assert_eq!(part, expected);
-    for found in [5_u16, 8] {
-        let mut other = seven.clone();
+    for found in [7_u16, 10] {
+        let mut other = nine.clone();
         other[4..6].copy_from_slice(&found.to_be_bytes());
         let refused = Reader::default().accept(&other, key);
         assert_eq!(refused, Err(ReportError::Schema { found }));
@@ -87,7 +88,7 @@ fn a_reader_accepts_schema_6_and_schema_7_and_refuses_the_versions_beside_them()
 }
 
 #[test]
-fn a_schema_6_entry_refuses_what_schema_7_adds() {
+fn a_schema_8_entry_refuses_what_schema_9_adds() {
     let plain = bare("vol-0a", RecordedRole::Owner);
     let exit = |status| Exit {
         operation: ExitOperation::new([7; 16]).unwrap(),
@@ -124,14 +125,14 @@ fn a_schema_6_entry_refuses_what_schema_7_adds() {
         ),
     ];
     for (entry, refusal) in rows {
-        assert_eq!(entry.encode_as::<ENTRY_6>(), Err(refusal), "{entry:?}");
-        let bytes = entry.encode_as::<ENTRY_7>().expect("schema 7 carries it");
+        assert_eq!(entry.encode_as::<ENTRY_8>(), Err(refusal), "{entry:?}");
+        let bytes = entry.encode_as::<ENTRY_9>().expect("schema 9 carries it");
         assert_eq!(VolumeEntry::decode_as(&bytes), Ok(entry));
         let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
         let sealed = writer.seal(&state(), &[entry], 0, 0);
         assert_eq!(sealed, Err(SealError::Field(refusal)), "{entry:?}");
     }
-    assert!(plain.encode_as::<ENTRY_6>().is_ok());
+    assert!(plain.encode_as::<ENTRY_8>().is_ok());
 }
 
 #[test]
@@ -141,10 +142,10 @@ fn an_ended_exit_decodes_in_one_form_alone() {
         ended_exit: Some(ended(ExitStatus::Exited)),
         ..plain
     };
-    let bytes = carrying.encode_as::<ENTRY_7>().unwrap();
+    let bytes = carrying.encode_as::<ENTRY_9>().unwrap();
     let changed = |edit: &dyn Fn(&mut [u8])| {
         let mut bytes = bytes;
-        edit(&mut bytes[ENTRY_6..]);
+        edit(&mut bytes[ENTRY_8..]);
         VolumeEntry::decode_as(&bytes).map(|entry| entry.ended_exit)
     };
     let (flag, field) = (Err(ReportError::Flag), Err(ReportError::Field));
@@ -200,7 +201,7 @@ fn a_held_restart_s_entry_keeps_its_kind_beside_an_ended_exit() {
         ended_exit: Some(ended(ExitStatus::Restarting(Restart::TransferUnknown))),
         ..held
     };
-    let bytes = carrying.encode_as::<ENTRY_7>().unwrap();
+    let bytes = carrying.encode_as::<ENTRY_9>().unwrap();
     let decoded = VolumeEntry::decode_as(&bytes).unwrap();
     assert_eq!(decoded, carrying);
     assert!(decoded.held_restart());
@@ -208,7 +209,7 @@ fn a_held_restart_s_entry_keeps_its_kind_beside_an_ended_exit() {
         served: Some(1),
         ..carrying
     };
-    assert_eq!(serving.encode_as::<ENTRY_7>(), Err(ReportError::Field));
+    assert_eq!(serving.encode_as::<ENTRY_9>(), Err(ReportError::Field));
 }
 
 const FLAGS: usize = 37;
@@ -242,7 +243,7 @@ fn counts(entry: &VolumeEntry) -> [Option<u64>; 3] {
 }
 
 #[test]
-fn a_schema_7_account_counts_in_four_bytes_and_reads_the_largest_value_as_unknown() {
+fn a_schema_9_account_counts_in_four_bytes_and_reads_the_largest_value_as_unknown() {
     let most = u64::from(u32::MAX - 1);
     let rows = [
         ([Some(0), Some(0), Some(0)], [0_u32, 0, 0]),
@@ -252,7 +253,7 @@ fn a_schema_7_account_counts_in_four_bytes_and_reads_the_largest_value_as_unknow
     ];
     for (values, wire) in rows {
         let entry = kept(values[0], values[1], values[2]);
-        let bytes = entry.encode_as::<ENTRY_7>().unwrap();
+        let bytes = entry.encode_as::<ENTRY_9>().unwrap();
         let mut expected = vec![1, 0];
         expected.extend(wire.iter().flat_map(|count| count.to_be_bytes()));
         expected.extend([0; 4]);
@@ -262,12 +263,12 @@ fn a_schema_7_account_counts_in_four_bytes_and_reads_the_largest_value_as_unknow
     }
     for larger in [u64::from(u32::MAX), u64::from(u32::MAX) + 6, u64::MAX] {
         let entry = kept(Some(larger), Some(larger), Some(larger));
-        let bytes = entry.encode_as::<ENTRY_7>().unwrap();
+        let bytes = entry.encode_as::<ENTRY_9>().unwrap();
         let decoded = VolumeEntry::decode_as(&bytes).unwrap();
         assert_eq!(counts(&decoded), [None; 3], "{larger}");
     }
     let bytes = kept(Some(1), Some(2), Some(3))
-        .encode_as::<ENTRY_7>()
+        .encode_as::<ENTRY_9>()
         .unwrap();
     for free in 0..4 {
         let mut changed = bytes;
@@ -287,10 +288,10 @@ fn an_account_s_first_byte_admits_the_label_code_0_alone() {
         witness: Some(true),
         ..present
     };
-    let present = present.encode_as::<ENTRY_7>().unwrap();
-    let witnessed = witnessed.encode_as::<ENTRY_7>().unwrap();
+    let present = present.encode_as::<ENTRY_9>().unwrap();
+    let witnessed = witnessed.encode_as::<ENTRY_9>().unwrap();
     let absent = bare("vol-0a", RecordedRole::Owner)
-        .encode_as::<ENTRY_7>()
+        .encode_as::<ENTRY_9>()
         .unwrap();
     let firsts = (present[ACCOUNT], witnessed[ACCOUNT], absent[ACCOUNT]);
     assert_eq!(firsts, (1, 3, 0));
@@ -305,15 +306,15 @@ fn an_account_s_first_byte_admits_the_label_code_0_alone() {
 }
 
 #[test]
-fn a_witness_is_bit_1_of_the_account_s_first_byte_in_schema_7_and_stands_beside_an_account_alone() {
+fn a_witness_is_bit_1_of_the_account_s_first_byte_in_schema_9_and_stands_beside_an_account_alone() {
     let plain = kept(Some(1), Some(2), None);
     let witnessed = VolumeEntry {
         witness: Some(true),
         ..plain
     };
     let (clear, set) = (
-        plain.encode_as::<ENTRY_7>().unwrap(),
-        witnessed.encode_as::<ENTRY_7>().unwrap(),
+        plain.encode_as::<ENTRY_9>().unwrap(),
+        witnessed.encode_as::<ENTRY_9>().unwrap(),
     );
     assert_eq!((clear[ACCOUNT], set[ACCOUNT]), (1, 3));
     assert_eq!(clear[FLAGS], set[FLAGS]);
@@ -326,28 +327,28 @@ fn a_witness_is_bit_1_of_the_account_s_first_byte_in_schema_7_and_stands_beside_
         witness: Some(false),
         ..plain
     };
-    assert_eq!(denied.encode_as::<ENTRY_7>(), Err(ReportError::Field));
-    assert_eq!(denied.encode_as::<ENTRY_6>(), Err(ReportError::Field));
-    assert_eq!(witnessed.encode_as::<ENTRY_6>(), Err(ReportError::Field));
-    let mut six = plain.encode_as::<ENTRY_6>().unwrap();
+    assert_eq!(denied.encode_as::<ENTRY_9>(), Err(ReportError::Field));
+    assert_eq!(denied.encode_as::<ENTRY_8>(), Err(ReportError::Field));
+    assert_eq!(witnessed.encode_as::<ENTRY_8>(), Err(ReportError::Field));
+    let mut six = plain.encode_as::<ENTRY_8>().unwrap();
     six[ACCOUNT] = 3;
     assert_eq!(VolumeEntry::decode_as(&six), Err(ReportError::Flag));
     let unloaded = VolumeEntry {
         witness: Some(true),
         ..bare("vol-0a", RecordedRole::Owner)
     };
-    assert_eq!(unloaded.encode_as::<ENTRY_7>(), Err(ReportError::Field));
+    assert_eq!(unloaded.encode_as::<ENTRY_9>(), Err(ReportError::Field));
     let mut alone = bare("vol-0a", RecordedRole::Owner)
-        .encode_as::<ENTRY_7>()
+        .encode_as::<ENTRY_9>()
         .unwrap();
     alone[ACCOUNT] = 2;
     assert_eq!(VolumeEntry::decode_as(&alone), Err(ReportError::Flag));
 }
 
 #[test]
-fn a_schema_6_account_counts_in_eight_bytes_with_no_expired_count_and_no_witness() {
+fn a_schema_8_account_counts_in_eight_bytes_with_no_expired_count_and_no_witness() {
     let entry = kept(Some(u64::MAX), Some(u64::from(u32::MAX)), None);
-    let bytes = entry.encode_as::<ENTRY_6>().unwrap();
+    let bytes = entry.encode_as::<ENTRY_8>().unwrap();
     let mut expected = vec![1, 0];
     expected.extend(u64::MAX.to_be_bytes());
     expected.extend(u64::from(u32::MAX).to_be_bytes());
@@ -360,7 +361,7 @@ fn a_schema_6_account_counts_in_eight_bytes_with_no_expired_count_and_no_witness
         kept(Some(1), None, None),
         kept(Some(1), Some(1), Some(0)),
     ] {
-        assert_eq!(unsealed.encode_as::<ENTRY_6>(), Err(ReportError::Field));
+        assert_eq!(unsealed.encode_as::<ENTRY_8>(), Err(ReportError::Field));
         let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
         let sealed = writer.seal(&state(), &[unsealed], 0, 0);
         assert_eq!(sealed, Err(SealError::Field(ReportError::Field)));
@@ -368,18 +369,18 @@ fn a_schema_6_account_counts_in_eight_bytes_with_no_expired_count_and_no_witness
 }
 
 #[test]
-fn the_end_labels_of_schema_7_take_the_codes_9_and_10_in_one_byte_of_the_entry() {
+fn the_end_labels_of_schema_9_take_the_codes_9_and_10_in_one_byte_of_the_entry() {
     let plain = VolumeEntry {
         ended: Some(Ended::Rerun),
         ..bare("vol-0", RecordedRole::Owner)
     };
-    let former = plain.encode_as::<ENTRY_7>().unwrap();
+    let former = plain.encode_as::<ENTRY_9>().unwrap();
     for (label, code) in [(Ended::RoleChanged, 9_u8), (Ended::Takeover, 10)] {
         let labeled = VolumeEntry {
             ended: Some(label),
             ..plain
         };
-        let bytes = labeled.encode_as::<ENTRY_7>().unwrap();
+        let bytes = labeled.encode_as::<ENTRY_9>().unwrap();
         let moved: Vec<u8> = (bytes.iter().zip(&former))
             .filter(|(now, before)| now != before)
             .map(|(now, _)| *now)
@@ -389,15 +390,15 @@ fn the_end_labels_of_schema_7_take_the_codes_9_and_10_in_one_byte_of_the_entry()
 }
 
 #[test]
-fn a_full_schema_7_report_is_max_len_bytes_and_accepts_to_its_entries() {
+fn a_full_schema_9_report_is_max_len_bytes_and_accepts_to_its_entries() {
     let entries: Vec<VolumeEntry> = (0..MAX_ENTRIES)
         .map(|at| VolumeEntry {
             ended_exit: Some(ended(ExitStatus::Exited)),
             ..bare(&format!("vol-{at:03x}"), RecordedRole::Owner)
         })
         .collect();
-    let bytes = sealed_7((host(1), &KEY, [9; 16]), &state(), &entries, (2, 0));
-    assert_eq!((bytes.len(), MAX_LEN), (68_786, 68_786));
+    let bytes = sealed_9((host(1), &KEY, [9; 16]), &state(), &entries, (2, 0));
+    assert_eq!((bytes.len(), MAX_LEN), (69_958, 69_958));
     let report = Reader::default().accept(&bytes, key).unwrap();
-    assert_eq!((report.schema, report.entries), (7, entries));
+    assert_eq!((report.schema, report.entries), (9, entries));
 }

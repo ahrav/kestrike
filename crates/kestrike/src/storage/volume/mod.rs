@@ -74,6 +74,7 @@ mod clock_step_back_tests;
 mod clock_tests;
 #[cfg(test)]
 mod closed_cursor_tests;
+mod composed;
 mod config;
 #[cfg(test)]
 mod config_tests;
@@ -148,6 +149,12 @@ mod metadata_submit_clock_tests;
 mod metadata_tests;
 #[cfg(test)]
 pub(crate) use metadata::{Forwarded, PLANT, Plant};
+mod next_start;
+pub use next_start::{
+    ChainMember, ChainShort, NextStart, PlanMember, PlanShort, RecordShort, StartRefusal,
+};
+#[cfg(test)]
+pub(crate) mod next_start_tests;
 #[cfg(test)]
 mod no_room_order_tests;
 mod open;

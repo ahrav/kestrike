@@ -76,9 +76,7 @@
 //! charge: the start's budget also carries the arena's backing, the attach's arrays and command table, the
 //! endpoint's table and the warm attach's terms beside the 136 bytes an entry. The term the plan does not bound
 //! is the copy of the shard's coverage, which follows from the shard's pages: the plan holds no page count, so
-//! nothing holds that copy to the room the other charges leave. Where that copy takes the charge past the
-//! start's budget, the attach refuses ahead of its claim of the volume, so no load runs that could drop the
-//! checkpoint; that start ends as a fault, and so does each later start that finds the same charge.
+//! nothing holds that copy to the room the other charges leave.
 //!
 //! The plan builds no sequence arena, so the storage holds objects of one extent: the duties refuse a capture
 //! policy over a storage that carries one, and a tenure that captures is what a warm restart needs. The
@@ -310,6 +308,9 @@ const CAPTURE_UNIT_NS: u64 = 100_000;
 const ROLL_US: u64 = 10_000_000;
 // A cap of zero is the one value the cap's constructor refuses, and with it a start would hold no roll cap.
 const _: () = assert!(ROLL_US > 0);
+/// A bound roll that a record's `Instance` or `Attached` reach admits starts at least `ROLL_LEAST_US` microseconds
+/// after the tenure opens. The least wait is 50 seconds; `CAPTURE_CEILING_NS` is 60 seconds.
+const ROLL_LEAST_US: u64 = 50_000_000;
 
 /// The command table's depth at each attach.
 pub const DEPTH: u16 = SHAPE.table_depth;
@@ -866,9 +867,10 @@ impl Plan {
             bounds: SUFFIX,
             periods,
             capture: Some((self.capture, EngineBudget::new(BUDGET))),
-            roll: Deadline::new(ROLL_US).ok(),
+            roll: Deadline::new(ROLL_US).ok().map(|cap| (cap, ROLL_LEAST_US)),
             requests: None,
             status_us: None,
+            next_start: None,
         }
     }
 

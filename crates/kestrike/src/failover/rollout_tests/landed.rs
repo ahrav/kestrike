@@ -18,7 +18,7 @@ use super::*;
 type Row = (&'static str, (u32, u32), (u32, u32));
 
 const LANDED: &[Row] = &[
-    ("ShardRecord", (2, 7), (2, 4)),
+    ("ShardRecord", (2, 7), (2, 7)),
     ("VolumeRecord", (2, 4), (2, 4)),
     ("CoveragePage", (1, 1), (1, 1)),
     ("Census", (1, 1), (1, 1)),
@@ -33,8 +33,8 @@ const LANDED: &[Row] = &[
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (7, 7), (7, 7)),
-    ("Report", (6, 6), (6, 6)),
+    ("Link", (9, 9), (9, 9)),
+    ("Report", (8, 8), (8, 8)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -46,7 +46,7 @@ const ENTERED: &[Row] = &[];
 
 /// `TABLE` is this build's `FormatSet::current()` written as rows, one for each family.
 const TABLE: &[Row] = &[
-    ("ShardRecord", (2, 7), (2, 4)),
+    ("ShardRecord", (2, 7), (2, 7)),
     ("VolumeRecord", (2, 4), (2, 4)),
     ("CoveragePage", (1, 1), (1, 1)),
     ("Census", (1, 1), (1, 1)),
@@ -61,8 +61,8 @@ const TABLE: &[Row] = &[
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (7, 7), (7, 7)),
-    ("Report", (6, 7), (6, 6)),
+    ("Link", (9, 9), (9, 9)),
+    ("Report", (8, 9), (8, 8)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -105,8 +105,8 @@ impl Break {
 }
 
 const STATUS_ROAD: &str = "\
-ahead of the first start of a reconciler executable in a zone, the operator's evaluator takes a reader for the \
-schema that executable seals, built from the status contract of its build, \
+ahead of each install of a reconciler executable at the path its unit starts, the operator's evaluator takes a \
+reader for the schema that executable seals, built from the status contract of its build, \
 with the alarm catalog of that build, which pins that contract, beside its reader for the schema the \
 running reconciler seals, a check waived only where both schemas are read and equal, the executable's read from \
 that executable, in a waiver that covers the reader and reads no catalog, and \
@@ -115,7 +115,7 @@ no reconciler executable that a zone's deployment can start seals it and \
 the evaluator has read each status sealed in it or that status is discarded on record \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
-const BREAKS: [Break; 17] = [
+const BREAKS: [Break; 21] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -259,6 +259,42 @@ const BREAKS: [Break; 17] = [
         migration: Migration::Owed {
             before: Versions::one(3),
             after: Versions::one(4),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Link",
+        change: "absent-pair-count-in-the-host-report",
+        migration: Migration::Owed {
+            before: Versions::one(7),
+            after: Versions::one(8),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Report",
+        change: "absent-pair-count-in-the-host-report",
+        migration: Migration::Owed {
+            before: Versions::one(6),
+            after: Versions::one(7),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Link",
+        change: "host-states-its-instance",
+        migration: Migration::Owed {
+            before: Versions::one(8),
+            after: Versions::one(9),
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "Report",
+        change: "host-states-its-instance",
+        migration: Migration::Owed {
+            before: Versions::one(7),
+            after: Versions::one(8),
             work: "format-step-migrations",
         },
     },
@@ -417,15 +453,15 @@ fn the_readers_build_admits_a_wave_with_the_landed_build_and_with_a_build_that_s
     };
     let link = current.versions(Family::Link).writes.0;
     assert_eq!(current.versions(Family::Link), Versions::one(link));
-    assert_eq!(current.versions(Family::Report), reads(6, 6));
+    assert_eq!(current.versions(Family::Report), reads(8, 8));
     let with = |link: Versions, report: Versions| {
         let mut rows = Family::ALL.map(|family| current.versions(family));
         rows[Family::Link.position()] = link;
         rows[Family::Report.position()] = report;
         FormatSet::new(rows).unwrap()
     };
-    let landed = with(Versions::one(link), Versions::one(6));
-    let sealing = with(reads(link, link + 1), reads(6, 7));
+    let landed = with(Versions::one(link), Versions::one(8));
+    let sealing = with(reads(link, link + 1), reads(8, 9));
     for (present, target) in [
         (&landed, &current),
         (&current, &landed),
@@ -445,7 +481,7 @@ fn the_readers_build_admits_a_wave_with_the_landed_build_and_with_a_build_that_s
     let neither = FormatRefusal::PresentReads(Family::Link);
     assert_eq!(compatible(&current, &apart), Err(neither));
     assert_eq!(compatible(&apart, &current), Err(neither));
-    let one_way = with(Versions::one(link), reads(7, 7));
+    let one_way = with(Versions::one(link), reads(9, 9));
     assert_eq!(
         compatible(&current, &one_way),
         Err(FormatRefusal::TargetReads(report)),
