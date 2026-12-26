@@ -2400,17 +2400,7 @@ impl<'a> Zone<'a> {
         let bound = attaches().find(|&(_, host)| end_ready(volume, host).is_some());
         let binds = |host: Host| !self.end_waits(volume, host) && self.binds(volume, host);
         let (seq, host) = bound.or_else(|| attaches().find(|&(_, host)| binds(host)))?;
-        if self.end_misstated(volume, host) {
-            let end = Step::End {
-                shard: record.shard,
-                host,
-                fenced: false,
-            };
-            if !self.mismatched.contains(&end) {
-                self.mismatched.push(end);
-            }
-            return None;
-        }
+        let misstated = self.end_misstated(volume, host);
         let need = self.need(records)?;
         let mut freed = records.clone();
         let entry = freed
@@ -2477,7 +2467,21 @@ impl<'a> Zone<'a> {
             }
             None => chosen(incumbent),
         }?;
-        (!self.record_misstated(&freed.active, candidate, listing)).then_some(host)
+        if self.record_misstated(&freed.active, candidate, listing) {
+            return None;
+        }
+        if misstated {
+            let end = Step::End {
+                shard: record.shard,
+                host,
+                fenced: false,
+            };
+            if !self.mismatched.contains(&end) {
+                self.mismatched.push(end);
+            }
+            return None;
+        }
+        Some(host)
     }
 
     /// `fences` returns at most one step for each displaced host of the active volume.

@@ -4445,7 +4445,14 @@ fn plan_silent_under(
     silent: &BTreeSet<Shard>,
     failed: &[(Shard, Host)],
 ) -> Plan {
-    plan_silent_of(scene, &scene.observation(), bounds, silent, failed)
+    plan_silent_of(
+        scene,
+        &scene.observation(),
+        bounds,
+        silent,
+        failed,
+        &Moves::NONE,
+    )
 }
 
 fn plan_silent_of(
@@ -4454,6 +4461,7 @@ fn plan_silent_of(
     bounds: &ZoneBounds,
     silent: &BTreeSet<Shard>,
     failed: &[(Shard, Host)],
+    moving: &Moves,
 ) -> Plan {
     let exposure = Exposure::default();
     let context = Context {
@@ -4471,7 +4479,7 @@ fn plan_silent_of(
         withheld: &BTreeSet::new(),
         unissued: &BTreeMap::new(),
         debts: &Debts::default(),
-        moving: &Moves::NONE,
+        moving,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
@@ -4612,14 +4620,25 @@ fn a_full_volume_ends_the_unbound_attach_of_a_successor_that_failed_its_slot() {
     assert_eq!(ends(&plan), [12], "{:?}", state_of(&plan, 1));
     assert_eq!(plan.mismatched, []);
 
-    let mut restated = scene.observation();
-    let view = restated.zone.as_mut().ok().unwrap();
-    let slot = view
-        .hosts
-        .iter_mut()
-        .find(|view| view.entry.host == host(12));
-    slot.unwrap().stated = Some(instance(99));
-    let held = plan_silent_of(&scene, &restated, &bounds_with(|_| {}), &silent, &failed);
+    let bounds = bounds_with(|_| {});
+    let restate = |scene: &Scene| {
+        let mut restated = scene.observation();
+        let view = restated.zone.as_mut().ok().unwrap();
+        let slot = view
+            .hosts
+            .iter_mut()
+            .find(|view| view.entry.host == host(12));
+        slot.unwrap().stated = Some(instance(99));
+        restated
+    };
+    let held = plan_silent_of(
+        &scene,
+        &restate(&scene),
+        &bounds,
+        &silent,
+        &failed,
+        &Moves::NONE,
+    );
     let end = Step::End {
         shard: shard(1),
         host: host(12),
@@ -4627,6 +4646,15 @@ fn a_full_volume_ends_the_unbound_attach_of_a_successor_that_failed_its_slot() {
     };
     assert_eq!(ends(&held), [0u64; 0], "{:?}", held.steps);
     assert_eq!(held.mismatched, [end]);
+
+    scene.census = census_of(&[(shard_record(1, OWNER, None), 14)]);
+    let observed = scene.observation();
+    let freed = plan_silent_of(&scene, &observed, &bounds, &silent, &[], &Moves::NONE);
+    assert_eq!(ends(&freed), [12], "{:?}", state_of(&freed, 1));
+    let moving = Moves::Known([host(14)].into_iter().collect());
+    let moved = plan_silent_of(&scene, &restate(&scene), &bounds, &silent, &[], &moving);
+    assert_eq!(ends(&moved), [0u64; 0], "{:?}", moved.steps);
+    assert_eq!(moved.mismatched, [], "no End was due");
 }
 
 #[test]
