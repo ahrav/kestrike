@@ -2740,6 +2740,39 @@ fn a_registry_that_declares_no_version_is_refused_ahead_of_the_first_case() {
 }
 
 #[test]
+fn the_versions_a_run_is_held_to_are_the_ones_the_registry_declares() {
+    let declared = "{\"quint\": {\"version\": \"0.34.1\"}, \"java\": {\"version\": \"25.0.1\"}}\n";
+    let declaring = |row: &Value| {
+        let layout = laid_out(row);
+        fs::write(
+            layout.1.0.join("verification/quint/expected.json"),
+            declared,
+        )
+        .unwrap();
+        layout
+    };
+    let pinned = row("the-record-names-no-run");
+    let wanted = format!("{{scratch}}/quint reports version '0.33.0' and {DECLARES} 0.34.1");
+    refused_ahead_of_the_first_case(pinned, declaring(pinned), &wanted);
+    let quint = with_standin("quint", "#!/bin/sh\necho 0.34.1\n");
+    let wanted = format!(
+        "java reports version '21.0.12' and {DECLARES} 25.0.1: the models run under Java 25 or \
+         later"
+    );
+    refused_ahead_of_the_first_case(&quint, declaring(&quint), &wanted);
+    let java = "#!/bin/sh\necho 'openjdk version \"25.0.1\" 2025-10-21 LTS' >&2\n";
+    let both = keyed(&quint, "standins", "bin/java", Value::String(java.into()));
+    let ran = ran_in(&both, declaring(&both), START_BOUND);
+    assert_eq!((ran.exit, masked(&ran, &ran.stderr)), (0, String::new()));
+    assert_eq!(ran.calls, ["a"]);
+    let results = fs::read_to_string(ran.scratch.0.join("out/results.json")).unwrap();
+    let Ok(Value::Object(results)) = parse_unique(&results) else {
+        panic!("the results are a JSON object")
+    };
+    assert_eq!(results.get("quint"), Some(&Value::String("0.34.1".into())));
+}
+
+#[test]
 fn a_run_without_quint_home_names_the_place_of_quint_s_download_on_standard_error() {
     let held = row("the-record-names-no-run");
     let unset = keyed(held, "environment", "QUINT_HOME", Value::Null);
