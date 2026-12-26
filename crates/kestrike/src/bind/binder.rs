@@ -34,6 +34,7 @@ use std::path::{Component, Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
+use super::behind_open::Opened;
 use super::checkpoint;
 use super::count::recount;
 use super::eni::{
@@ -422,6 +423,7 @@ pub(crate) fn private_canonical(state_dir: &Path, owner: u32) -> Result<PathBuf,
 /// canonical form, and refuses each path the walk reads at or below `/proc`
 /// or a mount point in `proc_mounts`, naming that path, ahead of its owner
 /// and mode check.
+#[cfg(any(test, kestrike_lab))]
 pub(crate) fn private_canonical_outside_proc(
     state_dir: &Path,
     owner: u32,
@@ -474,17 +476,21 @@ impl Trusted {
     /// file system of the directory that holds the link.
     fn private(self, component: &Path) -> Result<fs::Metadata, Untrusted> {
         let refused = |fault| Untrusted::at(component, fault);
-        let held = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-            .open(component)
-            .map_err(|_| refused(PathFault::Unread))?;
-        match file_system_type(held.as_fd()) {
+        let unread = |error| Untrusted::unexamined(component, PathFault::Unread, error);
+        let held = examined(
+            fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+                .open(component),
+        )
+        .map_err(unread)?;
+        let opened = Opened::Named(component.as_os_str());
+        match examined(opened.read("fstatfs", || file_system_type(held.as_fd()))) {
             Ok(kind) if local_fs::local(kind) => {}
             Ok(kind) => return Err(refused(PathFault::FileSystem(kind))),
-            Err(_) => return Err(refused(PathFault::Unread)),
+            Err(error) => return Err(unread(error)),
         }
-        let meta = held.metadata().map_err(|_| refused(PathFault::Unread))?;
+        let meta = examined(opened.read("fstat", || held.metadata())).map_err(unread)?;
         let uid = meta.uid();
         if !self.admits(uid) {
             return Err(refused(match uid == self.overflow {
@@ -538,6 +544,9 @@ pub enum PathFault {
 pub(crate) struct Untrusted {
     pub(crate) path: PathBuf,
     pub(crate) fault: PathFault,
+    /// `cause` holds the error of the call that failed to examine `path`.
+    /// It is `None` when `path` fails a rule.
+    pub(crate) cause: Option<io::Error>,
 }
 
 impl Untrusted {
@@ -545,6 +554,15 @@ impl Untrusted {
         Self {
             path: path.to_owned(),
             fault,
+            cause: None,
+        }
+    }
+
+    fn unexamined(path: &Path, fault: PathFault, error: io::Error) -> Self {
+        Self {
+            path: path.to_owned(),
+            fault,
+            cause: Some(error),
         }
     }
 }
@@ -553,6 +571,7 @@ impl Untrusted {
 #[derive(Debug)]
 pub enum StateDirFault {
     Untrusted(PathFault),
+    Unexamined(PathFault, io::Error),
     Create(io::Error),
 }
 
@@ -593,6 +612,7 @@ impl fmt::Display for StateDirRefusal {
                 "{} must be root's or the owner's, writable by them alone, on a local file system type",
                 self.path.display()
             ),
+            StateDirFault::Unexamined(_, error) => write!(f, "{}: {error}", self.path.display()),
             StateDirFault::Create(error) => write!(f, "{error}"),
         }
     }
@@ -602,7 +622,7 @@ impl std::error::Error for StateDirRefusal {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &self.fault {
             StateDirFault::Untrusted(_) => None,
-            StateDirFault::Create(error) => Some(error),
+            StateDirFault::Unexamined(_, error) | StateDirFault::Create(error) => Some(error),
         }
     }
 }
@@ -611,7 +631,7 @@ impl From<StateDirRefusal> for io::Error {
     fn from(refusal: StateDirRefusal) -> Self {
         let kind = match &refusal.fault {
             StateDirFault::Untrusted(_) => io::ErrorKind::PermissionDenied,
-            StateDirFault::Create(error) => error.kind(),
+            StateDirFault::Unexamined(_, error) | StateDirFault::Create(error) => error.kind(),
         };
         io::Error::new(kind, refusal)
     }
@@ -636,11 +656,32 @@ pub(super) fn file_system_type(held: BorrowedFd<'_>) -> io::Result<local_fs::Mag
     local_fs::type_of(held)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// `EIO_AFTER` counts the calls that [`examined`] passes on this test thread before one answers `EIO`.
+    pub(crate) static EIO_AFTER: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// `examined` returns `answer`. On a test thread with [`EIO_AFTER`] at zero, `examined` clears it and returns `EIO`.
+fn examined<T>(answer: io::Result<T>) -> io::Result<T> {
+    #[cfg(test)]
+    match EIO_AFTER.get() {
+        Some(0) => {
+            EIO_AFTER.set(None);
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        Some(left) => EIO_AFTER.set(Some(left - 1)),
+        None => {}
+    }
+    answer
+}
+
 fn canonical_where(
     state_dir: &Path,
     check: impl Fn(&Path) -> Result<fs::Metadata, Untrusted>,
 ) -> Result<PathBuf, Untrusted> {
     let unresolved = |path: &Path| Untrusted::at(path, PathFault::Unresolved);
+    let unread = |path: &Path, error| Untrusted::unexamined(path, PathFault::Unresolved, error);
     // In such a path every entry it names is one of its ancestors, each
     // spelled without a trailing separator, so the `O_PATH | O_NOFOLLOW`
     // descriptor that `Trusted::private` opens holds the entry itself,
@@ -660,7 +701,8 @@ fn canonical_where(
     if !linked {
         return Ok(state_dir.to_owned());
     }
-    let canonical = fs::canonicalize(state_dir).map_err(|_| unresolved(state_dir))?;
+    let canonical =
+        examined(fs::canonicalize(state_dir)).map_err(|error| unread(state_dir, error))?;
     for component in canonical.ancestors() {
         check(component)?;
     }
@@ -673,7 +715,7 @@ fn canonical_where(
     let mut pending = Vec::new();
     follow(&mut pending, state_dir);
     if state_dir.is_relative() {
-        let start = std::env::current_dir().map_err(|_| unresolved(state_dir))?;
+        let start = examined(std::env::current_dir()).map_err(|error| unread(state_dir, error))?;
         follow(&mut pending, &start);
     }
     let mut resolved = PathBuf::from("/");
@@ -693,7 +735,8 @@ fn canonical_where(
                 if links > LINKS_FOLLOWED {
                     return Err(unresolved(&entry));
                 }
-                let target = fs::read_link(&entry).map_err(|_| unresolved(&entry))?;
+                let target =
+                    examined(fs::read_link(&entry)).map_err(|error| unread(&entry, error))?;
                 follow(&mut pending, &target);
             }
             _ => {}
@@ -725,7 +768,10 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     let trusted = Trusted::read(owner)?;
     let shared = |refused: Untrusted| {
-        let fault = StateDirFault::Untrusted(refused.fault);
+        let fault = match refused.cause {
+            Some(error) => StateDirFault::Unexamined(refused.fault, error),
+            None => StateDirFault::Untrusted(refused.fault),
+        };
         io::Error::from(StateDirRefusal::new(refused.path, fault))
     };
     let unmade = |path: &Path, error: io::Error| {
@@ -745,10 +791,20 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
             }
         })
         .collect();
-    let missing = levels
-        .iter()
-        .take_while(|level| fs::symlink_metadata(level).is_err())
-        .count();
+    let mut missing = 0;
+    for level in &levels {
+        match examined(fs::symlink_metadata(level)) {
+            Ok(_) => break,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => missing += 1,
+            Err(error) => {
+                return Err(shared(Untrusted::unexamined(
+                    level,
+                    PathFault::Unread,
+                    error,
+                )));
+            }
+        }
+    }
     let existing = levels.get(missing).copied().unwrap_or(Path::new("/"));
     private(existing)?;
     if missing == 0 {

@@ -45,15 +45,21 @@ pub(super) fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result
     let admitted = trusted.canonical_outside_proc(directory, &mounts);
     admitted.map_err(|refused| {
         let entry = refused.path;
+        let unexamined = |line: String| match &refused.cause {
+            Some(error) => format!("{line}: {error}"),
+            None => line,
+        };
+        let absent = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
         match refused.fault {
             PathFault::Proc => format!(
                 "{entry:?} is an entry of a proc file system, which names another directory to another process"
             ),
-            PathFault::Unread => no_entry(&entry).unwrap_or_else(|| {
-                format!(
-                    "{entry:?} is to stand: it could not be opened, or its file system's type, owner and mode could not be read"
-                )
-            }),
+            PathFault::Unread if refused.cause.as_ref().is_some_and(absent) => {
+                format!("{entry:?} names no entry")
+            }
+            PathFault::Unread => unexamined(format!(
+                "{entry:?} is to stand: it could not be opened, or its file system's type, owner and mode could not be read"
+            )),
             PathFault::FileSystem(kind) => format!(
                 "{entry:?} is to stand on a local file system type: its file system's type reads {kind:#x}"
             ),
@@ -66,17 +72,11 @@ pub(super) fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result
             PathFault::Writable(mode) => format!(
                 "{entry:?} is to be writable by root and this user alone: its mode reads {mode:04o}"
             ),
-            PathFault::Unresolved => format!(
+            PathFault::Unresolved => unexamined(format!(
                 "{entry:?} could not be resolved: its canonical form, the current directory or a link's target is unreadable, or the path passes more links than the kernel follows"
-            ),
+            )),
         }
     })
-}
-
-fn no_entry(entry: &Path) -> Option<String> {
-    let absent = |error: std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
-    let absent = std::fs::symlink_metadata(entry).is_err_and(absent);
-    absent.then(|| format!("{entry:?} names no entry"))
 }
 
 /// Refuses `entry`, the canonical path of an admitted directory joined

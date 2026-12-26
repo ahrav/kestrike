@@ -3703,6 +3703,18 @@ fn through_a_proc_mount(base: &Path) {
         "{refused:?}"
     );
     assert!(!state.join("bind.lock").exists(), "a lock file");
+    let unread = Host {
+        proc: base.join("no-table"),
+        ..Host::system()
+    };
+    let refused = super::bound::owner_lock_on(&unread, &state.join("mappings")).map(|_| ());
+    let line = format!(
+        "state directory: the mount table: the mount table is unreadable: {}: {}",
+        unread.proc.join("thread-self/mountinfo").display(),
+        std::io::Error::from_raw_os_error(libc::ENOENT)
+    );
+    assert_eq!(refused, Err(line), "an absent mount table");
+    assert!(!state.join("bind.lock").exists(), "a lock file");
     std::fs::remove_dir_all(base).unwrap();
 }
 
@@ -3766,6 +3778,49 @@ fn the_owner_lock_refuses_a_state_directory_whose_owner_reads_as_the_overflow_us
     for dir in [&state, &base] {
         std::fs::remove_dir(dir).unwrap();
     }
+}
+
+#[test]
+fn the_owner_lock_names_the_overflow_user_id_file_it_could_not_read_and_the_error() {
+    let base = owner_lock_scratch("no-overflow");
+    let state = state_dir(&base, 0o700);
+    let absent = base.join("overflowuid");
+    let locked = {
+        let _stand_in = crate::bind::fixture::StandInOverflow::reading(&absent);
+        super::bound::owner_lock(&state.join("mappings")).map(drop)
+    };
+    let listed = entries(&state);
+    std::fs::remove_dir_all(&base).unwrap();
+    let cause = std::io::Error::from_raw_os_error(libc::ENOENT);
+    assert_eq!(
+        locked,
+        Err(format!(
+            "state directory: {}: {}: {cause}",
+            state.display(),
+            absent.display()
+        )),
+        "the refusal names the file the overflow user ID is read from and the read's error"
+    );
+    assert_eq!(listed, ["mappings"], "the refused start made no lock file");
+}
+
+#[test]
+fn the_owner_lock_names_the_entry_whose_type_read_failed_and_the_error() {
+    let base = owner_lock_scratch("unread-type");
+    let state = state_dir(&base, 0o700);
+    let locked = {
+        let _typed = crate::bind::authority_tests::Typed::new(&state, Err(libc::EIO));
+        super::bound::owner_lock(&state.join("mappings")).map(drop)
+    };
+    let listed = entries(&state);
+    std::fs::remove_dir_all(&base).unwrap();
+    let cause = std::io::Error::from_raw_os_error(libc::EIO);
+    assert_eq!(
+        locked,
+        Err(format!("state directory: {state:?}: {cause}")),
+        "the refusal names the entry and the error of the walk's failed type read"
+    );
+    assert_eq!(listed, ["mappings"], "the refused start made no lock file");
 }
 
 #[test]

@@ -118,7 +118,7 @@ pub(crate) trait Listed {
 coded!(IdentityError:
     VolumeId, SerialGrammar, NotFound, Duplicate, KindModel { kind, read }, KindPci { kind, read },
     SerialStated { kind }, SerialMissing { kind }, Namespaces(count), Attribute(attribute), InUse(holder),
-    Unverifiable(source), Substituted(namespace), OpenFile(namespace)
+    Unverifiable(source), InotifyInstance(errno), Substituted(namespace), OpenFile(namespace)
 );
 coded!(SpdkAttachError:
     Config, Authority(error), ExtendedReportUnsupported, ReservationLimits, Mappings, Stale, AlreadyAttached,

@@ -896,7 +896,8 @@ fn a_refused_state_directory_names_the_check_its_path_failed() {
         (
             looped.clone(),
             format!(
-                "{looped:?} could not be resolved: its canonical form, the current directory or a link's target is unreadable, or the path passes more links than the kernel follows"
+                "{looped:?} could not be resolved: its canonical form, the current directory or a link's target is unreadable, or the path passes more links than the kernel follows: {}",
+                std::io::Error::from_raw_os_error(libc::ELOOP)
             ),
         ),
         (

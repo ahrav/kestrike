@@ -355,8 +355,16 @@ fn an_unreadable_or_a_malformed_mount_table_is_refused() {
             None => fs::remove_file(records).unwrap(),
         }
         fs::remove_dir_all(scratch.host.pci(BDF)).unwrap();
+        let said = match table {
+            Some(_) => said.to_owned(),
+            None => format!(
+                "{said}: {}: {}",
+                scratch.host.proc.join("thread-self/mountinfo").display(),
+                io::Error::from_raw_os_error(libc::ENOENT)
+            ),
+        };
         let opened = scratch.opened(Function::open);
-        assert_eq!(opened, Err((io::ErrorKind::Other, said.to_owned())));
+        assert_eq!(opened, Err((io::ErrorKind::Other, said)));
     }
 }
 

@@ -3253,6 +3253,60 @@ fn a_locked_device_refuses_the_bind_and_a_bind_holds_its_locks_through_the_moves
     assert_eq!(observed(&fixture, BDF).0.as_deref(), Some("nvme"));
 }
 
+#[test]
+fn a_refused_inotify_instance_refuses_the_check_with_the_kernel_s_error() {
+    let id =
+        "bind::binder_tests::a_refused_inotify_instance_refuses_the_check_with_the_kernel_s_error";
+    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+        let checked = |fixture: &Fixture| fixture.host.check_unused("nvme1n1").map(drop);
+        let unverifiable = Err(IdentityError::Unverifiable("configfs"));
+        let mut unpinned = Fixture::new(4096);
+        fs::remove_dir_all(unpinned.host.sys.join("kernel")).unwrap();
+        let mut fixture = Fixture::new(4096);
+        assert_eq!(
+            [checked(&fixture), checked(&unpinned)],
+            [Ok(()), unverifiable.clone()],
+            "premise: over the fixture's stand-in the idle host is admitted, and a configfs \
+             reading that cannot be verified refuses with its label"
+        );
+        fixture.host.unwatched = false;
+        unpinned.host.unwatched = false;
+        for errno in [libc::EMFILE, libc::ENFILE, libc::ENOMEM] {
+            super::tool_tests::refuse(libc::SYS_inotify_init1, errno);
+            let refused = IdentityError::InotifyInstance(Some(errno));
+            assert_eq!(checked(&fixture), Err(refused.clone()), "errno {errno}");
+            assert_eq!(
+                checked(&unpinned),
+                unverifiable,
+                "errno {errno}: an unverifiable configfs reading keeps its own label"
+            );
+            let binder = new_binder(&fixture);
+            let bound = bind_volume(&binder, VOLUME, ALLOWLISTED).map(drop);
+            let line = bound.as_ref().map_err(BindError::to_string);
+            let kernel = io::Error::from_raw_os_error(errno);
+            assert_eq!(
+                line,
+                Err(format!(
+                    "identity: inotify-instance bound=fs.inotify.max_user_instances error={kernel}"
+                )),
+                "errno {errno}"
+            );
+            assert!(
+                matches!(bound, Err(BindError::Identity(found)) if found == refused),
+                "errno {errno}"
+            );
+            assert!(without_effects(&binder), "errno {errno}: no driver write");
+        }
+        let stand_in = Fixture::new(4096);
+        super::tool_tests::forbid(libc::SYS_inotify_init1);
+        assert_eq!(
+            checked(&stand_in),
+            Ok(()),
+            "a fixture's stand-in asks the kernel for no instance"
+        );
+    });
+}
+
 /// Whether the binder's kernel saw no driver write and no neighbor change, and
 /// its state directory holds no record.
 fn without_effects(binder: &Binder<FakeKernel>) -> bool {
@@ -3799,6 +3853,10 @@ fn unreadable_type(_: std::os::fd::BorrowedFd<'_>) -> io::Result<super::local_fs
     Err(io::Error::from_raw_os_error(libc::EIO))
 }
 
+fn vanished_type(_: std::os::fd::BorrowedFd<'_>) -> io::Result<super::local_fs::Magic> {
+    Err(io::Error::from_raw_os_error(libc::ENOENT))
+}
+
 #[test]
 fn the_client_host_page_lists_the_walk_s_local_file_system_types() {
     let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/client-host.md");
@@ -3827,7 +3885,7 @@ fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
         let error = prepare_state_dir(state, owner).unwrap_err();
         let refusal = StateDirRefusal::of(&error).expect("the error carries its refusal");
         let fault = match refusal.fault() {
-            StateDirFault::Untrusted(fault) => Ok(*fault),
+            StateDirFault::Untrusted(fault) | StateDirFault::Unexamined(fault, _) => Ok(*fault),
             StateDirFault::Create(made) => Err(made.kind()),
         };
         (error.kind(), refusal.path().to_owned(), fault)
@@ -3862,25 +3920,34 @@ fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
             (denied, carried, Ok(PathFault::Overflow(owner)))
         );
     }
-    for (reader, fault) in [
+    let unanswered = |errno| io::Error::from_raw_os_error(errno).kind();
+    for (reader, kind, fault) in [
         (
             nfs as super::binder::TypeReader,
+            denied,
             PathFault::FileSystem(0x6969),
         ),
-        (ramfs, PathFault::FileSystem(RAMFS_MAGIC)),
-        (unreadable_type, PathFault::Unread),
+        (ramfs, denied, PathFault::FileSystem(RAMFS_MAGIC)),
+        (unreadable_type, unanswered(libc::EIO), PathFault::Unread),
+        (vanished_type, io::ErrorKind::Other, PathFault::Unread),
     ] {
         super::binder::STAND_IN_TYPE.set(Some(reader));
         let answer = refused(&state, owner);
         super::binder::STAND_IN_TYPE.set(None);
-        assert_eq!(answer, (denied, state.clone(), Ok(fault)));
+        assert_eq!(answer, (kind, state.clone(), Ok(fault)));
     }
     let (one, two) = (root.join("one"), root.join("two"));
     symlink(&two, &one).unwrap();
     symlink(&one, &two).unwrap();
+    let looped = unanswered(libc::ELOOP);
     assert_eq!(
-        refused(&one.join("state"), owner),
-        (denied, one.clone(), Ok(PathFault::Unresolved))
+        refused(&one, owner),
+        (looped, one.clone(), Ok(PathFault::Unresolved))
+    );
+    let below_a_loop = one.join("state");
+    assert_eq!(
+        refused(&below_a_loop, owner),
+        (looped, below_a_loop.clone(), Ok(PathFault::Unread))
     );
     let file = root.join("file");
     fs::write(&file, b"").unwrap();
@@ -3891,14 +3958,24 @@ fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
     let not_a_directory = io::ErrorKind::NotADirectory;
     assert_eq!(
         refused(&below, owner),
-        (not_a_directory, below.clone(), Err(not_a_directory))
+        (not_a_directory, below.clone(), Ok(PathFault::Unread))
     );
-    let upper = file.join("upper");
+    let deeper = file.join("upper").join("state");
     assert_eq!(
-        refused(&upper.join("state"), owner),
-        (not_a_directory, upper.clone(), Err(not_a_directory))
+        refused(&deeper, owner),
+        (not_a_directory, deeper.clone(), Ok(PathFault::Unread))
     );
     let made = prepare_state_dir(&below, owner).unwrap_err();
+    assert_eq!(
+        made.to_string(),
+        format!(
+            "{}: {}",
+            below.display(),
+            io::Error::from_raw_os_error(libc::ENOTDIR)
+        ),
+        "a level below a regular file is refused with its path and its lookup's error"
+    );
+    assert!(fs::symlink_metadata(&file).unwrap().is_file());
     let source = std::error::Error::source(made.get_ref().unwrap()).unwrap();
     assert_eq!(
         source
@@ -3917,6 +3994,73 @@ fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
         shown,
         io::Error::from_raw_os_error(libc::EEXIST).to_string()
     );
+}
+
+#[test]
+fn a_preparation_whose_call_answers_eio_is_refused_with_the_entry_and_that_error() {
+    use super::binder::{EIO_AFTER, PathFault, StateDirFault, StateDirRefusal};
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = private_scratch("unexamined");
+    let state = scratch.path().join("state");
+    fs::create_dir(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    let link = scratch.path().join("link");
+    symlink(&state, &link).unwrap();
+    let cause = io::Error::from_raw_os_error(libc::EIO);
+    let line = |entry: &Path| format!("{}: {cause}", entry.display());
+    let mut steps = Vec::new();
+    for target in [&state, &link] {
+        for call in 0.. {
+            EIO_AFTER.set(Some(call));
+            let prepared = prepare_state_dir(target, euid());
+            if EIO_AFTER.take().is_some() {
+                prepared.expect("a run whose every call answers passes");
+                break;
+            }
+            let error = prepared.expect_err("a run with a failed call is refused");
+            let refusal = StateDirRefusal::of(&error).expect("the error carries its refusal");
+            let StateDirFault::Unexamined(step, unanswered) = refusal.fault() else {
+                panic!("call {call} of {target:?}: {error}");
+            };
+            assert_eq!(unanswered.raw_os_error(), Some(libc::EIO), "call {call}");
+            assert_eq!(
+                (error.kind(), error.to_string()),
+                (cause.kind(), line(refusal.path())),
+                "call {call} of {target:?}"
+            );
+            if call == 0 {
+                assert_eq!(refusal.path(), target, "the first call is the lookup");
+            } else if *target == state {
+                let entries = state.ancestors().count();
+                let walked = state.ancestors().nth((call - 1) % (3 * entries) / 3);
+                assert_eq!(Some(refusal.path()), walked, "call {call} names its entry");
+            }
+            steps.push((target, *step));
+        }
+    }
+    let failed = |target, step| {
+        let of = |(at, failed): &(&std::path::PathBuf, PathFault)| *at == target && *failed == step;
+        steps.iter().filter(|run| of(run)).count()
+    };
+    // A run makes one lookup and two walks, and a walk opens each entry and reads its type and its metadata.
+    assert_eq!(
+        failed(&state, PathFault::Unread),
+        1 + 6 * state.ancestors().count(),
+        "{steps:?}"
+    );
+    assert_eq!(failed(&state, PathFault::Unresolved), 0, "{steps:?}");
+    assert!(failed(&link, PathFault::Unresolved) > 0, "{steps:?}");
+    let made = state.join("made");
+    for (lookup, level) in [&made, &state].into_iter().enumerate() {
+        EIO_AFTER.set(Some(lookup));
+        let refused = prepare_state_dir(&made, euid()).unwrap_err();
+        assert_eq!(EIO_AFTER.take(), None, "the lookup of {level:?} was failed");
+        assert_eq!(refused.to_string(), line(level));
+        assert!(
+            fs::symlink_metadata(&made).is_err(),
+            "nothing is made behind a failed lookup of {level:?}"
+        );
+    }
 }
 
 /// When the overflow UID equals the effective UID or 0, the three path-returning checks report the nearest path entry
@@ -7401,6 +7545,7 @@ fn each_refusal_prints_its_first_line_from_its_name() {
             BindError::Wc(WcError::ManifestFile {
                 step: ManifestStep::Read,
                 kind: io::ErrorKind::InvalidData,
+                os_error: None,
             }),
             "Wc(Manifest(\"file\"))".to_owned(),
         ),

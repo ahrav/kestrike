@@ -6,7 +6,7 @@
 | Revision | 54 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
-| Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. |
+| Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. |
 | Entry conditions | Each line of [the entry conditions](#the-entry-conditions) holds: each read of that list whose line states a print printed it, and no read of a hosted client bars. A record that an earlier build published under a staging name is moved by [step U1](#step-u1-move-an-earlier-builds-record-before-an-upgraded-process-first-takes-the-directorys-lock) before an upgraded process first takes the directory's owner lock. |
 | Global abort | Step 2 prints a line behind its two headings. Step 2's script exits with another status than 0. A process that opens the namespace starts, or is started, between step 2 and the return of step 3. A stop of a hosted client reads unresolved on the present boot of `{bind_host}`, by the Entry conditions' rule, or the client use of the host since the boot began cannot be established, at any step. |
 | Required access | Root on `{bind_host}` with every capability, in the host's PID namespace and user namespace, and with the host's own `/proc` and `/sys`: the mount table of the shell names `/proc` once and as procfs with no `hidepid`, names `/sys` once and as sysfs, and names no mount at or inside a process's directory or the `block`, `class` or `devices` tree of `/sys` (steps 1, 2 and 3). The script of step 2 tests `CAP_SYS_PTRACE` and one of `CAP_SYS_ADMIN` and `CAP_CHECKPOINT_RESTORE`, and any other capability the kernel asks for shows as an error line of a scan; `{wc_manifest}` (steps 1 and 3), the checkout `{bind_checkout}` (step 2), `{bind_state_dir}` (steps 3 and U1), each other owner's `{other_state_dir}` (step 3) and the units `{lock_units}` (step U1); `{ec2_read_role}`, for step 1's read of the volume's type and its Multi-Attach setting: through the profile `{ec2_read_profile}` for the read's first form, which runs where the operator holds that profile, and without that profile for its second form, which runs where the operator holds the role and not that profile. |
@@ -940,6 +940,23 @@ What the read does not see:
     another node than that path. Under each cause the line is a refusal: the check had no
     answer, the controller is still on `nvme`, and no later step follows it. Run step 2 and this step again,
     and where the refusal stays escalate to `{escalation_owner}` with the output.
+  - `kestrike-bind: identity: inotify-instance bound=fs.inotify.max_user_instances error=<error>`: the kernel
+    granted the tool no inotify instance, which its check of the volume's use watches its configfs readings
+    with, and `<error>` is the kernel's. The line is a refusal ahead of every driver write: the check had no
+    answer, the controller is still on `nvme`, and no later step follows it.
+    `Too many open files (os error 24)` stands for the bound the line names, which the kernel holds across all
+    the processes of one user, and for the tool's own descriptor limit, and the error does not tell the two
+    apart. Under it, read the bound, Read: `cat /proc/sys/fs/inotify/max_user_instances`, and the processes of root
+    that hold an instance, each by a descriptor whose link reads `anon_inode:inotify`:
+    Read: `find /proc/[0-9]*/fd -lname anon_inode:inotify -user root | cut -d/ -f3 | sort | uniq -c | sort -rn`
+    prints a count of such descriptors beside each process ID, the largest first, and an error line for each
+    process it could not list. The listing shows which processes hold instances. It is no count of the
+    instances the kernel charges the user: a descriptor that a process inherited names an instance a second
+    time, and the kernel charges an instance to the user that made it. Leave each of those processes as it is,
+    and run step 2 and this step again once: a further bind is the act once instances are free. Where the
+    refusal stays, escalate to `{escalation_owner}` with the output and the two reads.
+    `Too many open files in system (os error 23)`, `Cannot allocate memory (os error 12)` and any other error
+    are states of the host and no count of instances: escalate to `{escalation_owner}` with the output.
   - The tool has printed no line by `{bind_wait}`: it can still be waiting in a reading, with its locks held, and
     can still move the controller. `{bind_wait}` is the point at which a bind that has printed no line is escalated,
     and no proof that the tool has ended. Each of the second check's three readings of the processes waits for a
@@ -1032,20 +1049,27 @@ What the read does not see:
     operation has ended, as that owner's operator confirms when its `kestrike-bind` command returns. Where no
     bind or release of that owner was running, where its end is not confirmed within `{bind_wait}`, or where the
     refusal stays, escalate to `{escalation_owner}` with the output.
-  - `kestrike-bind: Lock(Kind(WouldBlock))`: another holder has a lock the tool takes. The reads of this item,
+  - `kestrike-bind: Lock(Kind(WouldBlock))`: another holder has a lock the tool takes. Behind the line the tool
+    prints `kestrike-bind: cause:`, which names the file `bind.lock` of the `--state-dir` and the commands that
+    keep that lock until their process exits, and `kestrike-bind: remedy:`, which leaves `bind.lock` in place,
+    names a further bind only behind a holder that is a bind or a release, and names no further release; where
+    this item's acts differ from the remedy line, this item holds. The reads of this item,
     in the order in which they are typed, each with the answer that lets the reader go on; the sentences behind
     the list state what each answer shows:
 
-    1. Read: `lock={bind_state_dir}/bind.lock; dev=$(stat -c %d "$lock")`. It prints nothing.
-    2. Read: `key=$(printf '%02x:%02x' $(( (dev >> 8 & 0xfff) | (dev >> 32 & ~0xfff) )) $(( (dev & 0xff) | (dev >> 12 & ~0xff) )))`.
+    1. Read: `lock={bind_state_dir}/bind.lock`. It prints nothing.
+    2. Read: `key=$(printf '%02x:%02x' $(findmnt -no MAJ:MIN --target "$lock" | tr : ' '))`.
        It prints nothing.
     3. Read: `grep " $key:$(stat -c %i "$lock") " /proc/locks`. A line
        `FLOCK ADVISORY WRITE <pid> <major>:<minor>:<inode> 0 EOF`: go on with its `<pid>`. No line: the read
        settles nothing; stop no process and escalate with the output.
     4. Read: `ps -ww -o pid,user,lstart,args -p <pid>`. A `kestrike-bind` line: wait for its return within
-       `{bind_wait}`, then run step 2 and this step again. A `kestrike-client` line with `serve` or
-       `start-fail`: stop nothing and go on at 6. Any other line: the holder is not shown to be a bind or a
-       release; go on at 5.
+       `{bind_wait}`, then run step 2 and this step again. A `kestrike-soak` line: take
+       Read: `grep -z -a '^KESTRIKE_MAPPINGS=' /proc/<pid>/environ | tr '\0' '\n'` for the escalation, wait for the
+       run's return within `{bind_wait}`, then run step 2 and this step again, which end at the item on
+       `AlreadyBound`. A `kestrike-client` line with `serve` or
+       `start-fail`: stop nothing and go on at 6. Any other line: the holder is not shown to be a bind, a
+       release or a soak run; go on at 5.
     5. Read: `ps -o pid,user,lstart,comm -p <pid>` and Read: `readlink /proc/<pid>/exe`. Stop nothing, and
        escalate with the lock's line and their output.
     6. Read: `systemctl status <pid>`. It names the unit a client runs under.
@@ -1058,37 +1082,46 @@ What the read does not see:
        Read: `ls -ln {bind_state_dir}/bind.lock`. Its output goes with the escalation: do not remove or replace
        `bind.lock`.
 
-    The first is the lock of
+    The lock the tool takes first is that of
     `{bind_state_dir}`, the file `bind.lock` in that directory, which a bind and a release take ahead of their
     checks of the devices and of every driver write: a bind or a release of this owner that still runs holds it,
     and so does a hosted client of this directory, which keeps the lock until its process exits. A hosted client
     of `{bind_state_dir}` is a `kestrike-client` process with `serve` or `start-fail` whose state directory or
     whose mappings' directory is `{bind_state_dir}`: a start takes the lock of its mappings' directory and,
-    where its state directory is another directory, that directory's lock as well. Read its holder by the lock
-    file's device and inode, as `/proc/locks` lists a lock: first
-    Read: `lock={bind_state_dir}/bind.lock; dev=$(stat -c %d "$lock")`, then
-    Read: `key=$(printf '%02x:%02x' $(( (dev >> 8 & 0xfff) | (dev >> 32 & ~0xfff) )) $(( (dev & 0xff) | (dev >> 12 & ~0xff) )))`
+    where its state directory is another directory, that directory's lock as well. Read its holder by the
+    device of the lock file's mount and the file's inode, as `/proc/locks` lists a lock: first
+    Read: `lock={bind_state_dir}/bind.lock`, then
+    Read: `key=$(printf '%02x:%02x' $(findmnt -no MAJ:MIN --target "$lock" | tr : ' '))`
     and Read: `grep " $key:$(stat -c %i "$lock") " /proc/locks`. The read prints a line
     `FLOCK ADVISORY WRITE <pid> <major>:<minor>:<inode> 0 EOF` for each lock on that file: the two hexadecimal
-    numbers are the major and minor numbers of the file's device, which the arithmetic takes out of the device
-    number `stat` prints, so the lock of a file with the same inode number on another file system does not
-    match. `<pid>` is the process that took the lock, and an open file it passed to another process keeps the
-    lock after it has ended. Read the process the listing names:
-    Read: `ps -ww -o pid,user,lstart,args -p <pid>` shows a bind or a release as `kestrike-bind`,
+    numbers are the major and minor numbers of the device of the lock file's mount, which `findmnt` prints in
+    decimal and `printf` writes as the listing does, so the lock of a file with the same inode number on another
+    file system does not match. The listing names a lock under its mount's device: on an overlay mount over two
+    file systems `stat` prints another device number for the file, and a key built from that number matches no
+    line beside a live holder. `<pid>` is the process that took the lock, and an open file it passed to another
+    process keeps the lock after it has ended. Read the process the listing names:
+    Read: `ps -ww -o pid,user,lstart,args -p <pid>` shows a bind or a release as `kestrike-bind`, a soak run as
+    `kestrike-soak`,
     and a client as `kestrike-client` with `serve` or `start-fail` and its two options, `--state`
     for its state directory and `--mappings`
     for its mappings file. The options print as
     the command wrote them and establish no directory: a path of another spelling, a relative path, an option
     left out, a path that cannot be read and the path of a process in a mount namespace of its own can each name
     `{bind_state_dir}`, and `stat` reads a path in the operator's shell and not in the process that opened it.
-    The listing names its process by the lock file's own device and inode, so that process counts as a holder of
-    this directory's lock whatever its options print.
+    A soak run takes its state directory from its environment, so no word of its command line names it:
+    Read: `grep -z -a '^KESTRIKE_MAPPINGS=' /proc/<pid>/environ | tr '\0' '\n'` prints the one variable that names the
+    mappings file the run was started with, whose directory is its state directory, and no other variable of the
+    process. The print is context for the escalation and settles no holder: the listing does. A soak run holds
+    that directory's lock from its start to its exit.
+    The listing names its process by the lock file's own mount and inode, so that process counts as a holder of
+    this directory's lock whatever its options or its environment print.
     Read: `systemctl status <pid>` names the unit a client runs under; a `start-fail` run in the foreground has
-    no unit of its own and no unit journal. The lock has other holders than a bind, a release and a
+    no unit of its own and no unit journal. The lock has other holders than a bind, a release, a soak run and a
     `kestrike-client`: a service that hosts the client through the library holds the lock of its mappings'
-    directory, and an owner's process and a soak run hold the lock of their state directory. A holder that is
+    directory, and an owner's process holds the lock of its state directory. A holder that is
     not
-    shown to be a bind or a release is left as it is: stop nothing, and escalate to `{escalation_owner}` with
+    shown to be a bind, a release or a soak run is left as it is: stop nothing, and escalate to
+    `{escalation_owner}` with
     the line and, of the process, what the next two sentences give. An escalation of this Deviation and the
     evidence carry that
     output for a process of `kestrike-bind`, `kestrike-client` or `kestrike-soak` alone, and of a
@@ -1098,6 +1131,12 @@ What the read does not see:
     command line: such a program's arguments can hold a credential. Where the holder is a bind or a release,
     wait for its return within `{bind_wait}`, then run step 2 and this step again; where it has not returned,
     leave it running and escalate to `{escalation_owner}` with the line and that output.
+    Where the holder is a soak run, wait for its return within `{bind_wait}` as well; where it has not returned,
+    leave it running and escalate to `{escalation_owner}` with the line and that output. A soak that ran did so
+    on the volume this directory's record binds, and that record
+    stands behind its end: step 2 and this step, run again behind its return, then end at the line that starts
+    `kestrike-bind: AlreadyBound: a mappings record exists in`, and that item holds. The soak's exit shows
+    neither its verdict nor a clean detach; those go by the section on the soak's inputs, refusals and verdict.
     Where it is a client, stop no process as a way to this bind. A client whose `--mappings` names this
     directory's mappings file keeps the lock behind its admission only where that file records a network
     interface and no storage
@@ -1167,8 +1206,9 @@ What the read does not see:
     line and the output of Read: `ls -ln {bind_state_dir}/bind.lock` and, of the process, what this Deviation lets an
     escalation carry. Where
     the read prints no line, it settles nothing: the refused lock can be a device's, which the tool takes under
-    `/run/kestrike-bind` behind this one, the file system can list its locks under another device number than
-    `stat` reads, or the holder let go between the refusal and the read. Stop no process on it, and escalate to
+    `/run/kestrike-bind` behind this one, the listing can name the lock under another device or inode number than
+    the read's key holds, or the holder let go between the refusal and the read. Stop no process on it, and
+    escalate to
     `{escalation_owner}` with the output.
   - `kestrike-bind: Lock(Custom { kind: PermissionDenied, error: LockOwnerRefusal { owner: <n>, directory: <m> } })`:
     the file `bind.lock` of `{bind_state_dir}` belongs to user `<n>` and the directory to user `<m>`. The tool
@@ -1547,7 +1587,8 @@ What the read does not see:
     remedies of `AlreadyBound` and of `identity: not-found` do, but the release of a record of another boot that the
     item on `AlreadyBound` gives. The tool wrote no driver attribute ahead of any of
     them, but in a bind that takes the ENI too, where `Posture`, `Wc(Loaded("<name>"))`, `Eni(NotFound)`,
-    `Eni(Primary)`, `Eni(Management)` and each word of `Eni(Unverifiable("<what>"))` but `neighbors` and `network`
+    `Eni(Primary)`, `Eni(Management)`, `Eni(Attribute("local-ipv4s"))` and each word of
+    `Eni(Unverifiable("<what>"))` but `neighbors` and `network`
     can come from the ENI's second check behind the controller's move to `vfio-pci` and its return to
     `nvme`: there run step 1 again ahead of step 2, since the controller's name can change. Make the fix, then run
     step 2 and this step again, with step 1's first block ahead of them where the fix changed `--volume`, and its
@@ -1568,8 +1609,12 @@ What the read does not see:
     - `kestrike-bind: must run as root` or `kestrike-bind: must run in the host's PID namespace`: take the Required
       access.
     - `kestrike-bind: <path> must be root's or the owner's, writable by them alone, on a local file system type`,
+      `kestrike-bind: <path>: <error>`,
       `kestrike-bind: File exists (os error 17)` or `kestrike-bind: Not a directory (os error 20)`, with a cause
-      that names the state directory or an entry on the way to it. Where `--state-dir` named another directory than
+      that names the state directory or an entry on the way to it. The line `<path>: <error>` is that of an entry
+      which a call of the tool could not examine, with that call's error, and its cause repeats the error: the tool
+      takes a level as one to create only where its lookup answers `No such file or directory`, and refuses a level
+      whose lookup answers another error ahead of every creation. Where `--state-dir` named another directory than
       `{bind_state_dir}`, give `{bind_state_dir}`. Where the cause names the overflow user, take a root shell of the
       host's own user namespace. Where it named `{bind_state_dir}` and the cause names no overflow user, the
       directory the operator file names fails the tool's check, which the other owners' `--other-state-dir` and the
@@ -1577,7 +1622,10 @@ What the read does not see:
       escalate to `{escalation_owner}` with the output.
     - `kestrike-bind: write-combining manifest <file>: Manifest("file")`: no regular file the tool can read stands
       at the path (no file, a symbolic link, a directory, an entry above it that is no directory, a denied open or
-      read, bytes outside UTF-8). `Manifest("mode")` or `Manifest("owner")`: its group or other users can write it,
+      read, bytes outside UTF-8, more than 1,048,576 bytes, or another error of the open, the file system type
+      read, the `fstat` or the read,
+      which the cause names with the call). `Manifest("mode")` or `Manifest("owner")`: its group or other users can
+      write it,
       or another user than root owns it. `Manifest("line")`, `Manifest("key")`, `Manifest("kernel")`,
       `Manifest("config_sha256")`, `Manifest("patch")` or `Manifest("module")`: a line is missing, stands twice, or
       is not of the forms `kestrike-bind --help` prints ([What the entry conditions rest on](#what-the-entry-conditions-rest-on)). Where `--wc-manifest` named another file
@@ -1657,8 +1705,15 @@ What the read does not see:
       Remove no route and no rule. Where `--eni` named another interface than the operator file gives for
       `{bind_host}`, give that one with the `--peer` values the file gives for it. Otherwise escalate to
       `{escalation_owner}` with the output: the tool takes the interface only while no class holds an entry, and
-      no run shows what keeps the entries away ([What has been run](#what-has-been-run)). Where all three classes read `none`, no class
+      entries taken away by hand come back, since the image's network service writes them again until the
+      deployment takes the interface out of that service ([An ENI that the image's network service configures](#an-eni-that-the-images-network-service-configures));
+      no run recorded here shows that on an ENI ([What has been run](#what-has-been-run)). Where all three classes read `none`, no class
       explains the refusal, and the escalation is the same.
+    - `kestrike-bind: Eni(Attribute("local-ipv4s"))`: the cause states the rule of the ENI's one address, which
+      the instance metadata names and the interface holds, with the `ip` listing of the interface's addresses.
+      An interface that no network service configures holds no address until the deployment sets it. Set no
+      address in this step. Where `--eni` named another interface than the operator file gives, give that one
+      with the `--peer` values the file gives for it; otherwise escalate to `{escalation_owner}` with the output.
     - `kestrike-bind: Eni(Unverifiable("<what>"))` with any other word: the cause names the condition the word
       stands for. Where `--eni` named another interface than the operator file gives, give that one with the
       `--peer` values the file gives for it; otherwise escalate to `{escalation_owner}` with the output.
@@ -2058,6 +2113,41 @@ exit status. A receipt that ends `passed` is a pass only beside exit status 0.
   blocks, so the unit's bytes are `unit=` times `sector_size=`), and an owner's attach can then still refuse at
   the reservation share for its own `N_REG`, the first Register or the layout's unit, and `verdict=accepted`
   does not judge the attach shape.
+
+## An ENI that the image's network service configures
+
+A bind takes an ENI only while the interface holds no default route of the main table, no route that lists
+another table but the kernel's own entries of its addresses, and no rule that names it (`kestrike-bind --help`).
+An image whose network service configures
+every device of the `ena` driver writes all three for a secondary ENI, and a bind of that ENI refuses: with
+`Eni(Management)` by its default routes, and behind them with `Eni(Unverifiable("routes"))` or
+`Eni(Unverifiable("rules"))`. On Amazon Linux 2023 that service is the package `amazon-ec2-net-utils` with
+`systemd-networkd`, and three of its files take the device:
+
+- `/usr/lib/udev/rules.d/99-vpc-policy-routes.rules` enables and starts `policy-routes@<name>.service` at each
+  `add` of a network device of the `ena` driver: at boot, at an attach, and each time a release returns the
+  device from `vfio-pci` to `ena`.
+- `/usr/lib/systemd/network/80-ec2.network` matches every device of that driver and sets `DHCP=yes`, so
+  `systemd-networkd` takes the device's address and a default route from the subnet's lease and renews them.
+- `/usr/share/amazon-ec2-net-utils/lib.sh`, which that unit runs through `setup-policy-routes`, writes
+  `/run/systemd/network/70-<name>.network` with a route metric for the device, a route table of its own and,
+  for a secondary ENI, a rule for each of its local addresses. `refresh-policy-routes@<name>.timer` runs it
+  again 30 seconds behind the unit's start and 60 seconds behind each run.
+
+Entries taken away by hand come back: the service writes them again at a lease renewal or a refresh, and again
+when the device returns at a release. The deployment takes a dedicated ENI out of that service ahead of its
+first bind, and keeps it out, by two acts. One `.network` file in `/etc/systemd/network/`, named to sort ahead
+of `70-<name>.network` and of `80-ec2.network`, as `10-kestrike-eni.network` does, matches the ENI by its MAC
+(`MACAddress=` under `[Match]`, with the `mac` the instance metadata lists for the ENI, which stays the ENI's
+where its device name changes) and holds `Unmanaged=yes` under `[Link]`: `systemd-networkd` then leaves the
+device as a bind and a release leave it. And the udev rule's `policy-routes@<name>.service`, with its timer,
+is kept off that device, so that the unit writes no configuration for it. How it is kept off across each `add`
+of the device, a release's among them, is not chosen: `{escalation_owner}` names it ahead of the run that
+validates both acts ([What has been run](#what-has-been-run)). The deployment then sets what the
+service set: the device's one address, which is the `local-ipv4s` address the instance metadata names for the
+ENI, under a `metric` of its own (`kestrike-bind --help`), with its routes to the peers. A bind of a device
+that does not hold that address refuses with `Eni(Attribute("local-ipv4s"))`. None of these acts is an act of
+step 3: an operator who meets one of the refusals escalates, as step 3's Deviation states.
 
 ## What a miss costs
 
@@ -2504,11 +2594,26 @@ statements, and what does not:
   `stop: no controller carries the serial`, behind a `grep:` line where the tree held no controller, and its
   `echo` line run apart from the block printed `controller:  namespace:  address: device driver: ` with exit
   status 0. The reads ran 0 times as root and 0 times on a host with a bound volume.
-- The read of the lock's holder (step 3's Deviation): its three commands ran on that host as an unprivileged
-  user, against a scratch file on XFS. Beside one process that held the file's lock it printed that
-  process's line, with the device's two numbers and the inode; with no holder it printed no line. It ran 0
-  times on the lock file of a state directory, 0 times beside a lock of a file with the same inode number
-  on another file system, and 0 times on a file system that lists its locks under another device number.
+- The read of the lock's holder (step 3's Deviation): in its present form, which takes the device of its key
+  from the lock file's mount, its three commands ran on one aarch64 host (Linux 6.12) as an unprivileged user,
+  once each against a scratch file on XFS, on tmpfs and on an overlay mount over a lower directory on XFS and
+  an upper directory on tmpfs, the overlay made in a user namespace of that user. Beside one open file that
+  held the file's lock it printed that lock's line in each of the three, with the device's two numbers and the
+  inode; for a second file of each that no process locked it printed no line. On the overlay mount the key of
+  the read's earlier form, built from the device number `stat` prints, matched no line beside that holder; on
+  XFS and on tmpfs it matched the same line. The read of a soak run's environment, in its present form, which
+  selects the variable ahead of the line breaks, ran once on that host as that user, against a process started
+  with `KESTRIKE_MAPPINGS` and a second variable whose value holds a line feed and the same name behind it: it
+  printed the one line, where the earlier form printed two. The reads ran 0 times as root, 0
+  times on the lock file of a state directory, 0 times on a `kestrike-soak` process and 0 times beside a lock
+  of a file with the same inode number on another file system.
+- The read of the user's inotify instances (step 3's Deviation): its `find` ran once on one aarch64 host
+  (Linux 6.12), as an unprivileged user with that user's name in place of `root`, and printed a count beside
+  each of that user's three processes that held an instance, with an error line for each process of another
+  user; with `root` it printed no count there, since that
+  user lists no descriptor of a root process. It ran 0 times as root and 0 times behind a refused bind. The
+  line itself is held by a case that has the kernel refuse the instance with each of the three errors, where
+  the bind wrote no driver attribute.
 - The reads of a client (Entry conditions; step 3's Deviation and Rollback): they ran 0 times on a
   client. No run has read a client's journal or a line of a park, and no run has applied the Entry
   conditions' rule on a host that runs a client. That a start takes the lock of its mappings'
@@ -2671,7 +2776,12 @@ statements, and what does not:
   removed on that host alone and read whole and empty, a bind, a release, a DHCP lease renewal and
   `networkctl reconfigure`, with `ip route show table all` and `ip rule show` of both families read behind each.
   How the classes are kept away at the start, and what shows the network service's work finished behind each
-  act, are not chosen: no run starts before `{escalation_owner}` names both. While the interface is on
+  act, are not chosen: no run starts before `{escalation_owner}` names both. The section on an ENI that the
+  image's network service configures states one way to keep them away, and its account of the three files is a
+  reading of
+  `amazon-ec2-net-utils` 2.7.7 on one aarch64 host under Amazon Linux 2023 (systemd 252). The repository
+  records 0 runs of a `.network` file with `Unmanaged=yes` on an ENI, 0 runs that keep the `policy-routes@`
+  unit off a device, and 0 binds or releases of an ENI taken out of the service. While the interface is on
   `vfio-pci` it has no network device, and a listing that fails there shows nothing. A pass, in which the bind
   and the release succeed and every class reads whole and empty at each read, bears on a refusal that a class
   explains, for that image, package, service and configuration alone, and takes effect through a revision of

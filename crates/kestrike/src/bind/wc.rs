@@ -30,8 +30,8 @@
 //! prefetchable BAR write-combining.
 
 use std::fmt;
-use std::fs;
-use std::io::{self, Read};
+use std::fs::{self, File};
+use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -58,6 +58,9 @@ const PREFETCH: u64 = 0x2000;
 /// and the bridge windows follow them, and `vfio-pci` maps none of those for
 /// user space.
 const BARS: usize = 6;
+
+/// [`WcManifest::read`] returns `FileTooLarge` for manifest files larger than `MANIFEST_BYTES` (1 MiB).
+pub const MANIFEST_BYTES: u64 = 1 << 20;
 
 /// One approved module.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +91,7 @@ pub enum WcError {
     ManifestFile {
         step: ManifestStep,
         kind: io::ErrorKind,
+        os_error: Option<i32>,
     },
     /// A manifest `module=` line failed validation.
     ManifestModule(ModuleLine),
@@ -298,16 +302,19 @@ impl WcManifest {
     /// `fstat` or read, including an open failure on a final-component
     /// symbolic link; `Manifest` naming `mode` for group or other write
     /// permission, `owner` for an owner other than root; else as
-    /// [`parse`](Self::parse).
+    /// [`parse`](Self::parse). `read` returns `ManifestFile` at the read
+    /// step with the kind `FileTooLarge` for a file larger than
+    /// [`MANIFEST_BYTES`].
     pub fn read(path: &Path) -> Result<Self, WcError> {
         use std::os::fd::AsFd;
         let failed = |step| {
             move |error: io::Error| WcError::ManifestFile {
                 step,
                 kind: error.kind(),
+                os_error: error.raw_os_error(),
             }
         };
-        let mut file = super::held_directory::HeldDirectory::regular_at(path, false)
+        let file = super::held_directory::HeldDirectory::regular_at(path, false)
             .map_err(failed(ManifestStep::Open))?;
         let kind =
             super::binder::file_system_type(file.as_fd()).map_err(failed(ManifestStep::Fstatfs))?;
@@ -321,10 +328,20 @@ impl WcManifest {
         if meta.uid() != 0 {
             return Err(WcError::Manifest("owner"));
         }
-        let mut text = String::new();
-        file.read_to_string(&mut text)
-            .map_err(failed(ManifestStep::Read))?;
-        Self::parse(&text)
+        Self::parse(&Self::text(file)?)
+    }
+
+    pub(super) fn text(file: File) -> Result<String, WcError> {
+        let unread = |kind, os_error| WcError::ManifestFile {
+            step: ManifestStep::Read,
+            kind,
+            os_error,
+        };
+        match Host::fitting(file, MANIFEST_BYTES) {
+            Ok(Some(text)) => Ok(text),
+            Ok(None) => Err(unread(io::ErrorKind::FileTooLarge, None)),
+            Err(error) => Err(unread(error.kind(), error.raw_os_error())),
+        }
     }
 }
 

@@ -150,6 +150,7 @@ fn only_a_manifest_root_alone_can_write_is_read() {
         Err(WcError::ManifestFile {
             step: ManifestStep::Open,
             kind: io::ErrorKind::NotFound,
+            os_error: Some(libc::ENOENT),
         })
     );
     let link = fixture.root.join("link");
@@ -159,6 +160,7 @@ fn only_a_manifest_root_alone_can_write_is_read() {
         Err(WcError::ManifestFile {
             step: ManifestStep::Open,
             kind: io::Error::from_raw_os_error(libc::ELOOP).kind(),
+            os_error: Some(libc::ELOOP),
         })
     );
     for writable in [0o664, 0o646, 0o666] {
@@ -181,6 +183,7 @@ fn only_a_manifest_root_alone_can_write_is_read() {
             Err(WcError::ManifestFile {
                 step: ManifestStep::Read,
                 kind: io::ErrorKind::InvalidData,
+                os_error: None,
             })
         );
         let directory = fixture.root.join("directory");
@@ -191,6 +194,7 @@ fn only_a_manifest_root_alone_can_write_is_read() {
             Err(WcError::ManifestFile {
                 step: ManifestStep::Open,
                 kind: io::ErrorKind::InvalidData,
+                os_error: None,
             })
         );
     } else {
@@ -200,6 +204,36 @@ fn only_a_manifest_root_alone_can_write_is_read() {
             "another user's file"
         );
     }
+}
+
+#[test]
+fn a_manifest_holds_at_most_its_bound_of_bytes() {
+    let fixture = Fixture::new(512);
+    let path = fixture.root.join("manifest");
+    let head = "kernel=k\nconfig_sha256=c\npatch=";
+    let bound = usize::try_from(super::wc::MANIFEST_BYTES).unwrap();
+    let written = |patch: usize| {
+        let text = format!("{head}{}\n", "p".repeat(patch));
+        fs::write(&path, &text).unwrap();
+        (text.len(), WcManifest::text(fs::File::open(&path).unwrap()))
+    };
+    let (whole, taken) = written(bound - head.len() - 1);
+    assert_eq!(whole, bound, "premise: a manifest of exactly the bound");
+    let taken = taken.expect("a manifest of the bound's bytes is read");
+    assert_eq!(
+        WcManifest::parse(&taken).map(|read| read.patch.len()),
+        Ok(bound - head.len() - 1)
+    );
+    let (over, refused) = written(bound - head.len());
+    assert_eq!(over, bound + 1, "premise: one byte above the bound");
+    assert_eq!(
+        refused,
+        Err(WcError::ManifestFile {
+            step: ManifestStep::Read,
+            kind: io::ErrorKind::FileTooLarge,
+            os_error: None,
+        })
+    );
 }
 
 #[test]
@@ -235,7 +269,11 @@ const fn first_line_row(error: &WcError) -> usize {
 /// holds the refusal prints `Wc(<that line>)` under `{:?}`.
 #[test]
 fn a_refusal_prints_its_first_line_under_debug_and_display_alike() {
-    let file = |step, kind| WcError::ManifestFile { step, kind };
+    let file = |step, kind| WcError::ManifestFile {
+        step,
+        kind,
+        os_error: None,
+    };
     let approved = || "6.1.0-wc".to_owned();
     let cases: [(usize, WcError, &str); 19] = [
         (0, WcError::Manifest("mode"), "Manifest(\"mode\")"),
