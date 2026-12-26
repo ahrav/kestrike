@@ -693,7 +693,10 @@ and the library `crates/kestrike-tools/src/verus/` is the one implementation of 
 The Kani judge's script and its self-test left the tree with the change
 that made the tool `judge-kani` the one implementation of the Kani judge.
 
-The `quint` lane runs `bash scripts/tool.sh quint-check`. The Rust runner selects all 46
+The `quint` lane runs `bash scripts/tool.sh quint-check`. Ahead of its first case the runner
+holds the program behind `--quint` and the `java` on `PATH` to the versions that
+`verification/quint/expected.json` declares, as [the Quint guide](../../quint/README.md) states.
+The Rust runner selects all 46
 families through `RUN_TABLE` and preserves the declaration order. The `cases` word prints one
 JSON array in that order with case fields, input texts and the projection module for each join
 projection. `cases --fields` prints every case from its declaration alone, with empty `inputs` and a
@@ -3015,7 +3018,8 @@ expression of the subset `crates/kestrike-tools/src/peak_rss/pattern.rs` compile
 BOUND_MIB, 1 above it or on a record it refuses, 2 for a NAME outside that subset and 120 where it cannot
 write the verdict line. `check` reads rows of three fields alone and refuses a record that holds a row of
 four, so it judges the records of the build steps, whose Cargo leaves no own peak. `own` reads rows of
-either form, refuses a row whose own peak is above its third field or stands beside a signal's end, and
+either form, refuses a row whose own peak is above its third field or stands beside another end than
+`exit N` with N from 0 to 255, and
 judges the rows NAME matches:
 it exits 1 where one of them holds no own peak, and names that row; otherwise it holds the greatest own
 peak to BOUND_MIB and the greatest third field, the tree's largest process, to TREE_BOUND_MIB, prints

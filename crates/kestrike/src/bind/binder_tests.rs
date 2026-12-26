@@ -2248,10 +2248,6 @@ fn a_record_published_between_the_first_lookup_and_the_read_refuses_with_other_o
     );
 }
 
-/// Another owner's directory holds a record of the ENI. Between the bind's first lookup of that directory and its
-/// read of the record, the directory moves aside, or the link that names it is retargeted, and a directory whose
-/// record names another device takes the name. The bind refuses with `Mappings(Format("state directory"))` ahead
-/// of any driver write: the replacement's record is never read as the other owner's.
 #[test]
 fn a_directory_replaced_between_the_first_lookup_and_a_read_that_succeeds_refuses_the_bind() {
     let mut seen = Vec::new();
@@ -2279,9 +2275,12 @@ fn a_directory_replaced_between_the_first_lookup_and_a_read_that_succeeds_refuse
                 text.lines()
                     .any(|line| line == format!("eni.bdf={ENI_BDF}"))
             });
-        let elsewhere = super::mappings_tests::sample(None);
-        let names_another = elsewhere.first_bdf() != ENI_BDF
-            && elsewhere.write(&mappings_path(&replacement)).is_ok();
+        let record = mappings_path(&replacement);
+        let refused_alone = fs::write(&record, "format=4\n").is_ok()
+            && matches!(
+                Mappings::read(&record),
+                Err(MappingsError::Format(field)) if field != "state directory"
+            );
         let writes = binder.kernel.writes.borrow().len();
         let acted = std::rc::Rc::new(std::cell::Cell::new((0_usize, false)));
         let (ran, link, aside) = (
@@ -2316,7 +2315,7 @@ fn a_directory_replaced_between_the_first_lookup_and_a_read_that_succeeds_refuse
         }
         seen.push((
             row,
-            (bound, copied, released, names_the_eni, names_another),
+            (bound, copied, released, names_the_eni, refused_alone),
             acted.get(),
             (refusal_of(&result), wrote, recorded, driver),
         ));
@@ -2336,7 +2335,7 @@ fn a_directory_replaced_between_the_first_lookup_and_a_read_that_succeeds_refuse
             ("the directory moved aside", premise, (1, true), refused()),
             ("the link retargeted", premise, (1, true), refused()),
         ],
-        "(row, premise (a bind staged the ENI's record, copied into the other owner's directory, released, the copy names the ENI, the replacement's record names another device), (act runs, swapped), (result, driver written, recorded, ENI driver)): a directory replaced behind the first lookup refuses the bind, and the replacement's record is not read in the other owner's place"
+        "(row, premise (a bind staged the ENI's record, copied into the other owner's directory, released, the copy names the ENI, the reader refuses the replacement's record with another name than the state directory's), (act runs, swapped), (result, driver written, recorded, ENI driver)): a directory replaced behind the first lookup refuses the bind, and the replacement's record is not read in the other owner's place"
     );
 }
 

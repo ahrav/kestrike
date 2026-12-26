@@ -4,7 +4,8 @@ use std::time::Duration;
 use super::super::acceptance::assume_supplies;
 use super::attach_tests::{CONFIG, recorded_owner_attach};
 use super::connect::{
-    HELD, admit_fresh, connect_fresh, connect_restart, connect_single_fresh, connect_single_restart,
+    HELD, admit_fresh, attach_or_hold, connect_fresh, connect_restart, connect_single_fresh,
+    connect_single_restart,
 };
 use super::connect_tests::{bound, isolated};
 use super::disk::{HostIdFailure, ROLLBACK_FREED, SpdkAttachError, SpdkConfig, SpdkDisk, attached};
@@ -16,7 +17,7 @@ use crate::bind::authority_tests::Placement;
 use crate::failover::records::Reach;
 use crate::failover::restart::LocalSource;
 use crate::native::{
-    ArenaRegistration, Environment, RegistrationStep, Watchdog, registration_tests,
+    ArenaRegistration, Environment, Kept, RegistrationStep, Watchdog, registration_tests,
 };
 use crate::storage::ReservationLimits;
 use crate::storage::device::{Live, recorded_attach};
@@ -399,6 +400,43 @@ fn each_connect_parks_behind_a_rollback_whose_stop_stays_unproven_and_names_it()
                     "{bdf}"
                 );
                 assert!(attached().contains(bdf), "{bdf}");
+            }
+        },
+    );
+}
+
+const RUNBOOK: &str = "../../docs/runbooks/failover/RB-bind-volume.md";
+
+#[test]
+fn the_bind_runbook_quotes_each_notice_of_a_kept_controller_as_the_park_writes_it() {
+    isolated(
+        "storage::device::spdk::rollback_tests::the_bind_runbook_quotes_each_notice_of_a_kept_controller_as_the_park_writes_it",
+        || {
+            let runbook = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(RUNBOOK);
+            let runbook = std::fs::read_to_string(runbook).unwrap();
+            for kept in [Some(Kept::Unproven), Some(Kept::Undetached), None] {
+                let (parking, parked) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    HELD.set(Some(Box::new(move |why: &str| {
+                        parking.send(why.to_owned()).unwrap();
+                    })));
+                    let (env, arena) = (
+                        Environment::detached(),
+                        crate::storage::gate_fixture::arena(),
+                    );
+                    let mut registration = registration_tests::registered(&env, &arena);
+                    let _ = attach_or_hold(&mut registration, |registration| {
+                        let lease = registration.device_attached();
+                        if let Some(why) = kept {
+                            registration.device_kept(lease, why);
+                        }
+                        Err::<(), _>(SpdkAttachError::Capture)
+                    });
+                });
+                let why = parked.recv_timeout(Duration::from_secs(30)).unwrap();
+                let notice = why.lines().next_back().unwrap();
+                let line = format!("`{notice}; custody stays held until the host is contained`");
+                assert_eq!(runbook.matches(&line).count(), 1, "{kept:?}: {line}");
             }
         },
     );

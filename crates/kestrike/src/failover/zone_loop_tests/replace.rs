@@ -14,6 +14,7 @@ use crate::failover::retire::Target;
 use crate::failover::serving::State as Serving;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict, records};
 use crate::failover::zone_loop::config::ZoneConfig;
+use crate::failover::zone_loop::deploy::Predecessor;
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
 use crate::failover::zone_loop::plan::{Step, Survey, hold_due};
@@ -3060,7 +3061,11 @@ fn a_served_successor_defers_a_flip_onto_a_moved_host_until_its_rebuild_and_the_
     let gate = StandbyGate::qualified();
     let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
-    assert_eq!(cell.zone.open_deploy(&gate, bounds, deadline, 100), Ok(()));
+    assert_eq!(
+        cell.zone
+            .open_deploy(&gate, bounds, deadline, 100, Predecessor::Read),
+        Ok(())
+    );
     assert_eq!(waited(&mut cell, 2), waits);
     let id = MoveId::new([7; 16]);
     let restored = cell
@@ -3101,7 +3106,9 @@ fn a_loop_no_controller_serves_flips_no_replacement_from_the_open_it_refused() {
     let gate = StandbyGate::qualified();
     let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
-    let opened = cell.zone.open_deploy(&gate, bounds, deadline, 100);
+    let opened = cell
+        .zone
+        .open_deploy(&gate, bounds, deadline, 100, Predecessor::Read);
     assert_eq!(opened, Err(OpenRefusal::Unserved));
     assert!(cell.zone.gate().is_none());
     let named = cell.shard(1);
@@ -3928,7 +3935,8 @@ fn attachers(cell: &Cell, volume: VolumeId) -> Vec<Host> {
 fn clear_spare(cell: &Cell, other: VolumeId) {
     use crate::failover::retire::{Retirement, Role, Target, Trigger};
     let target = Target::of(&cell.shard(1));
-    let request = Retirement::new(other, Role::Spare, target, Trigger::VolumeState).unwrap();
+    let request =
+        Retirement::new(shard(1), other, Role::Spare, target, Trigger::VolumeState).unwrap();
     let cleared = peer(cell).retire_spare(shard(1), &request);
     assert!(cleared.is_ok(), "{cleared:?}");
     assert_eq!(cell.shard(1).spare, None);
