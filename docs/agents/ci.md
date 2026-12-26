@@ -3867,7 +3867,9 @@ refusal by the service for a missing permission among them, reads as a
 request that may have left: the controller keeps a failed call's exit code
 and the end of its standard error, reads no error code of the service from
 them, and so takes no failed stop call as proof that the request had no
-effect. The run goes on to its polls, which can still show a stop. An
+effect. The run goes on to its polls, which can still show a stop, unless a
+signal that stands when the call returns or a deadline passed by then ends
+it there. An
 operator who reads in an abort mark's `detail` that the service
 refused the request still stops and starts the instance by hand before
 `restore` records a return, as after a lost reply. A read that shows the instance running,
@@ -3922,14 +3924,16 @@ the page cache. The seal
 names a restoration
 that stands, so an operator who started the target before the seal runs
 `restore` first. A `restore` after the seal reads DIR as the judge does
-before any call, refuses a package other than the approval's and any evidence
+before any call, refuses any evidence
 the judge's loader refuses of the directory as it stands (a seal that leaves
 out a collected file, `coverage.json` or a standing mark, a sealed file that
-is missing or holds other bytes, a file outside the layout), takes
-`stopped.json` and `abort.json`, and whether each stands, from the bytes that
-read held to the seal, refuses where that read holds other bytes for
-`stop.json` than the file it read before its lock, or holds no `stop.json`,
-and writes
+is missing or holds other bytes, a file outside the layout) and then a
+package other than the approval's, refuses where
+that read holds other bytes for `stop.json` than the file it read before its
+lock, or holds no `stop.json`, refuses where that read holds a
+`restoration.json`, takes `stopped.json` and `abort.json`, and whether each
+stands, from the bytes that read held to the seal, and, behind its poll,
+writes
 the restoration with its true time; one dated less than `clock_error_seconds`
 after the run window's end exits 1, since the seal must name it (the judge's
 `must_be_sealed`), and
