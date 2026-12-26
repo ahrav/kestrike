@@ -2422,6 +2422,7 @@
    "alarms": [
     "capture-side-list",
     "chain-at-cap",
+    "checkpoint-stale",
     "first-hit-slow",
     "load-refused",
     "load-refused-clock",

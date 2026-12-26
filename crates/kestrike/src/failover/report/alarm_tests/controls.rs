@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::failover::loss::Health;
-use crate::failover::records::Host;
+use crate::failover::records::{Host, NamedCheckpoint};
 use crate::failover::report::status::{
     self, ALARMS, ATTACHES, Alarmed, AttachOutcome, CLASSES, Class, ExceptionRow, RECEIPTS,
     REFUSED, ReceiptCount, Refused, STANDBYS, Standby, StatusReader, StoreAlarm, ZonePart,
@@ -815,7 +815,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 80] = [
+    let rows: [(&'static str, Build); 81] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -952,6 +952,18 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         }),
         ("capture_side_list", |row, f| {
             entries(span(row), |_, e| e.captures = capture_side_list().pick(f))
+        }),
+        ("checkpoint_stale", |row, f| {
+            let age = number(row, "value") + u64::from(f);
+            entries(span(row), |_, e| {
+                e.checkpoint = Some(NamedCheckpoint {
+                    slot: 1,
+                    session: (1 << 32) | 2,
+                    capture: 1,
+                    units: 1,
+                });
+                e.checkpoint_age_us = Some(age);
+            })
         }),
         ("enumeration_unlisted", |row, f| {
             entries(span(row), |_, e| {
