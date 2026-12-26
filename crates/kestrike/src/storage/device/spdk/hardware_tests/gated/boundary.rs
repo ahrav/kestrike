@@ -441,7 +441,7 @@ pub(super) fn asked_standby(
     };
     if laid {
         let layout = floor_layout().ok_or("the laid volume record's layout")?;
-        let written = (reconciler.provision(active, layout).map(drop))
+        let written = (reconciler.provision(shard, active, layout).map(drop))
             .and_then(|()| reconciler.record_attach(active, owner, ERA).map(drop));
         written.map_err(|error| shown("laid volume record", &error))?;
     }

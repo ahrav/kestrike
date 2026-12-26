@@ -583,6 +583,7 @@ impl<'a> Takeover<'a> {
         ) {
             None => Ok(()),
             Some(Contradiction::Retire(trigger)) => Err(Check::Volume(trigger)),
+            Some(Contradiction::Unnamed) => Err(Check::Volume(Trigger::VolumeState)),
             Some(Contradiction::Ended) => Err(Check::Local(Local::Ended)),
         }
     }
