@@ -15,8 +15,9 @@ says of replace refs, and the entry at the runbook's path a regular file of at m
 No Git child fetches: an object that a partial clone lacks leaves the runbook unread.
 The tool trusts the object store for that file's object: it holds the bytes Git hands over to
 neither the size nor the object id the commit's tree lists.
-A REV that holds a colon is refused ahead of any Git child: with a path behind a colon it names
-a tree, a file or a submodule's commit, and no commit of this repository's own.
+A REV that holds a colon is refused ahead of any Git child, whatever it names: a path behind a
+colon selects a tree, a file or a submodule's commit, and the tool holds a record to no commit
+that a path selects. Name the commit by a revision without a colon.
 From a working directory at or below the checkout's top, the top of the checkout whose launcher
 started the tool, Git's search ends at that top: where Git then finds no repository the runbook
 stays unread, as in a copy of the tree that holds no `.git` entry inside another checkout.

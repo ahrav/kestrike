@@ -889,8 +889,10 @@ fn the_checkouts_runbook_marks_one_step_by_its_effect_item_and_binds_its_signers
 
 /// A revision with a path behind a colon names an entry of a tree, and a submodule's entry
 /// names a commit, which can hold a runbook of its own. The tool refuses every revision that
-/// holds a colon, ahead of the first Git child it can start: in a copy of the tree below the
-/// repository's top, where that first child refuses the start, the colon is refused first.
+/// holds a colon, with a path behind it or with none, ahead of the first Git child it can
+/// start: a trace of Git's events, which each Git child of the tool appends to, stays unwritten
+/// behind such a revision, and is written behind a revision that the tool resolves and in a
+/// copy of the tree below the repository's top, where the first Git child refuses the start.
 #[test]
 fn a_revision_with_a_colon_is_refused() {
     let scratch = Runbooks::new("activation-records-colon");
@@ -906,6 +908,7 @@ fn a_revision_with_a_colon_is_refused() {
     fs::write(&file, FULL).expect("the record is written");
     let copy = scratch.repo.repo.join("copy");
     fs::create_dir(&copy).expect("the copy is made");
+    let trace = scratch.repo.temp.join("git-events");
     let check = |top: &std::path::Path, rev: &str| {
         let mut command = scratch.repo.command(BINARY);
         command
@@ -913,6 +916,7 @@ fn a_revision_with_a_colon_is_refused() {
             .args([NAME, "check", "--record"])
             .arg(&file);
         command.args(["--commit", rev]);
+        command.env("GIT_TRACE2_EVENT", &trace);
         if top == copy {
             command.current_dir(top);
         }
@@ -920,7 +924,7 @@ fn a_revision_with_a_colon_is_refused() {
         (run.code, run.stdout, run.stderr)
     };
     let colon = |rev: &str| {
-        let reason = "holds a colon, and a path behind a colon names no commit";
+        let reason = "holds a colon, and REV is a revision that holds none";
         let line =
             format!("activation-records: the runbook is unread: --commit {rev:?} {reason}\n");
         (Some(2), String::new(), line)
@@ -935,20 +939,37 @@ fn a_revision_with_a_colon_is_refused() {
         "HEAD:",
         ":0:module",
         "no-such-ref:x",
+        ":/runbook",
+        "HEAD@{2026-12-26 10:00:00}",
     ];
+    // Whether a Git child of the last run wrote its events, with the trace cleared for the next.
+    let started = || {
+        let written = fs::read(&trace).is_ok_and(|events| !events.is_empty());
+        if written {
+            fs::remove_file(&trace).expect("the trace is cleared");
+        }
+        written
+    };
     for rev in revs {
         assert_eq!(check(top, rev), colon(rev), "{rev}");
+        assert!(!started(), "{rev} starts no Git child");
     }
     assert_eq!(
         check(top, &inner),
         (Some(0), "handed over\n".to_owned(), String::new())
     );
+    assert!(started(), "a revision without a colon is Git's to resolve");
     // Started in the copy, the tool's first Git child finds the repository above the copy and
     // the start is refused; a revision with a colon is refused ahead of that child.
     let (code, _, refusal) = check(&copy, "HEAD");
     let above = "is not the top level of its repository";
     assert!(code == Some(2) && refusal.contains(above), "{refusal}");
+    assert!(
+        started(),
+        "the first Git child refuses the start in the copy"
+    );
     assert_eq!(check(&copy, "HEAD:module"), colon("HEAD:module"));
+    assert!(!started(), "the colon is refused ahead of that child");
 }
 
 /// A stated limit of the record's form: a member the form does not name is not read. A signed

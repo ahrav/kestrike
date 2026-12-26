@@ -83,9 +83,10 @@ fn record_text(path: &OsStr) -> Result<String, String> {
 /// lines itself. Each Git child reads the stored objects, whatever the repository says of
 /// replace refs, and runs under [`SETS`], so it fetches no object that a partial clone lacks.
 /// `rev` names one object, and that object is a commit or a tag of one. A `rev` that holds a
-/// colon is refused ahead of the first Git child: with a path behind a colon it names a tree,
-/// a file or a submodule's commit, and no commit of this repository's own. The entry at
-/// [`PATH`] is a regular file whose object is a blob of at most [`RUNBOOK_LIMIT`] bytes, and
+/// colon is refused ahead of the first Git child, whatever it would name: a path behind a
+/// colon selects a tree, a file or a submodule's commit, and a record is held to no commit
+/// that a path selects. The entry at [`PATH`] is a regular file whose object is a blob of at
+/// most [`RUNBOOK_LIMIT`] bytes, and
 /// its text is read by the object id the commit's tree lists. The object store is trusted for
 /// that blob: the bytes Git hands over are held to neither the listed size nor the listed id.
 fn runbook_text(top: &Path, rev: &OsStr) -> Result<(String, String), String> {
@@ -93,7 +94,7 @@ fn runbook_text(top: &Path, rev: &OsStr) -> Result<(String, String), String> {
     let rev = rev.to_str().ok_or("--commit names no commit in UTF-8")?;
     if rev.contains(':') {
         return Err(format!(
-            "--commit {rev:?} holds a colon, and a path behind a colon names no commit"
+            "--commit {rev:?} holds a colon, and REV is a revision that holds none"
         ));
     }
     let mut environ = caller_environ();
