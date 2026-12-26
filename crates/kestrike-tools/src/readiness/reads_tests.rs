@@ -862,7 +862,8 @@ fn a_middle_component_that_is_no_directory_ends_the_walk_at_its_own_open() {
 }
 
 /// The walk of a path of 524,288 `a/` parts and a closing `..` returns `Other` within [`DEADLINE`] and
-/// calls no step.
+/// calls no step. The case waits [`DEADLINE`] for the answer from the return of `thread::spawn`, so
+/// the wait holds the thread's first run as well as its walk.
 #[test]
 fn a_long_path_is_split_within_the_deadline() {
     let path = Text::from(format!("{}..", "a/".repeat(1 << 19)).as_str());

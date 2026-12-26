@@ -231,7 +231,7 @@ pub use constants::{
 pub use documents::{ObligationIds, obligation_ids, read_document};
 pub use judgment::{judge, render};
 pub use number::{integer, positive};
-pub use parse::parse;
+pub use parse::{parse, parse_unique};
 pub(crate) use qualification::{RECORDS, unreserved};
 pub use qualification::{check, declared_cells, revisions, undeclared};
 pub use read::{Form, open_file, read_file, read_open};

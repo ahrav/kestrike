@@ -5,13 +5,14 @@ use crate::failover::retire::Target;
 use crate::failover::sim::host;
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
+use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::status::{EnrollPhase, ShardState};
 use crate::storage::store::Key;
 
 use super::actuate::{Cell, owner, plant_volume, shard};
 use super::directory::instance;
-use super::observe::S;
+use super::observe::{S, ZONE};
 use super::world::AttachFault;
 
 fn protected(hosts: u64) -> (Cell, Host) {
@@ -98,11 +99,17 @@ fn a_refused_request_keeps_the_shard_unprotected_with_its_clock_running_while_it
         assert!(cell.attach_calls().len() > calls);
         let record = cell.shard(1);
         cell.lose(record.owner.get());
-        for _ in 0..40 {
+        let mut lost = false;
+        for tick in 8..48 {
             let (survey, _) = cell.tick();
-            assert_eq!(row(&survey).0, requesting(standby), "{hosts} hosts");
+            let state = (requesting(standby), Some(tick * 10 * S));
+            assert_eq!(row(&survey), state, "{hosts} hosts, tick {tick}");
             assert_eq!(survey.plan().steps, [attach_of(&cell, standby)]);
+            let view = survey.observation().zone.as_ref().unwrap();
+            let owner = (view.hosts.iter()).find(|view| view.entry.host == record.owner);
+            lost |= owner.unwrap().verdict == HostEvidence::Lost;
         }
+        assert!(lost, "{hosts} hosts: a survey read the owner lost");
         assert_eq!(cell.shard(1), record);
         cell.fixture.world.faults.attach.clear();
         let landed = |cell: &Cell| cell.listed(1).len() == 2;
@@ -112,6 +119,42 @@ fn a_refused_request_keeps_the_shard_unprotected_with_its_clock_running_while_it
         assert_eq!(row(&survey), (ShardState::Protected, None), "{hosts}");
         cell.clean();
     }
+}
+
+#[test]
+fn a_displaced_standby_the_listing_omits_takes_its_attach_request_from_the_provider_while_the_owner_is_lost()
+ {
+    let (mut cell, standby) = protected(6);
+    let record = cell.shard(1);
+    cell.lose(record.owner.get());
+    let lost = |survey: &Survey| {
+        let view = survey.observation().zone.as_ref().unwrap();
+        let owner = (view.hosts.iter()).find(|view| view.entry.host == record.owner);
+        owner.unwrap().verdict == HostEvidence::Lost
+    };
+    let mut ticks = 0;
+    while !lost(&cell.tick().0) {
+        ticks += 1;
+        assert!(ticks < 40, "the owner reads lost");
+    }
+    let entry_host = cell.move_slot(standby);
+    assert!(entry_host != standby && entry_host != record.owner);
+    unlist(&mut cell, standby);
+    let sent = (record.active, instance(standby.get()));
+    let requests = |cell: &Cell| {
+        let calls = cell.attach_calls();
+        calls.iter().filter(|call| **call == sent).count()
+    };
+    let before = requests(&cell);
+    let (survey, outcomes) = cell.tick();
+    assert!(lost(&survey));
+    let slot = super::actuate::census_of(cell.store()).unwrap();
+    assert_eq!(slot.slot(shard(1)).map(|slot| slot.host), Some(entry_host));
+    assert_eq!(survey.plan().steps, [attach_of(&cell, standby)]);
+    assert_eq!(verdicts(&outcomes), [Verdict::Advance]);
+    assert_eq!(requests(&cell), before + 1);
+    assert_eq!(cell.shard(1), record);
+    cell.clean();
 }
 
 #[test]
@@ -204,6 +247,18 @@ fn the_request_goes_out_for_a_named_standby_where_the_store_holds_no_census() {
     assert!(super::actuate::census_of(cell.store()).is_none());
     unlist(&mut cell, standby);
     let calls = cell.attach_calls().len();
+    let survey = cell.survey();
+    assert_eq!(survey.plan().steps, [attach_of(&cell, standby)]);
+    cell.faults.borrow_mut().unread = Some(Key::Standbys(ZONE));
+    let outcomes = cell.actuate(&survey);
+    cell.faults.borrow_mut().unread = None;
+    assert_eq!(
+        verdicts(&outcomes),
+        [Verdict::Wait(Reason::Store)],
+        "a census read that failed shows no absent census"
+    );
+    assert_eq!(cell.attach_calls().len(), calls);
+    cell.after_actuate();
     let (survey, outcomes) = cell.tick();
     assert_eq!(survey.plan().steps, [attach_of(&cell, standby)]);
     assert_eq!(verdicts(&outcomes), [Verdict::Advance]);
