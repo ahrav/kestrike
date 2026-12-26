@@ -5051,6 +5051,52 @@ fn a_read_step_whose_caller_unwinds_after_a_raise_withdraws_the_client() {
     }
 }
 
+#[test]
+fn a_read_whose_check_refuses_leaves_the_log_as_it_stood_and_withdraws_the_client() {
+    use super::store::Alarm;
+    let mut seen = Vec::new();
+    for verdict in ["admits", "refuses", "unwinds"] {
+        let store = Shared::new();
+        let keys = paged(&store, 1);
+        let log = MemLog::default();
+        let mut reader = Client::open(store.clone(), log.clone()).unwrap();
+        let held = log.held();
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let check = |_: &CoveragePage| match verdict {
+                "admits" => Ok(()),
+                "refuses" => Err("refused"),
+                _ => panic!("the caller's check unwinds"),
+            };
+            reader.read_where(keys[0], check).map(|read| read.map(drop))
+        }));
+        let alarm = reader.alarm();
+        let later = reader.read::<CoveragePage>(keys[0]).map(drop);
+        seen.push((verdict, read.ok(), alarm, later, log.held() == held));
+    }
+    assert_eq!(
+        seen,
+        [
+            ("admits", Some(Ok(Ok(()))), Alarm::Clear, Ok(()), false),
+            (
+                "refuses",
+                Some(Ok(Err("refused"))),
+                Alarm::Log,
+                Err(StoreError::Withdrawn),
+                true
+            ),
+            (
+                "unwinds",
+                None,
+                Alarm::Log,
+                Err(StoreError::Withdrawn),
+                true
+            ),
+        ],
+        "a read whose check admits, refuses and unwinds: the read, the alarm behind it, the next read of the \
+         key, and whether the log holds the watermark it held ahead of both reads"
+    );
+}
+
 /// The batch write as the batch read above (WATERMARK): the first acknowledged write raised its mark in memory and
 /// the second write unwinds before the log write, so the client is withdrawn once the caller catches the unwind.
 /// The sibling writes the same batch with no unwind and the log holds both raised marks.

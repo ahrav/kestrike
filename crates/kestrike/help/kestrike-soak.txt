@@ -64,8 +64,26 @@ The soak run requires eight counts and times:
   KESTRIKE_CLOCK_ERROR_US    the serving clock's error bound, 0 or more
                              microseconds.
   KESTRIKE_SERVING_WINDOW_US the serving window after a Report's submission,
-                             in microseconds above the period plus
-                             `T_REPORT` plus the clock error.
+                             in microseconds above the larger of the period
+                             and `T_REPORT`, plus `T_REPORT` plus the clock
+                             error. One Report is pending at a time, so a
+                             Report that takes longer than the period
+                             delays the next submission until it completes.
+                             The bound assumes each Report reaches
+                             certification within `T_REPORT`, the next
+                             submission occurs as soon as both the period
+                             has elapsed and the pending Report has
+                             completed, and the clock error stays within
+                             `KESTRIKE_CLOCK_ERROR_US`. A scheduling stall
+                             of arbitrary length delays a submission past
+                             that point, and the window can then close
+                             between two Reports that each meet their
+                             deadline. The bound leaves no room for the
+                             run's own turn between a Report's completion
+                             and the next submission, for a full device
+                             queue, or for a refused submit, which waits
+                             one more period: choose a window above the
+                             bound by more than those.
 
 The five timing inputs are 64-bit counts of microseconds of `BootClock`
 (`CLOCK_BOOTTIME`), whose readings are nondecreasing and include suspended
@@ -137,6 +155,50 @@ can end the first soak. The store stays with the volume for its whole life:
 copy `soak-store` with `cp -a` behind each run, and restore only the last
 copy, whole, into an absent `soak-store`. Make and restore a copy with no
 run, bind or owner at work on the state directory.
+
+A first soak formats the volume and so destroys what the volume holds, and
+`kestrike-bind` checks a volume's use and not its contents. Identify the
+namespace and read it under the kernel's `nvme` driver ahead of the bind
+(`lsblk -f`, `blkid -p`); a read that finds no signature shows no empty
+volume. The run holds its first format back, with no byte written, and
+fails `Metadata { outcome: Unformatted }` at exit status 1 in three cases:
+a sector of a root slot's first block is neither zero nor this build's
+reset root, a Btrfs or ZFS signature stands at its published place in the
+volume's first 262,144 bytes, or a read of one of those signature places
+fails. A failed read of a root slot ends `SlotUnreadable`. The look
+matches those signatures alone and ends at byte 262,144: a volume whose
+root slots read zero and that holds none of them is formatted, whatever
+else it holds. A store that stopped inside its own first format formats
+again at its next run. A pending label admits other bytes in root slot A
+alone, and only on a device whose root block can tear, where they can be
+the store's own torn format.
+
+The soak store of a volume of shared reach keeps a label record,
+`soak-store/label`, with the format ID this store wrote: pending ahead of
+the format and committed at the replay. A store whose label names another
+format ID than the volume's roots, or states that it formatted nothing,
+fails `Metadata { outcome: OtherDevice }` at every run with no byte
+written. That store can be another volume's, an older copy of the store
+that formatted this volume, or a store that ended `StaleSession` at an
+earlier run, which marks it as one that formatted nothing. For an older
+copy and for a marked store, restore whole, into an absent `soak-store`,
+the copy made behind the last run that opened the volume: a copy made
+behind a refused run holds the refusal's label. A store that an earlier
+build made holds no label record. Its
+first run under this build adopts the volume's roots where its earlier
+sessions cover them, writes the label ahead of any device write, and names
+the adopted format ID on standard error and in the receipt's lifecycle
+line. Where two state directories were ever used on one volume, run the
+right one first under this build and move the other aside: the first to
+run keeps the volume.
+
+The mappings file is a regular file that root or the running user owns and
+no other user can write. The run refuses any other file at exit status 2,
+ahead of the receipt's open, the soak store and every device step. A
+record of another format ends the run at exit status 2 with
+`kestrike-soak: mappings <path>: format <found>, this build reads 4;
+release the binding with the build that wrote the record, then bind again
+with this build`: release each binding before installing another build.
 
 SIGTERM asks a run to stop in order once the run has printed `owner serving
 until`; ahead of that line it can end the process where it stands. That
@@ -442,7 +504,8 @@ Exit status, each with what stands behind it:
      error. A refused word, a missing or invalid environment value, a
      refused environment name, a
      refused state directory, one on tmpfs or ramfs among them, a refused
-     owner lock and a mapping of single reach come ahead of the receipt's
+     owner lock, a mappings file of another owner or one that another user
+     can write, and a mapping of single reach come ahead of the receipt's
      open: the run makes no receipt, and a receipt that stands keeps its
      bytes. A receipt the run cannot open or create receives no byte.
      Every later error ahead of the run's first receipt write, which

@@ -26,9 +26,10 @@ use super::super::device::{
 use super::super::os::Platform;
 use super::super::readiness::{Event, ReadinessError};
 use super::super::recovery::{
-    Area, Decision, Elsewhere, FormatId, IoClass, Labeled, LoadRefusal, MetadataOutcome, Persisted,
-    Probe, Probed, ROOT_AREA, Recorded, Root, Slot, UNIT_BYTES, Undecodable, Wide, beside,
-    candidates, decide, decide_under, elsewhere, encode_in, probe, warm_gate_under,
+    Area, Decision, Elsewhere, FormatId, IoClass, Labeled, LoadRefusal, Looked, MetadataOutcome,
+    Persisted, Probe, Probed, ROOT_AREA, Recorded, Root, Slot, StoreLabel, UNIT_BYTES, Undecodable,
+    Wide, beside, candidates, decide, decide_kept, decide_under, elsewhere, encode_in, look,
+    occupied, probe, warm_gate_under,
 };
 use super::attach::{Owner, Volume, map_token};
 use super::fence::{Fenced, GateStep};
@@ -130,6 +131,9 @@ pub(super) struct Metadata<'a> {
     pub(super) confirming: bool,
     /// On a sealed area, the warm gate read only the first block of slot A's recorded unit.
     pub(super) wide_gate: bool,
+    pub(super) occupied: [bool; 2],
+    pub(super) guarded: bool,
+    pub(super) looked: Option<Looked>,
     /// `held` stores the longer slot A read deferred by a warm probe.
     pub(super) held: Option<(u64, Probe)>,
     /// The gate samples the serving clock before submitting its pending command and stores the reading here. Read this value only while `phase` is a gate with a pending command.
@@ -369,9 +373,14 @@ pub(super) enum Phase {
     /// Reading slot B, with slot A's probe.
     ProbeB(Probed),
     /// Before writing a RESET or returning `Unformatted` for `pair`, a sealed cold bootstrap checks area block `block` for a longer layout's slot B root. With two invalid nominal slots and a label other than `Labeled::Shared`, a sealed warm bootstrap checks `block` before [`scan_end`] selects the next action.
-    Scan { pair: (Probed, Probed), block: u64 },
+    Scan {
+        pair: (Probed, Probed),
+        block: u64,
+    },
     /// After both nominal probes return invalid results, `Widen` retains slot B's result `b` while the warm bootstrap reads slot A's later blocks at its recorded unit.
-    Widen { b: Probed },
+    Widen {
+        b: Probed,
+    },
     /// A warm bootstrap's root pair showed no volume of another format; the next metadata step begins the read of the
     /// named slot.
     Rooted,
@@ -380,6 +389,14 @@ pub(super) enum Phase {
     Warm,
     /// Both slots decode invalid; [`Volume::format`] moves to `Reset`.
     Unformatted,
+    Look {
+        block: u64,
+    },
+    Adopting {
+        first: Slot,
+        format: FormatId,
+        session: u64,
+    },
     /// Writing `slot`'s RESET root of `format` under the tenure's session `session`; `first` is the slot the RESET wrote first.
     Reset {
         slot: Slot,
@@ -412,6 +429,9 @@ impl<'a> Metadata<'a> {
             refused: None,
             confirming: false,
             wide_gate: false,
+            occupied: [false; 2],
+            guarded: false,
+            looked: None,
             held: None,
             gate_since: 0,
             outcome: MetadataOutcome::Bootstrapping,
@@ -480,6 +500,8 @@ impl<'a> Metadata<'a> {
                 | Phase::Rooted
                 | Phase::Warm
                 | Phase::Unformatted
+                | Phase::Look { .. }
+                | Phase::Adopting { .. }
                 | Phase::Reset { .. }
         )
     }
@@ -541,6 +563,79 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Ok(())
     }
 
+    pub(crate) fn guard_first_format(&mut self) {
+        self.metadata.guarded = true;
+        if self.metadata.looked.is_none() && self.format_admitted() {
+            self.metadata.outcome = MetadataOutcome::Bootstrapping;
+            self.look_from(None);
+        }
+    }
+
+    pub(crate) fn looking(&self) -> bool {
+        matches!(self.metadata.phase, Phase::Look { .. })
+    }
+
+    pub(crate) fn first_format_barred(&mut self) -> bool {
+        let torn = self.metadata.area.block_write() == BlockWrite::Sealed
+            && matches!(self.authority.label, Labeled::Pending(_));
+        let [a, b] = self.metadata.occupied;
+        let clear = self.metadata.looked == Some(Looked::Clear);
+        let barred = !clear || b || (a && !torn);
+        if barred && self.format_admitted() {
+            self.end(MetadataOutcome::Unformatted);
+        }
+        barred
+    }
+
+    pub(crate) fn adoption(&self) -> Option<FormatId> {
+        match self.metadata.phase {
+            Phase::Adopting { format, .. } => Some(format),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn adopt(&mut self) {
+        if let Phase::Adopting {
+            first,
+            format,
+            session,
+        } = self.metadata.phase
+        {
+            self.metadata.phase = Phase::Reset {
+                slot: first,
+                first,
+                format,
+                session,
+            };
+        }
+    }
+
+    fn look_from(&mut self, after: Option<u64>) {
+        self.metadata.wider = None;
+        match look::next(self.metadata.area.layout().unit, after) {
+            Some(block) => self.metadata.phase = Phase::Look { block },
+            None => self.looked(Looked::Clear),
+        }
+    }
+
+    fn looked(&mut self, looked: Looked) {
+        self.metadata.looked = Some(looked);
+        self.metadata.phase = Phase::Unformatted;
+        self.metadata.outcome = MetadataOutcome::Unformatted;
+    }
+
+    /// `look_run` groups consecutive place blocks starting at `at` into one read.
+    fn look_run(&self, at: u64, usable: u64) -> Option<DeviceRange> {
+        let unit = self.metadata.area.layout().unit;
+        let buffer = self.arena.report(PoolKind::Maintenance).buffer_len;
+        let most = buffer.min(self.table.geometry().max_transfer()) / unit;
+        let start = at.checked_mul(u64::from(unit))?;
+        let fit = usable.checked_sub(start)? / u64::from(unit);
+        let blocks = look::run(unit, at, u64::from(most.max(1))).min(fit);
+        let bytes = u32::try_from(blocks).ok()?.checked_mul(unit)?;
+        DeviceRange::new(start, bytes).ok().filter(|_| blocks > 0)
+    }
+
     /// Whether the metadata step has a command to stage or submit, a gate to end after authority loss or an overdue `Register` or `Acquire`, a helper terminal to adopt, an open volume's halt to publish, a withdrawn attempt's helpers to cancel, or a suffix block write's parked result or a suffix block due to seal or stage, or, through `deadline_due`, in a tick whose `pick_drained` holds, a running bootstrap's outstanding command that lacks its stamp or passed [`BOOTSTRAP_COMMAND_BOUND_US`]; that check takes one clock sample, raises `sample_floor` to a valid one and hands it to the step it asks for.
     pub(super) fn metadata_ready(&self) -> bool {
         if !self.closed && !self.lost && self.gate_refusal().is_some() {
@@ -570,10 +665,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 | Phase::ProbeB(_)
                 | Phase::Scan { .. }
                 | Phase::Widen { .. }
+                | Phase::Look { .. }
                 | Phase::Reset { .. } => metadata.commands[ROOT].is_none() || self.deadline_due(),
                 Phase::Gate { pending, .. } => pending.is_none() && self.gate_admitted(),
                 Phase::Rooted => true,
-                Phase::Unformatted | Phase::Ended => false,
+                Phase::Unformatted | Phase::Adopting { .. } | Phase::Ended => false,
             }
     }
 
@@ -659,7 +755,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.warm_step();
             } else if self.metadata.commands[ROOT].is_none()
                 && !matches!(self.metadata.phase, Phase::Rooted)
-                && !matches!(self.metadata.phase, Phase::Unformatted)
+                && !matches!(
+                    self.metadata.phase,
+                    Phase::Unformatted | Phase::Adopting { .. }
+                )
             {
                 self.stage();
             }
@@ -881,7 +980,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let (slot, at, written) = match &self.metadata.phase {
             Phase::ProbeA | Phase::Widen { .. } => (Slot::A, Slot::A.block(), None),
             Phase::ProbeB(_) => (Slot::B, Slot::B.block(), None),
-            &Phase::Scan { block, .. } => (Slot::B, block, None),
+            &Phase::Scan { block, .. } | &Phase::Look { block } => (Slot::B, block, None),
             &Phase::Reset {
                 slot,
                 format,
@@ -891,14 +990,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             _ => unreachable!("only a probe or a RESET stages a bootstrap command"),
         };
         // The device's usable capacity bounds each piece because a wider root read can extend beyond the metadata prefix.
+        let usable = self.table.geometry().capacity();
+        let looks = matches!(self.metadata.phase, Phase::Look { .. });
         let piece = match (&self.metadata.wider, written) {
-            (Some(wide), None) => {
-                let usable = self.table.geometry().capacity();
-                match self.metadata.area.piece(wide.block(), usable) {
-                    Some(range) => Some((wide.block(), range)),
-                    None => return self.unprobed(slot),
-                }
-            }
+            (Some(wide), None) => match self.metadata.area.piece(wide.block(), usable) {
+                Some(range) => Some((wide.block(), range)),
+                None => return self.unprobed(slot),
+            },
+            (None, None) if looks => match self.look_run(at, usable) {
+                Some(range) => Some((at, range)),
+                None => return self.look_from(Some(at)),
+            },
             _ => None,
         };
         let metadata = &mut self.metadata;
@@ -924,9 +1026,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         } else {
             Target::Probe {
                 slot,
-                charged: piece.is_some()
-                    || metadata.cold_reads
-                    || matches!(metadata.phase, Phase::Scan { .. }),
+                charged: !looks
+                    && (piece.is_some()
+                        || metadata.cold_reads
+                        || matches!(metadata.phase, Phase::Scan { .. })),
             }
         };
         let generation = written.map_or(0, |(_, session)| session);
@@ -968,6 +1071,24 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 drop(ended);
                 metadata.delta = Some((lsn, written));
             }
+            (Terminal::Read { done, .. }, Target::Probe { .. })
+                if matches!(metadata.phase, Phase::Look { .. }) =>
+            {
+                let unit = metadata.area.layout().unit as usize;
+                let read = &done.bytes()[..recorded.range.byte_len() as usize];
+                let blocks = read.chunks_exact(unit).zip(recorded.block..);
+                let (mut found, mut last) = (false, recorded.block);
+                for (bytes, block) in blocks {
+                    found |= look::matched(block, bytes);
+                    last = block;
+                }
+                metadata.commands[cell] = None;
+                drop(done);
+                match found {
+                    true => self.looked(Looked::Signature),
+                    false => self.look_from(Some(last)),
+                }
+            }
             (Terminal::Read { done, .. }, Target::Probe { .. }) if metadata.confirming => {
                 metadata.commands[cell] = None;
                 drop(done);
@@ -981,6 +1102,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     metadata.returned[slot.block() as usize] = true;
                 }
                 let block = &done.bytes()[..metadata.area.layout().unit as usize];
+                if recorded.block == slot.block() {
+                    let sector = self.table.geometry().block_size() as usize;
+                    let mark = &mut metadata.occupied[slot.block() as usize];
+                    *mark |= occupied(block, sector, metadata.area.block_write());
+                }
                 metadata.copies.keep(command.recorded.block, block);
                 let nominal = metadata.wider.is_none();
                 let step = match metadata.wider.take() {
@@ -1099,6 +1225,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// When `metadata.cold_reads` is set, an unread root counts as `false` even during `Phase::Scan`. Otherwise, outside `Phase::Scan`, the warm gate treats an unread root as showing no format when `metadata.wider` is `None`.
     fn unprobed(&mut self, slot: Slot) {
+        if matches!(self.metadata.phase, Phase::Look { .. }) {
+            return self.looked(Looked::Unread);
+        }
         let scan = matches!(self.metadata.phase, Phase::Scan { .. });
         if self.metadata.cold_reads {
             self.rooted(false);
@@ -1382,7 +1511,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     fn decided(&mut self, a: &Probed, b: &Probed) {
-        match decide_under(a, b, self.authority.session(), self.authority.label) {
+        let (session, kept) = (self.authority.session(), self.authority.store_label);
+        let decided = decide_under(a, b, session, self.authority.label);
+        match decide_kept(decided, (a, b), session, kept) {
             Decision::Reset {
                 format,
                 session,
@@ -1403,13 +1534,21 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 };
                 // The RESET writes first to the slot without the highest valid root, or to A when both hold the same root.
                 self.metadata.format = Some(format);
-                self.metadata.phase = Phase::Reset {
-                    slot: first,
-                    first,
-                    format,
-                    session,
+                self.metadata.phase = match kept {
+                    StoreLabel::Unrecorded => Phase::Adopting {
+                        first,
+                        format,
+                        session,
+                    },
+                    _ => Phase::Reset {
+                        slot: first,
+                        first,
+                        format,
+                        session,
+                    },
                 };
             }
+            Decision::Unformatted if self.metadata.guarded => self.look_from(None),
             Decision::Unformatted => {
                 self.metadata.phase = Phase::Unformatted;
                 self.metadata.outcome = MetadataOutcome::Unformatted;

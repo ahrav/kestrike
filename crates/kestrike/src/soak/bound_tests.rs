@@ -3399,7 +3399,7 @@ fn refused_runs_behind_a_receipt() {
         (
             "a mappings file that holds no mappings",
             |setup, _| fs::write(setup.state.join("mappings"), b"not a mappings record").unwrap(),
-            "mappings: ",
+            "mappings /",
             Beside::Nothing,
         ),
         (
@@ -4379,6 +4379,7 @@ fn attached_from(
             session: crate::storage::next_session(),
             records: None,
             line: super::bound::DRIVEN.to_owned(),
+            label: None,
         })
     })
 }
@@ -5252,4 +5253,134 @@ fn a_bump_that_fails_behind_the_attach_ends_the_run_behind_the_proven_stop_with_
     );
     assert_unmapped_in_reverse(&steps.first);
     assert!(!scripted_attached(ADDRESS));
+}
+
+#[test]
+fn a_mappings_file_of_another_user_or_one_any_user_can_write_is_refused_ahead_of_the_store_and_the_device()
+ {
+    use super::bound::{receipted, receipted_under};
+    use super::policy::tests::mapped;
+    use crate::bind::Trusted;
+    use crate::bind::authority_tests::Setup;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    let own = fs::metadata("/proc/thread-self").unwrap().uid();
+    let rows = [
+        ("another user's file", own + 1, 0o644, false),
+        ("a file any user can write", own, 0o666, false),
+        ("a file its group can write", own, 0o664, false),
+        ("the owner's rewrite", own + 1, 0o600, true),
+    ];
+    for (case, user, mode, rewritten) in rows {
+        let mut setup = Setup::new();
+        let host = setup.host().clone();
+        let nvme = mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+        let named = setup.state.join("mappings");
+        if rewritten {
+            let mut mappings = setup.lock.mappings().unwrap();
+            let other = crate::bind::NvmeBinding {
+                bdf: "0000:00:1e.0".into(),
+                ..nvme
+            };
+            mappings.nvme = Some(other);
+            mappings.write(&named).unwrap();
+        }
+        fs::set_permissions(&named, fs::Permissions::from_mode(mode)).unwrap();
+        let held = fs::read(&named).unwrap();
+        let entries = |state: &std::path::Path| {
+            let listed = fs::read_dir(state).unwrap();
+            let mut names: Vec<_> = listed.map(|entry| entry.unwrap().file_name()).collect();
+            names.sort();
+            names
+        };
+        let stood = entries(&setup.state);
+        let called = Cell::new(false);
+        let trusted = Trusted::read(user).unwrap();
+        let refused = receipted_under(&host, &mut setup.lock, trusted, |_| {
+            called.set(true);
+            Ok(())
+        })
+        .map(drop);
+        let sentence = format!(
+            "the mappings file {named:?} is to be a regular file that root or this user owns and no other user can write: it is user {own}'s, with mode {mode:04o}"
+        );
+        assert_eq!(refused, Err(sentence), "{case}");
+        assert!(!called.get(), "{case}: the receipt's callback ran");
+        assert_eq!(store_files(&setup.state), None, "{case}: a soak store");
+        let stands = entries(&setup.state);
+        assert_eq!(stands, stood, "{case}: an entry of the state directory");
+        assert_eq!(fs::read(&named).unwrap(), held, "{case}");
+        fs::set_permissions(&named, fs::Permissions::from_mode(0o644)).unwrap();
+        let taken = receipted(&host, &mut setup.lock, |_| Ok(()));
+        assert!(taken.is_ok(), "{case}: the user's own file of mode 0644");
+    }
+}
+
+#[test]
+fn a_mappings_record_of_another_format_is_told_with_its_path_its_format_and_the_step() {
+    use super::bound::receipted;
+    use super::policy::tests::mapped;
+    use crate::bind::authority_tests::Setup;
+    let mut setup = Setup::new();
+    let host = setup.host().clone();
+    mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+    let named = setup.state.join("mappings");
+    let whole = fs::read_to_string(&named).unwrap();
+    let rest = whole.strip_prefix("format=4\n");
+    let rest = rest.expect("premise: the build's format line leads the record");
+    let step =
+        "release the binding with the build that wrote the record, then bind again with this build";
+    let rows = [
+        ("format=3\n", "format 3"),
+        ("format=5\n", "format 5"),
+        ("", "no format line at its start"),
+        ("format=04\n", "a format line that names no number"),
+        ("format=3\r\n", "format 3"),
+    ];
+    for (first, found) in rows {
+        let text = format!("{first}{rest}");
+        fs::write(&named, &text).unwrap();
+        let refused = receipted(&host, &mut setup.lock, |_| Ok(())).map(drop);
+        let line = format!(
+            "mappings {}: {found}, this build reads 4; {step}",
+            named.display()
+        );
+        assert_eq!(refused, Err(line), "{first:?}");
+        assert_eq!(fs::read_to_string(&named).unwrap(), text, "{first:?}");
+        assert_eq!(store_files(&setup.state), None, "{first:?}: a soak store");
+    }
+}
+
+#[test]
+fn each_bound_takes_the_one_decimal_spelling_of_its_number() {
+    use super::bound::{Input, OperatorInputError, count, number};
+    for input in Input::ALL {
+        let read_as = |text: &'static str| {
+            let read = move |_: &'static str| Ok::<_, OperatorInputError>(text.to_owned());
+            (number(&read, input).ok(), count(&read, input).ok())
+        };
+        let refused = |text: &'static str| {
+            let read = move |_: &'static str| Ok::<_, OperatorInputError>(text.to_owned());
+            (number(&read, input).err(), count(&read, input).err())
+        };
+        let invalid = || Some(OperatorInputError::Invalid(input));
+        for text in ["+3", "003", "00", "18446744073709551616"] {
+            assert_eq!(refused(text), (invalid(), invalid()), "{input:?} {text}");
+        }
+        assert_eq!(read_as("0"), (Some(0), Some(0)), "{input:?}");
+        assert_eq!(
+            read_as("18446744073709551615"),
+            (Some(u64::MAX), None),
+            "{input:?}"
+        );
+        assert_eq!(
+            read_as("4294967295"),
+            (Some(u64::from(u32::MAX)), Some(u32::MAX)),
+            "{input:?}"
+        );
+        assert_eq!(
+            refused("4294967296"),
+            (None, invalid()),
+            "{input:?}: a count above its type"
+        );
+    }
 }

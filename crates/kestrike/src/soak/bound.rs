@@ -6,16 +6,17 @@ use std::time::{Duration, Instant};
 
 use super::output::said;
 use super::run_lines::{RecordedHost, concluded_line, run_line};
-use super::store::{Hold, Locked, Opened, Prepared, SoakClient};
+use super::store::{Hold, Locked, Opened, Prepared, SoakClient, VolumeLabel};
 use super::{Closed, Ended, Receipt, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    Host, Mappings, MappingsError, NvmeBinding, OwnerLock, authority_directory,
-    private_canonical_outside_proc, shell_word,
+    Host, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding, OwnerLock, Trusted, Undecoded,
+    authority_directory, private_canonical_outside_proc, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
 use crate::host::renewal::Renewal;
 use crate::index::{IndexConfig, Ratio, ShardLimits};
+use crate::native::hosted::trust::{ruled_mappings, trust};
 use crate::native::{
     ArenaRegistration, DmaPolicy, EnvConfig, EnvError, Environment, Watchdog, pci_address,
 };
@@ -30,7 +31,7 @@ use crate::storage::{
     CpuSet, Disk, EngineBudget, FeedContract, Finalization, HugepageSize, IO_UNIT, LinuxPlatform,
     Native, NodeMask, PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig,
     Released, SegmentV2, ServingAuthority, Session, SpdkConfig, SpdkDisk, Storage, StorageConfig,
-    TickConfig, ValidatedConfig, Volume, VolumeConfig, VolumeWatermarks, WorkBudget,
+    StoreLabel, TickConfig, ValidatedConfig, Volume, VolumeConfig, VolumeWatermarks, WorkBudget,
 };
 
 pub const SMOKE_BOUND: BoundConfig = BoundConfig {
@@ -62,8 +63,8 @@ pub(super) enum OperatorInputError {
     Missing(&'static str),
     /// Numeric parsing fails, or the value falls outside the range [`Input::bound`] states.
     Invalid(Input),
-    /// A window must exceed `KESTRIKE_REPORT_PERIOD_US + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US`. When the sum
-    /// reaches `u64::MAX`, a larger window requires more than 64 bits.
+    /// A window must exceed `max(KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT) + KESTRIKE_T_REPORT +
+    /// KESTRIKE_CLOCK_ERROR_US`. When the sum reaches `u64::MAX`, a larger window requires more than 64 bits.
     Sum,
 }
 impl std::fmt::Display for OperatorInputError {
@@ -72,7 +73,7 @@ impl std::fmt::Display for OperatorInputError {
             Self::Missing(name) => write!(f, "missing {name}"),
             Self::Invalid(input) => write!(f, "invalid {}: {}", input.name(), input.bound()),
             Self::Sum => f.write_str(
-                "invalid KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT or KESTRIKE_CLOCK_ERROR_US: their sum stays below 18446744073709551615 microseconds, so that a KESTRIKE_SERVING_WINDOW_US above it exists",
+                "invalid KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT or KESTRIKE_CLOCK_ERROR_US: max(KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT) + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US stays below 18446744073709551615 microseconds, so that a KESTRIKE_SERVING_WINDOW_US above it exists",
             ),
         }
     }
@@ -128,7 +129,7 @@ impl Input {
             }
             Self::Retries => "a count of 1 to 4294967295",
             Self::Window => {
-                "microseconds of the boot clock above KESTRIKE_REPORT_PERIOD_US + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US, up to 18446744073709551615"
+                "microseconds of the boot clock above max(KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT) + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US, up to 18446744073709551615"
             }
             Self::ClockError => "0 to 18446744073709551615 microseconds of the boot clock",
         }
@@ -149,9 +150,8 @@ fn environment(name: &'static str) -> Result<String, OperatorInputError> {
 }
 
 pub(super) fn number(read: Read<'_>, input: Input) -> Result<u64, OperatorInputError> {
-    read(input.name())?
-        .parse::<u64>()
-        .map_err(|_| OperatorInputError::Invalid(input))
+    crate::bind::canonical_number(read(input.name())?.as_bytes())
+        .ok_or(OperatorInputError::Invalid(input))
 }
 
 pub(super) fn count(read: Read<'_>, input: Input) -> Result<u32, OperatorInputError> {
@@ -364,8 +364,21 @@ pub(super) fn announced(run: Duration) -> Serving {
     serving
 }
 
+#[cfg(test)]
+thread_local! {
+    /// When `COMPLAINED` is `Some`, `complain` records its formatted argument in the calling thread's list before
+    /// attempting the stderr write.
+    pub(super) static COMPLAINED: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
 pub fn complain(line: impl std::fmt::Display) {
     use std::os::fd::AsFd;
+    #[cfg(test)]
+    COMPLAINED.with_borrow_mut(|lines| {
+        lines
+            .iter_mut()
+            .for_each(|lines| lines.push(line.to_string()))
+    });
     let _ = said(std::io::stderr().as_fd(), &line, SMOKE.patience);
 }
 
@@ -1174,6 +1187,7 @@ pub(super) struct Activated<'c> {
     pub(super) session: Session,
     pub(super) records: Option<Renewal<'c>>,
     pub(super) line: String,
+    pub(super) label: Option<VolumeLabel>,
 }
 
 pub(super) fn activated<'c>(
@@ -1185,10 +1199,12 @@ pub(super) fn activated<'c>(
         session,
         client: opened,
         read,
+        label,
     } = prepared.activate()?;
     Ok(Activated {
         line: line(session.get()),
         records: renewing(client.insert(opened), read),
+        label,
         session,
     })
 }
@@ -1223,10 +1239,17 @@ pub(super) fn receipted<W>(
     lock: &mut OwnerLock,
     receipt: impl FnOnce(&Locked<'_>) -> Result<W, String>,
 ) -> Result<(W, RecordedHost, StorePrepared), String> {
+    receipted_under(host, lock, trust()?, receipt)
+}
+
+pub(super) fn receipted_under<W>(
+    host: &Host,
+    lock: &mut OwnerLock,
+    trusted: Trusted,
+    receipt: impl FnOnce(&Locked<'_>) -> Result<W, String>,
+) -> Result<(W, RecordedHost, StorePrepared), String> {
     let locked = Locked::under(lock);
-    let read = locked
-        .mappings()
-        .map_err(|error| format!("mappings: {error:?}"));
+    let read = ruled(&locked, trusted)?.map_err(told);
     if let Ok(Mappings {
         nvme: Some(nvme), ..
     }) = &read
@@ -1402,15 +1425,26 @@ pub(super) struct Recorded {
     pub(super) nvme: NvmeBinding,
 }
 
+fn ruled(lock: &OwnerLock, trusted: Trusted) -> Result<Result<Mappings, Undecoded>, String> {
+    let named = lock.state_dir().join(MAPPINGS_NAME);
+    let pin = lock.directory().pinned(std::ffi::OsStr::new(MAPPINGS_NAME));
+    ruled_mappings(lock, pin, &named, trusted)
+}
+
+fn told(unread: Undecoded) -> String {
+    match unread {
+        Undecoded::OtherFormat(line) => line,
+        Undecoded::Fault(error) => format!("mappings: {error:?}"),
+    }
+}
+
 /// `recorded` returns the NVMe binding only when both recorded identifiers match the host's current instance and boot.
 ///
 /// # Errors
 ///
 /// `lock.mappings()` fails, or [`current`] refuses the file it read.
 pub(super) fn recorded(host: &Host, lock: &OwnerLock) -> Result<Recorded, String> {
-    let recorded = lock
-        .mappings()
-        .map_err(|error| format!("mappings: {error:?}"))?;
+    let recorded = ruled(lock, trust()?)?.map_err(told)?;
     current(host, lock.state_dir(), recorded)
 }
 
@@ -1521,6 +1555,7 @@ pub(super) fn drive<N: Native, P: Platform, W: Write>(
             session,
             records: None,
             line: DRIVEN.to_owned(),
+            label: None,
         })
     };
     drive_under(
@@ -1571,16 +1606,19 @@ fn drive_under<'c, N: Native, P: Platform, W: Write>(
             session,
             mut records,
             line,
+            label,
         }) => {
             let clock = Box::new(crate::storage::BootClock::default());
-            let authority = tenure(serving, session, disk.own(), clock, records.as_ref());
+            let kept = (label.as_ref()).map_or(StoreLabel::Unstated, VolumeLabel::kept);
+            let authority =
+                tenure(serving, session, disk.own(), clock, records.as_ref()).store_labeled(kept);
             run(
                 storage,
                 arena,
                 disk,
                 &shape,
                 config,
-                (authority, records.as_mut()),
+                (authority, records.as_mut(), label),
                 (bound.run, bound.clock_wait),
                 (&line, receipt),
             )
@@ -1700,7 +1738,11 @@ fn run<'l, N: Native, P: Platform, W: Write>(
     disk: SpdkDisk<'l, N>,
     shape: &AttachShape,
     config: SoakConfig,
-    (authority, mut records): (ServingAuthority, Option<&mut Renewal<'_>>),
+    (authority, mut records, label): (
+        ServingAuthority,
+        Option<&mut Renewal<'_>>,
+        Option<VolumeLabel>,
+    ),
     (run, clock_wait): (Duration, Duration),
     (first, receipt): (&str, W),
 ) -> (Outcome, SpdkDisk<'l, N>) {
@@ -1736,6 +1778,7 @@ fn run<'l, N: Native, P: Platform, W: Write>(
         Err((error, disk)) => return (Err(format!("volume: {error:?}")), disk),
     };
     let mut soak = Soak::new(storage, volume, reader, config, receipt);
+    soak.label = label;
     soak.begin(first, records.as_deref_mut());
     let ended = soaked(soak, run, records);
     let Closed::Drained(volume) = ended.closed else {
@@ -1882,8 +1925,7 @@ mod operator_input_tests {
                 Err(OperatorInputError::Missing(missing))
             );
         }
-        // A window at `P_report + T_report + tau` (100 + 10 + 0) leaves no
-        // belief past the next Report's deadline.
+        // A window of 110 equals the bound `max(P_report, T_report) + T_report + tau` (100 + 10 + 0).
         for (input, value) in [
             (Input::Retries, "0"),
             (Input::Window, "0"),
@@ -1935,6 +1977,43 @@ mod operator_input_tests {
         assert_eq!(retries("4294967295"), Ok(u32::MAX));
         let refused = Err(OperatorInputError::Invalid(Input::Retries));
         assert_eq!(retries("4294967296"), refused);
+    }
+
+    /// A `KESTRIKE_T_REPORT` above `KESTRIKE_REPORT_PERIOD_US` counts twice toward the bound the window must exceed.
+    #[test]
+    fn a_window_at_or_below_the_renewal_bound_is_refused_through_the_operator_inputs() {
+        let served = |period: u64, deadline: u64, clock_error: u64, window: u64| {
+            operator_serving(move |field| match field {
+                "KESTRIKE_REPORT_PERIOD_US" => Ok(period.to_string()),
+                "KESTRIKE_T_REPORT" => Ok(deadline.to_string()),
+                "KESTRIKE_CLOCK_ERROR_US" => Ok(clock_error.to_string()),
+                "KESTRIKE_SERVING_WINDOW_US" => Ok(window.to_string()),
+                field => fixture(field),
+            })
+            .map(|bounds| bounds.window())
+        };
+        let refused = Err(OperatorInputError::Invalid(Input::Window));
+        // The period is the larger: 300 + 200 + 7.
+        assert_eq!(served(300, 200, 7, 507), refused);
+        assert_eq!(served(300, 200, 7, 508), Ok(508));
+        // The deadline is the larger and counts twice: 300 + 300 + 7.
+        assert_eq!(served(200, 300, 7, 508), refused);
+        assert_eq!(served(200, 300, 7, 607), refused);
+        assert_eq!(served(200, 300, 7, 608), Ok(608));
+        // A period of 1 s, a deadline of 2 s and a clock error of 1 ms: 2,000,000 + 2,000,000 + 1,000.
+        assert_eq!(served(1_000_000, 2_000_000, 1_000, 4_001_000), refused);
+        assert_eq!(
+            served(1_000_000, 2_000_000, 1_000, 4_001_001),
+            Ok(4_001_001)
+        );
+        // A period of 1 ms, a deadline of 2 ms and a clock error of 1 us: 2,000 + 2,000 + 1.
+        assert_eq!(served(1_000, 2_000, 1, 3_002), refused);
+        assert_eq!(served(1_000, 2_000, 1, 3_900), refused);
+        // `2 * KESTRIKE_T_REPORT` passes `u64::MAX` while the period plus the deadline fits.
+        assert_eq!(
+            served(1, 1 << 63, 0, u64::MAX),
+            Err(OperatorInputError::Sum)
+        );
     }
 
     #[test]

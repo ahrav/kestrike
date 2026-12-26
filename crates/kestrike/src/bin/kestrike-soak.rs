@@ -31,7 +31,7 @@ const FORMATS: [Format; 9] = [
 
 const HELP: &str = include_str!("../../help/kestrike-soak.txt");
 
-const USAGE: &str = "kestrike-soak: usage: KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> KESTRIKE_N_REG=<registrants, 1 to 4094> KESTRIKE_N_RESV=2 KESTRIKE_T_REPORT=<microseconds, 1 or more> KESTRIKE_T_PA=<microseconds, 1 or more> KESTRIKE_N_RETRY=<count, 1 to 4294967295> KESTRIKE_SERVING_WINDOW_US=<microseconds above KESTRIKE_REPORT_PERIOD_US + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US> KESTRIKE_REPORT_PERIOD_US=<microseconds, 1 or more> KESTRIKE_CLOCK_ERROR_US=<microseconds, 0 or more> [KESTRIKE_SOAK_SECONDS=<seconds, 1 or more; 60>] [KESTRIKE_SOAK_SEED=<number; 1>] [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak, or KESTRIKE_DEVICE_ACCEPTANCE=1 KESTRIKE_MAPPINGS=<state dir>/mappings [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak";
+const USAGE: &str = "kestrike-soak: usage: KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> KESTRIKE_N_REG=<registrants, 1 to 4094> KESTRIKE_N_RESV=2 KESTRIKE_T_REPORT=<microseconds, 1 or more> KESTRIKE_T_PA=<microseconds, 1 or more> KESTRIKE_N_RETRY=<count, 1 to 4294967295> KESTRIKE_SERVING_WINDOW_US=<microseconds above max(KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT) + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US> KESTRIKE_REPORT_PERIOD_US=<microseconds, 1 or more> KESTRIKE_CLOCK_ERROR_US=<microseconds, 0 or more> [KESTRIKE_SOAK_SECONDS=<seconds, 1 or more; 60>] [KESTRIKE_SOAK_SEED=<number; 1>] [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak, or KESTRIKE_DEVICE_ACCEPTANCE=1 KESTRIKE_MAPPINGS=<state dir>/mappings [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak";
 
 const ACCEPTANCE_USAGE: &str = "kestrike-soak: the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS naming the state directory's `mappings` file";
 
@@ -43,7 +43,7 @@ fn number(value: Option<OsString>, default: u64) -> Option<Given<u64>> {
                 given: false,
             });
         }
-        Some(text) => text.to_str()?.parse().ok()?,
+        Some(text) => kestrike::bind::canonical_number(text.as_encoded_bytes())?,
     };
     Some(Given { value, given: true })
 }
@@ -258,5 +258,31 @@ mod tests {
         for refused in [(SECONDS, "0"), (SECONDS, "a minute"), (SEED, "-1")] {
             assert_eq!(asked(&[refused], (0, None)), (2, None), "{refused:?}");
         }
+    }
+
+    #[test]
+    fn the_seconds_and_the_seed_take_the_one_decimal_spelling_of_their_number() {
+        const SECONDS: &str = "KESTRIKE_SOAK_SECONDS";
+        const SEED: &str = "KESTRIKE_SOAK_SEED";
+        const GREATEST: &str = "18446744073709551615";
+        for name in [SECONDS, SEED] {
+            for value in ["+3", "003", "00", "18446744073709551616"] {
+                let refused = [(name, value)];
+                assert_eq!(asked(&refused, (0, None)), (2, None), "{refused:?}");
+            }
+            let (status, handed) = asked(&[(name, GREATEST)], (0, None));
+            let (run, seed, ..) = handed.expect("a run with the greatest number");
+            let taken = match name {
+                SECONDS => run.as_secs(),
+                _ => seed,
+            };
+            assert_eq!((status, taken), (0, u64::MAX), "{name}");
+        }
+        let (status, handed) = asked(&[(SEED, "0")], (0, None));
+        assert_eq!(
+            (status, handed.map(|(_, seed, ..)| seed)),
+            (0, Some(0)),
+            "a seed of zero"
+        );
     }
 }

@@ -13,7 +13,7 @@
 
 use super::super::device::BlockWrite;
 use super::super::record::{Crc32c, RunningCrc};
-use super::sector::{WriteId, stamp, stamped};
+use super::sector::{TAG, WriteId, stamp, stamped};
 use super::{ROOT_AREA, UNIT_BYTES};
 use crate::failover::records::MAX_ROOT_UNIT;
 
@@ -505,6 +505,35 @@ pub(crate) fn field<const N: usize>(block: &[u8], at: usize) -> [u8; N] {
     let mut bytes = [0; N];
     bytes.copy_from_slice(&block[at..at + N]);
     bytes
+}
+
+/// `block` contains the first block of a root slot. `occupied` splits it into `sector`-byte sectors and returns
+/// true when a sector is neither zero nor a sector of a RESET root in the encoding `write` selects. The first
+/// sector of such a root holds the magic, that encoding's version, the root role and root sequence 0, and is
+/// zero from [`HEAD`] on. A later sector is zero, except that a sealed sector opens with a session word and a
+/// zero sequence word. When `sector` is below [`HEAD`] or does not divide `block.len()`, the whole block is one
+/// sector.
+pub(crate) fn occupied(block: &[u8], sector: usize, write: BlockWrite) -> bool {
+    let sector = match sector >= HEAD && block.len().is_multiple_of(sector) {
+        true => sector,
+        false => block.len().max(1),
+    };
+    let (sealed, own) = match write {
+        BlockWrite::Sealed => (true, SECTORED),
+        BlockWrite::Atomic => (false, VERSION),
+    };
+    let reset = |at: usize, bytes: &[u8]| match at {
+        0 => {
+            bytes.len() >= HEAD
+                && bytes[..VERSION_AT] == MAGIC
+                && u16::from_le_bytes(field(bytes, VERSION_AT)) == own
+                && bytes[ROLE_AT] == Role::Root as u8
+                && u64::from_le_bytes(field(bytes, SEQUENCE_AT)) == 0
+                && zero(&bytes[HEAD..])
+        }
+        _ => sealed && bytes.len() >= TAG && zero(&bytes[TAG / 2..]),
+    };
+    (block.chunks(sector).enumerate()).any(|(at, bytes)| !zero(bytes) && !reset(at, bytes))
 }
 
 /// `Ok` contains the format ID, writer generation, and role sequence, in that order.

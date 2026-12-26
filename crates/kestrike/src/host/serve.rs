@@ -536,6 +536,7 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     now_us: impl FnOnce() -> u64,
 ) -> Rising {
     let mut records = records;
+    owner.volume_guard_first_format();
     let enrolled =
         (records.as_deref()).is_some_and(|records| enrollment(records, owner.tenure()).is_some());
     let labeled = owner.volume_label() != Labeled::Shared;
@@ -652,6 +653,9 @@ fn labeled_format<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         Ok(()) => Formatted::Accepted,
         Err(_) => Formatted::Refused,
     };
+    if owner.volume_first_format_barred() {
+        return Formatted::Refused;
+    }
     if owner.volume_label() == Labeled::Shared {
         return formatted(owner.format());
     }

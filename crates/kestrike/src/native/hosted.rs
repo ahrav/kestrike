@@ -306,7 +306,7 @@ use super::watchdog::Supervisor;
 use super::write_signals_blocked;
 use crate::bind::{
     Alias, HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, Misplaced,
-    OtherDirectory, OwnerLock, Trusted,
+    OtherDirectory, OwnerLock, Trusted, Undecoded,
 };
 use crate::host::keys::PrincipalKeys;
 use crate::net::driver::INVALIDATED_INBOX;
@@ -330,7 +330,7 @@ mod lock_tests;
 pub(super) mod runtime;
 #[cfg(all(test, not(loom)))]
 mod runtime_tests;
-mod trust;
+pub(crate) mod trust;
 mod words;
 #[cfg(test)]
 pub(crate) use words::ACCEPTS;
@@ -348,7 +348,8 @@ use runtime::{Observer, Rig, Wire};
 #[cfg(test)]
 pub(crate) use trust::{UNFOLLOWED, WALKED};
 use trust::{
-    client_inventory, elsewhere, held_by, outside_proc, owned, pinned, private, trust, two_mounts,
+    client_inventory, elsewhere, held_by, outside_proc, owned, pinned, private, ruled_mappings,
+    trust, two_mounts,
 };
 
 /// The usage line of every refused command line.
@@ -2488,25 +2489,12 @@ pub(crate) fn admitted_on(
             .map_err(|error| format!("the {name} record: {error}"))?;
     }
     // RECORDS: the mappings file chooses the devices, so it is held to the directories' rule of owner and mode, on the descriptor whose bytes are decoded: the rule judges the file the read opened, whatever file the entry names before or behind that open.
-    let mut ruled = None;
-    let admit = |entry: &std::fs::Metadata| {
-        #[cfg(test)]
-        JUDGED.with_borrow_mut(|judged| judged.iter_mut().for_each(|judged| judged(entry)));
-        let admits = owned(entry, trusted);
-        ruled = (!admits).then(|| held_by(entry));
-        admits
-    };
-    let mappings = pin
-        .map_err(MappingsError::Io)
-        .and_then(|pin| OwnerLock::mappings_of(&pin, admit));
     let named = &words.mappings;
-    if let Some(held_by) = ruled {
-        return Err(format!(
-            "the mappings file {named:?} is to be a regular file that root or this user owns and no other user can write: {held_by}"
-        ));
-    }
-    let mappings =
-        mappings.map_err(|error| format!("the mappings: {named:?}: {}", file_fault(&error)))?;
+    let mappings = ruled_mappings(&lock, pin, named, trusted)?;
+    let mappings = mappings.map_err(|unread| match unread {
+        Undecoded::OtherFormat(line) => line,
+        Undecoded::Fault(error) => format!("the mappings: {named:?}: {}", file_fault(&error)),
+    })?;
     // A CLIENT'S INVENTORY: the role is held here, on the mappings this start decoded, ahead of the guard, the first count and every stage.
     client_inventory(&mappings).map_err(|refused| format!("the mappings: {named:?}: {refused}"))?;
     let run = std::fs::read_to_string(RUN);

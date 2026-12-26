@@ -167,14 +167,14 @@ fn each_invalid_input_exits_2_on_a_line_that_names_its_bound_ahead_of_the_owner_
             "KESTRIKE_REPORT_PERIOD_US",
             "18446744073709551615",
             format!(
-                "{serving} KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT or KESTRIKE_CLOCK_ERROR_US: their sum stays below 18446744073709551615 microseconds, so that a KESTRIKE_SERVING_WINDOW_US above it exists"
+                "{serving} KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT or KESTRIKE_CLOCK_ERROR_US: max(KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT) + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US stays below 18446744073709551615 microseconds, so that a KESTRIKE_SERVING_WINDOW_US above it exists"
             ),
         ),
         (
             "KESTRIKE_SERVING_WINDOW_US",
             "110",
             format!(
-                "{serving} KESTRIKE_SERVING_WINDOW_US: microseconds of the boot clock above KESTRIKE_REPORT_PERIOD_US + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US, up to 18446744073709551615"
+                "{serving} KESTRIKE_SERVING_WINDOW_US: microseconds of the boot clock above max(KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT) + KESTRIKE_T_REPORT + KESTRIKE_CLOCK_ERROR_US, up to 18446744073709551615"
             ),
         ),
         (
@@ -354,7 +354,7 @@ fn a_run_refused_behind_the_receipt_s_open_keeps_the_receipt_of_an_earlier_run()
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{row}: {stderr}");
         assert!(
-            after_inputs(&stderr).starts_with("kestrike-soak: mappings: "),
+            after_inputs(&stderr).starts_with("kestrike-soak: mappings"),
             "{row}: the run opened the receipt and went on to the mappings: {stderr}"
         );
         assert_eq!(
@@ -928,7 +928,7 @@ fn the_soak_run_exits_2_on_its_usage_mappings_and_error_lines_when_standard_erro
                 "kestrike-soak: usage: KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> ",
                 "KESTRIKE_N_REG=<registrants, 1 to 4094> KESTRIKE_N_RESV=2 KESTRIKE_T_REPORT=<microseconds, 1 or more> ",
                 "KESTRIKE_T_PA=<microseconds, 1 or more> KESTRIKE_N_RETRY=<count, 1 to 4294967295> ",
-                "KESTRIKE_SERVING_WINDOW_US=<microseconds above KESTRIKE_REPORT_PERIOD_US + KESTRIKE_T_REPORT + ",
+                "KESTRIKE_SERVING_WINDOW_US=<microseconds above max(KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT) + KESTRIKE_T_REPORT + ",
                 "KESTRIKE_CLOCK_ERROR_US> KESTRIKE_REPORT_PERIOD_US=<microseconds, 1 or more> ",
                 "KESTRIKE_CLOCK_ERROR_US=<microseconds, 0 or more> [KESTRIKE_SOAK_SECONDS=<seconds, 1 or more; 60>] ",
                 "[KESTRIKE_SOAK_SEED=<number; 1>] [KESTRIKE_ALLOW_NO_IOMMU=1] kestrike-soak, or ",
@@ -1083,7 +1083,7 @@ fn the_acceptance_mode_refuses_a_held_lock_a_refused_state_directory_and_a_file_
         let expected = match case {
             "held-lock" => "kestrike-soak: owner lock: ",
             "open-directory" | "open-held" => "kestrike-soak: state directory: ",
-            _ => "kestrike-soak: mappings: ",
+            _ => "kestrike-soak: mappings ",
         };
         assert_eq!(output.status.code(), Some(2), "{case}: {stderr}");
         assert!(stderr.starts_with(expected), "{case}: {stderr}");
@@ -1121,8 +1121,9 @@ fn a_bare_mappings_name_locks_the_working_directory_in_both_runs() {
             "soak" => after_inputs(&stderr),
             _ => &stderr,
         };
+        let told = ": no format line at its start, this build reads 4; release the binding with the build that wrote the record, then bind again with this build\n";
         assert!(
-            refusal.starts_with("kestrike-soak: mappings: "),
+            refusal.starts_with("kestrike-soak: mappings ") && refusal.ends_with(told),
             "{mode}: the run took the lock and went on to the record: {stderr}"
         );
         assert!(output.stdout.is_empty(), "{mode}");
@@ -1604,12 +1605,16 @@ fn a_receipt_at_dev_stderr_on_a_regular_file_writes_at_an_offset_of_its_own_as_t
           KESTRIKE_SOAK_SEED=1 (default); KESTRIKE_ALLOW_NO_IOMMU=off (default); KESTRIKE_N_REG=3 (given); \
           KESTRIKE_N_RESV=2 (given); KESTRIKE_T_REPORT=10 (given); KESTRIKE_T_PA=20 (given); \
           KESTRIKE_N_RETRY=1 (given); KESTRIKE_SERVING_WINDOW_US=1000 (given); \
-          KESTRIKE_REPORT_PERIOD_US=100 (given); KESTRIKE_CLOCK_ERROR_US=0 (given)\n\
-          kestrike-soak: mappings: Version\n";
-    let stood = b"bytes that stood in the file ahead of the run\n".repeat(20);
-    assert!(stood.len() > LINES.len(), "premise: they outlast its lines");
+          KESTRIKE_REPORT_PERIOD_US=100 (given); KESTRIKE_CLOCK_ERROR_US=0 (given)\n";
     let dir = scratch("stderr-receipt");
     let record = dir.join("mappings");
+    let told = format!(
+        "kestrike-soak: mappings {}: no format line at its start, this build reads 4; release the binding with the build that wrote the record, then bind again with this build\n",
+        record.display()
+    );
+    let lines = [LINES, told.as_bytes()].concat();
+    let stood = b"bytes that stood in the file ahead of the run\n".repeat(40);
+    assert!(stood.len() > lines.len(), "premise: they outlast its lines");
     fs::write(&record, b"not a mappings record").unwrap();
     let errors = dir.join("errors");
     fs::write(&errors, &stood).unwrap();
@@ -1618,8 +1623,8 @@ fn a_receipt_at_dev_stderr_on_a_regular_file_writes_at_an_offset_of_its_own_as_t
         .stderr(stream)
         .output()
         .unwrap();
-    let mut left = LINES.to_vec();
-    left.extend_from_slice(&stood[LINES.len()..]);
+    let mut left = lines.clone();
+    left.extend_from_slice(&stood[lines.len()..]);
     assert_eq!(
         (
             output.status.code(),
@@ -2099,11 +2104,15 @@ fn a_run_past_its_owner_lock_prints_its_inputs_in_force_and_a_refused_one_keeps_
     let receipt = dir.join("receipt");
     let earlier = b"{\"line\": \"an earlier run's receipt\"}\n";
     fs::write(&receipt, earlier).unwrap();
+    let told = format!(
+        "kestrike-soak: mappings {}: format 0, this build reads 4; release the binding with the build that wrote the record, then bind again with this build\n",
+        record.display()
+    );
     for (text, refused) in [
         (None, "kestrike-soak: mappings: Io("),
         (
             Some("format=0\nnot this build's mappings record\n"),
-            "kestrike-soak: mappings: Version\n",
+            told.as_str(),
         ),
     ] {
         if let Some(text) = text {
@@ -2169,7 +2178,7 @@ fn a_receipt_that_takes_no_byte_leaves_a_refused_run_its_refusal_with_no_wait() 
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{stderr}");
         assert!(
-            after_inputs(&stderr).starts_with("kestrike-soak: mappings: "),
+            after_inputs(&stderr).starts_with("kestrike-soak: mappings"),
             "{}: {stderr}",
             receipt.display()
         );
@@ -2216,7 +2225,7 @@ fn a_receipt_whose_file_takes_no_further_block_exits_2_at_the_open_and_keeps_an_
     let roomy = soak(&record, &standing, "1");
     let stderr = String::from_utf8_lossy(&roomy.stderr);
     assert!(
-        after_inputs(&stderr).starts_with("kestrike-soak: mappings: "),
+        after_inputs(&stderr).starts_with("kestrike-soak: mappings"),
         "premise: with room the run passes its receipt's open: {stderr}"
     );
     for receipt in [&standing, &fresh] {

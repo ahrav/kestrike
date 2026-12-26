@@ -4909,12 +4909,13 @@ impl Script {
             .lines()
             .filter_map(|line| line.strip_prefix("copy "))
             .collect();
+        // The plan lists archives from the install's lib directory.
         let named: Vec<&str> = self
             .libs
             .iter()
             .filter_map(|lib| lib.strip_prefix("static:"))
             .map(|lib| lib.split_once('=').unwrap().1)
-            .filter(|name| !copies.contains(name))
+            .filter(|name| !copies.contains(name) && *name != "spdk_sys_cpu")
             .collect();
         assert!(!planned.is_empty(), "{plan}");
         assert_eq!(planned.len(), named.len(), "{plan}{named:?}");
