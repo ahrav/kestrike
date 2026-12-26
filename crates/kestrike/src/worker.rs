@@ -2257,6 +2257,40 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                 .map_err(|error| error.to_string())
         }
 
+        /// `run_abreast` attempts to start one worker per entry in `runs`
+        /// before waiting for any worker, each with a cleared environment and
+        /// standard input connected to the null device. It waits for every
+        /// worker that started and returns the outputs in the order of
+        /// `runs`, or the first spawn or wait error in that order.
+        fn run_abreast(
+            &self,
+            runs: &[Vec<&std::ffi::OsStr>],
+        ) -> Result<Vec<std::process::Output>, String> {
+            use std::process::Stdio;
+            let started: Vec<_> = runs
+                .iter()
+                .map(|args| {
+                    self.command()
+                        .args(args)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .spawn()
+                })
+                .collect();
+            let mut outputs = Vec::with_capacity(started.len());
+            let mut failed = None;
+            for child in started {
+                match child.and_then(std::process::Child::wait_with_output) {
+                    Ok(output) => outputs.push(output),
+                    Err(error) => {
+                        failed.get_or_insert(error.to_string());
+                    }
+                }
+            }
+            failed.map_or(Ok(outputs), Err)
+        }
+
         /// Writes manifest `text` to `PROFILE.manifest` and runs it into
         /// `PROFILE.bundle`.
         fn record(&self, profile: &str, text: &str) -> Result<std::process::Output, String> {
@@ -4671,79 +4705,106 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// unavailable and the cause of a violating or unsuccessful ending, and
     /// replays to its digest, decision count and terminal in another.
     fn histories_replayed() -> Result<(), String> {
+        // `ABREAST` caps the number of fresh worker processes that run
+        // concurrently during recording or replay.
+        const ABREAST: usize = 4;
         let scratch = Scratch::new("sim-histories")?;
         let dir = &scratch.dir;
         let executable = own_digest()?;
-        let run = |args: &[&std::ffi::OsStr]| scratch.run(args);
-        for history in crate::net::world_tests::histories::every() {
-            let text = crate::sim::manifest_tests::sample(history.name, &executable, &platform());
-            let manifest = dir.join(format!("{}.manifest", history.name));
-            let bundle = dir.join(format!("{}.bundle", history.name));
-            let output = dir.join(format!("{}.replay", history.name));
-            std::fs::write(&manifest, &text).map_err(|e| e.to_string())?;
-            let recorded = run(&[
-                "--manifest".as_ref(),
-                manifest.as_os_str(),
-                "--bundle".as_ref(),
-                bundle.as_os_str(),
-            ])?;
-            if !matches!(recorded.status.code(), Some(COUNTS | COMPLETE)) {
-                return Err(format!("{} recorded {}", history.name, recorded.status));
+        let histories: Vec<_> = crate::net::world_tests::histories::every().collect();
+        // Each chunk records its histories concurrently and then replays
+        // them concurrently; the test checks and reports results in listing
+        // order.
+        for abreast in histories.chunks(ABREAST) {
+            let mut runs = Vec::with_capacity(abreast.len());
+            for history in abreast {
+                let text =
+                    crate::sim::manifest_tests::sample(history.name, &executable, &platform());
+                let [manifest, bundle, output] = ["manifest", "bundle", "replay"]
+                    .map(|kind| dir.join(format!("{}.{kind}", history.name)));
+                std::fs::write(&manifest, &text).map_err(|e| e.to_string())?;
+                runs.push((*history, text, manifest, bundle, output));
             }
-            let bytes = std::fs::read(&bundle).map_err(|e| e.to_string())?;
-            let capacity = Manifest::parse(&text)
-                .map_err(|error| format!("{error:?}"))?
-                .capacity()
-                .records();
-            let loaded =
-                load(&bytes, capacity).map_err(|error| format!("{}: {error:?}", history.name))?;
-            history.ends_as_declared(&loaded)?;
-            // The run's summary names the history, prints its operations and
-            // witnesses unavailable, since its steps record no action, and
-            // names the declared ending of a violating or unsuccessful one
-            // as its cause.
-            let summary = String::from_utf8_lossy(&recorded.stdout).into_owned();
-            let fields = summary_fields(&summary)?;
-            let value = |key: &str| summary_value(&fields, key);
-            let caused = match history.expect {
-                Expect::Violation(obligation, _) => {
-                    value("cause") == Some(&format!("violation, violating {obligation:?}"))
+            let records: Vec<Vec<&std::ffi::OsStr>> = runs
+                .iter()
+                .map(|(_, _, manifest, bundle, _)| {
+                    vec![
+                        "--manifest".as_ref(),
+                        manifest.as_os_str(),
+                        "--bundle".as_ref(),
+                        bundle.as_os_str(),
+                    ]
+                })
+                .collect();
+            let recordings = scratch.run_abreast(&records)?;
+            let mut digests = Vec::with_capacity(runs.len());
+            for ((history, text, _, bundle, _), recorded) in runs.iter().zip(&recordings) {
+                if !matches!(recorded.status.code(), Some(COUNTS | COMPLETE)) {
+                    return Err(format!("{} recorded {}", history.name, recorded.status));
                 }
-                Expect::Unsuccessful(_) => value("cause") == Some("unsuccessful"),
-                Expect::Pass => value("cause").is_none(),
-            };
-            if value("profile") != Some(history.name)
-                || value("operations") != Some("unavailable")
-                || value("witnesses") != Some("unavailable")
-                || !caused
-            {
-                return Err(format!("{} printed {summary}", history.name));
+                let bytes = std::fs::read(bundle).map_err(|e| e.to_string())?;
+                let capacity = Manifest::parse(text)
+                    .map_err(|error| format!("{error:?}"))?
+                    .capacity()
+                    .records();
+                let loaded = load(&bytes, capacity)
+                    .map_err(|error| format!("{}: {error:?}", history.name))?;
+                history.ends_as_declared(&loaded)?;
+                // The run's summary names the history, prints its operations and
+                // witnesses unavailable, since its steps record no action, and
+                // names the declared ending of a violating or unsuccessful one
+                // as its cause.
+                let summary = String::from_utf8_lossy(&recorded.stdout).into_owned();
+                let fields = summary_fields(&summary)?;
+                let value = |key: &str| summary_value(&fields, key);
+                let caused = match history.expect {
+                    Expect::Violation(obligation, _) => {
+                        value("cause") == Some(&format!("violation, violating {obligation:?}"))
+                    }
+                    Expect::Unsuccessful(_) => value("cause") == Some("unsuccessful"),
+                    Expect::Pass => value("cause").is_none(),
+                };
+                if value("profile") != Some(history.name)
+                    || value("operations") != Some("unavailable")
+                    || value("witnesses") != Some("unavailable")
+                    || !caused
+                {
+                    return Err(format!("{} printed {summary}", history.name));
+                }
+                digests.push(hex(&loaded.digest));
             }
-            let replayed = run(&[
-                "--replay".as_ref(),
-                bundle.as_os_str(),
-                "--output".as_ref(),
-                output.as_os_str(),
-            ])?;
-            let printed = String::from_utf8_lossy(&replayed.stdout).into_owned();
-            if replayed.status.code() != Some(REPRODUCED)
-                || !printed.starts_with("replay: reproduced")
-            {
-                return Err(format!(
-                    "{} replayed {}: {printed}",
-                    history.name, replayed.status
-                ));
+            let replays: Vec<Vec<&std::ffi::OsStr>> = runs
+                .iter()
+                .map(|(_, _, _, bundle, output)| {
+                    vec![
+                        "--replay".as_ref(),
+                        bundle.as_os_str(),
+                        "--output".as_ref(),
+                        output.as_os_str(),
+                    ]
+                })
+                .collect();
+            let replayings = scratch.run_abreast(&replays)?;
+            for (((history, ..), digest), replayed) in runs.iter().zip(&digests).zip(&replayings) {
+                let printed = String::from_utf8_lossy(&replayed.stdout).into_owned();
+                if replayed.status.code() != Some(REPRODUCED)
+                    || !printed.starts_with("replay: reproduced")
+                {
+                    return Err(format!(
+                        "{} replayed {}: {printed}",
+                        history.name, replayed.status
+                    ));
+                }
+                let kind = if COHORTS.iter().any(|cohort| cohort.name == history.name) {
+                    "cohort"
+                } else {
+                    "history"
+                };
+                println!(
+                    "{kind}: {} digest {digest} ended as declared and replayed in a fresh process",
+                    history.name
+                );
             }
-            let kind = if COHORTS.iter().any(|cohort| cohort.name == history.name) {
-                "cohort"
-            } else {
-                "history"
-            };
-            println!(
-                "{kind}: {} digest {} ended as declared and replayed in a fresh process",
-                history.name,
-                hex(&loaded.digest)
-            );
         }
         Ok(())
     }
