@@ -6480,3 +6480,70 @@ fn a_reset_removes_the_label_record_and_refuses_one_it_cannot_open_with_nothing_
     drop(lock);
     remove(&state);
 }
+
+#[test]
+fn a_label_record_reads_in_its_one_form_and_a_format_beside_no_shard_record_refuses_the_open() {
+    let state = state("label-forms");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let label = state.join(STORE_DIR).join("label");
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let read = |text: &str| {
+        Mappings::write_private(&label, text.as_bytes()).unwrap();
+        VolumeLabel::read(&dir, owner).map_err(|error| error.kind())
+    };
+    let (id, held) = ("ab".repeat(16), FormatId([0xAB; 16]));
+    let forms = [
+        (format!("none {}", "0".repeat(32)), StoreLabel::Nothing),
+        (format!("pending {id}"), StoreLabel::Pending(held)),
+        (format!("committed {id}"), StoreLabel::Committed(held)),
+    ];
+    for (line, kept) in forms {
+        let text = format!("kestrike-soak-label 1\n{line}\n");
+        assert_eq!(read(&text), Ok(Some(kept)), "{line}");
+    }
+    let whole = format!("kestrike-soak-label 1\ncommitted {id}\n");
+    let refused = [
+        whole.to_uppercase(),
+        whole.replace(&id, &id.to_uppercase()),
+        whole.replace(&id, &format!("+{}", &id[1..])),
+        whole.replace(&id, &id[2..]),
+        whole.replace(&id, &"0".repeat(32)),
+        whole.replace("committed", "none"),
+        whole.replace("committed", "adopted"),
+        whole.replace("committed ", "committed  "),
+        whole.replace("label 1", "label 2"),
+        whole.trim_end().to_owned(),
+        format!("{whole}\n"),
+        format!("{whole}{}", "x".repeat(64)),
+        String::new(),
+    ];
+    for text in refused {
+        let read = read(&text);
+        assert_eq!(read, Err(io::ErrorKind::InvalidData), "{text:?}");
+    }
+    drop(lock);
+    remove(&state);
+    let state = self::state("label-no-shard");
+    let lock = self::lock(&state);
+    let store = state.join(STORE_DIR);
+    DirBuilder::new().mode(0o700).create(&store).unwrap();
+    let label = store.join("label");
+    Mappings::write_private(&label, whole.as_bytes()).unwrap();
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let volume = VolumeId::new("vol-0a").unwrap();
+    let opened = open_typed(dir, owner, &volume, (Reach::Shared, true));
+    assert_eq!(
+        opened.map_err(Unopened::text).err(),
+        Some(format!(
+            "soak store: the label record names a format while shard {SHARD} is absent; {RESTORE}"
+        ))
+    );
+    assert_eq!(fs::read_to_string(&label).unwrap(), whole);
+    assert!(
+        !store.join("shard-1").exists(),
+        "the refused open made a shard record"
+    );
+    drop(lock);
+    remove(&state);
+}
