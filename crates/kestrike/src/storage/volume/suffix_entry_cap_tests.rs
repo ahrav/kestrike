@@ -743,8 +743,8 @@ struct Warm {
     /// caller's storage, whatever its pool, under a plan that names none.
     slots: Option<(usize, [usize; 2])>,
     /// The warm load misreads this many blocks from the first block of the first tenure's suffix.
-    /// `Fault::CorruptSuccess` applies to both reads of the first selected block and the single read of each later
-    /// selected block, so each command reports success with other bytes and the media keep the written bytes.
+    /// `Fault::CorruptSuccess` applies to both reads of each selected block, so each command reports success with
+    /// other bytes and the media keep the written bytes.
     misread: u32,
     /// The tenure publishes a checkpoint of its membership and runs one store step of its suffix.
     checkpoint: bool,
@@ -1459,7 +1459,7 @@ fn every_fill_a_successor_acknowledges_after_a_store_step_on_a_foreign_read_is_s
 
 /// A successor whose load misread the predecessor's one suffix block, and so restored one entry fewer than the
 /// record holds, attempts a fill of a new key: every judged key is served by the third tenure, whose fault-free
-/// load reads the block the successor missed.
+/// load ends the predecessor's suffix at its certified end.
 #[test]
 fn every_fill_a_successor_acknowledges_behind_a_misread_suffix_block_is_served_after_host_loss() {
     let cap = layout().entries as u8;
@@ -3374,6 +3374,12 @@ fn omitted_entry(kind: Omitted) -> OmittedEntry {
 }
 
 fn judge_omitted_entry(seen: &OmittedEntry) {
+    let skipped = |entries: u64| match seen.kind {
+        Omitted::Expired | Omitted::Widened { .. } => (0, entries),
+        Omitted::AbsentRow | Omitted::AbsentInsert => (entries, 0),
+    };
+    let covered = seen.covered.len() as u64;
+    let (absent, expired) = skipped(3 - covered);
     let (kept, place) = &seen.kept;
     let [second, third] = seen.readings;
     let omitted = |&(deadline_ns, lifetime_ms): &(u64, u32)| match seen.kind {
@@ -3390,10 +3396,11 @@ fn judge_omitted_entry(seen: &OmittedEntry) {
         (
             seen.second.outcome,
             seen.second.report.installed,
-            seen.second.report.omitted
+            (seen.second.report.omitted, seen.second.report.expired)
         ),
-        (MetadataOutcome::Open, 0, 3),
-        "premise: the second tenure's load opens and omits the three entries"
+        (MetadataOutcome::Open, 0, (covered + absent, expired)),
+        "the second tenure's load opens and leaves out the three entries: it counts each covered one as omitted, \
+         though its pair reads finally expired, and each other one by its pair"
     );
     let fills = seen.fills.as_ref().unwrap_or_else(|landed| {
         panic!("the landed blocks of the second tenure's suffix hold inserts alone: {landed:?}")
@@ -3438,13 +3445,14 @@ fn judge_omitted_entry(seen: &OmittedEntry) {
     }
     let ended = |tenure: &Tenure| {
         let report = &tenure.report;
-        let counts = (report.installed, report.omitted, report.slot_superseded);
+        let left_out = (report.omitted, report.expired);
+        let counts = (report.installed, left_out, report.slot_superseded);
         (tenure.outcome, report.cause, counts, tenure.lost.clone())
     };
     let Omitted::Widened { .. } = seen.kind else {
         assert_eq!(
             ended(&seen.third),
-            (MetadataOutcome::Open, None, (2, 1, 2), Vec::new()),
+            (MetadataOutcome::Open, None, (2, skipped(1), 2), Vec::new()),
             "the third tenure's load opens at the unit capacity beside the entry it omits, and serves both fills"
         );
         return;
@@ -3462,7 +3470,7 @@ fn judge_omitted_entry(seen: &OmittedEntry) {
     if over {
         assert_eq!(
             ended(&seen.third),
-            (MetadataOutcome::Open, None, (1, 0, 3), Vec::new()),
+            (MetadataOutcome::Open, None, (1, skipped(0), 3), Vec::new()),
             "the fill's insert supersedes the three entries whose units it holds ahead of any clock verdict, \
              so the third load opens under the wider reading and serves the fill"
         );
@@ -3473,7 +3481,7 @@ fn judge_omitted_entry(seen: &OmittedEntry) {
         (
             MetadataOutcome::Unloadable(crate::storage::recovery::LoadRefusal::Units),
             Some(LoadCause::Limit),
-            (0, 0, 2),
+            (0, skipped(0), 2),
             acknowledged
         ),
         "under a reading whose earliest bound lies below the kept entry's deadline the third load restores \
@@ -3482,7 +3490,7 @@ fn judge_omitted_entry(seen: &OmittedEntry) {
     let fourth = (seen.fourth.as_ref()).expect("the history runs a fourth tenure");
     assert_eq!(
         ended(fourth),
-        (MetadataOutcome::Open, None, (2, 1, 2), Vec::new()),
+        (MetadataOutcome::Open, None, (2, skipped(1), 2), Vec::new()),
         "control: a load under the second load's reading omits the entry again and serves both fills, so the \
          wider reading alone refused the third load, which changed neither the record nor the media"
     );
@@ -3645,7 +3653,7 @@ fn control_with_the_closed_suffix_read_the_eviction_applies_and_the_load_under_t
     let failed = open_tail(|| super::super::sim_tests::inline(witness));
     assert!(
         failed.contains("refuses the units past the capacity")
-            && failed.contains("left: (Open, None, (2, 0, 2), [])"),
+            && failed.contains("left: (Open, None, (2, (0, 0), 2), [])"),
         "under the replay's plant OpenTail the third load applies the eviction's REMOVE, so it opens under the wider \
          reading with both fills and omits no entry: {failed}"
     );

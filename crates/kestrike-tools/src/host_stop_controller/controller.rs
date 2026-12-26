@@ -87,8 +87,7 @@ pub struct Controller<'c, 'a, S: Seam, F: Files> {
     pub(crate) transitions: Option<BTreeMap<Text, Text>>,
     pub(crate) shown: Option<Value>,
     pub(crate) stop_failure: Option<Text>,
-    pub(crate) request_at: Option<f64>,
-    pub(crate) requested: Option<f64>,
+    pub(crate) requested: Option<(f64, f64)>,
     pub(crate) launched: Option<f64>,
     pub(crate) returned: Option<f64>,
     pub(crate) sent: bool,
@@ -115,7 +114,6 @@ impl<'c, 'a, S: Seam, F: Files> Controller<'c, 'a, S, F> {
             transitions: None,
             shown: None,
             stop_failure: None,
-            request_at: None,
             requested: None,
             launched: None,
             returned: None,
@@ -421,7 +419,7 @@ impl<'c, 'a, S: Seam, F: Files> Controller<'c, 'a, S, F> {
     /// # Panics
     ///
     /// A preflight whose package holds no baseline or run window with numeric ends.
-    pub fn ready(&mut self) -> Result<f64, Halt> {
+    pub fn ready(&mut self) -> Result<(f64, f64), Halt> {
         let (Some(preflight), Some(deadline)) = (self.preflight.as_ref(), self.deadline) else {
             return Err(Halt::order(
                 "a stop request is checked before the run's preflight",
@@ -476,7 +474,7 @@ impl<'c, 'a, S: Seam, F: Files> Controller<'c, 'a, S, F> {
                 repr_float(now)
             )));
         }
-        Ok(now)
+        Ok((now, at))
     }
 
     /// Sleeps one poll period, or less to reach `until`, a monotonic reading, or the deadline.

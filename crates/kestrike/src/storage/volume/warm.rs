@@ -138,7 +138,7 @@ use super::super::publish::{Pair, PublishError, publish_restored};
 use super::super::readiness::{Event, State};
 use super::super::record::{ValidRecordConfig, admits as reads};
 use super::super::recovery::checkpoint::{Chunk, Damage, Loaded, SlotLoad, mark as mark_units};
-use super::super::recovery::delta_replay::{SuffixReport, lsns};
+use super::super::recovery::delta_replay::{SuffixReport, lsns, replayed};
 use super::super::recovery::{LoadCause, LoadLimits, LoadRefusal, Session};
 use super::super::reserve::{RestoreRefusal, Restored};
 use super::super::tables::{Folded, Lane, PoolAccess, lane_len};
@@ -329,6 +329,18 @@ pub(super) fn certified(
         .collect()
 }
 
+pub(super) fn lowest_missed(
+    ancestry: &Ancestry,
+    cut: u64,
+    layout: &Layout,
+    report: &SuffixReport,
+) -> Option<u64> {
+    let read =
+        |lsn: &u64| replayed(ancestry.as_slice(), cut, layout).any(|range| range.contains(lsn));
+    let missed = report.unread.iter().copied().filter(read).min();
+    missed.filter(|_| report.missed > 0)
+}
+
 /// The entries a lane installs, and the pairs a destination publishes, in one tick at most.
 #[cfg(not(test))]
 pub(super) const INSTALL_RUN: usize = 1 << 20;
@@ -431,6 +443,8 @@ pub(super) struct Converted {
     late: Vec<Placed>,
     extents: Vec<Vec<u64>>,
     omitted: u64,
+    /// Entries outside the fence's coverage whose deadline is `Err(Withheld::Expired)`.
+    expired: u64,
     units: usize,
     payload: usize,
     refusal: Option<MetadataOutcome>,
@@ -453,8 +467,11 @@ thread_local! {
     /// Conversions this thread dispatches panic, for the containment tests.
     pub(super) static PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Each `spread` this thread calls returns `None` for its first share, the result of a worker the OS refused to
-    /// start, for the containment tests.
-    pub(super) static SPAWN_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// start, for the containment tests and the cases of a bring-up held on that ending.
+    pub(crate) static SPAWN_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Each `Volume::mark` this thread calls folds its shares as collided, the result of two restored keys of one
+    /// destination that share a fingerprint, for the cases of a bring-up held on that ending.
+    pub(crate) static COLLIDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A planted defect for a negative control: each `spread` this thread calls drops a share's caught panic payload
     /// bare, outside any unwind boundary.
     pub(super) static BARE_PAYLOAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -496,6 +513,7 @@ pub(super) fn convert(job: Convert) -> Converted {
         late: Vec::new(),
         extents: vec![Vec::new(); split.lanes],
         omitted: 0,
+        expired: 0,
         units: 0,
         payload: 0,
         refusal: None,
@@ -533,12 +551,16 @@ pub(super) fn convert(job: Convert) -> Converted {
                 true => Ok(u32::MAX - 1),
                 false => deadline,
             };
-            if deadline == Err(Withheld::Expired)
-                || job
-                    .coverage
-                    .excludes(&named.key, CacheVersion(named.version))
+            // A fence exclusion takes precedence over deadline expiry in the omission count.
+            if job
+                .coverage
+                .excludes(&named.key, CacheVersion(named.version))
             {
                 out.omitted += 1;
+                continue;
+            }
+            if deadline == Err(Withheld::Expired) {
+                out.expired += 1;
                 continue;
             }
             if AllocationId::of_record_tag(named.allocation).incarnation() == 0 {
@@ -1164,6 +1186,7 @@ pub(super) struct Warm {
     units: usize,
     payload: usize,
     omitted: u64,
+    expired: u64,
     /// Each lane's install merge, each destination's pairs grouped for its publication at the marks and the pairs it
     /// published, the first publication group of each enabled shard with the group count, and the publication ticks
     /// taken.
@@ -1343,6 +1366,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             units: 0,
             payload: 0,
             omitted: 0,
+            expired: 0,
             merges: vec![
                 Merge {
                     taken: vec![0; runs],
@@ -1498,6 +1522,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return self.end(MetadataOutcome::MetadataFailed);
         };
         let certified = certified(&source.ancestry, source.cut, &source.layout, &load.suffix);
+        let missed = lowest_missed(&source.ancestry, source.cut, &source.layout, &load.suffix);
+        self.recovery.warm_missed(missed);
         self.stage_warm(load, source.coverage, certified);
     }
 
@@ -1700,10 +1726,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             warm.payload + converted.payload,
         );
         warm.omitted += converted.omitted;
+        warm.expired += converted.expired;
         warm.converted.push(converted);
         if warm.queued.is_empty() && warm.converting == 0 {
             warm.stage = Stage::Mark;
-            self.recovery.warm_converted(warm.omitted);
+            self.recovery.warm_converted(warm.omitted, warm.expired);
         }
     }
 
@@ -1762,6 +1789,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             marks.push(marked);
         }
+        #[cfg(test)]
+        let collided = collided || COLLIDED.with(std::cell::Cell::get);
         if collided {
             return self.end(MetadataOutcome::Collided);
         }

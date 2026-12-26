@@ -3,6 +3,7 @@
 //! resolve outside it.
 
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::plane::string;
@@ -16,6 +17,9 @@ const THROUGH: &str = " is named by a path that leads through an entry of the ev
                        where the judge admits no entry outside its layout; name it by a path \
                        that stays outside, and remove that entry where the judge's layout does \
                        not hold it";
+const WORKING: &str = " is named by a relative path, and the working directory lies below the \
+                       evidence directory; name it by an absolute path, or run the command from \
+                       a directory outside the evidence directory";
 
 pub(crate) fn refused_with_no_call(case: &mut Case, starts: &str, ends: &str) {
     case.write_operator();
@@ -242,16 +246,91 @@ fn a_snapshot_path_longer_than_the_system_opens_is_refused_with_no_call() {
     );
 }
 
+fn written_in(directory: &Path, bytes: usize) -> String {
+    let name = directory.to_str().expect("a case's path is UTF-8");
+    let filler = bytes - name.len();
+    let steps = "./".repeat(filler / 2) + &"/".repeat(filler % 2);
+    let long = format!("/{steps}{}", &name[1..]);
+    assert_eq!(long.len(), bytes);
+    long
+}
+
+fn nested_to(top: &Path, bytes: usize) -> PathBuf {
+    let mut path = top.to_path_buf();
+    fs::create_dir(&path).expect("the top directory is made");
+    loop {
+        let left = bytes - path.as_os_str().len();
+        if left == 0 {
+            return path;
+        }
+        let name = if left == 202 {
+            100
+        } else {
+            (left - 1).min(200)
+        };
+        path.push("d".repeat(name));
+        fs::create_dir(&path).expect("the directory is made");
+    }
+}
+
+fn hops_to(from: &Path, deep: &Path) -> Option<PathBuf> {
+    let (mut at, mut short) = (from.to_path_buf(), from.to_path_buf());
+    while at != deep {
+        let mut hop = PathBuf::new();
+        for name in deep.strip_prefix(&at).expect("a directory below").iter() {
+            if hop.as_os_str().len() + name.len() >= 1000 {
+                break;
+            }
+            hop.push(name);
+        }
+        if !linked(&hop, &at.join("hop")) {
+            return None;
+        }
+        at.push(&hop);
+        short.push("hop");
+    }
+    Some(short)
+}
+
+#[test]
+fn an_operator_file_behind_a_link_whose_lookup_fails_for_its_length_is_refused_with_no_call() {
+    let mut case = Case::new("operator-long-link");
+    let deep = nested_to(&case.scratch.0.join("deep"), 4094);
+    let Some(short) = hops_to(&case.scratch.0, &deep) else {
+        return;
+    };
+    let kept = case.evidence.join("kept");
+    fs::create_dir(&kept).expect("the entry is made");
+    assert!(linked(&kept, &short.join("in")));
+    let error = fs::symlink_metadata(deep.join("in")).expect_err("a path of 4097 bytes");
+    assert_eq!(
+        error.raw_os_error(),
+        Some(libc::ENAMETOOLONG),
+        "premise: the lookup of the link by its resolved path fails for its length"
+    );
+    let snapshot = case.scratch.0.join("snapshot");
+    snapshot_at(&mut case, &snapshot);
+    let named = short.join("in/operator.json");
+    case.operator_at = Some(named.clone());
+    case.write_operator();
+    let entry = |path: &Path| {
+        let status = fs::metadata(path).expect("the system opens the path");
+        (status.dev(), status.ino())
+    };
+    assert_eq!(
+        entry(&named),
+        entry(&kept.join("operator.json")),
+        "premise: the system opens a file inside the evidence directory"
+    );
+    refused_with_no_call(&mut case, "the operator file cannot be resolved: ", "");
+}
+
 #[test]
 fn an_evidence_directory_written_in_more_bytes_than_the_system_opens_restores() {
     let mut case = Case::new("evidence-long");
     let (path, review) = case.aborted_run();
     super::restoring::write_json(&path, &review);
-    let name = case.evidence.to_str().expect("a case's path is UTF-8");
-    let filler = 4096 - name.len();
-    let steps = "./".repeat(filler / 2) + &"/".repeat(filler % 2);
-    let long = format!("/{steps}{}", &name[1..]);
-    assert_eq!(long.len(), 4096);
+    let long = written_in(&case.evidence, 4096);
     assert_eq!(
         case.restore_at(Path::new(&long), Some(&path)),
         0,
@@ -259,6 +338,22 @@ fn an_evidence_directory_written_in_more_bytes_than_the_system_opens_restores() 
         case.output()
     );
     assert!(case.marks().contains_key("restoration"));
+}
+
+#[test]
+fn a_sealed_evidence_directory_written_in_more_bytes_than_the_system_opens_restores() {
+    let (mut case, root) = super::sealed_marks::sealed_abort("evidence-long-sealed");
+    let path = case.scratch.0.join("reviewed.json");
+    super::restoring::write_json(&path, &case.review());
+    let long = written_in(&root, 4096);
+    assert_eq!(
+        case.restore_at(Path::new(&long), Some(&path)),
+        0,
+        "{}",
+        case.output()
+    );
+    let marks = super::sealing::marks_in(&root);
+    assert!(marks.contains(&"restoration.json".to_owned()), "{marks:?}");
 }
 
 const BELOW: &str = "outside::a_relative_input_named_from_a_working_directory_below_the_evidence_directory_is_refused";
@@ -283,21 +378,36 @@ fn a_relative_input_named_from_a_working_directory_below_the_evidence_directory_
     let snapshot = case.scratch.0.join("snapshot");
     snapshot_at(&mut case, &snapshot);
     case.operator_at = Some(PathBuf::from("../../operator.json"));
-    refused_with_no_call(&mut case, "the operator file", THROUGH);
+    refused_with_no_call(&mut case, "the operator file", WORKING);
     assert!(case.scratch.0.join("operator.json").is_file());
 
     let mut case = Case::new("package-below");
     below(&case);
     case.package = PathBuf::from("../../package.json");
     assert!(case.scratch.0.join("package.json").is_file());
-    refused_with_no_call(&mut case, "the package", THROUGH);
+    refused_with_no_call(&mut case, "the package", WORKING);
+
+    let mut case = Case::new("copy-below");
+    below(&case);
+    case.package = PathBuf::from("../package.json");
+    refused_with_no_call(&mut case, "the package", WORKING);
+    case.package = case.evidence.join(COPY);
+    assert_eq!(case.run(), 0, "{}", case.output());
+
+    let mut case = Case::new("inside-below");
+    below(&case);
+    let snapshot = case.scratch.0.join("snapshot");
+    snapshot_at(&mut case, &snapshot);
+    case.operator_at = Some(PathBuf::from("operator.json"));
+    refused_with_no_call(&mut case, "the operator file", INSIDE);
+    assert!(case.evidence.join("kept/operator.json").is_file());
 
     let mut case = Case::new("record-below");
     let (path, review) = case.aborted_run();
     super::restoring::write_json(&path, &review);
     let kept = below(&case);
     let named = Path::new("../../reviewed.json");
-    case.assert_restore_refused(Some(named), &format!("the reviewed record{THROUGH}"));
+    case.assert_restore_refused(Some(named), &format!("the reviewed record{WORKING}"));
     std::env::set_current_dir(&case.evidence).expect("the working directory is the evidence");
     fs::remove_dir(&kept).expect("the entry is removed");
     let named = Path::new("../reviewed.json");

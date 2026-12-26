@@ -9,8 +9,19 @@
 //! removal's durable block at or above the certified end is damaged at rest after the removed entry's slot
 //! returned, a second history shows the load taking that block for the unflushed tail: it is the last block the
 //! tenure wrote and it fails its header check or its chunk checksum, so no block of the suffix that passes those
-//! checks follows it. That load restores the entry, and a read of the entry's key delivers nothing that is not the
-//! entry's own published bytes, also where a fill of another key took its unit.
+//! checks follows it. Where the removal was an eviction or a replacement, that load restores the entry, and a read of
+//! the entry's key delivers nothing that is not the entry's own published bytes, also where a fill of another key took
+//! its unit. Where it was an INVALIDATE whose coverage page is committed, the load omits the entry by the successor's
+//! fenced coverage, and no read behind the load returns a byte of the invalidated version. In `suffix_failed_tail_tests`,
+//! `a_failed_last_suffix_block_revives_no_invalidated_key_and_restores_an_evicted_or_replaced_entry` holds the key's
+//! miss and that omission over a suffix whose records it builds itself. In `net::takeover_history_tests::failed_tail`,
+//! `no_tenure_behind_a_failed_last_block_serves_a_version_its_acknowledged_invalidate_covers` holds both behind an
+//! INVALIDATE that an owner acknowledged, with the blocks of a fill and a replacement failing beside the REMOVE's. Here
+//! the REMOVE that `Storage::invalidate` records stands alone in the block at the cut, the entry's unit returned ahead
+//! of the damage, and each root draws the damaged sectors and the certified end. A third history lands a tenure's
+//! block behind its successor's warm load, with the bytes of the write the device held through the tenure's loss:
+//! the successor refills and evicts the block's key in its own suffix, and the next warm load applies no insert of
+//! the late block.
 
 use super::super::super::checkpoint::tests::{open_loaded, open_suffix, suffix_step};
 use super::super::super::checkpoint::{
@@ -44,8 +55,8 @@ use super::super::bootstrap_tests::submitted;
 use super::super::checkpoint::{UnitDone, UnitRefused};
 use super::super::metadata::{JOURNAL, Target};
 use super::sim_tests::{
-    PREFIX, SUFFIX_LIMITS, cold, cold_under, layout, load, predecessor_session, shard_store_with,
-    storage, takeover, tenure,
+    PREFIX, SUFFIX_LIMITS, acknowledged_invalidation, cold, cold_under, layout, load,
+    predecessor_session, shard_store_with, storage, takeover, tenure,
 };
 use super::tests::{live, read_or_miss, tick, units};
 use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
@@ -830,6 +841,25 @@ enum Removal {
     ReplacedRefilled,
     /// A second publication of the entry's key replaces it, and no fill follows.
     Replaced,
+    /// An INVALIDATE whose coverage page is committed removes the entry, and no fill follows. It is two acts:
+    /// `Storage::invalidate`, which records the REMOVE, then the commit of the key's interval to its coverage page,
+    /// which a helper makes under the tenure's session with no owner driven.
+    Invalidated,
+    /// The INVALIDATE's control: `Storage::invalidate` removes the entry, no coverage write of the key is committed,
+    /// and no fill follows.
+    InvalidatedUncovered,
+}
+
+impl Removal {
+    /// Whether the refill follows the removal.
+    fn refilled(self) -> bool {
+        matches!(self, Self::EvictedRefilled | Self::ReplacedRefilled)
+    }
+
+    /// Whether the storage call of an INVALIDATE removes the entry.
+    fn invalidates(self) -> bool {
+        matches!(self, Self::Invalidated | Self::InvalidatedUncovered)
+    }
 }
 
 /// What the damaged-removal history does to the medium between its two tenures.
@@ -839,7 +869,7 @@ enum AtRest {
     Damaged,
     /// The medium stays as the first tenure left it: the sibling.
     Intact,
-    /// The control: the removal's block is damaged, and the entry's unit is written again with a record of the
+    /// The planted control: the removal's block is damaged, and the entry's unit is written again with a record of the
     /// entry's own identity that carries the refill's published bytes.
     Planted,
 }
@@ -914,6 +944,13 @@ impl RemovalDraw {
     fn bystanders(&self) -> impl Iterator<Item = u8> + '_ {
         self.before.iter().chain(&self.after).copied()
     }
+
+    /// What the lookups of the bystanders' keys give where every bystander serves its own published bytes.
+    fn bystanders_served(&self) -> Vec<Looked> {
+        self.bystanders()
+            .map(|n| Ok((ReadStatus::Complete, bytes(&key(n), &self.body(n)))))
+            .collect()
+    }
 }
 
 /// What the successor of one damaged-removal history showed.
@@ -923,10 +960,11 @@ struct RemovalSeen {
     at_rest: AtRest,
     draw: RemovalDraw,
     /// How the warm load ended, its suffixes whose first hole is damage, its suffixes whose first hole ends the
-    /// unflushed tail, and the entries it installed.
+    /// unflushed tail, the entries its conversion omitted, and the entries it installed.
     outcome: MetadataOutcome,
     damage: u32,
     tails: u32,
+    omitted: u64,
     installed: u64,
     /// The LSN of the removal's block, and the certified ends the load raised, as `Volume::certified` gave them:
     /// for each suffix it raised, the pair of the suffix's session and the LSN to which the load read that suffix
@@ -946,14 +984,17 @@ struct RemovalSeen {
 /// suffix's first hole is its unflushed tail when it lies at or above the certified end, in a block that failed
 /// its identity or crc check and that no block of the suffix passing those two checks follows. The history shows
 /// what the two give together once the block of a durable removal is lost at rest after the removed entry's unit
-/// went to another key: the load restores the entry, and a read of its key is a miss or the entry's own published
-/// bytes.
+/// returned: behind an eviction or a replacement the load restores the entry, and a read of its key is a miss or the
+/// entry's own published bytes. Behind an INVALIDATE whose coverage page is committed, that page is the one exclusion
+/// left, and the successor fences it ahead of its load: the load omits the entry, and no read returns a byte of the
+/// invalidated version.
 ///
 /// 1. A tenure over an open suffix publishes the bystanders and the entry, then publishes one capture pass through
 ///    the store double, whose record names from then on that pass's checkpoint, its cut and the tenure's suffix
 ///    with the certified end the harness gave it, which the root draws from 0 to `r`.
 /// 2. The entry is removed as `removal` says. The log's head `r` is read first, so the removal's record lands in
-///    block `r`.
+///    block `r`. Behind the storage call of an INVALIDATE the key's interval `[0, 0]` is committed to its coverage page
+///    in the store double, and [`Removal::InvalidatedUncovered`] leaves that write out.
 /// 3. The tenure ticks until the durable prefix passes `r`.
 /// 4. The volume ticks the drawn times, and one service drain runs and then the drawn further ones, which returns
 ///    the entry's unit. A drain is one call of the fill-table service, then eight rounds of one
@@ -973,7 +1014,9 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
     use super::super::super::evict::Commit;
     use super::super::super::evict_tests::generous;
     use super::super::super::layout::SECTOR;
+    use super::super::super::page_coverage::{Interval, decode_entries, page_of};
     use super::super::super::recovery::delta::{Block, Identity, verifies};
+    use super::super::super::store_tests::page;
     use super::super::super::volume_fixture::{device_byte, extent, identity_bytes};
     // A panic inside the history, of a premise or of a helper, names the run it came from.
     struct Run<'a>(Removal, AtRest, &'a RemovalDraw);
@@ -989,8 +1032,8 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
     }
     let _run = Run(removal, at_rest, draw);
     assert!(
-        at_rest != AtRest::Planted || removal != Removal::Replaced,
-        "premise (step 6): the control plants its record behind a refilled removal"
+        at_rest != AtRest::Planted || removal.refilled(),
+        "premise (step 6): the planted control writes its record behind a refilled removal"
     );
     let storage = storage(1);
     let buffers = arena_with(4, 9);
@@ -1071,6 +1114,17 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
         "premise (step 2): each object published ahead of the removal took one block of the suffix, so the \
          certified ends a root draws reach r"
     );
+    // The key's coverage page as the store double holds it: its fence, whether it is saturated and its entries.
+    let covered = || {
+        let pages = restart_tests::shard_now(&records).pages;
+        let held = page(&records, page_of(&entry, pages));
+        (held.fence, held.saturated, decode_entries(&held.entries))
+    };
+    let zero = Interval::new(CacheVersion(0), CacheVersion(0)).unwrap();
+    let committed = match removal {
+        Removal::Invalidated => vec![(entry, zero)],
+        _ => Vec::new(),
+    };
     match removal {
         Removal::EvictedRefilled => {
             // Leases keep the bystanders resident, so the hand's victim is the entry.
@@ -1096,6 +1150,27 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
             let replaced = publish(&storage, &mut dev, &entry, &draw.replacement());
             drop(replaced.expect("premise (step 2): the entry's second publication publishes"));
         }
+        Removal::Invalidated | Removal::InvalidatedUncovered => {
+            let ended = storage.invalidate(&entry, 4, &mut WorkBudget::new(1 << 20));
+            assert_eq!(
+                ended.unwrap().removed.map(|(gone, _)| gone),
+                Some(id),
+                "premise (step 2): the storage call of the INVALIDATE takes the entry"
+            );
+            if removal == Removal::Invalidated {
+                acknowledged_invalidation(&records, entry);
+            }
+            assert_eq!(
+                covered(),
+                (
+                    if committed.is_empty() { 0 } else { session },
+                    false,
+                    Some(committed.clone())
+                ),
+                "premise (step 2): the key's coverage page holds the interval [0, 0] of the key alone under the \
+                 tenure's fence, and where no coverage write is committed it is the empty page of the store's start"
+            );
+        }
     }
 
     // Step 3.
@@ -1104,6 +1179,10 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
     let evicted = removal == Removal::EvictedRefilled;
     let recorded = holds(&media.borrow(), r)
         && match &block_records(&dev.control, r)[..] {
+            held if removal.invalidates() => {
+                let cause = Cause::Invalidate;
+                held == [Record::Remove { identity, cause }]
+            }
             [Record::Remove { identity: gone, .. }] => evicted && *gone == identity,
             [Record::Replace { old, .. }] => !evicted && *old == identity,
             _ => false,
@@ -1111,7 +1190,8 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
     assert!(
         prefix > r && recorded,
         "premise (step 3): the durable prefix is past r and block r on the medium holds the removal's record \
-         alone, the entry's REMOVE or its REPLACE: prefix {prefix}, r {r}"
+         alone, the entry's REMOVE, with the cause Invalidate behind an INVALIDATE, or its REPLACE: prefix \
+         {prefix}, r {r}"
     );
     let stored = restart_tests::shard_now(&records);
     assert!(
@@ -1150,7 +1230,7 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
     // Step 5. The fill's payload write ends before its publication appends the INSERT, and nothing ticks the
     // volume behind the publication, so the INSERT stays in the log's open block.
     let refill = key(draw.refill);
-    if removal != Removal::Replaced {
+    if removal.refilled() {
         let next = storage.pool().capture_lock().unwrap().suffix.next_seq();
         let refilled = publish(&storage, &mut dev, &refill, &draw.body(draw.refill))
             .expect("premise (step 5): the refill publishes");
@@ -1221,6 +1301,14 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
         &media,
         (c_host(), &mut card, &stored_c()),
         |storage, volume, control| {
+            if removal.invalidates() {
+                let (fence, saturated, held) = covered();
+                assert!(
+                    fence > session && !saturated && held.as_ref() == Some(&committed),
+                    "premise (step 6): ahead of the load the successor fenced the key's coverage page and kept what \
+                     step 2 left on it: fence {fence}, saturated {saturated}, {held:?}"
+                );
+            }
             load(volume, control);
             let warm = volume.recovery_report().warm;
             let mut seen = RemovalSeen {
@@ -1230,6 +1318,7 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
                 outcome: volume.metadata_outcome(),
                 damage: warm.suffix_damage,
                 tails: warm.suffix_tails,
+                omitted: warm.omitted,
                 installed: warm.installed,
                 r,
                 raised: None,
@@ -1257,10 +1346,11 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
 }
 
 /// Judges one damaged-removal history from what its successor showed: the load, then the read of the entry's key,
-/// whose byte assertion stands ahead of the exact reading of each case, then the bystanders and the count.
+/// whose byte assertion stands ahead of the exact reading of each case, then the bystanders, the count of omitted
+/// entries behind an INVALIDATE and the count of installed ones.
 fn judge_removal(seen: &RemovalSeen) {
     use AtRest::{Damaged, Intact, Planted};
-    use Removal::{EvictedRefilled, Replaced, ReplacedRefilled};
+    use Removal::{EvictedRefilled, Invalidated, InvalidatedUncovered, Replaced, ReplacedRefilled};
     let draw = &seen.draw;
     let intact = seen.at_rest == Intact;
     // The load read the suffix whole to its first hole and raises the certified end to it, for the tenure's suffix
@@ -1284,6 +1374,12 @@ fn judge_removal(seen: &RemovalSeen) {
         Some(Ok((_, delivered))) => &delivered[..],
         _ => &[],
     };
+    // An invalidated version's own bytes are the ones a read may not return, so an INVALIDATE has an assertion of its
+    // own ahead of the one that accepts them.
+    assert!(
+        !seen.removal.invalidates() || delivered.is_empty(),
+        "no read behind the load returns a byte of the invalidated version: {seen:?}"
+    );
     assert!(
         intact || own.starts_with(delivered),
         "a read of the removed key is a miss or the entry's own published bytes: {seen:?}"
@@ -1302,33 +1398,42 @@ fn judge_removal(seen: &RemovalSeen) {
         // the entry reads its own record, and where the refill took it the read's header check refuses the key.
         (Damaged | Planted, Replaced) => (complete(own), 1),
         (Damaged | Planted, EvictedRefilled | ReplacedRefilled) => (refused, 1),
+        // The intact block's tombstone excludes an invalidated entry too, and behind the damage the successor's fenced
+        // coverage does. The damaged run of `InvalidatedUncovered` has neither exclusion and fails the INVALIDATE's
+        // assertion above.
+        (_, Invalidated | InvalidatedUncovered) => (Some(Err(LookupError::Missing)), 0),
     };
     assert_eq!(
         seen.removed, removed,
-        "behind the damage the lookup of the removed key finds the restored entry, whose read ends in the \
-         header's key refusal with no byte over the refill and completes with the entry's own bytes where \
-         nothing took its unit; behind the intact block an evicted key misses and a replaced key serves its \
-         second publication: {seen:?}"
+        "behind the damage the lookup of an evicted or a replaced key finds the restored entry, whose read ends \
+         in the header's key refusal with no byte over the refill and completes with the entry's own bytes \
+         where nothing took its unit; behind the intact block an evicted key misses and a replaced key serves \
+         its second publication; an invalidated key misses behind either: {seen:?}"
     );
-    let bystanders: Vec<Looked> = (draw.bystanders())
-        .map(|n| Ok((ReadStatus::Complete, bytes(&key(n), &draw.body(n)))))
-        .collect();
+    let bystanders = draw.bystanders_served();
     assert_eq!(
         seen.bystanders, bystanders,
         "every bystander serves its own published bytes: {seen:?}"
+    );
+    // The replay's REMOVE takes an entry out ahead of the load's conversion, which then has nothing to omit.
+    assert!(
+        !seen.removal.invalidates() || seen.omitted == u64::from(!intact),
+        "behind an INVALIDATE the load omits the one entry where its block is damaged and none where the block is \
+         whole: {seen:?}"
     );
     // The count states what this load keeps. It passes no judgment on whether a recovery should keep a restored
     // entry.
     assert_eq!(
         seen.installed,
         bystanders.len() as u64 + beside,
-        "the load installs every bystander and {beside} further: behind the damage the one entry whose \
-         tombstone the damaged block held, with a replacement's new entry lost in that block, and behind the \
-         intact block a replaced key's second publication and nothing of an evicted key: {seen:?}"
+        "the load installs every bystander and {beside} further: behind the damage the one evicted or replaced \
+         entry whose tombstone the damaged block held, with a replacement's new entry lost in that block, and \
+         behind the intact block a replaced key's second publication and nothing of an evicted key; nothing of \
+         an invalidated key behind either: {seen:?}"
     );
 }
 
-/// The removals of the damaged-removal history.
+/// The removals of the damaged-removal history that [`removals_hold`] runs: the eviction and the replacements.
 const REMOVALS: [Removal; 3] = [
     Removal::EvictedRefilled,
     Removal::ReplacedRefilled,
@@ -1372,7 +1477,7 @@ fn removals_hold(at_rest: AtRest, roots: impl IntoIterator<Item = u64>) {
 /// header check or its chunk checksum. The root draws the store record's certified end from 0 to the block's LSN,
 /// so the block lies above the certified blocks in every run and is the first block at the certified end in some.
 /// Under each of 500 roots the successor's load ends open and takes the block for the unflushed tail with no
-/// suffix damage, so the tombstone is lost and the load restores the entry. A read of the entry's key then
+/// suffix damage, so the tombstone is lost and the load restores the evicted or replaced entry. A read of its key
 /// delivers nothing that is not the entry's own published bytes: over the refill's record it ends in the header's
 /// key refusal with no byte, and where nothing took the unit it completes with the entry's bytes. Every bystander
 /// serves its own bytes. The load installs the bystanders and that one restored entry, and a replacement's new
@@ -1420,6 +1525,47 @@ fn the_damaged_remove_block_history_and_its_sibling_hold_under_their_pinned_root
     removals_hold(AtRest::Intact, REMOVAL_ROOTS);
 }
 
+/// Runs the damaged-removal history of [`Removal::Invalidated`] under each of `roots` with the medium changed as
+/// `at_rest` says, and judges every run. The first run that fails ends the test, and its panic prints the run's root.
+/// No fill takes the entry's unit, so the slot's return and the drawn ticks and service drains are premises of the
+/// history and change nothing that the successor reads.
+fn invalidations_hold(at_rest: AtRest, roots: impl IntoIterator<Item = u64>) {
+    for root in roots {
+        judge_removal(&damaged_removal(
+            Removal::Invalidated,
+            at_rest,
+            &RemovalDraw::of(root),
+        ));
+    }
+}
+
+/// The durable REMOVE block of an INVALIDATE whose coverage page is committed, at or above the certified end, is
+/// damaged at rest after the invalidated entry's slot returned. Under each of 500 roots the successor's load ends open
+/// and takes the block for the unflushed tail with no suffix damage, so the replay excludes nothing, and the committed
+/// page, which the successor fenced, makes the load omit the entry. The key misses, so no read behind the load returns
+/// a byte of the invalidated version, and the load installs the bystanders alone, each of which serves its own bytes.
+#[test]
+fn a_durable_invalidate_block_damaged_above_the_certified_end_is_read_as_the_tail_and_no_read_returns_the_invalidated_version()
+ {
+    invalidations_hold(AtRest::Damaged, 0..REMOVAL_SWEEP_ROOTS);
+}
+
+/// The sibling: the same steps under the same roots with the INVALIDATE's block left as the tenure wrote it. The
+/// replay applies the block's REMOVE and takes the entry out ahead of the load's conversion, so the key misses and the
+/// load omits nothing.
+#[test]
+fn a_durable_invalidate_block_left_whole_excludes_its_entry_ahead_of_the_loads_conversion() {
+    invalidations_hold(AtRest::Intact, 0..REMOVAL_SWEEP_ROOTS);
+}
+
+/// The INVALIDATE's history and its sibling under the three pinned roots, whose shapes the seeded test of the
+/// eviction and the replacements holds.
+#[test]
+fn the_damaged_invalidate_block_history_and_its_sibling_hold_under_the_pinned_roots() {
+    invalidations_hold(AtRest::Damaged, REMOVAL_ROOTS);
+    invalidations_hold(AtRest::Intact, REMOVAL_ROOTS);
+}
+
 /// Planted defect: behind the damage the entry's unit holds a record of the entry's own identity that carries the
 /// refill's published bytes, which is what a read would deliver if its identity check admitted the refill's
 /// record. The history's premises and the load's judgment pass, the read's header check admits the planted record
@@ -1437,6 +1583,58 @@ fn negative_control_a_record_of_the_removed_identity_that_carries_the_refills_by
         "premise: the read of the planted record completes with the refill's published bytes: {seen:?}"
     );
     judge_removal(&seen);
+}
+
+/// The control of the INVALIDATE's history: the same steps and the same damage with no coverage write of the key
+/// committed, so neither exclusion stands. The load ends open, omits nothing and restores the entry, whose read
+/// completes with the invalidated version's bytes, and the judgment refuses that read.
+#[test]
+#[should_panic(expected = "no read behind the load returns a byte of the invalidated version")]
+fn negative_control_an_invalidation_with_no_committed_coverage_write_serves_the_invalidated_version()
+ {
+    let draw = RemovalDraw::of(REMOVAL_ROOTS[2]);
+    let seen = damaged_removal(Removal::InvalidatedUncovered, AtRest::Damaged, &draw);
+    let invalidated = bytes(&key(draw.entry), &draw.body(draw.entry));
+    let bystanders = draw.bystanders_served();
+    assert_eq!(
+        (seen.outcome, seen.omitted, seen.installed),
+        (MetadataOutcome::Open, 0, bystanders.len() as u64 + 1),
+        "premise: the load ends open, omits no entry and installs one entry beyond the bystanders: {seen:?}"
+    );
+    assert_eq!(
+        (&seen.removed, &seen.bystanders),
+        (&Some(Ok((ReadStatus::Complete, invalidated))), &bystanders),
+        "premise: the read of the entry's key completes with the invalidated version's published bytes, and every \
+         bystander serves its own: {seen:?}"
+    );
+    judge_removal(&seen);
+}
+
+/// The INVALIDATE's judgment holds the count of omitted entries to its arm, and that count is what tells the two
+/// exclusions apart: behind the damage the successor's fenced coverage omits the entry at the load's conversion, and
+/// with the block whole the replay's REMOVE takes it out ahead of the conversion, which then omits nothing. The key
+/// misses and the load installs the bystanders alone behind either. Under one pinned root the damaged run and the run
+/// with the block whole each pass the judgment, and each with the other's count in the place of its own fails it by
+/// the count's assertion.
+#[test]
+fn the_judgment_of_the_damaged_invalidate_block_history_rejects_the_omitted_count_of_the_other_arm()
+{
+    let draw = RemovalDraw::of(REMOVAL_ROOTS[2]);
+    for at_rest in [AtRest::Damaged, AtRest::Intact] {
+        let mut seen = damaged_removal(Removal::Invalidated, at_rest, &draw);
+        judge_removal(&seen);
+        seen.omitted = 1 - seen.omitted;
+        let rejected = std::panic::catch_unwind(|| judge_removal(&seen))
+            .err()
+            .and_then(|panic| panic.downcast::<String>().ok())
+            .is_some_and(|words| {
+                words.contains("behind an INVALIDATE the load omits the one entry")
+            });
+        assert!(
+            rejected,
+            "the judgment rejects the other arm's count of omitted entries by the count's assertion: {seen:?}"
+        );
+    }
 }
 
 /// The load's judgment holds the certified ends the load raised as the whole list. Under the pinned root whose
@@ -2397,6 +2595,435 @@ fn negative_control_a_record_of_another_key_on_the_returned_extent_fails_the_suc
          bystander reads its own bytes: {seen:?}"
     );
     judge_closed_return(&seen);
+}
+
+/// The key the late-landing history's first tenure fills through its suffix, in the block that lands late.
+const LATE: u8 = 4;
+/// The member of the first tenure's checkpoint whose replacement that block holds beside the fill.
+const REPLACED: u8 = 5;
+/// The body of the replacement, and the body of the successor's refill of [`LATE`].
+const REPLACEMENT: [u8; 40] = [0x55; 40];
+const REFILL: [u8; 40] = [0x77; 40];
+
+/// Where the first tenure of the late-landing history held one of the two entries of its late block, and what the
+/// third tenure holds there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LatePlace {
+    /// The entry's slot and the units of its extent in the first tenure's pool.
+    slot: usize,
+    units: u64,
+    /// Whether the third tenure's pool reads that slot resident, and the units of that extent its allocator's
+    /// bitmap holds free.
+    resident: bool,
+    free: u64,
+}
+
+/// What the third tenure of one late-landing history showed, in plain values that the tests judge once the
+/// fixtures are gone.
+#[derive(Debug)]
+struct LateLanding {
+    /// How the third tenure's warm load ended.
+    outcome: MetadataOutcome,
+    /// What its lookups of the late key, of the replaced member and of the bystander gave, `None` when the load
+    /// did not end open.
+    late: Option<Looked>,
+    replaced: Option<Looked>,
+    bystander: Option<Looked>,
+    /// The places of the late block's INSERT and of its REPLACE's new entry, `None` when the load did not end
+    /// open.
+    insert: Option<LatePlace>,
+    replacement: Option<LatePlace>,
+}
+
+/// The late-landing history: a block that a tenure wrote reaches the media after its successor's warm load. Its
+/// property is CLOSED-TAIL of `storage::recovery::delta_replay`, as far as it concerns an insert: once a later
+/// suffix of another session follows a suffix, no later load applies an INSERT, or the inserting half of a
+/// REPLACE, of a block of that suffix at or above its certified end, whenever the block reached the media.
+///
+/// 1. A tenure over an open suffix publishes the bystander and the member, and a checkpoint of both through the
+///    store double, whose record then names that checkpoint, its cut and the tenure's suffix.
+/// 2. The tenure publishes the late key and a replacement of the member. Both are acknowledged and served. Their
+///    INSERT and REPLACE seal as one block, and the write of that block is held at the device.
+/// 3. The tenure is lost: its device is dropped with no quiesce, and the held write has moved no byte.
+/// 4. The standby takes the volume over and loads warm. The block's unit holds no block, so the load takes it for
+///    the tail and installs neither record. The successor certifies the first tenure's suffix at that block,
+///    records its own suffix and opens its log.
+/// 5. The late key misses. The successor fills it again, on units that neither entry of the late block held, and
+///    evicts that refill. Its INSERT and its REMOVE land in the successor's own suffix.
+/// 6. With `lands`, the bytes of the held write are copied onto the block's unit of the shared media. The simulated
+///    device lands no held write behind the next attach, so the history scripts the late landing by hand.
+/// 7. The successor is lost. It published no checkpoint.
+/// 8. A fresh host takes the volume over and loads warm.
+/// 9. The third tenure looks the late key, the member and the bystander up, and reads the slots and the units the
+///    first tenure's two late entries held.
+///
+/// Steps 1 to 7 are premises, which the history asserts as it runs: they read the same with and without a
+/// replay that applies the late block. The returned value is what step 9 read.
+fn late_landing(lands: bool) -> LateLanding {
+    use super::super::super::boundary_tests::free_runs;
+    use super::super::super::evict::Commit;
+    use super::super::super::evict_tests::generous;
+    use super::super::super::publication_tests::{DEADLINE, filled, reserved};
+    use super::super::super::publish_tests::{TRIES, budget};
+    use super::super::super::recovery::delta::identity_of;
+    use super::super::super::store::Key;
+    use super::sim_tests::{fill_beside, range_records};
+    use crate::failover::takeover::tests::{d_host, designate_fresh_host};
+    /// The slot of `id` in `storage`'s pool, and the first unit and the units of that slot's extent.
+    fn place(storage: &Storage<TestPlatform>, id: AllocationId) -> (usize, u64, u64) {
+        let locator = storage.live_pool().unwrap().records()[id.slot_index()].locator();
+        let units = u64::from(locator.len_units());
+        (id.slot_index(), locator.start_unit(), units)
+    }
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    let media = dev.control.shared_media();
+    let session = predecessor_session().get();
+    let own = Suffix {
+        session,
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let records = shard_store_with(named(), false, 4, (0, &[own]));
+    let first = |n: u8| bytes(&key(n), &[n; 40]);
+
+    // Step 1. The store double's record first names `named()`, which no tenure of this fixture wrote, so the
+    // tenure publishes a pass of its own and each later load reads a checkpoint whose units are on the media.
+    for n in [BYSTANDER, REPLACED] {
+        drop(publish(&storage, &mut dev, &key(n), &[n; 40]).unwrap());
+    }
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    settle(&storage, &mut dev.volume, &dev.control);
+    let mut host = client(&records);
+    let read = host.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
+    let published = entry_cap::publish_pass(
+        &storage,
+        &mut dev,
+        (&mut host, &mut possible),
+        (&read, Own::of(read.value()), Some(named())),
+        (session, counter),
+    );
+    let lsn = log(&storage).1;
+    assert_eq!(
+        (published.value().cut, published.value().ancestry.as_slice()),
+        (lsn, &[own][..]),
+        "premise: the record names the tenure's suffix above the cut of its pass, the log's head"
+    );
+
+    // Step 2. Both payloads are written ahead of either publication, so no tick falls between the two appends and
+    // their records share the open block, which seals as the block of LSN `lsn`.
+    let member = {
+        let mut reader = storage.register().unwrap();
+        lookup(&mut reader, &key(REPLACED), 4).unwrap().id()
+    };
+    let insert = filled(&storage, &mut dev, &key(LATE), &[LATE; 40]);
+    let replace = filled(&storage, &mut dev, &key(REPLACED), &REPLACEMENT);
+    let insert = insert
+        .publish(&mut dev.volume, DEADLINE, TRIES, &mut budget())
+        .expect("premise: the late key's fill is acknowledged");
+    let replace = replace
+        .publish(&mut dev.volume, DEADLINE, TRIES, &mut budget())
+        .expect("premise: the member's replacement is acknowledged");
+    let placed = [place(&storage, insert.id()), place(&storage, replace.id())];
+    assert!(
+        placed[0].0 != placed[1].0
+            && (placed.iter()).all(|at| at.0 != member.slot_index() && at.2 > 0),
+        "premise: the two late entries hold slots of their own beside the member's: {placed:?}"
+    );
+    drop((insert, replace));
+    let token = first_write(&mut dev, lsn).expect("premise: the late block's write is submitted");
+    dev.control.hold(token);
+    let late = dev.control.submitted(token);
+    let late = late.expect("premise: the held write carries its bytes");
+    let block = (DELTA + lsn) as usize * IO_UNIT;
+    assert!(
+        submitted(&dev.control, Operation::Write).contains(&(token, block as u64))
+            && late.len() == IO_UNIT,
+        "premise: the held write is the one unit of the late block"
+    );
+    assert_eq!(
+        [LATE, REPLACED].map(|n| served(&storage, &mut dev.volume, &dev.control, &key(n))),
+        [Some(first(LATE)), Some(bytes(&key(REPLACED), &REPLACEMENT))],
+        "premise: the tenure serves both publications of the late block"
+    );
+
+    // Step 3.
+    let held = dev.control.held();
+    assert!(
+        matches!(held.as_slice(), [command] if command.token == token && !command.moved),
+        "premise: at the loss the late block's write is the one command the device holds, its bytes unmoved: \
+         {held:?}"
+    );
+    drop(dev);
+    assert!(
+        media.borrow()[block..block + IO_UNIT]
+            .iter()
+            .all(|byte| *byte == 0),
+        "premise: the late block's unit holds no byte of the tenure"
+    );
+
+    // Steps 4 to 7.
+    let reservation = a_holds_c_registered();
+    let mut card = Card::new(c_pair(), &reservation);
+    takeover(
+        &records,
+        &media,
+        (c_host(), &mut card, &stored_c()),
+        |storage, volume, control| {
+            load(volume, control);
+            let outcome = volume.metadata_outcome();
+            assert_eq!(
+                outcome,
+                MetadataOutcome::Open,
+                "premise: the successor loads warm"
+            );
+            live(storage, volume);
+            assert_eq!(
+                [LATE, REPLACED].map(|n| served(storage, volume, control, &key(n))),
+                [None, Some(first(REPLACED))],
+                "premise: the successor's load took the late block's unit for the tail and installed neither \
+                 record of it"
+            );
+            let ends = (volume.certified()).expect("the load committed");
+            let successor = volume.authority.session().get();
+            let mut host = client(&records);
+            let read = host.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+            let named = read.value().checkpoint;
+            let mut possible = PossiblyNamed::new((shard(), successor), layout(), named);
+            let bounds = SuffixBounds {
+                limits: SUFFIX_LIMITS,
+                step: 4,
+                margin: 1,
+            };
+            let target = Own::of(read.value());
+            let (read, opened) = open_loaded(
+                &mut host,
+                &mut possible,
+                (read, target),
+                (storage, &ends),
+                bounds,
+            )
+            .0
+            .expect("premise: the successor's suffix is recorded");
+            let chain = read.value().ancestry.as_slice();
+            let certified = Suffix {
+                certified: lsn,
+                ..own
+            };
+            assert!(
+                opened
+                    && ends.as_slice() == [(session, lsn)]
+                    && matches!(chain, [older, newer] if *older == certified && newer.session == successor),
+                "premise: the successor certifies the first tenure's suffix at the late block, records its own \
+                 suffix behind it and opens its log: {ends:?} {chain:?}"
+            );
+            let start = chain[1].start;
+
+            // Step 5. Two reservations that are never published take the lowest free units, which the late
+            // entries held, so the refill's payload lands beside them and leaves their bytes on the media.
+            let aside = [ENTRY, OTHER].map(|n| {
+                reserved(storage, &key(n), &[n; 40])
+                    .expect("premise: a reservation beside the refill")
+            });
+            let late_key = key(LATE);
+            let refilled = fill_beside(storage, volume, control, &late_key, (&late_key, &REFILL));
+            drop(aside);
+            assert_eq!(
+                refilled,
+                (Some(LookupError::Missing), Ok(())),
+                "premise: the late key misses, and the successor's refill of it is acknowledged"
+            );
+            let mut reader = storage.register().unwrap();
+            let refill =
+                lookup(&mut reader, &late_key, 4).expect("premise: the refill is resident");
+            let (id, taken) = (refill.id(), place(storage, refill.id()));
+            drop(refill);
+            let apart = |held: &(usize, u64, u64)| {
+                held.1 + held.2 <= taken.1 || taken.1 + taken.2 <= held.1
+            };
+            assert!(
+                placed.iter().all(apart),
+                "premise: the refill's extent holds no unit of either late entry: {taken:?} beside {placed:?}"
+            );
+            // A lease keeps each restored object out of the eviction's reach.
+            let kept = [BYSTANDER, REPLACED].map(|n| {
+                lookup(&mut reader, &key(n), 4).expect("premise: the restored object is resident")
+            });
+            let victim = (0..8).find_map(|_| {
+                let step = storage.evict_step(&mut generous(), |_, _| true);
+                match step.unwrap().commit {
+                    Some(Commit::Evicted { victim, .. }) => Some(victim),
+                    _ => None,
+                }
+            });
+            assert_eq!(victim, Some(id), "premise: the successor evicts its refill");
+            drop((kept, reader));
+            settle(storage, volume, control);
+            serve(storage);
+            let durable = storage.with_suffix(|log| log.durable()).unwrap();
+            let landed = range_records(&media.borrow(), successor, start..durable);
+            assert!(
+                matches!(&landed[..], [Record::Insert(entry), Record::Remove { identity, .. }]
+                    if entry.key == late_key && *identity == identity_of(entry)),
+                "premise: the successor's suffix holds, on the media, the INSERT of its refill and the REMOVE \
+                 that names that refill alone: {landed:?}"
+            );
+
+            // Step 6.
+            if lands {
+                media.borrow_mut()[block..block + IO_UNIT].copy_from_slice(&late);
+                let landed = range_records(&media.borrow(), session, lsn..lsn + 1);
+                assert!(
+                    matches!(&landed[..], [Record::Insert(entry), Record::Replace { old, new, .. }]
+                        if entry.key == late_key && old.key == key(REPLACED) && new.key == key(REPLACED)),
+                    "premise: the landed unit decodes as the first tenure's block of the late INSERT and the \
+                     REPLACE: {landed:?}"
+                );
+            }
+            assert_eq!(
+                [LATE, REPLACED].map(|n| served(storage, volume, control, &key(n))),
+                [None, Some(first(REPLACED))],
+                "premise: behind the eviction and the landing the late key misses and the member serves its \
+                 first publication"
+            );
+        },
+    );
+
+    // Steps 8 and 9.
+    let fresh = designate_fresh_host(&records);
+    let mut card = Card::new(fresh.pair(), &reservation);
+    let local = restart_tests::Stored(Ok(fresh));
+    takeover(
+        &records,
+        &media,
+        (d_host(), &mut card, &local),
+        |storage, volume, control| {
+            load(volume, control);
+            let mut seen = LateLanding {
+                outcome: volume.metadata_outcome(),
+                late: None,
+                replaced: None,
+                bystander: None,
+                insert: None,
+                replacement: None,
+            };
+            if seen.outcome != MetadataOutcome::Open {
+                return seen;
+            }
+            live(storage, volume);
+            let mut reader = storage.register().unwrap();
+            let mut looked = |n: u8| {
+                let lease = lookup(&mut reader, &key(n), 4);
+                Some(lease.map(|lease| {
+                    let delivered = read_back(volume, control, &lease);
+                    (delivered.status, delivered.bytes)
+                }))
+            };
+            (seen.late, seen.replaced, seen.bystander) =
+                (looked(LATE), looked(REPLACED), looked(BYSTANDER));
+            let mut facts = Vec::new();
+            (storage.slot_facts_into(&mut facts)).expect("premise: a live pool");
+            let free = free_runs(storage);
+            let read = |(slot, start, units): (usize, u64, u64)| LatePlace {
+                slot,
+                units,
+                resident: facts[slot].resident,
+                free: (free.iter())
+                    .map(|&(at, len)| (at + len).min(start + units).saturating_sub(at.max(start)))
+                    .sum(),
+            };
+            (seen.insert, seen.replacement) = (Some(read(placed[0])), Some(read(placed[1])));
+            seen
+        },
+    )
+}
+
+/// Judges the INSERT of the late block at the third tenure of one late-landing history: the load is installable
+/// and the bystander serves its own bytes, the late key misses, and the slot and the units the first tenure's
+/// entry held are free.
+fn judge_late_insert(seen: &LateLanding) {
+    assert_eq!(
+        (seen.outcome, &seen.bystander),
+        (MetadataOutcome::Open, &complete(BYSTANDER)),
+        "the third tenure's load is installable and the bystander serves its own bytes: {seen:?}"
+    );
+    assert_eq!(
+        seen.late,
+        Some(Err(LookupError::Missing)),
+        "the third tenure applies no INSERT of the late block, so the late key misses: {seen:?}"
+    );
+    let held = seen.insert.expect("an open load reads the entry's place");
+    assert_eq!(
+        (held.resident, held.free),
+        (false, held.units),
+        "the slot and the units the late INSERT's entry held are free at the third tenure: {seen:?}"
+    );
+}
+
+/// Judges the inserting half of the late block's REPLACE at the third tenure: the member's read delivers no bytes
+/// of the replacement, and the slot and the units the replacement's entry held are free. It judges nothing of the
+/// REPLACE's removing half: what the member's key answers at the third tenure is no claim of this history.
+fn judge_late_replace(seen: &LateLanding) {
+    assert_eq!(
+        seen.outcome,
+        MetadataOutcome::Open,
+        "the third tenure's load is installable: {seen:?}"
+    );
+    let delivered = (seen.replaced.as_ref())
+        .and_then(|looked| looked.as_ref().ok())
+        .map(|(_, delivered)| delivered.as_slice());
+    assert_ne!(
+        delivered,
+        Some(&bytes(&key(REPLACED), &REPLACEMENT)[..]),
+        "the third tenure applies no inserting half of the late block's REPLACE, so the member's read delivers \
+         no bytes of the replacement: {seen:?}"
+    );
+    let held = seen
+        .replacement
+        .expect("an open load reads the entry's place");
+    assert_eq!(
+        (held.resident, held.free),
+        (false, held.units),
+        "the slot and the units the replacement's entry held are free at the third tenure: {seen:?}"
+    );
+}
+
+/// A block of a predecessor that lands after its successor's warm load is not applied by the next load: the
+/// first tenure's INSERT of a new key and its REPLACE of a checkpoint member seal as one block, whose write the
+/// device holds through the tenure's loss and whose bytes reach the media only behind the successor's load, its
+/// certification of the first tenure's suffix and its own refill and eviction of the new key. The third tenure's
+/// load is installable, the new key misses, and neither entry of the late block holds a slot or a unit. The
+/// sibling whose block never lands reads the same.
+#[test]
+fn a_predecessors_block_that_lands_after_its_successors_load_is_not_applied_by_the_next_load() {
+    for lands in [true, false] {
+        let seen = late_landing(lands);
+        judge_late_insert(&seen);
+        judge_late_replace(&seen);
+    }
+}
+
+/// The late-landing history under the replay's planted `OpenTail`, which reads the first tenure's suffix over its
+/// recorded range: the third tenure's load applies the late block, and each judgment fails at its assertion on
+/// the insert the load applied. The successor's REMOVE names its own refill alone, so the first tenure's entry of
+/// the new key is live again.
+#[test]
+fn control_with_the_closed_suffix_read_the_next_load_applies_the_inserts_of_the_late_block() {
+    use super::super::super::recovery::delta_replay_tests::open_tail;
+    let failed = open_tail(|| judge_late_insert(&late_landing(true)));
+    assert!(
+        failed.contains("the third tenure applies no INSERT of the late block"),
+        "under the replay's plant OpenTail the history fails at its assertion that the late key misses: {failed}"
+    );
+    let failed = open_tail(|| judge_late_replace(&late_landing(true)));
+    assert!(
+        failed.contains("the third tenure applies no inserting half of the late block"),
+        "under the replay's plant OpenTail the history fails at its assertion on the replacement's bytes: \
+         {failed}"
+    );
 }
 
 /// The waiting set: a retired slot that no right holds and that waits only for its unwritten block is visited once

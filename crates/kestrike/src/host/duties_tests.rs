@@ -187,7 +187,7 @@ fn delta_blocks(store: &Shared) -> u64 {
     required_history(&shard_now(store), &volume.value().layout).1
 }
 
-fn unnamed_volume() -> (Shared, Media) {
+pub(super) fn unnamed_volume() -> (Shared, Media) {
     let (store, media) = warm_volume_certified(1);
     rewrite::<ShardRecord>(&store, Key::Shard(shard()), |record| ShardRecord {
         checkpoint: None,
@@ -1416,6 +1416,157 @@ fn a_first_view_with_another_layout_than_the_warm_load_read_stops_the_open() {
             ends.flatten().is_some(),
             "the owner keeps the warm load's ends"
         );
+    });
+}
+
+/// LOAD-BEFORE-CHAIN: a tenure that attached cold, over a record that named no checkpoint, builds no set when its
+/// first View shows a record that names one. The record then names the warm fixture's checkpoint and holds its
+/// predecessor suffix, whose certified end no load of this tenure wrote: the open stops with no write, no log
+/// opens, and the record keeps that suffix as its last with its certified end unchanged. In the sibling arm the
+/// record stays unnamed and the same cold tenure confirms its View, so the stop is the named checkpoint's.
+#[test]
+fn a_cold_tenures_first_view_of_a_record_that_names_a_checkpoint_builds_no_set() {
+    for names in [true, false] {
+        let (store, media) = warm_volume_certified(1);
+        let named = shard_now(&store);
+        assert!(
+            named.checkpoint.is_some() && named.ancestry.as_slice().len() == 1,
+            "premise: the fixture's record names a checkpoint and one predecessor suffix"
+        );
+        rewrite::<ShardRecord>(&store, Key::Shard(shard()), |record| ShardRecord {
+            checkpoint: None,
+            cut: 0,
+            ancestry: Ancestry::new(&[]).unwrap(),
+            ..record
+        });
+        staged_over((store, media), |mut stage| {
+            let (store, storage) = (stage.store.clone(), stage.storage);
+            if names {
+                rewrite::<ShardRecord>(&store, Key::Shard(shard()), |record| ShardRecord {
+                    checkpoint: named.checkpoint,
+                    cut: named.cut,
+                    ancestry: named.ancestry,
+                    ..record
+                });
+            }
+            let commits = shard_commits(&store);
+            let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), bounds());
+            let mut cold = None;
+            let exit = serve_turns(&mut stage, 100, |owner, now| {
+                cold.get_or_insert(owner.warm_layout().is_none());
+                duties.turn(owner, now)
+            });
+            assert_eq!(cold, Some(true), "premise: the tenure attached cold");
+            assert_eq!(exit, Exit::Stopped, "names {names}");
+            let record = shard_now(&store);
+            if names {
+                assert_eq!(
+                    duties.open,
+                    Open::Stopped,
+                    "the named checkpoint stops the open"
+                );
+                assert!(writes(&calls).is_empty(), "the View's reads alone");
+                assert_eq!(shard_commits(&store), commits);
+                assert_eq!(
+                    record.ancestry.as_slice(),
+                    named.ancestry.as_slice(),
+                    "no suffix of the tenure follows the predecessor's, whose certified end stands"
+                );
+            } else {
+                assert_eq!(
+                    duties.open,
+                    Open::Opened,
+                    "the unnamed record's View is confirmed"
+                );
+                assert_eq!(writes(&calls), [Key::Shard(shard())], "the Confirm alone");
+                assert!(record.ancestry.as_slice().is_empty());
+            }
+            assert!(!log_open(storage), "names {names}: no log opens");
+        });
+    }
+}
+
+/// LOAD-BEFORE-CHAIN on a later View: a tenure that attached cold builds its set over an unnamed record, its
+/// Confirm meets a store error, and the open returns to its View. The record that View shows names a checkpoint
+/// this tenure never published, stated under the tenure's own session, behind a predecessor suffix whose certified
+/// end no load of this tenure wrote. The open stops there: no Confirm and no reservation of a suffix follow the
+/// failed Confirm, no log opens, and the record keeps the predecessor's suffix as its last.
+#[test]
+fn a_cold_tenures_retry_view_of_a_record_that_names_a_checkpoint_it_never_published_stops_the_open()
+{
+    let (store, media) = warm_volume_certified(1);
+    let named = shard_now(&store);
+    let foreign = named
+        .checkpoint
+        .expect("premise: the fixture's record names a checkpoint");
+    assert_eq!(
+        named.ancestry.as_slice().len(),
+        1,
+        "premise: the fixture's record holds one predecessor suffix"
+    );
+    rewrite::<ShardRecord>(&store, Key::Shard(shard()), |record| ShardRecord {
+        checkpoint: None,
+        cut: 0,
+        ancestry: Ancestry::new(&[]).unwrap(),
+        ..record
+    });
+    staged_over((store, media), |mut stage| {
+        let (store, storage) = (stage.store.clone(), stage.storage);
+        let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), bounds());
+        store.schedule(Arm::Pass);
+        store.schedule(Arm::Pass);
+        store.schedule(Arm::Unavailable);
+        let mut cold = None;
+        let mut shown = None;
+        let mut was = Open::Due;
+        let exit = serve_turns(&mut stage, 300, |owner, now| {
+            cold.get_or_insert(owner.warm_layout().is_none());
+            let session = owner.tenure().get();
+            let exit = duties.turn(owner, now);
+            let returned = was == Open::Confirming && duties.open == Open::Viewing;
+            was = duties.open;
+            if shown.is_none() && returned {
+                let unpublished = crate::failover::records::NamedCheckpoint { session, ..foreign };
+                rewrite::<ShardRecord>(&store, Key::Shard(shard()), |record| ShardRecord {
+                    checkpoint: Some(unpublished),
+                    cut: named.cut,
+                    ancestry: named.ancestry,
+                    ..record
+                });
+                shown = Some((unpublished, shard_commits(&store)));
+            }
+            exit
+        });
+        assert_eq!(cold, Some(true), "premise: the tenure attached cold");
+        let (unpublished, commits) =
+            shown.expect("premise: the Confirm failed and the open returned to its View");
+        assert_ne!(
+            unpublished, foreign,
+            "premise: the record states the tenure's own session for a checkpoint it never published"
+        );
+        assert_eq!(exit, Exit::Stopped);
+        assert_eq!(
+            duties.open,
+            Open::Stopped,
+            "the retry View's named checkpoint stops the open"
+        );
+        assert_eq!(
+            writes(&calls),
+            [Key::Shard(shard())],
+            "the failed Confirm alone: no Confirm and no reservation follow the retry View"
+        );
+        assert_eq!(
+            shard_commits(&store),
+            commits,
+            "no write of the tenure commits"
+        );
+        let record = shard_now(&store);
+        assert_eq!(
+            (record.checkpoint, record.ancestry.as_slice()),
+            (Some(unpublished), named.ancestry.as_slice()),
+            "no suffix of the tenure follows the predecessor's, whose certified end stands"
+        );
+        assert!(!log_open(storage), "no log opens");
     });
 }
 

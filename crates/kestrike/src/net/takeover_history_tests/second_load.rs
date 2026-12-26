@@ -424,13 +424,14 @@ fn first_successor(world: &mut World, arm: Arm) -> Ended {
     // member carried over from the report.
     let mut accounted = crate::storage::RecoveryReport::default().warm;
     (accounted.failed_units, accounted.first_damage) = (1, Some(damage));
+    accounted.second_reads = 1;
     accounted.installed = (cut.len() - lost.len()) as u64;
     accounted.cold_root = report.cold_root;
     assert_eq!(
         report, accounted,
         "{arm:?}: C's loss record holds the one failed unit, as its damage the header mismatch at the magic word \
-         that the unit's bytes on the media give under the fault, one entry installed for each object the load \
-         did not lose, and no other count and no cause"
+         that the unit's bytes on the media give under the fault, the one second read of that unit, one entry \
+         installed for each object the load did not lose, and no other count and no cause"
     );
     // The allocator counts units from the pool's first, behind the volume's metadata prefix.
     let free: Vec<u8> = (world.objects.iter().map(|object| object.n))
@@ -881,10 +882,17 @@ fn second_load(arm: Arm, ends: impl FnOnce(u8, Fetched, &[u8])) -> u8 {
         (unlost.suffix_tails, unlost.installed) = (tails, installed as u64);
         unlost.slot_superseded = superseded.len() as u64;
         unlost.cold_root = report.cold_root;
+        let slot_from = crate::failover::records::FIRST_SLOT_UNIT * IO_UNIT as u64;
+        let loaded: Vec<&(u64, u64)> = (ranges.iter())
+            .filter(|range| range.0 >= slot_from)
+            .collect();
+        let distinct: std::collections::BTreeSet<&(u64, u64)> = loaded.iter().copied().collect();
+        unlost.second_reads = (loaded.len() - distinct.len()) as u32;
         assert_eq!(
             report, unlost,
-            "{arm:?}: beside the one unflushed tail, the entries that the insert of `Kept` supersedes and the \
-             {installed} entries installed D's loss record holds no count and no cause: no entry omitted, none \
+            "{arm:?}: beside the one unflushed tail, the entries that the insert of `Kept` supersedes, the \
+             {installed} entries installed and the reads of the slot and of the suffix that D's device \
+             delivered a second time, D's loss record holds no count and no cause: no entry omitted, none \
              withheld and no refusal's cause"
         );
         assert_eq!(
