@@ -1060,10 +1060,10 @@ fn started<C: CallerStage<TestPlatform>>(
     lock: &OwnerLock,
     caller: &mut C,
 ) -> Ended<(), C::Error> {
-    // The writer of the port's reset log stands in front of a duplicate of standard error, as a serving command's does.
-    let error = std::os::fd::AsFd::as_fd(&std::io::stderr()).try_clone_to_owned();
-    let error = std::fs::File::from(error.expect("standard error duplicates"));
-    let lines = Handoff::over(error, "hardware-case-lines", 16, 4096).expect("a drain thread");
+    // No case that starts through this polls its port or runs a recovery, so the writer takes no line. A
+    // sink would drop the reset log of a case that did.
+    let lines =
+        Handoff::over(std::io::sink(), "hardware-case-lines", 1, 1).expect("a drain thread");
     bring_up(
         config,
         mappings,
