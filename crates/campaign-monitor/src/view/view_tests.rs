@@ -291,6 +291,51 @@ fn the_jobs_pane_names_a_job_s_paths_under_the_shard_of_its_id() {
     }
 }
 
+/// At 80x24 the Jobs detail pane holds seven rows of 78 columns. A job that
+/// two signals name leaves three under its heading, and its one attempt
+/// takes more with its cause and its path: the pane holds the attempt's
+/// first line, two rows with the finding's id, above the count. A pane that
+/// lists whole attempts alone shows `1 more attempts` over two blank rows
+/// and no line of the attempt.
+#[test]
+fn a_job_whose_attempts_pass_the_pane_shows_the_line_of_the_attempt_its_outcome_reads() {
+    let id = format!("{:064x}", 0);
+    let mut row = job(0, "get", "violation");
+    let first = row["attempts"][0].clone();
+    let mut second = first.clone();
+    second["number"] = json!(2);
+    second["attempt"] = json!(format!("{id}-0002"));
+    second["finding"] = json!(format!("{id}-0002"));
+    second["finished"]["exit"] = json!(1);
+    row["attempts"] = json!([first, second]);
+    row["result"]["attempt"] = json!(2);
+    let finding = format!("{id}-0002");
+    let extra = json!({
+        "findings": [{"id": finding, "blocker": true, "triage": null,
+                      "verified": {"kind": "violation", "admission": {"job": {"experiment":
+                          {"profile": "get", "run": 0}}}}}],
+        "failure_groups": [{"kind": "violation", "identity": "02aa",
+                            "cause": "violation, violating Progress",
+                            "findings": [finding], "profiles": ["get"], "runs": [0],
+                            "unresolved": 1}],
+    });
+    let mut app = app(vec![row, job(1, "get", "pass")], extra);
+    app.tab = Tab::Jobs;
+    let shown = screen(&app, 80, 24);
+    let rows: Vec<&str> = pane(&shown, " job · paths under")
+        .iter()
+        .map(|row| row.trim_matches(['│', ' ']))
+        .collect();
+    assert_eq!(rows.len(), 7, "{shown}");
+    assert!(rows[4].starts_with("0002 violation"), "{shown}");
+    assert!(rows[4].ends_with("exit 1 · finding"), "{shown}");
+    assert_eq!(rows[5], format!("{id}-0002"), "{shown}");
+    assert_eq!(
+        rows[6], "2 attempt(s) in all; enlarge the pane for the rest",
+        "{shown}"
+    );
+}
+
 /// A held job row's `id` is the path of a root entry that is no shard, as
 /// `jobs/zz`, or the whole name of an entry that names no job, as `README`,
 /// which stands in a shard the name does not give. The pane shows the first
@@ -832,6 +877,9 @@ fn detail_panes_count_the_attempts_subjects_and_findings_they_cannot_show() {
     let mut app = app(vec![row], json!({}));
     app.tab = Tab::Jobs;
     let shown = screen(&app, 80, 24);
+    let detail = &shown[shown.find(" job · paths under").unwrap()..];
+    assert!(detail.contains("10 attempt(s) in all"), "{detail}");
+    let shown = screen(&app, 80, 60);
     let detail = &shown[shown.find(" job · paths under").unwrap()..];
     assert!(detail.contains("more attempts"), "{detail}");
     let ids: Vec<String> = (0..40).map(|n| format!("{:064x}-{n:04}", 0)).collect();

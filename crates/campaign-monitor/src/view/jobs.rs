@@ -7,11 +7,12 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, TableState, Wrap};
 
 use super::panes::{
-    SELECTED, SELECTED_WIDTH, bound, fill, paths_title, selection, table_rows, title, window_note,
+    SELECTED, SELECTED_WIDTH, bound, fill, paths_title, rows, rows_of, selection, table_rows,
+    title, window_note,
 };
 use crate::outcome::Outcome;
 use crate::signals::{Severity, Signal, duration};
-use crate::snapshot::{Job, JobState};
+use crate::snapshot::{AttemptRow, Job, JobState};
 use crate::state::{App, Derived, JobFilter, Tab};
 use crate::tui::text::{clip, prefix, width};
 use crate::tui::theme::{Theme, marker};
@@ -278,7 +279,8 @@ fn held_path(id: &str) -> Option<String> {
 
 /// The detail of `job` in `height` rows of `width` columns: its identity,
 /// as many of the `naming` signals and then of the attempts as fit, each
-/// list with a count of the rest. A held job shows its reason and record
+/// list with a count of the rest. Where no attempt fits whole, the first
+/// line of the attempt the outcome reads stands above the count of all. A held job shows its reason and record
 /// path before its id.
 pub(super) fn job_detail<'a>(
     job: &Job,
@@ -326,7 +328,7 @@ pub(super) fn job_detail<'a>(
             Line::from(format!("  {} more signals name the job", signals - named)).style(t.muted),
         );
     }
-    let blocks = job.attempts.iter().map(|row| {
+    let block = |row: &AttemptRow| {
         let outcome = Outcome::of_attempt(row);
         let number = row.number.map_or_else(
             || row.entry.clone().unwrap_or_default(),
@@ -382,10 +384,29 @@ pub(super) fn job_detail<'a>(
             );
         }
         block
-    });
+    };
     let total = job.attempts.len();
-    let shown = fill(&mut lines, blocks, total, height, width);
-    if shown < total {
+    let shown = fill(
+        &mut lines,
+        job.attempts.iter().map(&block),
+        total,
+        height,
+        width,
+    );
+    if shown == 0 && total > 0 {
+        // No attempt fits whole. The first line of the attempt the outcome
+        // reads, or of the last listed, stands above the count where the
+        // rows take both: its outcome, its exit and its finding.
+        let notice = Line::from(format!(
+            "  {total} attempt(s) in all; enlarge the pane for the rest"
+        ))
+        .style(t.muted);
+        let read = job.outcome_attempt().or(job.attempts.last());
+        let first = read.and_then(|row| block(row).into_iter().next());
+        let room = height.saturating_sub(rows_of(&lines, width) + rows(&notice, width));
+        lines.extend(first.filter(|line| rows(line, width) <= room));
+        lines.push(notice);
+    } else if shown < total {
         lines.push(Line::from(format!("  {} more attempts", total - shown)).style(t.muted));
     }
     if job.attempts.is_empty() {
