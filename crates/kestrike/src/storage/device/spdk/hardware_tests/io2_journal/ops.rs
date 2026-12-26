@@ -268,6 +268,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
                 | FillReserveError::RetiredPressure
                 | FillReserveError::LeaseLimit,
             ) => Some(Outcome::Refused),
+            // A storage-level fill is not asked whether the suffix log can take its record, so neither history
+            // cause reaches this reservation; either one reads as an error, as every cause below does.
+            Err(FillReserveError::HistoryUnready | FillReserveError::HistoryFull) => {
+                Some(Outcome::Error)
+            }
             Err(_) => Some(Outcome::Error),
         }
     }

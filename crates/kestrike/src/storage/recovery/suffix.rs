@@ -582,15 +582,15 @@ impl SuffixLog {
     /// reservation that asks ahead of the FILL's payload writes. The record planned is the widest such a FILL
     /// appends, a REPLACE, from the head and the open block as they stand.
     ///
-    /// A log that is not required records no FILL and refuses none. A log that closed after it opened, a record
-    /// whose body the log refuses, a full queue and a stalled block answer `Ok` here: [`record`](Self::record)
-    /// alone refuses them, at the FILL's publication.
+    /// A log that is not required records no FILL and refuses none. A log that closed after it opened answers `Ok`
+    /// here: [`record`](Self::record) alone refuses it, at the FILL's publication, as it alone refuses a full
+    /// queue and a stalled block.
     ///
     /// # Errors
     ///
-    /// `Closed` for a required log that never opened. For an open log, `Exhausted`, `Capacity`, `Reserved` or
-    /// `Uncertified`, as `record` compares the planned last block with the tenure's bound and the log's three ends,
-    /// in that order.
+    /// `Closed` for a required log that never opened. For an open log, `Body`, `Exhausted`, `Capacity`, `Reserved`
+    /// or `Uncertified`, as `record` reads the planned body and compares its last block with the tenure's bound and
+    /// the log's three ends, in that order.
     pub fn admits_fill(&self, extents: usize) -> Result<(), SuffixRefusal> {
         if !self.required {
             return Ok(());
@@ -602,10 +602,7 @@ impl SuffixLog {
                 _ => Ok(()),
             };
         };
-        match self.planned(open, replace_len(extents)) {
-            Err(SuffixRefusal::Body) => Ok(()),
-            planned => planned.map(drop),
-        }
+        self.planned(open, replace_len(extents)).map(drop)
     }
 
     /// Moves the packer's sealed payloads into the queue as blocks, each taking the head LSN.

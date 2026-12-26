@@ -1752,8 +1752,9 @@ fn a_held_publication_at_a_full_delta_region_gives_the_publication_stuck_row() {
 /// A wire PUT under a tenure whose suffix reservation was refused. The record's required history fills the delta
 /// region, so the open settles with the log closed and the capture owes the Publish that reopens it. Every capture
 /// start is refused, so the Publish stays owed and the owner's entry reads `publication_due` true, the value the
-/// row `publication-stuck` fires on. The log is required and never opened, and the client's PUT ends `Failed` under
-/// `Contended` at its reservation: from its start to its end the volume submits no payload write.
+/// row `publication-stuck` fires on. The log is required and never opened, and the client's PUT of an empty object
+/// ends `Failed` under `Contended` at its reservation: from its start to its end the volume submits no payload
+/// write, where a granted PUT of an empty object submits the write of its record's header.
 #[test]
 fn a_put_under_a_refused_suffix_reservation_ends_contended_at_its_reservation_while_the_publish_is_owed()
  {
@@ -1762,7 +1763,6 @@ fn a_put_under_a_refused_suffix_reservation_ends_contended_at_its_reservation_wh
     use crate::net::{Status, UploadOutcome};
     use crate::storage::CacheVersion;
     use crate::storage::warm_sim::object_key;
-    const BODY: [u8; 64] = [0x5a; 64];
     /// Rounds the upload gets from its start.
     const ROUNDS: u64 = 4_000;
     let volume = refusing_volume(Refused::Region);
@@ -1777,7 +1777,7 @@ fn a_put_under_a_refused_suffix_reservation_ends_contended_at_its_reservation_wh
             // and the entry's `publication_due`.
             let (owed, writes) = (Cell::new(false), Cell::new(0_u64));
             let (log, due) = (Cell::new(None), Cell::new(None));
-            // The upload, with whether it is prepared and supplied, its first round and the writes at its start.
+            // The upload, with whether it is prepared, its first round and the writes at its start.
             let mut upload = None;
             let mut ended = None;
             let (served, _) = stage.serve_until(
@@ -1786,7 +1786,7 @@ fn a_put_under_a_refused_suffix_reservation_ends_contended_at_its_reservation_wh
                     if !owed.get() || client.state() != SessionState::Active {
                         return;
                     }
-                    let (id, prepared, supplied, from, before) = upload.get_or_insert_with(|| {
+                    let (id, prepared, from, before) = upload.get_or_insert_with(|| {
                         let begun = client.put(
                             object_key(200),
                             CacheVersion(0),
@@ -1794,11 +1794,9 @@ fn a_put_under_a_refused_suffix_reservation_ends_contended_at_its_reservation_wh
                             30_000_000,
                         );
                         let id = begun.expect("premise: the client starts its PUT");
-                        (id, false, false, turn, writes.get())
+                        (id, false, turn, writes.get())
                     });
-                    *prepared =
-                        *prepared || client.prepare(*id, 0, BODY.len() as u32, 60_000).is_ok();
-                    *supplied = *supplied || (*prepared && client.supply(*id, 0, &BODY).is_ok());
+                    *prepared = *prepared || client.prepare(*id, 0, 0, 60_000).is_ok();
                     if let Some(outcome) = client.put_outcome(*id) {
                         let written = writes.get() - *before;
                         ended = Some((outcome, written, owed.get(), log.get(), due.get()));

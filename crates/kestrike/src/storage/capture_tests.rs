@@ -572,3 +572,94 @@ fn the_reservation_s_answer_holds_to_the_log_s_own_verdict_on_the_fill_s_widest_
         "a log closed behind its open stays with the publication's guard"
     );
 }
+
+/// The record a reservation plans is a REPLACE of the FILL's extents, to the byte. An atomic block holds 3,980
+/// payload bytes behind a lead of 10, and each record's part takes a header of 16. 24 REPLACE records of one
+/// extent, 57 + 72 + 8 = 137 body bytes each, bring the open block to 10 + 24 × 153 = 3,682 bytes, which leaves a
+/// part 3,980 - 3,682 - 16 = 282 body bytes. A REPLACE of 19 extents, 57 + 72 + 8 × 19 = 281 bytes, ends in the
+/// open block and the reservation answers `Ok`. One of 20 extents, 289 bytes, ends in the next block, the
+/// reserved end, and the answer is `HistoryUnready`. An INSERT of 20 extents, 232 bytes, would end in the open
+/// block, so a plan that leaves the incumbent's identity out answers `Ok` there. The log's own append of each
+/// record agrees.
+#[test]
+fn a_reservation_plans_a_replace_of_the_fill_s_extents_to_the_byte() {
+    use super::FillReserveError::HistoryUnready;
+    use super::recovery::delta::{Cause, Record, identity_of};
+    use super::recovery::delta_tests::{SESSION, shard, wide};
+    use super::recovery::suffix::{SuffixLimits, SuffixRefusal as Refusal};
+    use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
+    let replace = |extents: usize| Record::Replace {
+        old: identity_of(&wide(0, 0, 1)),
+        cause: Cause::Evict,
+        new: wide(1, 100, extents),
+    };
+    let s = storage(16, &index_config(&[16], (1, 1), 2));
+    // No flush comes due, so the open block takes every record that fits it, and the log holds one reserved block
+    // under a capacity and a bound that lie past it.
+    let limits = SuffixLimits {
+        flush_ns: 1 << 40,
+        queue_blocks: 4,
+        oldest_ns: 1 << 50,
+        uncertified: 3,
+    };
+    let layout = Layout {
+        units: FIRST_SLOT_UNIT + 6,
+        slots: 0,
+        slot_units: 0,
+        entries: 0,
+    };
+    let own = Suffix {
+        session: SESSION,
+        start: 0,
+        certified: 0,
+        end: 1,
+    };
+    let identity = (crate::storage::record::Crc32c::detect(), shard());
+    s.with_suffix(|log| log.require()).unwrap();
+    let opened = s.with_suffix(|log| log.open(identity, (limits, &layout), own, 0));
+    assert_eq!(opened, Ok(true), "premise: the log opens");
+    for now in 0..24 {
+        let appended = s.with_suffix(|log| log.append(now, &replace(1))).unwrap();
+        assert!(
+            appended.is_ok(),
+            "premise: record {now} lands: {appended:?}"
+        );
+    }
+    assert_eq!(
+        s.with_suffix(|log| log.head()),
+        Ok(0),
+        "premise: the 24 records lie in the open block"
+    );
+    assert_eq!(
+        (s.admits_fill_record(19), s.admits_fill_record(20)),
+        (Ok(()), Err(HistoryUnready))
+    );
+    let appended =
+        s.with_suffix(|log| (log.append(24, &replace(20)), log.append(24, &replace(19))));
+    assert!(
+        matches!(appended, Ok((Err(Refusal::Reserved), Ok(_)))),
+        "the log's own verdicts on the two records: {appended:?}"
+    );
+}
+
+/// A poisoned capture leaves a PUT's reservation to the publication's guard. Under a required log that never
+/// opened, which the reservation answers `HistoryUnready` while the capture is whole, the reservation behind the
+/// poison reads no log and answers `Ok`, and the try counts as no lost one.
+#[test]
+fn a_reservation_under_a_poisoned_capture_reads_no_log_and_answers_ok() {
+    use super::FillReserveError::HistoryUnready;
+    let s = storage(4, &index_config(&[4], (1, 1), 2));
+    s.with_suffix(|log| log.require()).unwrap();
+    assert_eq!(
+        s.admits_fill_record(1),
+        Err(HistoryUnready),
+        "premise: the whole capture's answer"
+    );
+    s.pool().capture_lock().unwrap().poison();
+    assert_eq!(
+        s.with_suffix(|_| ()),
+        Err(CaptureError::Poisoned),
+        "premise: a poisoned capture"
+    );
+    assert_eq!((s.admits_fill_record(1), s.capture_lost()), (Ok(()), 0));
+}

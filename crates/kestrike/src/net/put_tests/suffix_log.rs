@@ -22,15 +22,18 @@ use super::super::owner_tests::{OWNER, PRINCIPALS, key, payload};
 use super::super::put::PutReport;
 use super::super::upload::UploadOutcome;
 use super::{
-    Scene, error, prepare, ready_upload_at, request, scene_over, three_extent_storage,
-    three_extents,
+    Scene, error, escrow, prepare, publish_upload, ready_upload_at, request, scene_over,
+    three_extent_storage, three_extents,
 };
 use crate::failover::records::{Suffix, delta_blocks};
-use crate::storage::CacheVersion;
+use crate::index::ShardIndex;
 use crate::storage::checkpoint::SuffixLimits;
-use crate::storage::owner_fixture::{CHUNK_LEN, FIXTURE, storage_prefixed_as};
+use crate::storage::owner_fixture::{
+    BODY_CAP, CHUNK_LEN, FIXTURE, PUTS, storage_marked, storage_prefixed_as,
+};
 use crate::storage::record::Crc32c;
 use crate::storage::volume_fixture::prefix_layout;
+use crate::storage::{CacheVersion, Readiness, WorkBudget};
 
 /// The delta blocks of the scenes' layout: the tenure's bound lies this many blocks past the log's start.
 const REGION: u64 = 9;
@@ -49,6 +52,9 @@ const WAIT_US: u64 = 30_000_000;
 
 /// Turns client 0's upload is driven for before the case reads it as undecided.
 const TURNS: u64 = 600;
+
+/// Turns in which the owner's service returns what an ended placement held.
+const SERVICE_TURNS: u64 = 40;
 
 /// One reply of the owner to peer 1: its kind, and the status of a PUT ERROR.
 type Reply = (Kind, Option<Status>);
@@ -175,7 +181,7 @@ fn upload_taken(
 
 /// An upload the owner refuses at its reservation with `status`: the PREPARE draws one PUT ERROR of that status
 /// and no READY, the fragments draw that row's replay alone, the volume submits no payload write, and the owner
-/// counts one refused reservation and no publication, failed or made.
+/// counts one refused reservation under the status's cause of the log and no publication, failed or made.
 fn refused(scene: &mut Scene<'_, '_>, generation: u64, name: u8, object: &[u8], status: Status) {
     let before = scene.owner.put_report();
     let upload = upload(scene, generation, name, object);
@@ -201,14 +207,24 @@ fn refusal(
         "fragments behind the refusal draw its replay alone: {upload:?}"
     );
     let after = scene.owner.put_report();
+    // The refusals counted as the log's unopened state or an end a step raises, and as its bound or capacity.
+    let causes = match status {
+        Status::Contended => (1, 0),
+        Status::ObjectPressure => (0, 1),
+        other => panic!("premise: a status of the log's two causes: {other:?}"),
+    };
     assert_eq!(
         (
             after.reserve_refused - before.reserve_refused,
+            (
+                after.reserve_refused_history_unready - before.reserve_refused_history_unready,
+                after.reserve_refused_history_full - before.reserve_refused_history_full
+            ),
             after.failed_publish - before.failed_publish,
             after.published - before.published
         ),
-        (1, 0, 0),
-        "request {generation} is refused at its reservation: {after:?}"
+        (1, causes, 0, 0),
+        "request {generation} is refused at its reservation under its cause: {after:?}"
     );
 }
 
@@ -416,7 +432,8 @@ fn a_reserved_end_below_the_capacity_ends_contended_and_one_at_the_capacity_obje
 /// An object of several extents is asked again ahead of its shard hold. Its PREPARE is admitted while the log is
 /// not required, and its placement waits for a later turn's work. A capture pass's hold then requires the log,
 /// which never opened: the placement ends `Contended` in the turn of its shard hold, with no READY, nothing
-/// promised and no payload written. Once the hold ends, a fresh PREPARE of the object reaches READY.
+/// promised and no payload written, and service returns the extents it placed, so the pool's ledger reads as it
+/// did before the PREPARE. Once the hold ends, a fresh PREPARE of the object reaches READY.
 #[test]
 fn a_placement_of_several_extents_is_refused_ahead_of_its_shard_hold() {
     let (storage, steps, _) = three_extent_storage();
@@ -435,6 +452,7 @@ fn a_placement_of_several_extents_is_refused_ahead_of_its_shard_hold() {
             replies(scene)
         }
         let writes = scene.owner.volume_report().writes_submitted;
+        let ledger = scene.ledger();
         assert_eq!(
             (prepared(&mut scene, 1), scene.live()),
             (Vec::new(), 1),
@@ -450,13 +468,22 @@ fn a_placement_of_several_extents_is_refused_ahead_of_its_shard_hold() {
         let report = scene.owner.put_report();
         assert_eq!(
             (
-                report.reserve_refused,
+                (
+                    report.reserve_refused,
+                    report.reserve_refused_history_unready
+                ),
                 scene.live(),
                 scene.storage.pool_report().unwrap().escrow_units,
                 scene.owner.volume_report().writes_submitted - writes
             ),
-            (1, 0, 0, 0),
+            ((1, 1), 0, 0, 0),
             "{report:?}"
+        );
+        scene.turns(SERVICE_TURNS);
+        assert_eq!(
+            scene.ledger(),
+            ledger,
+            "service returned the refused placement's extents"
         );
         (scene.storage.with_suffix(|log| log.hold(false))).expect("premise: a free capture mutex");
         let mut ready = prepared(&mut scene, 2);
@@ -548,6 +575,139 @@ fn a_reservation_that_loses_its_try_of_the_capture_mutex_leaves_the_put_to_the_p
             ),
             (0, 1, true),
             "{after:?}"
+        );
+    });
+}
+
+/// The log is asked ahead of the claim. The scene is the one of a PREPARE short of the clean reserve: two published
+/// uploads of the largest charge leave less than a third's charge claimable, so the claim refuses a third PREPARE
+/// of the largest body with `StoragePressure`. Under a required and unopened log the same PREPARE ends
+/// `Contended`: the reservation reads the log before it claims. Either refusal leaves the pool's ledger and its
+/// escrow as they stood.
+#[test]
+fn a_prepare_the_claim_would_refuse_reads_the_log_s_cause_ahead_of_the_claim() {
+    const UNITS: u64 = 130;
+    let storage = storage_marked(UNITS as usize, |largest| {
+        UNITS - (u64::from(PUTS) + 1) * largest
+    });
+    let idle = OwnerConfig {
+        maintain_work: 0,
+        ..OWNER
+    };
+    scene_over(storage, idle, &PRINCIPALS, |mut scene| {
+        /// Frees the fill record of the upload that ended, for the next BEGIN.
+        fn serviced(scene: &Scene<'_, '_>) {
+            (scene.storage)
+                .service_fills(ShardIndex(0), 3, &mut WorkBudget::new(1 << 10))
+                .unwrap();
+        }
+        /// The status of the PUT ERROR that answers a PREPARE of the largest body under key `name`.
+        fn prepared(scene: &mut Scene<'_, '_>, generation: u64, name: u8) -> Option<Status> {
+            let at = request(1, generation);
+            let serial = scene.begin(1, at, name);
+            let held = (scene.ledger(), escrow(scene));
+            let header = scene.frame(
+                1,
+                Kind::PutPrepare,
+                at,
+                name,
+                prepare(serial, BODY_CAP, 1_000),
+            );
+            let status = error(&scene.one(1, &header));
+            assert_eq!(
+                (scene.ledger(), escrow(scene), scene.live()),
+                (held.0, held.1, 0),
+                "request {generation} claims nothing and ends its attempt"
+            );
+            status
+        }
+        for (generation, name) in [(1, 6), (2, 7)] {
+            let object = payload(BODY_CAP as usize, u64::from(name));
+            publish_upload(&mut scene, request(1, generation), name, &object);
+            serviced(&scene);
+        }
+        assert_eq!(
+            prepared(&mut scene, 3, 10),
+            Some(Status::StoragePressure),
+            "premise: the claim refuses this PREPARE"
+        );
+        serviced(&scene);
+        (scene.storage.with_suffix(|log| log.hold(true))).expect("premise: a free capture mutex");
+        assert_eq!(prepared(&mut scene, 4, 11), Some(Status::Contended));
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (report.reserve_refused, report.reserve_refused_clean_reserve),
+            (2, 1),
+            "the clean reserve counted the first refusal alone: {report:?}"
+        );
+    });
+}
+
+/// A volume that refuses fills by its own word is not asked for its log. Under a required and unopened log a
+/// PREPARE on a withdrawn volume ends `Closed`, as it does where no log is required, with no payload written, and
+/// neither cause of the log counts.
+#[test]
+fn a_put_on_a_withdrawn_volume_ends_closed_under_a_required_and_unopened_log() {
+    log_scene(|mut scene| {
+        (scene.storage.with_suffix(|log| log.hold(true))).expect("premise: a free capture mutex");
+        assert_eq!(scene.storage.withdraw(), Readiness::Withheld);
+        let upload = upload(&mut scene, 1, 20, &payload(1_000, 41));
+        assert_eq!(
+            (upload.prepared.as_slice(), upload.writes),
+            (&[(Kind::PutError, Some(Status::Closed))][..], 0),
+            "the volume's own cause ends the PUT: {upload:?}"
+        );
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (
+                report.reserve_refused,
+                report.reserve_refused_history_unready,
+                report.reserve_refused_history_full
+            ),
+            (1, 0, 0),
+            "{report:?}"
+        );
+    });
+}
+
+/// A storage that closed admission behind a PREPARE of several extents is not asked for its log either. The
+/// placement's shard hold comes under a required and unopened log and ends `Closed`, the storage's own cause, and
+/// neither cause of the log counts.
+#[test]
+fn a_placement_on_a_closed_storage_ends_closed_under_a_required_and_unopened_log() {
+    let (storage, steps, _) = three_extent_storage();
+    let config = OwnerConfig {
+        lookup_work: steps,
+        ..OWNER
+    };
+    scene_over(storage, config, &PRINCIPALS, |mut scene| {
+        let at = request(1, 1);
+        let serial = scene.begin(1, at, 10);
+        let header = scene.frame(1, Kind::PutPrepare, at, 10, three_extents(serial));
+        scene.inject(1, &header);
+        scene.polls(1);
+        assert_eq!(
+            (replies(&mut scene), scene.live()),
+            (Vec::new(), 1),
+            "premise: the PREPARE is admitted and its placement waits for a turn"
+        );
+        (scene.storage.with_suffix(|log| log.hold(true))).expect("premise: a free capture mutex");
+        scene.storage.close();
+        scene.polls(8);
+        assert_eq!(
+            replies(&mut scene),
+            [(Kind::PutError, Some(Status::Closed))],
+            "the storage's own cause ends the placement"
+        );
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (
+                report.reserve_refused,
+                report.reserve_refused_history_unready,
+                report.reserve_refused_history_full
+            ),
+            (1, 0, 0),
+            "{report:?}"
         );
     });
 }

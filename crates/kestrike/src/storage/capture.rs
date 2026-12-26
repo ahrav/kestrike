@@ -794,9 +794,12 @@ impl<P: Platform> Storage<P> {
     /// state of one tenure's log. The answer reserves nothing: the log can move before the publication, whose
     /// append stays the guard (REFUSE-BEFORE-ACK).
     ///
-    /// A try that finds the mutex held or poisoned, and a storage in finalization, read no log and answer `Ok`.
-    /// A held mutex shows nothing of the log's ends, and a log that a poisoned capture closed refuses at the
-    /// publication alone.
+    /// A storage that is closed, or whose readiness refuses fills, reads no log and answers `Ok`: the claim or
+    /// the hold behind this call refuses the FILL, ahead of any payload write, under the volume's own cause
+    /// (`Closed`, `Withdrawn` or `Bootstrapping`). A try that finds the mutex held or poisoned, and a storage in
+    /// finalization, read no log and answer `Ok` as well. A held mutex shows nothing of the log's ends, and a log
+    /// that a poisoned capture closed refuses at the publication alone, as does a record whose body the log
+    /// refuses.
     ///
     /// # Errors
     ///
@@ -804,6 +807,9 @@ impl<P: Platform> Storage<P> {
     ///   reserved end, or the certified end plus the uncertified allowance, below the capacity.
     /// - `HistoryFull` for a record that would end at or past the tenure's bound or the capacity the log holds.
     pub(crate) fn admits_fill_record(&self, extents: u32) -> Result<(), FillReserveError> {
+        if self.is_closed() || self.readiness.fill_refusal().is_some() {
+            return Ok(());
+        }
         match self.with_suffix_counted(|log| log.admits_fill(extents as usize)) {
             Ok(Err(
                 SuffixRefusal::Closed | SuffixRefusal::Reserved | SuffixRefusal::Uncertified,
