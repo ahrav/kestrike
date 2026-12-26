@@ -16,17 +16,17 @@
 //! - CHECKED-AHEAD: the thread, the rig and the records are held to what the tenure asks of them before it writes a
 //!   record or starts a driver: no earlier driver left with the rig, the rig's device bound to the records' volume, the
 //!   adapter's pair in the host-local record, under the key of the attach that the seed writes, a cap, a command table
-//!   and an arena with every buffer free that carry the plan, an attach that a dry run takes, a clock that reads, and no
-//!   entry at the store's name in the state directory.
+//!   and an arena that carry the plan, with the buffers free that the open takes, an attach that a dry run takes, a clock
+//!   that reads, and no entry at the store's name in the state directory.
 //! - SEED-ONCE: the tenure makes the store's directory, by a create that refuses a taken name, directly ahead of the
 //!   client's open, and its watermark log, its shard and its volume record in it. An entry at the store's name refuses
 //!   the tenure, whatever it holds, so every tenure starts fresh and opens cold. The caller owes the tenure the store to
 //!   itself: no other code of this process opens a client over that directory until the tenure has returned, which is
 //!   behind the lane's end. This module's cases that open one keep to that by the order of their calls. No lock refuses
 //!   such a client over the same lock value, and its open can write an older watermark over a newer one. The owner lock
-//!   that the caller holds keeps out the processes that take it. One that does not is no writer that this module holds
-//!   off behind its create: it can replace the directory, or put a record in it that the open takes for the store's
-//!   own, and a log or a record that it puts there between the look for that name and the rename that publishes it is
+//!   that the caller holds keeps out the processes that take it. Behind its create the module holds off no process that
+//!   does not take it. Such a process can replace the directory, or put a record in it that the open takes for the
+//!   store's own. A log or a record that it puts there between the look for that name and the rename that publishes it is
 //!   replaced by the rename.
 //! - PAIR-BEFORE-CONNECT: the connect starts the rig's driver only where the host-local record, read again there, holds
 //!   the pair that the adapter's driver issues as and the binding of the tenure's records.
@@ -37,9 +37,10 @@
 //! - CONTAINED-OR-STOPPED: a tenure returns behind the stop of its driver, also where a refused step hands the driver
 //!   back with no command under way. A driver or a command table that may still reach the arena stays with the rig
 //!   (`CellRig::contain`). The cut reads unproven wherever no stop is proven: there, behind a stop that failed, behind a
-//!   start that the rig did not settle, and behind a step that unwound with the driver in its hands. In the last three
-//!   nothing is left in hand, and the tenure has the rig contain that alone, so a rig that counts what it contains
-//!   refuses the next tenure over it. The caller then keeps the arena mapped.
+//!   start that the rig did not settle, and behind a step that unwound with the driver in its hands. Behind the last
+//!   three the tenure has nothing of the driver in hand, and it calls `contain` all the same, so a rig that counts those
+//!   calls refuses the next tenure over it. Where the rig's own refusal of a start reads unproven, the cut takes that
+//!   word and the rig keeps the record. The caller of a tenure whose cut reads unproven keeps the arena mapped.
 //!
 //! The tenure starts its driver by `CellRig::driver`, the one start that both trees the module is built in hold. Over
 //! a bound volume that start reads the canary ahead of the fence, so a volume that another pair holds reserved
