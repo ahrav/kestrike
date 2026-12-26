@@ -311,6 +311,15 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let mut rest = rest.iter();
     while let Some(flag) = rest.next() {
         if !allowed.contains(&flag.as_str()) {
+            // `--state=DIR` names a flag of the command, so the refusal says
+            // how the flag takes its value.
+            if let Some((name, _)) = flag.split_once('=')
+                && allowed.contains(&name)
+            {
+                return Err(format!(
+                    "{command} takes {name} and its value as two words, and {flag:?} is one"
+                ));
+            }
             return Err(format!("{command} takes no {flag:?}"));
         }
         let value = rest.next().ok_or_else(|| format!("{flag} needs a value"))?;
@@ -640,6 +649,30 @@ mod tests {
             "retire --state /s --build bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --root r --root q --finding f1 --dispositions 0",
         ] {
             assert!(parse(&args(refused)).is_err(), "{refused:?} is refused");
+        }
+    }
+
+    /// A flag joined to its value by `=` is refused with the form the flag
+    /// takes, where the word ahead of the `=` is a flag of the command;
+    /// any other word is refused as one the command does not take.
+    #[test]
+    fn a_flag_joined_to_its_value_is_told_to_stand_as_two_words() {
+        for (line, cause) in [
+            (
+                "status --state=/data/sim-host",
+                "status takes --state and its value as two words, and \
+                 \"--state=/data/sim-host\" is one",
+            ),
+            (
+                "report --bucket=sims",
+                "report takes --bucket and its value as two words, and \"--bucket=sims\" is one",
+            ),
+            (
+                "report --state=/data/sim-host",
+                "report takes no \"--state=/data/sim-host\"",
+            ),
+        ] {
+            assert_eq!(parse(&args(line)), Err(cause.to_owned()), "{line}");
         }
     }
 
