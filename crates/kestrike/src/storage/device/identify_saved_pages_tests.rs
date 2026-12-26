@@ -10,14 +10,15 @@
 //! | --- | --- | --- | --- |
 //! | controller | 4 to 23 | serial number | `vol00000000000000000` |
 //! | controller | 799 to 818 | the serial inside the subsystem's qualified name (bytes 768 to 818) | `vol00000000000000000` |
-//! | controller | 3072 to 3079 | the attachment's device name in the vendor area (bytes 3072 to 3103) | `xxxxxxxx` |
-//! | namespace | 384 to 391 | the attachment's device name in the vendor area (bytes 384 to 415) | `xxxxxxxx` |
+//! | controller | 3072 to 3079 | the attachment's device name, in its field of the vendor area (bytes 3072 to 3103) | `xxxxxxxx` |
+//! | namespace | 384 to 391 | the attachment's device name, in its field of the vendor area (bytes 384 to 415) | `xxxxxxxx` |
 //! | namespace | 416 to 435 | the serial's copy in the vendor area | `vol00000000000000000` |
 //!
 //! Every other byte is the device's, the vendor ID and the model text among them. The serial is the one
 //! asserted field in a replaced range: the eligibility check compares it with the attached identity, so
-//! that identity carries the same fixed text. Where the hand-built `EBS` fixture states CTRATT 0 and ONCS 0,
-//! these pages read CTRATT 1 and ONCS 0x20.
+//! that identity carries the same fixed text. The hand-built `EBS` fixture carries a serial and a size of
+//! its own, states CTRATT 0, ONCS 0 and NAWUN 0 and leaves NABSN zero; these pages read CTRATT 1, ONCS 0x20,
+//! NAWUN 31 and NABSN 31.
 //!
 //! No device ran: the fixtures copy saved pages with the five ranges replaced, and the case holds the
 //! decoder, the vendor fields' decoder and the derivation to these bytes alone. Whether a write of the
@@ -59,11 +60,11 @@ fn sha256(bytes: &[u8]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// The saved pages decode to the facts the device reported, and an attach identity that matches them
-/// derives a 16 KiB unit at a 4 KiB granularity from both sources, with both 32-block boundaries at offset
-/// 0. The derived profile is asserted ahead of the vendor fields, the identifier bytes and the two digests,
-/// so a change that reaches the profile fails at the assertion that names its effect, and the digests
-/// refuse a changed byte that nothing else reads.
+/// The fixtures decode to the facts the device reported, the serial as its fixed text, and an attach
+/// identity that matches them derives a 16 KiB unit at a 4 KiB granularity from both sources, with both
+/// 32-block boundaries at offset 0. The derived profile is asserted ahead of the vendor fields, the
+/// identifier bytes and the two digests, so a change that reaches the profile fails at the assertion that
+/// names its effect, and the digests refuse a changed byte that nothing else reads.
 #[test]
 fn the_saved_pages_of_a_real_volume_decode_and_derive_a_sixteen_kib_unit_at_four_kib_granularity() {
     let controller = page(include_str!("identify_saved_pages_fixtures/controller.hex"));
