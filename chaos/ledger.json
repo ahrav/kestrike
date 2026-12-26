@@ -282,7 +282,7 @@
     },
     {
       "id": "ks-escape-2075",
-      "text": "One sweep of the scripted history k9-placement-across-close by name, which reaches the defect of #298 with no plant and declares its violation, beside its passing twin k9-placement-across-storage-close, at default counts, runs 28 workers in batches of 30 s for 120 s on a new root, and counts at least 500 caught runs of the first and 500 passing runs of the second.",
+      "text": "One sweep of the scripted history k9-placement-across-close by name, whose path held the defect of #298, beside its twin k9-placement-across-storage-close, at default counts, runs 28 workers in batches of 30 s for 120 s on a new root, and counts at least 500 passing runs of each; while the listing declared the first one's violation, it counted at least 500 caught runs of it.",
       "source": {
         "kind": "incident",
         "ref": "#298, a fill placed after close, an escape that no simulation run had found; registered by #303 (M0-4 of #297) as the history k9-placement-across-close with its sibling k9-promise-after-close, its control k9-placement-judged-open and its row of KNOWN in crates/campaign-supervisor/src/campaign/known.rs; enrolled as a scenario by #304 (M0-5 of #297)"

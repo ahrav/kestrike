@@ -301,12 +301,17 @@ honestly is held by neither a generated profile nor a scripted history.
 own unit cases cut such a device with no Kestrike volume above it. The earlier text of the
 row named this loss with no limit; no text claims coverage of it now.
 
-**A text still open.** `text` of the scenario row `ks-escape-2075` says that
-`k9-placement-across-close` declares its violation and that the sweep counts at least 500
-caught runs of it. The simulation harness lists that history as one that expects a pass
-(`crates/kestrike/src/net/world_tests/histories/keyops.rs`), as the item of `trusted_base`
-on the witness minimums says. No run and no receipt of record names that row, so the text
-binds no verdict. Its words wait for an answer of their own and change in a later commit.
+**The text of `ks-escape-2075`, changed with the replacements.** `text` of the scenario
+row `ks-escape-2075` said that `k9-placement-across-close` declares its violation and that
+the sweep counts at least 500 caught runs of it. The simulation harness lists that history
+as one that expects a pass (`crates/kestrike/src/net/world_tests/histories/keyops.rs`), as
+the item of `trusted_base` on the witness minimums says. By entry Q598 (A) of 2026-12-26,
+given in the owner's place, that one field changes in the commit that adds the fifteen
+replacements. It now says that the sweep counts at least 500 passing runs of each of the
+two histories, and that it counted at least 500 caught runs of the first while the listing
+declared that history's violation. No run and no receipt of record names that row, among
+the fifteen pairs that leave or among their replacements, so the change makes no receipt
+stale. With it no text that this note names is open.
 
 **The workflow fence.** The third request is settled as the section of 26 December above
 states: the contract check prints no `stale-probe` on `main`, and the session fence check
