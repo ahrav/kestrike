@@ -138,9 +138,10 @@ pub struct Supervision<'s> {
     pub policy: Policy,
     /// The stop request, which the loop reads once a turn.
     pub stop: &'s AtomicBool,
-    /// The stream that takes the shell's own lines. A line it refuses is dropped. A write that blocks holds
-    /// the loop from its stop flag and from its child for as long, so the caller hands a stream that does
-    /// not.
+    /// The stream that takes the shell's own lines, each handed over whole in one call, its line feed with
+    /// it, so a writer that takes a line whole or refuses it serves. A line it refuses is dropped. A write
+    /// that blocks holds the loop from its stop flag and from its child for as long, so the caller hands a
+    /// stream that does not.
     pub err: &'s mut dyn Write,
 }
 
@@ -198,6 +199,8 @@ pub(super) enum Plant {
     StartsUnreaped,
     /// Exits on the core's forwarded stop, ahead of the child's end.
     ExitsAheadOfTheEnd,
+    /// Launches a child whose hook leaves out the request for a signal at its starter's end.
+    AsksNoSignal,
 }
 
 #[cfg(test)]
@@ -344,9 +347,9 @@ impl Shell<'_> {
         self.read_us
     }
 
-    /// Prints `line` on the shell's error stream.
+    /// Hands `line` to the shell's error stream whole, its line feed with it, in one call.
     fn say(&mut self, line: impl fmt::Display) {
-        let _ = writeln!(self.err, "{SAID}{line}");
+        let _ = self.err.write_all(format!("{SAID}{line}\n").as_bytes());
     }
 
     /// Reports a line of the record that the record refused or did not take whole.

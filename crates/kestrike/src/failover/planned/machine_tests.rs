@@ -5,7 +5,7 @@ use super::*;
 use crate::failover::planned::request::{
     Kind, PlannedRequest, RequestKey, Sequence, decode, encode,
 };
-use crate::failover::records::{Ancestry, Record, Suffix};
+use crate::failover::records::{Ancestry, Reach, Record, Suffix};
 use crate::failover::report::ExitOperation;
 use crate::net::ownership::ShardGeneration;
 use crate::storage::session_at;
@@ -576,7 +576,10 @@ fn withdrawal_follows_the_cut(kind: ExitKind, trace: &[(Input, Step)]) -> bool {
     let admits = |record: &ShardRecord| {
         let (bumps, standby) = match kind {
             ExitKind::Transfer { target } => (2, record.standby == Some(target)),
-            ExitKind::Restart | ExitKind::Roll { .. } => (1, record.standby.is_some()),
+            ExitKind::Restart | ExitKind::Roll { .. } => {
+                let alone = matches!(record.reach, Reach::Instance | Reach::Attached);
+                (1, record.standby.is_some() || alone)
+            }
         };
         record.shard == tenure.shard()
             && Target::of(record) == tenure.target()
@@ -2601,4 +2604,110 @@ fn an_unopened_input_outside_its_window_changes_nothing() {
             "Unopened at {early}"
         );
     }
+}
+
+fn single(reach: Reach, record: ShardRecord) -> ShardRecord {
+    ShardRecord {
+        reach,
+        standby: None,
+        spare: None,
+        ..record
+    }
+}
+
+fn over(reach: Reach, inputs: &[Input]) -> Vec<Input> {
+    let over = |input: &Input| match *input {
+        Input::Record(record) => Input::Record(single(reach, record)),
+        Input::Published(Published::Acknowledged(record)) => {
+            Input::Published(Published::Acknowledged(single(reach, record)))
+        }
+        Input::Certified(Certified::Acknowledged { record, floor }) => {
+            Input::Certified(Certified::Acknowledged {
+                record: single(reach, record),
+                floor,
+            })
+        }
+        other => other,
+    };
+    inputs.iter().map(over).collect()
+}
+
+fn w5_by_reach() -> Vec<String> {
+    let restarts = [
+        ExitKind::Restart,
+        ExitKind::Roll { publish: true },
+        ExitKind::Roll { publish: false },
+    ];
+    let mut failures = Vec::new();
+    for reach in [Reach::Instance, Reach::Attached] {
+        for kind in restarts {
+            let mut planned = machine(kind);
+            let script = over(reach, &progress(kind));
+            let steps = script.iter().map(|input| planned.step(*input));
+            let trace: Vec<(Input, Step)> = script.iter().copied().zip(steps).collect();
+            let withdrew =
+                trace.last().map(|(_, step)| *step) == Some(Step::Withdraw(Then::Restart));
+            if !withdrew || !withdrawal_follows_the_cut(kind, &trace) {
+                failures.push(format!("{reach:?} {kind:?}: the drain {trace:?}"));
+            }
+            let mut closed = unopened(kind);
+            let mut steps = run(&mut closed, &over(reach, &to_unopened(kind)));
+            steps.push(closed.step(Input::Clock(20)));
+            let confirm = over(reach, &[acknowledged(predecessor_only())])[0];
+            steps.push(closed.step(confirm));
+            if steps[steps.len() - 2..] != [Step::Confirm, Step::Withdraw(Then::Restart)] {
+                failures.push(format!("{reach:?} {kind:?}: the closed log {steps:?}"));
+            }
+        }
+        let mut moved = machine(transfer());
+        let first = over(reach, &inputs(&[RECORD]))[0];
+        if moved.step(first) != Step::Resume(Resume::Standby) {
+            failures.push(format!(
+                "{reach:?}: a transfer starts with no standby named"
+            ));
+        }
+    }
+    for kind in restarts {
+        let mut planned = machine(kind);
+        if planned.step(columns()[UNNAMED]) != Step::Resume(Resume::Standby) {
+            failures.push(format!("Shared {kind:?}: the drain starts"));
+        }
+        let mut closed = unopened(kind);
+        let _ = run(&mut closed, &to_unopened(kind));
+        let _ = closed.step(Input::Clock(20));
+        let unnamed = ShardRecord {
+            standby: None,
+            ..predecessor_only()
+        };
+        if closed.step(acknowledged(unnamed)) != Step::Resume(Resume::Standby) {
+            failures.push(format!("Shared {kind:?}: the closed log withdraws"));
+        }
+    }
+    failures
+}
+
+#[test]
+fn a_restart_or_roll_over_a_single_reach_record_needs_no_standby_and_every_other_exit_keeps_w5() {
+    for reach in [Reach::Instance, Reach::Attached] {
+        for fixture in [receipt(0), committed(END), predecessor_only()] {
+            let record = single(reach, fixture);
+            assert_eq!(ShardRecord::decode(&record.encode()), Ok(record));
+        }
+    }
+    let unnamed = ShardRecord {
+        standby: None,
+        ..receipt(0)
+    };
+    let decoded = ShardRecord::decode(&unnamed.encode()).map(|record| record.reach);
+    assert_eq!(decoded, Ok(Reach::Shared), "a format with no reach byte");
+    let failures = w5_by_reach();
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn control_w5_dropped_for_every_reach_fails_the_shared_rows_alone() {
+    let failures = with_plant(Plant::StandbyIgnored, w5_by_reach);
+    assert_eq!(failures.len(), 6, "FP-HAND-09: {failures:#?}");
+    let shared = failures.iter().all(|failure| failure.starts_with("Shared"));
+    assert!(shared, "{failures:#?}");
 }
