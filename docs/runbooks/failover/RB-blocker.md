@@ -885,8 +885,10 @@ recorded cause behind the refusal's code, as in `LoadRefusal::StaleWrite cause=S
 The drop is issued exactly when all of these hold (`decide` and `fall_back`, module `host::fallback`):
 
 - the recorded cause is `Saved` (the build and configuration that wrote the state can produce the refusal on a
-  healthy device) or `Limit` (only another build or a changed limit of this storage can); the cause `Clock` and an
-  end with no cause, the code `Limits` included, hold;
+  healthy device) or `Limit` (another build or a changed limit of this storage can, and so can one build under
+  one engine budget once the warm plan outgrows it:
+  [a warm plan that the engine budget cannot hold](#a-warm-plan-that-the-engine-budget-cannot-hold)); the cause
+  `Clock` and an end with no cause, the code `Limits` included, hold;
 - no slot unit and no suffix block went unread: a read that the device fails, a short read and a read that a stop
   ended are no verification refusal and hold. The start issues no such read again, and one failed read of several
   units leaves each of them unread
@@ -1053,8 +1055,9 @@ and origin load is sealed and measured.
 
 An owner entry that reads `entries.metadata` `unloadable` with `entries.load_refusal` `memory` and
 `entries.load_cause` `limit`. No other end writes that pair: a load refused `memory` for its own bytes carries no
-cause. A label of its own goes in with the report's next change of form. The open's line and the end's cause read
-`warm plan past the engine budget, cold plan attached`.
+cause. A label of its own goes in with the report's next change of form. The open's line reads
+`refused OpenReason::Unfit warm plan past the engine budget, cold plan attached`: its code, the first word of
+the cause, is `OpenReason::Unfit`, and the words behind it are the end's text.
 
 **What happened.** The attach judged two plans on the engine budget (`plan`, module `storage::volume::attach`). The
 warm plan is the attach's arrays over the warm count of cells, the warm envelope, the command table, the owner's
@@ -1072,15 +1075,21 @@ checkpoint, the cut and the ancestry in one exact-version write, and the next in
 from the origin. Each INVALIDATE the predecessor acknowledged stays held by its coverage page, which the clear
 does not write. Where a condition holds the drop (a root read that failed, a root pair the cold decision refuses,
 a spent record, a lost device, an authority that withdrew), the checkpoint stays named and the entry reads
-`unloadable` again at the next start. A clear whose reply was lost reads `Refused(Unknown)`: the next
-incarnation decides from its own read of the record.
+`unloadable` again at the next start. On a device of shared reach the warm gate passes a root pair of two format
+IDs, a tied pair and a root at or above the session, so such a pair under a warm plan past the budget shows as
+this end, held for the root at every start: the entry names the budget and no report names the root. Under a
+committed label the root's own finding decides first and keeps its label. A clear whose reply was lost reads
+`Refused(Unknown)`: the next incarnation decides from its own read of the record.
 
 **What stays a fault.** Where neither plan fits, the attach refuses and the process ends
-`volume attach: Envelope`, with the checkpoint named, at every start. `capture Memory` ahead of the sequence means
-the side list alone passes the budget. `owner start:` with `Capacity` or `Borrowed` is no budget refusal: the
-endpoint's request slots pass the read buffers, or a read holds a buffer. A warm source whose layout or recovery
-limits the attach refuses (`NamedSlot`, `RecoveryLimits`) ends as that refusal at every start, and no fallback
-clears behind it.
+`volume attach: Envelope`, with the checkpoint named, at every start. Where the warm plan fits without the two
+later shares and neither plan fits beside them, the attach passes over the warm plan and the same budget refusal
+shows behind it: the start ends `owner start: Budget(…)`, or the load installs the whole warm set, the tenure
+reaches `Live` and ends `capture Memory(…)`, each with the checkpoint named. `capture Memory` ahead of the
+sequence means the side list alone passes the budget. `owner start:` with `Capacity` or `Borrowed` is no budget
+refusal: the endpoint's request slots pass the read buffers, or a read holds a buffer. A warm source whose layout
+or recovery limits the attach refuses (`NamedSlot`, `RecoveryLimits`) ends as that refusal at every start, and no
+fallback clears behind it.
 
 **What the operator may change.** The engine budget, or the cap that sizes the envelope: the layout's entries and
 the pool's slots, the delta region's reserved blocks, the count of acknowledged invalidation intervals the

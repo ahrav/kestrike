@@ -1390,7 +1390,7 @@ fn a_single_reach_restart_whose_warm_plan_passes_the_budget_drops_under_a_commit
         }
     }
     let (gate, budget) = (HostGate::qualified(), least - 1);
-    let unfit = "warm plan past the engine budget, cold plan attached";
+    let unfit = "OpenReason::Unfit warm plan past the engine budget, cold plan attached";
 
     let (world, media, id) = labeled_volume(false);
     let before = shard_now(&world.store).1;

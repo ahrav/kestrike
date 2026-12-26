@@ -272,7 +272,9 @@ impl fmt::Display for OpenReason {
                 refusal.write_code(f)?;
                 write!(f, " cause={:?} {reason}", LoadCause::Clock)
             }
-            Self::Unfit => f.write_str("warm plan past the engine budget, cold plan attached"),
+            Self::Unfit => f.write_str(
+                "OpenReason::Unfit warm plan past the engine budget, cold plan attached",
+            ),
             Self::OpenedWarm => f.write_str("opened warm"),
             Self::OpenedCold => f.write_str("opened cold"),
             Self::OpenedFresh => f.write_str("opened fresh"),

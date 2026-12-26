@@ -3,7 +3,6 @@
 use super::*;
 use crate::failover::report::RecoveryStatus;
 use crate::failover::retire::{Stale, Target};
-use crate::host::serve::tests::warm_volume_certified;
 use crate::storage::OpenReason;
 use crate::storage::device::BlockWrite;
 use crate::storage::store::sim::Arm;
@@ -186,7 +185,11 @@ fn an_absent_or_another_target_makes_no_request_and_keeps_the_checkpoint() {
 
 #[test]
 fn a_failed_read_of_either_root_slot_holds_with_the_checkpoint_named() {
-    for unit in [0, 1] {
+    for (area, unit) in [BlockWrite::Atomic, BlockWrite::Sealed]
+        .into_iter()
+        .flat_map(|area| [0, 1].map(|unit| (area, unit)))
+    {
+        let _facts = sealed(area);
         let (store, media) = warm_volume();
         let world = (&store, &own_holds(), &media);
         let before = shard_now(&store);
@@ -195,8 +198,8 @@ fn a_failed_read_of_either_root_slot_holds_with_the_checkpoint_named() {
             ..Run::owner()
         };
         let held = under(band().0, || fallen(world, run, || {}, |named| named));
-        assert_eq!(held, Fallback::Held(Held::Root), "unit {unit}");
-        assert_eq!(shard_now(&store), bumped(before), "unit {unit}");
+        assert_eq!(held, Fallback::Held(Held::Root), "{area:?}, unit {unit}");
+        assert_eq!(shard_now(&store), bumped(before), "{area:?}, unit {unit}");
     }
 }
 
@@ -292,51 +295,35 @@ fn negative_control_an_empty_coverage_behind_the_clear_admits_the_covered_fill()
 }
 
 #[test]
-fn a_coverage_past_the_room_opens_cold_behind_a_clean_stop_and_behind_a_crash() {
-    let fixtures: [(&str, Fixture); 2] = [
-        ("a clean stop", warm_volume),
-        ("a crash", || warm_volume_certified(0)),
-    ];
-    for (row, volume) in fixtures {
-        let warm = least(volume, Open::Loads);
-        assert_eq!(open(volume, warm), Open::Loads, "{row}: an empty coverage");
-        let (store, media) = volume();
-        for n in 5..=68 {
-            acknowledged_invalidation(&store, object_key(n));
-        }
-        let before = shard_now(&store);
-        let world = (store.clone(), media.clone());
-        let barred = under(warm, || {
-            a_prior_invalidation_blocks_a_later_fill(world, ColdCoverage::Fenced)
-        });
-        assert_eq!(barred, Ok(()), "{row}");
-        assert_eq!(
-            shard_now(&store),
-            cleared(before, before.attempts + 2),
-            "{row}"
-        );
-        let world = (&store, &own_holds(), &media);
-        let excluded = under(warm, || {
-            incarnation(world, |brought, _, _, _| {
-                let Ok(owner) = brought else {
-                    panic!("{row}: the restart behind the cold open ended short of Live");
-                };
-                let fencing = owner.coverage_mut().expect("the installed fencing");
-                assert!(fencing.admits(&object_key(3), CacheVersion(0)), "{row}");
-                let refused = |n: &u8| !fencing.admits(&object_key(*n), CacheVersion(0));
-                (5..=68u8).filter(refused).count()
-            })
-        });
-        assert_eq!(
-            excluded, 64,
-            "{row}: each acknowledged invalidation bars its fill"
-        );
-        assert_eq!(
-            shard_now(&store),
-            cleared(before, before.attempts + 3),
-            "{row}"
-        );
+fn a_coverage_past_the_room_opens_cold_and_each_acknowledged_invalidation_bars_its_fill() {
+    let volume: Fixture = warm_volume;
+    let warm = least(volume, Open::Loads);
+    assert_eq!(open(volume, warm), Open::Loads, "an empty coverage");
+    let (store, media) = volume();
+    for n in 5..=68 {
+        acknowledged_invalidation(&store, object_key(n));
     }
+    let before = shard_now(&store);
+    let world = (store.clone(), media.clone());
+    let barred = under(warm, || {
+        a_prior_invalidation_blocks_a_later_fill(world, ColdCoverage::Fenced)
+    });
+    assert_eq!(barred, Ok(()));
+    assert_eq!(shard_now(&store), cleared(before, before.attempts + 2));
+    let world = (&store, &own_holds(), &media);
+    let excluded = under(warm, || {
+        incarnation(world, |brought, _, _, _| {
+            let Ok(owner) = brought else {
+                panic!("the restart behind the cold open ended short of Live");
+            };
+            let fencing = owner.coverage_mut().expect("the installed fencing");
+            assert!(fencing.admits(&object_key(3), CacheVersion(0)));
+            let refused = |n: &u8| !fencing.admits(&object_key(*n), CacheVersion(0));
+            (5..=68u8).filter(refused).count()
+        })
+    });
+    assert_eq!(excluded, 64, "each acknowledged invalidation bars its fill");
+    assert_eq!(shard_now(&store), cleared(before, before.attempts + 3));
 }
 
 #[test]

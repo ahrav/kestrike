@@ -621,7 +621,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if let Phase::Rooted = self.metadata.phase
             && let Some(source) = self.metadata.warm_source.take()
         {
-            match source.1.share() {
+            match source.1.envelope {
                 0 => self.refuse_unfit(),
                 _ => self.begin_warm(*source),
             }

@@ -35,11 +35,11 @@ impl EngineBudget {
         }
     }
 
-    pub fn stating(self, later: usize) -> Self {
+    pub(crate) fn stating(self, later: usize) -> Self {
         Self { later, ..self }
     }
 
-    pub fn later(&self) -> usize {
+    pub(crate) fn later(&self) -> usize {
         self.later
     }
 

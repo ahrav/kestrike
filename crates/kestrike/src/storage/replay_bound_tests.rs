@@ -21,6 +21,8 @@ enum Kind {
     Sevens,
     /// INSERTs of `EXTENT_LIMIT` extents, the most a record takes.
     Widest,
+    /// [`Kind::Widest`] whose second INSERT claims the first unit of the first.
+    Shared,
     /// REPLACEs of a checkpoint entry by an entry of `EXTENT_LIMIT` extents, the widest record body.
     Replaces,
     /// The record sequence cycles through one-extent INSERTs, REMOVEs of checkpoint entries, REPLACEs, and
@@ -40,11 +42,12 @@ enum Shape {
     Tail,
 }
 
-const KINDS: [Kind; 6] = [
+const KINDS: [Kind; 7] = [
     Kind::Inserts,
     Kind::Removes,
     Kind::Sevens,
     Kind::Widest,
+    Kind::Shared,
     Kind::Replaces,
     Kind::Mixed,
 ];
@@ -78,6 +81,17 @@ fn levels(
         Kind::Widest => {
             let wide = |serial| Record::Insert(wide(serial, EXTENT_LIMIT, limits));
             ((1..=96).map(wide).collect(), SLOT + 96)
+        }
+        Kind::Shared => {
+            let shared = wide(1, 1, limits).extents[0];
+            let wide = |serial| {
+                let mut made = wide(serial, EXTENT_LIMIT, limits);
+                if serial == 2 {
+                    made.extents[0] = shared;
+                }
+                Record::Insert(made)
+            };
+            ((1..=96).map(wide).collect(), SLOT + 94)
         }
         Kind::Replaces => {
             let wide = |serial| replace(serial, wide(serial, EXTENT_LIMIT, limits));

@@ -197,6 +197,11 @@ impl WarmSource {
     pub(crate) fn named(&self) -> NamedCheckpoint {
         self.named
     }
+
+    pub(super) fn uncovered(mut self) -> Self {
+        self.coverage = self.coverage.emptied();
+        self
+    }
 }
 
 /// The inputs of a warm read, which attach computes once from the storage and the driver: the limits the decode checks
@@ -217,7 +222,6 @@ pub(super) struct Planned {
     read_len: u64,
     destinations: usize,
     pub(super) envelope: usize,
-    fits: bool,
 }
 
 impl Planned {
@@ -274,21 +278,13 @@ impl Planned {
             read_len,
             destinations,
             envelope: reader.checked_add(warm)?,
-            fits: true,
         })
     }
 
     pub(super) fn unfit(self) -> Self {
         Self {
-            fits: false,
+            envelope: 0,
             ..self
-        }
-    }
-
-    pub(super) fn share(&self) -> usize {
-        match self.fits {
-            true => self.envelope,
-            false => 0,
         }
     }
 
@@ -1223,6 +1219,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         cause: Option<LoadCause>,
         reason: Option<ClockReason>,
     ) {
+        debug_assert!((refusal, cause) != (LoadRefusal::Memory, Some(LoadCause::Limit)));
         self.recovery.warm_caused(cause, reason);
         self.refused(refusal);
     }

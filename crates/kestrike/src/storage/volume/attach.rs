@@ -97,7 +97,6 @@ struct Plan {
     write_max: u32,
     max_chunks: u32,
     max_units: u32,
-    header_max: u32,
     write_sets: u32,
     area: Area,
     charged: EngineBudget,
@@ -141,6 +140,27 @@ pub(crate) struct ReadShape {
     pub read_ahead: u8,
     /// The most record windows one read command carries, and so the most verified window checksums one chunk has.
     pub read_windows: u32,
+}
+
+impl ReadShape {
+    fn over<P: Platform>(storage: &Storage<P>, arena: &BufferArena<P>, max_transfer: u32) -> Self {
+        let pool = arena.config().pool(PoolKind::ReadResponse);
+        let header_max = storage.pool.image.largest.header_bytes(0);
+        let chunk_len = storage.record.chunk_len();
+        let read = ReadSpan::new(chunk_len, pool.buffer_len, max_transfer, header_max);
+        Self {
+            chunk_len,
+            response_buffer_len: pool.buffer_len,
+            response_buffers: pool.count,
+            response_free: arena.report(PoolKind::ReadResponse).free,
+            max_transfer,
+            header_max: header_max as u32,
+            read_ops: storage.read_ops,
+            read_live: 0,
+            read_ahead: storage.read_ahead,
+            read_windows: read.windows(),
+        }
+    }
 }
 
 /// Counters over the volume's life. Read and write counters count commands: every submitted command whose terminal the volume applies ends as done or failed exactly once, so `submitted == done + failed + in flight` for reads and for writes.
@@ -300,8 +320,6 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) max_chunks: u32,
     /// Units of the largest admissible extent; a read of a longer locator is refused.
     pub(super) max_units: u32,
-    /// Bytes of the largest admissible local header.
-    pub(super) header_max: u32,
     pub(super) reads: Records<ReadRecord<'a>>,
     /// Table slots reads may hold at once, `1 <= read_commands < depth`.
     pub(super) read_commands: u32,
@@ -491,7 +509,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             write_max,
             max_chunks,
             max_units,
-            header_max,
             write_sets,
             area,
             mut charged,
@@ -574,8 +591,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         *budget = charged;
         let mut metadata = Metadata::new(area, storage.metadata_retries, cells, authority.label);
-        metadata.warm_source =
-            (authority.warm.take().zip(warm)).map(|(source, plan)| Box::new((*source, plan)));
+        metadata.warm_source = (authority.warm.take().zip(warm)).map(|(source, plan)| {
+            let source = match plan.envelope {
+                0 => source.uncovered(),
+                _ => *source,
+            };
+            Box::new((source, plan))
+        });
         Ok(Self {
             authority,
             storage,
@@ -587,7 +609,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             session: 0,
             recovery: super::report::Recorder::default(),
             recovery_io: io,
-            budget: EngineBudget::new(warm.map_or(0, |plan| plan.share())),
+            budget: EngineBudget::new(warm.map_or(0, |plan| plan.envelope)),
             metadata,
             record: storage.record,
             tick,
@@ -596,7 +618,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             checkpoint_run,
             max_chunks,
             max_units,
-            header_max,
             reads: Records::new(read_ops),
             read_commands: storage.read_commands,
             read_free: storage.read_commands,
@@ -669,22 +690,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         depth: u16,
     ) -> Option<ReadShape> {
         let geometry = CommandTable::check_driver(disk, depth).ok()?;
-        let pool = arena.config().pool(PoolKind::ReadResponse);
-        let header_max = storage.pool.image.largest.header_bytes(0);
-        let (chunk_len, max_transfer) = (storage.record.chunk_len(), geometry.max_transfer());
-        let read = ReadSpan::new(chunk_len, pool.buffer_len, max_transfer, header_max);
-        Some(ReadShape {
-            chunk_len,
-            response_buffer_len: pool.buffer_len,
-            response_buffers: pool.count,
-            response_free: arena.report(PoolKind::ReadResponse).free,
-            max_transfer,
-            header_max: header_max as u32,
-            read_ops: storage.read_ops,
-            read_live: 0,
-            read_ahead: storage.read_ahead,
-            read_windows: read.windows(),
-        })
+        Some(ReadShape::over(storage, arena, geometry.max_transfer()))
     }
 
     /// The bytes [`attach`](Self::attach) charges for these inputs: the
@@ -924,7 +930,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         let read_windows = read.windows();
         let bulk_max = warm
-            .filter(|plan| plan.share() > 0)
+            .filter(|plan| plan.envelope > 0)
             .map_or(0, |plan| plan.read_len())
             .max(u64::from(area.layout().unit));
         let io = super::super::recovery::IoShare::of(storage.recovery.io, bulk_max).ok_or(
@@ -941,7 +947,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             write_max,
             max_chunks,
             max_units,
-            header_max: header_max as u32,
             write_sets,
             area,
             charged,
@@ -1934,18 +1939,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// The read path's shape: the record chunk, the read-response buffers, the device's largest transfer, the largest admissible local header and the operation records.
     pub(crate) fn read_shape(&self) -> ReadShape {
-        let pool = self.arena.config().pool(PoolKind::ReadResponse);
         ReadShape {
-            chunk_len: self.record.chunk_len(),
-            response_buffer_len: pool.buffer_len,
-            response_buffers: pool.count,
-            response_free: self.arena.report(PoolKind::ReadResponse).free,
-            max_transfer: self.table.geometry().max_transfer(),
-            header_max: self.header_max,
-            read_ops: self.reads.len(),
             read_live: self.reads.live(),
-            read_ahead: self.read_ahead,
-            read_windows: self.read_windows,
+            ..ReadShape::over(
+                self.storage,
+                self.arena,
+                self.table.geometry().max_transfer(),
+            )
         }
     }
 

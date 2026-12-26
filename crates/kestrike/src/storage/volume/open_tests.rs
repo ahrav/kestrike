@@ -238,7 +238,7 @@ fn open_reason_unfit_is_the_code_of_memory_with_limit_and_of_no_other_refused_lo
         let pair = (refusal, cause) == (Memory, Some(LoadCause::Limit));
         assert_eq!(unfit, pair, "{refusal:?} {cause:?}");
     }
-    let words = "warm plan past the engine budget, cold plan attached";
+    let words = "OpenReason::Unfit warm plan past the engine budget, cold plan attached";
     assert_eq!(OpenReason::Unfit.to_string(), words);
 }
 
@@ -459,7 +459,7 @@ const ROWS: &[(&str, &str)] = &[
     ("SingleReachCheck::Hold", "single_reach_check_hold_on_a_failed_hold_write"),
     ("SingleReachCheck::Release", "single_reach_check_release_on_a_failed_release"),
     (
-        "warm plan past the engine budget, cold plan attached",
+        "OpenReason::Unfit",
         "open_reason_unfit_is_the_code_of_memory_with_limit_and_of_no_other_refused_load",
     ),
     ("opened warm", "open_reason_opened_warm"),
@@ -499,9 +499,7 @@ fn domain(reason: &OpenReason) -> Vec<String> {
         OpenReason::OwnerLock(_) => vec!["OpenReason::OwnerLock".to_owned()],
         OpenReason::SingleReach(_) => listed::<crate::failover::single_reach::SingleReachCheck>(),
         OpenReason::Caused(..) | OpenReason::Clocked(..) => Vec::new(),
-        OpenReason::Unfit => {
-            vec!["warm plan past the engine budget, cold plan attached".to_owned()]
-        }
+        OpenReason::Unfit => vec!["OpenReason::Unfit".to_owned()],
         OpenReason::OpenedWarm => vec!["opened warm".to_owned()],
         OpenReason::OpenedCold => vec!["opened cold".to_owned()],
         OpenReason::OpenedFresh => vec!["opened fresh".to_owned()],

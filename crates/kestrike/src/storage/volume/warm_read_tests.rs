@@ -2755,6 +2755,64 @@ fn the_warm_envelope_holds_the_tables_of_the_sources_coverage_copy() {
 }
 
 #[test]
+fn an_attach_over_the_cold_plan_retains_the_source_with_an_empty_coverage() {
+    let (store, entries, named, layout, _, _) = checkpointed(3);
+    let buffers = arena_maintaining(4, 4096);
+    let keys: Vec<[u8; 32]> = entries.iter().map(|entry| entry.key).collect();
+    let covered = fenced(&keys);
+    let (tables, bare) = (covered.heap_bytes(), fenced(&[]).heap_bytes());
+    assert!(
+        tables > bare,
+        "premise: held intervals grow the copy's tables"
+    );
+    let authority = || {
+        let mut authority = crate::storage::ServingAuthority::fixture();
+        let record = manifest(named, 0, &[], authority.session.generation().get());
+        authority.warm =
+            WarmSource::new(&record, layout, &authority.session, &covered).map(Box::new);
+        authority
+    };
+    let attach = |short: usize| {
+        let storage = sourced();
+        let (disk, _) = sim_attached(config_for(7), Rc::clone(&store), facts(BUFFER));
+        let clock = ScriptedClock::trusted();
+        let warm = Volume::attach_charge(
+            &storage,
+            &buffers,
+            &disk,
+            &*clock,
+            &authority(),
+            DEPTH,
+            TICK,
+        )
+        .unwrap();
+        let mut budget = EngineBudget::new(warm - short);
+        let attached = Volume::attach(
+            &storage,
+            &buffers,
+            disk,
+            clock,
+            authority(),
+            DEPTH,
+            TICK,
+            &mut budget,
+        );
+        let volume = attached.map_err(|(error, _)| error).expect("a plan fits");
+        let held = volume.metadata.warm_source.as_ref().expect("a source");
+        let intervals = keys
+            .iter()
+            .map(|key| held.0.coverage.intervals_of(key).len());
+        (
+            volume.budget.limit() > 0,
+            held.0.coverage.heap_bytes(),
+            intervals.sum::<usize>(),
+        )
+    };
+    assert_eq!(attach(0), (true, tables, keys.len()), "the warm plan");
+    assert_eq!(attach(1), (false, bare, 0), "the cold plan");
+}
+
+#[test]
 fn a_warm_load_frees_its_coverage_copy_once_every_conversion_landed() {
     let (store, entries, named, layout, _, _) = checkpointed(3);
     let covered = entries[1].key;
