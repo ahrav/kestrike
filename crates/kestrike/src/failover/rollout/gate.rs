@@ -167,7 +167,7 @@ use crate::failover::report::{
 use crate::failover::rollout::formats::{Family, FormatSet, compatible};
 use crate::failover::rollout::grade::{
     Grade, active, admitted_entries, entry_of, exiting, exiting_entry, grade, graded, owner_entry,
-    standby_of, target,
+    standby_of, target, transfer_entries,
 };
 use crate::failover::serving::State as Serving;
 use crate::failover::standbys::{MAX_SLOTS, Zone};
@@ -4270,9 +4270,16 @@ fn standby_ready(
     if !room {
         return Err(Reason::Headroom);
     }
-    let placement = observation.host(standby).ok_or(Reason::Stale)?.placement;
+    let listed = observation.host(standby).ok_or(Reason::Stale)?;
+    let placement = listed.placement;
     if placement.color == own.color || placement.partition == own.partition {
         return Err(Reason::Placement);
+    }
+    let rows = observation.volumes;
+    let rows = rows.and_then(|rows| ListedVolume::attachments_of(rows, record.active));
+    let ids = rows.ok_or(Reason::ControlPlane)?;
+    if !ids.iter().any(|id| id == listed.instance.as_str()) {
+        return Err(Reason::Enrolling);
     }
     Ok(())
 }
@@ -4509,9 +4516,9 @@ fn resumed(action: &Action, observation: &Observation<'_>) -> bool {
         })
     };
     match (target(action), record) {
-        (Some(_), record) => admitted_entries(report, action)
-            .filter(|entry| record.is_none_or(|record| entry.volume == record.active))
-            .any(reads),
+        (Some(_), record) => {
+            transfer_entries(report, action, record.map(|record| record.active)).any(reads)
+        }
         (None, Some(record)) => entry_of(report, record).is_some_and(reads),
         (None, None) => admitted_entries(report, action)
             .filter(|entry| entry.volume == action.volume)

@@ -29049,7 +29049,7 @@
         "failover::zone_loop::tests::deploy::a_successor_that_rebuilds_from_a_log_without_the_last_admission_finds_no_request_of_it_delivered",
         "failover::zone_loop::tests::deploy::an_open_is_refused_unless_a_resend_of_a_copy_sent_one_tick_after_its_admission_fits_the_progress_bound",
         "failover::zone_loop::tests::deploy::a_withheld_transfer_s_shard_takes_no_enrollment_unit_from_another_shard_s_replacement",
-        "failover::zone_loop::tests::survey::a_withheld_shard_plans_no_reservation_designation_or_release_and_keeps_its_other_steps",
+        "failover::zone_loop::tests::survey::a_withheld_shard_plans_no_reservation_designation_or_release_and_no_attach_record_or_end_but_its_target_s",
         "failover::zone_loop::tests::survey::a_withheld_start_takes_no_in_flight_unit_and_no_start_credit_from_the_next_start",
         "failover::zone_loop::tests::survey::a_withheld_shard_s_entry_is_no_place_a_fresh_start_can_count_on",
         "failover::zone_loop::tests::deploy::a_first_copy_a_hold_delays_takes_what_is_left_of_the_progress_bound",

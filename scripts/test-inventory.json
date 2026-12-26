@@ -2659,7 +2659,7 @@
             "failover::zone_loop::tests::survey::a_standby_start_the_window_alone_stops_at_the_in_flight_limit_reads_no_census_full",
             "failover::zone_loop::tests::survey::a_stuck_entry_is_ended_only_while_it_holds_no_enrolled_pair",
             "failover::zone_loop::tests::survey::a_stuck_or_overdue_named_standby_slot_leaves_its_inflight_unit_to_another_start",
-            "failover::zone_loop::tests::survey::a_withheld_shard_plans_no_reservation_designation_or_release_and_keeps_its_other_steps",
+            "failover::zone_loop::tests::survey::a_withheld_shard_plans_no_reservation_designation_or_release_and_no_attach_record_or_end_but_its_target_s",
             "failover::zone_loop::tests::survey::a_withheld_shard_s_entry_is_no_place_a_fresh_start_can_count_on",
             "failover::zone_loop::tests::survey::a_withheld_start_takes_no_in_flight_unit_and_no_start_credit_from_the_next_start",
             "failover::zone_loop::tests::survey::admission_names_the_bound_of_the_candidates_its_tally_leaves",

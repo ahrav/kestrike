@@ -579,7 +579,30 @@ fn room_refuses_a_flight_already_over_a_cap_or_holding_a_pair_together() {
 #[test]
 fn admission_requires_an_enrolled_reporting_standby_and_owner_entries_at_the_recorded_tenure() {
     type Spoil = fn(&mut World);
-    let cases: [(&str, Spoil, Reason); 11] = [
+    let cases: [(&str, Spoil, Reason); 13] = [
+        (
+            "the listing's row of the active volume reads in use with no attachment",
+            |world| {
+                world.relist = |mut rows| {
+                    rows.iter_mut().for_each(|row| row.attachments.clear());
+                    Some(rows)
+                }
+            },
+            Reason::ControlPlane,
+        ),
+        (
+            "the listing omits the instance of the standby of the host's other shard",
+            |world| {
+                world.relist = |mut rows| {
+                    let standby = crate::failover::sim::instance_of_host(host(4));
+                    for row in &mut rows {
+                        row.attachments.retain(|id| id != standby.as_str());
+                    }
+                    Some(rows)
+                }
+            },
+            Reason::Enrolling,
+        ),
         (
             "standby pair not enrolled",
             |world| world.unenrolled.push(shard(1)),
@@ -666,6 +689,54 @@ fn admission_requires_an_enrolled_reporting_standby_and_owner_entries_at_the_rec
         clean.now_us = world.now_us + 20;
         let cleared = tick(&mut gate, &mut clean, Vec::new());
         assert_eq!(admitted_pairs(&cleared), [(1, 1)], "{name}");
+    }
+}
+
+#[test]
+fn a_transfer_is_admitted_and_delivered_only_over_a_listing_that_reads_and_shows_its_target() {
+    let unread: Relist = |mut rows| {
+        rows.iter_mut().for_each(|row| row.attachments.clear());
+        Some(rows)
+    };
+    let omitted: Relist = |mut rows| {
+        let target = crate::failover::sim::instance_of_host(host(3));
+        for row in &mut rows {
+            row.attachments.retain(|id| id != target.as_str());
+        }
+        Some(rows)
+    };
+    let cases = [
+        (
+            "a row in use with no attachment",
+            unread,
+            Reason::ControlPlane,
+        ),
+        (
+            "a row without the target's instance",
+            omitted,
+            Reason::Enrolling,
+        ),
+    ];
+    for (name, relist, reason) in cases {
+        let mut world = World::new();
+        let mut refusing = gate();
+        world.relist = relist;
+        let command = handoff(&world, 1, 7);
+        let refused = tick(&mut refusing, &mut world, vec![command]);
+        assert_eq!(refused.decisions, [Decision::Refused(reason)], "{name}");
+        assert_eq!(refusing.unreleased().count(), 0, "{name}");
+        let mut world = World::new();
+        let mut holding = gate();
+        let command = handoff(&world, 1, 7);
+        let admitted = holding.tick(&world.observation(), vec![command]).admitted;
+        let [action] = admitted[..] else {
+            panic!("{name}: {admitted:?}")
+        };
+        assert_eq!(action.kind, ActionKind::Transfer { target: host(3) });
+        assert_eq!(holding.deliverable(action.id, &world.observation()), Ok(()));
+        world.relist = relist;
+        let withheld = holding.deliverable(action.id, &world.observation());
+        assert_eq!(withheld, Err(reason), "{name}");
     }
 }
 

@@ -1,6 +1,6 @@
 //! [`grade`] evaluates one admitted action against the tick's reports and records.
 
-use crate::failover::records::{Host, ShardRecord};
+use crate::failover::records::{Host, ShardRecord, VolumeId};
 use crate::failover::report::{
     Exit, ExitStatus, Hold, HostReport, Phase, RecordedRole, RecoveryKind, RecoveryOutcome,
     VolumeEntry, Withdrawal,
@@ -210,6 +210,15 @@ pub(crate) fn admitted_entries<'a>(
     let (shard, generation, attempts) = action.shard;
     (report.entries.iter())
         .filter(move |entry| entry.shard == shard && at_tenure(entry, generation, attempts))
+}
+
+pub(crate) fn transfer_entries<'a>(
+    report: &'a HostReport,
+    action: &'a Action,
+    active: Option<VolumeId>,
+) -> impl Iterator<Item = &'a VolumeEntry> {
+    admitted_entries(report, action)
+        .filter(move |entry| active.is_none_or(|active| entry.volume == active))
 }
 
 /// The report's owner entry of the record's shard and active volume at the record's tenure.
