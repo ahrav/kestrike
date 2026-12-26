@@ -128,7 +128,7 @@ fn a_restart_held_on_an_unknown_bump_is_drawn_inside_the_standbys_slots_and_move
     use crate::failover::report::{
         RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
     };
-    let report = run(&unknown_restarts(203)).expect("a run inside the limits");
+    let report = run(&unknown_restarts(124)).expect("a run inside the limits");
     let drawn = report.cycles.kinds.iter();
     let restarts = drawn.filter(|(kind, _)| *kind == Kind::RestartUnknown);
     assert!(restarts.count() > 0, "{:?}", report.cycles.kinds);

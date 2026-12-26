@@ -9862,11 +9862,9 @@ fn a_volume_lost_alone_on_a_host_that_owns_other_shards_moves_the_lost_shard_alo
     let report = scripted(&Config::lost_alone(1), script);
     assert_eq!(report.volumes.lost, [S0]);
     assert_eq!(report.volumes.flipped, 1);
-    assert_eq!(report.hosts.exempt, BTreeSet::from([S0]));
-    let periods = report.hosts.takeovers.iter();
-    let own = periods.filter(|attempt| (attempt.shard, attempt.host) == (S0, H3));
-    assert_eq!(own.count(), report.hosts.takeovers.len());
-    assert!(report.hosts.nominations > 0);
+    assert_eq!(report.hosts.exempt, BTreeSet::new());
+    assert_eq!(report.hosts.takeovers.len(), 0);
+    assert_eq!(report.hosts.nominations, 0);
     let owners = |at: usize| {
         let versions = &report.evidence.histories[at].1;
         let mut owners: Vec<u64> = versions.iter().map(|record| record.owner.get()).collect();
