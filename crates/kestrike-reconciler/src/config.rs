@@ -445,16 +445,29 @@ fn parse(bytes: &[u8]) -> Result<ConfigFile, ConfigError> {
     serde_json::from_slice(bytes).map_err(syntax)
 }
 
+#[derive(Debug)]
+pub struct Target {
+    pub zone: Zone,
+    pub directory: PathBuf,
+    pub state: PathBuf,
+    pub capped: bool,
+}
+
 /// `target` can return the configured `directory` path even when that path is unreadable.
 ///
 /// # Errors
 ///
 /// Like [`load`], `target` propagates errors from parsing the entire `ConfigFile`, including fields other than
 /// `zone` and `directory`.
-pub fn target(path: &Path) -> Result<(Zone, PathBuf), ConfigError> {
+pub fn target(path: &Path) -> Result<Target, ConfigError> {
     let bytes = file::read(path, LIMIT, Access::Readable).map_err(ConfigError::File)?;
     let parsed = parse(&bytes)?;
-    Ok((Zone(parsed.zone), parsed.directory))
+    Ok(Target {
+        zone: Zone(parsed.zone),
+        directory: parsed.directory,
+        state: parsed.state,
+        capped: parsed.population_cap.is_some(),
+    })
 }
 
 /// The service the configuration file at `path` describes, for `init` and `run`: each input is opened by one

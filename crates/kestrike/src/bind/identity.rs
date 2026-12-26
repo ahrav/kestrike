@@ -34,7 +34,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use super::changes::{Changes, Pass};
-use super::held_directory::Place;
+use super::held_directory::{Place, reopened_regular};
 use super::host::{Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::mappings::canonical_bdf;
@@ -2656,6 +2656,8 @@ impl Host {
             self.procfs_answer(mounts, entry)
         };
         if self.kept_on(&kept, answer) {
+            #[cfg(test)]
+            JUDGED.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(entry)));
             Ok(kept.file)
         } else {
             Err(io::Error::other("a mount covers the entry"))
@@ -2706,6 +2708,38 @@ impl Host {
     /// `entry`; `None` where it gives none or the file cannot be read.
     pub(super) fn evidence_text(&self, entry: &Path) -> Option<String> {
         Self::text(self.evidence(entry).ok()?)
+    }
+
+    pub(super) fn shown_text(&self, entry: &Path, limit: u64) -> Option<String> {
+        let (resolved, pin) = super::binder::pinned(entry)?;
+        let table = self.mount_table().ok()?;
+        let mounts = Mounts::of(&table, self).ok()?;
+        self.shown(&mounts, entry).ok()?;
+        if !self.stands(&mounts, entry, &resolved, &pin) {
+            return None;
+        }
+        #[cfg(test)]
+        JUDGED.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(entry)));
+        let file = reopened_regular(entry.as_os_str(), &pin, false).ok()?;
+        Some(Self::bounded(file, limit)?.trim().to_owned())
+    }
+
+    fn stands(&self, mounts: &Mounts<'_>, entry: &Path, resolved: &Path, pin: &File) -> bool {
+        #[cfg(test)]
+        if self.file_nodes || self.root != Path::new("/") {
+            return true;
+        }
+        let (base, own) = match entry.starts_with(&self.proc) {
+            true => (&self.proc, "proc"),
+            false => (&self.sys, "sysfs"),
+        };
+        let Some((root, _)) = self.placed(mounts, base) else {
+            return false;
+        };
+        let (Ok(place), Ok(below)) = (Place::of(pin), resolved.strip_prefix(root)) else {
+            return false;
+        };
+        mounts.lists(place.mount, own, below)
     }
 
     /// The `config` and `reset` attributes of the PCI function at `bdf`, in
@@ -4056,6 +4090,14 @@ fn walk_from(
     Some(true)
 }
 
+#[cfg(test)]
+type Judged = Box<dyn FnMut(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static JUDGED: RefCell<Option<Judged>> = const { RefCell::new(None) };
+}
+
 /// `Mount` borrows fields from one `mountinfo` record, preserving any
 /// kernel octal escapes.
 #[derive(Clone, Copy)]
@@ -4354,6 +4396,17 @@ impl<'a> Mounts<'a> {
             .collect::<Vec<_>>();
         let hidden = self.hidden(&on_path);
         (on_path.iter().zip(&hidden)).any(|(&other, &hidden)| other == index && !hidden)
+    }
+
+    pub(super) fn lists(&self, id: u64, own: &str, entry: &Path) -> bool {
+        let above = |mount: &Mount<'_>| {
+            let point = mount.point();
+            entry.starts_with(point.strip_prefix("/").unwrap_or(&point))
+        };
+        let table = self.table.iter().enumerate();
+        table
+            .filter(|(_, mount)| mount.id == id && mount.kind == own && above(mount))
+            .any(|(index, _)| self.reachable(index))
     }
 
     /// Whether the one mount an entry's lookup reaches below a base is the
