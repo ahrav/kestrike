@@ -436,6 +436,35 @@ fn derive_prints_the_judgment_a_judge_writes_and_writes_no_file() {
 }
 
 #[test]
+fn derive_refuses_a_pins_txt_past_its_lines_or_its_bytes() {
+    let scratch = Scratch::new("tag-derive-pins");
+    let top = top(&scratch, &declaration());
+    let made = extents("aarch64", "aarch64-decision", "aarch64-early-return");
+    let evidence = evidence(&scratch, &made, &identity());
+    let derive = |pins: &str| {
+        fs::write(evidence.join("pins.txt"), pins).unwrap();
+        let words: [&dyn AsRef<OsStr>; 5] =
+            [&"derive", &"--evidence", &evidence, &"--revision", &"abc"];
+        let derived = ran(&top, &words, &[]);
+        (derived.code, derived.err)
+    };
+    let at = "- pin\n".repeat(4096);
+    assert_eq!(derive(&at).1, "");
+    for (pins, bound) in [
+        (format!("{at}- pin\n"), "more than 4096 lines"),
+        ("\u{1}".repeat((1 << 20) + 1), "more than 1048576 bytes"),
+    ] {
+        assert_eq!(
+            derive(&pins),
+            (
+                2,
+                format!("scan-tag-compare: refused: pins.txt holds {bound}\n")
+            )
+        );
+    }
+}
+
+#[test]
 fn derive_refuses_an_evidence_file_whose_status_is_denied() {
     use std::os::unix::fs::PermissionsExt;
     // SAFETY: `geteuid` takes no argument and cannot fail.
