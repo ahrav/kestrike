@@ -3451,6 +3451,73 @@ fn a_restart_fences_the_coverage_pages_and_carries_the_records_warm_source() {
     assert_eq!(shard_now(&held), suffix_only, "the record is unchanged");
 }
 
+/// An out-of-bounds final record fails preflight with `Check::PastLimit` before `completable` checks the layout.
+#[test]
+fn a_lineage_restart_judges_the_final_records_lsn_bound_before_its_warm_source() {
+    use crate::failover::records::{Ancestry, Suffix};
+    use crate::storage::LSN_LIMIT;
+
+    let initial = ShardRecord {
+        checkpoint: Some(NamedCheckpoint {
+            slot: 1,
+            session: crate::net::ownership::session_of(shard_of().generation.get() as u32, 2),
+            capture: 1,
+            units: 2,
+        }),
+        cut: 12,
+        ancestry: crate::failover::records::Ancestry::new(&[crate::failover::records::Suffix {
+            session: crate::net::ownership::session_of(shard_of().generation.get() as u32, 2),
+            start: 12,
+            certified: 14,
+            end: 14,
+        }])
+        .unwrap(),
+        ..shard_record(4)
+    };
+    let store = self::store(initial, with_standby());
+    let before = fences(&store);
+    let mut card = Card::new();
+    card.entries = vec![holder(standby_pair(), 2)];
+    let hooked = store.clone();
+    card.on_report_at = 2;
+    card.on_report = Some(Box::new(move || {
+        crate::failover::takeover::tests::rewrite(&hooked, |record| {
+            let end = LSN_LIMIT + 2;
+            let suffix = record.ancestry.as_slice()[0];
+            ShardRecord {
+                cut: end - 16,
+                ancestry: Ancestry::new(&[Suffix {
+                    start: end - 16,
+                    certified: end,
+                    end,
+                    ..suffix
+                }])
+                .unwrap(),
+                ..record
+            }
+        });
+    }));
+    let refused = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .expect_err("the lineage arm's final record exceeds this writer's bound");
+    assert!(
+        matches!(
+            refused.check,
+            Check::Lineage(Lineage::Confirm(ref check)) if matches!(**check, Check::PastLimit(_))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(refused.flip, None);
+    assert_eq!(refused.recovery, Some(Target::of(&shard_record(5))));
+    assert_eq!(fences(&store), before, "no page is fenced");
+    assert_eq!(
+        card.log,
+        [
+            "start", "ready", "host", "report", "register", "lineage", "report"
+        ]
+    );
+}
+
 /// The restart over a record whose page cap lies one byte below the encoded empty page refuses `Coverage` behind
 /// its read of the local record, by the judgment its fencing makes of the cap: no flip, the step-1 tenure as the
 /// recovery hint, no device command, no bump and no page write.
