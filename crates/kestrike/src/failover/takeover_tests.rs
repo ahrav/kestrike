@@ -6270,3 +6270,197 @@ fn a_registrant_under_a_removed_mark_s_number_reads_ended_and_the_takeover_preem
         );
     }
 }
+
+/// A copy of `store` and of the reservation `table`, which one continuation changes alone.
+fn copied(store: &Shared, table: &Rc<RefCell<Reservation>>) -> (Shared, Rc<RefCell<Reservation>>) {
+    let records =
+        crate::storage::store::sim::Shared(Rc::new(RefCell::new(store.0.borrow().clone())));
+    let entries = table.borrow().entries.clone();
+    let registry = Rc::new(RefCell::new(Reservation {
+        entries,
+        rtype: 2,
+        ..Reservation::default()
+    }));
+    (records, registry)
+}
+
+fn holders(table: &Rc<RefCell<Reservation>>) -> Vec<Pair> {
+    let table = table.borrow();
+    let holding = table.entries.iter().filter(|entry| entry.holder);
+    holding.map(|entry| entry.pair).collect()
+}
+
+/// C's takeover ends at each device command that completes nothing and behind each fault of its card, from a table
+/// that lists C and from one that lists A alone. Every cell's record names C at `E + 1`. Behind each cell that
+/// returned no capability, on a device that answers:
+///
+/// 1. A's restart refuses `Deposed` with no device command.
+/// 2. C's restart reaches its capability at `E + 2` with C the one holder, through its lineage arm where A still
+///    holds. Where the table lists a registrant that no record admits, it refuses `NotHolding` with a flip.
+/// 3. D's takeover of the target it was designated over refuses `Stale` with no device command once C's restart
+///    moved `E`.
+/// 4. D's takeover over the stopped C reaches its capability with D the one holder, A's row gone and C's row kept
+///    where C was registered and held nothing. Over the unadmitted registrant it refuses at Report #1 behind its
+///    committed write, and the table stays as it was.
+/// 5. C's restart behind D's write refuses `Deposed` with no device command.
+#[test]
+fn a_takeover_stopped_at_each_command_leaves_each_host_its_one_step() {
+    use crate::failover::restart::Check as Restart;
+    let faults = [
+        Fault::Preempt,
+        Fault::Register,
+        Fault::LeavesHolder,
+        Fault::AddsUnknown,
+        Fault::TornFirst,
+        Fault::TornSecond,
+    ];
+    let stops = (0..7).map(|stop| (Some(stop), None));
+    let cells: Vec<(Option<usize>, Option<Fault>)> =
+        (stops.chain(faults.map(|fault| (None, Some(fault))))).collect();
+    let mut stopped = 0;
+    for registered in [true, false] {
+        for &(stop, fault) in &cells {
+            let at = format!("registered {registered}, stop {stop:?}, fault {fault:?}");
+            let store = restart_tests::store(shard_record(), with_c());
+            fence_owner(&store);
+            let table = a_holds_c_registered();
+            if !registered {
+                table.borrow_mut().entries.pop();
+            }
+            let mut card = Card::new(c_pair(), &table);
+            (card.stop_at, card.fault) = (stop, fault);
+            let first =
+                takeover_of(&store, c_host()).run(&mut client(&store), &stored_c(), &mut card);
+            let after_c = taken(&shard_record(), c_host());
+            assert_eq!(shard_now(&store), after_c, "{at}");
+            if first.is_ok() {
+                assert_eq!(holders(&table), [c_pair()], "{at}");
+                continue;
+            }
+            stopped += 1;
+            let left = table.borrow().entries.clone();
+            let a_holds = holders(&table) == [owner_pair()];
+            let c_waits = (left.iter()).any(|entry| entry.pair == c_pair() && !entry.holder);
+            let known = |entry: &crate::failover::evidence::Registrant| {
+                entry.pair == owner_pair() || entry.pair == c_pair()
+            };
+            let unadmitted = !left.iter().all(known);
+
+            let mut restarting = restart_tests::Card::new();
+            restarting.entries = left.clone();
+            let refused = restart_tests::restart()
+                .run(
+                    &mut client(&store),
+                    &restart_tests::sample(),
+                    &mut restarting,
+                )
+                .unwrap_err();
+            let deposed = (Restart::Deposed, None, None);
+            assert_eq!(
+                (refused.check, refused.flip, refused.recovery),
+                deposed,
+                "{at}"
+            );
+            assert!(restarting.log.is_empty(), "{at}");
+
+            let (records, registry) = copied(&store, &table);
+            let mut card = Card::new(c_pair(), &registry);
+            let restarted = restart_tests::restart_of(shard(), holder_of(c_host())).run(
+                &mut client(&records),
+                &stored_c(),
+                &mut card,
+            );
+            match restarted {
+                Ok(restarted) => {
+                    assert!(!unadmitted, "{at}");
+                    assert_eq!(restarted.lineage(), a_holds, "{at}");
+                    let target = restarted.session().target();
+                    assert_eq!(target.attempts, after_c.attempts + 1, "{at}");
+                    assert_eq!(holders(&registry), [c_pair()], "{at}");
+                    assert_eq!(registry.borrow().entries.len(), 1, "{at}");
+                }
+                Err(refused) => {
+                    assert!(unadmitted, "{at}: {:?}", refused.check);
+                    let foreign = Restart::NotHolding(NotSole::ForeignRegistrant);
+                    assert_eq!(refused.check, foreign, "{at}");
+                    assert!(refused.flip.is_some(), "{at}");
+                    assert_eq!(shard_now(&records), after_c, "{at}");
+                }
+            }
+
+            if !unadmitted {
+                let (records, registry) = copied(&store, &table);
+                fence_page_zero(&records);
+                let d_record = designate_fresh_host(&records);
+                let older = takeover_of(&records, d_host());
+                let mut card = Card::new(c_pair(), &registry);
+                let restarted = restart_tests::restart_of(shard(), holder_of(c_host())).run(
+                    &mut client(&records),
+                    &stored_c(),
+                    &mut card,
+                );
+                assert!(restarted.is_ok(), "{at}");
+                fence_owner(&records);
+                let mut card = Card::new(d_record.pair(), &registry);
+                let refused = older
+                    .run(&mut client(&records), &Stored(Ok(d_record)), &mut card)
+                    .unwrap_err();
+                assert_eq!(
+                    (refused.check, refused.recovery),
+                    (Check::Stale, None),
+                    "{at}"
+                );
+                assert!(card.log.is_empty(), "{at}");
+            }
+
+            fence_page_zero(&store);
+            let d_record = designate_fresh_host(&store);
+            fence_owner(&store);
+            let after_d = taken(&shard_now(&store), d_host());
+            let d_pair = d_record.pair();
+            let mut card = Card::new(d_pair, &table);
+            let taking = takeover_of(&store, d_host()).run(
+                &mut client(&store),
+                &Stored(Ok(d_record)),
+                &mut card,
+            );
+            assert_eq!(shard_now(&store), after_d, "{at}");
+            match taking {
+                Ok(_) => {
+                    assert!(!unadmitted, "{at}");
+                    assert_eq!(holders(&table), [d_pair], "{at}");
+                    let listed = |pair: Pair| {
+                        let table = table.borrow();
+                        table.entries.iter().any(|entry| entry.pair == pair)
+                    };
+                    assert!(!listed(owner_pair()), "{at}");
+                    assert_eq!(listed(c_pair()), c_waits, "{at}");
+                }
+                Err(refused) => {
+                    assert!(unadmitted, "{at}: {:?}", refused.check);
+                    let foreign = HolderRefusal::Registrants(NotSole::ForeignRegistrant);
+                    assert_eq!(refused.check, Check::Holder(foreign), "{at}");
+                    assert_eq!(table.borrow().entries, left, "{at}");
+                }
+            }
+
+            let mut card = Card::new(c_pair(), &table);
+            let late = restart_tests::restart_of(shard(), holder_of(c_host())).run(
+                &mut client(&store),
+                &stored_c(),
+                &mut card,
+            );
+            let refused = match late {
+                Ok(_) => panic!("{at}: C restarted behind D's write"),
+                Err(refused) => refused,
+            };
+            assert_eq!(
+                (refused.check, refused.flip, refused.recovery),
+                deposed,
+                "{at}"
+            );
+            assert!(card.log.is_empty(), "{at}");
+        }
+    }
+    assert_eq!(stopped, 24, "the cells that returned no capability");
+}
