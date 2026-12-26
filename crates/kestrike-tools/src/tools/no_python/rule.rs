@@ -1153,11 +1153,11 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 let Some(Piece::Word(constant)) = at(name) else {
                     continue;
                 };
-                // A declaration has a `:` behind its name, which the `const` of a raw pointer's
-                // type has not. The first `:` of a `::` counts as one, so the `const` of a raw
-                // pointer to a qualified type, as `*const std::primitive::str`, is read as a
-                // declaration of its path's first word, and a literal behind the next `=`
-                // that spells the interpreter's path is refused on the safe side.
+                // A declaration has one `:` behind its name, which the `const` of a raw
+                // pointer's type has not: behind the first word of a pointer to a qualified
+                // type, as `*const std::primitive::str`, stand the two colons of a path, and
+                // that word declares nothing. Three colons are a declaration's `:` and the
+                // `::` that opens its type, as in `const P: ::module::Ty`.
                 // The value stands behind the first `=` outside a bracketed type,
                 // where no `;` and no `{` comes first. A `{` or a `(` directly behind a word
                 // and a `!` opens the group of a macro's call, which spells a type as any other
@@ -1168,7 +1168,7 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 // a constant that it refused by that reading stays refused. `valued` records
                 // where the search ends from each piece, once for every constant of the
                 // source.
-                if !mark(name + 1, b':') {
+                if !mark(name + 1, b':') || (mark(name + 2, b':') && !mark(name + 3, b':')) {
                     continue;
                 }
                 if stops.is_none() {

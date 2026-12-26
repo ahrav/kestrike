@@ -1802,6 +1802,23 @@ fn a_name_spelled_as_renames_nothing_where_it_opens_a_repetition_of_a_use() {
     assert_eq!(launched(&source), [] as [&str; 0]);
 }
 
+/// The `const` of a raw pointer's type declares nothing, also where the pointer's type is a
+/// qualified path: behind the word `std` of `*const std::primitive::str` stands the `::` of
+/// a path and no `:` of a declaration. The control is a constant whose type opens with
+/// `::`, so that three colons stand behind its name: the start by it draws its line,
+/// written by hand, and a reader that asks for no second `:` behind a declaration's name
+/// passes it. The `let` of the second source holds the interpreter's absolute path behind
+/// such a pointer's type and draws no line: a reader that takes the first `:` of a `::`
+/// for the `:` of a declaration reads `std` as a constant whose value is that path.
+#[test]
+fn the_const_of_a_raw_pointer_to_a_qualified_type_declares_nothing() {
+    let rooted = "const P: ::module::Ty = \"python3\";\n\nfn run() {\n    Command::new(P);\n}\n";
+    assert_eq!(launched(rooted), ["    Command::new(P);"]);
+    let pointer =
+        "fn run() {\n    let held: *const std::primitive::str = \"/usr/bin/python3\";\n}\n";
+    assert_eq!(launched(pointer), [] as [&str; 0]);
+}
+
 /// A static named `r#mut` is a declaration as any other, and the start by its name draws its
 /// line, written by hand: the word behind `static` is the keyword `mut` only where the
 /// source spells it plain. A reader that passes the word whatever spells it finds no name
