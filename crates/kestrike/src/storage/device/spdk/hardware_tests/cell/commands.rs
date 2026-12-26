@@ -3030,6 +3030,14 @@ pub(crate) fn filled<C: Call>(
     exercise: &Exercise,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
 ) -> i32 {
+    filled_to(exercise, connect, &mut Printed)
+}
+
+pub(crate) fn filled_to<C: Call>(
+    exercise: &Exercise,
+    connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+    out: &mut impl std::io::Write,
+) -> i32 {
     let read = outside_state(&exercise.base.state, &inputs(exercise)).and_then(|()| {
         reserved(&exercise.base.state, "fill", FILL_RESERVE)?;
         let workload = exercise.snapshot()?;
@@ -3080,11 +3088,23 @@ pub(crate) fn filled<C: Call>(
         let session = opening.session.ok_or("the open record names no session");
         session
             .map_err(str::to_owned)
-            .and_then(|session| super::exercise::filled(&mut call, &mut book, session, &pattern))
+            .and_then(|session| {
+                super::exercise::filled(&mut call, &mut book, session, &pattern)?;
+                Ok(session)
+            })
             .map_err(|error| (1, error))
     });
     match filled {
-        Ok(()) => 0,
+        Ok(session) => {
+            let line = serde_json::json!({"acts": pattern.acts().len(), "session": session});
+            match tagged(out, "FILLED", &line.to_string()) {
+                Ok(()) => 0,
+                Err(error) => failed(&format!(
+                    "standard output: {:?}; the fill's acts stand in the ledger",
+                    error.kind()
+                )),
+            }
+        }
         Err((2, reason)) => usage(&reason),
         Err((_, error)) => failed(&error),
     }

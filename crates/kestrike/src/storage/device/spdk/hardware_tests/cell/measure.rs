@@ -2617,7 +2617,10 @@ pub(crate) fn checked_over(
     patched(&inputs.class, sets)?;
     let upward = |part| part == std::path::Component::ParentDir;
     if inputs.state.components().any(upward) {
-        return Err("KESTRIKE_CELL_STATE".to_owned());
+        return Err(format!(
+            "KESTRIKE_CELL_STATE: {}: the state directory is a path with no .. component",
+            inputs.state.display()
+        ));
     }
     let state = located(&inputs.state).map_err(|_| "KESTRIKE_CELL_STATE")?;
     let given = [

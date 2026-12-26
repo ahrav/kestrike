@@ -56,7 +56,8 @@ Required variables:
   KESTRIKE_CELL_BYTES        the bytes the owner may write: a multiple of 4096, sizes.volume_gib * 2^30,
                              and at least 4096 below the device's size
   KESTRIKE_CELL_STATE        the state directory, an absolute path with no .. component (a path with one is
-                             refused by the variable's name): mode 0700 under root-only ancestors,
+                             refused by the variable's name, the path and that rule): mode 0700 under
+                             root-only ancestors,
                              outside /run, on a file system that gives an unnamed file (O_TMPFILE) with
                              /proc mounted, since the identity record is linked from such a file; the
                              measure of the cell and of io2 also hold it, behind the owner lock and ahead of

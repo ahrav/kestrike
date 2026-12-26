@@ -4642,9 +4642,15 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
         whole.insert("KESTRIKE_CELL_TOP".to_owned(), "/".to_owned());
         on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into)).err())
     };
+    let upward = |state: &Path| {
+        format!(
+            "KESTRIKE_CELL_STATE: {}: the state directory is a path with no .. component",
+            state.display()
+        )
+    };
     for detour in ["absent/../elsewhere", "absent/elsewhere/..", "../state"] {
-        let refused = refusal(&scratch.path().join(detour));
-        assert_eq!(refused.as_deref(), Some("KESTRIKE_CELL_STATE"), "{detour}");
+        let state = scratch.path().join(detour);
+        assert_eq!(refusal(&state), Some(upward(&state)), "{detour}");
     }
     assert_eq!(refusal(&scratch.path().join("absent/./plain//state")), None);
     let entries = std::fs::read_dir(scratch.path()).unwrap().count();
@@ -4657,7 +4663,10 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), inside);
     let spelled =
         on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into))).err();
-    assert_eq!(spelled.as_deref(), Some("KESTRIKE_CELL_STATE"));
+    assert_eq!(
+        spelled,
+        Some(upward(&scratch.path().join("absent/../state")))
+    );
 }
 
 #[test]

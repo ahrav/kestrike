@@ -4999,14 +4999,27 @@ fn fill_and_check_each_read_the_workload_once_for_the_requests_and_the_record_s_
     let (pattern, _) = cell.exercise.loaded().unwrap();
     let mut asked = Classed(Vec::new());
     let before = SNAPSHOTS.get();
-    let exit = filled(
+    let mut out = Vec::new();
+    let exit = super::commands::filled_to(
         &cell.exercise,
         |exercise: &Exercise, _: &Pattern, _: &Opening| {
             std::fs::write(&exercise.workload, &second).unwrap();
             Ok::<_, String>(&mut asked)
         },
+        &mut out,
     );
     assert_eq!((exit, SNAPSHOTS.get() - before), (0, 1));
+    let acts = pattern.acts().len();
+    assert!(acts > 0 && asked.0.len() == acts, "{acts}");
+    let line = format!("\nFILLED {{\"acts\":{acts},\"session\":{OWN}}}\n");
+    assert_eq!(String::from_utf8(out).unwrap(), line);
+    let mut none = Vec::new();
+    let unreached = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Classed, String> {
+        panic!("a second fill of the cycle reaches no owner")
+    };
+    let second_fill = super::commands::filled_to(&cell.exercise, unreached, &mut none);
+    assert_eq!(second_fill, 2, "a fill beside a ledger that holds acts");
+    assert!(none.is_empty(), "a refused fill prints no line");
     assert_eq!(recorded(&cell), digest(first));
     let (other, _) = cell.exercise.loaded().unwrap();
     let told = |key: u64| pattern.class(key) != other.class(key);

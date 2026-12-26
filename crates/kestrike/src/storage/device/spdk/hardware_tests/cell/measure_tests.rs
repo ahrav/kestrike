@@ -1944,7 +1944,14 @@ fn a_refused_input_is_named_before_any_effect() {
         let alone = [under, &[later][..]].concat();
         assert_eq!(first_of(&alone), named(later.0), "{later:?}");
         let both = [under, &[first, later][..]].concat();
-        assert_eq!(first_of(&both), named(first.0), "{first:?}");
+        let stepped = format!(
+            "KESTRIKE_CELL_STATE: {upward}: the state directory is a path with no .. component"
+        );
+        let refused = match first {
+            ("STATE", _) => Some(stepped),
+            _ => named(first.0),
+        };
+        assert_eq!(first_of(&both), refused, "{first:?}");
     }
     let walked = [
         "WC_MANIFEST",
@@ -1969,7 +1976,7 @@ fn a_refused_input_is_named_before_any_effect() {
     let listing = format!("in the order {} and {},", ahead.join(", "), variable(last));
     let unwrapped = USAGE.replace('\n', " ");
     assert_eq!(unwrapped.matches(&listing).count(), 1, "{listing}");
-    let upward_clause = "KESTRIKE_CELL_STATE the state directory, an absolute path with no .. component (a path with one is refused by the variable's name):";
+    let upward_clause = "KESTRIKE_CELL_STATE the state directory, an absolute path with no .. component (a path with one is refused by the variable's name, the path and that rule):";
     let stated = super::inputs_tests::usage_words();
     assert_eq!(stated.matches(upward_clause).count(), 1);
     let crowded = WORKLOAD
