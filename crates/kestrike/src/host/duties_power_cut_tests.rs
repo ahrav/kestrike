@@ -117,6 +117,7 @@ enum Planted {
     Unheld,
     Stopped,
     Blocked,
+    Unwound,
 }
 
 thread_local! {
@@ -196,7 +197,8 @@ fn damage(left: &Left) {
             | Planted::Impatient
             | Planted::Unheld
             | Planted::Stopped
-            | Planted::Blocked,
+            | Planted::Blocked
+            | Planted::Unwound,
         )
         | None => {}
     }
@@ -801,6 +803,10 @@ fn tenure(
                 return Err(failure);
             }
             if dead.get() {
+                assert!(
+                    PLANTED.get() != Some(Planted::Unwound),
+                    "the tenure unwound"
+                );
                 if let Some(left) = taken.borrow_mut().as_mut()
                     && turned.get() != Some(left.rounds)
                 {
@@ -878,6 +884,7 @@ fn tenure(
     });
     let cut_left = left.borrow_mut().take();
     match (ran, cut_left) {
+        (Err(panic), Some(_)) => Err(format!("panicked at {panic} behind its cut")),
         (_, Some(left)) => Ok(left),
         (Ok(Ok(Some(left))), None) => Ok(left),
         (Ok(Ok(None)), None) => Err("the tenure ended before the cut's round".to_owned()),
@@ -2846,6 +2853,34 @@ fn control_a_tenure_that_ends_deposed_one_round_ahead_of_its_drawn_cut_fails_the
 fn control_a_faulted_tenure_that_ends_deposed_with_its_teardown_ahead_of_its_drawn_cut_fails_the_chain()
  {
     assert_eq!(ended_chain(11, FAULTED), (false, Some(Exit::Deposed)));
+}
+
+#[test]
+fn control_a_tenure_that_unwinds_behind_its_cut_fails_its_sweep_and_its_chain() {
+    use crate::host::serve::tests::inline;
+    let unwound = |text: &str, opening: &str| {
+        text.starts_with(opening) && text.ends_with(": the tenure unwound behind its cut")
+    };
+    let warm = planted(Planted::Unwound, || {
+        inline(|| sweep(1, 0, 1, PLAIN, Base::Warm))
+    });
+    let failure = warm.expect_err("the first cut tenure unwinds");
+    assert!(
+        unwound(&failure, "round 15 cut seed 0: panicked at "),
+        "{failure}"
+    );
+    let swept = planted(Planted::Unwound, || {
+        inline(|| chain(1, 8, PLAIN, 40, Base::Warm))
+    });
+    let failure = failure_of("chain", &swept);
+    let [row] = &swept.rows[..] else {
+        panic!("the chain runs on behind its first tenure: {failure}");
+    };
+    let [mark] = &row.marks[..] else {
+        panic!("the row holds another count of marks than one: {row:?}");
+    };
+    assert!(unwound(mark, "ENDED: panicked at "), "{mark}");
+    assert_eq!((row.cut, row.ended.clone()), (false, None), "{row:?}");
 }
 
 #[test]
