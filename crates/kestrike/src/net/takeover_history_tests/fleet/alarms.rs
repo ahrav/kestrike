@@ -13,6 +13,7 @@
 //!   rows of [`IDLE`], which every judged run fires; otherwise it
 //!   fails with [`ALARM_SET`], and the failure's detail lists the missing and the extra rows. The series a row fires
 //!   on and the count of its firings are outside the comparison.
+//! - CAUSED-ROW: if [`yielded`] returns true, the comparison permits [`CAUSED`] as an additional fired row.
 //! - NO-CREDIT-WITHOUT-INPUT: a run with no sealed report, or with no sealed status while its reconcilers run,
 //!   never passes. It reads `Unrun(NO_RECORDS)`, or fails `UNSEALED` where it has an expected set and a writer
 //!   refused a seal for a reason other than its pacing. A scenario with no stated set reads `Unrun(NOT_JUDGED)`,
@@ -237,6 +238,7 @@ pub(crate) enum Expected {
 /// while `statuses` says its reconcilers run; `Unrun(NOT_JUDGED)` for a run with no expected set, whose records
 /// and refused seals stay unread; `Fail(UNREAD)` when a reader refused a record; `Fail(ALARM_SET)` with every
 /// missing and every extra row; `Pass`. The set a run is held to is `expected` joined with the rows of [`IDLE`].
+/// A true [`yielded`] result also permits [`CAUSED`] as an additional fired row.
 pub(crate) fn judged(
     log: &AlarmLog,
     catalog: &Value,
@@ -257,17 +259,19 @@ pub(crate) fn judged(
         return Verdict::Fail(UNREAD, format!("{refused} records"));
     }
     let fired = rows(&fired(catalog, &inputs));
-    held(&fired, expected)
+    held(&fired, expected, yielded(&inputs))
 }
 
 /// `held` returns `Pass` when `fired` equals `expected` joined with the rows of [`IDLE`], and `Fail(ALARM_SET)`
-/// with every missing and every extra row otherwise.
-pub(crate) fn held(fired: &BTreeSet<String>, expected: &[&str]) -> Verdict {
+/// with every missing and every extra row otherwise. A true `caused` admits [`CAUSED`] as an extra row.
+pub(crate) fn held(fired: &BTreeSet<String>, expected: &[&str], caused: bool) -> Verdict {
     let expected: BTreeSet<String> = (expected.iter().chain(IDLE))
         .map(|row| (*row).to_owned())
         .collect();
     let missing: Vec<&String> = expected.difference(fired).collect();
-    let extra: Vec<&String> = fired.difference(&expected).collect();
+    let extra: Vec<&String> = (fired.difference(&expected))
+        .filter(|row| row.as_str() != CAUSED || !caused)
+        .collect();
     if missing.is_empty() && extra.is_empty() {
         return Verdict::Pass;
     }
@@ -284,6 +288,53 @@ pub(crate) fn thinned(inputs: &[Input], phase: u64) -> Vec<Input> {
         _ => true,
     };
     inputs.iter().filter(kept).cloned().collect()
+}
+
+/// The row CAUSED-ROW admits beside a stated set.
+pub(crate) const CAUSED: &str = "standby-silent";
+
+/// `yielded` returns true when every status's total [`CAUSED`] blocker count is at most the shard count supported
+/// by preceding reports. A host supports the shards its latest report names it standby of, in an entry of phase
+/// `standby` and role `standby` with `named` true, when its latest `UNHEALTHY_REPORTS` reports carry one boot and
+/// read `health` unhealthy.
+pub(crate) fn yielded(inputs: &[Input]) -> bool {
+    const UNHEALTHY_REPORTS: usize = 3;
+    let mut seen: BTreeMap<u64, Vec<(Value, bool, u64)>> = BTreeMap::new();
+    for input in inputs {
+        let Input::Record { source, view, .. } = input else {
+            continue;
+        };
+        if *source == Source::Report.name() {
+            let waits = |entry: &&Value| {
+                entry["phase"] == "standby" && entry["role"] == "standby" && entry["named"] == true
+            };
+            let entries = view["entries"].as_array();
+            let named = entries.map_or(0, |entries| entries.iter().filter(waits).count());
+            let unhealthy = view["health"] == "unhealthy";
+            if let Some(host) = view["writer"]["host"].as_u64() {
+                let report = (view["writer"]["boot"].clone(), unhealthy, named as u64);
+                seen.entry(host).or_default().push(report);
+            }
+            continue;
+        }
+        let parts = view["zones"].as_array();
+        let counts =
+            (parts.into_iter().flatten()).filter_map(|part| part["blockers"][CAUSED].as_u64());
+        let counted: u64 = counts.sum();
+        let yields = |reports: &Vec<(Value, bool, u64)>| {
+            let run = reports.len().checked_sub(UNHEALTHY_REPORTS)?;
+            let (boot, _, named) = reports.last()?;
+            let stands = reports[run..]
+                .iter()
+                .all(|(of, unhealthy, _)| of == boot && *unhealthy);
+            stands.then_some(*named)
+        };
+        let caused: u64 = seen.values().filter_map(yields).sum();
+        if counted > caused {
+            return false;
+        }
+    }
+    true
 }
 
 /// The run's alarm verdict: a planted run reads `Unrun(PLANTED)`, a run whose fault script a test replaced reads
@@ -556,6 +607,14 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "shard-silent",
         ],
         UnknownBump => &["producer-missing", "unknown-recovery-write"],
+        HeldRing => &[
+            "owner-attach-ended",
+            "producer-missing",
+            "shard-blocked",
+            "shard-silent",
+            CAUSED,
+            "unknown-recovery-write",
+        ],
         Forged => &["report-forged"],
         ReconcilerNamespace => &["store-instance-change-reconciler"],
         ReconcilerRegressed => &["store-regression-reconciler"],

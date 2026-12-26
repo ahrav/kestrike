@@ -147,13 +147,19 @@ pub(super) fn spelled(path: &Path) -> PathBuf {
 }
 
 impl<'h> Summary<'h> {
-    pub(super) fn new(host: &'h Host<'h>, lane: &Text, evidence: PathBuf, module: &Text) -> Self {
+    pub(super) fn new(
+        host: &'h Host<'h>,
+        lane: &Text,
+        evidence: PathBuf,
+        module: &Text,
+        failure: Option<Text>,
+    ) -> Self {
         Self {
             host,
             lane: lane.clone(),
             evidence,
             module: module.clone(),
-            failure: None,
+            failure,
             revision: Text::new(),
             withheld: Cell::new(false),
         }
@@ -371,8 +377,8 @@ pub fn report(
     module: &Text,
 ) -> Result<String, Stop> {
     let evidence = host.top.join(spelled(Path::new(evidence)));
-    let mut summary = Summary::new(host, lane, evidence, module);
-    summary.failure = failure(&summary.evidence)?;
+    let failure = failure(&evidence)?;
+    let mut summary = Summary::new(host, lane, evidence, module, failure);
     let git = (host.run)(&[
         OsStr::new("git"),
         OsStr::new("rev-parse"),

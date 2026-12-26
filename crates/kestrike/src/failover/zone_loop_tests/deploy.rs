@@ -245,6 +245,7 @@ impl Zone {
             .collect();
         let standby = self.standby_entry();
         let named = self.record().standby.map(|host| host.get());
+        self.fixture.waiting = !self.unlisted;
         for number in 1..=self.fixture.hosts {
             if self.silent.contains(&number) {
                 continue;
@@ -1698,6 +1699,7 @@ fn a_reopened_phase_takes_an_omitted_shard_s_baseline_and_reads_a_removal_at_the
         generation: record.generation,
         attempts: record.attempts,
         marked: true,
+        taken: None,
     };
     assert_eq!(owners(&zone), [baseline]);
     let handed = zone.fixture.zone.handover().unwrap();
@@ -4534,7 +4536,7 @@ fn an_exit_the_owner_reports_ended_for_the_operation_stops_the_resend() {
 
 #[test]
 fn an_ended_exit_stops_the_resend_at_the_admitted_tenure_alone() {
-    use crate::failover::report::{ENTRY_7, form_tests::sealed_as};
+    use crate::failover::report::{ENTRY_9, form_tests::sealed_as};
     for (above, copies) in [(0, 1), (1, 4)] {
         let mut zone = Zone::new();
         zone.open(100);
@@ -4567,7 +4569,7 @@ fn an_ended_exit_stops_the_resend_at_the_admitted_tenure_alone() {
             let writer = (host(OWNER), &host_key(OWNER), [0xEE; 16]);
             let state = super::observe::host_state();
             let slot = (round, u64::MAX / 2 + round);
-            let sealed = sealed_as::<ENTRY_7>(7, writer, &state, &[entry], slot);
+            let sealed = sealed_as::<ENTRY_9>(9, writer, &state, &[entry], slot);
             zone.fixture.world.reports.insert(host(OWNER), sealed);
             zone.surveyed();
         }
@@ -4583,7 +4585,7 @@ fn an_ended_exit_stops_the_resend_at_the_admitted_tenure_alone() {
 #[test]
 fn a_transfer_whose_target_the_record_no_longer_names_holds_the_shard_over_an_ended_exit_of_its_tenure()
  {
-    use crate::failover::report::{ENTRY_7, form_tests::sealed_as};
+    use crate::failover::report::{ENTRY_9, form_tests::sealed_as};
     use std::collections::BTreeSet;
     let rows = [
         (0, ExitStatus::Waiting, true),
@@ -4623,7 +4625,7 @@ fn a_transfer_whose_target_the_record_no_longer_names_holds_the_shard_over_an_en
         zone.publish();
         let writer = (host(OWNER), &host_key(OWNER), [0xEE; 16]);
         let state = super::observe::host_state();
-        let sealed = sealed_as::<ENTRY_7>(7, writer, &state, &[entry], (1, u64::MAX / 2 + 1));
+        let sealed = sealed_as::<ENTRY_9>(9, writer, &state, &[entry], (1, u64::MAX / 2 + 1));
         zone.fixture.world.reports.insert(host(OWNER), sealed);
         let survey = zone.surveyed();
         let held = match holds {

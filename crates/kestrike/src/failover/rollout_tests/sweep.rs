@@ -76,7 +76,7 @@ impl Seat {
         assert!(out.refused.is_empty(), "{:?}", out.refused);
         if let Some(report) = out.report {
             let report = Reader::default().accept(&report, reader_key).unwrap();
-            assert_eq!(report.schema, 7);
+            assert_eq!(report.schema, 9);
             let at = self.sealed.len();
             self.sealed.push((report.host, report.entries.clone()));
             if self.lost != Some(at) {
@@ -365,7 +365,7 @@ fn histories() -> Vec<History> {
         short: false,
         moved,
         label,
-        schema: 7,
+        schema: 9,
         twist: Twist::Plain,
     };
     let (good, taken, lost) = (
@@ -415,7 +415,7 @@ fn histories() -> Vec<History> {
             lost,
         ),
         History {
-            schema: 6,
+            schema: 8,
             ..plain(
                 "a lost reply behind a former-schema target's takeover",
                 Answer::TakenOverUnknown,
@@ -433,7 +433,7 @@ fn histories() -> Vec<History> {
             ),
         ),
         History {
-            schema: 6,
+            schema: 8,
             ..plain(
                 "a former-schema target behind its takeover",
                 Answer::TakenOver,
@@ -442,7 +442,7 @@ fn histories() -> Vec<History> {
             )
         },
         History {
-            schema: 6,
+            schema: 8,
             ..plain(
                 "a former-schema target behind a transfer",
                 Answer::Commit,
@@ -571,15 +571,15 @@ fn expected(history: &History) -> (Releases, bool, bool) {
     let exit = |answer| matches!(history.answer, found if found == answer);
     let overtaken = exit(Answer::TakenOver);
     let refused = exit(Answer::Moved) || exit(Answer::Unknown { commit: false });
-    let labelled = history.label == Some(Ended::Takeover) && history.schema == 7;
+    let labelled = history.label == Some(Ended::Takeover) && history.schema == 9;
     let halts = labelled || (history.moved == Moved::Takeover && overtaken);
     let tickets = refused && history.twist == Twist::Plain;
     let good = history.moved == Moved::Transfer && history.label == Some(Ended::RoleChanged);
     let releases = match history.twist {
         Twist::OtherOperation | Twist::DiesWithdrawn | Twist::Resumes => Releases::Never,
         Twist::AgentRestart => Releases::Present,
-        _ if history.moved == Moved::Transfer && history.schema == 6 => Releases::Present,
-        _ if history.moved == Moved::Takeover && history.schema == 6 && !overtaken => {
+        _ if history.moved == Moved::Transfer && history.schema == 8 => Releases::Present,
+        _ if history.moved == Moved::Takeover && history.schema == 8 && !overtaken => {
             Releases::Present
         }
         _ if good => Releases::Every,
@@ -609,10 +609,10 @@ fn the_gate_releases_a_handoff_over_sealed_reports_only_where_the_transfer_moved
                     let tag =
                         format!("{name} at {period_us} phase {phase} each {each} lost {lost}");
                     let moved = history.moved == Moved::Transfer;
-                    let schema_7 = history.schema == 7;
+                    let schema_9 = history.schema == 9;
                     assert!(
-                        moved || !schema_7 || !ran.released,
-                        "STOP: a history verifies in schema 7 where the target's takeover moved the shard: {tag}: {ran:?}"
+                        moved || !schema_9 || !ran.released,
+                        "STOP: a history verifies in schema 9 where the target's takeover moved the shard: {tag}: {ran:?}"
                     );
                     let released = match releases {
                         Releases::Every => true,

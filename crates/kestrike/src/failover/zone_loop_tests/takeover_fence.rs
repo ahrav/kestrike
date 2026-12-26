@@ -1590,6 +1590,7 @@ fn a_standby_s_write_at_the_cap_ahead_of_the_gone_mark_is_refused_and_the_next_o
         instance: instance(third.get()),
         unbound: &peers,
         listing: Some(&listed),
+        stated: &[],
     };
     let gate = StandbyGate::qualified();
     let mut peer = Reconciler::new(super::actuate::reconciler_client(cell.store()));
@@ -1879,6 +1880,7 @@ fn a_host_closed_behind_a_bare_detach_takes_a_new_entry_once_the_mark_at_the_cap
             instance: instance(third.get()),
             unbound: &peers,
             listing: Some(listing),
+            stated: &[],
         };
         let recorded = peer.record_standby(&gate, shard, active, third, ERA, &bounds, &binding);
         recorded.map(drop)
@@ -2631,28 +2633,35 @@ fn the_status_a_standby_s_wait_publishes_nominates_at_the_fence_refusal() {
     use crate::failover::poll::Holder;
     use crate::failover::report::{RecoveryCheck, RecoveryRefusal, RecoveryStatus};
     use crate::failover::takeover::{Check, Refused};
-    let refused = |check| {
-        RecoveryRefusal::from(&Refused {
-            check,
-            recovery: None,
-        })
-    };
+    use crate::host::recover::LOCAL_REFUSALS;
     let states = [
-        (None, false),
-        (Some(Some(refused(Check::Stale))), false),
-        (Some(Some(refused(Check::Unfenced))), true),
-        (Some(None), false),
+        (None, 0, false),
+        (Some(Some(Check::Stale)), 0, false),
+        (Some(Some(Check::Unfenced)), 0, true),
+        (Some(None), 0, false),
+        (Some(Some(Check::Stale)), LOCAL_REFUSALS, false),
+        (Some(Some(Check::Unfenced)), LOCAL_REFUSALS, true),
     ];
-    for (attempt, fences) in states {
+    for (attempt, counted, fences) in states {
         let (mut cell, owner) = fenced_cell();
         let standby = cell.shard(1).standby.unwrap();
         let record = cell.shard(1);
         let mut recovery = RecoveryStatus::NO_ATTEMPT;
+        for _ in 0..counted {
+            recovery.checked(true);
+        }
         let started_us = cell.now_us;
-        if let Some(refusal) = attempt {
+        if let Some(check) = attempt.clone() {
             recovery.start_takeover(Target::of(&record), started_us);
-            if let Some(refusal) = refusal {
-                recovery.refuse(refusal);
+            if let Some(check) = check {
+                let refused = Refused {
+                    check,
+                    recovery: None,
+                };
+                recovery.refuse(RecoveryRefusal::from(&refused));
+                if let Some(passed) = refused.local_check() {
+                    recovery.checked(!passed);
+                }
             }
         }
         let holder = Holder {
@@ -2666,17 +2675,24 @@ fn the_status_a_standby_s_wait_publishes_nominates_at_the_fence_refusal() {
             let (volume, now_us) = (cell.volume(1), cell.now_us.max(started_us + 1));
             let shard = record.shard;
             let published = recovery.takeover(now_us);
+            let stated = recovery.refusals() >= LOCAL_REFUSALS;
             let status = crate::host::recover::standing(
                 (&holder, shard, run),
                 (&volume, &record),
                 published,
+                stated,
             );
             let entry = VolumeEntry {
                 phase: Some(status.phase),
                 ended: status.ended,
                 ..status.entry.unwrap()
             };
-            assert_eq!(entry.role, Some(RecordedRole::Standby), "{entry:?}");
+            let role = match stated {
+                true => RecordedRole::Unrecorded,
+                false => RecordedRole::Standby,
+            };
+            assert_eq!(entry.role, Some(role), "{entry:?}");
+            assert_eq!(entry.local_refused(), stated, "{entry:?}");
             let survey = cell.survey_of(|number| match number == standby.get() {
                 true => vec![entry],
                 false => Vec::new(),
@@ -2700,7 +2716,7 @@ fn the_status_a_standby_s_wait_publishes_nominates_at_the_fence_refusal() {
         assert_eq!(
             outcomes.iter().any(advanced_end(owner)),
             fences,
-            "{check:?}: {outcomes:?}"
+            "{check:?} behind {counted} refused checks: {outcomes:?}"
         );
         if !fences {
             assert!(!outcomes.iter().any(owner_step(owner)), "{outcomes:?}");
@@ -2983,6 +2999,7 @@ fn an_unrecorded_instance_listed_beside_the_owner_s_alarms_foreign_ahead_of_its_
 
 #[test]
 fn a_marked_predecessor_that_lists_beside_a_wide_record_alarms_fence_and_takes_no_detach() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     let (mut cell, owner) = fenced_cell();
     let standby = cell.shard(1).standby;
     cell.lose(owner.get());
@@ -3431,7 +3448,7 @@ fn a_loss_fence_past_its_bound_over_a_receipt_that_holds_a_fence_mark_keeps_the_
             let gate = StandbyGate::qualified();
             let mut other = peer(&cell);
             let (target, spare) = (Target::of(&record), record.spare.unwrap());
-            let witness = other.displacement(&gate, record.shard, target, spare, &[]);
+            let witness = other.displacement(&gate, record.shard, target, spare, &[], &[]);
             let mark = FenceMark {
                 volume: lost.active,
                 streak: 1,
@@ -3606,6 +3623,53 @@ fn a_receipt_past_the_next_generation_leaves_the_owner_s_end_to_the_takeover_fen
         steps.0,
         "a receipt the Replace step refuses leaves the owner's End planned"
     );
+}
+
+#[test]
+fn the_fence_ends_no_unbound_owner_entry_by_a_row_that_the_owner_s_statement_contradicts() {
+    use super::first_binding::{bound, run_stray};
+    use super::reclaim::{detaches, rebind};
+    for stated in [Some(false), Some(true), None] {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let own = instance(owner.get());
+        let stray = run_stray(&mut cell);
+        rebind(&cell, owner, None);
+        if let Some(agrees) = stated {
+            let states = if agrees { own } else { stray };
+            cell.fixture.stated.insert(owner.get(), states);
+        }
+        let end = Step::End {
+            shard: Shard::new(1).unwrap(),
+            host: owner,
+            fenced: true,
+        };
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            let at = cell.now_us;
+            let (survey, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+            let vetoed = survey.plan().mismatched.contains(&end);
+            assert_eq!(vetoed, stated == Some(false), "{stated:?} {at}");
+            seen.push((at, outcomes));
+        }
+        let ended = first_at(&seen, advanced_end(owner)).is_some();
+        let alarmed = first_at(&seen, end_alarmed(owner, Reason::RowMismatch)).is_some();
+        assert_eq!(
+            (ended, alarmed),
+            (stated != Some(false), stated == Some(false)),
+            "{stated:?}"
+        );
+        let held = cell.volume(1);
+        let (_, event) = held.latest(owner).unwrap();
+        match stated {
+            Some(false) => {
+                assert_eq!((event.kind, event.instance), (EventKind::Attach, None));
+                assert_eq!(bound(&cell, 1, owner), None);
+                assert!(!detaches(&cell).contains(&own));
+            }
+            _ => assert_eq!(event.instance, Some(own), "{stated:?}"),
+        }
+    }
 }
 
 #[test]
@@ -4009,6 +4073,115 @@ fn the_fence_of_an_ended_entry_counts_from_its_own_start_behind_a_long_held_end(
     held.cell.clean();
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Restated {
+    Never,
+    AheadOfTheEnd,
+    BehindTheEnd,
+}
+
+type Fenced = (bool, bool, bool, bool, bool, bool);
+
+/// The owner's entry binds none, and the listing shows the standby's instance and one more, which the row of a
+/// host with an older ended entry that binds none accounts for. While a fresh report of that host states
+/// another instance, the row accounts for no listed instance: the plan holds the end in `Plan::mismatched`,
+/// the end and the mark write nothing, and each alarms `RowMismatch`. A fence that judges the listing over
+/// every row ends the owner's entry on its own row's instance and marks it while the listed attachment stands.
+#[test]
+fn the_fence_counts_no_listed_instance_by_a_row_that_its_host_s_report_contradicts() {
+    use super::first_binding::run_stray;
+    use super::reclaim::rebind;
+    use crate::failover::records::ERA;
+    let fence = |restated: Restated| -> Fenced {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let older = free_host(&cell, &[]);
+        let stray = run_stray(&mut cell);
+        rebind(&cell, owner, None);
+        plant_volume(&cell, 1, |held| {
+            held.push(EventKind::Attach, older, ERA).unwrap();
+        });
+        let active = cell.shard(1).active;
+        cell.fixture.world.detach(active, instance(owner.get()));
+        cell.fixture.world.attach(active, instance(older.get()));
+        if restated == Restated::AheadOfTheEnd {
+            cell.fixture.stated.insert(older.get(), stray);
+        }
+        let end = Step::End {
+            shard: Shard::new(1).unwrap(),
+            host: owner,
+            fenced: true,
+        };
+        let release = |outcome: &Outcome| {
+            let step = matches!(outcome.step, Step::ReleaseAttach { host, .. } if host == owner);
+            step && outcome.verdict == Verdict::Alarm(Reason::RowMismatch)
+        };
+        let ended = |cell: &Cell| {
+            let held = cell.volume(1);
+            let latest = held.latest_entry(owner);
+            latest.is_some_and(|(_, entry)| entry.kind == EventKind::Ended)
+        };
+        let owner_alone = |cell: &mut Cell| {
+            let entry = nomination(cell, FRESH_US);
+            let mut survey = cell.survey_of(|number| match number == standby.get() {
+                true => vec![entry],
+                false => Vec::new(),
+            });
+            let other = |step: &Step| matches!(step, Step::End { host, .. } if *host == older);
+            survey.edit().plan.steps.retain(|step| !other(step));
+            let outcomes = cell.actuate(&survey);
+            cell.after_actuate();
+            (survey, outcomes)
+        };
+        let (mut seen, mut vetoes, mut surveys) = (Vec::new(), 0, 0);
+        for _ in 0..100 {
+            let at = cell.now_us;
+            let live = !ended(&cell);
+            let (survey, outcomes) = match restated == Restated::BehindTheEnd && live {
+                true => owner_alone(&mut cell),
+                false => nominated_tick(&mut cell, standby, FRESH_US),
+            };
+            surveys += usize::from(live);
+            vetoes += usize::from(survey.plan().mismatched.contains(&end));
+            if outcomes.iter().any(release) {
+                let seq = cell.volume(1).latest_entry(owner).unwrap().0;
+                let kept = (Shard::new(1).unwrap(), active, seq);
+                assert!(!cell.zone.clean.contains_key(&kept), "{restated:?}");
+            }
+            seen.push((at, outcomes));
+            if restated == Restated::BehindTheEnd && ended(&cell) {
+                cell.fixture.stated.insert(older.get(), stray);
+            }
+            if marked(&cell.volume(1), owner) {
+                break;
+            }
+        }
+        let listed = cell.listed(1);
+        let stands = listed.contains(&instance(older.get()).as_str().to_owned());
+        assert_eq!(stands, restated != Restated::Never);
+        (
+            ended(&cell),
+            marked(&cell.volume(1), owner),
+            first_at(&seen, end_alarmed(owner, Reason::RowMismatch)).is_some(),
+            first_at(&seen, release).is_some(),
+            vetoes == surveys,
+            first_at(&seen, end_alarmed(owner, Reason::Fence)).is_some(),
+        )
+    };
+    let read = [
+        Restated::Never,
+        Restated::AheadOfTheEnd,
+        Restated::BehindTheEnd,
+    ]
+    .map(fence);
+    let held: [Fenced; 3] = [
+        (true, true, false, false, false, false),
+        (false, false, true, false, true, true),
+        (true, false, false, true, false, false),
+    ];
+    assert_eq!(read, held);
+}
+
 /// BIND-LISTED at the fenced End's write. The owner's entry binds no instance and the listing shows the owner's
 /// directory instance, so the survey plans the End. Behind the survey a third host's gone entry binds that
 /// instance. The End step reads the moved record, alarms `Binding` and writes nothing, no detach request goes
@@ -4049,4 +4222,233 @@ fn an_end_whose_record_takes_a_gone_entry_of_its_instance_behind_its_survey_alar
     assert_eq!(cell.volume(1), before);
     assert_eq!(detach_calls(&cell, owner), 0);
     cell.clean();
+}
+
+fn standby_recorded_over(
+    build: impl Fn(&mut VolumeRecord, Host, Host),
+) -> (Cell, Host, Host, VolumeRecord) {
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    cell.run_until(40, |cell| super::first_binding::slot(cell, 1).is_some());
+    let owner = cell.shard(1).owner;
+    let candidate = super::first_binding::slot(&cell, 1).unwrap().host;
+    assert_eq!(cell.volume(1).live(candidate), None);
+    let bounds = *cell.bounds.bounds();
+    plant_volume(&cell, 1, |held| {
+        held.pairs.clear();
+        build(held, owner, candidate);
+        let pair = super::actuate::attach_pair(held, owner.get());
+        *held = held.enroll(owner, pair, &bounds).unwrap().unwrap();
+    });
+    let planted = cell.volume(1);
+    cell.run_until(200, enrolled);
+    assert_eq!(cell.shard(1).standby, Some(candidate));
+    (cell, owner, candidate, planted)
+}
+
+fn standby_on_a_full_record(fill: impl Fn(&mut VolumeRecord, Host)) -> (Cell, Host, Host, u32) {
+    use crate::failover::records::{ERA, MAX_EVENTS};
+    let build = |held: &mut VolumeRecord, owner: Host, candidate: Host| {
+        let own = instance(owner.get());
+        (held.events[0].kind, held.events[0].instance) = (EventKind::Gone, Some(own));
+        while held.events.len() < MAX_EVENTS - 1 {
+            fill(held, candidate);
+        }
+        held.push(EventKind::Attach, owner, ERA).unwrap();
+        held.events.last_mut().unwrap().instance = Some(own);
+    };
+    let (mut cell, owner, candidate, full) = standby_recorded_over(build);
+    assert_eq!(full.events.len(), MAX_EVENTS);
+    cell.lose(owner.get());
+    (cell, owner, candidate, full.events[0].seq)
+}
+
+#[test]
+fn a_returning_standby_s_record_keeps_the_row_of_the_owner_s_mark_and_the_standby_takes_over() {
+    use crate::failover::records::{ERA, MAX_EVENTS};
+    for (ahead, behind) in [(0, 14), (15, 0)] {
+        let build = |held: &mut VolumeRecord, owner: Host, candidate: Host| {
+            let theirs = instance(candidate.get());
+            held.events.clear();
+            (0..ahead).for_each(|_| plant_gone(held, candidate, theirs));
+            held.push(EventKind::Attach, owner, ERA).unwrap();
+            held.events.last_mut().unwrap().instance = Some(instance(owner.get()));
+            (0..behind).for_each(|_| plant_gone(held, candidate, theirs));
+        };
+        let (mut cell, owner, standby, planted) = standby_recorded_over(build);
+        assert_eq!(planted.events.len(), ahead + behind + 1);
+        let recorded = cell.volume(1).events.len();
+        assert_eq!(recorded, MAX_EVENTS - 1, "{ahead} ahead");
+        cell.lose(owner.get());
+        let seen = run(&mut cell, Some(standby), TICKS, |cell| {
+            marked(&cell.volume(1), owner)
+        });
+        let mut outcomes = seen.iter().flat_map(|(_, outcomes)| outcomes);
+        let capped = outcomes.any(end_alarmed(owner, Reason::EntryCap));
+        assert!(!capped, "{ahead} ahead: {seen:?}");
+        assert!(marked(&cell.volume(1), owner), "{ahead} ahead");
+        assert_eq!(take_over(&cell, 1), standby, "{ahead} ahead");
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_protected_shard_whose_owner_cannot_be_fenced_reads_attach_closed_while_the_owner_lives() {
+    use crate::failover::records::{ERA, MAX_EVENTS};
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    use crate::failover::standbys::Closed;
+    let bystander = Host::new(40).unwrap();
+    let stray = instance(bystander.get());
+    let build = |held: &mut VolumeRecord, owner: Host, _: Host| {
+        held.events.clear();
+        plant_gone(held, bystander, stray);
+        while held.events.len() < MAX_EVENTS - 2 {
+            held.push(EventKind::Attach, Host::new(41).unwrap(), ERA)
+                .unwrap();
+            held.events.last_mut().unwrap().kind = EventKind::Gone;
+        }
+        held.push(EventKind::Attach, owner, ERA).unwrap();
+        held.events.last_mut().unwrap().instance = Some(instance(owner.get()));
+    };
+    let (mut cell, owner, standby, planted) = standby_recorded_over(build);
+    let witness = planted.events[0].seq;
+    assert_eq!(cell.volume(1).events.len(), MAX_EVENTS);
+    let row_of = |survey: &Survey| {
+        let row = survey.plan().shards[0];
+        (row.state, row.blocker, row.closed)
+    };
+    let clean = (ShardState::Protected, None, None);
+    let capped = (
+        ShardState::Protected,
+        Some(Blocker::AttachClosed),
+        Some(Closed::EntryCap),
+    );
+    assert_eq!(row_of(&cell.survey()), clean, "the record has the room");
+    let active = cell.shard(1).active;
+    cell.fixture.world.attach(active, stray);
+    (cell.fixture.world.faults.detach).extend(vec![DetachFault::Lingers; 2]);
+    let (mut parts, mut rows) = (Vec::new(), Vec::new());
+    while rows.len() < TICKS && rows.last() != Some(&clean) {
+        let tick = super::slot_host::part_tick(&mut cell);
+        assert!(!plans_end(&tick.survey, owner), "no nomination stands");
+        rows.push(row_of(&tick.survey));
+        cell.actuate(&tick.survey);
+        cell.after_actuate();
+        parts.push(tick.part);
+    }
+    let named = rows.iter().filter(|row| **row == capped).count();
+    assert!(named >= 2 && named + 1 == rows.len(), "{rows:?}");
+    assert!(fired_on_parts("attach-closed", &parts) >= 1);
+    assert!(!listed(&cell, bystander), "the loop detached the instance");
+    assert!(cell.volume(1).live(owner).is_some());
+    assert_eq!(detach_calls(&cell, owner), 0);
+
+    cell.lose(owner.get());
+    let seen = run(&mut cell, Some(standby), TICKS, |cell| {
+        marked(&cell.volume(1), owner)
+    });
+    let mut outcomes = seen.iter().flat_map(|(_, outcomes)| outcomes);
+    assert!(
+        !outcomes.any(end_alarmed(owner, Reason::EntryCap)),
+        "{seen:?}"
+    );
+    assert!(marked(&cell.volume(1), owner), "no mark in {TICKS} ticks");
+    assert_eq!(cell.volume(1).event(witness), None, "the mark removes it");
+    assert_eq!(take_over(&cell, 1), standby);
+    cell.clean();
+}
+
+#[test]
+fn a_standby_recorded_on_a_full_record_leaves_the_fence_its_room_and_takes_over() {
+    let gone = |held: &mut VolumeRecord, candidate: Host| {
+        plant_gone(held, candidate, instance(candidate.get()));
+    };
+    let (mut cell, owner, standby, first) = standby_on_a_full_record(gone);
+    let recorded = cell.volume(1);
+    let kept = recorded.event(first).map(|entry| entry.kind);
+    assert_eq!(kept, Some(EventKind::Gone), "the owner's gone entry stays");
+    let seen = run(&mut cell, Some(standby), TICKS, |cell| {
+        marked(&cell.volume(1), owner)
+    });
+    let mut outcomes = seen.iter().flat_map(|(_, outcomes)| outcomes);
+    let capped = outcomes.any(alarmed(owner, Reason::EntryCap));
+    assert!(!capped, "the owner's End is capped: {seen:?}");
+    assert!(marked(&cell.volume(1), owner), "no mark in {TICKS} ticks");
+    assert_eq!(cell.volume(1).event(first), None, "the mark sheds it");
+    assert_eq!(take_over(&cell, 1), standby);
+    cell.clean();
+}
+
+#[test]
+fn a_standby_whose_record_takes_the_one_gone_entry_leaves_the_owner_s_end_at_the_entry_cap() {
+    let unbound = |held: &mut VolumeRecord, _| {
+        let filler = Host::new(40).unwrap();
+        let era = crate::failover::records::ERA;
+        held.push(EventKind::Attach, filler, era).unwrap();
+        held.events.last_mut().unwrap().kind = EventKind::Gone;
+    };
+    let (mut cell, owner, standby, first) = standby_on_a_full_record(unbound);
+    assert_eq!(cell.volume(1).event(first), None, "the record sheds it");
+    let seen = run(&mut cell, Some(standby), 60, |cell| {
+        marked(&cell.volume(1), owner)
+    });
+    let mut outcomes = seen.iter().flat_map(|(_, outcomes)| outcomes);
+    assert!(
+        outcomes.any(end_alarmed(owner, Reason::EntryCap)),
+        "{seen:?}"
+    );
+    assert!(cell.volume(1).live(owner).is_some());
+    assert_eq!(detach_calls(&cell, owner), 0);
+    cell.clean();
+}
+
+/// BIND-STATED at the takeover fence's proof of the standby, through the plan. The standby's entry binds no
+/// instance, an ended entry of a third host binds the instance that the standby's row names, and the listing
+/// shows it beside the lost owner's. With no statement the row proves the standby attached and the loop ends the
+/// owner's entry. Where the standby's report states another instance, which no listing shows, the plan holds
+/// the owner's `End` in `Plan::mismatched`, each round reads `Alarm(RowMismatch)` on it and the owner's entry
+/// stays live over forty rounds. A plan that asks the row alone ends the owner's entry under that report.
+#[test]
+fn a_standby_row_that_its_own_report_contradicts_holds_the_owner_s_end_under_row_mismatch() {
+    use crate::failover::records::ERA;
+    let scene = |contradicted: bool| {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        plant_volume(&cell, 1, |held| {
+            let seq = held.live(standby).unwrap();
+            let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+            entry.unwrap().instance = None;
+        });
+        if contradicted {
+            (cell.fixture.stated).insert(standby.get(), instance(99));
+        }
+        cell.lose(owner.get());
+        (cell, owner, standby)
+    };
+    let (mut cell, owner, standby) = scene(false);
+    run(&mut cell, Some(standby), 40, |cell| {
+        cell.volume(1).live(owner).is_none()
+    });
+    assert!(cell.volume(1).live(owner).is_none(), "the row alone");
+
+    let (mut cell, owner, standby) = scene(true);
+    let end = Step::End {
+        shard: super::actuate::shard(1),
+        host: owner,
+        fenced: true,
+    };
+    let mut named = 0;
+    for _ in 0..40 {
+        let (survey, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+        assert!(!survey.plan().steps.contains(&end));
+        let line = |outcome: &Outcome| {
+            outcome.step == end && outcome.verdict == Verdict::Alarm(Reason::RowMismatch)
+        };
+        let held = survey.plan().mismatched.contains(&end);
+        assert_eq!(outcomes.iter().any(line), held);
+        named += usize::from(held);
+    }
+    assert!(named >= 30, "{named} rounds name the held End");
+    assert!(cell.volume(1).live(owner).is_some());
+    assert_eq!(detach_calls(&cell, owner), 0);
 }

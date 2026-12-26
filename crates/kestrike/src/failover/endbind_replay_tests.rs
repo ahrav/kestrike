@@ -386,7 +386,10 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
                                     target,
                                     seq,
                                     &super::row(target, bound),
-                                    &[], crate::failover::reconcile::Judged::Exempt),
+                                    &[],
+                                    &[],
+                                    crate::failover::reconcile::Judged::Exempt,
+                                ),
                             };
                             let witnessed = seq + u32::from(driver == Driver::OtherWitness);
                             let named = format!(
@@ -415,7 +418,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
                                     instance_of_host(target),
                                 )
                             } else {
-                                match reconciler.detachable(super::ZONE, &tenure, volume, target, &[]) {
+                                match reconciler.detachable(super::ZONE, &tenure, volume, target, &[], &[]) {
                                     Ok(witness) => witness,
                                     Err(error) => return failure(error, "nowitness"),
                                 }
@@ -427,7 +430,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
                             };
                             let gate = StandbyGate::qualified();
                             let listings = [clean(1), clean(2)];
-                            match reconciler.release_attach(&gate, &tenure, &witness, &listings, timing, &[], || Err(crate::failover::attachments::Unlisted)) {
+                            match reconciler.release_attach(&gate, &tenure, &witness, &listings, timing, &[], &[], || Err(crate::failover::attachments::Unlisted)) {
                                 Ok(()) => match modeled_instance(Some(witness.instance())) {
                                     Some(instance) => format!("ok {instance}"),
                                     None => format!("{witness:?}"),

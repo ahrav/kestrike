@@ -33,6 +33,7 @@ mod ended;
 mod gate;
 mod handed;
 mod handover;
+mod histories;
 mod host_move;
 mod landed;
 mod moved;
@@ -274,7 +275,7 @@ impl World {
                     fresh: true,
                     reported: true,
                     recovery: Gauge::known(0, 1),
-                    schema: 6,
+                    schema: crate::failover::report::READS.0,
                 };
                 (host(number), hosted)
             })

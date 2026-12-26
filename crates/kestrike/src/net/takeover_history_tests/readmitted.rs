@@ -644,7 +644,7 @@ fn run(row: Row) -> Shown {
                 step: RESERVED,
                 ..suffix_bounds()
             };
-            let opened = c.open_suffix_over(&world.records, bounds, &seen.ends);
+            let opened = c.open_suffix_under_refused_bounds(&world.records, bounds, &seen.ends);
             assert!(opened, "premise: C's suffix opens");
             seen
         };
