@@ -201,18 +201,24 @@ two ends of earlier steady rows that differ and stand at or behind its intended 
 refused, since a turn of that loop gives one end to every request it decides and stands behind
 the offer of every call whose time has come. Beside a
 driver's file a workload file whose restart_span_s is above its steady_s is refused. The hit
-gate's file is refused where its header differs
-from the workload file, where its header plans more than 4,194,304 requests, the most one run of
+gate's file is refused where its header names another workload than request-weighted or
+large-object, the two the cell runs, where its header differs
+from the workload file, whose weights it states under either name: the command ties no name to
+weights, so the file of a run of the large-object workload, whose header states the weights 0, 0,
+1 and 0, is taken beside a workload file of those weights alone, where
+its header plans more than 4,194,304 requests, the most one run of
 the cell plans, where it holds another count of lines than its header plans, where a
 line's intended send or record is off the schedule its rate and seed give or its source is not
 the header's, where the first line is admitted behind its first attempt, since the cell's client
 starts a run with no request in flight, where a line is first tried or admitted ahead of the
-line before it, where a line is first tried behind an earlier line's first attempt or admission
+line before it, where a line is admitted behind its first attempt and ahead of every earlier
+line's end, since the cell's client refuses a GET for pressure alone, which clears where a GET
+retires, behind its end, where a line is first tried behind an earlier line's first attempt or admission
 that stands at or behind its own intended send, a pass of the cell's loop at which its GET was
 due, where a line is first tried behind two ends of earlier
 lines that differ and stand at or behind its own intended send, since a pass of that loop runs
-one turn, which gives one end to every GET it decides, the two ends held behind an earlier
-line that ended in an error ahead of the line's first attempt only where the earlier of them
+one turn, which gives one end to every GET it decides, each two such ends held behind an earlier
+line that ended in an error ahead of the later of the two only where the earlier of them
 stands at or behind the second pass behind the greatest such end, since the pass that retires
 such a GET can run further turns, each at or behind that GET's end, and where
 more of its GETs stand
@@ -324,7 +330,10 @@ all of the
 lines, and a record that --record created
 stands.
 The command catches SIGXFSZ, so a write that a soft file size limit stops returns its error: a
-record at the limit is exit 1 and lines at it are exit 3.
+record at the limit is exit 1 and lines at it are exit 3. Where the signal cannot be caught the
+command blocks it in the calling thread ahead of that exit 2's one line, and it stays blocked
+where the block succeeds; with the block refused as well, that line is written under the action
+the signal had at the tool's start.
 An allocation the allocator refuses ends the process by a signal, with no exit status of the
 tool's. The reservations of an input file's buffer, of the rows of the hit gate's file, one
 for each line its header plans, and of the hit gate judge's JSON reader for that file's header
@@ -359,7 +368,9 @@ pub(super) struct Ended {
 /// ending the run by the signal: a record not written is exit 1 and lines not written whole
 /// are exit 3. The handler stays installed for the process behind the return, a usage fault
 /// among the returns, and where it cannot be installed SIGXFSZ stays blocked in the calling
-/// thread: a caller that keeps a signal policy of its own starts the tool in a child.
+/// thread where the block succeeds; with the block refused as well, the one line on standard
+/// error is written under the action the signal had at the tool's start: a caller that keeps a
+/// signal policy of its own starts the tool in a child.
 /// Descriptors 1 and 2 keep naming the same open files from the call to its return, since the
 /// command compares its two standard streams once: a caller that gives a stream another file
 /// meanwhile starts the tool in a child.

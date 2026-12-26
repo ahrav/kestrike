@@ -668,6 +668,7 @@ impl Fleet<'_> {
         let record = self.record_now(at);
         let member = (self.topology.members.iter()).find(|of| of.host == record.owner)?;
         let witness = crate::failover::reconcile::Detachable::forged(
+            zone,
             record.active,
             record.owner,
             0,
