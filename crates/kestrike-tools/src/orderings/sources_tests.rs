@@ -10080,6 +10080,8 @@ const ADAPTED: &str = "mod grandchild;\n\npub(crate) fn main() -> std::process::
 /// lifts the stop by the root's text alone, or that reads the first outside file and no further,
 /// excludes the leaf in the rows that return into the crate; one that follows a link, takes the
 /// first of two candidate files, or passes over a load it cannot place excludes it in the others.
+/// In the rows that return to the leaf, the leaf is also a file the package includes; the row that
+/// returns to another file of the crate holds the rule on the crate's source directory by itself.
 #[test]
 fn a_load_the_walk_cannot_prove_out_of_the_crate_keeps_the_binary_root_s_stop() {
     let module = |more: &str| vec![(MODULE, format!("{PROGRAM}{more}"))];
@@ -10093,6 +10095,14 @@ fn a_load_the_walk_cannot_prove_out_of_the_crate_keeps_the_binary_root_s_stop() 
         (
             "a return into the crate from the first outside file",
             module("#[path = \"../src/real/target.rs\"]\nmod live;\n"),
+            vec![],
+        ),
+        (
+            "a return into the crate to a file the kernel package does not include",
+            and(
+                module("#[path = \"../src/real/other.rs\"]\nmod live;\n"),
+                "real/other.rs",
+            ),
             vec![],
         ),
         (
@@ -10149,18 +10159,24 @@ fn a_load_the_walk_cannot_prove_out_of_the_crate_keeps_the_binary_root_s_stop() 
             vec![],
         ),
         (
-            "an inline module that declares a file",
+            "an inline module that declares a file, beside a file of that name at the top's place",
             and(
-                adapter("mod inner {\n    mod leaf;\n}\n"),
-                "../program/adapter/inner/leaf.rs",
+                and(
+                    adapter("mod inner {\n    mod leaf;\n}\n"),
+                    "../program/adapter/inner/leaf.rs",
+                ),
+                "../program/adapter/leaf.rs",
             ),
             vec![],
         ),
         (
-            "an inline module that holds a path attribute",
+            "an inline module that holds a path attribute, beside its target at the top's place",
             and(
-                adapter("mod inner {\n    #[path = \"leaf.rs\"]\n    mod leaf;\n}\n"),
-                "../program/adapter/inner/leaf.rs",
+                and(
+                    adapter("mod inner {\n    #[path = \"leaf.rs\"]\n    mod leaf;\n}\n"),
+                    "../program/adapter/inner/leaf.rs",
+                ),
+                "../program/leaf.rs",
             ),
             vec![],
         ),
@@ -10449,6 +10465,14 @@ fn a_binary_root_of_another_shape_keeps_its_stop() {
         (
             "a second item",
             root(format!("{declared}{forward}\nfn spare() {{}}\n")),
+            "bin/tool.rs:1",
+            super::BINARY,
+        ),
+        (
+            "a second function whose body is `main`'s",
+            root(format!(
+                "{declared}{forward}\nfn again() -> std::process::ExitCode {{\n    program::main()\n}}\n"
+            )),
             "bin/tool.rs:1",
             super::BINARY,
         ),
