@@ -597,6 +597,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.metadata.outcome = MetadataOutcome::Unformatted;
     }
 
+    /// `look_run` groups consecutive place blocks starting at `at` into one read.
+    fn look_run(&self, at: u64, usable: u64) -> Option<DeviceRange> {
+        let unit = self.metadata.area.layout().unit;
+        let buffer = self.arena.report(PoolKind::Maintenance).buffer_len;
+        let most = buffer.min(self.table.geometry().max_transfer()) / unit;
+        let start = at.checked_mul(u64::from(unit))?;
+        let fit = usable.checked_sub(start)? / u64::from(unit);
+        let blocks = look::run(unit, at, u64::from(most.max(1))).min(fit);
+        let bytes = u32::try_from(blocks).ok()?.checked_mul(unit)?;
+        DeviceRange::new(start, bytes).ok().filter(|_| blocks > 0)
+    }
+
     /// Whether the metadata step has a command to stage or submit, a gate to end after authority loss or an overdue `Register` or `Acquire`, a helper terminal to adopt, an open volume's halt to publish, a withdrawn attempt's helpers to cancel, or a suffix block write's parked result or a suffix block due to seal or stage, or, through `deadline_due`, in a tick whose `pick_drained` holds, a running bootstrap's outstanding command that lacks its stamp or passed [`BOOTSTRAP_COMMAND_BOUND_US`]; that check takes one clock sample, raises `sample_floor` to a valid one and hands it to the step it asks for.
     pub(super) fn metadata_ready(&self) -> bool {
         if !self.closed && !self.lost && self.gate_refusal().is_some() {
@@ -957,7 +969,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 Some(range) => Some((wide.block(), range)),
                 None => return self.unprobed(slot),
             },
-            (None, None) if looks => match self.metadata.area.piece(at, usable) {
+            (None, None) if looks => match self.look_run(at, usable) {
                 Some(range) => Some((at, range)),
                 None => return self.look_from(Some(at)),
             },
@@ -986,9 +998,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         } else {
             Target::Probe {
                 slot,
-                charged: piece.is_some()
-                    || metadata.cold_reads
-                    || matches!(metadata.phase, Phase::Scan { .. }),
+                charged: !looks
+                    && (piece.is_some()
+                        || metadata.cold_reads
+                        || matches!(metadata.phase, Phase::Scan { .. })),
             }
         };
         let generation = written.map_or(0, |(_, session)| session);
@@ -1034,12 +1047,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 if matches!(metadata.phase, Phase::Look { .. }) =>
             {
                 let unit = metadata.area.layout().unit as usize;
-                let found = look::matched(recorded.block, &done.bytes()[..unit]);
+                let read = &done.bytes()[..recorded.range.byte_len() as usize];
+                let blocks = read.chunks_exact(unit).zip(recorded.block..);
+                let (mut found, mut last) = (false, recorded.block);
+                for (bytes, block) in blocks {
+                    found |= look::matched(block, bytes);
+                    last = block;
+                }
                 metadata.commands[cell] = None;
                 drop(done);
                 match found {
                     true => self.looked(Looked::Signature),
-                    false => self.look_from(Some(recorded.block)),
+                    false => self.look_from(Some(last)),
                 }
             }
             (Terminal::Read { done, .. }, Target::Probe { .. }) if metadata.confirming => {

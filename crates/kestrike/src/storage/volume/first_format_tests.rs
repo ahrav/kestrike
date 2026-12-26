@@ -71,8 +71,16 @@ fn under(attempts: u32) -> ServingAuthority {
 fn start_over(
     store: &Media,
     authority: ServingAuthority,
-    (storage, arena): (&Storage<TestPlatform>, &BufferArena<TestPlatform>),
+    grounds: (&Storage<TestPlatform>, &BufferArena<TestPlatform>),
 ) -> Start {
+    started_over(store, authority, grounds).0
+}
+
+fn started_over(
+    store: &Media,
+    authority: ServingAuthority,
+    (storage, arena): (&Storage<TestPlatform>, &BufferArena<TestPlatform>),
+) -> (Start, usize) {
     let capacity = store.borrow().len() as u64;
     let config = SimConfig {
         capacity,
@@ -94,6 +102,7 @@ fn start_over(
     volume.guard_first_format();
     let mut out = Vec::with_capacity(16);
     let mut barred = false;
+    let mut looked = 0;
     for _ in 0..ROUNDS {
         match volume.metadata_outcome() {
             MetadataOutcome::Bootstrapping => {}
@@ -107,14 +116,19 @@ fn start_over(
             _ => break,
         }
         control.tick(64);
+        let (looking, read) = (volume.looking(), control.accepted(Operation::Read));
         let _ = volume.poll_storage(0, &mut out);
         out.clear();
+        if looking || volume.looking() {
+            looked += control.accepted(Operation::Read) - read;
+        }
     }
-    Start {
+    let start = Start {
         outcome: volume.metadata_outcome(),
         barred,
         writes: control.accepted(Operation::Write),
-    }
+    };
+    (start, looked)
 }
 
 fn start(store: &Media, authority: ServingAuthority) -> Start {
@@ -263,4 +277,35 @@ fn the_look_skips_the_places_past_the_device_s_capacity() {
     let held = Rc::new(std::cell::RefCell::new(vec![0; capacity]));
     held.borrow_mut()[131_072..131_080].copy_from_slice(&0x00ba_b10c_u64.to_le_bytes());
     assert_eq!(small(&held), BARRED);
+}
+
+#[test]
+fn a_blank_volume_s_look_reads_consecutive_places_in_one_command_as_far_as_a_buffer_holds() {
+    use super::super::volume_fixture::pools_on;
+    let look_reads = |stand_in: StandIn, maintenance: u32| {
+        let _held = stand_in.hold();
+        let storage = storage_prefixed_as(FIXTURE, CHUNK_LEN);
+        let arena = pools_on(
+            TestPlatform::heap(4096),
+            (16, BUFFER),
+            (4, BUFFER),
+            maintenance,
+        );
+        let (started, looked) = started_over(&media(MEDIA), under(2), (&storage, &arena));
+        assert_eq!(started, OPENED, "{stand_in:?} {maintenance}");
+        looked
+    };
+    assert_eq!(
+        [
+            look_reads(StandIn::Atomic(4096), 16_384),
+            look_reads(StandIn::Sealed, 16_384),
+            look_reads(StandIn::Atomic(16_384), 16_384),
+            look_reads(StandIn::Atomic(4096), 4096),
+        ],
+        [10, 10, 10, 34],
+        "the read commands of a look over a blank volume. Under a unit of 4,096 bytes and a maintenance \
+         buffer of 16,384, blocks 4 and 16 go alone and blocks 32 to 63 four to a command; under a unit of \
+         16,384, blocks 1 and 4 and each of blocks 8 to 15 go alone; under a buffer of one unit of 4,096 \
+         bytes, each of the 34 blocks goes alone"
+    );
 }

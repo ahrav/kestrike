@@ -32,6 +32,15 @@ pub(crate) fn next(unit: u32, after: Option<u64>) -> Option<u64> {
         .find(|&block| after.is_none_or(|after| block > after))
 }
 
+pub(crate) fn run(unit: u32, first: u64, most: u64) -> u64 {
+    let mut blocks = places().map(|at| at / u64::from(unit));
+    let mut count = 0;
+    while count < most && blocks.any(|block| block == first + count) {
+        count += 1;
+    }
+    count
+}
+
 pub(crate) fn matched(block: u64, bytes: &[u8]) -> bool {
     let unit = bytes.len() as u64;
     places()
