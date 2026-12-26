@@ -2924,8 +2924,30 @@ of other keys than the five it takes. Like `check`, it needs the
 pinned Rust toolchain. It reads the record, the pinned files and the committed
 evidence from the tree it runs in, so it runs in
 a git checkout of the inputs' `revision` and refuses a checkout at another
-commit or with a tracked file that differs from that commit. Untracked files,
-such as the inputs, the evidence and the receipt, are admitted. It runs by
+commit or with a tracked file that differs from that commit; it asks Git for
+that comparison with the clone's file monitor (`core.fsmonitor`) and its
+replace refs off. It also holds
+the bytes it reads to the revision's stored objects, whatever Git reports of
+the checkout. For each file that its own readers and the registry check's
+reader read below the checkout's top, it takes Git's blob ID of the bytes
+that read returned and compares it with the ID the revision's tree names at
+that path, listed with replace refs off. A read counts as below the top by
+the file's resolved name where its path holds a `..` component or reaches
+the checkout through a link above it. It refuses, with exit 2, a path
+whose ID differs, a path the revision stores as a link or a submodule, a
+path the index holds and the revision does not, and an optional pinned file
+or the runbook README that its read found absent and the revision stores;
+the line names the path, the ID read and what the revision stores. It makes
+the comparison once behind the checkout's check, ahead of the lanes and the
+rerun, and once more behind the judgment. A filter of the clone's
+`.git/info/attributes`, a line-end conversion of the clone and a file that
+holds other bytes only while it is read each end the run so.
+Untracked files,
+such as the inputs, the evidence and the receipt, are admitted, and so is an
+untracked Rust source below a crate that the sizing worksheet's scan reads. The programs
+`judge` starts read their files themselves, outside this comparison: Git, the
+source lister, `verify-receipts` and the rerun of the game-day judge with its
+build. It runs by
 hand in the readiness review, outside CI,
 because its inputs are the release's receipts, which the review collects and
 the repository does not hold. The receipt is a recommendation, and its reader
@@ -7279,17 +7301,25 @@ a disk-backed `target/`. The run builds for the host target. The result line
 names the host's architecture and checks neither the CPU features nor the
 build target.
 
-On 2026-11-20, on an `aarch64-r8gb-4xlarge-ebs` host (r8gb.4xlarge, 16 vCPUs)
-with light concurrent use, the run over merge `63b9da21b` took 16 minutes for
-11 mutants of one function: a 163-second baseline build and an 11-second test
-pass, then 53 to 66 seconds of rebuild and 11 seconds of tests per mutant. One
-of the 11 ran to the 55-second test timeout the tool derived from the
-baseline, so each timeout costs about 44 seconds more than a mutant whose
-tests finished in 11 seconds.
+On 2026-12-26, on an r8gb.8xlarge host (32 vCPUs, Graviton4) with nothing
+beside the run, one run of `--shard 0/16` over the range from `7c218666b8b9`
+to `05235c6d71c8` took 57 minutes for 6 mutants of one file,
+`failover/zone_loop/actuate.rs`: a 303-second baseline build and a 687-second
+test pass, then 76 to 149 seconds of rebuild and 246 to 320 seconds of tests
+per mutant. All six were caught in `failover_unit`, behind the passes of the
+library's target (122 seconds) and of `cell_unit` (123 seconds). A missed
+mutant runs the whole pass, of which `net_unit` took 360 seconds. The tool
+derived a test timeout of 3,435 seconds from the baseline, five times its
+test pass, so a mutant that hangs costs 57 minutes.
 Rebuild time depends on the file a mutant changes. As a planning figure from
-that run, the default limit of 40 mutants takes 46 to 54 minutes, plus the
-cost of each timeout. The build directory held 6.6 to 6.9 GB on disk after
-such runs; plan for about 7 GB.
+this run, a caught mutant takes 5 to 8 minutes and a missed one 13 to 14, so
+the default limit of 40 mutants takes 4 to 10 hours behind the baseline's 17
+minutes, plus the cost of each timeout. The build directory held 37 GB on
+disk after the run; plan for 40 GB. These figures grow with the crate's unit
+tests: the run of 2026-11-20 on a 16-vCPU host of the same family read an
+11-second test pass and 7 GB. A first run with `--tests=ARGS` on the changed
+module's cases is a triage run, and the run a pull request cites is the
+default one.
 
 The run is optional. A reviewer asks for one when a change claims new test
 coverage or edits a guard. No check enforces the rules below, and the report
@@ -7301,9 +7331,31 @@ A pull request that cites a report gives its `report.json` path and its result
 line, which reads `on aarch64` and ends `complete`. A report that lists no
 mutant prints `mutants: 0 listed` in place of the result line; the pull
 request cites that line and the report's `base` and `head` commit ids,
-`machine` (`aarch64`), `shard` (K and N, or `null` for an unsharded run) and
-`complete` (`true`). Such a report holds no survivor and
-shows that no test ran. The pull request gives each survivor exactly one
+`machine` (`aarch64`), `shard` (K and N, or `null` for an unsharded run),
+`diff_files` and `complete` (`true`). Such a report holds no survivor and
+shows that no test ran. `diff_files` is the count of files that the range's
+patch names under `crates/kestrike/src`, and the run states that count on
+standard error behind the line. Five cases print the line:
+
+1. the range changes no file under `crates/kestrike/src`: the count is 0;
+2. the base and the head are one commit: the count is 0;
+3. the change stands in the working tree and in no commit: the run judges
+   the head commit, so the count is that of the committed range. Where the
+   head is the checkout's `HEAD` and the working tree differs from it under
+   `crates/kestrike/src`, the run says so on standard error at its start;
+4. every changed file is one that `.cargo/mutants.toml` leaves out: the count
+   is above 0. Its `exclude_globs` name the test, oracle and simulation
+   files, the modules `bind`, `native`, `soak`, `storage/device/spdk` and
+   `bin`, and the files compiled only under a gate, each with its reason
+   there;
+5. the changed lines hold no code the tool mutates: the count is above 0.
+
+A count of 0 is case 1, 2 or 3, and the line at the start names case 3. The
+tool does not tell case 4 from case 5, or either from a shard whose slice is
+empty: for a count above 0, read the changed files against `exclude_globs`.
+A report of case 4 shows that the run's scope leaves the change out and
+nothing about the change's tests, so a pull request that cites one names the
+excluded module. The pull request gives each survivor exactly one
 class, with what the class cites, and lists each timeout, which `report.json`
 records with `"outcome": "timeout"`, without a class:
 
