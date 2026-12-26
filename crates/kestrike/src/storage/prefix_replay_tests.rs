@@ -916,9 +916,10 @@ fn committed_prefix_traces_replay() {
     );
 }
 
-/// The one difference between the model and the set, which no comparison reads, at the two states that show it: a write
-/// answered unknown leaves the model's `pending` and stays in the set's, and a success that settles the set drops an
-/// earlier write from the set's and not from the model's.
+/// The one difference between the model and the set, which no comparison reads, at the two states that the ruled
+/// difference names: a write answered unknown leaves the model's `pending` and stays in the set's, and a success that
+/// settles the set drops an earlier write from the set's and not from the model's. The correspondence record lists five
+/// further states where the two counts differ, and this case holds none of them.
 #[test]
 fn the_model_and_the_set_count_other_pending_writes_at_two_states() {
     for (name, state, counts) in [("cxA2", 2, (0, 1)), ("confirmExact", 10, (2, 1))] {
