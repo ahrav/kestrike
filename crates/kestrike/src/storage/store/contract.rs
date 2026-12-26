@@ -116,8 +116,35 @@ pub enum ReadFailure {
     Other,
 }
 
-/// A store class. Each call issues at most one request and makes no retry, because a retry reports a condition failure
-/// when the first conditional write committed.
+/// A [`Store`] implementation has at most `AT_ONCE` requests in flight for one [`Store::read_all`] or
+/// [`Store::write_all`] call.
+pub const AT_ONCE: usize = 16;
+
+/// What tells one store instance from each other store that exists beside it: the value [`Store::instance`]
+/// returns. The client copies it into each read and refuses an exact-version write of a read whose copy differs
+/// from its store's. No check tells a directory's value from a namespace of the same sixteen bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Instance([u8; 16]);
+
+impl Instance {
+    /// The instance `namespace` names, for a class whose namespace is one instance's own.
+    pub(crate) fn of(namespace: Namespace) -> Self {
+        Self(namespace.bytes())
+    }
+
+    /// The instance of a store that keeps its records in a directory of this host, by the directory's device and
+    /// inode. The two name one directory while it exists, so they tell apart the stores that exist at one time. A
+    /// directory made after its removal can take the same two.
+    pub(crate) fn directory(device: u64, inode: u64) -> Self {
+        let mut bytes = [0; 16];
+        bytes[..8].copy_from_slice(&device.to_be_bytes());
+        bytes[8..].copy_from_slice(&inode.to_be_bytes());
+        Self(bytes)
+    }
+}
+
+/// Each call attempts each named record at most once. Repeating a committed conditional write can report a condition
+/// failure.
 pub trait Store {
     /// A linearizable read: the record's value at one point between the call and its return, reflecting every
     /// commit acknowledged before the call, or `None` when the record is absent at that point. A write that overlaps
@@ -132,13 +159,40 @@ pub trait Store {
         self.read(key).map_err(|Unavailable| ReadFailure::Other)
     }
 
+    /// `read_all` issues one read per slice entry and returns results in input order. An implementation may issue
+    /// the reads of one call concurrently; each result follows [`Store::read`]'s contract. The default
+    /// implementation reads the keys sequentially.
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        keys.iter().map(|key| self.read(key)).collect()
+    }
+
     fn write(&mut self, key: &Key, write: &Write) -> Outcome;
+
+    /// Issues one write for each element, on distinct keys, and returns the outcomes in the elements' order. Each
+    /// element gets one attempt under [`Store::write`]'s contract. Implementations may issue the writes of one call
+    /// concurrently. This default issues them in order, each after the previous reply.
+    fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
+        writes
+            .iter()
+            .map(|(key, write)| self.write(key, write))
+            .collect()
+    }
 
     /// The identity of this store instance. The production class returns the identity of the table instance its
     /// exchange read when it was built: one value for the life of one table instance and a different value for every
     /// other instance, a restored or repointed table included. The holder of a production store rebuilds the store
-    /// when the table name refers to a different instance. The soak store reports one class-wide value and relies on
-    /// its state-directory lock and watermark. The client writes the store's namespace into each shard record and
+    /// when the table name refers to a different instance. The soak store reports one value for its whole class,
+    /// which tells a soak store from a production table and tells no two store directories apart;
+    /// [`Store::instance`] tells those apart. The client writes the store's namespace into each shard record and
     /// withdraws when a shard record names a different namespace.
     fn namespace(&self) -> Namespace;
+
+    /// What tells this store instance from each other store that exists beside it, which the client holds each
+    /// exact-version write's read to. The default is the namespace, the instance's own in the production class. A
+    /// class whose namespace is one value for many instances overrides it. A store that wraps another reports
+    /// the wrapped store's instance only where it hands this method on; with the default it is told apart by its
+    /// namespace alone.
+    fn instance(&self) -> Instance {
+        Instance::of(self.namespace())
+    }
 }

@@ -72,7 +72,7 @@ pub(super) fn holder_poll(
     let registrants = [entry(1, own, true)];
     let verdict = poll::poll(
         &holder,
-        Target::of(&record),
+        (record.shard, Target::of(&record)),
         own,
         attachment_seq(own.key),
         Ok(&report(&registrants)),

@@ -21,17 +21,16 @@
 //!   hold the policy's side list ends as a fault.
 //! - KEYS-NAMED: a refusal carries what the refusing constructor returned, in that constructor's own words,
 //!   beside the configuration keys whose values the plan handed it ([`Refused`]). Where the plan itself
-//!   refuses, the words are the plan's and the keys are those its own arithmetic was handed: a configuration
-//!   that puts its host on the no-IOMMU allowlist; a value that passes its type, under the largest object's
-//!   key, the entry cap's two keys, the key count's or the volume's, the last two by checked conversions that
-//!   no value fails on the 64-bit targets the storage builds for; a warm load's guard above the plan's own
-//!   limit and a sizing that keeps no object at rest, under the three sizing keys; under the reservation
-//!   pool's key, a reservation report above the storage driver's largest command; and, under the clients' key,
-//!   a client count the write share of the command table does not cover. A reservation command count that
-//!   leaves a write no slot is refused with no key: the count is the command reserve, which no key of the
-//!   configuration sets, and the refusal's printed form says so. The plan holds two ceilings that no key sets,
-//!   the engine budget and the guard's limit, and the refusal at each says which keys lower the charge and
-//!   that a sizing which needs them as they are needs more than one owner.
+//!   refuses, the words are the plan's and the keys are those its own arithmetic was handed: a value that
+//!   passes its type, under the largest object's key, the entry cap's two keys, the key count's or the
+//!   volume's, the last two by checked conversions that no value fails on the 64-bit targets the storage builds
+//!   for; a warm load's guard above the plan's own limit and a sizing that keeps no object at rest, under the
+//!   three sizing keys; under the reservation pool's key, a reservation report above the storage driver's
+//!   largest command; and, under the clients' key, a client count the write share of the command table does
+//!   not cover. A reservation command count that leaves a write no slot is refused with no key: the count is
+//!   the command reserve, which no key of the configuration sets, and the refusal's printed form says so. The
+//!   plan holds two ceilings that no key sets, the engine budget and the guard's limit, and the refusal at each
+//!   says which keys lower the charge and that a sizing which needs them as they are needs more than one owner.
 //! - ONE-BODY-A-RULE: each range is its constructor's: [`StorageConfig::validate`], [`IndexConfig::validate`],
 //!   [`BufferConfig::validate`], [`EndpointConfig::validate`], [`Wire::new`], [`CapturePolicy::new`] and, for
 //!   the layout, the records' rule for a volume the control plane creates ([`Layout::check_created_on`]). The
@@ -63,10 +62,10 @@
 //! atomic persistence unit of 4, 8 or 16 KiB, and for sealed metadata, whose blocks are 4 KiB. An atomic unit
 //! that does not divide 16 KiB, one of 12 KiB among them, tiles a prefix only where the prefix's bytes happen
 //! to be its multiple; for every other prefix the attach refuses the plan's volume, with a typed refusal and
-//! no write. The plan turns back every configuration that sets `no_iommu`, since the DMA policy it builds admits
-//! no host without an IOMMU. That takes a listed host that has an IOMMU with it. The owner's start path holds
-//! no rule of the boot's mark, which `docs/agents/hosted-client.md` states ahead of its code, and without that
-//! rule no plan admits such a host.
+//! no write. The plan keeps the configuration's `no_iommu` as it reads and hands it to the DMA policy of
+//! [`Plan::dataplane`]: a host the configuration lists may run with no IOMMU, and no other host may. The plan
+//! lays no mark of the boot and reads none: a start whose policy admits a host without an IOMMU keeps the
+//! mark's rule (`bind::boot_mark`) ahead of its first hugepage.
 //! [`Plan::of`] judges the storage's initialization charge against the engine budget and the capture policy's
 //! side list against a budget of the start's size, and not the warm attach's charge. The terms of that charge
 //! that follow from the plan's sizing, its entry cap, its payload units and its delta region, are bounded with
@@ -77,9 +76,7 @@
 //! charge: the start's budget also carries the arena's backing, the attach's arrays and command table, the
 //! endpoint's table and the warm attach's terms beside the 136 bytes an entry. The term the plan does not bound
 //! is the copy of the shard's coverage, which follows from the shard's pages: the plan holds no page count, so
-//! nothing holds that copy to the room the other charges leave. Where that copy takes the charge past the
-//! start's budget, the attach refuses ahead of its claim of the volume, so no load runs that could drop the
-//! checkpoint; that start ends as a fault, and so does each later start that finds the same charge.
+//! nothing holds that copy to the room the other charges leave.
 //!
 //! The plan builds no sequence arena, so the storage holds objects of one extent: the duties refuse a capture
 //! policy over a storage that carries one, and a tenure that captures is what a warm restart needs. The
@@ -98,12 +95,11 @@
 //! The layout holds four checkpoint slots for every sizing, one above the format's least, and the records' rule
 //! for a created volume holds it on the configuration's volume: a sizing on which four do not fit is refused,
 //! and none plans with three. A tenure publishes each checkpoint into a slot it has not named before, so a
-//! tenure publishes four at the most. A pass is due 60 seconds behind the last pass's start, whether or not the
-//! tenure changed anything since, for a publication the suffix asks, and where a roll asks its start; the policy
+//! tenure publishes four at the most. The capture policy has a 60-second ceiling. A pass is also due when the
+//! suffix requests publication or a roll requests a pass; the policy
 //! holds a pass to the storage's slot count and its side list to the entries the index admits. A pass that writes
 //! a unit of its stage spends its slot, whether or not it publishes, and one that ends ahead of its first unit
-//! write spends none. An idle tenure that owes no publication at its open therefore spends its slots in four
-//! ceilings, and the start its fifth ceiling brings is refused for want of a slot. A fresh tenure's suffix opens
+//! write spends none. A fresh tenure's suffix opens
 //! behind its first publication, so a restart ahead of that opens cold, with none of the tenure's objects, and a
 //! change that lands inside its first pass ends that pass unpublished: ahead of the pass's first unit write it
 //! spends no slot, which puts the first publication at the second ceiling and, under a steady load, the refused
@@ -251,8 +247,6 @@ const RESERVATIONS: [&str; 1] = ["registrant_max"];
 const WIRE: [&str; 2] = ["port", "client"];
 /// The key the endpoint's peers are counted from, a peer for each `client.<n>`.
 const CLIENTS: [&str; 1] = ["client"];
-/// The key that puts the host on the no-IOMMU allowlist.
-const NO_IOMMU: [&str; 1] = ["no_iommu"];
 
 /// The inclusive metadata length cap of an object.
 const METADATA_CAP: usize = 64;
@@ -305,8 +299,7 @@ const RECEIVE: (u32, u32) = (1024, 600);
 /// Checkpoint slots of the volume's layout, one above the format's least. A tenure publishes into a slot it has
 /// not named before, so the count bounds a tenure's publications.
 const SLOTS: u64 = 4;
-/// The capture policy's time ceiling, in nanoseconds of the turn clock: a pass is due this long behind the last
-/// pass's start, whether or not the tenure changed anything since.
+/// The capture policy's time ceiling, in nanoseconds of the turn clock.
 const CAPTURE_CEILING_NS: u64 = 60_000_000_000;
 /// The interval between the unit writes of a capture pass, in nanoseconds.
 const CAPTURE_UNIT_NS: u64 = 100_000;
@@ -315,6 +308,9 @@ const CAPTURE_UNIT_NS: u64 = 100_000;
 const ROLL_US: u64 = 10_000_000;
 // A cap of zero is the one value the cap's constructor refuses, and with it a start would hold no roll cap.
 const _: () = assert!(ROLL_US > 0);
+/// A bound roll that a record's `Instance` or `Attached` reach admits starts at least `ROLL_LEAST_US` microseconds
+/// after the tenure opens. The least wait is 50 seconds; `CAPTURE_CEILING_NS` is 60 seconds.
+const ROLL_LEAST_US: u64 = 50_000_000;
 
 /// The command table's depth at each attach.
 pub const DEPTH: u16 = SHAPE.table_depth;
@@ -385,13 +381,15 @@ fn refused(keys: &'static [&'static str]) -> impl Fn(String) -> Refused {
     move |refusal| Refused { keys, refusal }
 }
 
-/// The calling thread's permitted CPUs other than the one it runs on: the set an owner's recovery helpers and
-/// its store lane run on, since the dataplane's start pins the owner's thread to its current CPU.
+/// The calling thread's permitted CPUs other than the one it runs on, and that CPU, from one read of each: the
+/// set is the one an owner's recovery helpers and its store lane run on, and the CPU is the owner's. The
+/// dataplane's start pins the owner's thread to the CPU it reads the thread on, so a start binds its thread to
+/// the returned CPU ahead of the dataplane's start: the thread is then pinned to no CPU of the set.
 ///
 /// # Errors
 ///
 /// The words of a read that failed, and of a thread that is permitted no second CPU.
-pub fn recovery_cpus() -> Result<CpuSet, String> {
+pub fn recovery_cpus() -> Result<(CpuSet, u32), String> {
     let mut cpus = CpuSet::current().map_err(|error| format!("recovery CPUs: {error}"))?;
     let owner =
         crate::soak::current_cpu().ok_or("recovery CPUs: the thread's CPU does not read")?;
@@ -401,7 +399,7 @@ pub fn recovery_cpus() -> Result<CpuSet, String> {
             "recovery CPUs: none apart from the owner's CPU {owner}"
         ));
     }
-    Ok(cpus)
+    Ok((cpus, owner))
 }
 
 /// The volume record's layout for `keys` keys whose largest object holds `largest` bytes: [`SLOTS`] checkpoint
@@ -641,6 +639,8 @@ pub struct Plan {
     port: u16,
     peers: Vec<(Ipv4Addr, u16)>,
     hugepages: PathBuf,
+    /// Whether the configuration puts its host on the no-IOMMU allowlist, for the dataplane's DMA policy.
+    no_iommu: bool,
     owner: OwnerConfig,
     /// The capture policy's configuration, which the policy's constructor judged on an unspent budget of the
     /// start's size.
@@ -654,7 +654,6 @@ impl Plan {
     ///
     /// In this order, each with the keys it names (KEYS-NAMED):
     ///
-    /// - The `no_iommu` key for a configuration that sets it, in the plan's words.
     /// - The largest object's key for an object whose bytes pass their type, in the plan's words.
     /// - The entry cap's two keys for an entry cap, a slot or a prefix that passes its type and for an entry cap
     ///   with no prefix floor, in the plan's words: a configuration reaches the entry cap's refusal alone, since
@@ -678,12 +677,6 @@ impl Plan {
     ///   commands, in the plan's words.
     /// - The wire's keys for a port or a client address [`Wire::new`] refuses.
     pub fn of(config: &Config, recovery: CpuSet) -> Result<Self, Refused> {
-        // The DMA policy of `dataplane` admits no host without an IOMMU, so the plan turns back the
-        // configuration that puts its host on the no-IOMMU allowlist, and keeps nothing of the key.
-        if config.no_iommu {
-            let words = "no host without an IOMMU is admitted yet";
-            return Err(refused(&NO_IOMMU)(words.to_owned()));
-        }
         let sizing = refused(&SIZING);
         let typed = |keys: &'static [&'static str], words: &str| refused(keys)(words.to_owned());
         let body = usize::try_from(config.object_bytes);
@@ -788,6 +781,7 @@ impl Plan {
                 .map(|client| (*client.address.ip(), client.address.port()))
                 .collect(),
             hugepages: config.hugepages.clone(),
+            no_iommu: config.no_iommu,
             owner: caps,
             capture,
         };
@@ -873,9 +867,10 @@ impl Plan {
             bounds: SUFFIX,
             periods,
             capture: Some((self.capture, EngineBudget::new(BUDGET))),
-            roll: Deadline::new(ROLL_US).ok(),
+            roll: Deadline::new(ROLL_US).ok().map(|cap| (cap, ROLL_LEAST_US)),
             requests: None,
             status_us: None,
+            next_start: None,
         }
     }
 
@@ -923,8 +918,9 @@ impl Plan {
 
     /// The dataplane's configuration: the plan's pools on 2 MiB pages of the node the storage's volume is placed
     /// on, the port and the clients' addresses the wire's constructor judged, the hugepage directory of the
-    /// plan's configuration, and a DMA policy built from the configuration's `no_iommu` key. [`Plan::of`]
-    /// refuses a configuration that sets the key, so the policy of every plan is that of an unset key.
+    /// plan's configuration, and a DMA policy that admits a host without an IOMMU where the plan's configuration
+    /// lists its host (`no_iommu`) and nowhere else. A start that hands such a policy to the bring-up lays the
+    /// mark of the boot ahead of it.
     pub fn dataplane(&self) -> DataplaneConfig<'_> {
         DataplaneConfig {
             arena: self.arena(),
@@ -935,7 +931,7 @@ impl Plan {
             port: self.port,
             hugepage_dir: &self.hugepages,
             dma: DmaPolicy {
-                allow_no_iommu: false,
+                allow_no_iommu: self.no_iommu,
             },
             recovery: Duration::from_secs(30),
             teardown: Duration::from_secs(60),

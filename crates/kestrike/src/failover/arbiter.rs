@@ -95,6 +95,18 @@ pub enum Clock {
     Untrusted,
 }
 
+impl Clock {
+    /// Whether the clock is trusted at `now`: its sample is at or before `now` and at most `b.clock_age` old.
+    pub(super) fn trusted(self, b: &ArbiterBounds, now: u64) -> bool {
+        match self {
+            Clock::Trusted { sampled_at } => {
+                age(now, sampled_at).is_ok_and(|age| age <= b.clock_age)
+            }
+            Clock::Untrusted => false,
+        }
+    }
+}
+
 /// The owner host's detector observation a suspicion belongs to and the shard record's `(g, owner, E)` it was opened
 /// for. A detector peer tracks one host, so the caller nominates an owner only from that owner's own peer
 /// observation. A newer generation of that observation opens through `Peer::retrack` when the owner's targeted
@@ -242,18 +254,10 @@ pub fn nominate(b: &ArbiterBounds, n: &Nomination<'_>) -> Result<FlipNomination,
     if gray && !second_class {
         return Err(Decline::GrayNeedsSecondClass);
     }
-    match n.clock {
-        clock if trusts(b, clock, n.now) => Ok(FlipNomination {
-            target: n.observation.target,
-        }),
-        _ => Err(Decline::ClockUntrusted),
+    if !n.clock.trusted(b, n.now) {
+        return Err(Decline::ClockUntrusted);
     }
-}
-
-/// `trusts` returns whether `clock` holds a trusted sample taken at most `b.clock_age` before `now`.
-pub fn trusts(b: &ArbiterBounds, clock: Clock, now: u64) -> bool {
-    match clock {
-        Clock::Trusted { sampled_at } => age(now, sampled_at).is_ok_and(|a| a <= b.clock_age),
-        Clock::Untrusted => false,
-    }
+    Ok(FlipNomination {
+        target: n.observation.target,
+    })
 }

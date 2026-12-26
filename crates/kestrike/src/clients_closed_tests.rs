@@ -400,13 +400,115 @@ fn workspace_members(manifest: &str) -> Vec<&str> {
         .collect()
 }
 
+fn bare(character: char) -> bool {
+    character.is_ascii_alphanumeric() || character == '-' || character == '_'
+}
+
+fn words(line: &str) -> Option<Vec<&str>> {
+    let (mut found, mut rest) = (Vec::new(), line.trim_start());
+    while let Some(first) = rest.chars().next().filter(|first| *first != '#') {
+        let length = match first {
+            '"' | '\'' => rest[1..].find(first)? + 2,
+            _ if bare(first) => rest.find(|c| !bare(c)).unwrap_or(rest.len()),
+            _ => first.len_utf8(),
+        };
+        found.push(&rest[..length]);
+        rest = rest[length..].trim_start();
+    }
+    Some(found)
+}
+
+fn unread(path: &str, manifest: &str, root: bool) -> Option<String> {
+    let (mut table, mut open) = (None::<Vec<&str>>, false);
+    for line in manifest.lines().map(str::trim) {
+        let refused = |reason: &str| {
+            Some(format!(
+                "{path}: the guard does not read the line `{line}`: {reason}"
+            ))
+        };
+        let Some(words) = words(line) else {
+            return refused("a quoted text that does not close");
+        };
+        let whole = words.concat();
+        if open {
+            let listed = |word: &&str| word.starts_with('"') || [",", "]"].contains(word);
+            if !words.iter().all(listed) {
+                return refused("a line of an open list that holds more than its texts");
+            }
+            open = !words.contains(&"]");
+        } else if whole.starts_with('[') {
+            let names: Vec<&str> = (words.iter().copied())
+                .filter(|word| !["[", ".", "]"].contains(word))
+                .collect();
+            let aimed = names.first() == Some(&"target");
+            let named = |(at, name): (usize, &&str)| {
+                name.starts_with(bare) || (aimed && at == 1 && name.starts_with('\''))
+            };
+            let text = names.join(".");
+            let formed = [format!("[{text}]"), format!("[[{text}]]")].contains(&whole)
+                && line.starts_with(&whole)
+                && names.iter().enumerate().all(named);
+            if !formed || names.is_empty() {
+                return refused("its header is not bare names joined by dots");
+            }
+            if aimed && (names.len() < 3 || names[1].contains(']')) {
+                return refused(
+                    "a `target` header of fewer than three names, or with a `]` in its quoted name",
+                );
+            }
+            table = Some(names);
+        } else if words.contains(&"=") {
+            let Some(table) = &table else {
+                return refused("a key ahead of the first header");
+            };
+            let named = |pair: &[&str]| pair[0].starts_with('"') && ["=", "."].contains(&pair[1]);
+            if words.iter().any(|word| word.starts_with('\'')) || words.windows(2).any(named) {
+                return refused("a single-quoted text or a quoted name");
+            }
+            if table == &["workspace"] && words[0] == "dependencies" {
+                return refused(
+                    "a `dependencies` key under `[workspace]`, where the guard reads the header \
+                     `[workspace.dependencies]` alone",
+                );
+            }
+            let prefix = if root { "\"crates/" } else { "\"../" };
+            let sibling = |word: &&str| {
+                let name = word.strip_prefix(prefix);
+                let name = name.and_then(|name| name.strip_suffix('"'));
+                name.is_some_and(|name| !name.is_empty() && name.chars().all(bare))
+            };
+            let strays = |at: usize| {
+                words[at] == "path"
+                    && words.get(at + 1) == Some(&"=")
+                    && !words.get(at + 2).is_some_and(sibling)
+            };
+            if table.iter().any(|name| name.ends_with("dependencies"))
+                && (0..words.len()).any(strays)
+            {
+                return refused(if root {
+                    "a dependency `path` other than `crates/NAME`, the form of a path in the root \
+                     manifest"
+                } else {
+                    "a dependency `path` other than `../NAME`"
+                });
+            }
+            let count = |bracket: &str| words.iter().filter(|word| **word == bracket).count();
+            open = count("[") > count("]");
+        } else if !words.is_empty() {
+            return refused("neither a header nor a key with its value");
+        }
+    }
+    None
+}
+
 /// Maps each workspace member's package name to its directory.
 ///
 /// # Errors
 ///
 /// A finding when the root manifest's members differ from `crates/*`, when
-/// the root manifest holds a `[package]` table, or when a member's
-/// `[package]` table contains no `name = "..."` line.
+/// the root manifest holds a `[package]` table, when a member's
+/// `[package]` table contains zero or multiple `name = "..."` lines, or when two members
+/// hold one package name.
 pub(crate) fn members(files: &Files) -> Result<BTreeMap<String, String>, String> {
     let root = &files["Cargo.toml"];
     let listed = workspace_members(root);
@@ -415,10 +517,22 @@ pub(crate) fn members(files: &Files) -> Result<BTreeMap<String, String>, String>
             "Cargo.toml: workspace members {listed:?}, where the guard reads [\"crates/*\"]"
         ));
     }
-    if root.lines().any(|line| line.trim() == "[package]") {
+    let package = |line: &str| {
+        let header = line.split('#').next().unwrap_or("").trim();
+        let name = header
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'));
+        name.and_then(|name| name.split('.').next())
+            .map(|first| first.trim().trim_matches(['"', '\'']).trim())
+            .is_some_and(|first| first == "package" || first == "project")
+    };
+    if root.lines().any(package) {
         return Err("Cargo.toml: a [package] table, whose targets the guard does not read".into());
     }
-    let mut found = BTreeMap::new();
+    if let Some(finding) = unread("Cargo.toml", root, true) {
+        return Err(finding);
+    }
+    let mut found: BTreeMap<String, String> = BTreeMap::new();
     for (path, text) in files {
         let Some(dir) = path.strip_suffix("/Cargo.toml") else {
             continue;
@@ -427,11 +541,18 @@ pub(crate) fn members(files: &Files) -> Result<BTreeMap<String, String>, String>
             .strip_prefix("crates/")
             .is_some_and(|name| !name.contains('/'))
         {
+            if let Some(finding) = unread(path, text, false) {
+                return Err(finding);
+            }
             let names = string_fields(text, "[package]", "name");
             let [name] = names.as_slice() else {
                 return Err(format!("{path}: {} package names", names.len()));
             };
-            found.insert((*name).to_owned(), dir.to_owned());
+            if let Some(first) = found.insert((*name).to_owned(), dir.to_owned()) {
+                return Err(format!(
+                    "{path}: the package name {name}, which {first}/Cargo.toml holds too"
+                ));
+            }
         }
     }
     Ok(found)
@@ -494,7 +615,46 @@ fn dependency_findings(files: &Files, pinned: &[(&str, &[&str])]) -> Vec<String>
     findings
 }
 
-fn optional_forms(manifest: &str) -> Vec<(String, bool)> {
+fn commented(line: &str) -> bool {
+    let (mut quote, mut escaped) = (None, false);
+    for character in line.chars() {
+        match quote {
+            Some('"') if escaped => escaped = false,
+            Some('"') if character == '\\' => escaped = true,
+            Some(open) if character == open => quote = None,
+            Some(_) => {}
+            None if character == '"' || character == '\'' => quote = Some(character),
+            None if character == '#' => return true,
+            None => {}
+        }
+    }
+    false
+}
+
+fn sets_optional(words: &[&str], own: bool) -> bool {
+    let mut depth = 0_usize;
+    for (at, word) in words.iter().enumerate() {
+        let keyed = match (own, at, depth) {
+            (true, 0, _) => true,
+            (false, 2, 0) => words[1] == ".",
+            (false, _, 1) => {
+                words.get(1..3) == Some(&["=", "{"]) && ["{", ","].contains(&words[at - 1])
+            }
+            _ => false,
+        };
+        if keyed && words[at..].starts_with(&["optional", "=", "true"]) {
+            return true;
+        }
+        match *word {
+            "{" | "[" => depth += 1,
+            "}" | "]" => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    false
+}
+
+fn optional_forms(manifest: &str, refused: &mut Vec<String>) -> Vec<(String, bool)> {
     let mut found = Vec::new();
     let mut table: Option<Option<String>> = None;
     let mut entries: Vec<(String, bool)> = Vec::new();
@@ -521,6 +681,10 @@ fn optional_forms(manifest: &str) -> Vec<(String, bool)> {
         let (Some(owner), Some((key, _))) = (&table, line.split_once('=')) else {
             continue;
         };
+        if commented(line) {
+            refused.push(line.to_owned());
+            continue;
+        }
         let key = match owner {
             Some(key) => key.clone(),
             None => {
@@ -528,8 +692,7 @@ fn optional_forms(manifest: &str) -> Vec<(String, bool)> {
                 key.split('.').next().unwrap_or(key).to_owned()
             }
         };
-        let sets = line.split_whitespace().collect::<String>();
-        let sets = sets.contains("optional=true");
+        let sets = sets_optional(&words(line).unwrap_or_default(), owner.is_some());
         match entries.iter_mut().find(|(named, _)| *named == key) {
             Some((_, optional)) => *optional |= sets,
             None => entries.push((key, sets)),
@@ -539,7 +702,7 @@ fn optional_forms(manifest: &str) -> Vec<(String, bool)> {
     found
 }
 
-fn feature_entries(manifest: &str) -> BTreeMap<String, Vec<String>> {
+fn feature_entries(manifest: &str, refused: &mut Vec<String>) -> BTreeMap<String, Vec<String>> {
     let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let (mut inside, mut open) = (false, None::<String>);
     let lines = manifest.lines().map(str::trim);
@@ -549,6 +712,10 @@ fn feature_entries(manifest: &str) -> BTreeMap<String, Vec<String>> {
             continue;
         }
         if !inside {
+            continue;
+        }
+        if commented(line) {
+            refused.push(line.to_owned());
             continue;
         }
         let (name, listed) = match (&open, line.split_once('=')) {
@@ -572,8 +739,18 @@ fn form_findings(files: &Files, optional: &[(&str, &str)]) -> Vec<String> {
         return vec![format!("{GUARDED} is no workspace member")];
     };
     let manifest = format!("{dir}/Cargo.toml");
-    let declared = optional_forms(&files[&manifest]);
-    let features = feature_entries(&files[&manifest]);
+    let mut refused = Vec::new();
+    let declared = optional_forms(&files[&manifest], &mut refused);
+    let features = feature_entries(&files[&manifest], &mut refused);
+    if !refused.is_empty() {
+        let finding = |line: &String| {
+            format!(
+                "{manifest}: the line `{line}` holds a `#` behind its value, outside a quoted \
+                 text, and the form rule reads no comment there"
+            )
+        };
+        return refused.iter().map(finding).collect();
+    }
     let mut findings = Vec::new();
     for (key, set) in &declared {
         let pinned = optional.iter().find(|(named, _)| named == key);
@@ -2064,4 +2241,236 @@ path = "src/main.rs"
             ("build-dependencies", "table-form"),
         ]
     );
+}
+
+#[test]
+fn two_members_that_hold_one_package_name_fail_the_census_by_both_manifests() {
+    let files = workspace();
+    let own = files["crates/kestrike/Cargo.toml"].clone();
+    let twin = planted(files, &[("crates/twin/Cargo.toml", own.as_str())]);
+    let finding = "crates/twin/Cargo.toml: the package name kestrike, which \
+                   crates/kestrike/Cargo.toml holds too";
+    assert_eq!(members(&twin), Err(finding.to_owned()));
+    assert_eq!(dependency_findings(&twin, DEPENDENCIES), [finding]);
+    assert_eq!(form_findings(&twin, OPTIONAL), [finding]);
+}
+
+#[test]
+fn a_comment_behind_a_value_fails_the_form_rule_by_its_line() {
+    const MANIFEST: &str = "crates/kestrike/Cargo.toml";
+    const SERDE: &str = "serde = { version = \"1.0\", features = [\"derive\"], optional = true }\n";
+    let files = workspace();
+    let finding = |line: &str| {
+        format!(
+            "{MANIFEST}: the line `{line}` holds a `#` behind its value, outside a quoted text, \
+             and the form rule reads no comment there"
+        )
+    };
+    let rows = [
+        (SERDE, "serde = \"1\" # optional = true"),
+        (
+            "\n[features]\n",
+            "\n[features]\nplanted = [] # \"dep:serde\"",
+        ),
+    ];
+    for (from, to) in rows {
+        let plant = edited(files.clone(), MANIFEST, |text| {
+            assert_eq!(text.matches(from).count(), 1, "{from}");
+            text.replacen(from, &format!("{to}\n"), 1)
+        });
+        assert_eq!(
+            form_findings(&plant, OPTIONAL),
+            [finding(to.lines().last().expect("the plant holds a line"))],
+            "{to}"
+        );
+    }
+    let quoted = edited(files, MANIFEST, |text| {
+        text.replacen(SERDE, &format!("{SERDE}subtle-twin = \"1 # one\"\n"), 1)
+    });
+    assert_eq!(form_findings(&quoted, OPTIONAL), [""; 0]);
+}
+
+#[test]
+fn a_root_package_table_fails_the_census_in_each_spelling_of_its_header() {
+    let files = workspace();
+    let finding = "Cargo.toml: a [package] table, whose targets the guard does not read";
+    for header in [
+        "[package]",
+        "[package] # the root's own",
+        "[ package ]",
+        "[\"package\"]",
+        "['package']",
+        "[project]",
+        "[package.metadata]",
+    ] {
+        let plant = edited(files.clone(), "Cargo.toml", |text| {
+            format!("{text}\n{header}\nname = \"root\"\n")
+        });
+        assert_eq!(members(&plant), Err(finding.to_owned()), "{header}");
+    }
+    for header in [
+        "# [package]",
+        "[workspace.package] # [package]",
+        "[packages]",
+    ] {
+        let plant = edited(files.clone(), "Cargo.toml", |text| {
+            format!("{text}\n{header}\n")
+        });
+        assert!(members(&plant).is_ok(), "{header}");
+    }
+}
+
+#[test]
+fn a_line_the_readers_take_otherwise_than_cargo_fails_both_rules_by_the_line() {
+    const MANIFEST: &str = "crates/kestrike/Cargo.toml";
+    const MEASURE: &str = "measure = [\"dep:serde\", \"dep:serde_json\"]\n";
+    const SERDE: &str = "serde = { version = \"1.0\", features = [\"derive\"], optional = true }\n";
+    const SUBTLE: &str = "subtle = \"2.6.1\"\n";
+    const HEADER: &str = "its header is not bare names joined by dots";
+    const TARGET: &str =
+        "a `target` header of fewer than three names, or with a `]` in its quoted name";
+    const QUOTED: &str = "a single-quoted text or a quoted name";
+    let files = workspace();
+    let plant = |from: &str, to: &str| {
+        edited(files.clone(), MANIFEST, |text| {
+            assert_eq!(text.matches(from).count(), 1, "{from}");
+            text.replacen(from, to, 1)
+        })
+    };
+    let behind = |lines: &str| format!("{MEASURE}\n{lines}");
+    let unread = [
+        (
+            MEASURE,
+            behind("default = ['dep:serde']\n"),
+            "default = ['dep:serde']",
+            QUOTED,
+        ),
+        (
+            MEASURE,
+            behind("[target.'cfg(unix)'.\"dependencies\"]\nureq = \"3\"\nserde = \"1\"\n"),
+            "[target.'cfg(unix)'.\"dependencies\"]",
+            HEADER,
+        ),
+        (
+            MEASURE,
+            behind("[build-dependencies ]\ncc = \"1\"\n"),
+            "[build-dependencies ]",
+            HEADER,
+        ),
+        (
+            MEASURE,
+            behind("[target.'cfg(unix)']\ndependencies = { ureq = \"3\" }\n"),
+            "[target.'cfg(unix)']",
+            TARGET,
+        ),
+        (
+            MEASURE,
+            behind("[target.'cfg(not(feature = \"]\"))'.dependencies]\nureq = \"3\"\n"),
+            "[target.'cfg(not(feature = \"]\"))'.dependencies]",
+            TARGET,
+        ),
+        (
+            SUBTLE,
+            "subtle = { version = \"2.6.1\", \"optional\" = true }\n".to_owned(),
+            "subtle = { version = \"2.6.1\", \"optional\" = true }",
+            QUOTED,
+        ),
+    ];
+    let required = [
+        "serde = { version = \"1.0\", features = [\"derive\"], note = \"optional = true\" }\n",
+        "serde = { version = \"1.0\", features = [\"derive\"], not-optional = true }\n",
+    ];
+    let mut found = Vec::new();
+    let mut expected = Vec::new();
+    for (from, to, line, reason) in unread {
+        let plant = plant(from, &to);
+        found.push(dependency_findings(&plant, DEPENDENCIES));
+        found.push(form_findings(&plant, OPTIONAL));
+        let finding = format!("{MANIFEST}: the guard does not read the line `{line}`: {reason}");
+        expected.extend([vec![finding.clone()], vec![finding]]);
+    }
+    for to in required {
+        found.push(form_findings(&plant(SERDE, to), OPTIONAL));
+        expected.push(vec![format!(
+            "{MANIFEST} declares serde without `optional = true`, which OPTIONAL pins behind the feature measure"
+        )]);
+    }
+    assert_eq!(found, expected);
+}
+#[test]
+fn a_package_the_census_does_not_read_fails_it_by_the_line_that_declares_it() {
+    let files = workspace();
+    let keyed = edited(files.clone(), "Cargo.toml", |text| {
+        format!("project = {{ name = \"root\", version = \"0.1.0\", edition = \"2021\" }}\n{text}")
+    });
+    let pathed = edited(files, "crates/kestrike-tools/Cargo.toml", |text| {
+        const LIBC: &str = "libc = \"0.2.190\"\n";
+        assert_eq!(text.matches(LIBC).count(), 1);
+        text.replacen(
+            LIBC,
+            &format!("{LIBC}x = {{ path = \"../../extra/x\" }}\n"),
+            1,
+        )
+    });
+    let found = [members(&keyed).err(), members(&pathed).err()];
+    let expected = [
+        "Cargo.toml: the guard does not read the line \
+         `project = { name = \"root\", version = \"0.1.0\", edition = \"2021\" }`: \
+         a key ahead of the first header",
+        "crates/kestrike-tools/Cargo.toml: the guard does not read the line \
+         `x = { path = \"../../extra/x\" }`: a dependency `path` other than `../NAME`",
+    ];
+    assert_eq!(found, expected.map(|finding| Some(finding.to_owned())));
+}
+#[test]
+fn the_root_manifest_s_dependency_paths_are_held_to_the_members_the_census_reads() {
+    const ROOTED: &str = "a dependency `path` other than `crates/NAME`, the form of a path in the \
+                          root manifest";
+    const KEYED: &str = "a `dependencies` key under `[workspace]`, where the guard reads the \
+                         header `[workspace.dependencies]` alone";
+    let files = workspace();
+    let shared = |line: &str| {
+        edited(files.clone(), "Cargo.toml", |text| {
+            format!("{text}\n[workspace.dependencies]\n{line}\n")
+        })
+    };
+    let keyed = |line: &str| {
+        edited(files.clone(), "Cargo.toml", |text| {
+            assert_eq!(text.matches("[workspace]\n").count(), 1);
+            text.replacen("[workspace]\n", &format!("[workspace]\n{line}\n"), 1)
+        })
+    };
+    let census = members(&files).expect("the census reads the workspace");
+    let refused = |line: &str, reason: &str| {
+        Err(format!(
+            "Cargo.toml: the guard does not read the line `{line}`: {reason}"
+        ))
+    };
+    let rows = [
+        (
+            shared("kept-threads = { path = \"crates/kept-threads\" }"),
+            Ok(census),
+        ),
+        (
+            shared("x = { path = \"extra/x\" }"),
+            refused("x = { path = \"extra/x\" }", ROOTED),
+        ),
+        (
+            shared("x = { path = \"../x\" }"),
+            refused("x = { path = \"../x\" }", ROOTED),
+        ),
+        (
+            keyed("dependencies.x = { path = \"extra/x\" }"),
+            refused("dependencies.x = { path = \"extra/x\" }", KEYED),
+        ),
+        (
+            keyed("dependencies = { x = { path = \"extra/x\" } }"),
+            refused("dependencies = { x = { path = \"extra/x\" } }", KEYED),
+        ),
+    ];
+    let (found, expected): (Vec<_>, Vec<_>) = rows
+        .into_iter()
+        .map(|(plant, expected)| (members(&plant), expected))
+        .unzip();
+    assert_eq!(found, expected);
 }

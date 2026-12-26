@@ -1388,7 +1388,98 @@ fn a_line_that_holds_a_lone_surrogate_is_rejected_input() {
     }
 }
 
+/// The lane reads the owner's mappings file by its path ahead of its case and again behind it; the
+/// owner follows no role, so no wait for another role's readiness stands between the first read and
+/// its case. Where the receipt's `mappings_after` is another digest than `mappings.sha256`, or
+/// null, the second read found another digest or none, which leaves open which file the case ran
+/// on, and the judge credits nothing. The unedited pair credits. A judge that reads no
+/// `mappings_after` credits both edited receipts, and one that compares only a string credits the
+/// null.
+#[test]
+fn a_mappings_file_with_another_digest_at_the_case_s_end_or_none_earns_no_credit() {
+    let id = "net::host_pair_tests::the_owner_serves_the_volume";
+    let refused = format!(
+        "host-pair: not credited: role owner uncredited by its evidence: {id} names a mappings \
+         file that has another digest at the case's end than before it, or none\n"
+    );
+    let credited = "host-pair: credited on platform row x86_64-nitro-ebs\n";
+    let section = object(member(object(receipt("paired-owner")), "hardware"));
+    let recorded = array(member(section, "cases"));
+    let other = Value::String(Text::from("e".repeat(64)));
+    for (after, code, line) in [
+        (None, 0, credited),
+        (Some(other), 1, refused.as_str()),
+        (Some(Value::Null), 1, refused.as_str()),
+    ] {
+        let mut cases = recorded.to_vec();
+        if let (Value::Object(case), Some(after)) = (&mut cases[0], after.clone()) {
+            case.insert("mappings_after", after);
+        }
+        let owner = with_section("paired-owner", "cases", Value::Array(cases));
+        let mut written = Written::new();
+        let path = written_receipt(&written, "ended.json", &json::text(&owner));
+        let args = credited_args(&mut written, path);
+        let judged = run_judge(&args, |_: &Value| Ok(()), "", &Cell::new(0));
+        assert_eq!(
+            (judged.code, judged.out.as_str(), judged.err.as_str()),
+            (code, line, ""),
+            "{after:?}"
+        );
+    }
+}
+
 const MAPPINGS: &str = "{'address': None, 'format': '4', 'functions': ['0000:00:00.0'], 'path': '/recorded/stopped/mappings', 'sha256': '7aa901e0e96aee4abd46330e72876b1f6121d84de5b9d323a619d3025e11194c', 'volume': None}";
+
+/// The judge reads its manifest through the check the lane's start reads it through, so a case that
+/// can receive both selectors of its mappings file is rejected input on replay too. The owner's case
+/// of the pair names `KESTRIKE_MAPPINGS`; with `KESTRIKE_RELEASE_STATE_DIR` in the owner's `env` the
+/// judge ends with exit 2 and the check's sentence, ahead of the registry's call and with no credit
+/// line, where the plain manifest credits the same two receipts.
+#[test]
+fn a_manifest_whose_case_holds_both_selectors_of_its_mappings_file_is_rejected_on_replay() {
+    let mut written = Written::new();
+    let owner = written_receipt(&written, "owner.json", &json::text(receipt("paired-owner")));
+    let plain = credited_args(&mut written, owner.clone());
+    let judged = run_judge(&plain, |_: &Value| Ok(()), "", &Cell::new(0));
+    assert_eq!(
+        (judged.code, judged.out.as_str(), judged.err.as_str()),
+        (
+            0,
+            "host-pair: credited on platform row x86_64-nitro-ebs\n",
+            ""
+        )
+    );
+
+    let mut manifest = json::parse(manifest_text("plain")).expect("the manifest is JSON");
+    let mut at = &mut manifest;
+    for key in ["profiles", "host-pair", "roles", "owner"] {
+        at = match at {
+            Value::Object(members) => members.get_mut(key).expect("the member stands"),
+            other => panic!("{key} stands in no object: {other:?}"),
+        };
+    }
+    let Value::Object(role) = at else {
+        panic!("the owner is an object")
+    };
+    let mut env = Object::new();
+    let directory = Value::String(Text::from("/var/lib/kestrike"));
+    env.insert("KESTRIKE_RELEASE_STATE_DIR", directory);
+    role.insert("env", Value::Object(env));
+    let path = written.at("selectors.json");
+    fs::write(&path, json::text(&manifest)).expect("the manifest is written");
+    let mut args = plain;
+    args[3] = path.into_os_string();
+    let calls = RefCell::new(Vec::new());
+    let judged = run_judge(&args, answered("plain", &calls), "", &Cell::new(0));
+    let refused = "rejected input: malformed hardware manifest: case \
+                   net::host_pair_tests::the_owner_serves_the_volume names both KESTRIKE_MAPPINGS \
+                   and KESTRIKE_RELEASE_STATE_DIR, two selectors of its mappings file\n";
+    assert_eq!(
+        (judged.code, judged.out.as_str(), judged.err.as_str()),
+        (2, refused, "")
+    );
+    assert_eq!(calls.borrow().len(), 0, "the registry is not asked");
+}
 
 fn with_section(name: &str, key: &str, value: Value) -> Value {
     let mut forged = receipt(name).clone();
@@ -2572,6 +2663,27 @@ fn a_witness_is_counted_without_overlap() {
     assert_eq!(count("", "a"), 0);
 }
 
+/// The reads take an observation from a transcript's line as the lane's relay takes it: a line
+/// that starts with `observe: ` states the rest, split at its first space into the name and the
+/// detail, and a rest without a space is the whole name with an empty detail. A reading that
+/// splits at each space cuts a detail of two words, one that strips the line takes the indented
+/// one, and one that looks for the words anywhere in the line takes the last.
+#[test]
+fn an_observation_is_read_from_a_line_as_the_relay_reads_it() {
+    let read = super::run_files::observation;
+    assert_eq!(
+        read("observe: mappings-selected abc"),
+        Some(("mappings-selected", "abc"))
+    );
+    assert_eq!(read("observe: name two words"), Some(("name", "two words")));
+    assert_eq!(read("observe: name"), Some(("name", "")));
+    assert_eq!(read("observe:  name"), Some(("", "name")));
+    assert_eq!(read("observe: "), Some(("", "")));
+    assert_eq!(read(" observe: name detail"), None);
+    assert_eq!(read("observe:name detail"), None);
+    assert_eq!(read("the case says observe: name detail"), None);
+}
+
 /// Under a scratch directory whose name holds an apostrophe, a backslash and a byte that is no UTF-8
 /// the paired profile credits beside its run's files, and with the owner's standard output
 /// transcript gone the judge writes the transcript's path by [`Text::repr`]: between double quotes,
@@ -2849,4 +2961,50 @@ fn the_reads_refuse_a_section_the_pass_refuses() {
             "{cases}"
         );
     }
+}
+
+/// The reads ask the pass's own rule whether a case ends as a release, and a fault of that rule is
+/// a defect of the case. Over the paired owner's receipt with its run's files, the reads find no
+/// defect under the roles the manifest declares. With the owner's declared case stripped of its
+/// `inputs`, which the pass returns as a fault ahead of every read of a run's files, the reads
+/// leave the role uncredited by that fault's sentence. Reads that took a fault for no release
+/// would find no defect there.
+#[test]
+fn a_fault_of_the_release_rule_is_a_defect_of_the_reads() {
+    let mut written = Written::new();
+    let place = resolved(Path::new(&written.token("@receipt:paired-owner")));
+    let section = object(member(object(receipt("paired-owner")), "hardware"));
+    let manifest = json::parse(manifest_text("plain")).expect("the manifest is JSON");
+    let profiles = object(member(object(&manifest), "profiles"));
+    let mut roles = object(member(object(member(profiles, "host-pair")), "roles")).clone();
+    let read = |roles: &Object| {
+        let found =
+            super::run_files::defect(&place, Some(section), Some(roles), &mut Default::default());
+        found.map(|defect| defect.to_string())
+    };
+    assert_eq!(
+        read(&roles),
+        None,
+        "the roles as the manifest declares them"
+    );
+    let Some(Value::Object(owner)) = roles.get_mut("owner") else {
+        panic!("the profile declares its owner")
+    };
+    let Some(Value::Array(cases)) = owner.get_mut("cases") else {
+        panic!("the owner declares its cases")
+    };
+    let [Value::Object(case)] = cases.as_mut_slice() else {
+        panic!("the owner declares one case")
+    };
+    assert!(
+        case.remove("inputs").is_some(),
+        "the case declares its inputs"
+    );
+    assert_eq!(
+        read(&roles),
+        Some(format!(
+            "role owner uncredited by its run's files: {OWNER_CASE} has a release that cannot be \
+             judged: the declared case holds no `inputs`"
+        ))
+    );
 }

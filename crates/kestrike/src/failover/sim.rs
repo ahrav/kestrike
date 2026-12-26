@@ -447,7 +447,7 @@ impl World {
             );
             let activated = match result {
                 Ok(activated) => activated,
-                Err(refused) => match refused.retirement(holder.volume) {
+                Err(refused) => match refused.retirement(shard(), holder.volume) {
                     Some(retirement) => {
                         self.raise(retirement);
                         continue;
@@ -592,7 +592,7 @@ impl World {
         });
         let verdict = poll::poll(
             &owner.holder,
-            owner.target,
+            (shard(), owner.target),
             owner.pair,
             owner.attach,
             Ok(&report),
@@ -817,6 +817,7 @@ impl World {
                         return true;
                     };
                     let Some(request) = Retirement::new(
+                        shard(),
                         volume,
                         Role::Spare,
                         Target::of(&record),
@@ -1376,7 +1377,7 @@ fn delayed_retirement_never_retires_the_successor() {
     )];
     let Verdict::Retire(request) = poll::poll(
         &holder,
-        Target::of(&before),
+        (shard(), Target::of(&before)),
         own[0].pair,
         world.owner.as_ref().unwrap().attach,
         Ok(&crate::failover::evidence_tests::report(&own)),
@@ -1410,6 +1411,7 @@ fn delayed_retirement_never_retires_the_successor() {
     let flipped = world.shard_record();
 
     let successor = Retirement::new(
+        shard(),
         flipped.active,
         Role::Active,
         Target::of(&flipped),
@@ -1572,8 +1574,14 @@ fn a_host_request_flips_only_after_the_operator_release() {
             assert!(world.releases.is_empty(), "{operator:?}");
             continue;
         }
-        let other =
-            Retirement::new(volume, Role::Active, Target::of(&before), Trigger::Events).unwrap();
+        let other = Retirement::new(
+            shard(),
+            volume,
+            Role::Active,
+            Target::of(&before),
+            Trigger::Events,
+        )
+        .unwrap();
         assert!(
             !world.release(&other),
             "a release of another request of the tenure"
@@ -1652,8 +1660,14 @@ fn a_release_acts_only_on_a_pending_request() {
     assert!(world.activate(1));
     let before = world.shard_record();
     let volume = before.active;
-    let early =
-        Retirement::new(volume, Role::Active, Target::of(&before), Trigger::Events).unwrap();
+    let early = Retirement::new(
+        shard(),
+        volume,
+        Role::Active,
+        Target::of(&before),
+        Trigger::Events,
+    )
+    .unwrap();
     assert!(!world.release(&early), "a release before the alarm");
     assert_eq!(world.shard_record(), before);
     assert!(world.store.0.borrow().flips.is_empty());
@@ -1685,6 +1699,7 @@ fn a_release_acts_only_on_a_pending_request() {
     assert_eq!(world.shard_record(), before);
     world.plane.listed.insert(spare, listed);
     let tenure = Retirement::new(
+        shard(),
         volume,
         Role::Active,
         Target::of(&before),
@@ -1785,6 +1800,7 @@ fn a_fresh_host_whose_bump_committed_parks_on_its_recovering_request() {
         "the request names the tenure the bump read"
     );
     let ordinary = Retirement::new(
+        shard(),
         before.active,
         Role::Active,
         request.target,
@@ -1908,15 +1924,22 @@ fn the_flip_oracle_binds_each_release_to_the_tenure_it_served() {
     assert!(world.retired.is_empty());
 
     for role in [Role::Active, Role::Spare] {
-        let beside = Retirement::new(spare, role, Target::of(&bumped), Trigger::Events).unwrap();
+        let beside =
+            Retirement::new(shard(), spare, role, Target::of(&bumped), Trigger::Events).unwrap();
         world.releases.push(Release {
             request: beside,
             flips: 0,
         });
     }
     world.gate = Gate::WithoutRelease;
-    let later =
-        Retirement::new(volume, Role::Active, Target::of(&bumped), Trigger::Events).unwrap();
+    let later = Retirement::new(
+        shard(),
+        volume,
+        Role::Active,
+        Target::of(&bumped),
+        Trigger::Events,
+    )
+    .unwrap();
     world.reconcile(&later);
     assert_eq!(world.shard_record().generation.get(), 2);
     assert_eq!(world.unreleased(), vec![1]);
@@ -2025,7 +2048,7 @@ fn a_flip_between_the_record_reads_deposes() {
     let verdict = |shard: &Read<ShardRecord>, volume: &Read<VolumeRecord>| {
         poll::poll(
             &holder,
-            target,
+            (shard.value().shard, target),
             pair,
             attach,
             Ok(&held),
@@ -2046,7 +2069,14 @@ fn a_flip_between_the_record_reads_deposes() {
     assert_eq!(
         verdict(&early, &late_volume),
         Verdict::Retire(
-            Retirement::new(holder.volume, Role::Active, target, Trigger::VolumeState).unwrap()
+            Retirement::new(
+                shard(),
+                holder.volume,
+                Role::Active,
+                target,
+                Trigger::VolumeState
+            )
+            .unwrap()
         ),
         "shard, flip, volume"
     );

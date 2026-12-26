@@ -8,7 +8,8 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::shared::{
-    READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank, positive, read_json, same_json,
+    Link, PINS_BYTES, PINS_LINES, READ_DEPTH, READ_LIMIT, Unread, bounded_read, dict_of, nonblank,
+    open_nowait, pin_lines, positive, read_json, same_json,
 };
 use super::test_support::{
     args, ascii_or_utf8, case, field, fifo_at, items, object, recorded_rows, unwaited,
@@ -173,6 +174,54 @@ fn a_fifo_with_no_writer_and_a_device_are_no_regular_file_and_get_no_wait() {
     assert_eq!(from_fifo, refused(&fifo));
     let null = Path::new("/dev/null");
     assert_eq!(sentence(read_json(null)), refused(null));
+}
+
+#[test]
+fn a_fifo_that_holds_bytes_is_refused_by_each_reader_with_its_bytes_unread() {
+    use std::io::{Read as _, Write as _};
+    let scratch = Scratch::new("read-queued");
+    let fifo = scratch.0.join("queued.json");
+    fifo_at(&fifo);
+    let mut held = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+    held.write_all(b"{}\n").unwrap();
+    let shown = fifo.display().to_string();
+    let read = fifo.clone();
+    assert_eq!(
+        unwaited(&fifo, move || sentence(read_json(&read))),
+        format!("unreadable {shown}: it is no regular file")
+    );
+    let read = fifo.clone();
+    let bounded = unwaited(&fifo, move || {
+        bounded_read(open_nowait(&read, Link::Followed).unwrap(), READ_LIMIT)
+    });
+    assert_eq!(
+        bounded,
+        Err(Unread::Refused("it is no regular file".to_owned()))
+    );
+    #[cfg(target_os = "linux")]
+    {
+        let declared = |path: &Path| match crate::scan_barriers::read_declaration(path) {
+            Err(crate::scan_barriers::End::Refused(refusal)) => refusal.sentence().to_string(),
+            _ => panic!("the declaration at {} is read", path.display()),
+        };
+        let read = fifo.clone();
+        assert_eq!(
+            unwaited(&fifo, move || declared(&read)),
+            format!("unreadable declaration {shown}: it is no regular file")
+        );
+        assert_eq!(
+            declared(Path::new("/dev/null")),
+            "unreadable declaration /dev/null: it is no regular file"
+        );
+    }
+    let mut queued = [0u8; 8];
+    assert_eq!(held.read(&mut queued).ok(), Some(3), "a reader took bytes");
+    assert_eq!(&queued[..3], b"{}\n");
 }
 
 #[test]
@@ -449,4 +498,163 @@ fn a_file_with_a_number_over_the_bound_is_a_crash() {
     );
     let long = sentence(read_json_within(&path, Link::Followed, 5, NUMBER_BYTES));
     assert_eq!(long, format!("{prefix}it holds more than 5 bytes"));
+}
+
+#[test]
+fn pin_lines_lists_a_text_at_its_bound_and_counts_a_longer_one_ahead_of_any_copy() {
+    let read = |text: &str, strip: bool| {
+        pin_lines(text, strip, |bound| bound)
+            .map(|lines| lines.iter().map(ToString::to_string).collect::<Vec<_>>())
+    };
+    let lines = |words: &[&str]| Ok(words.iter().map(ToString::to_string).collect::<Vec<_>>());
+    assert_eq!(read("a\r\nb\n\nc", false), lines(&["a", "b", "", "c"]));
+    assert_eq!(read("\n a\nb \n\n", false), lines(&["", " a", "b ", ""]));
+    assert_eq!(read("\n a\nb \n\n", true), lines(&["a", "b"]));
+    assert_eq!(read("", true), lines(&[]));
+
+    let over_lines = Err("more than 4096 lines".to_owned());
+    let at = "- pin\n".repeat(PINS_LINES);
+    assert_eq!(read(&at, false).map(|lines| lines.len()), Ok(PINS_LINES));
+    assert_eq!(read(&format!("{at}- pin"), false), over_lines);
+    // When `strip` is true, `pin_lines` applies `PINS_LINES` after trimming the white space.
+    let padded = format!("{}{at}{}", "\n".repeat(100), "\n".repeat(100));
+    assert_eq!(read(&padded, true).map(|lines| lines.len()), Ok(PINS_LINES));
+    assert_eq!(read(&padded, false), over_lines);
+
+    let over_bytes = Err("more than 1048576 bytes".to_owned());
+    assert_eq!(PINS_BYTES, 1 << 20);
+    assert_eq!(
+        read(&"x".repeat(PINS_BYTES), true),
+        lines(&[&"x".repeat(PINS_BYTES)])
+    );
+    assert_eq!(read(&"x".repeat(PINS_BYTES + 1), true), over_bytes);
+    assert_eq!(read(&" ".repeat(PINS_BYTES + 1), true), over_bytes);
+    assert_eq!(read(&"\n".repeat(PINS_BYTES + 1), false), over_bytes);
+
+    for flooded in ["\n".repeat(PINS_BYTES), "x".repeat(PINS_BYTES + 1)] {
+        let (refused, asked) = crate::heap::asked(|| pin_lines(&flooded, false, drop));
+        assert_eq!(refused, Err(()));
+        assert!(asked < 64, "{asked} bytes asked for a text past a bound");
+    }
+}
+
+#[test]
+fn pin_lines_counts_the_lines_that_a_split_of_the_text_gives() {
+    let breaks = [
+        "\n", "\r", "\r\n", "\u{b}", "\u{c}", "\u{1c}", "\u{1d}", "\u{1e}", "\u{85}", "\u{2028}",
+        "\u{2029}",
+    ];
+    let mut texts: Vec<String> = vec![String::new(), "a".to_owned(), "a\n\rb\r\r\nc".to_owned()];
+    for first in breaks {
+        texts.push(first.to_owned());
+        for second in breaks {
+            texts.push(format!("{first}{second}"));
+            texts.push(format!("a{first}b{second}"));
+            texts.push(format!("a{first}{second}b"));
+            texts.push(format!("{first}a{second}"));
+        }
+    }
+    for text in &texts {
+        let count = Text::from(text.as_str()).splitlines().len();
+        for most in [count.saturating_sub(1), count, count + 1] {
+            assert_eq!(
+                super::shared::lines_past(text, most),
+                count > most,
+                "{text:?} against {most}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_cut_keeps_the_first_code_points_and_counts_the_ones_behind_them() {
+    use super::shared::{QUOTED, cut, cut_note};
+    let parts = |text: &str, most: usize| {
+        cut(&Text::from(text), most).map(|(first, more)| (first.to_string(), more))
+    };
+    assert_eq!(parts("", 0), None);
+    assert_eq!(parts("abc", 3), None);
+    assert_eq!(parts("abc", 2), Some(("ab".to_owned(), 1)));
+    assert_eq!(parts("abc", 0), Some((String::new(), 3)));
+    assert_eq!(
+        parts("\u{e9}\u{20ac}\u{1f600}z", 3),
+        Some(("\u{e9}\u{20ac}\u{1f600}".to_owned(), 1))
+    );
+    assert_eq!(
+        parts("\u{e9}\u{20ac}\u{1f600}z", 1),
+        Some(("\u{e9}".to_owned(), 3))
+    );
+    let lone = json::parse(r#""a\ud800b""#).expect("a text with a lone surrogate");
+    let Value::String(lone) = lone else {
+        panic!("the case's text");
+    };
+    let (first, more) = cut(&lone, 2).expect("the text holds three code points");
+    assert_eq!(
+        (json::line(&Value::String(first)).as_str(), more),
+        (r#""a\ud800""#, 1)
+    );
+    assert_eq!(QUOTED, 8192);
+    assert_eq!(cut_note(7), " (cut behind 8192 characters, 7 more)");
+}
+
+fn line_parts(value: &Value, most: usize) -> Option<(String, usize)> {
+    let line: Vec<char> = json::line(value).chars().collect();
+    (line.len() > most).then(|| (line[..most].iter().collect(), line.len() - most))
+}
+
+#[test]
+fn a_line_is_cut_where_the_line_json_writes_for_the_value_is() {
+    use super::shared::line_cut;
+    let long = format!(
+        r#"{{"k\"\u00e9": ["{}\n\\\u0001", "{}"]}}"#,
+        "\u{e9}\\\"".repeat(700),
+        "\u{1f600}".repeat(1500)
+    );
+    let texts = [
+        "null",
+        "true",
+        "-12",
+        "1.5",
+        "1e300",
+        r#""""#,
+        r#""a\ud800b""#,
+        "[]",
+        "{}",
+        "[[], {}, [[]]]",
+        r#"[1, "two", null, {"three": [3.25, false]}, ""]"#,
+        r#"{"a": {"b": {"c": ["d", {"e": "f"}]}}, "g": "h"}"#,
+        long.as_str(),
+    ];
+    let mut values: Vec<Value> = texts
+        .iter()
+        .map(|text| json::parse(text).expect("the case's JSON"))
+        .collect();
+    values.extend(recorded_rows("same_json").into_iter().cloned());
+    assert!(
+        values.len() > texts.len(),
+        "the recorded rows join the cases"
+    );
+    for value in &values {
+        let length = json::line(value).chars().count();
+        for most in [0, 1, 2, 7, 256, 1023, 1024, 1025, 8192, length, length + 1] {
+            let most = most.min(length + 1);
+            for most in [most.saturating_sub(1), most] {
+                let cut = line_cut(value, most).map(|(first, more)| (first.to_string(), more));
+                assert_eq!(cut, line_parts(value, most), "{most} of {length}");
+            }
+        }
+    }
+}
+
+/// During `line_cut`, the allocator rejects each request above 64 KiB on the calling thread.
+#[test]
+fn a_line_is_cut_under_a_limit_below_the_line_s_length() {
+    use super::shared::line_cut;
+    let value = Value::Array(vec![Value::String(Text::from("\u{e9}".repeat(2 << 20)))]);
+    let wanted = Some((
+        format!("[\"{}", "\\u00e9".repeat(42)),
+        6 * (2 << 20) + 4 - 254,
+    ));
+    let cut = crate::heap::limited(1 << 16, || line_cut(&value, 254));
+    assert_eq!(cut.map(|(first, more)| (first.to_string(), more)), wanted);
 }

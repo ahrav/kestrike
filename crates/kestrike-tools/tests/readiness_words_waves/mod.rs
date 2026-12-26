@@ -21,7 +21,7 @@ use kestrike_tools::readiness::{self, Effect};
 use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::{self, Text};
 
-use crate::readiness_words::{Region, cut, document, hand, hand_rows, table, top, written};
+use crate::readiness_words::{Region, cut, document, flat, hand, hand_rows, table, top, written};
 use crate::scratch_support::scratch_root;
 
 const TABLES: [&str; 7] = [
@@ -1182,32 +1182,32 @@ fn retire_sweep() {
 fn retire_codes() {
     let code = words("RB-activation", RETIRE, "code");
     let marker = mark(at(&code, "marker"));
-    counted(at(&code, "counts"), &|source| joined(&read(source)));
+    counted(at(&code, "counts"), &|source| {
+        let code = flat(source).unwrap_or_else(|failure| panic!("{source}: {failure}"));
+        Box::new(move |mark| code.count(mark))
+    });
     counted(at(&code, "docs"), &|source| {
         let text = written(source).unwrap_or_else(|failure| panic!("{source}: {failure}"));
-        joined(&text.replace(marker, " "))
+        let text = joined(&text.replace(marker, " "));
+        Box::new(move |mark| text.matches(mark).count())
     });
 }
 
-/// `counted` holds each count of `sources`, an object of a source's path to an object of marks and
-/// their counts, against the text `flat` gives for the path.
-fn counted(sources: &Value, flat: &dyn Fn(&str) -> String) {
+type Places = Box<dyn Fn(&str) -> usize>;
+
+fn counted(sources: &Value, places: &dyn Fn(&str) -> Places) {
     let Value::Object(sources) = sources else {
         panic!("the counts are no object");
     };
     assert!(!sources.is_empty(), "the counts name no source");
     for (source, codes) in sources.iter() {
         let source = key(source);
-        let flat = flat(source);
+        let places = places(source);
         let asked = counts(codes);
         assert!(!asked.is_empty(), "{source}: no code is counted");
         for (code, asked) in asked {
             assert!(!code.is_empty(), "{source}: an empty code");
-            assert_eq!(
-                flat.matches(code.as_str()).count(),
-                asked,
-                "{source}: {code:?}"
-            );
+            assert_eq!(places(code.as_str()), asked, "{source}: {code:?}");
         }
     }
 }

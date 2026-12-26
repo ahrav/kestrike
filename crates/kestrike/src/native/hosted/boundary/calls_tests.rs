@@ -702,11 +702,11 @@ fn refused_at(stage: Stage) -> StartError {
     StartError::stage(stage, cause(), Ok(ReleaseReport::default()), Vec::new())
 }
 
-/// The one line a thread writes ahead of parking for a start whose network function is in reach, as the hosted client writes it.
+/// The hosted client reports this reason before parking the start thread when the network function may still reach memory.
 const IN_REACH_NOTICE: &str = "the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back";
 
-/// The line of that notice on the error stream, with its end.
-const IN_REACH_LINE: &str = "kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained\n";
+/// The hosted client writes this notice to stderr before parking the start thread.
+const IN_REACH_LINES: &str = "kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained\nkestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n";
 
 /// What the parking function's hook read on the thread that parks, behind the notice's attempt and ahead of the park: the notice it was given, and whether `SIGPIPE` stood pending on that thread. The thread blocks the signal ahead of its notice, so a write that a pipe nobody reads refused leaves the signal pending there, and a write that was taken, or none, leaves it clear.
 #[derive(Debug, PartialEq, Eq)]
@@ -928,7 +928,7 @@ fn a_start_whose_network_function_is_in_reach_does_not_return() {
         let mut line = String::new();
         (read.read_to_string(&mut line)).expect("the error stream's bytes are read");
         assert_eq!(parked.ok(), Some(Err(holding(false))), "a clear not shown");
-        assert_eq!(line, IN_REACH_LINE);
+        assert_eq!(line, IN_REACH_LINES);
     });
 }
 
@@ -1027,7 +1027,7 @@ fn a_refused_start_returns_its_error_s_number_writes_nothing_and_the_corrected_r
     assert_eq!(code, START_STARTED);
     assert!(refusal.untouched());
 
-    // The counters through the boundary are the handle's own, the engine's two reports present once a turn has finished.
+    // The counters through the boundary are the handle's own, the engine's fetch report and the driver's counts of refused gets present once a turn has finished.
     let token = handle_of(runtime);
     let mut record = sentinel::<CountersRecord>();
     let waited = Instant::now();
@@ -1407,7 +1407,7 @@ fn the_clock_and_the_counters_answer_while_a_stop_waits_on_its_thread() {
 /// A number above every 32-bit one, so a counter that lost its high half on the way reads another value.
 const WIDE: u64 = 1 << 32;
 
-/// The counters' record holds each counter in the member of its name: every counter of the handle and of the engine's two reports holds a number no other holds, each above the 32-bit ones, and the record holds that number under the same name. An absent report reads absent by its own presence member, whatever the other report is, and its members read zero. The count of strangers, the client port's seven members and the four behind them, the driver's failed polls with its last failure and the port's two counts of recoveries, hold numbers of their own, which no member of the record holds: the record maps none of them.
+/// The counters' record holds each counter in the member of its name: every counter of the handle, of the engine's fetch report and of the driver's counts of refused gets holds a number no other holds, each above the 32-bit ones, and the record holds that number under the same name. An absent report reads absent by its own presence member, whatever the other report is, and its members read zero. The count of strangers, the client port's seven members and the four behind them, the driver's failed polls with its last failure and the port's two counts of recoveries, hold numbers of their own, which no member of the record holds: the record maps none of them.
 #[test]
 fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
     let counters = Counters {
