@@ -744,8 +744,8 @@ const HOLDERS: [Holder; 20] = [
 /// `variables` in the shell's environment. Process 100 holds near misses only: a node of another
 /// number, files whose names start or end with a wanted name, and a ring whose registered files are
 /// such files, a file under a root, a file whose name is the kernel's mark of an unlinked file with a
-/// byte behind it, and a file whose last part is 4,097 bytes long, beside which the bind tool refuses
-/// and for which the read prints no line. Process 200 holds `holder`. The
+/// byte behind it, a file whose last part is 4,097 bytes long, beside which the bind tool refuses
+/// and for which the read prints no line, and a slot whose text is empty. Process 200 holds `holder`. The
 /// read prints its two headings and the holder's lines, and exits 0 with no line behind the headings
 /// and 1 with one.
 fn reads_the_holder(holder: Holder, variables: &[(&str, &str)]) {
@@ -765,8 +765,8 @@ fn reads_the_holder(holder: Holder, variables: &[(&str, &str)]) {
     fs::write(
         idle.join("fdinfo/6"),
         format!(
-            "UserFiles:\t5\n    0: /dev/xnvme7n1\n    1: /dev/nvme7n10\n    2: /null\n    3: \
-             /\\040(deleted)x\n    4: /srv/{}\n",
+            "UserFiles:\t6\n    0: /dev/xnvme7n1\n    1: /dev/nvme7n10\n    2: /null\n    3: \
+             /\\040(deleted)x\n    4: /srv/{}\n    5: \n",
             "n".repeat(4097)
         ),
     )
