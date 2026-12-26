@@ -167,7 +167,8 @@
 //!   over by the `replace`, since the kernel's replace writes over the
 //!   first route of the key whatever device holds it. The host-wide lock
 //!   does not close that case.
-//!   The state directory must reside on a local file system type.
+//!   The state directory and every entry on the way to it must reside on a
+//!   local file system type.
 //! - A file or directory under `proc` or `sys` is evidence only as the
 //!   kernel's own. A mount the tool's mount table lists over one, as a
 //!   container runtime's tmpfs and bind mounts are, shows the mount's text
@@ -495,6 +496,8 @@ pub use block_device::Part;
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
 pub(crate) use eni::ENA_PCI;
 pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
+#[cfg(test)]
+pub(crate) use group::{GroupError, vfio_request};
 pub use held_directory::reaches_held;
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use held_directory::reopened_regular;

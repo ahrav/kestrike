@@ -17,7 +17,7 @@ use super::cell::measure::{
     published_pinned, queued, regular, release, runnable, sealing_inputs, settled, shed,
     shown_attribute, stopped_in, tenures, timely, unwound,
 };
-use super::cell::owner::{Cpus, Cut, cpus, startable};
+use super::cell::owner::{Cpus, Cut, RETIRING, cpus, startable};
 use super::cell::phases::{self, Plan, Stretch};
 use super::cell::record::{
     Binding, LOAD_SOURCE, Provenance, RECORD, SAMPLES, busy_relayed, cell_ended,
@@ -102,8 +102,9 @@ cell-composed
 holds one line for the run (form, run, kind, seed, workload_sha256, retired_units, reserve_units, low_units,
 attach_budget_bytes), each replace and invalidation as a row of the samples' form, and behind a phase's rows
 one line for the phase: open, the index of its open among the record's opens; rows; issued and ended by word;
-refused by cause; history; absent, the acknowledged invalidations of keys the storage held no entry for;
-restarted; evicted, the evictions of the phase's storage; writes_failed, the payload write commands that a
+refused by cause; history; held and absent, the acknowledged invalidations of keys whose lookup at the row's
+preparation took a lease and of keys the storage held no entry for, which leave out an acknowledged
+invalidation whose lookup ended in another error; restarted; evicted, the evictions of the phase's storage; writes_failed, the payload write commands that a
 poll of the phase's loop applied as failed, which counts no write refused at its submit and no failed
 publication; maintained, the calls and their microseconds by
 result; and elapsed_us, the phase's span in the samples, null where the phase's loop was cut or the samples
@@ -118,9 +119,9 @@ ahead of it and of the published cell-samples, as composed_sha256 and samples_sh
 judge holds both files to it. The file of a run whose record states a cut ends with no such line, so the judge
 refuses it: a run that the runner cut, one whose phase reported a hit from its draining state, and one whose
 generator probe gave no figures. With no
-targets file, a judge that prints no MEASURE line fails the judgment. The input check refuses an entry at cell-samples.tmp, cell-record.tmp, cell-owner-scope.tmp or
-cell-owner.tmp in the state directory, which the run's writes of those four files would meet, and leaves it as
-it is. An admitted run removes
+targets file, a judge that prints no MEASURE line fails the judgment. The input check refuses an entry at cell-samples.tmp, cell-record.tmp, cell-owner-scope.tmp,
+cell-owner.tmp or soak-store.retiring.tmp in the state directory, which the run's writes of those four files and
+of the soak store's retirement marker, behind a zeroing, would meet, and leaves it as it is. An admitted run removes
 cell-composed of an earlier run ahead of the bind. The judge is measure-composed judge over the workload file,
 the samples and cell-composed.
 Exit 0, 1 and 2 are the cell's measure command's; a cell-composed that is not published ends the run with exit 1.";
@@ -198,7 +199,7 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
             return Err(format!("KESTRIKE_CELL_{name}"));
         }
     }
-    if let Some(name) = [SAMPLES, RECORD, state::SCOPE, state::OWNER]
+    if let Some(name) = [SAMPLES, RECORD, state::SCOPE, state::OWNER, RETIRING]
         .into_iter()
         .find(|name| state::staged(&state, name))
     {
@@ -461,9 +462,21 @@ pub(super) fn judged(
     }
 }
 
+const FIGURES: [&str; 6] = [
+    "pattern_bytes",
+    "pattern_us",
+    "hit_bytes",
+    "compared_bytes",
+    "span_us",
+    "share_ppm",
+];
+
 pub(super) fn completed(ran: &phases::Ran, generator: &serde_json::Value) -> bool {
     let cut = ran.cut.is_some() || ran.drained_hit().is_some();
-    !cut && ran.samples.whole() && generator.is_object()
+    let unsigned = |name: &&str| generator.get(*name).is_some_and(serde_json::Value::is_u64);
+    let members = generator.as_object().map(serde_json::Map::len);
+    let probed = members == Some(FIGURES.len()) && FIGURES.iter().all(unsigned);
+    !cut && ran.samples.whole() && probed
 }
 
 /// `closed_for` appends the digest line to `text` only when `ran` contains a run that satisfies [`completed`].

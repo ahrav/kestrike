@@ -3,8 +3,8 @@
 //! - READ-BEHIND: a caller takes [`Gate::reading`] after a tick and before the next change of the gate, with that
 //!   tick's outcome and view, so every field of a [`GateReading`] belongs to one tick.
 //! - UNREAD-IS-UNKNOWN: [`Installed::on_target`] is `None` when the tick formed no view. [`Abandoned::exiting`] is
-//!   `None` when the tick holds no fresh report of the operation's host. An abandoned operation stays eligible for
-//!   [`GateReading::abandoned`] until a view shows its shard's record at a later tenure.
+//!   `None` when the tick holds no fresh report of the operation's host. [`GateReading::abandoned`] lists the
+//!   same unspent abandoned actions as [`Gate::abandoned`].
 
 use super::{Action, Gate, Observation, Progress, Reason, State};
 use crate::failover::records::Host;
@@ -77,12 +77,6 @@ impl Gate {
         hold_alarm: bool,
         view: Option<&Observation<'_>>,
     ) -> GateReading {
-        let runs = |action: &Action| {
-            let (shard, generation, attempts) = action.shard;
-            let record = view.and_then(|view| view.shard(shard)?.record);
-            record
-                .is_none_or(|record| (record.generation, record.attempts) <= (generation, attempts))
-        };
         let exiting = |action: &Action| {
             let view = view?;
             let report = view.report(action.host)?;
@@ -92,10 +86,9 @@ impl Gate {
             Some(shown)
         };
         let eligible = || {
-            (self.actions.iter().rev())
-                .filter(|admitted| matches!(admitted.progress, Progress::Abandoned { .. }))
-                .map(|admitted| &admitted.action)
-                .filter(|action| runs(action))
+            let rows = self.actions.iter().rev();
+            rows.filter(|row| matches!(row.progress, Progress::Abandoned { spent: false, .. }))
+                .map(|row| &row.action)
         };
         let listed = eligible().take(ABANDONED_MAX).map(|action| Abandoned {
             id: action.id,

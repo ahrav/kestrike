@@ -1365,10 +1365,19 @@ fn a_link_line_s_alias_group_and_queue_length_leave_the_captured_state_unchanged
     };
     let link = ENS6_LINK
         .replace("group default qlen 1000", "group 7 qlen 500")
-        .replace('\n', "\\    alias uplink a\\    altname eniA\n");
+        .replace('\n', "\\    alias uplink altname eniB\\    altname eniA\n");
     assert!(link.contains("group 7 qlen 500") && link.ends_with("altname eniA\n"));
     set("ip -6 -o link show dev ens6", link);
     assert_eq!(fixture.host.net_state(&kernel, "ens6").unwrap(), plain);
+    set(
+        "ip -4 -o rule show",
+        "32765:\tfrom all iif eniB lookup 7\n".into(),
+    );
+    assert_eq!(
+        fixture.host.net_state(&kernel, "ens6"),
+        Ok(plain),
+        "a rule that names a word of the alias"
+    );
     set(
         "ip -4 -o rule show",
         "32765:\tfrom all iif eniA lookup 7\n".into(),
@@ -4194,10 +4203,10 @@ fn the_capture_reads_no_route_and_no_table_witness_behind_a_label_s_or_an_alias_
             captured(None, Some(aliased("")), &witnessed),
             captured(None, Some(aliased("7: from all lookup table")), &witnessed),
         ],
-        [tables(), tables(), Ok(vec![]), Ok(vec![])],
+        [tables(), text(), Ok(vec![]), text()],
         "(the routes recorded, or the refusal) with an alias whose second line is blank and one whose \
-         second line an index leads, beside the named table's route alone and beside a route that lists \
-         its table"
+         second line an index leads, which could hold the other names of the link, beside the named \
+         table's route alone and beside a route that lists its table"
     );
 }
 

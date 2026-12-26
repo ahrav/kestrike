@@ -474,7 +474,6 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         ],
         SharedStall => &[
             "hold-device",
-            "owner-attach-ended",
             "producer-missing",
             "shard-blocked",
             "shard-silent",

@@ -336,8 +336,7 @@ pub(crate) struct VolumeLog {
     pub(crate) arm: Vec<(u32, u64, u64)>,
 }
 
-/// The local-record effects of one fresh activation: the record the host bound to the replacement volume, and
-/// whether a refusal is retained.
+/// During fresh activation, the host binds this record to the replacement volume.
 struct FreshLocal(LocalRecord);
 
 impl crate::failover::restart::LocalSource for FreshLocal {
@@ -689,7 +688,7 @@ impl Fleet<'_> {
         }
         reconciler.add_spare(shard, target, &attached).ok()?;
         let trigger = Trigger::Format { version: 0x8003 };
-        let request = Retirement::new(refused, Role::Active, target, trigger)?;
+        let request = Retirement::new(shard, refused, Role::Active, target, trigger)?;
         let release = OperatorRelease::diagnosed();
         if !parked {
             reconciler.flip_for(&release, shard, &request).ok()?;
