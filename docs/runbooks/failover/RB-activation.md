@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 73 |
+| Revision | 74 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. Ahead of the install of a reconciler executable at the path its unit starts, where no record of step 11's status reader entry covers that file for the zone, the entry shows the evaluator's reader for the schema that executable seals, or records the check as waived, and the install goes on; or the entry records why it failed and that executable is kept from that path. The entry holds no start. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. On a closed gate as on an open one it applies also to the install of a reconciler executable at the path its unit starts, where no record of step 11's status reader entry covers that file for the zone, an install, an upgrade or a rollback of the reconciler service alone and one that a change which enters at step 12 brings among them: that install takes step 11's status reader entry alone, and a start of the file that stands at that path takes none. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge --inputs F` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. Excludes also a constructor of `HostGate` or `StandbyGate` that compiles only under the lab cfg `kestrike_lab`, which is no production constructor, and a binary whose default build holds its refusal alone, which is no shipped owner process or supervisor. The exclusion of a build made with the lab cfg holds under three conditions. A setter of the cfg built it: on this tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of the build stays on the test host that built it and runs there alone. None is shipped, released or enabled as a production artifact. A build made with the lab cfg that does not meet all three, or is not known to meet them, is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives none of the three for a lab build. The change that makes such a constructor, or such a binary's serving path, compile in a default build gives a gate a production constructor or ships an owner process: this procedure applies to it, and step 13 decides it. |
@@ -27,7 +27,7 @@ the lab cfg `kestrike_lab` alone, in a lab build, which no shipped binary is; `h
 write. The gated writes take a
 `StandbyGate` or an `OperatorRelease`, whose
 constructors `StandbyGate::qualified` and `OperatorRelease::diagnosed` are `#[cfg(test)]`
-(`failover/reconcile.rs`). Six writes of the same file take no gate: `Reconciler::create_shard`, `provision`,
+(`failover/reconcile.rs`). Seven writes of the same file take no gate: `Reconciler::provision_first`, `create_shard`, `provision`,
 `record_attach`, `add_spare`, `retire` and `retire_spare`. No production binary calls them: the zone loop
 reaches `record_attach`, `add_spare`, `retire` and the two halves of `retire_spare`, `judge_spare` and
 `retire_judged`, only from its actuation, which takes a
@@ -644,7 +644,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   spare whose record names another shard or none and a displaced volume whose record names another shard. Each step of
   `Reconciler` takes the shard and the volume it
   acts on as separate inputs and judges the volume against that shard's record, so the caller supplies a volume
-  the shard owns (the doc of `Reconciler`). A volume record names its shard where a replacement's create or a
+  the shard owns (the doc of `Reconciler`). A volume record names its shard where the create that stored it or a
   flip wrote it (SHARD-FROM-RECORDS), and the retirement steps read that name (RETIRE-UNDER-NAMED-SHARD in
   `failover/reconcile.rs`), as the spare naming and the flip do (NAME-UNDER-NAMED-SHARD there). `retire` reads
   the volume record and the record of the shard it is given, and no
@@ -654,7 +654,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   `retire_spare` makes the same check for a volume that its shard record names in no role (its third case, and
   its first case for such a volume). It removes a spare that its shard record names only where the volume
   record names that shard too, and refuses `ForeignVolume`, before any write, where the volume record names
-  another shard or none. A shard's first volume names no shard while its shard names it active, so a spare slot
+  another shard or none. A first volume that a build ahead of the create's rule below provisioned names no shard while its shard names it active, so a spare slot
   that another shard's record holds over it is no proof of the pairing (ACTIVE-NOT-RETIRED in
   `failover/reconcile.rs`). For a named spare whose record reads provisioning it refuses `Conflict`, before any
   write, while the shard's receipt reads issued. A named spare that already reads retired it clears from the
@@ -663,7 +663,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   record as it read it, so a flip that fails leaves no name on a record that held none. So where a spare slot
   that a writer other than `add_spare` wrote names another shard's first volume, under the host of that
   volume's one attach event, a flip of the slot's shard refuses `ForeignVolume` before any write, and
-  `retire_spare` under the slot's shard refuses the volume as well, whose record still names no shard. The test
+  `retire_spare` under the slot's shard refuses the volume as well, whose record names the other shard or, for a first volume of such an earlier build, none. The test
   `a_flip_leaves_no_name_on_another_shard_s_first_volume_and_the_removal_refuses_it` holds that on this tree.
   Such a slot stands until an operator repairs it: the loop neither flips to that spare nor retires it.
   Confirm that `add_spare` is the one writer of a spare slot in the change's tree, or name the other
@@ -695,13 +695,13 @@ blocked for a host that lacks one of the three conditions of its Pass.
   `two_shards_cannot_both_name_and_activate_one_volume` holds the two steps together. So those two name and
   activate no volume that the records show under another shard, and the removal of a spare that `add_spare`
   named rests on a naming that the records bear out.
-  `Reconciler::create_shard` takes the active volume of the
-  shard record it creates on its caller's word as well, and reads no volume record: its caller runs it under the
-  shard-provisioning principal, which cannot read one, so no proof from the records can stand inside it, and it
-  relies on its caller to name a newly provisioned volume (ONE-TENURE-PER-VOLUME). Where the change gives it a
-  caller, confirm in the change that the caller names active only a volume that its own flow provisioned.
-  `provision` and `record_attach`, the other two writes that take no gate, write a volume's own record and name
-  no shard. No runbook act drives `add_spare` or `create_shard`. Three runbook acts drive `retire` for an
+  `Reconciler::create_shard` creates a shard record only under the witness of `Reconciler::provision_first`, the conditional create that stored the record of the shard's first volume, naming the shard, in the same flow (NAMED-BEFORE-SHARD in `failover/reconcile.rs`). The witness holds the shard and the volume, and `create_shard` refuses `Conflict`, before any request, a shard record that names another of either.
+  Its caller runs both under the shard-provisioning principal, which cannot read a volume record: the create is conditional on an absent record, so the deployment grants that principal the conditional create of a volume record and no read or other write of one. Where `provision_first` meets an existing record it returns `Conflict` and no witness, for the shard that the record names as for any other, since the principal cannot read which shard the record names. A create whose reply is lost returns no witness either, and its repeat meets the record.
+  The record of a flow that stopped ahead of its shard record names a shard whose record never followed. No host serves a volume under it, `provision_first` refuses it for every shard, and no step takes it up as a first volume: the shard is created on another volume, and `Reconciler::retire` then retires the left record under the shard it names and under no other, by an act that no production command reaches, as for the volume of [RB-orphan-cleanup step 4](RB-orphan-cleanup.md#step-4-retire-a-volume-left-provisioning).
+  `provision`, which takes no gate, creates a volume's own record and names the shard it is given, the shard of the replacement receipt or of the successor write that named the volume; `record_attach`, which takes none either, writes a volume's own record and names no shard.
+  The fresh acquisition, the owner's poll, the restart and the takeover refuse a volume whose record names no shard (`judged_volume`, the judgment the four share): the fresh acquisition and the restart refuse `Deposed`, the poll returns `Deposed`, the takeover refuses at its step 1, and none of them sends a device command, writes a local record or requests a flip for it. So the rule rolls out in this order. First, show that the deployment holds no active volume whose record names no shard, by a read of every shard record of the store table and of the record of the volume it names active, as [RB-volume-unnamed step 1](RB-volume-unnamed.md#step-1-find-the-stranded-volume) lists the keys; or name each such volume under its shard with `Reconciler::name_active`, which runs under an `OperatorRelease`, a gate with no production constructor on this tree.
+  That act names a volume only where the given shard's record names it active and its own record names no shard, and it reads no other shard's record: where the read of every shard record shows two that name one volume active, name it under neither, hold both shards and escalate to `{escalation_owner}`. Second, install the build that holds the refusal on every host that can activate a volume. Third, enable a caller of `create_shard`. No shipped binary calls `create_shard` or `provision_first` on this tree, so no deployment that a shipped binary made holds a first volume.
+  No runbook act drives `add_spare` or `create_shard`. Three runbook acts drive `retire` for an
   operator, and each reads `TBD - BLOCKS EXECUTION`:
   [RB-volume-unnamed step 3](RB-volume-unnamed.md#step-3-retire-the-stranded-volume), which names the same
   issue, [RB-retirement step 6](RB-retirement.md#step-6-exit-b-declare-the-loss) and
@@ -712,16 +712,16 @@ blocked for a host that lacks one of the three conditions of its Pass.
   retired or deleted from the given shard's slot; `add_spare` and the flip refuse a volume that the
   records show under another shard, and the flip a spare whose record names no shard; a test that fails without
   its refusal holds each of those four refusals; no test holds a retirement under another shard as its expected
-  outcome; and a caller of `create_shard` that the change adds names active only a volume that its own flow
-  provisioned.
+  outcome; a caller of `create_shard` that the change adds passes it the witness of its own flow's `provision_first`; and no host of the deployment that can activate a volume runs a build ahead of the
+  refusal of a record that names no shard.
 - **Timeout:** none.
 - **Deviation:** `retire`, `retire_spare`, `add_spare` or the flip still takes its caller's word for the shard,
-  or a caller of `create_shard` names a volume that its flow did not provision: the gate stays closed, and no
+  a caller of `create_shard` builds its witness by another road than its own flow's `provision_first`, or an active volume's record names no shard: the gate stays closed, and no
   caller of an ungated pairing write outside the zone loop's actuation ships.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the commits of the proof, the names of the tests that hold the four refusals, and for a caller
-  of `create_shard` the lines that provision the volume it names.
+- **Evidence:** the commits of the proof, the names of the tests that hold the four refusals, for a caller
+  of `create_shard` the lines that make its witness, and the read that shows every active volume's record named.
 
 ### Step 9: Serving duties hold a capture policy, a roll cap and the request intake
 

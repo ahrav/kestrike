@@ -208,6 +208,7 @@ enum Seen {
     Retire(Retirement),
     /// The volume record ends the holder's own attach.
     Ended,
+    Unnamed,
 }
 
 /// The owner's poll of the volume it serves under `target`. Its census of the Report admits as non-holding
@@ -367,6 +368,7 @@ fn judge(holder: &Holder, kind: Check, report: Result<(), NotSole>, reads: &Read
     let mut settle = |seen: Seen| match seen {
         Seen::Retire(retirement) => Some(Verdict::Retire(retirement)),
         Seen::Ended => Some(Verdict::Withdraw),
+        Seen::Unnamed => Some(Verdict::Deposed),
         Seen::Unobserved => {
             unobserved = true;
             None
@@ -397,6 +399,7 @@ fn judge(holder: &Holder, kind: Check, report: Result<(), NotSole>, reads: &Read
         None => none,
         Some(Contradiction::Retire(trigger)) => request(trigger),
         Some(Contradiction::Ended) => Seen::Ended,
+        Some(Contradiction::Unnamed) => Seen::Unnamed,
     };
     let volume = match (volume, reads.shard) {
         (None, _) => Seen::Unobserved,
@@ -444,6 +447,7 @@ pub(crate) enum Contradiction {
     /// ENDED-GRANTS-NOTHING: when [`VolumeRecord::ended`] returns `true` for the holder's host, the owner withdraws and
     /// both restart and takeover refuse admission.
     Ended,
+    Unnamed,
 }
 
 /// The first contradiction `volume` shows under `shard`: a state other than the one the role requires, then those
@@ -474,6 +478,9 @@ fn judged_volume(
         Role::Spare => VolumeState::Fresh,
         Role::Active => VolumeState::Active,
     };
+    if volume.shard.is_none() {
+        return Some(Contradiction::Unnamed);
+    }
     if volume_state(shard, volume) == Ok(expected) {
         recorded(holder, volume, standbys.filter(|_| shard.attempts > 0), own)
     } else {

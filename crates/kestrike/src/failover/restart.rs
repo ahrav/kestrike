@@ -937,6 +937,7 @@ impl Restart<'_> {
         ) {
             None => {}
             Some(Contradiction::Retire(trigger)) => return Err(Check::Volume(trigger)),
+            Some(Contradiction::Unnamed) => return Err(Check::Deposed),
             Some(Contradiction::Ended) => return Err(Check::Local(Local::Ended)),
         }
         // Suffixes with no checkpoint form a history the warm read replays only over a checkpoint.

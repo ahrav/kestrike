@@ -212,7 +212,7 @@ fn a_restarted_loop_does_not_flip_to_a_rejected_spare_whose_record_names_no_shar
 pub(super) fn queued_retirement(cell: &mut Cell, name: &str) -> VolumeId {
     let volume = VolumeId::new(name).unwrap();
     let layout = cell.bounds.config().replacement;
-    let provisioned = peer(cell).provision_for(shard(2), volume, layout);
+    let provisioned = peer(cell).provision(shard(2), volume, layout);
     assert!(provisioned.is_ok(), "{provisioned:?}");
     plant_record(cell, volume, |held| held.state = VolumeState::Active);
     cell.zone.displaced.insert((shard(2), volume), None);

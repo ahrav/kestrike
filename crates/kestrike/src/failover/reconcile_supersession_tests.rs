@@ -225,17 +225,17 @@ fn stage(order: Order) -> Staged {
         Client::open(AsProvisioner(store.clone()), MemLog::default())
             .expect("the store opens for the provisioner"),
     )
-    .create_shard(unspared())
+    .create_shard_witnessed(unspared())
     .expect("the shard is created");
     let mut first = reconciler_over(store.clone());
     first
-        .provision(record().active, layout())
+        .provision(shard(), record().active, layout())
         .expect("the active volume is provisioned");
     first
         .record_attach(record().active, host(OWNER), ERA)
         .expect("the active volume's attach is recorded");
     first
-        .provision_for(shard(), second, layout())
+        .provision(shard(), second, layout())
         .expect("the second volume is provisioned");
     let second_attached = first
         .record_attach(second, host(SPARE), ERA)

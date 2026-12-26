@@ -913,12 +913,19 @@ fn step_1_refuses_unfenced_while_one_displaced_host_is_unmarked_and_passes_a_gon
 fn a_record_format_2_expresses_refuses_unfenced_and_the_fence_s_end_writes_a_later_format() {
     use crate::failover::records::{ENTRY_VERSION, Unmarked, VOLUME_VERSION};
     let version = |record: &VolumeRecord| {
-        let bytes = record.encode();
+        let unnamed = VolumeRecord {
+            shard: None,
+            ..record.clone()
+        };
+        let bytes = unnamed.encode();
         u16::from_be_bytes([bytes[4], bytes[5]])
     };
     let store = restart_tests::store(shard_record(), with_c());
     let legacy = volume_now(&store);
-    assert_eq!((legacy.shard, version(&legacy)), (None, VOLUME_VERSION));
+    assert_eq!(
+        (legacy.shard, version(&legacy)),
+        (Some(shard()), VOLUME_VERSION)
+    );
     assert_eq!(legacy.fenced_beside(c_host()), Err(Unmarked::Legacy));
     unfenced_at_step_1(&store);
     fence_owner(&store);
@@ -6035,16 +6042,10 @@ fn a_transfer_and_a_takeover_over_one_version_commit_exactly_one() {
     assert_eq!(shard_now(&store), won);
 }
 
-/// HOLD-UNDER-NAMED-SHARD at the takeover, over one shard record that names C standby and one retained volume. A
-/// volume record that names another shard refuses at step 1 as a volume contradiction with no recovery tenure, before
-/// the read of the local record, the takeover's compare-and-swap and every device command, with the shard record at
-/// its version and the volume record as it was. The same volume with no shard named, as a shard's first volume has
-/// it, and with its own shard named is taken over: the shard record names C at `E + 1` and the device takes the
-/// full sequence.
 #[test]
 fn a_takeover_refuses_a_volume_whose_record_names_another_shard_before_its_cas() {
     let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
-    for (named, takes_over) in [(None, true), (Some(shard()), true), (Some(another), false)] {
+    for (named, takes_over) in [(None, false), (Some(shard()), true), (Some(another), false)] {
         let held = marked(VolumeRecord {
             shard: named,
             ..with_c()
@@ -6077,22 +6078,18 @@ fn a_takeover_refuses_a_volume_whose_record_names_another_shard_before_its_cas()
         let refused = ran.unwrap_err();
         assert_eq!(
             (refused.check, refused.recovery),
-            (Check::Volume(Trigger::VolumeState), None)
+            (Check::Volume(Trigger::VolumeState), None),
+            "naming {named:?}"
         );
         assert!(card.log.is_empty(), "no device command: {:?}", card.log);
         assert_eq!(stored(&store), before, "the shard record takes no write");
     }
 }
 
-/// HOLD-UNDER-NAMED-SHARD at the takeover's rereads behind its compare-and-swap. Another shard's name written on the
-/// volume record during Report #1 or during Report #2, with nothing else of the record changed, refuses
-/// `Check::Volume(Trigger::VolumeState)` at the reread after that Report, with the own tenure as the hint and no
-/// capability: behind Report #1 the device takes no Register and no preempt, and behind Report #2 the preempt
-/// stands and the sequence returns nothing. The same write of no name or of the shard's own name takes over.
 #[test]
 fn another_shard_s_name_on_the_volume_record_during_either_report_refuses_at_its_reread() {
     let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
-    let rows = [(None, true), (Some(shard()), true), (Some(another), false)];
+    let rows = [(None, false), (Some(shard()), true), (Some(another), false)];
     for (second, (named, takes_over)) in [false, true]
         .into_iter()
         .flat_map(|second| rows.map(|row| (second, row)))
@@ -6101,17 +6098,7 @@ fn another_shard_s_name_on_the_volume_record_during_either_report_refuses_at_its
         let store = restart_tests::store(shard_record(), marked(with_c()));
         let mut card = Card::new(c_pair(), &a_holds_c_registered());
         let st = store.clone();
-        let hook = Box::new(move || {
-            let mut writer = client(&st);
-            let read = writer
-                .read::<VolumeRecord>(Key::Volume(volume_id()))
-                .unwrap();
-            let next = VolumeRecord {
-                shard: named,
-                ..read.value().clone()
-            };
-            writer.replace(&read, next).unwrap();
-        });
+        let hook = Box::new(move || restart_tests::rename(&st, named));
         if second {
             card.on_second = Some(hook);
         } else {

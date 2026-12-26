@@ -3218,11 +3218,14 @@ fn a_fresh_acquisition_refuses_a_volume_whose_record_names_another_shard_or_none
             continue;
         }
         let refused = ran.unwrap_err();
-        assert_eq!(
-            (refused.check, refused.flip),
-            (Check::Deposed, None),
-            "naming {named:?}"
-        );
+        let expected = match named {
+            None => (Check::Deposed, None),
+            Some(_) => (
+                Check::Volume(Trigger::VolumeState),
+                Some(Target::of(&shard_record(0))),
+            ),
+        };
+        assert_eq!((refused.check, refused.flip), expected, "naming {named:?}");
         assert!(
             log.borrow().is_empty(),
             "no local record, bump or device command: {:?}",
@@ -3254,10 +3257,8 @@ fn created() -> ShardRecord {
 fn one_host() -> (Shared, ShardRecord) {
     let store = Shared::new();
     let mut reconciler = Reconciler::new(client(&store));
-    reconciler.create_shard(created()).unwrap();
-    reconciler
-        .provision(volume_id(), volume_record().layout)
-        .unwrap();
+    let first = reconciler.provision_first(shard(), volume_id(), volume_record().layout);
+    reconciler.create_shard(&first.unwrap(), created()).unwrap();
     reconciler.record_attach(volume_id(), host(), ERA).unwrap();
     let theirs = ShardRecord {
         shard: Shard::new(shard().get() + 1).unwrap(),
@@ -3269,7 +3270,11 @@ fn one_host() -> (Shared, ShardRecord) {
 #[test]
 fn a_second_shard_of_one_host_takes_no_tenure_on_the_volume_its_first_shard_was_created_on() {
     let (store, theirs) = one_host();
-    let over = Reconciler::new(client(&store)).create_shard(theirs);
+    let over = Reconciler::new(client(&store)).provision_first(
+        theirs.shard,
+        theirs.active,
+        volume_record().layout,
+    );
     assert_eq!(over.map(drop), Err(ReconcileError::Conflict));
     let absent = client(&store).read::<ShardRecord>(Key::Shard(theirs.shard));
     assert_eq!(absent.map(drop), Err(StoreError::Absent));
@@ -3292,7 +3297,11 @@ fn a_second_shard_of_one_host_takes_no_tenure_on_the_volume_its_first_shard_was_
         )
         .unwrap_err();
     drop(second);
-    assert_eq!((refused.check, refused.flip), (Check::Deposed, None));
+    let asked = Some(Target::of(&theirs));
+    assert_eq!(
+        (refused.check, refused.flip),
+        (Check::Volume(Trigger::VolumeState), asked)
+    );
     assert!(log.borrow().is_empty(), "{:?}", log.borrow());
     assert!(!local.refused);
     assert_eq!(crate::failover::restart::tests::commits(&store), commits);

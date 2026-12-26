@@ -399,7 +399,7 @@ fn own_spare_on(cell: &Cell, host: Host) -> VolumeId {
     let spare = VolumeId::new("vol-0f").unwrap();
     let mut reconciler = Reconciler::new(reconciler_client(cell.store()));
     let layout = crate::failover::sim::layout();
-    reconciler.provision_for(shard(1), spare, layout).unwrap();
+    reconciler.provision(shard(1), spare, layout).unwrap();
     let attached = reconciler.record_attach(spare, host, crate::failover::records::ERA);
     let target = crate::failover::retire::Target::of(&cell.shard(1));
     reconciler
@@ -5235,7 +5235,7 @@ fn tagged_volume(cell: &mut Cell, name: &str, attached: Option<Host>) -> VolumeI
     let layout = crate::failover::sim::layout();
     if let Some(host) = attached {
         let mut reconciler = peer(cell);
-        reconciler.provision_for(shard(1), volume, layout).unwrap();
+        reconciler.provision(shard(1), volume, layout).unwrap();
         let era = crate::failover::records::ERA;
         reconciler.record_attach(volume, host, era).unwrap();
     }
@@ -7884,7 +7884,7 @@ fn the_loop_flips_only_to_the_spare_it_verified() {
         let other = VolumeId::new("vol-0f").unwrap();
         let mut second = peer(&cell);
         second
-            .provision(other, cell.bounds.config().replacement)
+            .provision(shard(1), other, cell.bounds.config().replacement)
             .unwrap();
         second.record_attach(other, host, era).unwrap();
         let mut client = reconciler_client(cell.store());

@@ -625,7 +625,7 @@ fn a_replace_step_the_survey_reads_short_of_a_call_keeps_none_from_the_attach_st
                 Short::Spare => {
                     let spare = VolumeId::new("vol-0f").unwrap();
                     let mut reconciler = Reconciler::new(reconciler_client(cell.store()));
-                    reconciler.provision_for(shard(3), spare, layout).unwrap();
+                    reconciler.provision(shard(3), spare, layout).unwrap();
                     let attached = reconciler.record_attach(spare, event.host, event.era);
                     let target = Target::of(&cell.shard(3));
                     let named = reconciler.add_spare(shard(3), target, &attached.unwrap());

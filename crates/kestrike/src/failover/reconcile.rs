@@ -172,12 +172,6 @@
 //!   record names another shard or none and for a displaced volume whose record names another shard
 //!   (NAME-UNDER-NAMED-SHARD), so the spare they activate names that shard before the flip, and their write of its
 //!   record stores it as they read it (ACTIVATION-FENCE).
-//!   [`Reconciler::provision`] takes no shard and leaves the record's
-//!   unset, so a shard's first volume takes its shard from the flip that displaces it. `provision` takes only the
-//!   record it creates: over a record that a create under a receipt named it refuses [`ReconcileError::Conflict`]
-//!   on every repeat, and that create's retry takes the record as its own. A record keeps the shard it
-//!   names (SUCCESSOR-RULES of [`records`](crate::failover::records)), and a flip names its shard only on the
-//!   record of the volume it displaces, which names that shard or none (NAME-UNDER-NAMED-SHARD).
 //!   Every step judges its volume against the record of the shard its caller names.
 //! - RETIRE-UNDER-NAMED-SHARD: a retirement step writes for a volume that its shard read names in no role only
 //!   where the volume record names the shard the step was given. [`Reconciler::retire`] holds every write it makes
@@ -276,9 +270,6 @@
 //!   the shard that the spare's record names goes on, and the other shard's flip refuses at its read of the
 //!   record. A volume whose record names a shard is therefore named spare, activated and displaced by these steps
 //!   under that shard alone.
-//!   [`Reconciler::create_shard`] still names its active volume on its caller's word (ONE-TENURE-PER-VOLUME), and so
-//!   does [`Reconciler::supersede`]: it writes the shard record while the successor's volume record is absent and
-//!   compares that record's name behind the write, so its caller owes it a volume that no other shard's step names.
 //!   [`Reconciler::record_standby`], [`enroll_standby`] and [`Reconciler::designate`] judge the active volume they
 //!   are given by `flip::volume_state`, which refuses a record that names another shard (HOLD-UNDER-NAMED-SHARD in
 //!   [`flip`](crate::failover::flip)): `serving` is false for such a volume, so each refuses it before its write,
@@ -361,6 +352,12 @@ pub(crate) const HOLD_ROUNDS: usize = 4;
 pub struct AttachRecorded {
     volume: VolumeId,
     host: Host,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct FirstProvisioned {
+    shard: Shard,
+    volume: VolumeId,
 }
 
 /// The volume record of the shard's active volume held `host`'s live attach event when the witness was made.
@@ -1325,6 +1322,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// Spare bookkeeping and the owner's `E`, `ck`, cut and ancestry may differ.
     pub fn create_shard(
         &mut self,
+        first: &FirstProvisioned,
         record: ShardRecord,
     ) -> Result<Read<ShardRecord>, ReconcileError> {
         let unclean = record.spare.is_some()
@@ -1337,6 +1335,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             || record.binding.is_some();
         if unclean {
             return Err(ReconcileError::Unclean);
+        }
+        if (first.shard, first.volume) != (record.shard, record.active) {
+            return Err(ReconcileError::Conflict);
         }
         let key = Key::Shard(record.shard);
         match self.client.read::<ShardRecord>(key) {
@@ -1352,60 +1353,47 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
     }
 
-    /// Creates the record of a newly provisioned `volume`, provisioning with no attachment event and its shard unset,
-    /// before any attach of it. A volume record takes its shard from a create under a receipt or from a flip
-    /// (SHARD-FROM-RECORDS). A retry finds the record it created; any other record under the key refuses.
-    ///
+    #[cfg(test)]
+    pub(crate) fn create_shard_witnessed(
+        &mut self,
+        record: ShardRecord,
+    ) -> Result<Read<ShardRecord>, ReconcileError> {
+        let first = FirstProvisioned {
+            shard: record.shard,
+            volume: record.active,
+        };
+        self.create_shard(&first, record)
+    }
+
+    pub fn provision_first(
+        &mut self,
+        shard: Shard,
+        volume: VolumeId,
+        layout: Layout,
+    ) -> Result<FirstProvisioned, ReconcileError> {
+        layout.check_floor().map_err(ReconcileError::Layout)?;
+        let record = provisioning(shard, volume, layout);
+        match self.client.create(Key::Volume(volume), record) {
+            Err(StoreError::Refused(Refusal::Condition)) => Err(ReconcileError::Conflict),
+            created => {
+                created?;
+                Ok(FirstProvisioned { shard, volume })
+            }
+        }
+    }
+
     /// # Errors
     ///
     /// The store client's errors; [`ReconcileError::Conflict`] for an existing record of another value.
     /// `provision` returns [`ReconcileError::Layout`] before issuing any request when `Layout::check_floor` rejects `layout`.
     pub fn provision(
         &mut self,
-        volume: VolumeId,
-        layout: Layout,
-    ) -> Result<Read<VolumeRecord>, ReconcileError> {
-        self.provision_naming(None, volume, layout)
-    }
-
-    /// [`Reconciler::provision`] naming `shard` on the record, as a create under `shard`'s replacement receipt leaves
-    /// it. Only test builds compile it: in every other build `create_at` alone names a shard at provisioning, the
-    /// one its receipt names (SHARD-FROM-RECORDS).
-    #[cfg(test)]
-    pub(crate) fn provision_for(
-        &mut self,
         shard: Shard,
         volume: VolumeId,
         layout: Layout,
     ) -> Result<Read<VolumeRecord>, ReconcileError> {
-        self.provision_naming(Some(shard), volume, layout)
-    }
-
-    /// Creates the record as [`Reconciler::provision`] does, naming `shard`: the shard that the replacement receipt
-    /// whose create returned `volume` names, which `create_at` passes. A retry also takes as its own a stored record
-    /// that names no shard and equals the record it creates in every other field, the record that a create of the
-    /// same receipt left when it named none, and names `shard` on it by an exact-version write.
-    fn provision_naming(
-        &mut self,
-        shard: Option<Shard>,
-        volume: VolumeId,
-        layout: Layout,
-    ) -> Result<Read<VolumeRecord>, ReconcileError> {
         layout.check_floor().map_err(ReconcileError::Layout)?;
-        let record = VolumeRecord {
-            volume,
-            state: VolumeState::Provisioning,
-            source: CreationSource::Provisioned,
-            lineage: Lineage::None,
-            modification: None,
-            layout,
-            next: 0,
-            forced: false,
-            fence: 0,
-            pairs: Vec::new(),
-            events: Vec::new(),
-            shard,
-        };
+        let record = provisioning(shard, volume, layout);
         match self.client.create(Key::Volume(volume), record.clone()) {
             Err(StoreError::Refused(Refusal::Condition)) => {
                 let held = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
@@ -1422,6 +1410,30 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 Ok(self.client.replace(&held, record)?)
             }
             done => Ok(done?),
+        }
+    }
+
+    pub fn name_active(
+        &mut self,
+        _release: &OperatorRelease,
+        shard: Shard,
+        volume: VolumeId,
+    ) -> Result<Read<VolumeRecord>, ReconcileError> {
+        let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        if record.value().active != volume {
+            return Err(ReconcileError::Conflict);
+        }
+        let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
+        match read.value().shard {
+            Some(named) if named == shard => Ok(read),
+            Some(_) => Err(ReconcileError::ForeignVolume),
+            None => {
+                let named = VolumeRecord {
+                    shard: Some(shard),
+                    ..read.value().clone()
+                };
+                Ok(self.client.replace(&read, named)?)
+            }
         }
     }
 
@@ -2954,8 +2966,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             Err(unknown) => return Err(ReconcileError::Create(unknown)),
         };
         *wrote = true;
-        let named = Some(current.request.shard);
-        let record = match self.provision_naming(named, volume, current.layout) {
+        let named = current.request.shard;
+        let record = match self.provision(named, volume, current.layout) {
             Err(ReconcileError::Conflict) => {
                 let now = self.client.read::<Receipt>(Key::Replacement(shard))?;
                 let recorded = now.value().phase == Phase::Created(volume) && !now.value().held;
@@ -3375,7 +3387,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         shard: Shard,
         successor: Successor,
     ) -> Result<Supersession, ReconcileError> {
-        match self.provision(successor.volume, successor.layout) {
+        match self.provision(shard, successor.volume, successor.layout) {
             Ok(_) => {}
             Err(ReconcileError::Conflict) => {
                 let key = Key::Volume(successor.volume);
@@ -3940,6 +3952,24 @@ fn unfenced(held: &VolumeRecord) -> bool {
     held.uncompacted() && held.fence == 0 && origin_intact(held)
 }
 
+/// NAMED-AT-CREATE: a volume record created by `provisioning` names its shard from its first version.
+fn provisioning(shard: Shard, volume: VolumeId, layout: Layout) -> VolumeRecord {
+    VolumeRecord {
+        volume,
+        state: VolumeState::Provisioning,
+        source: CreationSource::Provisioned,
+        lineage: Lineage::None,
+        modification: None,
+        layout,
+        next: 0,
+        forced: false,
+        fence: 0,
+        pairs: Vec::new(),
+        events: Vec::new(),
+        shard: Some(shard),
+    }
+}
+
 fn first_attach(host: Host, era: u32) -> AttachmentEvent {
     AttachmentEvent {
         seq: 0,
@@ -3959,11 +3989,6 @@ fn outrun(moved: &ShardRecord, evidence: &Evidence) -> Result<Supersession, Reco
     }
 }
 
-/// Whether `held` names another shard than `shard`. A record that names no shard is not foreign: the successor
-/// step completes over the record its own `provision` made, which names none (SHARD-FROM-RECORDS), while
-/// [`belongs`] refuses such a record because a retirement needs the name. `flip::volume_state` judges a holder's
-/// volume by this test as well (HOLD-UNDER-NAMED-SHARD in [`flip`](crate::failover::flip)), where a shard's first
-/// volume names none until the flip that displaces it.
 pub(crate) fn foreign(held: &VolumeRecord, shard: Shard) -> bool {
     held.shard.is_some_and(|named| named != shard)
 }

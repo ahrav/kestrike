@@ -1975,7 +1975,11 @@ fn a_fresh_host_the_loop_designates_takes_the_retained_volume_over() {
     let spare = store_record().spare.unwrap();
     let mut provisioner = Reconciler::new(reconciler_client(&store));
     provisioner
-        .provision(spare.0, crate::failover::sim::layout())
+        .provision(
+            store_record().shard,
+            spare.0,
+            crate::failover::sim::layout(),
+        )
         .unwrap();
     provisioner
         .record_attach(spare.0, spare.1, crate::failover::records::ERA)

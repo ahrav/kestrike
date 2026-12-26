@@ -439,7 +439,10 @@ fn create_shard_refuses_a_label_or_a_binding_and_compares_the_reach_it_finds() {
             requests: requests.clone(),
         };
         let mut steps = Reconciler::new(Client::open(counted, MemLog::default()).unwrap());
-        assert_eq!(steps.create_shard(unclean), Err(ReconcileError::Unclean));
+        assert_eq!(
+            steps.create_shard_witnessed(unclean),
+            Err(ReconcileError::Unclean)
+        );
         assert_eq!(
             requests.seen(),
             (0, 0),
@@ -448,21 +451,21 @@ fn create_shard_refuses_a_label_or_a_binding_and_compares_the_reach_it_finds() {
         assert_eq!(all_commits(&store), 0);
     }
     let store = Shared::new();
-    provisioner(&store).create_shard(empty()).unwrap();
+    provisioner(&store).create_shard_witnessed(empty()).unwrap();
     rewrite(&store, |record| ShardRecord {
         reach: Reach::Instance,
         ..record
     });
     assert_eq!(
         provisioner(&store)
-            .create_shard(single)
+            .create_shard_witnessed(single)
             .map(|read| read.value().reach),
         Ok(Reach::Instance)
     );
     for other in [Reach::Shared, Reach::Attached] {
         let before = all_commits(&store);
         assert_eq!(
-            provisioner(&store).create_shard(ShardRecord {
+            provisioner(&store).create_shard_witnessed(ShardRecord {
                 reach: other,
                 ..single
             }),
@@ -480,7 +483,7 @@ fn create_shard_over_an_absent_record_writes_no_single_reach_record() {
         let recorder = Recorder::new(&store);
         let single = ShardRecord { reach, ..empty() };
         assert_eq!(
-            recorded(&recorder).create_shard(single).map(drop),
+            recorded(&recorder).create_shard_witnessed(single).map(drop),
             Err(ReconcileError::Store(StoreError::Codec(
                 CodecError::Version
             ))),
@@ -511,7 +514,7 @@ fn create_shard_writes_no_single_reach_record_at_a_generation_a_successor_names(
                 ..empty()
             };
             assert_eq!(
-                provisioner(&store).create_shard(single).map(drop),
+                provisioner(&store).create_shard_witnessed(single).map(drop),
                 Err(ReconcileError::Store(StoreError::Codec(
                     CodecError::Version
                 ))),

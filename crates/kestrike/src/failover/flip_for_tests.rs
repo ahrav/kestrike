@@ -14,7 +14,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use super::flip::flipped;
-use super::fresh::tests::{shard_record, store, store_naming, volume_record};
+use super::fresh::tests::{shard_record, store, store_naming};
 use super::reconcile::{Flip, OperatorRelease, ReconcileError, Reconciler, StandbyGate};
 use super::records::{Host, Namespace, ShardRecord, VolumeId, VolumeRecord};
 use super::retire::{Retirement, Role, Stale, Target, Trigger};
@@ -29,6 +29,13 @@ const ROUNDS: usize = 4;
 /// The volume the seeded shard record names active.
 fn first_volume() -> VolumeId {
     shard_record(0).active
+}
+
+fn volume_record() -> VolumeRecord {
+    VolumeRecord {
+        shard: None,
+        ..super::fresh::tests::volume_record()
+    }
 }
 
 /// The volume the seeded shard record names spare, held by the host `SPARE`.

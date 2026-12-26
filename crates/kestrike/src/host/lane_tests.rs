@@ -1424,17 +1424,7 @@ fn a_transfer_behind_another_shard_s_name_on_the_volume_record_writes_nothing_an
     ];
     for (named, commits, by_the_role_read) in rows {
         let shared = crate::failover::restart::tests::store(shard_record(), with_c());
-        if named.is_some() {
-            let mut writer = client(&shared);
-            let held = writer
-                .read::<VolumeRecord>(Key::Volume(volume_id()))
-                .unwrap();
-            let next = VolumeRecord {
-                shard: named,
-                ..held.value().clone()
-            };
-            writer.replace(&held, next).unwrap();
-        }
+        crate::failover::restart::tests::rename(&shared, named);
         let stored = client(&shared)
             .read::<VolumeRecord>(Key::Volume(volume_id()))
             .unwrap();

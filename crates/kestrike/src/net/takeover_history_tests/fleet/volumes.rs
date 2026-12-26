@@ -677,7 +677,7 @@ impl Fleet<'_> {
         };
         double.volume(spare, available);
         let mut reconciler = self.recon_client(0);
-        reconciler.provision_for(shard, spare, layout).ok()?;
+        reconciler.provision(shard, spare, layout).ok()?;
         let era = crate::failover::records::ERA;
         let attached = reconciler.record_attach(spare, host, era).ok()?;
         let instance = crate::failover::sim::instance_of_host(host);

@@ -48,20 +48,19 @@ fn attach(
     id: VolumeId,
     holder: u64,
 ) -> AttachRecorded {
-    reconciler.provision_for(sid(), id, layout()).unwrap();
+    reconciler.provision(sid(), id, layout()).unwrap();
     reconciler.record_attach(id, host(holder), ERA).unwrap()
 }
 
-/// A store holding the shard created from [`empty`] and its active volume, which `Reconciler::provision` recorded
-/// with no shard named, attached to the owner.
 fn world() -> Shared {
     let store = Shared::new();
-    Reconciler::new(Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap())
-        .create_shard(empty())
+    let mut provisioner =
+        Reconciler::new(Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap());
+    let first = provisioner
+        .provision_first(sid(), record().active, layout())
         .unwrap();
-    let mut reconciler = reconciler(&store);
-    reconciler.provision(record().active, layout()).unwrap();
-    reconciler
+    provisioner.create_shard(&first, empty()).unwrap();
+    reconciler(&store)
         .record_attach(record().active, host(OWNER), ERA)
         .unwrap();
     store
@@ -235,14 +234,15 @@ fn another_tenure_is_stale_and_the_active_volume_or_an_occupied_slot_conflicts()
 
 /// Provisions `id` as [`attach`] does with `shard` named on its record, or with no shard named for `None`, and
 /// records its attachment to the spare host.
-fn attach_naming(
-    reconciler: &mut Reconciler<AsReconciler<Shared>, MemLog>,
-    id: VolumeId,
-    shard: Option<Shard>,
-) -> AttachRecorded {
+fn attach_naming(store: &Shared, id: VolumeId, shard: Option<Shard>) -> AttachRecorded {
+    let mut reconciler = reconciler(store);
     match shard {
-        Some(shard) => reconciler.provision_for(shard, id, layout()).unwrap(),
-        None => reconciler.provision(id, layout()).unwrap(),
+        Some(shard) => reconciler.provision(shard, id, layout()).unwrap(),
+        None => {
+            let unnamed = crate::failover::reconcile_tests::unnamed;
+            let created = client(store).create(Key::Volume(id), unnamed(id, layout()));
+            created.unwrap()
+        }
     };
     reconciler.record_attach(id, host(SPARE), ERA).unwrap()
 }
@@ -264,7 +264,7 @@ fn an_unused_volume_whose_record_names_another_shard_or_none_is_refused_foreign_
     let observed = cases.map(|(case, shard, used)| {
         let store = world();
         let mut reconciler = reconciler(&store);
-        let candidate = attach_naming(&mut reconciler, vol("vol-0c"), shard);
+        let candidate = attach_naming(&store, vol("vol-0c"), shard);
         if used {
             edit_volume(&store, vol("vol-0c"), retired);
         }

@@ -62,7 +62,7 @@ pub(crate) fn volume(state: VolumeState, host: Host) -> VolumeRecord {
             era: ERA,
             instance: None,
         }],
-        shard: None,
+        shard: Some(shard()),
     }
 }
 
@@ -3832,11 +3832,6 @@ fn a_recorded_own_pair_is_judged_by_its_admission_entry() {
     );
 }
 
-/// HOLD-UNDER-NAMED-SHARD at the owner's poll, the fresh check and the spare check, each over a full observation
-/// that continues. The volume record changed in the name alone, to another shard's, retires the role with
-/// `Trigger::VolumeState` at the tenure the shard record holds: the active volume for the owner's poll and the fresh
-/// check, the spare for the spare check. The same record with no shard named, as a shard's first volume has it, and
-/// with the shard record's own shard named continues.
 #[test]
 fn a_volume_record_that_names_another_shard_retires_the_owner_the_fresh_holder_and_the_spare() {
     let (holder, standby) = (owner(), standby());
@@ -3870,9 +3865,10 @@ fn a_volume_record_that_names_another_shard_retires_the_owner_the_fresh_holder_a
             listed: Some(&own_spare),
             peers: &[],
         };
-        let judged = |of: &Holder, role, target| match named == Some(another) {
-            true => retired(of, role, target, Trigger::VolumeState),
-            false => Verdict::Continue,
+        let judged = |of: &Holder, role, target| match named {
+            None => Verdict::Deposed,
+            Some(named) if named == another => retired(of, role, target, Trigger::VolumeState),
+            Some(_) => Verdict::Continue,
         };
         assert_eq!(
             polled(&holder, target, Ok(()), &full),

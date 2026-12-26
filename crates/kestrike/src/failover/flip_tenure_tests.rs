@@ -36,15 +36,17 @@ fn bumped_with_a_spare() -> (Shared, ShardRecord, ShardRecord) {
     };
     let store = Shared::new();
     Reconciler::new(Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap())
-        .create_shard(created)
+        .create_shard_witnessed(created)
         .unwrap();
     let mut reconciler = reconciler(&store);
-    reconciler.provision(created.active, layout()).unwrap();
+    reconciler
+        .provision(shard(), created.active, layout())
+        .unwrap();
     reconciler
         .record_attach(created.active, host(OWNER), ERA)
         .unwrap();
     reconciler
-        .provision_for(shard(), spare_volume(), layout())
+        .provision(shard(), spare_volume(), layout())
         .unwrap();
     let attached = reconciler
         .record_attach(spare_volume(), host(SPARE), ERA)

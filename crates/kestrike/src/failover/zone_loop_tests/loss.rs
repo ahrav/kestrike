@@ -87,7 +87,8 @@ fn orphan() -> VolumeId {
 }
 
 fn provision(store: &Shared, volume: VolumeId) {
-    reconciler(store).provision(volume, layout()).unwrap();
+    let unnamed = crate::failover::reconcile_tests::unnamed(volume, layout());
+    owner(store).create(Key::Volume(volume), unnamed).unwrap();
 }
 
 fn retire_record(store: &Shared, volume: VolumeId) {
@@ -397,7 +398,7 @@ fn a_census_slot_without_its_shard_record_breaks_the_run() {
     let mut provisioner = Reconciler::new(
         Client::open(AsProvisioner(fixture.store.clone()), MemLog::default()).unwrap(),
     );
-    provisioner.create_shard(third).unwrap();
+    provisioner.create_shard_witnessed(third).unwrap();
     provision(&fixture.store, volume(3));
     let attached = reconciler(&fixture.store).record_attach(volume(3), third.owner, ERA);
     attached.unwrap();
@@ -1782,7 +1783,9 @@ fn third_shard(fixture: &mut Fixture, recorded: bool) {
         ..crate::storage::store_tests::record()
     };
     let open = Client::open(AsProvisioner(fixture.store.clone()), MemLog::default());
-    Reconciler::new(open.unwrap()).create_shard(third).unwrap();
+    Reconciler::new(open.unwrap())
+        .create_shard_witnessed(third)
+        .unwrap();
     if recorded {
         provision(&fixture.store, volume(3));
         let attached = reconciler(&fixture.store).record_attach(volume(3), third.owner, ERA);

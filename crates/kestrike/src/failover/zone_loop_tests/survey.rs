@@ -166,6 +166,7 @@ fn serves(record: &ShardRecord) -> VolumeEntry {
 fn unattached(number: u32, owner: u64, standby: Option<u64>, active: VolumeRecord) -> ShardRecords {
     let active = VolumeRecord {
         volume: volume(number),
+        shard: Some(shard(number)),
         ..active
     };
     let record = shard_record(number, owner, standby);
@@ -572,12 +573,18 @@ fn keyed(mut volume: VolumeRecord) -> VolumeRecord {
 
 /// The restart fixture's active volume, the owner's pair recorded under its attach entry's key.
 pub(super) fn volume_record() -> VolumeRecord {
-    keyed(crate::failover::restart::tests::volume_record())
+    VolumeRecord {
+        shard: None,
+        ..keyed(crate::failover::restart::tests::volume_record())
+    }
 }
 
 /// The takeover fixture's lineage of `successors`, each pair recorded under its attach entry's key.
 fn lineage(successors: &[(Host, crate::failover::evidence::Pair)]) -> VolumeRecord {
-    keyed(crate::failover::takeover::tests::lineage(successors))
+    VolumeRecord {
+        shard: None,
+        ..keyed(crate::failover::takeover::tests::lineage(successors))
+    }
 }
 
 /// `shard`'s census at the target of its record naming `host`, for each pair.
@@ -6056,11 +6063,11 @@ fn an_initial_read_removes_the_clock_its_impaired_volume_opened() {
     };
     let provisioner = Client::open(AsProvisioner(fixture.store.clone()), MemLog::default());
     Reconciler::new(provisioner.unwrap())
-        .create_shard(created)
+        .create_shard_witnessed(created)
         .unwrap();
     let open = Client::open(AsReconciler(fixture.store.clone()), MemLog::default());
     let mut reconciler = Reconciler::new(open.unwrap());
-    reconciler.provision(volume(2), layout()).unwrap();
+    reconciler.provision(shard(2), volume(2), layout()).unwrap();
     reconciler.record_attach(volume(2), owner, ERA).unwrap();
     let impaired = VolumeCondition {
         state: ListedVolumeState::InUse,
