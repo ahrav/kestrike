@@ -44,6 +44,8 @@ use crate::storage::{CpuSet, HugepageSize, LinuxPlatform, PoolKind};
 /// The libtest IDs of the cases that take SIGTERM, under which a child process runs each body.
 const SERVED: &str =
     "native::hosted_tests::the_service_manager_s_ready_and_stop_reach_a_served_start";
+const INTERRUPTED: &str = "native::hosted_tests::a_sigint_behind_ready_stops_a_served_start_as_the_service_manager_s_stop_does";
+const HUNG_UP: &str = "native::hosted_tests::a_sighup_behind_ready_stops_a_served_start_as_the_service_manager_s_stop_does";
 const EARLY: &str = "native::hosted_tests::a_stop_asked_for_ahead_of_ready_ends_a_served_start_behind_its_ready_line";
 const UNTOLD: &str = "native::hosted_tests::a_served_start_that_cannot_tell_the_service_manager_releases_and_ends_at_one";
 const FAULTED: &str = "native::hosted_tests::a_served_start_whose_listener_fails_behind_ready_stops_releases_and_ends_at_one";
@@ -620,6 +622,101 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
     assert_eq!(stop, Ok(stopped));
     let state = PathBuf::from("/s");
     assert_eq!(line(&["check", "--state", "/s"]), Ok(Step::Check { state }));
+}
+
+fn parsed_with(name: &str, value: &str) -> Result<Step, String> {
+    let mut words = words("serve", Path::new("/var/lib/kestrike/client/state"), ROUTED);
+    let at = words.iter().position(|word| word == name).unwrap();
+    words[at + 1] = value.into();
+    parse(words)
+}
+
+#[test]
+fn each_deadline_word_takes_one_second_to_one_day_and_refuses_a_value_outside_that_range() {
+    type Field = fn(&Start) -> Duration;
+    let fields: [(&str, Field); 2] = [
+        ("--recovery-ms", |start| start.recovery),
+        ("--teardown-ms", |start| start.teardown),
+    ];
+    for (name, field) in fields {
+        for outside in ["0", "1", "999", "86400001", "18446744073709551615"] {
+            assert_eq!(
+                parsed_with(name, outside),
+                Err(format!("{name} does not take \"{outside}\""))
+            );
+        }
+        for (inside, millis) in [("1000", 1_000), ("86400000", 86_400_000)] {
+            let Ok(Step::Start(Kind::Serve, start)) = parsed_with(name, inside) else {
+                panic!("{name} takes {inside}");
+            };
+            assert_eq!(
+                field(&start),
+                Duration::from_millis(millis),
+                "{name} {inside}"
+            );
+        }
+    }
+}
+
+#[test]
+fn each_number_of_the_client_s_words_is_read_in_its_one_decimal_spelling() {
+    let numbers = [
+        ("--shard", "7"),
+        ("--principal", "3089"),
+        ("--endpoint", "14745601"),
+        ("--slots", "1"),
+        ("--idle-sleep-us", "50000"),
+        ("--node", "0"),
+        ("--reserve", "2"),
+        ("--descriptors", "6"),
+        ("--batch", "4"),
+        ("--port", "7000"),
+        ("--engine-bytes", "16777216"),
+        ("--recovery-ms", "60000"),
+        ("--teardown-ms", "45000"),
+    ];
+    for (name, canonical) in numbers {
+        assert!(parsed_with(name, canonical).is_ok(), "{name} {canonical}");
+        for other in [format!("+{canonical}"), format!("0{canonical}")] {
+            assert_eq!(
+                parsed_with(name, &other),
+                Err(format!("{name} does not take \"{other}\""))
+            );
+        }
+    }
+    let Ok(Step::Start(_, start)) = parsed_with("--idle-sleep-us", "0") else {
+        panic!("--idle-sleep-us takes 0");
+    };
+    assert_eq!(start.idle_sleep_us, 0);
+    let parts = [
+        ("--pool", "read-response:+8x16384"),
+        ("--pool", "read-response:8x+16384"),
+        ("--pool", "read-response:08x16384"),
+        ("--pool", "read-response:8x016384"),
+        ("--peer", "10.0.2.7:+9000"),
+        ("--peer", "10.0.2.7:09000"),
+        ("--peer", "+10.0.2.7:9000"),
+        ("--peer", "010.0.2.7:9000"),
+    ];
+    for (name, other) in parts {
+        assert_eq!(
+            parsed_with(name, other),
+            Err(format!("{name} does not take \"{other}\""))
+        );
+    }
+    let request = |seed: &str, limit: &str| {
+        let words = ["fill", "--state", "/s", "--seed", seed, "--limit-ms", limit];
+        parse(words.map(OsString::from))
+    };
+    assert!(matches!(request("7", "1000"), Ok(Step::Ask { .. })));
+    for (seed, limit, named) in [
+        ("+7", "1000", "--seed does not take \"+7\""),
+        ("07", "1000", "--seed does not take \"07\""),
+        ("7", "+1000", "--limit-ms does not take \"+1000\""),
+        ("7", "01000", "--limit-ms does not take \"01000\""),
+    ] {
+        assert_eq!(request(seed, limit), Err(named.to_owned()));
+    }
 }
 
 /// Each value a word admits gives its own field: the largest batch, the
@@ -4034,8 +4131,12 @@ fn stop_the_unit() {
 )]
 #[test]
 fn the_service_manager_s_ready_and_stop_reach_a_served_start() {
-    crate::exact_child::run(SERVED, DEADLINE, || {
-        let state = scratch("served");
+    crate::exact_child::run(SERVED, DEADLINE, || served_until("served", stop_the_unit));
+}
+
+fn served_until(scratch_name: &str, stop_the_unit: fn()) {
+    {
+        let state = scratch(scratch_name);
         let name = format!("kestrike-hosted-{}", state.file_name().unwrap().display());
         let address = SocketAddr::from_abstract_name(&name).unwrap();
         let manager = UnixDatagram::bind_addr(&address).unwrap();
@@ -4071,6 +4172,48 @@ fn the_service_manager_s_ready_and_stop_reach_a_served_start() {
         assert!(lines[1].contains(" ok=true"), "{lines:?}");
         assert_eq!(value(&record(&state, "end"), "ok"), "true");
         let _ = std::fs::remove_dir_all(&state);
+    }
+}
+
+fn sent_to_the_process(signal: libc::c_int) {
+    // SAFETY: `kill` takes this process's own id and a valid signal number, and reads no memory.
+    assert_eq!(unsafe { libc::kill(libc::getpid(), signal) }, 0);
+}
+
+fn default_and_unblocked(signal: libc::c_int) {
+    let open = crate::net::serving::only(signal);
+    // SAFETY: `SIG_DFL` selects the kernel's default action for `signal` alone, `open` is an initialized set,
+    // and a null old mask is valid.
+    unsafe {
+        assert_ne!(libc::signal(signal, libc::SIG_DFL), libc::SIG_ERR);
+        assert_eq!(
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut()),
+            0
+        );
+    }
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_sigint_behind_ready_stops_a_served_start_as_the_service_manager_s_stop_does() {
+    crate::exact_child::run(INTERRUPTED, DEADLINE, || {
+        default_and_unblocked(libc::SIGINT);
+        served_until("interrupted", || sent_to_the_process(libc::SIGINT));
+    });
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_sighup_behind_ready_stops_a_served_start_as_the_service_manager_s_stop_does() {
+    crate::exact_child::run(HUNG_UP, DEADLINE, || {
+        default_and_unblocked(libc::SIGHUP);
+        served_until("hung-up", || sent_to_the_process(libc::SIGHUP));
     });
 }
 
@@ -4930,14 +5073,22 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
             "Config(Endpoint(Receive(Reserve)))",
         ),
         (
-            "a recovery deadline of no time",
-            Box::new(|state| start_with("serve", state, ROUTED, &[("--recovery-ms", "0")])),
+            "a recovery deadline of no time, which the words' parser gives no start",
+            Box::new(|state| {
+                let (kind, mut start) = start_of("serve", state, ROUTED);
+                start.recovery = Duration::ZERO;
+                (kind, start)
+            }),
             "unstarted",
             "Config(Recovery)",
         ),
         (
-            "a teardown deadline of no time",
-            Box::new(|state| start_with("serve", state, ROUTED, &[("--teardown-ms", "0")])),
+            "a teardown deadline of no time, which the words' parser gives no start",
+            Box::new(|state| {
+                let (kind, mut start) = start_of("serve", state, ROUTED);
+                start.teardown = Duration::ZERO;
+                (kind, start)
+            }),
             "unstarted",
             "Config(Teardown)",
         ),

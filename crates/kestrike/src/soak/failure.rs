@@ -148,7 +148,9 @@ impl fmt::Display for SoakFailure {
                 f,
                 "maintenance met a poisoned or busy gate, a malformed table or a contended commit ({contended} counted), or its expiry sweep drew no clock sample (clock unavailable: {clock_unavailable})"
             ),
-            Self::Interrupted => f.write_str("a SIGTERM ended the run before its duration"),
+            Self::Interrupted => {
+                f.write_str("a SIGTERM, SIGINT or SIGHUP ended the run before its duration")
+            }
             Self::Receipt { error, withdrawn } => {
                 write!(f, "a line of the receipt did not reach its file: {error}")?;
                 match withdrawn {
@@ -228,7 +230,9 @@ impl SoakFailure {
                 proves_nothing!(" past the step at which it stopped: run the soak again")
             }
             Self::Interrupted => {
-                proves_nothing!(" past its SIGTERM: run the soak again for its whole duration")
+                proves_nothing!(
+                    " past the signal that ended it: run the soak again for its whole duration"
+                )
             }
             Self::NeverServing => {
                 proves_nothing!(", which admitted no fill and no read: run the soak again")

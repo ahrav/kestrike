@@ -156,10 +156,15 @@
 //!                                 charge grows with the count of read-response
 //!                                 buffers; a stage whose charge passes it
 //!                                 refuses the start
-//! --recovery-ms <n>               the deadline of an in-place recovery of the port; zero is refused
-//! --teardown-ms <n>               the deadline of the release's watched steps; zero is refused
+//! --recovery-ms <n>               the deadline of an in-place recovery of the port,
+//!                                 1000 to 86400000
+//! --teardown-ms <n>               the deadline of the release's watched steps,
+//!                                 1000 to 86400000
 //! --no-iommu allowed|refused      whether this host may run without an IOMMU
 //! ```
+//!
+//! A number is decimal digits with no sign and no leading zero, and `0` for zero. A value outside a
+//! word's range or spelling is refused with the usage, at 2, ahead of every lock and record.
 //!
 //! The receive ring's bound is the count of the `packet-receive` pool.
 //!

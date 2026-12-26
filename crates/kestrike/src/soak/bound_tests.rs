@@ -131,7 +131,22 @@ fn a_sigterm_closes_the_run_behind_one_notice_that_starts_close_requested_by_sig
     );
 }
 
-const BANNER: &str = "owner serving until 600s or SIGTERM\n";
+const BANNER: &str = "owner serving until 600s or SIGTERM, SIGINT, SIGHUP\n";
+
+fn terminal_defaults() {
+    for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
+        let open = crate::net::serving::only(signal);
+        // SAFETY: `SIG_DFL` selects the kernel's default action for `signal` alone, `open` is an initialized
+        // set, and a null old mask is valid.
+        unsafe {
+            assert_ne!(libc::signal(signal, libc::SIG_DFL), libc::SIG_ERR);
+            assert_eq!(
+                libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut()),
+                0
+            );
+        }
+    }
+}
 
 fn piped_standard_error() -> (
     std::os::fd::OwnedFd,
@@ -186,6 +201,7 @@ fn a_sigterm_closes_the_run_where_standard_error_is_a_pipe_that_filled_behind_th
         "soak::bound_tests::a_sigterm_closes_the_run_where_standard_error_is_a_pipe_that_filled_behind_the_banner_and_nobody_reads",
         Duration::from_secs(120),
         || {
+            terminal_defaults();
             let (saved, reader, mut writer) = piped_standard_error();
             let serving = super::bound::announced(Duration::from_secs(600));
             filled(&mut writer, BANNER.len());
@@ -435,7 +451,8 @@ fn a_parked_run_prints_the_failure_it_recorded_with_its_cause_and_the_park_s_act
                 "kestrike-soak: NeverServing\n\
                  kestrike-soak: cause: the serving authority never reached Serving, so the volume admitted no fill and no read\n\
                  {PARK_ACT}\n\
-                 kestrike: the volume's stop stayed unproven; custody stays held until the host is contained\n"
+                 kestrike: the volume's stop stayed unproven; custody stays held until the host is contained\n\
+                 kestrike: a kill, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n"
             );
             assert!(
                 printed.ends_with(&expected),
@@ -3589,6 +3606,14 @@ fn a_sigterm_while_the_concluded_line_waits_for_its_receipt_leaves_the_run_its_o
 }
 
 fn sim_run<W: std::io::Write>(storage: &Storage<TestPlatform>, receipt: W) -> Option<SoakFailure> {
+    sim_run_for(storage, receipt, Duration::from_millis(200))
+}
+
+fn sim_run_for<W: std::io::Write>(
+    storage: &Storage<TestPlatform>,
+    receipt: W,
+    run: Duration,
+) -> Option<SoakFailure> {
     let arena = arena_on(TestPlatform::heap(4096), 16, 8);
     let Device { volume, control } = Device::new(storage, &arena);
     let reader = storage.register().unwrap();
@@ -3602,7 +3627,7 @@ fn sim_run<W: std::io::Write>(storage: &Storage<TestPlatform>, receipt: W) -> Op
     let mut soak = Soak::new(storage, volume, reader, config, receipt);
     soak.device = Some(control);
     soak.begin(super::bound::DRIVEN, None);
-    let ended = super::bound::soaked(soak, Duration::from_millis(200), None);
+    let ended = super::bound::soaked(soak, run, None);
     assert!(matches!(ended.closed, Closed::Drained(_)));
     ended.failure
 }
@@ -4517,5 +4542,161 @@ fn the_shipped_attach_names_the_metadata_read_that_failed_and_leaves_no_controll
         registration.devices(),
         0,
         "the registration counts no device"
+    );
+}
+
+fn closed_by(signal: libc::c_int, name: &str, at: Option<Duration>) {
+    use std::os::fd::AsFd;
+    const RUN: Duration = Duration::from_secs(60);
+    terminal_defaults();
+    let dir = state(&format!("closed-by-{name}"));
+    let log = dir.join("standard-error");
+    let file = fs::File::create(&log).unwrap();
+    let mut storage = heap_storage_on(512 << 10, 64 << 10);
+    let mut receipt = Vec::new();
+    let ran = crate::exact_child::on_standard_error(file.as_fd(), || {
+        let serving = super::bound::announced(RUN);
+        let began = std::time::Instant::now();
+        let sender = at.map(|at| {
+            std::thread::spawn(move || {
+                std::thread::sleep(at);
+                // SAFETY: `getpid` names the calling process, and `kill` takes both arguments by value.
+                assert_eq!(unsafe { libc::kill(libc::getpid(), signal) }, 0);
+            })
+        });
+        if sender.is_none() {
+            // SAFETY: the guard installed a handler for `signal`.
+            assert_eq!(unsafe { libc::raise(signal) }, 0);
+        }
+        let failure = sim_run_for(&storage, &mut receipt, RUN);
+        let took = began.elapsed();
+        if let Some(sender) = sender {
+            sender.join().expect("the sender sent its signal");
+        }
+        drop(serving);
+        (failure, took)
+    });
+    let (failure, took) = ran.expect("the run returns");
+    assert_eq!(failure, Some(SoakFailure::Interrupted), "{name}");
+    assert!(
+        took >= at.unwrap_or_default() && took < RUN / 2,
+        "{name}: the run closed at its signal, {took:?} in"
+    );
+    assert_eq!(drain(&mut storage), Ok(()), "{name}");
+    assert_eq!(storage.phase(), Phase::Drained, "{name}");
+    let printed = fs::read_to_string(&log).unwrap();
+    let lines: Vec<&str> = printed.lines().collect();
+    let notice = format!("soak: close requested by {name} after ");
+    assert!(
+        matches!(lines[..], [banner, close]
+            if banner == "owner serving until 60s or SIGTERM, SIGINT, SIGHUP" && close.starts_with(&notice)),
+        "{name}: {printed}"
+    );
+    let receipt = String::from_utf8(receipt).unwrap();
+    let lifecycle = receipt.lines().last().unwrap_or_default();
+    assert!(
+        lifecycle.contains("\"lifecycle\": \"drained\"")
+            && lifecycle.contains("\"failure\": \"Some(Interrupted)\""),
+        "{name}: {lifecycle}"
+    );
+    fs::remove_file(&log).unwrap();
+    remove(&dir);
+}
+
+const INSIDE: Option<Duration> = Some(Duration::from_millis(750));
+
+#[test]
+fn a_sigint_750_ms_into_a_run_closes_it_interrupted_and_drained_behind_a_notice_that_names_it() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_sigint_750_ms_into_a_run_closes_it_interrupted_and_drained_behind_a_notice_that_names_it",
+        Duration::from_secs(120),
+        || closed_by(libc::SIGINT, "SIGINT", INSIDE),
+    );
+}
+
+#[test]
+fn a_sighup_750_ms_into_a_run_closes_it_interrupted_and_drained_behind_a_notice_that_names_it() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_sighup_750_ms_into_a_run_closes_it_interrupted_and_drained_behind_a_notice_that_names_it",
+        Duration::from_secs(120),
+        || closed_by(libc::SIGHUP, "SIGHUP", INSIDE),
+    );
+}
+
+#[test]
+fn a_sigterm_750_ms_into_a_run_closes_it_interrupted_and_drained_behind_a_notice_that_names_it() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_sigterm_750_ms_into_a_run_closes_it_interrupted_and_drained_behind_a_notice_that_names_it",
+        Duration::from_secs(120),
+        || closed_by(libc::SIGTERM, "SIGTERM", INSIDE),
+    );
+}
+
+#[test]
+fn a_sigint_ahead_of_the_attach_closes_the_run_interrupted_and_drained() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_sigint_ahead_of_the_attach_closes_the_run_interrupted_and_drained",
+        Duration::from_secs(120),
+        || closed_by(libc::SIGINT, "SIGINT", None),
+    );
+}
+
+#[test]
+fn a_sighup_ahead_of_the_attach_closes_the_run_interrupted_and_drained() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_sighup_ahead_of_the_attach_closes_the_run_interrupted_and_drained",
+        Duration::from_secs(120),
+        || closed_by(libc::SIGHUP, "SIGHUP", None),
+    );
+}
+
+#[test]
+fn a_parked_run_keeps_its_controller_through_sigint_sighup_and_sigquit_and_through_its_guard_s_drop()
+ {
+    crate::exact_child::run(
+        "soak::bound_tests::a_parked_run_keeps_its_controller_through_sigint_sighup_and_sigquit_and_through_its_guard_s_drop",
+        Duration::from_secs(120),
+        || {
+            terminal_defaults();
+            let serving = super::bound::announced(Duration::from_secs(600));
+            let (parked, park) = std::sync::mpsc::channel();
+            let run = std::thread::spawn(move || {
+                HELD.set(Some(Box::new(move |why: &str| {
+                    let _ = parked.send(why.to_owned());
+                })));
+                silent_gate_outcome(IMPATIENT)
+            });
+            assert_eq!(
+                park.recv_timeout(Duration::from_secs(60)).as_deref(),
+                Ok("the volume's stop stayed unproven"),
+                "the run parks at its volume's close"
+            );
+            let sent = |signal: libc::c_int| {
+                assert_eq!(
+                    signal_state(signal),
+                    (libc::SIG_IGN, false),
+                    "the park set signal {signal} ignored, and this thread leaves it unblocked"
+                );
+                // SAFETY: `getpid` names the calling process, and `kill` takes both arguments by value.
+                assert_eq!(unsafe { libc::kill(libc::getpid(), signal) }, 0);
+                std::thread::sleep(Duration::from_millis(200));
+                assert!(!run.is_finished(), "the run ended instead of parking");
+                assert!(
+                    scripted_attached(GATE_ADDRESS),
+                    "the parked run keeps its controller attached"
+                );
+            };
+            for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
+                sent(signal);
+            }
+            assert!(
+                !crate::net::serving::Serving::requested(),
+                "an ignored signal requests no close"
+            );
+            drop(serving);
+            for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
+                sent(signal);
+            }
+        },
     );
 }

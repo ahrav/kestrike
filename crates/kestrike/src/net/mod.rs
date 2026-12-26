@@ -413,6 +413,8 @@ pub(crate) mod serving;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod serving_sigterm_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod serving_terminal_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod serving_tests;
 mod session;
 #[cfg(test)]

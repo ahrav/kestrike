@@ -1119,7 +1119,10 @@ What the read does not see:
     may not end: it keeps its memory and its locks, so that no other process takes memory the device may still
     write. As it parks it makes at most one attempt at one of two lines on its error stream, which a unit's
     journal can hold where the attempt was made and the stream took it. Each line is best effort, and even a
-    write that the error stream took need not appear in the unit's journal. The first,
+    write that the error stream took need not appear in the unit's journal. Behind either line the same attempt
+    writes `kestrike: a kill, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained`,
+    and a parked client ignores SIGINT, SIGHUP and SIGQUIT, so the terminal's interrupt, hangup and quit end no
+    park. The first,
     `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`,
     is the line of a client asked to contain: by its port behind a stop that stayed unproven, by a recovery of
     its transport that passed its deadline, or by the release's watchdog at a passed deadline. That client
@@ -2015,8 +2018,11 @@ exit status. A receipt that ends `passed` is a pass only beside exit status 0.
   ground for a release or a new bind. A cleanup at a clean end repairs no registration that earlier runs or
   crashes left. The unregistration the soak's teardown names is the DMA arena's.
 - The stop: SIGTERM asks a run to stop in order once the run has printed `owner serving until`; ahead of that
-  line it can end the process where it stands. That order holds until the write of the receipt's `concluded`
-  line has returned or that line's bound of 30 seconds has passed; the run's last lines on standard error follow it under the signal's inherited action.
+  line it can end the process where it stands. SIGINT and SIGHUP ask the same from that line on, each where the
+  run was not started with it ignored, as under `nohup`: the line names each of the two that the run took, as
+  `owner serving until 60s or SIGTERM, SIGINT, SIGHUP`, and the notice
+  `soak: close requested by <signal> after <time>` names the first signal that asked. That order holds until the write of the receipt's `concluded`
+  line has returned or that line's bound of 30 seconds has passed; the run's last lines on standard error follow it under each signal's inherited action.
   The receipt's lifecycle line is written ahead of the controller's
   stop, the unregistration and the detach. Where these succeed, a drained stop exits 1 with `Interrupted`, its
   receipt's soak line reading `lifecycle: drained`; where one fails, the run exits 2 behind the same receipt
@@ -2029,7 +2035,8 @@ exit status. A receipt that ends `passed` is a pass only beside exit status 0.
   and a stop that is refused behind an error of the run prints the stop's error alone: each takes the rule of
   an abrupt end; a refused stop of the first controller, where a start attaches twice, writes no line, since it comes ahead of the run line; a build that writes no
   `concluded` line ends its receipt at the lifecycle
-  line. SIGINT and SIGHUP end a run where it stands. The run's `soak:` notices and its line
+  line. SIGQUIT ends a run where it stands, and a SIGINT or a SIGHUP that the run was started with ignored does
+  nothing. The run's `soak:` notices and its line
   `owner serving until` have one second each on standard error; a notice whose bound passes can be lost, and
   the receipt's lifecycle and `concluded` lines then name the close. A parked soak, whose stop the device did not prove, holds
   its mappings and commands and ignores SIGTERM; ahead of the park's notice it prints the failure it recorded
@@ -2037,8 +2044,11 @@ exit status. A receipt that ends `passed` is a pass only beside exit status 0.
   run, release, bind or zeroing on the host, keep the receipt as it stands, and escalate with the lines and the
   receipt. That print stands at the volume's two
   parks, where its stop stayed unproven or the quiesced volume kept its driver; every other park prints its
-  notice alone. A kill, a closed session or a unit's stop timeout ends its
-  custody, so no timeout fences a park. A next run's pass behind a stop is shown on the simulated device alone.
+  notice alone. The notice is two lines, `kestrike: <reason>; custody stays held until the host is contained`
+  and `kestrike: a kill, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained`.
+  A parked soak ignores SIGINT, SIGHUP and SIGQUIT as well, so the terminal's interrupt, hangup and quit do not
+  end it. A kill, another fatal signal or a unit's stop timeout ends its
+  custody, and none of them proves the device contained, so no timeout fences a park. A next run's pass behind a stop is shown on the simulated device alone.
   An abrupt end takes step 3's rule for a killed owner: no release, no new bind, and an escalation to
   `{escalation_owner}`.
 - The verdict's reach: the device acceptance mode judges S1 and S2 and reads S3's `reservations=` and S4. Its

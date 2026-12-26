@@ -727,7 +727,13 @@ uint32_t kestrike_version(void);
  * attempt is skipped where that thread cannot first block the two signals
  * such a write can raise whose default action would end the process there,
  * SIGXFSZ and SIGPIPE, and a stream that does not take the line gets no
- * second attempt. The device may still
+ * second attempt. The same attempt writes a second line behind the first,
+ * `kestrike: a kill, another fatal signal or a unit's stop timeout ends
+ * this custody, and none of them proves the device contained`. Ahead of the
+ * attempt, and where the attempt is skipped, the thread sets the action of
+ * SIGINT, SIGHUP and SIGQUIT to ignore for the whole process, over an
+ * action the program set, so none of the three ends the parked process.
+ * The device may still
  * reach memory
  * the process hands back at its exit, so the process is to stay alive until
  * the host or the
