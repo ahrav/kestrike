@@ -386,7 +386,9 @@ impl Start<'_> {
         // The guard stands ahead of the first custody of a device and until the run's last line is drained.
         let stop = match LabStop::install() {
             Ok(stop) => stop,
-            Err(error) => return finished(End::Failed, format!("SIGTERM: {error}"), lines),
+            Err(error) => {
+                return finished(End::Failed, format!("the stop signals: {error}"), lines);
+            }
         };
         let planned = Planned {
             words: &words,
