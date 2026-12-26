@@ -2,6 +2,8 @@
 //!
 //! A killed owner leaves the volume's NVMe controller enabled with its queues. On a host with no IOMMU that controller writes by physical address, so a start in the same boot could register memory the controller still writes. [`admitted`] walks the steps below against one function and returns `Ok` only behind all of them. Its caller holds the volume's owner lock and the lock of the controller's address, and has started no environment, reserved no hugepage for one and set no bus mastering.
 //!
+//! This module and the route it takes to the controller's registers, `native/device_file.rs`, compile under `cfg(test)` alone, and no composition calls [`admitted`]: its cases are its callers, no build lifts a mark by it, and behind an unproven stop on a host with no IOMMU the rule stays the reboot.
+//!
 //! | Step | Read or write | Refused where |
 //! |---|---|---|
 //! | 1 | the function opened by its `config` alone | the open fails |
