@@ -337,6 +337,9 @@ pub(super) struct Rig {
     changes: Vec<(Named, Change)>,
     /// The count of decisions the rig changed.
     pub(super) changed: usize,
+    /// The rig's count of the driver's offers and turns in the turn that last handed over a
+    /// decision the rig changed, a decision it held back apart.
+    pub(super) changed_at: Option<usize>,
     /// Each call answered `busy`: the clock at the call, its operation and its key.
     pub(super) busy: Vec<(u64, Call, u64)>,
     /// Each admitted GET: the clock at its call and its key.
@@ -372,8 +375,8 @@ pub(super) struct Rig {
     /// The decisions the rig holds back, each with the count of the rig's later turns that hold
     /// it still.
     held: Vec<(u64, Decided)>,
-    /// The count of the driver's offers and turns.
-    calls: usize,
+    /// The count of the driver's offers and turns. A read of the rig's counters is neither.
+    pub(super) calls: usize,
     /// The count of the driver's reads of the rig's clock.
     reads: Cell<usize>,
 }
@@ -591,6 +594,9 @@ impl Client for Rig {
                     body.insert(0, metadata.pop().expect("the hit holds metadata"));
                 }
                 (Some(change), decision) => panic!("{change:?} meets {decision:?}"),
+            }
+            if change.is_some() {
+                self.changed_at = Some(self.calls);
             }
             decided.push(one);
         }

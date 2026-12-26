@@ -202,6 +202,9 @@ fn a_read_back_that_differs_misses_is_refused_or_fails_ends_the_run_behind_the_s
                     if key == asked.key && found == cause
             );
             assert!(stopped, "{change:?}: {ended:?}");
+            // The turn that handed the read-back's decision over is the driver's last call of
+            // the client: it offers no request and takes no turn behind the turn of its stop.
+            assert_eq!(rig.changed_at, Some(rig.calls), "{change:?}");
             // The driver asks the end's bound of the phase that stopped as well: the rig is
             // asked at both bounds of the load, of the steady phase and of the read-back, and
             // at no bound of a saturation.
