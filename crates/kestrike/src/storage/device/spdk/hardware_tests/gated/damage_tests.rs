@@ -879,27 +879,24 @@ fn damage_behind_a_kill_zeroes_the_blocks_above_the_store_s_end_and_names_the_ke
     let volume = cut.laid.volume(&marker(MARKER));
     let ahead = cut.laid.bytes(&volume);
     let instant = cut.laid.cycle.dir().join(record_name("instant", 1));
-    let refusals: [(&str, &dyn Fn(&mut Record)); 3] = [
-        ("an end at the record's persisted prefix", &|hold| {
-            (hold.journal.certified, hold.journal.persisted) = (stated - 1, stated);
-        }),
-        ("a last block that no owner wrote", &|hold| {
-            hold.journal.persisted = head + 1;
-        }),
-        ("a row past the ends", &|hold| {
+    // An end at the record's persisted prefix, a last block that no owner wrote, and a row past the ends.
+    let changes: [&dyn Fn(&mut Record); 3] = [
+        &|hold| (hold.journal.certified, hold.journal.persisted) = (stated - 1, stated),
+        &|hold| hold.journal.persisted = head + 1,
+        &|hold| {
             hold.acked -= 1;
             hold.ends.as_mut().unwrap().pop();
-        }),
+        },
     ];
-    for (why, change) in refusals {
+    for (at, change) in changes.into_iter().enumerate() {
         let mut hold = cut.hold.clone();
         change(&mut hold);
         let written = |end: &&u64| **end <= hold.journal.persisted;
         hold.owed = hold.ends.iter().flatten().filter(written).count() as u64;
         std::fs::write(&instant, line(&hold)).unwrap();
-        assert_eq!(cut.damage(&volume), none(), "{why}");
+        assert_eq!(cut.damage(&volume), none(), "change {at}");
         let unchanged = cut.laid.bytes(&volume) == ahead;
-        assert!(unchanged && cut.laid.record(1).is_none(), "{why}");
+        assert!(unchanged && cut.laid.record(1).is_none(), "change {at}");
     }
     std::fs::write(&instant, line(&cut.hold)).unwrap();
     let (exit, out) = cut.damage(&volume);
