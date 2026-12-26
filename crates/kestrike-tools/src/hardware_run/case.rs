@@ -10,10 +10,17 @@
 //! supervision behind the start leaves the case's entry without `mappings_after`. The lane keeps
 //! no descriptor between the two reads: the two digests it records compare the bytes the two
 //! reads returned, and what the path held between them is not the lane's to show.
+//!
+//! The lane's memory does not follow the length of a file a case names or its executable writes
+//! ahead of the case's start. The digest of the abrupt-death evidence is taken over a streamed read
+//! through a block of fixed size, so the entry's `evidence` holds the SHA-256 of every byte of a
+//! file of any length. Each listing is read through a read that stops one byte past
+//! [`LISTING_BYTES`], and a longer one fails the role and leaves the case unstarted, with neither
+//! count recorded.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
-use std::io;
+use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -22,14 +29,23 @@ use super::entry::object;
 use super::lane::Case;
 use super::role::{Execution, Halt};
 use crate::environ::Environ;
+use crate::fixtures::close;
 use crate::hardware_host::{self as hh, MappingsRefusal, read};
 use crate::hardware_lane::{self as hl, CHANNEL, MAPPINGS_FORMAT, PATH_INPUTS};
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Integer, Object, Value};
+use crate::ownership::{Opened, open_regular};
 use crate::python::{repr, truthy};
 use crate::selector::parse_summaries;
 use crate::test_run::{Supervised, supervise};
-use crate::text::{Text, text};
+use crate::text::{Text, newlines, text};
+
+/// The most bytes of a listing the lane reads. A listing is what the test executable prints for
+/// `--list --exact <id>`: one line of the id and seven bytes more for each test of that name, and
+/// libtest's count line, which is under 200 bytes for the longest id of the committed manifest.
+/// 1 MiB stands some thousand times above that, so no listing of a manifest's case meets it, and
+/// it holds the lane's read of a listing to that size whatever the executable prints.
+const LISTING_BYTES: usize = 1 << 20;
 
 fn string(value: &Value) -> Text {
     match value {
@@ -117,8 +133,19 @@ impl Execution<'_> {
             };
             let wanted = text!(id, ": test");
             let listed = if status == 0 {
-                let lines = read(&out).unwrap_or_default();
+                let Ok(lines) = listing(&out) else {
+                    self.fail(text!(
+                        id,
+                        " has a listing at ",
+                        Text::from_os(out.as_os_str()).repr(),
+                        " that is longer than ",
+                        LISTING_BYTES,
+                        " bytes"
+                    ));
+                    return Ok(());
+                };
                 let count = lines
+                    .unwrap_or_default()
                     .splitlines()
                     .iter()
                     .filter(|line| **line == wanted)
@@ -173,7 +200,7 @@ impl Execution<'_> {
         {
             let path =
                 value_of(&environment, &evidence).unwrap_or_else(|| Text::from("/nonexistent"));
-            let mut file = match evidence_file(&path) {
+            let file = match evidence_file(&path) {
                 Ok(Some(file)) => file,
                 Ok(None) => {
                     let unrun = text!("no abrupt-death evidence named by ", &evidence);
@@ -183,11 +210,10 @@ impl Execution<'_> {
                 }
                 Err(error) => return Err(self.faulted(unread(&path, &error))),
             };
-            let mut bytes = Vec::new();
-            if let Err(error) = std::io::Read::read_to_end(&mut file, &mut bytes) {
-                return Err(self.faulted(unread(&path, &error)));
-            }
-            let digest = crate::python::hexdigest(&bytes);
+            let digest = match crate::guest_binder::sha256(&file) {
+                Ok(digest) => digest,
+                Err(error) => return Err(self.faulted(unread(&path, &error))),
+            };
             let mut named = Object::new();
             named.insert("path", Value::String(path));
             named.insert("sha256", Value::String(Text::from(digest)));
@@ -599,6 +625,35 @@ fn named_mappings(path: &Value) -> Result<Option<Object>, MappingsRefusal> {
             .map_or(Ok(None), |path| hh::mappings_read(&path)),
         _ => Ok(None),
     }
+}
+
+/// A listing longer than [`LISTING_BYTES`] bytes, which [`listing`] refuses.
+struct TooLong;
+
+/// `listing` reads the listing at `path` as [`read`] reads a file, through a read that stops one
+/// byte past [`LISTING_BYTES`]: the text of a regular file of at most that many bytes, decoded
+/// and stripped as `read` does, and `Ok(None)` wherever `read` gives `None`.
+///
+/// # Errors
+///
+/// `listing` returns [`TooLong`] where the read returns more than [`LISTING_BYTES`] bytes.
+fn listing(path: &Path) -> Result<Option<Text>, TooLong> {
+    let pure = crate::paths::pure_bytes(path.as_os_str().as_bytes());
+    let Ok(Opened::File(file)) = open_regular(Path::new(OsStr::from_bytes(&pure))) else {
+        return Ok(None);
+    };
+    let most = u64::try_from(LISTING_BYTES).unwrap_or(u64::MAX);
+    let mut bytes = Vec::new();
+    let read = (&file).take(most.saturating_add(1)).read_to_end(&mut bytes);
+    let closed = close(file);
+    if read.and(closed).is_err() {
+        return Ok(None);
+    }
+    if bytes.len() > LISTING_BYTES {
+        return Err(TooLong);
+    }
+    let lines = newlines(String::from_utf8_lossy(&bytes).into_owned());
+    Ok(Some(Text::from(lines).strip()))
 }
 
 /// `evidence_file` returns `Ok(None)` if `path.to_os()` fails. Otherwise it attempts one nonblocking
