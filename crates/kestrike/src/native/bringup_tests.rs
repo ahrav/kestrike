@@ -318,7 +318,7 @@ impl Script {
         self.plants(Plant::Refuse(stage)) || self.plants(Plant::Late(stage))
     }
 
-    /// Brings the scripted clock to the teardown watchdog's deadline, and wakes no worker, where the script plants a refusal of `stage` behind its deadline.
+    /// When the script plants `Plant::Late(stage)`, `late_in` sets the scripted clock to the teardown watchdog's deadline.
     fn late_in(&self, stage: ReleaseStage) {
         if self.plants(Plant::Late(stage)) {
             let clock = self.deadline.borrow();
@@ -404,7 +404,6 @@ impl Scripted {
         self.expire(Plant::Expire(stage));
     }
 
-    /// Brings the scripted clock to the teardown watchdog's deadline, and wakes no worker, where the script plants a crossing ahead of `stage`.
     fn cross_ahead_of(&self, stage: ReleaseStage) {
         if self.script.plants(Plant::Cross(stage)) {
             let clock = self.script.deadline.borrow();

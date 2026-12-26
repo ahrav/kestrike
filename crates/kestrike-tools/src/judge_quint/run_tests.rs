@@ -391,12 +391,19 @@ fn every_recorded_document_names_the_blob_of_the_script() {
             ];
             // Beside the five fields of its recording, the head holds `over`, which names the overlay and the
             // models whose rows were taken from it, `again`, which names the later tree the tenure model's rows
-            // were taken from, and a note that names the loss model, whose row holds a digest taken after `commit`.
+            // were taken from, and `note`.
             assert_eq!(recorded.len(), fields.len() + 3);
             for (field, expected) in fields {
                 assert_eq!(string(get(recorded, field)), expected, "{field}");
             }
-            assert!(string(get(recorded, "note")).contains("quint/loss.qnt"));
+            let note = string(get(recorded, "note"));
+            let top = manifest.join("../..");
+            for model in ["quint/loss.qnt", "quint/watchdog.qnt"] {
+                let read = super::read_below(&top, Path::new(model)).expect("the model reads");
+                let blob = crate::red_green::tree::blob_id::<sha1::Sha1>(read.bytes());
+                let stands = format!("{model} stands at blob {blob}");
+                assert!(note.contains(&stands), "the note lacks: {stands}");
+            }
             let over = object(get(recorded, "over"));
             assert_eq!(
                 string(get(over, "commit")),
