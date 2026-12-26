@@ -6963,8 +6963,9 @@ fn checkpoints_on_the_replacement(report: &Report) -> Vec<(u32, Option<(Tenure, 
 
 /// A replacement's first tenure publishes a checkpoint, and a restart over the replacement loads it warm. s3's
 /// volume is lost alone and H0's fresh activation serves the replacement cold at `E = 1`. Its duties hold a capture
-/// policy whose first pass is due at the tenure's open, so the record, which named no checkpoint at the flip, names
-/// capture 1 of that tenure. H0 then crashes and returns. Its restart reads the restart role, bumps to `E = 2` over
+/// policy, and the open of a cold tenure makes its first pass due (`Duties::settle`), so the record, which named no
+/// checkpoint at the flip, names capture 1 of that tenure. H0 then crashes and returns. Its restart reads the
+/// restart role, bumps to `E = 2` over
 /// the record that names the checkpoint, carries a warm source of it and loads with no device write. The
 /// checkpoint holds no entry, since the tenure cached nothing before its pass walked, so the restart's sweep counts
 /// no retained object; the cold start is counted once, and every named verdict passes.
@@ -7515,8 +7516,9 @@ fn the_replacement_s_first_tenure_rolled(fleet: &Fleet<'_>) -> bool {
 
 /// A replacement's first tenure rolls at its bound, and its restart loads the last checkpoint it published. s3's
 /// volume is lost alone and H0's fresh activation serves the replacement cold at `E = 1`, with the scenario's
-/// script held open until the roll. The tenure's capture policy is due at its open and again each time it has
-/// served as long as the run had run then. The layout holds three checkpoint slots and a tenure writes each once,
+/// script held open until the roll. The open of the cold tenure makes its first pass due (`Duties::settle`), and
+/// the capture policy's time ceiling places a later pass each time the tenure has served as long as the run had
+/// run then. The layout holds three checkpoint slots and a tenure writes each once,
 /// so the tenure publishes captures 1, 2 and 3 and its fourth start finds no free slot, which sets its roll due.
 /// The duties hold a roll cap, so they roll: they end `Rerun(Planned)`, and H0's next incarnation restarts s3 in
 /// place at `E = 2` with a warm source of capture 3. The exit is scripted by the roll the duties read due and by
@@ -15520,7 +15522,11 @@ fn a_parked_designation_is_its_tick_s_one_write_of_the_shard_record_and_commits_
                 let rows = rows.map(|row| (row.step, row.verdict)).collect();
                 Ok::<Tick, Stopped>((rows, sent.since(before).writes, waiting))
             };
-            let mut ticks = vec![tick(fleet)?];
+            let mut first = tick(fleet)?;
+            if first.1 == 0 {
+                first = tick(fleet)?;
+            }
+            let mut ticks = vec![first];
             assert_eq!(ticks[0].1, 1, "one write of the record while it is parked");
             let held: Vec<(Key, Write)> = fleet.store.0.borrow().parked().iter().cloned().collect();
             let [(of, Write::Exact { expect, value })] = &held[..] else {

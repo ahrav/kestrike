@@ -8,16 +8,15 @@
 //!   its caller, which built them from the qualification of a verified assignment, and the endpoint's caps
 //!   from the plan over the storage the caller initialized (`Plan::owner`). The serving values are the
 //!   plan's (`Plan::serving`), over the configured listing and the configuration's periods.
-//! - VET-COMPARES-LAYOUT: the vetting step hands `Plan::vet` the volume record alone, ahead of every write
-//!   of the sequence. It compares the record's layout with the plan's, reads no coverage page and writes
-//!   nothing. A shard's pages are judged once, at the fence, so no page is read at the vetting step that
-//!   could change behind it.
-//! - STANDBY-ENDS: this build runs no standby's wait. The incarnation function calls `park` for two
-//!   callers: a standby's wait, whose first view period it is, ahead of every stop; and the park behind an
-//!   exit, behind the composition's stop. One cell tells them apart. A park that no stop preceded sets the
-//!   stop request and answers that its period passed, so the wait ends ahead of its first role read, and
-//!   the run ends with the status of a host the records name standby. A stop request that lands in that
-//!   turn ends the run with the same status.
+//! - VET-COMPARES-LAYOUT: For `Role::Restart` and `Role::Fresh`, `Plan::vet` runs before the sequence's first write.
+//!   `Plan::vet` requires `shard.reach == self.reach` and `volume.layout == self.layout`.
+//! - STANDBY-ENDS: this build runs no waiting role's wait. The incarnation function calls `park` for two
+//!   callers: the wait of a standby or an unnamed role, whose first view period it is, ahead of every stop;
+//!   and the park behind an exit, behind the composition's stop. One cell tells them apart. A park that no
+//!   stop preceded sets the stop request and answers that its period passed, so the wait ends ahead of its
+//!   first role read, and the run ends with the status of a waiting role: the role `begin` read tells a
+//!   host the records name standby from one they name in no role. A stop request that lands in that turn
+//!   ends the run with the same status.
 //! - STOP-ORDER: the stop takes the disk side to its proven stop first, the driver or the fencer's table it
 //!   is handed or the controller no connect took, and then the port, whose stop proves its DMA off. Behind
 //!   either stop unproven, and behind a custody that holds its driver or dropped it, the process is kept
@@ -83,7 +82,7 @@ use kestrike::host::plan::{self, Plan};
 use kestrike::host::recover::Role;
 use kestrike::host::serve::{Attachment, Endpoint};
 use kestrike::host::time_namespace::Source;
-use kestrike::host::{Duties, Exit, HostGate, Incarnated, Inputs, Lane, Rerun, incarnate};
+use kestrike::host::{Duties, Exit, HostGate, Inputs, Lane, Rerun, incarnate};
 use kestrike::native::{Burst, Dataplane, EnaPort, Handoff, Port, Returned};
 use kestrike::net::{Keys, Owner, OwnerConfig};
 use kestrike::storage::device::connect::ConnectError;
@@ -135,7 +134,7 @@ pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
 /// How the body's incarnation ended.
 #[derive(Debug)]
 pub(crate) enum Outcome {
-    /// The records name this host in no role the incarnation function runs: it returned at its role read.
+    /// The records name this host in no role: the wait ended at its first view period (STANDBY-ENDS).
     Waits(Role),
     /// The records name this host standby: the wait ended at its first view period (STANDBY-ENDS).
     Standby,
@@ -197,7 +196,7 @@ impl Cycle {
 pub(crate) enum Parking {
     /// No stop of the composition has run and no park was called.
     Unstopped,
-    /// A park was called ahead of every stop: a standby's wait.
+    /// A park was called ahead of every stop: the wait of a standby or an unnamed role.
     Standby,
     /// The composition's stop has run: a park behind it is an exit's.
     Stopped,
@@ -371,9 +370,9 @@ where
     let now_us = || turns.turn(reading(&mut boot), stop, std::thread::sleep);
     // The role the vetting step was called with, which the connect installs its authority for.
     let role = Cell::new(None::<Role>);
-    let vet = |_: &mut Client<S, L>, named: Role, volume: &VolumeRecord, _: &ShardRecord| {
+    let vet = |_: &mut Client<S, L>, named: Role, volume: &VolumeRecord, shard: &ShardRecord| {
         role.set(Some(named));
-        plan.vet(volume)
+        plan.vet(volume, shard)
     };
     let install = Cell::new(None::<String>);
     let connect = || {
@@ -407,6 +406,7 @@ where
     // A standby's wait reads neither: its first view period ends it (STANDBY-ENDS).
     let mut witness_us = || turns.last();
     let mut persist = |_: Key| Err::<LocalRecord, AdmissionError>(AdmissionError::Record);
+    let mut attached = || false;
     let (mut opens, mut record, mut sink) = (out, err, err);
     let time = Source::host();
     let composition = Composition {
@@ -435,7 +435,7 @@ where
         attachment: Attachment {
             storage,
             clock: lab_clock(),
-            depth: plan::DEPTH,
+            depth: plan.depth(),
             tick: plan::TICK,
         },
         endpoint: Endpoint {
@@ -450,6 +450,7 @@ where
         witness_us: &mut witness_us,
         window_us: 0,
         persist: &mut persist,
+        attached: &mut attached,
         record: &mut record,
         sink: &mut sink,
         opens: &mut opens,
@@ -461,7 +462,7 @@ where
     let cycle = Cell::new(None::<CycleEnd>);
     let (parking, parked) = (Cell::new(Parking::Unstopped), Cell::new(0_u64));
     let mut checked = 0_u64;
-    let incarnated = std::thread::scope(|threads| {
+    let ending = std::thread::scope(|threads| {
         let lane = |client: &mut Option<Client<S, L>>| {
             let start = |client: &mut Option<Client<S, L>>| {
                 Lane::start(gate, threads, client, storage, cpus)
@@ -510,44 +511,38 @@ where
         )
     });
     let install = install.take();
-    let (returned, outcome) = match incarnated {
-        Incarnated::Waits {
-            role, transport, ..
-        } => (Some(transport), Outcome::Waits(role)),
-        Incarnated::Ended(ending) => {
-            let Ending {
-                exit,
-                left,
-                stopped,
-                client,
-                ..
-            } = ending;
-            // The tally of the client's whole life names an end that the serving turns' gain did not
-            // show: a request of the role read, of the sequence or of the park.
-            let tallied = client.map(|client| CycleEnd::of(&client.outcomes()));
-            let returned = match stopped {
-                Stopped::Nothing(transport) => Some(transport),
-                Stopped::Custody(Ok(())) => None,
-                Stopped::Custody(Err(never)) => match never {},
-            };
-            let (exit, left) = turns.ended(exit, left);
-            let outcome = match parking.get() {
-                Parking::Standby => Outcome::Standby,
-                Parking::Unstopped | Parking::Stopped => Outcome::Ended {
-                    cycle: Cycle::read(
-                        cycle.get(),
-                        tallied,
-                        &exit,
-                        left.as_ref(),
-                        kept_panic().is_some(),
-                    ),
-                    exit,
-                    left,
-                    install,
-                },
-            };
-            (returned, outcome)
-        }
+    let Ending {
+        exit,
+        role,
+        left,
+        stopped,
+        client,
+        ..
+    } = ending;
+    // The tally of the client's whole life names an end that the serving turns' gain did not
+    // show: a request of the role read, of the sequence or of the park.
+    let tallied = client.map(|client| CycleEnd::of(&client.outcomes()));
+    let returned = match stopped {
+        Stopped::Nothing(transport) => Some(transport),
+        Stopped::Custody(Ok(())) => None,
+        Stopped::Custody(Err(never)) => match never {},
+    };
+    let (exit, left) = turns.ended(exit, left);
+    let outcome = match (parking.get(), role) {
+        (Parking::Standby, Some(Role::Unnamed)) => Outcome::Waits(Role::Unnamed),
+        (Parking::Standby, _) => Outcome::Standby,
+        (Parking::Unstopped | Parking::Stopped, _) => Outcome::Ended {
+            cycle: Cycle::read(
+                cycle.get(),
+                tallied,
+                &exit,
+                left.as_ref(),
+                kept_panic().is_some(),
+            ),
+            exit,
+            left,
+            install,
+        },
     };
     let returned = match (returned, stopped_port.take()) {
         (Some(transport), _) => Returned::Transport(transport),

@@ -108,6 +108,7 @@ use super::gate::HostGate;
 use super::link::{Inbound, Incarnation, Status};
 use super::time_namespace;
 use crate::failover::arbiter::{Clock, ObserverClass, Partition};
+use crate::failover::attachments::InstanceId;
 use crate::failover::detect::Liveness;
 use crate::failover::detect::beat::{self, BeatError, BeatKey, Entry, Header};
 use crate::failover::detect::host::{
@@ -134,6 +135,7 @@ pub const STALE_US: u64 = 3 * STATUS_US;
 // (SILENT-STANDBY in `failover::zone_loop::silent`), which it holds as one constant beside its own timers.
 const _: () =
     assert!(crate::failover::zone_loop::config::STANDBY_WAIT_US == RESTART_GRACE_US + STALE_US);
+const _: () = assert!(super::duties::VIEW_US <= STALE_US);
 const _: () = assert!(crate::failover::zone_loop::config::OWNER_REPORT_US == RESTART_GRACE_US);
 const _: () = assert!(2 * crate::storage::page_coverage::FENCE_SPAN_US <= RESTART_GRACE_US);
 /// The detector's self-suspicion threshold, 3.
@@ -382,6 +384,7 @@ pub struct Agent {
     suspecting: bool,
     writer: Writer,
     build: BuildIdentity,
+    instance: Option<InstanceId>,
     /// The final held statuses ([`Agent::final_held`]) that stand latched under HELD-RESTART-LATCH, one per
     /// volume. The latch of a hold on a `collided` or `metadata-failed` load stands with no row of its own in
     /// `statuses`.
@@ -431,7 +434,7 @@ impl Agent {
         (own, boot, booted_at_us): (Host, [u8; 16], u64),
         watch: WatchBounds,
         mut keys: Keys,
-        (writer, build): (Writer, BuildIdentity),
+        (writer, build, instance): (Writer, BuildIdentity, Option<InstanceId>),
     ) -> Result<Self, Unbuilt> {
         time_namespace::check(time).map_err(Unbuilt::TimeNamespace)?;
         keys.peers.sort_unstable_by_key(|(host, _)| *host);
@@ -484,6 +487,7 @@ impl Agent {
             suspecting: false,
             writer,
             build,
+            instance,
             latched: Vec::new(),
             carried: Vec::new(),
             newest: Vec::new(),
@@ -829,6 +833,7 @@ impl Agent {
             detector: Detector::of(&self.watch.census()),
             producer_missing: produced.unwrap_or(Members::Unavailable),
             recovery_io: inputs.host.recovery_io,
+            instance: self.instance,
         };
         match self.writer.seal(&host, &entries, inputs.wall_us, now) {
             Ok(report) => out.report = Some(report),

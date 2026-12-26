@@ -1910,6 +1910,13 @@ pub(crate) fn file_fault(error: &MappingsError) -> String {
         MappingsError::Version => {
             "the file holds no line of the format this build reads and writes".to_owned()
         }
+        MappingsError::OtherVersion { record, build } => {
+            let formats = MappingsError::formats(*record, *build);
+            let crossing = crate::bind::CROSSING;
+            format!(
+                "the file {formats}; this start counts as a hosted client's start on this boot, so no release and no bind of this host follows on this boot: run no reset, take no other state directory, withhold the host and escalate with this output to the owner of the host's bindings; {crossing} states the crossing, in which the build that wrote the record releases it"
+            )
+        }
         MappingsError::Instance => "the file was written on another instance".to_owned(),
         MappingsError::Boot => {
             "the boot identity the record names differs from the one this host reads now".to_owned()

@@ -19,7 +19,7 @@ use crate::host::recover_tests::{fresh_own, own_holds, recovered, tenure};
 use crate::host::time_namespace::{PROC_TIME_INIT_INO, Refused, Source};
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::link::{Faults, LinkEnd, network};
-use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, entries, packet_arena};
+use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, composed_owner, entries, packet_arena};
 use crate::net::{Keys, Owner, OwnerConfig, PacketPool};
 use crate::storage::device::sim::{Captured, Media, SimControl, sim_attached};
 use crate::storage::gate_fixture::Ticking;
@@ -238,7 +238,7 @@ pub(crate) fn endpoint_on<'w, 'm>(
     owner_end: LinkEnd<'w>,
 ) -> Endpoint<'w, 'm, 'w, Mux<'w>> {
     Endpoint {
-        config: OWNER,
+        config: composed_owner(),
         keys: Keys {
             principals: &PRINCIPALS[..1],
             entries: &wire.entries[..1],
@@ -778,7 +778,7 @@ pub(crate) fn restart_short_of_live(
     let (exit, _, outcome) = unbrought_reading(
         acquired,
         &volume_storage,
-        (OWNER, DEPTH),
+        (composed_owner(), DEPTH),
         (&control, turns(&control)),
     );
     (exit, outcome)
@@ -1128,7 +1128,7 @@ fn restart_observed(
     let (exit, _, outcome) = unbrought_reading(
         acquired,
         &volume_storage,
-        (OWNER, DEPTH),
+        (composed_owner(), DEPTH),
         (&control, turns(&control)),
     );
     (exit, target, outcome, control)

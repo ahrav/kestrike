@@ -192,7 +192,7 @@ fn replayed(kind: Kind, shards: usize, shape: Shape) -> (Replayed, usize) {
                 raw += range.byte_len() as usize;
                 reader.completed(range, image(range))
             };
-            assert!(job.is_none(), "a suffix read");
+            assert!(job.job().is_none(), "a suffix read");
         }
     }
     let job = reader.decode().work().expect("the replay job");
@@ -204,12 +204,12 @@ fn replayed(kind: Kind, shards: usize, shape: Shape) -> (Replayed, usize) {
             continue;
         }
         rereads += 1;
-        assert!(reader.completed(range, image(range)).is_none());
+        assert!(reader.completed(range, image(range)).job().is_none());
     }
     let peak = crate::instrument::peak_bytes().wrapping_sub(live);
     while !slots.is_empty() {
         for range in slots.drain(..) {
-            if let Some(job) = reader.completed(range, image(range)) {
+            if let Some(job) = reader.completed(range, image(range)).job() {
                 reader.decode().landed(run(job));
             }
         }

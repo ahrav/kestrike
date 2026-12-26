@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::super::{
-    Announce, Composition, Device, Held, Incarnated, Opening, Single, Waiting, incarnate, standby,
+    Announce, Composition, Device, Held, Opening, Single, Waiting, incarnate, standby,
 };
 use super::{Wire, attachment, inline, linked};
 use crate::bind::DeviceKind;
@@ -273,6 +273,7 @@ fn incarnation_over<C: Connect<SimDisk>>(
         witness_us: &mut || 0,
         window_us: 0,
         persist: &mut |_| panic!("an owner role persists through its sequence"),
+        attached: &mut || panic!("an owner role asks for no device reading"),
         record: &mut lines,
         sink: &mut sink,
         opens: &mut opens,
@@ -347,7 +348,7 @@ fn incarnation_over<C: Connect<SimDisk>>(
         true
     };
     let gate = HostGate::qualified();
-    let incarnated = inline(|| {
+    let ending = inline(|| {
         incarnate(
             (&gate, StandbyGate::qualified()),
             composition,
@@ -358,9 +359,6 @@ fn incarnation_over<C: Connect<SimDisk>>(
             park,
         )
     });
-    let Incarnated::Ended(ending) = incarnated else {
-        panic!("an owner role ends its incarnation");
-    };
     assert_eq!(opened.into_inner().as_ref(), Some(&ending.open));
     Ran {
         exit: ending.exit,
@@ -768,6 +766,38 @@ fn a_connector_of_another_kind_than_the_record_s_reach_is_refused_ahead_of_every
 }
 
 #[test]
+fn an_unnamed_role_under_a_single_reach_record_faults_with_the_reach_ahead_of_every_write() {
+    use Connector::{Admitting, Bare};
+    let (one, other) = (instance(), attached());
+    let rows = [
+        (
+            named(one, false),
+            Handed::Single(one),
+            Admitting,
+            "the record's own parts",
+        ),
+        (
+            named(other, false),
+            Handed::Single(other),
+            Admitting,
+            "the other reach, its own parts",
+        ),
+        (
+            named(one, false),
+            Handed::Reserving,
+            Bare,
+            "a shared device",
+        ),
+    ];
+    for (world, handed, connector, arm) in rows {
+        let check = SingleReachCheck::Reach(shard_now(&world.0).reach);
+        assert_ne!(check, SingleReachCheck::Reach(Reach::Shared), "{arm}");
+        let leaves = (check, Refused::Leaves);
+        refused_with_nothing_written(world, (handed, connector), leaves, arm);
+    }
+}
+
+#[test]
 fn a_refused_single_reach_fencer_ends_the_incarnation_with_its_check_and_nothing_written() {
     let handed = (Handed::SingleUnsupplied(instance()), Connector::Admitting);
     let unsupplied = (SingleReachCheck::Unsupplied, Refused::Parks);
@@ -800,6 +830,8 @@ fn an_early_end_keeps_its_cause_where_the_admission_s_drop_unwinds() {
     let reach = SingleReachCheck::Reach(shared);
     let unserved = format!("{}: {reach:?}", super::super::UNSERVED);
     let unvetted = format!("{}: {UNVETTED}", super::super::UNVETTED);
+    let alone = SingleReachCheck::Reach(one);
+    let alone = format!("{}: {alone:?}", super::super::UNSERVED);
     let unwound = Exit::Rerun(Rerun::Unwound);
     let rows = [
         (
@@ -829,7 +861,7 @@ fn an_early_end_keeps_its_cause_where_the_admission_s_drop_unwinds() {
         (
             named(one, false),
             Drive::Stops,
-            Cause::Exit(unwound.clone()),
+            Cause::Exit(Exit::Fault(alone)),
             "an unnamed role",
         ),
     ];
@@ -912,6 +944,7 @@ fn standby_alone<C: Connect<SimDisk>>(
         now: || -> u64 { panic!("a refused branch reads no witness clock") },
         window_us: 0,
         persist: |_| panic!("a refused branch persists nothing"),
+        attached: &mut || panic!("a refused branch asks for no device reading"),
     };
     let device = Device {
         connect,

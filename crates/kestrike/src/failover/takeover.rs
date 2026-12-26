@@ -295,6 +295,16 @@ impl Refused {
     pub(crate) fn restarts(&self) -> bool {
         self.recovery.is_some() || self.check == Check::Restart
     }
+
+    pub(crate) fn local_check(&self) -> Option<bool> {
+        match self.check {
+            _ if self.recovery.is_some() => Some(true),
+            Check::Unfenced => Some(true),
+            Check::Local(Local::Ended) => None,
+            Check::Local(_) => Some(false),
+            _ => None,
+        }
+    }
 }
 
 /// One takeover of the shard's active volume by this host, the record's standby, for the arbiter's nomination of
@@ -571,6 +581,7 @@ impl<'a> Takeover<'a> {
         ) {
             None => Ok(()),
             Some(Contradiction::Retire(trigger)) => Err(Check::Volume(trigger)),
+            Some(Contradiction::Unnamed) => Err(Check::Volume(Trigger::VolumeState)),
             Some(Contradiction::Ended) => Err(Check::Local(Local::Ended)),
         }
     }

@@ -400,7 +400,7 @@ fn own_spare_on(cell: &Cell, host: Host) -> VolumeId {
     let spare = VolumeId::new("vol-0f").unwrap();
     let mut reconciler = Reconciler::new(reconciler_client(cell.store()));
     let layout = crate::failover::sim::layout();
-    reconciler.provision_for(shard(1), spare, layout).unwrap();
+    reconciler.provision(shard(1), spare, layout).unwrap();
     let attached = reconciler.record_attach(spare, host, crate::failover::records::ERA);
     let target = crate::failover::retire::Target::of(&cell.shard(1));
     reconciler
@@ -1041,7 +1041,7 @@ pub(super) fn peer_flip(
     let mut peer = peer(cell);
     let peers = cell.fixture.directory().peers();
     let gate = StandbyGate::qualified();
-    let witness = peer.displacement(&gate, shard(1), target, spare, &peers)?;
+    let witness = peer.displacement(&gate, shard(1), target, spare, &peers, &[])?;
     let listings = witness.emptied([S, 2 * S]);
     let timing = Settle {
         requested: 0,
@@ -1195,6 +1195,7 @@ pub(super) fn open_at(
         held: false,
         released,
         fence: None,
+        judged: None,
     };
     reconciler_client(cell.store())
         .create(Key::Replacement(lost.shard), open.clone())
@@ -3306,6 +3307,7 @@ fn a_receipt_past_the_next_generation_takes_no_effect() {
         held: false,
         released: false,
         fence: None,
+        judged: None,
     };
     let mut client = reconciler_client(cell.store());
     client
@@ -3349,6 +3351,7 @@ fn a_superseded_issued_receipt_alarms_on_the_next_loss() {
         held: false,
         released: false,
         fence: None,
+        judged: None,
     };
     let mut client = reconciler_client(cell.store());
     client
@@ -3880,6 +3883,7 @@ fn one_slot_under(superseded: bool, mut config: ZoneConfig) -> OneSlot {
     config.replacements_inflight_max = 2;
     let mut cell = Cell::with(2, 3, true, config.validate().unwrap());
     cell.run_until(200, Cell::designated);
+    cell.fixture.waiting = false;
     let before = [cell.shard(1), cell.shard(3)];
     let owner = before[0].owner;
     assert_eq!(before[1].owner, owner);
@@ -5347,7 +5351,7 @@ fn tagged_volume(cell: &mut Cell, name: &str, attached: Option<Host>) -> VolumeI
     let layout = crate::failover::sim::layout();
     if let Some(host) = attached {
         let mut reconciler = peer(cell);
-        reconciler.provision_for(shard(1), volume, layout).unwrap();
+        reconciler.provision(shard(1), volume, layout).unwrap();
         let era = crate::failover::records::ERA;
         reconciler.record_attach(volume, host, era).unwrap();
     }
@@ -6364,6 +6368,7 @@ fn a_failed_attach_record_write_keeps_no_replacement_on_a_host_the_plan_refuses(
 fn a_replacement_on_its_shard_s_census_host_needs_a_slot_beside_that_reservation() {
     let mut cell = Cell::with(2, 3, true, super::config::config_of(8).validate().unwrap());
     cell.run_until(200, Cell::designated);
+    cell.fixture.waiting = false;
     let lost = cell.shard(1);
     let standby = lost.standby.unwrap();
     let census = super::actuate::census_of(cell.store()).unwrap();
@@ -8043,7 +8048,7 @@ fn the_loop_flips_only_to_the_spare_it_verified() {
         let other = VolumeId::new("vol-0f").unwrap();
         let mut second = peer(&cell);
         second
-            .provision(other, cell.bounds.config().replacement)
+            .provision(shard(1), other, cell.bounds.config().replacement)
             .unwrap();
         second.record_attach(other, host, era).unwrap();
         let mut client = reconciler_client(cell.store());

@@ -24,7 +24,11 @@
 //!    standby's registration survives it while the own pair stays the one holder. When Report #1 shows instead a
 //!    pair the volume record read after it records for another host as the one holder, with every other registrant
 //!    recorded or under an ended attach's key (`LineagePreempt::resolve_counted` over the census above), the
-//!    restart takes the lineage arm of steps 6 to 9.
+//!    restart takes the lineage arm of steps 6 to 9 when that record pins the pair to its host's live attach or to
+//!    the `Ended` entry the takeover fence marked (`VolumeRecord::preemptable`). The restart raises
+//!    [`Check::Unfenced`] when the record pins the pair to its host's latest entry and that entry is unmarked and
+//!    `Ended`. The restart raises [`Check::RecordedHolder`] when the record pins the pair to any other entry. Both
+//!    refusals leave the volume active and retained (DEVICE-FAILURE-HOLD).
 //! 6. Bump `E: n -> n + 1` by an exact-version compare-and-swap on the shard record read in step 1, and proceed only
 //!    on its acknowledged success; the session is `g·2^32 + 2n + 2`.
 //! 7. Preempt-and-Abort naming the own key, which requires Success. The lineage arm instead registers the own pair
@@ -188,7 +192,6 @@ use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Holding, NotSole, Pair, Registrant, Report};
 use crate::failover::identity::Exhid;
 use crate::failover::poll::{Contradiction, Holder, contradiction, own_ended};
-use crate::failover::reconcile::foreign;
 use crate::failover::record::{LocalRecord, RecordError};
 use crate::failover::records::{
     ATTEMPTS_MAX, Layout, NamedCheckpoint, PastLimit, Reach, ShardRecord, VolumeRecord,
@@ -349,6 +352,9 @@ pub enum Check {
     /// is a pair recorded for this host. The restart refuses with no flip and carries the record's target in
     /// [`Refused::recovery`]. A registrant the volume record ties to no attach keeps `NotHolding(ForeignHolder)` and
     /// its flip.
+    /// When Report #1 shows another host's recorded pair as the one holder among admitted registrants and
+    /// `VolumeRecord::preemptable` rejects that pair's entry, the restart raises [`Check::Unfenced`] when the record
+    /// pins the pair to its host's latest entry and that entry is `Ended`, and [`Check::RecordedHolder`] otherwise.
     RecordedHolder,
     /// A step of the lineage arm failed: a full registrant table before its bump, which holds with the step-1 target
     /// in [`Refused::recovery`], or a step after its acknowledged bump, which holds with the bumped target there. No
@@ -875,7 +881,7 @@ impl Restart<'_> {
         let volume = client
             .read::<VolumeRecord>(Key::Volume(self.holder.volume))
             .map_err(|error| Check::Lineage(Lineage::Reread(error)))?;
-        if foreign(volume.value(), self.shard) {
+        if volume.value().shard != Some(self.shard) {
             let named = Check::Volume(Trigger::VolumeState);
             return Err(Check::Lineage(Lineage::Confirm(Box::new(named))));
         }
@@ -944,6 +950,7 @@ impl Restart<'_> {
         ) {
             None => {}
             Some(Contradiction::Retire(trigger)) => return Err(Check::Volume(trigger)),
+            Some(Contradiction::Unnamed) => return Err(Check::Deposed),
             Some(Contradiction::Ended) => return Err(Check::Local(Local::Ended)),
         }
         // Suffixes with no checkpoint form a history the warm read replays only over a checkpoint.
@@ -1084,6 +1091,9 @@ impl Restart<'_> {
     /// Register has no room. A Report the judgment would admit for the self preempt, the own pair holding with every
     /// other row admitted, refuses [`Check::Unobserved`], which holds with no flip: the rerun takes the self preempt
     /// once the table counts `N_reg`.
+    /// When the Report shows another host's recorded pair as the one holder among admitted registrants and
+    /// `VolumeRecord::preemptable` rejects that pair's entry, `above` returns [`Check::Unfenced`] when the record pins
+    /// the pair to its host's latest entry and that entry is `Ended`, and [`Check::RecordedHolder`] otherwise.
     fn above<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,

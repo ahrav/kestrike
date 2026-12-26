@@ -1614,6 +1614,29 @@ pub const WINDOWS: usize = 2 * READ_DEPTH;
 
 const LOST_WINDOWS: u64 = 1;
 
+#[derive(Debug)]
+#[must_use]
+pub enum Taken {
+    Job(Work),
+    Parked,
+    /// The reads of the window's units alone are due.
+    Split,
+    Replay,
+}
+
+impl Taken {
+    fn window(job: Option<Work>) -> Self {
+        job.map_or(Self::Parked, Self::Job)
+    }
+
+    pub fn job(self) -> Option<Work> {
+        match self {
+            Self::Job(job) => Some(job),
+            Self::Parked | Self::Split | Self::Replay => None,
+        }
+    }
+}
+
 /// The reader of the one slot the store names and of its ancestry's suffix blocks, whose [`decode`](Self::decode) runs
 /// on the recovery helpers.
 pub struct SlotReader {
@@ -1923,7 +1946,7 @@ impl SlotReader {
         Some(range)
     }
 
-    fn split(&mut self, first: u32, count: u32) -> Option<Work> {
+    fn split(&mut self, first: u32, count: u32) -> Taken {
         let len = count as usize * UNIT_LEN;
         let mut bytes = self.decode.spare();
         bytes.reserve_exact(len);
@@ -1937,7 +1960,7 @@ impl SlotReader {
         self.settled(self.splits.len() - 1)
     }
 
-    fn unit_ended(&mut self, at: usize, place: usize, ended: Ended) -> Option<Work> {
+    fn unit_ended(&mut self, at: usize, place: usize, ended: Ended) -> Taken {
         let split = &mut self.splits[at];
         let UnitRead::Outstanding(failures) = split.units[place] else {
             unreachable!("a terminal names a unit read that is outstanding")
@@ -1953,7 +1976,7 @@ impl SlotReader {
         self.settled(at)
     }
 
-    fn settled(&mut self, at: usize) -> Option<Work> {
+    fn settled(&mut self, at: usize) -> Taken {
         let cap = LOST_WINDOWS * (self.read_len / IO_UNIT as u64);
         let split = &mut self.splits[at];
         for unit in &mut split.units {
@@ -1979,7 +2002,7 @@ impl SlotReader {
         }
         let open = |unit: &UnitRead| matches!(unit, UnitRead::Due(_) | UnitRead::Outstanding(_));
         if split.units.iter().any(open) {
-            return None;
+            return Taken::Split;
         }
         let Split {
             first,
@@ -1994,7 +2017,7 @@ impl SlotReader {
         };
         let range = (first, units.len() as u32);
         let classes = (of(UnitRead::Lost), of(UnitRead::Unread));
-        Some(self.decode.window_of(range, bytes, classes))
+        Taken::window(self.decode.window_of(range, bytes, classes))
     }
 
     fn reread(&mut self, held: usize) -> Option<DeviceRange> {
@@ -2032,10 +2055,7 @@ impl SlotReader {
     /// read's bytes go to the decode's replay, and a slot read's into its window's decode job. A unit the buffer does
     /// not hold whole counts as unread. The buffer holds at most one window, as the reader's estimate counts it; a
     /// caller copies the read into `SlotDecode::spare`'s buffer.
-    /// A slot read returns its window's job; a suffix read returns `None`, and a caller that reserved a helper job for
-    /// the read releases that reservation.
-    #[must_use]
-    pub fn completed(&mut self, range: DeviceRange, bytes: Vec<u8>) -> Option<Work> {
+    pub fn completed(&mut self, range: DeviceRange, bytes: Vec<u8>) -> Taken {
         debug_assert!(
             bytes.capacity() <= self.read_len as usize,
             "a read's buffer exceeds its charge"
@@ -2043,7 +2063,7 @@ impl SlotReader {
         self.ended(range, Ended::Read(bytes))
     }
 
-    fn ended(&mut self, range: DeviceRange, ended: Ended) -> Option<Work> {
+    fn ended(&mut self, range: DeviceRange, ended: Ended) -> Taken {
         let count = range.byte_len() / IO_UNIT as u32;
         if let Some(at) = self.blocks.iter().position(|(issued, _)| *issued == range) {
             let (_, lsn) = self.blocks.swap_remove(at);
@@ -2052,7 +2072,7 @@ impl SlotReader {
                 Ended::Failed | Ended::Unreadable => Vec::new(),
             };
             self.decode.blocks(lsn, u64::from(count), bytes);
-            return None;
+            return Taken::Replay;
         }
         let at = range.start();
         let Some(flight) = self.flight.iter().position(|&read| read == range) else {
@@ -2071,29 +2091,51 @@ impl SlotReader {
         if let Some((at, place)) = unit {
             return self.unit_ended(at, place, ended);
         }
-        match ended {
+        let bytes = match ended {
             Ended::Read(bytes) => {
                 if bytes.len() < count as usize * UNIT_LEN {
                     self.budget = None;
                 }
-                Some(self.decode.window(first, count, bytes))
+                bytes
             }
             Ended::Unreadable if self.budget.is_some() && !self.decode.rereads(first, count) => {
-                self.split(first, count)
+                return self.split(first, count);
             }
             Ended::Failed | Ended::Unreadable => {
                 self.budget = None;
-                Some(self.decode.window(first, count, Vec::new()))
+                Vec::new()
             }
-        }
+        };
+        Taken::window(self.decode.window(first, count, bytes))
+    }
+
+    pub fn waits(&self) -> bool {
+        self.decode.waits()
+    }
+
+    pub(crate) fn stated_in(
+        &self,
+        range: DeviceRange,
+        bytes: &[u8],
+    ) -> Option<crate::index::KeyPair> {
+        let unsettled = range.start() == self.start && !self.decode.settled();
+        let counts = |split: &Split| matches!(split.units[0], UnitRead::Outstanding(0));
+        let unsettled =
+            unsettled && (self.splits.iter().filter(|split| split.first == 0)).all(counts);
+        let unit = bytes.get(..IO_UNIT).filter(|_| unsettled)?;
+        self.decode.stated(unit)
+    }
+
+    #[must_use]
+    pub fn resume(&mut self) -> Option<Work> {
+        self.decode.resume()
     }
 
     /// [`completed`](Self::completed) of a read of `range` whose device buffer holds `bytes`. The bytes are copied into
     /// `SlotDecode::spare`'s buffer, an emptied buffer of a landed window or a new one, which `reserve_exact` grows
     /// to the read's length when it is shorter. Every read lies inside one read window, so each buffer's capacity stays
     /// at most one window (BOUNDED).
-    #[must_use]
-    pub fn completed_copy(&mut self, range: DeviceRange, bytes: &[u8]) -> Option<Work> {
+    pub fn completed_copy(&mut self, range: DeviceRange, bytes: &[u8]) -> Taken {
         #[cfg(test)]
         COPIES.with(|copies| copies.set(copies.get() + 1));
         let mut copy = self.decode.spare();
@@ -2104,15 +2146,13 @@ impl SlotReader {
 
     /// [`completed`](Self::completed) of a read of `range` the device failed: each of its units or blocks counts as
     /// unread, and the return and the reservation follow `completed`.
-    #[must_use]
-    pub fn failed(&mut self, range: DeviceRange) -> Option<Work> {
+    pub fn failed(&mut self, range: DeviceRange) -> Taken {
         #[cfg(test)]
         FAILED_READS.with(|failed| failed.set(failed.get() + 1));
         self.ended(range, Ended::Failed)
     }
 
-    #[must_use]
-    pub(in crate::storage) fn unreadable(&mut self, range: DeviceRange) -> Option<Work> {
+    pub(in crate::storage) fn unreadable(&mut self, range: DeviceRange) -> Taken {
         #[cfg(test)]
         FAILED_READS.with(|failed| failed.set(failed.get() + 1));
         self.ended(range, Ended::Unreadable)
@@ -2149,6 +2189,9 @@ impl SlotReader {
     }
 }
 
+#[cfg(test)]
+#[path = "checkpoint_key_pair_tests.rs"]
+mod key_pair_tests;
 #[cfg(test)]
 #[path = "checkpoint_tests.rs"]
 pub(crate) mod tests;

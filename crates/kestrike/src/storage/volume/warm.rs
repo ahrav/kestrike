@@ -119,7 +119,7 @@ use super::super::allocation::AllocationId;
 use super::super::budget::WorkBudget;
 use super::super::cache::coverage::Coverage;
 use super::super::capture::PoisonOnUnwind;
-use super::super::checkpoint::{READ_LEN, ReaderRefusal, SlotReader, WINDOWS};
+use super::super::checkpoint::{READ_LEN, ReaderRefusal, SlotReader, Taken, WINDOWS};
 use super::super::device::{Disk, PoolKind};
 use super::super::extent::ExtentLocator;
 use super::super::gate::GateError;
@@ -127,7 +127,7 @@ use super::super::layout::record_len;
 #[cfg(test)]
 use super::super::ledger::EngineBudget;
 use super::super::os::Platform;
-use super::super::owner::Pool;
+use super::super::owner::{Pool, Rekey};
 use super::super::portable::recovery::{Recovery, Withheld, absent};
 use super::super::portable::{ClockContract, ClockReason, PortableExpiry, Reading};
 use super::super::prefetch::hint_read;
@@ -1307,6 +1307,19 @@ fn within(run: &[Placed], (start, end): (usize, usize)) -> &[Placed] {
     &run[below(start)..below(end)]
 }
 
+pub(super) fn resume_windows(
+    reader: &mut SlotReader,
+    helpers: &mut super::helpers::Helpers,
+    window: Charge,
+) {
+    while reader.waits() && helpers.reserve(window) {
+        match reader.resume() {
+            Some(work) => _ = helpers.dispatch(window, Job::Slot(work)),
+            None => helpers.unreserve(window),
+        }
+    }
+}
+
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     fn refuse(
         &mut self,
@@ -1362,7 +1375,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let (Some(index), Some(_)) = (self.storage.index(), self.storage.live_pool()) else {
             return self.end(MetadataOutcome::MetadataFailed);
         };
-        let routing = (index.hasher.clone(), index.geometry.clone());
         self.recovery.warm_load(&load);
         let unread = (load.damage.as_ref()).is_some_and(|damage| !damage.unread.is_empty());
         // A failed data unit that left no whole entry of the slot would commit the suffix alone over the retained set;
@@ -1397,8 +1409,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let slots = self.descriptor.slot_count;
         let lanes = (self.storage.recovery.helpers as usize).max(1);
         let payload_units = self.descriptor.geometry.payload_units();
-        let groups = groups_of(&routing.1);
-        let fits = warm_bytes(&load, payload_units, (lanes, &routing.1), &coverage)
+        let groups = groups_of(&index.geometry);
+        let fits = warm_bytes(&load, payload_units, (lanes, &index.geometry), &coverage)
             .is_some_and(|bytes| self.budget.charge(bytes).is_ok());
         let refused = refused.or((!fits).then_some((LoadRefusal::Memory, None)));
         let sample = self.recovery_sample();
@@ -1424,6 +1436,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             };
             return self.refuse(refusal, cause, reason);
         }
+        if load
+            .pair
+            .is_some_and(|pair| index.hasher.key_pair() != pair)
+        {
+            return self.end(MetadataOutcome::MetadataFailed);
+        }
+        let routing = (index.hasher.clone(), index.geometry.clone());
         // An idle pool runs the conversions under its tag. The read's pool is idle here: the reader yields its load
         // only once every slot job's terminal landed. A stage that finds no idle pool starts one.
         if !(self.metadata.helpers.as_ref()).is_some_and(super::helpers::Helpers::idle)
@@ -1594,6 +1613,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             helpers.dispatch(guard, Job::Slot(work));
         }
         let window = reading.window;
+        resume_windows(&mut reading.reader, helpers, window);
         for cell in self
             .metadata
             .commands
@@ -1640,15 +1660,34 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let (Some(reading), Some(helpers)) = (self.metadata.reading.as_mut(), helpers) else {
             return;
         };
+        let bytes = match &end {
+            SlotEnd::Read(bytes) => Some(*bytes),
+            SlotEnd::Unreadable | SlotEnd::Failed => None,
+        };
+        let stated = bytes.and_then(|bytes| reading.reader.stated_in(range, bytes));
+        match stated.map(|pair| self.storage.rekey_index(pair)) {
+            None | Some(Rekey::Installed) => {}
+            Some(Rekey::NotLoading) => {
+                helpers.unreserve(reading.window);
+                return self.stop();
+            }
+            Some(Rekey::Occupied) => {
+                helpers.unreserve(reading.window);
+                return self.end(MetadataOutcome::MetadataFailed);
+            }
+        }
         let work = match end {
             SlotEnd::Read(bytes) => reading.reader.completed_copy(range, bytes),
             SlotEnd::Unreadable => reading.reader.unreadable(range),
             SlotEnd::Failed => reading.reader.failed(range),
         };
         match work {
-            Some(work) => _ = helpers.dispatch(reading.window, Job::Slot(work)),
-            None => helpers.unreserve(reading.window),
+            Taken::Job(work) => _ = helpers.dispatch(reading.window, Job::Slot(work)),
+            Taken::Parked | Taken::Split | Taken::Replay => {
+                helpers.unreserve(reading.window);
+            }
         }
+        resume_windows(&mut reading.reader, helpers, reading.window);
     }
 
     /// `poll_helpers` adopts this attempt's terminals, at most the adoption bound a tick: a slot job's terminal lands in
@@ -2202,6 +2241,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 }
 
+#[cfg(test)]
+#[path = "apart_sim_tests.rs"]
+mod apart_sim_tests;
 #[cfg(any(test, feature = "measure"))]
 #[path = "warm_cycle_tests.rs"]
 pub(crate) mod cycle_tests;
