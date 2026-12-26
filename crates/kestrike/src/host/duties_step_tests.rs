@@ -1078,6 +1078,7 @@ pub(super) fn run_cycle_as(
         }
         let mut planted = false;
         let storage = stage.storage;
+        let store = stage.store.clone();
         let keys: Vec<u8> = KEYS.collect();
         let mut checked = 0;
         let mut pending: Option<(u8, RequestId, Vec<u8>)> = None;
@@ -1160,9 +1161,12 @@ pub(super) fn run_cycle_as(
                     planted = trigger.plant(&mut duties);
                 }
                 if published_at.is_none() && mutations >= 4 && published(&duties) > 0 {
-                    published_at = Some(mutations);
+                    published_at = Some((mutations, published(&duties)));
                 }
-                let mutating = roll.is_some() || published_at.is_none_or(|at| mutations < at + 3);
+                let behind = published_at.map(|(at, first)| (mutations - at, published(&duties) - first));
+                let finished = behind.is_some_and(|(mutated, _)| mutated >= 3);
+                let owed = behind.is_none_or(|(mutated, passes)| mutated as u64 <= passes);
+                let mutating = roll.is_some() || !finished && (owed || duties.roll_due());
                 let before = held.len();
                 // A rolling tenure's drain refuses FILLs and then INVALIDATEs `Closed`.
                 let draining = |owner: &TestOwner<'_>| {
@@ -1230,7 +1234,12 @@ pub(super) fn run_cycle_as(
                     return Some(Exit::Rerun(crate::host::Rerun::Planned));
                 }
                 let idle = storage.with_suffix(|log| log.idle()).unwrap_or(false);
-                ended.set(!mutating && idle);
+                let certified = |store: &Shared| {
+                    let record = shard_record(store);
+                    let end = (record.ancestry.as_slice().last()).map(|suffix| suffix.certified);
+                    settled_end(storage).is_some_and(|durable| end >= Some(durable))
+                };
+                ended.set(roll.is_none() && finished && idle && certified(&store));
                 exit
             },
         );
@@ -1494,11 +1503,11 @@ fn a_panic_in_a_cycle_fails_with_its_seed_and_cycle() {
 }
 
 const PINNED: [&str; 3] = [
-    "publishing: seed 1 cycles 2: every warm load held the published cut plus the suffix; publications 2; fills 7; \
+    "publishing: seed 1 cycles 2: every warm load held the published cut plus the suffix; publications 6; fills 7; \
      removals 7; checks 24; suffix loads 1; identity ba766a5eec6969ce",
-    "publishing: seed 2 cycles 2: every warm load held the published cut plus the suffix; publications 2; fills 7; \
+    "publishing: seed 2 cycles 2: every warm load held the published cut plus the suffix; publications 6; fills 7; \
      removals 7; checks 24; suffix loads 1; identity 932e82358997f56a",
-    "publishing: 2 seeds of 2 restarts; publications 4; fills 14; removals 14; checks 48",
+    "publishing: 2 seeds of 2 restarts; publications 12; fills 14; removals 14; checks 48",
 ];
 
 /// The shard record's version in `store`.
