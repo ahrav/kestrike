@@ -861,11 +861,13 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   process it was compared with, the cache's own `ns/time` among them where its process runs, or, for each of them, the words that its `ns` directory lists another namespace entry and no `time`, with that listing, or the words that a link could not be read or that an `ns` directory is missing, cannot be listed or lists no namespace entry, each read with its time and its result, a blocked read and a host read recorded as unanswered with its bound included, the candidate
   causes named and, where a pair the clock withholds stays a candidate, the writers and the lineage of the retained
   state that the deployment's records name, or, for each of the two, the words that they hold none or cannot be read;
-  both alarm records where both rows fired, and the handoff record where RB-blocker's step 3 sent the entry, with the
+  this arrival's own alarm record, or its handoff record where RB-blocker's step 3 sent the entry, with the
   writer host, writer boot and sequence of the report its tenure and cause were read from, or the words that the
   record keeps no such report, or that the report it keeps could not be read, names in its header another writer host,
   writer boot or sequence than the record, or holds no entry that agrees with the record's fields, and, where act 2
-  read the cause as `saved` or `limit`, that cause with the words that this step ran no further for the entry; each
+  read the cause as `saved` or `limit`, that cause with the words that this step ran no further for the entry; where
+  this execution sent for a C1 record, each alarm record and handoff record that the record held attached at that
+  send; each
   naming of a handler that completes the C1 record, with its handler, its time and,
   where it stands no longer, the reference, the unknown outcome or the bound that ended it, where this execution
   claimed or joined one; the cause as read (`clock`) or as unread; the class as read, one of `missing-input`,
@@ -901,9 +903,10 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   for `{evidence_store}`; a claim of act 4 that found a record, that `{evidence_store}` refused for another cause or
   left with no answer,
   with its time and the answer of the search behind it; where a read of the C1 record, ahead of a send or in the
-  Precondition's acts 5 to 8, left the record unread, or a read at or behind the bound of a joining handler's wait
+  Precondition's acts 5 to 8, left the record unread, or a read that decided at the bound of a joining handler's wait
   showed
-  another handler's naming standing, that read with its time and what it gave, the time of the bound, the words that
+  another handler's naming standing, that read with its time and what it gave, the time of the bound where the read
+  decided at it, the words that
   the record
   was unread or that the naming stood at that read, the words that an earlier escalation may stand, and the entry's
   key; the time of this execution's first read of a standing naming of another handler, where it read one, and the
