@@ -8056,7 +8056,7 @@
             "activation_records::a_record_an_agent_signed_is_refused_by_the_signers_name",
             "activation_records::a_record_with_a_step_ahead_absent_is_refused_by_that_step_under_the_strict_check",
             "activation_records::each_fixture_of_the_table_ends_with_its_status_and_names_its_step_or_its_signer",
-            "activation_records::the_checkouts_runbook_marks_one_step_by_its_effect_item_and_refuses_every_signer",
+            "activation_records::the_checkouts_runbook_marks_one_step_by_its_effect_item_and_binds_its_signers_by_the_operator_file",
             "hardware_run::the_reset_and_kill_packages_credit_only_the_whole_retained_set_under_a_supported_row",
             "hardware_run::run_files::a_receipt_whose_standard_error_transcript_was_removed_behind_the_run_is_refused",
             "hardware_run::run_files::a_receipt_whose_exit_event_s_status_was_changed_in_the_observer_s_log_is_refused",
