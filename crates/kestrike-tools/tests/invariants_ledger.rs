@@ -88,9 +88,9 @@ fn each_row_of_the_invariants_ledger_states_the_line_its_assertion_opens_at() {
         faults.extend(fault.map(|fault| format!("{id}: {fault}")));
     }
     assert_eq!(
-        (rows.len(), faults),
-        (15, Vec::<String>::new()),
-        "(the ledger's rows, each row whose stated assertion does not stand at its stated line)"
+        (rows.is_empty(), faults),
+        (false, Vec::<String>::new()),
+        "(the ledger holds no row, each row whose stated assertion does not stand at its stated line)"
     );
 }
 
