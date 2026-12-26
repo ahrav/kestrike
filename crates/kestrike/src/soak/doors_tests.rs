@@ -11,10 +11,10 @@ use super::{heap_storage_on, remove, shipped, state};
 use crate::failover::records::Reach;
 use crate::native::{Environment, registration_tests};
 use crate::soak::SoakFailure;
-use crate::storage::device::connect::{HELD, stop_table};
+use crate::storage::device::connect::{HELD, stop, stop_table};
 use crate::storage::device::{
-    Call, Live, SpdkAttachError, calls, recorded_attach, scripted_attached, scripted_registers,
-    scripted_table,
+    Call, Live, SpdkAttachError, calls, recorded_attach, recorded_serving_attach,
+    scripted_attached, scripted_registers, scripted_table,
 };
 use crate::storage::{MetadataOutcome, Named, Provenance, SpdkConfig};
 
@@ -267,6 +267,45 @@ fn a_storage_whose_forgotten_reader_stays_claimed_does_not_drain() {
                     .is_err_and(|blocked| blocked.starts_with("close service: ")),
                 "{drained:?}"
             );
+        },
+    );
+}
+
+#[test]
+fn a_stop_whose_registers_never_read_disabled_parks_at_its_patience_and_names_the_stop() {
+    crate::exact_child::run(
+        "soak::bound_tests::doors_tests::a_stop_whose_registers_never_read_disabled_parks_at_its_patience_and_names_the_stop",
+        Duration::from_secs(120),
+        || {
+            const BDF: &str = "0000:5c:1b.3";
+            let (ending, ended) = mpsc::channel();
+            std::thread::spawn(move || {
+                let parking = ending.clone();
+                HELD.set(Some(Box::new(move |why: &str| {
+                    let parked = (why.to_owned(), made(Call::Detach));
+                    parking.send(Some(parked)).unwrap();
+                })));
+                let setup = recorded_serving_attach(BDF);
+                let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                let mut steps = shipped(&setup, &nvme);
+                let mut registration = registration_tests::ready(&env, &arena);
+                let disk = steps
+                    .attach(&mut registration, SPDK)
+                    .expect("the attach of a serving controller");
+                (0..READS).for_each(|_| scripted_registers(false));
+                drop(stop(disk, registration, Duration::from_micros(1)));
+                ending.send(None).unwrap();
+            });
+            assert_eq!(
+                ended.recv_timeout(Duration::from_secs(30)),
+                Ok(Some((
+                    "the controller's stop stayed unproven".to_owned(),
+                    0
+                ))),
+                "(the park's reason, the detaches made)"
+            );
+            assert!(scripted_attached(BDF));
         },
     );
 }
