@@ -242,7 +242,9 @@ impl Plan {
             let pool = arena.report(kind);
             if pool.free != pool.count {
                 let (free, count) = (pool.free, pool.count);
-                return Err(format!("arena: {free} of {count} {kind:?} buffers are free"));
+                return Err(format!(
+                    "arena: {free} of {count} {kind:?} buffers are free"
+                ));
             }
         }
         Ok(())

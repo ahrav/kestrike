@@ -1,4 +1,5 @@
-//! The tenure on which a capture pass of the product's own duties runs beside a workload of the device kind `io2`.
+//! The tenure that a measure of the device kind `io2` runs on, whose own duties run the capture pass. No client reaches
+//! it in this module.
 //!
 //! `io2` steps its capture pass itself and publishes nothing, and the gated owner serves one operation at a time over
 //! a pool of at most 4,096 slots. `tenure` builds an owner by hand from the product's parts: the store lane on a

@@ -37,7 +37,8 @@ pub(super) fn volume_on(cpus: CpuSet, payload: usize, units: u64, slots: usize) 
 }
 
 /// The hand-over of a bring-up's final status, in one try. `sink` takes the line of a load held on a clock refusal,
-/// which the start commit's [`Handover`] has no member for.
+/// which the start commit's [`Handover`] has no member for. The bring-up writes it on the owner's thread, so a call of
+/// `sink` and the drop of what it answers never block, as [`Handover::sink`] asks.
 pub(super) fn handover<'w>(
     (holder, shard, run): (Holder, Shard, Run),
     (status, sink): (&'w StatusCell, &'w mut dyn Write),

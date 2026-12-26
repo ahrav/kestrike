@@ -327,7 +327,10 @@ fn a_rig_is_carried_at_its_record_s_figures_with_every_buffer_free() {
     for kind in PoolKind::STORAGE.into_iter().chain([PoolKind::Reservation]) {
         let held = arena.pools().acquire(kind).unwrap();
         let why = carried(&plan, &planner, &arena, limits()).expect_err("a held buffer");
-        assert!(why.ends_with(&format!("{kind:?} buffers are free")), "{why}");
+        assert!(
+            why.ends_with(&format!("{kind:?} buffers are free")),
+            "{why}"
+        );
         drop(held);
         assert_eq!(carried(&plan, &planner, &arena, limits()), Ok(()));
     }

@@ -1,29 +1,44 @@
-//! The first check of the duties' tenure, over the simulated rig.
+//! The duties' tenure over the simulated rig: its passes, its refusals ahead of the store and at the connect, the bound
+//! and the clock of its open, and what it leaves of its driver.
 
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::LocalKey;
 use std::time::{Duration, Instant};
 
 use super::super::cell::cap::Capped;
-use super::super::cell::ops::Class;
-use super::super::cell::owner::{Cut, Shape};
+use super::super::cell::owner::{CellRig, Cut, MARKED, Refused, Shape};
 use super::super::cell::shape::Record;
 use super::super::cell::sim::Sim;
-use super::super::gated::owner::WINDOW_US;
+use super::super::gated::owner::{DEADLINE_FLOOR_US, WINDOW_US, boot_ticks};
 use super::sizing::{Plan, RECORD};
-use super::tenure::{Adapter, UNREAD, tenure, timed};
+use super::sizing_tests::small;
+use super::tenure::{Adapter, OWN, TICKS, tenure, timed};
 use crate::bind::FreshRecords;
 use crate::bind::authority_tests::{owner_records, owner_setup};
 use crate::failover::evidence::{Pair, RESERVATION_CONFLICT};
 use crate::failover::fresh::tests::{local_record, own};
 use crate::failover::record::{Binding, LocalRecord};
+use crate::failover::records::{ShardRecord, attachment_key};
 use crate::host::Exit;
+use crate::host::fencer::KEEPS_COMMAND;
 use crate::soak::{FAULT, Fault, STORE_DIR};
-use crate::storage::device::sim::SimDisk;
+use crate::storage::device::sim::{SimControl, SimDisk, Unwind};
 use crate::storage::gate_fixture::{Control, Reserving, foreign, registry, reserving_as};
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::{DeviceStatus, Disk, INLINE_RECOVERY, PARK_RECOVERY, ReservationLimits};
+use crate::storage::store::Key;
+use crate::storage::{
+    DeviceStatus, Disk, INLINE_RECOVERY, PARK_RECOVERY, PoolKind, ReservationLimits,
+};
+
+/// A step that a case has the double take once.
+type Act = Cell<Option<Box<dyn FnOnce()>>>;
+
+fn act(step: impl FnOnce() + 'static) -> Act {
+    Cell::new(Some(Box::new(step)))
+}
 
 /// The simulated rig's driver behind a double that adds reservation commands, which the simulated device has none of.
 struct Doubled {
@@ -32,10 +47,14 @@ struct Doubled {
     limits: ReservationLimits,
     /// Whether the double takes its rig for the records' volume. The simulated medium has none of its own.
     bound: bool,
-    /// A host-local record's path and its new bytes. The double writes them when the tenure asks its pair a second
-    /// time. The tenure asks at its checks and then at its connect, so the record changes between the two.
-    swap: Cell<Option<(PathBuf, Vec<u8>)>>,
-    asked: Cell<bool>,
+    /// Whether the double answers that its rig holds a start that did not settle. The simulated rig has no such record.
+    latched: Rc<Cell<bool>>,
+    /// Runs where the tenure asks its limits a second time, behind its look at the store's name and ahead of its claim
+    /// of that name.
+    claimed: Act,
+    /// Runs where the tenure asks its pair a second time, at its connect, behind the store's first records.
+    connected: Act,
+    asked: [Cell<bool>; 2],
 }
 
 fn doubled() -> Doubled {
@@ -44,8 +63,10 @@ fn doubled() -> Doubled {
         pair: own(),
         limits: limits(),
         bound: true,
-        swap: Cell::new(None),
-        asked: Cell::new(false),
+        latched: Rc::default(),
+        claimed: Cell::new(None),
+        connected: Cell::new(None),
+        asked: Default::default(),
     }
 }
 
@@ -64,20 +85,28 @@ impl<'a> Adapter<'a, Sim<'a>> for Doubled {
     type Disk = Capped<Reserving>;
 
     fn limits(&self) -> ReservationLimits {
+        if self.asked[0].replace(true)
+            && let Some(claimed) = self.claimed.take()
+        {
+            claimed();
+        }
         self.limits
     }
 
     fn pair(&self) -> Pair {
-        if self.asked.replace(true)
-            && let Some((record, bytes)) = self.swap.take()
+        if self.asked[1].replace(true)
+            && let Some(connected) = self.connected.take()
         {
-            std::fs::write(record, bytes).unwrap();
+            connected();
         }
         self.pair
     }
 
+    /// A failed stop clears the simulated rig's attachment and contains nothing, so the rig's count of stops under a
+    /// scripted refusal tells of it.
     fn unproven(&self, rig: &Sim<'a>) -> bool {
-        rig.contained > 0
+        let failed = rig.stop_refuses && rig.stops > 0;
+        rig.contained > 0 || rig.attached() || failed || self.latched.get()
     }
 
     fn binds(&self, _: &Sim<'a>, _: &FreshRecords<'_>) -> Result<(), String> {
@@ -97,21 +126,78 @@ impl<'a> Adapter<'a, Sim<'a>> for Doubled {
     }
 }
 
-/// The bound of a case whose tenure does not end as the case expects, behind its first serving turn.
+/// A case whose tenure does not end as the case expects asks it to stop at the first serving turn this long behind the
+/// first one.
 const WAIT: Duration = Duration::from_secs(30);
+/// Eleven seconds of the turn clock, in microseconds: past the ten of the open's bound.
+const PAST: u64 = 11_000_000;
 
 /// The shape of a small rig: 24 keys of the workload's largest class on 64 MiB.
 fn shape() -> Shape {
-    Shape {
-        bytes: 64 << 20,
-        keys: 24,
-        classes: vec![Class {
-            metadata: 48,
-            body: 241_011,
-        }],
-        concurrency: 8,
-        record: Some(Record::parse(RECORD.as_bytes()).unwrap()),
-        cpus: None,
+    small(24, &[(48, 241_011)], RECORD).unwrap()
+}
+
+/// What a case does to the turn clock of its thread, at the source that the tenure reads.
+#[derive(Debug, Clone, Copy)]
+enum Plant {
+    /// One reading fails.
+    Fails,
+    /// Every reading fails.
+    StaysFailed,
+    /// Every reading reads this many microseconds later.
+    Later(u64),
+    /// One reading unwinds.
+    Unwinds,
+}
+
+thread_local! {
+    /// The thread's plant, and the number of the tenure's own reading that it begins at.
+    static PLANT: Cell<Option<(u32, Plant)>> = const { Cell::new(None) };
+}
+
+fn planted() -> Option<u64> {
+    let ticks = boot_ticks();
+    let begun = PLANT.get().filter(|(from, _)| OWN.get() >= *from);
+    match begun.map(|(_, plant)| plant) {
+        None => ticks,
+        Some(Plant::StaysFailed) => None,
+        Some(Plant::Later(us)) => ticks.map(|ticks| ticks + us * 1_000),
+        Some(Plant::Fails) => {
+            PLANT.set(None);
+            None
+        }
+        Some(Plant::Unwinds) => {
+            PLANT.set(None);
+            panic!("a planted reading of the turn clock")
+        }
+    }
+}
+
+/// Has the thread's tenures read [`planted`] for as long as it lives, and puts the boot clock back also where its case
+/// fails.
+struct Clocked;
+
+impl Clocked {
+    fn by(plant: Option<(u32, Plant)>) -> Self {
+        PLANT.set(plant);
+        TICKS.set(planted);
+        Self
+    }
+}
+
+impl Drop for Clocked {
+    fn drop(&mut self) {
+        TICKS.set(boot_ticks);
+        PLANT.set(None);
+    }
+}
+
+/// Clears a flag of the thread at its drop, also where its case fails.
+struct Cleared(&'static LocalKey<Cell<bool>>);
+
+impl Drop for Cleared {
+    fn drop(&mut self) {
+        self.0.set(false);
     }
 }
 
@@ -137,7 +223,7 @@ fn the_duties_own_passes_name_new_checkpoints_of_the_tenure_by_publishes_off_the
         &doubled(),
         (&plan, owner_records(&setup)),
         &stop,
-        |turn| {
+        &mut |turn| {
             captures = Some((turn.captures.refused, turn.captures.abandoned));
             let since = *serving.get_or_insert_with(|| {
                 FAULT.set(Some(Fault::WriteRefused));
@@ -176,78 +262,218 @@ fn the_duties_own_passes_name_new_checkpoints_of_the_tenure_by_publishes_off_the
     assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
 }
 
-/// A layout of three checkpoint slots, the least count, takes three passes, since each pass writes a slot of its own and
-/// none is freed. The fourth start finds no slot and is the tenure's one refused start. The tenure ends there as a
-/// fault, behind its driver's stop, where nobody asked it to stop.
+/// A layout of `slots` checkpoint slots takes as many passes, since each pass writes a slot of its own and none is
+/// freed. The start behind them finds no slot and is the tenure's one refused start. The tenure ends there as a fault,
+/// behind its driver's stop, where nobody asked it to stop. The store then names the last pass's checkpoint: the
+/// captures count from one, and none was abandoned. Three slots are the least that a layout holds, and four are not.
 #[test]
 fn a_tenure_that_spent_its_checkpoint_slots_ends_as_a_fault() {
+    let shape = shape();
+    let arena = shape.arena(TestPlatform::heap(4096));
+    for slots in [3, 4] {
+        let setup = owner_setup();
+        let plan = Plan::new(&shape, &[24], 24, slots).unwrap();
+        assert_eq!(plan.layout.slots, slots);
+        let mut rig = Sim::shaped(&arena, &shape);
+        let stop = AtomicBool::new(false);
+        let (mut captures, mut serving) = (None, None);
+        let ended = tenure(
+            &mut rig,
+            &doubled(),
+            (&plan, owner_records(&setup)),
+            &stop,
+            &mut |turn| {
+                captures = Some((turn.captures.refused, turn.captures.abandoned));
+                if serving.get_or_insert_with(Instant::now).elapsed() > WAIT {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+        );
+        let spent = Exit::Fault("the duties stand at a bound of the plan".to_owned());
+        assert_eq!((ended, captures), (Ok(spent), Some((Some(1), Some(0)))));
+        assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
+        let (mut client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
+        let record = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+        let named = record.value().checkpoint.map(|named| named.capture);
+        assert_eq!(named, Some(slots), "the last checkpoint in the store");
+    }
+}
+
+/// Duties whose open stopped start no pass, and no bound of the plan latches with it. A layout of 32 units is one that
+/// no plan makes: its 41 entries and three slots take 15 units, and the 17 left admit no suffix step of 64, so the first
+/// view stops the open. The tenure ends as a fault behind its driver's stop, where nobody asked it to stop. Without that
+/// it would serve until the case asks, and end as stopped.
+#[test]
+fn a_tenure_whose_duties_open_stopped_ends_as_a_fault() {
     let setup = owner_setup();
     let shape = shape();
-    let plan = Plan::new(&shape, &[24], 24, 3).unwrap();
-    assert_eq!(plan.layout.slots, 3);
+    let mut plan = Plan::new(&shape, &[24], 24, 3).unwrap();
+    plan.layout.units = 32;
     let arena = shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, &shape);
-    let stop = AtomicBool::new(false);
-    let (mut refused, mut serving) = (None, None);
-    let ended = tenure(
-        &mut rig,
-        &doubled(),
-        (&plan, owner_records(&setup)),
-        &stop,
-        |turn| {
-            refused = turn.captures.refused;
-            if serving.get_or_insert_with(Instant::now).elapsed() > WAIT {
-                stop.store(true, Ordering::Release);
-            }
-        },
-    );
-    let spent = Exit::Fault("the duties stand at a bound of the plan".to_owned());
-    assert_eq!((ended, refused), (Ok(spent), Some(1)));
+    let (stop, mut serving) = (AtomicBool::new(false), None);
+    let records = owner_records(&setup);
+    let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {
+        if serving.get_or_insert_with(Instant::now).elapsed() > WAIT {
+            stop.store(true, Ordering::Release);
+        }
+    });
+    let stopped = Exit::Fault("the duties' open stopped".to_owned());
+    assert_eq!(ended, Ok(stopped));
     assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
 }
 
-/// A boot clock that does not read ends the tenure in words, behind the stop of any driver it holds. Its first reading
-/// comes ahead of the driver, so that failure is a cut. The reading that the capture policy counts from comes behind the
-/// bring-up, with the driver live, so that failure is a fault at the first turn and one stop. `stop` stands from the
-/// start, so a tenure that took no notice would end as stopped.
+/// A thread that comes to run a lane or a helper's job itself behind the tenure's first check ends the tenure as a fault
+/// behind its driver's stop. The rig's start of the driver sets the flag ahead of the lane's start, and then no turn is
+/// watched. The first watched turn sets it ahead of the capture pool's start, and then no second turn is watched.
+/// `stop` stands unset, so a tenure that took no notice would serve on with the encode on the owner's thread.
 #[test]
-fn a_boot_clock_that_does_not_read_ends_the_tenure_behind_its_driver_s_stop() {
+fn a_thread_that_comes_to_run_a_helper_s_job_itself_ends_the_tenure() {
     let shape = shape();
     let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
     let arena = shape.arena(TestPlatform::heap(4096));
-    let unread = "the boot clock does not read".to_owned();
-    let first = Err(Cut::new(unread.clone()));
-    for (ahead, end, stops) in [(0, first, 0), (1, Ok(Exit::Fault(unread)), 1)] {
+    for flag in [&INLINE_RECOVERY, &PARK_RECOVERY] {
+        for at_start in [true, false] {
+            let setup = owner_setup();
+            let mut rig = Sim::shaped(&arena, &shape);
+            let _cleared = Cleared(flag);
+            if at_start {
+                rig.watch = Some(Box::new(|started| flag.set(started.is_some())));
+            }
+            let (stop, mut watched) = (AtomicBool::new(false), 0);
+            let records = owner_records(&setup);
+            let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {
+                watched += 1;
+                flag.set(true);
+                stop.store(watched > 1_000, Ordering::Release);
+            });
+            let itself = "the thread runs a lane or a helper's job itself".to_owned();
+            assert_eq!(ended, Ok(Exit::Fault(itself)));
+            assert_eq!(watched, u32::from(!at_start));
+            assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
+        }
+    }
+}
+
+/// A turn clock that does not read ends the tenure in words. The failure is at the source that the tenure reads.
+///
+/// - Its first own reading comes ahead of the store, so that failure is a cut that leaves none.
+/// - The second comes behind the seed and ahead of the driver, so that failure is a cut over a store.
+/// - The third comes behind the bring-up, with the driver live, so that failure is a fault at the first turn and one
+///   stop. So is an unwind of that reading, which is one of the duties' set-up.
+/// - A clock that stays failed from the third on also fails the drain's readings. The owner that cannot drain stays with
+///   the rig, no stop is counted, and the cut reads unproven.
+///
+/// `stop` stands from the start, so a tenure that took no notice would end as stopped.
+#[test]
+fn a_turn_clock_that_does_not_read_ends_the_tenure_in_words() {
+    let shape = shape();
+    let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let unread = || "the boot clock does not read".to_owned();
+    let fault = |why: String| Ok(Exit::Fault(why));
+    for (own, plant, end, stops, stored) in [
+        (1, Plant::Fails, Err(Cut::new(unread())), 0, false),
+        (2, Plant::Fails, Err(Cut::new(unread())), 0, true),
+        (3, Plant::Fails, fault(unread()), 1, true),
+        (
+            3,
+            Plant::Unwinds,
+            fault("the duties' setup unwound".to_owned()),
+            1,
+            true,
+        ),
+    ] {
         let setup = owner_setup();
         let mut rig = Sim::shaped(&arena, &shape);
         let (stop, records) = (AtomicBool::new(true), owner_records(&setup));
-        UNREAD.set(Some(ahead));
-        let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, |_| {});
-        assert_eq!((ended, UNREAD.take()), (end, None));
+        let _clocked = Clocked::by(Some((own, plant)));
+        let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {});
+        assert_eq!(ended, end, "{plant:?} at {own}");
+        assert!(PLANT.get().is_none(), "{plant:?} at {own} was not read");
         let left = (rig.stops, rig.contained, rig.attached());
-        assert_eq!(left, (stops, 0, false));
+        assert_eq!(left, (stops, 0, false), "{plant:?} at {own}");
+        assert_eq!(setup.state.join(STORE_DIR).exists(), stored);
     }
+    let setup = owner_setup();
+    let mut rig = Sim::shaped(&arena, &shape);
+    let (stop, records) = (AtomicBool::new(true), owner_records(&setup));
+    let _clocked = Clocked::by(Some((3, Plant::StaysFailed)));
+    let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {});
+    let cut = ended.expect_err("a drain with no clock");
+    assert!(cut.what.starts_with("shutdown: "), "{cut:?}");
+    assert_eq!((cut.unproven, rig.stops, rig.contained), (true, 0, 1));
+}
+
+/// The open's ten seconds count from behind the seed, and each reading of the open's clock holds them. The turn clock
+/// reads eleven seconds later from one step of the open on:
+///
+/// - from the tenure's reading behind the seed on, as a seed that took that long would leave it. The open counts from
+///   that reading, so the tenure serves and stops when asked.
+/// - from the connect on, ahead of the fencer's first reading. That reading ends the recovery, and the tenure stops the
+///   driver that no command is under way on, with a cut that names the bound and reads proven.
+/// - from the reading behind the bring-up on, whose last poll came live with no later reading of its own. The tenure
+///   ends as a fault behind one stop with no turn watched.
+#[test]
+fn the_open_s_bound_counts_from_behind_the_seed_and_holds_at_each_reading() {
+    let shape = shape();
+    let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let run = |own: Option<u32>| {
+        let setup = owner_setup();
+        let mut rig = Sim::shaped(&arena, &shape);
+        let (stop, records) = (AtomicBool::new(true), owner_records(&setup));
+        let _clocked = Clocked::by(own.map(|own| (own, Plant::Later(PAST))));
+        let doubled = Doubled {
+            connected: match own {
+                Some(_) => Cell::new(None),
+                None => act(|| PLANT.set(Some((0, Plant::Later(PAST))))),
+            },
+            ..doubled()
+        };
+        let mut watched = false;
+        let ended = tenure(&mut rig, &doubled, (&plan, records), &stop, &mut |_| {
+            watched = true;
+        });
+        let left = (rig.stops, rig.contained, rig.attached());
+        assert_eq!(left, (1, 0, false), "{ended:?}");
+        (ended, watched)
+    };
+    assert_eq!(run(Some(2)), (Ok(Exit::Stopped), true));
+    let (ended, watched) = run(None);
+    let cut = ended.expect_err("a recovery past the bound");
+    let named = cut.what.starts_with("recover: ") && cut.what.ends_with(", past the open's bound");
+    assert!(named, "{cut:?}");
+    assert_eq!((cut.unproven, watched), (false, false));
+    let late = "the owner came live past the open's bound".to_owned();
+    assert_eq!(run(Some(3)), (Ok(Exit::Fault(late)), false));
 }
 
 /// Each thing that the tenure asks of its thread, its rig, its adapter and its state directory is asked ahead of the
 /// first write and of the driver, so each refusal leaves no store and has started no driver:
 ///
-/// - another pair in the adapter, and a rig of another volume;
+/// - another pair in the adapter, a rig of another volume, a host-local record of the adapter's pair that binds another
+///   attachment, and one whose pair, the adapter's and the records' too, has the key of another attach than the seed's;
 /// - a thread that runs the lane itself, and one that runs a helper's job itself;
 /// - a cap of 32 MiB under a plan of 64 MiB;
 /// - a command table of 7, which 4 reads, 1 metadata command and 2 reservation commands fill, a table of 8 that a
 ///   third reservation command fills, with the tick's burst of 8 inside it, and a table of 7 under that burst, where a
 ///   plan of 2 reads leaves a write 2 slots of it;
-/// - an arena of 12 response buffers, which the cell gives 8 reads, under the plan's 16 reads and 20 buffers, and an
-///   arena of 20 response buffers of 8,192 bytes under the plan's 20 of 16,384;
+/// - an arena of 12 response buffers, which the cell gives 8 reads, under the plan's 16 reads and 20 buffers, an arena
+///   of 20 response buffers of 8,192 bytes under the plan's 20 of 16,384, and the plan's arena with one buffer held;
 /// - a driver of 3 reservation commands over the arena's 2 reservation buffers;
-/// - a preempt timeout past the authority's window, where one of the window itself is taken;
+/// - an attach budget of one byte;
+/// - a preempt timeout past the authority's window and a Report's timeout under the gated owner's floor, where a timeout
+///   of the window itself and one of the floor itself are taken;
 /// - a retirement marker that is no marker;
-/// - an earlier driver left with the rig, the one refusal that reads unproven.
+/// - an earlier driver left with the rig, attached to it or contained in it, the refusals that read unproven.
 ///
 /// A store that stands refuses the tenure too and keeps its bytes, also where it holds its watermark log and no record,
 /// as the open of its client leaves it. So does a link at the store's name that leads nowhere, which stays that link:
-/// the tenure looks at the entry of that name and follows no link.
+/// the tenure looks at the entry of that name and follows no link. A directory that comes to the name behind that look
+/// refuses the tenure at its claim of the name and stays empty.
+///
+/// A marker that names no directory is no refusal: the tenure removes it and serves.
 #[test]
 fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
     let setup = owner_setup();
@@ -260,17 +486,21 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
     let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
     let arena = shape.arena(TestPlatform::heap(4096));
     let stop = AtomicBool::new(true);
-    let refused = |doubled: Doubled, arena, change: fn(&mut Sim<'_>), named: &str| {
+    let refused_by = |plan: &Plan, doubled: Doubled, arena, change: fn(&mut Sim<'_>)| {
         let mut rig = Sim::shaped(arena, &shape);
         change(&mut rig);
-        let contained = rig.contained;
+        let stood = (rig.contained, rig.attached());
         let records = owner_records(&setup);
-        let ended = tenure(&mut rig, &doubled, (&plan, records), &stop, |_| {});
-        let cut = ended.expect_err(named);
-        assert!(cut.what.starts_with(named), "{cut:?}");
-        assert_eq!(cut.unproven, contained > 0, "{cut:?}");
-        let left = (rig.stops, rig.contained, rig.attached());
-        assert_eq!(left, (0, contained, false), "{cut:?}");
+        let ended = tenure(&mut rig, &doubled, (plan, records), &stop, &mut |_| {});
+        let cut = ended.expect_err("a tenure that its checks refuse");
+        assert_eq!(cut.unproven, stood != (0, false), "{cut:?}");
+        assert_eq!((rig.contained, rig.attached()), stood, "{cut:?}");
+        assert_eq!(rig.stops, 0, "{cut:?}");
+        cut
+    };
+    let refused = |doubled: Doubled, arena, change: fn(&mut Sim<'_>), named: &str| {
+        let cut = refused_by(&plan, doubled, arena, change);
+        assert!(cut.what.starts_with(named), "{cut:?} for {named}");
     };
     let paired = Doubled {
         pair: foreign(),
@@ -282,18 +512,58 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
         ..doubled()
     };
     refused(unbound, &arena, |_| {}, "another volume");
+    let record = setup.state.join("authority");
+    let stood = std::fs::read(&record).unwrap();
+    let rebound = Binding {
+        attachment: "attach-9".to_owned(),
+        ..local_record().binding().clone()
+    };
+    let rekeyed = recorded(local_record().binding().clone(), 1, own());
+    let other_key = Doubled {
+        pair: rekeyed.pair(),
+        ..doubled()
+    };
+    std::fs::write(&record, recorded(rebound, 0, own()).encode().unwrap()).unwrap();
+    refused(doubled(), &arena, |_| {}, "the local record: Err(Binding)");
+    std::fs::write(&record, rekeyed.encode().unwrap()).unwrap();
+    let mut rig = Sim::shaped(&arena, &shape);
+    let records = FreshRecords {
+        key: rekeyed.pair().key,
+        ..owner_records(&setup)
+    };
+    let ended = tenure(&mut rig, &other_key, (&plan, records), &stop, &mut |_| {});
+    let pair = rekeyed.pair();
+    let another = format!("the local record: {pair:?} under another key than the seed's attach");
+    assert_eq!(ended, Err(Cut::new(another)));
+    assert_eq!((rig.stops, rig.contained, rig.attached()), (0, 0, false));
+    std::fs::write(&record, &stood).unwrap();
     for flag in [&INLINE_RECOVERY, &PARK_RECOVERY] {
+        let _cleared = Cleared(flag);
         flag.set(true);
         refused(doubled(), &arena, |_| {}, "the thread runs a lane ");
-        flag.set(false);
     }
-    let window = ReservationLimits::new(8, 2, 1_000_000, WINDOW_US).unwrap();
-    assert!(timed(window).is_ok(), "a preempt timeout of the window");
+    let bounded = |report, preempt| ReservationLimits::new(8, 2, report, preempt).unwrap();
+    let taken = [
+        (1_000_000, WINDOW_US),
+        (DEADLINE_FLOOR_US, 1_000_000),
+        (1_000_000, DEADLINE_FLOOR_US),
+    ];
+    for (report, preempt) in taken {
+        let taken = timed(bounded(report, preempt)).map(drop);
+        assert_eq!(taken, Ok(()), "timeouts of {report} and {preempt} us");
+    }
+    let hasty = timed(bounded(1_000_000, DEADLINE_FLOOR_US - 1)).expect_err("a hasty preempt");
+    assert!(hasty.what.ends_with("fall below the floor"), "{hasty:?}");
     let late = Doubled {
-        limits: ReservationLimits::new(8, 2, 1_000_000, WINDOW_US + 1).unwrap(),
+        limits: bounded(1_000_000, WINDOW_US + 1),
         ..doubled()
     };
     refused(late, &arena, |_| {}, "limits: a preempt timeout");
+    let hasty = Doubled {
+        limits: bounded(DEADLINE_FLOOR_US - 1, 1_000_000),
+        ..doubled()
+    };
+    refused(hasty, &arena, |_| {}, "limits: timeouts of ");
     refused(doubled(), &arena, |rig| rig.cap = Some(32 << 20), "bytes: ");
     let filled = "table depth: 7 for 7 commands ";
     refused(doubled(), &arena, |rig| rig.depth = 7, filled);
@@ -304,18 +574,11 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
     let filled = "table depth: 8 for 8 commands ";
     refused(three(), &arena, |rig| rig.depth = 8, filled);
     let few = RECORD.replace(r#""read_commands":4"#, r#""read_commands":2"#);
-    let few = Shape {
-        record: Some(Record::parse(few.as_bytes()).unwrap()),
-        ..shape.clone()
-    };
+    let few = small(24, &[(48, 241_011)], &few).unwrap();
     let few = Plan::new(&few, &[24], 24, 8).unwrap();
     let burst = "table depth: 7 for 5 commands beside a write and a burst of 8";
-    let mut rig = Sim::shaped(&arena, &shape);
-    rig.depth = 7;
-    let records = owner_records(&setup);
-    let ended = tenure(&mut rig, &doubled(), (&few, records), &stop, |_| {});
-    assert_eq!(ended, Err(Cut::new(burst)));
-    assert_eq!((rig.stops, rig.contained, rig.attached()), (0, 0, false));
+    let cut = refused_by(&few, doubled(), &arena, |rig| rig.depth = 7);
+    assert_eq!(cut, Cut::new(burst));
     let thin = Shape {
         record: None,
         ..shape.clone()
@@ -334,37 +597,77 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
     );
     refused(doubled(), &short, |_| {}, lengths);
     refused(three(), &arena, |_| {}, "arena: 3 commands ");
+    let held = arena.pools().acquire(PoolKind::ReadResponse).unwrap();
+    refused(doubled(), &arena, |_| {}, "arena: 19 of 20 ReadResponse ");
+    drop(held);
+    refused(doubled(), &arena, |rig| rig.budget = 1, "attach: ");
     let held = "the rig holds an earlier driver";
     refused(doubled(), &arena, |rig| rig.contained = 1, held);
+    let attached: fn(&mut Sim<'_>) = |rig| drop(rig.driver().unwrap());
+    refused(doubled(), &arena, attached, held);
     std::fs::write(&marker, "no marker").unwrap();
     refused(doubled(), &arena, |_| {}, "the retirement marker");
     std::fs::remove_file(&marker).unwrap();
-    assert!(!store.exists(), "a refused tenure made a store");
+    let looked = std::fs::symlink_metadata(&store).map(drop);
+    let absent = looked.map_err(|error| error.kind());
+    assert_eq!(
+        absent,
+        Err(ErrorKind::NotFound),
+        "a refused tenure made a store"
+    );
     let nowhere = state.join("nowhere");
     std::os::unix::fs::symlink(&nowhere, &store).unwrap();
     refused(doubled(), &arena, |_| {}, "store: ");
     assert_eq!(std::fs::read_link(&store).ok(), Some(nowhere));
     std::fs::remove_file(&store).unwrap();
+    let name = store.clone();
+    let raced = Doubled {
+        claimed: act(move || std::fs::create_dir(name).unwrap()),
+        ..doubled()
+    };
+    let taken = format!("store: the state directory's {STORE_DIR} is not made: AlreadyExists");
+    refused(raced, &arena, |_| {}, &taken);
+    let entries = std::fs::read_dir(&store).unwrap().count();
+    assert_eq!(
+        entries, 0,
+        "the tenure wrote to a store that it did not make"
+    );
+    std::fs::remove_dir(&store).unwrap();
 
     drop(crate::soak::gated_client(&setup.lock).unwrap());
     let bytes = || {
         let entries = std::fs::read_dir(&store)
             .unwrap()
             .map(|entry| entry.unwrap());
-        let named = entries.map(|entry| (entry.file_name(), std::fs::read(entry.path()).ok()));
+        let named = entries.map(|entry| (entry.file_name(), std::fs::read(entry.path()).unwrap()));
         named.collect::<std::collections::BTreeMap<_, _>>()
     };
     let stood = bytes();
     assert!(!stood.is_empty(), "the store's open leaves a log");
     refused(doubled(), &arena, |_| {}, "store: ");
     assert_eq!(bytes(), stood, "a refused tenure wrote to the store");
+
+    let setup = owner_setup();
+    let marker = setup.state.join(format!("{STORE_DIR}.retiring"));
+    std::fs::write(&marker, "1 1\n").unwrap();
+    let mut rig = Sim::shaped(&arena, &shape);
+    let records = owner_records(&setup);
+    let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {});
+    assert_eq!(ended, Ok(Exit::Stopped), "over a marker that names nothing");
+    assert!(!marker.exists(), "the marker that names nothing stands");
+}
+
+/// The host-local record of `binding` under the key of the attach numbered `seq` and the host ID of `pair`.
+fn recorded(binding: Binding, seq: u32, pair: Pair) -> LocalRecord {
+    let key = attachment_key(seq).unwrap();
+    LocalRecord::fresh(binding, key, || Some(pair.exhid.bytes())).unwrap()
 }
 
 /// PAIR-BEFORE-CONNECT asks two things of the host-local record, read again at the connect: the pair that the adapter's
 /// driver issues as, and the binding of the tenure's records. So the connect starts no driver under a record that
-/// changed behind the tenure's checks, once to a record under another host ID and once to one of the adapter's pair
-/// that binds another attachment. The double writes the changed record where the tenure asks its pair at the connect,
-/// behind the store's first records, so the tenure's checks and the recovery read the record that stood.
+/// changed behind the tenure's checks in one part of either: the pair's host ID or its key, or the binding's attachment,
+/// instance or volume. The double writes the changed record where the tenure asks its pair at the connect, behind the
+/// store's first records, so the tenure's checks and the recovery read the record that stood.
 ///
 /// What each tenure leaves follows from a driver that never started: the rig counts no stop, holds nothing contained
 /// and is not attached, and the cut reads proven, since CONTAINED-OR-STOPPED keeps the unproven reading for a driver or
@@ -376,24 +679,40 @@ fn a_host_local_record_that_changed_behind_the_checks_refuses_the_connect() {
     let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
     let arena = shape.arena(TestPlatform::heap(4096));
     let stood = local_record();
-    let key = stood.pair().key;
-    let repaired = LocalRecord::fresh(stood.binding().clone(), key, || Some([7; 16])).unwrap();
-    let rebound = Binding {
-        attachment: "attach-9".to_owned(),
-        ..stood.binding().clone()
+    let bound = || stood.binding().clone();
+    let rebound = |change: fn(&mut Binding)| {
+        let mut binding = bound();
+        change(&mut binding);
+        recorded(binding, 0, stood.pair())
     };
-    let rebound = LocalRecord::fresh(rebound, key, || Some(stood.pair().exhid.bytes())).unwrap();
-    for (changed, binds) in [(repaired, true), (rebound, false)] {
+    let rehosted = LocalRecord::fresh(bound(), stood.pair().key, || Some([7; 16])).unwrap();
+    for (changed, binds) in [
+        (rehosted, true),
+        (recorded(bound(), 1, stood.pair()), true),
+        (
+            rebound(|binding| binding.attachment = "attach-9".to_owned()),
+            false,
+        ),
+        (
+            rebound(|binding| binding.instance = "i-0123456789abcdef1".to_owned()),
+            false,
+        ),
+        (
+            rebound(|binding| binding.volume = "vol-0123456789abcdef1".to_owned()),
+            false,
+        ),
+    ] {
         let setup = owner_setup();
         let mut rig = Sim::shaped(&arena, &shape);
         let stop = AtomicBool::new(true);
         let record = setup.state.join("authority");
+        let bytes = changed.encode().unwrap();
         let swapped = Doubled {
-            swap: Cell::new(Some((record, changed.encode().unwrap().to_vec()))),
+            connected: act(move || std::fs::write(record, bytes).unwrap()),
             ..doubled()
         };
         let records = owner_records(&setup);
-        let ended = tenure(&mut rig, &swapped, (&plan, records), &stop, |_| {});
+        let ended = tenure(&mut rig, &swapped, (&plan, records), &stop, &mut |_| {});
         let read = format!(
             "; connect: the local record: Ok(({:?}, {binds}))",
             changed.pair()
@@ -405,39 +724,149 @@ fn a_host_local_record_that_changed_behind_the_checks_refuses_the_connect() {
     }
 }
 
+/// CONTAINED-OR-STOPPED behind the driver's start. Each tenure ends at its connect or in its recovery with nothing
+/// watched, and its cut reads unproven only where no stop of a driver is proven:
+///
+/// - The rig refuses its start with no driver left, so nothing can reach the arena and the cut reads proven.
+/// - The rig refuses its start and says that its stop is unproven. The cut carries that word.
+/// - The rig refuses its start in the same plain words, and its own record then says that the start did not settle. The
+///   tenure asks for that record behind the connect.
+/// - The rig's start unwinds, so it gave no word at all.
+/// - The recovery ends with a command under way. Its table stays with the rig, contained once.
+#[test]
+fn a_start_of_the_driver_that_did_not_settle_reads_unproven() {
+    let shape = shape();
+    let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let run = |change: &dyn Fn(&mut Sim<'_>), doubled: Doubled| {
+        let setup = owner_setup();
+        let mut rig = Sim::shaped(&arena, &shape);
+        change(&mut rig);
+        let (stop, records) = (AtomicBool::new(true), owner_records(&setup));
+        let mut watched = false;
+        let ended = tenure(&mut rig, &doubled, (&plan, records), &stop, &mut |_| {
+            watched = true;
+        });
+        let cut = ended.expect_err("a tenure with no driver");
+        assert!(cut.what.starts_with("recover: ") && !watched, "{cut:?}");
+        assert_eq!(rig.stops, 0, "{cut:?}");
+        (cut, rig.contained)
+    };
+    let refuses = |unproven| {
+        move |rig: &mut Sim<'_>| {
+            let mut refused = Refused::new("driver-start");
+            refused.unproven = unproven;
+            rig.driver_refused = Some(refused);
+        }
+    };
+    for unproven in [false, true] {
+        let (cut, contained) = run(&refuses(unproven), doubled());
+        assert!(cut.what.ends_with("; connect: driver-start"), "{cut:?}");
+        assert_eq!((cut.unproven, contained), (unproven, 0), "{cut:?}");
+    }
+    let latches = doubled();
+    let latched = Rc::clone(&latches.latched);
+    latches
+        .connected
+        .set(Some(Box::new(move || latched.set(true))));
+    let (cut, contained) = run(&refuses(false), latches);
+    assert!(cut.what.ends_with("; connect: driver-start"), "{cut:?}");
+    assert_eq!((cut.unproven, contained), (true, 0), "{cut:?}");
+    let unwinds = |rig: &mut Sim<'_>| {
+        rig.watch = Some(Box::new(|_| panic!("a planted start of the driver")));
+    };
+    let (cut, contained) = run(&unwinds, doubled());
+    assert_eq!((cut.unproven, contained), (true, 0), "{cut:?}");
+    let _cleared = Cleared(&KEEPS_COMMAND);
+    let conflicted = doubled();
+    conflicted.control.borrow_mut().mutation_status = Some(CONFLICT);
+    let (cut, contained) = run(&|_| KEEPS_COMMAND.set(true), conflicted);
+    assert!(!KEEPS_COMMAND.get(), "the fencer's release took no notice");
+    assert!(cut.what.ends_with("the fencer's table"), "{cut:?}");
+    assert_eq!((cut.unproven, contained), (true, 1), "{cut:?}");
+}
+
+const CONFLICT: DeviceStatus = DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
+
 /// CONTAINED-OR-STOPPED in three tenures. Each returns behind the rig's one stop of its driver, with nothing contained
 /// and nothing attached, and its cut reads unproven only where that stop failed:
 ///
 /// - The device answers the fencer's Register with a reservation conflict, so the recovery ends refused with the bare
 ///   driver in hand and no command under way. The invariant has the tenure stop a driver that a refused step hands
-///   back. The stop succeeds, so the cut names the recovery's refusal of the Register and reads proven.
+///   back. The stop succeeds, so the cut names the recovery's refusal of the Register and reads proven. No turn is
+///   watched.
 /// - The rig fails the stop of a tenure that served and was asked to stop. A driver whose stop failed may still reach
-///   the arena, so the cut is the stop's and reads unproven.
+///   the arena, so the cut names the exit and that stop and reads unproven.
 /// - Both: the refused recovery's cut carries the failed stop and reads unproven.
+///
+/// A rig whose stop failed refuses the next tenure over it, in a state directory of its own, as one that holds an
+/// earlier driver: that tenure makes no store and starts no driver.
+///
+/// Two more served tenures end where a step unwinds with the driver in its hands: the rig's stop, and the device's pick
+/// inside the owner's last release, behind the one pick of its close. No stop is counted, and the cut reads unproven
+/// in words where the caller would see the unwind and no word of the driver.
 #[test]
 fn a_tenure_returns_behind_its_driver_s_stop_and_a_failed_stop_reads_unproven() {
     let shape = shape();
     let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
     let arena = shape.arena(TestPlatform::heap(4096));
-    let conflict = DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
     for (status, fails) in [
-        (Some(conflict), false),
+        (Some(CONFLICT), false),
         (None, true),
-        (Some(conflict), true),
+        (Some(CONFLICT), true),
     ] {
         let setup = owner_setup();
         let mut rig = Sim::shaped(&arena, &shape);
         rig.stop_refuses = fails;
-        let stop = AtomicBool::new(true);
+        let (stop, mut watched) = (AtomicBool::new(true), false);
         let doubled = doubled();
         doubled.control.borrow_mut().mutation_status = status;
         let records = owner_records(&setup);
-        let ended = tenure(&mut rig, &doubled, (&plan, records), &stop, |_| {});
+        let ended = tenure(&mut rig, &doubled, (&plan, records), &stop, &mut |_| {
+            watched = true;
+        });
         let cut = ended.expect_err("a refused fence or a failed stop");
-        let fenced = cut.what.starts_with("recover: ") && cut.what.contains("check: Register");
-        let unstopped = cut.what.ends_with("stop-driver");
-        assert_eq!((fenced, unstopped), (status.is_some(), fails), "{cut:?}");
+        assert_eq!(watched, status.is_none(), "{cut:?}");
+        match status {
+            None => assert_eq!(cut, Cut::unproven("serve: Stopped; stop stop-driver")),
+            Some(_) => {
+                let fenced = cut.what.starts_with("recover: ");
+                assert!(fenced && cut.what.contains("check: Register"), "{cut:?}");
+                assert_eq!(cut.what.ends_with("; stop stop-driver"), fails, "{cut:?}");
+            }
+        }
         let left = (cut.unproven, rig.stops, rig.contained, rig.attached());
         assert_eq!(left, (fails, 1, 0, false), "{cut:?}");
+        if fails {
+            let next = owner_setup();
+            let records = owner_records(&next);
+            let again = tenure(&mut rig, &doubled, (&plan, records), &stop, &mut |_| {});
+            let held = Cut::unproven("the rig holds an earlier driver");
+            assert_eq!((again, rig.stops), (Err(held), 1));
+            assert!(!next.state.join(STORE_DIR).exists());
+        }
+    }
+
+    let device: Rc<Cell<Option<SimControl>>> = Rc::default();
+    for (stop_unwinds, named) in [
+        (true, "serve: Stopped; stop the rig's stop unwound"),
+        (false, "the owner's release unwound"),
+    ] {
+        let setup = owner_setup();
+        let mut rig = Sim::shaped(&arena, &shape);
+        let started = Rc::clone(&device);
+        rig.watch = Some(Box::new(move |control| match control {
+            Some(control) => started.set(Some(control.clone())),
+            None if stop_unwinds => panic!("a planted stop of the driver"),
+            None => {}
+        }));
+        let (stop, records) = (AtomicBool::new(true), owner_records(&setup));
+        let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {
+            if !stop_unwinds && let Some(control) = device.take() {
+                control.unwind_after(1, Some(Unwind::Pick));
+            }
+        });
+        assert_eq!(ended, Err(Cut::unproven(named)));
+        assert_eq!((rig.stops, rig.contained), (0, 0));
     }
 }
