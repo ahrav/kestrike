@@ -1,8 +1,8 @@
 //! The served case on the serving gate's shape: an owner that [`HostGate::serving`] started on an `ebs` composition
 //! serves a PUT and then a GET of one whole extent through `serve`, for a client that holds source slots on a link
 //! the case keeps. The cases read how that transfer runs on the shape: one command for the extent each way, one
-//! response buffer from the read's admission to its last acknowledgment, the extent's verification inside one
-//! turn's budget or across turns, and the client's grant as the pace of the fragments.
+//! response buffer from the read's admission through the turn in which its last fragment leaves, the extent's
+//! verification inside one turn's budget or across turns, and the client's grant as the pace of the fragments.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -257,9 +257,9 @@ fn verification(turns: &[Turn]) -> Vec<u64> {
 /// `ebs` composition, and a GET then returns its bytes. On the shape that transfer runs so: the extent takes one
 /// write command and one read command; one turn verifies the read's bytes and the read ends `Complete` in the
 /// turn its first fragments leave, so the volume's one hand-off holds all 31; the read's one response buffer is
-/// out from the GET's admission until the last fragment is acknowledged and back after; and the turn of that
-/// hand-off sends the fragments below the client's grant and no more, as every later turn does, so the client's
-/// window paces the fragments of the one chunk.
+/// out from the GET's admission through the turn in which its last fragment leaves, and back by the last turn;
+/// and the turn of that hand-off sends the fragments below the client's grant and no more, as every later turn
+/// does, so the client's window paces the fragments of the one chunk.
 #[test]
 fn a_put_and_then_a_get_of_one_whole_extent_are_served_on_the_ebs_composition() {
     let object = payload(EXTENT_PAYLOAD as usize, 0x5e2d);
