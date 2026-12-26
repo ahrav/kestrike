@@ -144,6 +144,8 @@ pub(super) enum Plant {
     SessionlessHolds,
     /// A poll that can have written a member of its endpoint's row sets no word.
     PollUnmarked,
+    /// The manifest a get's fragment lease gives the driver names allocation zero, as an authenticated START, DATA and COMPLETE can carry it.
+    ZeroAllocation,
 }
 
 thread_local! {
@@ -2996,6 +2998,59 @@ fn an_empty_objects_completion_carries_no_allocation_beside_one_that_does() {
         assert!(object.allocation.is_some(), "a lease gave the allocation");
         scene.drain();
     });
+}
+
+/// A complete get carries its manifest's allocation exactly as the owner's DATA frames gave it. A get whose manifest names allocation zero, which the wire admits on START, DATA and COMPLETE and no owner gives an object, ends `Failed` under the integrity status with its endpoint, with no object and no byte, and its buffer comes back whole with the copied fragment cleared. The zero is planted where the driver reads the manifest of a fragment's lease.
+#[test]
+fn a_get_whose_manifest_allocates_zero_ends_failed_and_a_positive_allocation_is_carried_exactly() {
+    let stored = payload(100, 5);
+    scene_with(
+        0xA110C,
+        slot_zero,
+        &[(key(2), 0, stored.as_slice())],
+        |mut scene| {
+            scene.open(1);
+            let id = scene.submit(key(2), Request::Get, &[], 40_000);
+            let mut seen = Vec::new();
+            let full = end_noting(&mut scene, id, 100, &mut seen);
+            let data =
+                |frame: &&super::frame::Header| frame.kind == Kind::Data && frame.key == key(2);
+            let sent = seen.iter().find(data).map(|frame| frame.allocation);
+            assert!(
+                sent.is_some_and(|allocation| allocation != 0),
+                "the premise: the owner's DATA frame names a positive allocation"
+            );
+            assert_eq!(
+                (
+                    full.outcome,
+                    full.object.and_then(|object| object.allocation)
+                ),
+                (Outcome::Complete, sent),
+                "a positive allocation is carried exactly"
+            );
+
+            let _zero = plant(Plant::ZeroAllocation);
+            let id = scene.submit(key(2), Request::Get, &[], 40_000);
+            let failed = scene.end(id, 100);
+            assert_eq!(
+                (failed.outcome, failed.status, failed.endpoint),
+                (Outcome::Failed, Some(Status::IntegrityError), Some(0)),
+                "a manifest that allocates zero fails its get"
+            );
+            assert_eq!((failed.object, failed.bytes()), (None, &[][..]));
+            let buffer = failed.into_buffer();
+            assert_eq!(
+                buffer.len(),
+                (LIMITS.metadata_cap + LIMITS.body_cap) as usize,
+                "the get's buffer comes back whole"
+            );
+            assert!(
+                buffer.iter().all(|byte| *byte == 0),
+                "the fragment the get copied is cleared"
+            );
+            scene.drain();
+        },
+    );
 }
 
 /// A turn returns the next time it has work: nothing while the driver is idle; the turn's own time while a cancelled get's request waits behind a transport that refuses its frames to retire, and while an INVALIDATE waits for that transport; and the operation's deadline once the INVALIDATE was sent and only the deadline can end it. The INVALIDATED of an owner that answers after that deadline names no pending invalidate and is counted.

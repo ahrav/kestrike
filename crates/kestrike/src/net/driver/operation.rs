@@ -682,6 +682,12 @@ impl Operation {
                 while let Some(lease) = client.take(*id) {
                     *manifest = Some(lease.manifest());
                     #[cfg(test)]
+                    if planted(Plant::ZeroAllocation)
+                        && let Some(manifest) = manifest
+                    {
+                        manifest.allocation = 0;
+                    }
+                    #[cfg(test)]
                     if planted(Plant::LastFragmentDropped)
                         && lease.index() + 1 == lease.manifest().count()
                     {
