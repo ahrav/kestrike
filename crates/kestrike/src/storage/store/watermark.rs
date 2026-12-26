@@ -441,6 +441,15 @@ impl Watermark {
     }
 
     #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn covers(&self, other: &Self) -> bool {
+        let mut merged = self.clone();
+        for (entry, mark) in &other.marks {
+            merged.merge(*entry, mark);
+        }
+        merged == *self
+    }
+
+    #[cfg(any(test, feature = "measure"))]
     fn merge(&mut self, entry: Entry, mark: &Mark) {
         let order = |adopted: &Option<(ShardGeneration, NamedCheckpoint)>| {
             adopted.map(|(generation, named)| (generation.get(), named.session, named.capture))

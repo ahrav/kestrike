@@ -1547,10 +1547,48 @@ struct SharedStore {
     log: SharedLog,
 }
 
+/// SHARED-LOG-FAILED: an error or unwind from `call` leaves `failed` set for the remaining lifetime of the
+/// `SharedLog`, and every client's store and log calls then refuse. A file system can report a failed writeback once
+/// and answer the next sync with success.
 #[cfg(any(test, feature = "measure"))]
 struct SharedLog {
     log: HeldLog,
     marks: Watermark,
+    failed: bool,
+}
+
+#[cfg(any(test, feature = "measure"))]
+impl SharedLog {
+    fn new(log: HeldLog) -> Self {
+        Self {
+            log,
+            marks: Watermark::default(),
+            failed: false,
+        }
+    }
+
+    fn written<T>(&mut self, call: impl FnOnce(&mut Self) -> io::Result<T>) -> io::Result<T> {
+        if std::mem::replace(&mut self.failed, true) {
+            return Err(io::Error::other(
+                "an earlier write of the store's shared watermark log failed",
+            ));
+        }
+        let done = call(self)?;
+        self.failed = false;
+        Ok(done)
+    }
+
+    /// # Errors
+    ///
+    /// `covered` returns `Other` if any member of `mark` falls below its live watermark.
+    fn covered(&self, mark: &Watermark) -> io::Result<()> {
+        match mark.covers(&self.marks) {
+            true => Ok(()),
+            false => Err(io::Error::other(
+                "the log holds a mark below one that a live client of this store recorded",
+            )),
+        }
+    }
 }
 
 #[cfg(any(test, feature = "measure"))]
@@ -1560,19 +1598,29 @@ impl WatermarkLog for SharedLog {
     }
 
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
-        self.marks = mark.clone();
-        self.log.record(mark)
+        self.written(|shared| {
+            shared.covered(mark)?;
+            shared.marks = mark.clone();
+            shared.log.record(mark)
+        })
     }
 
     fn raise(&mut self, mark: &Watermark, keys: &[Key]) -> io::Result<()> {
-        self.marks.adopt(mark, keys);
-        self.log.raise(&self.marks, keys)
+        self.written(|shared| {
+            shared.marks.adopt(mark, keys);
+            shared.log.raise(&shared.marks, keys)
+        })
     }
 
     fn reload(&mut self) -> io::Result<Watermark> {
-        let mark = self.log.reload()?;
-        self.marks = mark.clone();
-        Ok(mark)
+        self.written(|shared| {
+            // If the loaded watermark falls below `marks`, `reload` refuses the join before writing the log file.
+            shared.covered(&shared.log.load()?)?;
+            let mark = shared.log.reload()?;
+            shared.covered(&mark)?;
+            shared.marks = mark.clone();
+            Ok(mark)
+        })
     }
 }
 
@@ -1607,8 +1655,7 @@ impl Shared {
         }
         let store = LocalStore::over(dir, owner).map_err(failed)?;
         let (log, first) = seeded(&store)?;
-        let marks = Watermark::default();
-        let log = SharedLog { log, marks };
+        let log = SharedLog::new(log);
         let value = std::sync::Arc::new(std::sync::Mutex::new(SharedStore { store, log }));
         values.push((place, std::sync::Arc::downgrade(&value)));
         Ok((Self(Some(value)), first))
@@ -1640,11 +1687,17 @@ impl Drop for Shared {
 #[cfg(any(test, feature = "measure"))]
 impl Store for Shared {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
-        self.with(|held| held.store.read(key))
+        self.with(|held| match held.log.failed {
+            true => Err(Unavailable),
+            false => held.store.read(key),
+        })
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
-        self.with(|held| held.store.write(key, write))
+        self.with(|held| match held.log.failed {
+            true => Outcome::NotCommitted(Refusal::Unsent),
+            false => held.store.write(key, write),
+        })
     }
 
     fn namespace(&self) -> Namespace {

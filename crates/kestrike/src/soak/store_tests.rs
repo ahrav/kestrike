@@ -4378,6 +4378,109 @@ fn two_shared_clients_of_a_directory_raise_different_keys_into_one_watermark_log
 }
 
 #[test]
+fn a_failed_write_of_the_shared_log_refuses_every_live_client_and_every_join() {
+    use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
+    let state = state("shared-log-failed");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let record = shard_record(&state);
+    let store = state.join(STORE_DIR);
+    let key = |shard| Key::Shard(Shard::new(shard).unwrap());
+    let (mut one, _) = gated_client(&lock).unwrap();
+    let (mut two, _) = gated_client(&lock).unwrap();
+    let (dir, own) = store_dir(&lock).unwrap();
+    let (mut raw, _) = Shared::over(dir, own).map_err(Unopened::text).unwrap();
+    for shard in [2, 3] {
+        let shard = Shard::new(shard).unwrap();
+        let value = ShardRecord { shard, ..record }.encode();
+        assert_eq!(
+            raw.write(&Key::Shard(shard), &Write::Create(value)),
+            Outcome::Committed(Version::FIRST),
+            "premise: two records with no mark, which one raise records whole"
+        );
+    }
+    let fault = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let (failed, _) = scripted_run(&fault, |_| {}, || {
+        one.read_all::<ShardRecord>(&[key(2), key(3)])
+            .into_iter()
+            .map(|read| read.map(|read| read.version()))
+            .collect::<Vec<_>>()
+    });
+    let before = entries(&store);
+    let read = two.read::<ShardRecord>(key(1)).map(|read| read.version());
+    let four = ShardRecord {
+        shard: Shard::new(4).unwrap(),
+        ..record
+    };
+    let created = two.create_shard(four).map(|read| read.version());
+    let joined = gated_client(&lock).map(drop);
+    let kept = entries(&store) == before;
+    drop((one, two, raw));
+    let next = gated_client(&lock).map(drop);
+    drop(lock);
+    remove(&state);
+    assert_eq!(
+        (failed, read, created, joined, kept, next),
+        (
+            vec![Err(StoreError::Log); 2],
+            Err(StoreError::Unavailable),
+            Err(StoreError::Refused(Refusal::Unsent)),
+            Err(
+                "soak watermark: an earlier write of the store's shared watermark log failed"
+                    .to_owned()
+            ),
+            true,
+            Ok(()),
+        ),
+        "(the reads whose raise failed; behind it another live client's read of a marked record and its \
+         create, and a join; whether every file of the store keeps its bytes; an open behind the last \
+         client's end)"
+    );
+}
+
+#[test]
+fn a_join_over_a_log_below_a_live_client_s_marks_is_refused_with_every_file_as_it_stood() {
+    let mut seen = Vec::new();
+    for lost in [false, true] {
+        let state = state(&format!("shared-join-below-{lost}"));
+        let mut lock = lock(&state);
+        volume_session(&mut lock, "vol-0a").unwrap();
+        let store = state.join(STORE_DIR);
+        let (log, record) = (store.join("watermark"), store.join("shard-1"));
+        let (older, newer) = (fs::read(&log).unwrap(), store.join("older"));
+        let key = Key::Shard(Shard::new(SHARD).unwrap());
+        let (mut live, _) = gated_client(&lock).unwrap();
+        let read = live.read::<ShardRecord>(key).unwrap();
+        live.bump(&read).map(drop).unwrap();
+        if lost {
+            fs::remove_file(&log).unwrap();
+            fs::remove_file(&record).unwrap();
+        } else {
+            staged(&newer, &older);
+            fs::rename(&newer, &log).unwrap();
+        }
+        let before = entries(&store);
+        let joined = gated_client(&lock).map(drop);
+        let kept = entries(&store) == before;
+        drop(live);
+        drop(lock);
+        remove(&state);
+        seen.push((lost, joined, kept));
+    }
+    let below =
+        "soak watermark: the log holds a mark below one that a live client of this store recorded";
+    assert_eq!(
+        seen,
+        [
+            (false, Err(below.to_owned()), true),
+            (true, Err(below.to_owned()), true),
+        ],
+        "(whether the log and the shard record were removed, or an older log took the log's name, behind a \
+         live client's raise; the join; whether every file keeps its bytes and none is made)"
+    );
+}
+
+#[test]
 fn a_shared_client_s_raise_keeps_the_checkpoint_that_another_client_adopted() {
     use crate::failover::records::NamedCheckpoint;
     let state = state("shared-log-adopted");
