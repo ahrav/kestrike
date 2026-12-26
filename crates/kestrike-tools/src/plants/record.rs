@@ -194,12 +194,15 @@ fn files_and_record(
     let unreadable = |error: &dyn std::fmt::Display| {
         rejected(name, format!("plant.json is unreadable: {error}"))
     };
-    let (Some(record_file), Some(patch_file)) = (opened(name, record)?, opened(name, patch)?)
-    else {
-        return Err(rejected(
-            name,
-            "plant.json and plant.patch are both required, as regular files",
-        ));
+    let (record_file, patch_file) = match (opened(name, record), opened(name, patch)) {
+        (Ok(Some(record_file)), Ok(Some(patch_file))) => (record_file, patch_file),
+        (Ok(None), _) | (_, Ok(None)) => {
+            return Err(rejected(
+                name,
+                "plant.json and plant.patch are both required, as regular files",
+            ));
+        }
+        (Err(stop), _) | (_, Err(stop)) => return Err(stop),
     };
     let data = bounded(name, record, record_file)?;
     let patch_bytes = bounded(name, patch, patch_file)?;
@@ -450,6 +453,7 @@ mod tests {
     use std::os::unix::fs::symlink;
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
 
     use super::{field, fields, files_and_record, rules};
     use crate::json::{self, Value};
@@ -489,6 +493,7 @@ mod tests {
     #[test]
     fn a_record_name_that_changes_to_a_link_during_the_load_yields_no_byte_of_the_links_target() {
         const LOADS: usize = 20_000;
+        const LIMIT: Duration = Duration::from_secs(60);
         let scratch = Scratch::new("record-name-changes");
         let [record, patch, outside, next] =
             ["plant.json", "plant.patch", "outside.json", "next"].map(|name| scratch.0.join(name));
@@ -506,8 +511,10 @@ mod tests {
                     fs::rename(&next, &record).expect("renamed");
                 }
             });
-            let mut foreign = 0;
-            for _ in 0..LOADS {
+            let (mut foreign, mut loads) = (0, 0);
+            let started = Instant::now();
+            while loads < LOADS || (read == 0 || refused == 0) && started.elapsed() < LIMIT {
+                loads += 1;
                 match files_and_record(&Text::from(ID), &record, &patch) {
                     Ok((data, ..)) if data == b"[1]" => read += 1,
                     Ok(_) => foreign += 1,
@@ -515,7 +522,7 @@ mod tests {
                 }
             }
             done.store(true, Ordering::Relaxed);
-            assert_eq!(foreign, 0, "loads that read the link's target of {LOADS}");
+            assert_eq!(foreign, 0, "loads that read the link's target of {loads}");
         });
         assert!(read > 0 && refused > 0, "read {read} refused {refused}");
     }

@@ -3,6 +3,7 @@
 //! leaves no path made and `git status` as it was.
 
 use std::fs;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixListener;
 use std::process::Command;
@@ -71,9 +72,10 @@ fn each_file_must_be_a_regular_file() {
             assert!(made.expect("mkfifo starts").success());
         }),
         (BOTH, &|r| {
-            let bound = r.scratch.join("s");
-            drop(UnixListener::bind(&bound).expect("bound"));
-            fs::rename(&bound, r.path(PATCH)).expect("moved");
+            let directory = fs::File::open(&r.scratch).expect("the scratch directory opens");
+            let bound = format!("/proc/self/fd/{}/s", directory.as_raw_fd());
+            drop(UnixListener::bind(bound).expect("bound"));
+            fs::rename(r.scratch.join("s"), r.path(PATCH)).expect("moved");
         }),
     ]);
 }
@@ -90,6 +92,14 @@ fn an_unreadable_file_names_the_operating_systems_text() {
         }),
         ("plant.patch is unreadable: Permission denied", &|r| {
             chmod(&r.path(PATCH), 0o000)
+        }),
+        (BOTH, &|r| {
+            fs::remove_file(r.path(JSON)).expect("removed");
+            chmod(&r.path(PATCH), 0o000)
+        }),
+        (BOTH, &|r| {
+            fs::remove_file(r.path(PATCH)).expect("removed");
+            chmod(&r.path(JSON), 0o000)
         }),
     ]);
 }
