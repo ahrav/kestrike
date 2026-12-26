@@ -2043,6 +2043,61 @@ fn a_refused_kill_is_named_with_one_more_reading_of_the_child_and_no_wait_that_c
     assert_eq!(child.calls, ["try_wait"]);
 }
 
+#[test]
+fn a_poll_s_wait_rounds_up_to_whole_milliseconds_and_stops_at_the_call_s_largest_wait() {
+    use super::tools::poll_ms;
+    let rows = [
+        (Duration::ZERO, 0),
+        (Duration::from_nanos(1), 1),
+        (Duration::from_micros(999), 1),
+        (super::tools::POLL, 5),
+        (Duration::from_micros(5_001), 6),
+        (Duration::from_secs(1), 1_000),
+        (
+            Duration::from_millis(libc::c_int::MAX as u64),
+            libc::c_int::MAX,
+        ),
+        (
+            Duration::from_millis(libc::c_int::MAX as u64 + 1),
+            libc::c_int::MAX,
+        ),
+        (Duration::MAX, libc::c_int::MAX),
+    ];
+    for (wait, most) in rows {
+        assert_eq!(poll_ms(wait), most, "{wait:?}");
+    }
+}
+
+#[test]
+fn the_unit_runner_s_reap_names_a_child_that_still_runs_behind_its_kill_and_no_wait_blocks() {
+    use super::units::reaped;
+    let late = "cell-out: unfinished at the limit; it still runs behind its kill";
+    let mut child = Scripted::new([Ok(None)]);
+    child.unreaped = true;
+    let mut clock = || Some(10_u64);
+    let ended = reaped(&mut child, "cell-out", (&mut clock, 10), &mut || Ok(()));
+    let unknown = Ran::Unknown(late.to_owned());
+    assert_eq!(ended, Err(unknown), "the unit runner's reap");
+    assert_eq!(child.calls, ["try_wait", "kill", "wait"]);
+
+    let source = include_str!("tools.rs");
+    let own = &source[source.find("\nimpl Watched for Child {").unwrap()..];
+    let own = &own[..own.find("\n}\n").unwrap()];
+    let bounded = "\n    fn wait(&mut self) -> io::Result<Option<ExitStatus>> {\n        exited_within(self, REAPS)\n    }";
+    assert_eq!(own.matches(bounded).count(), 1, "a child's wait: {own}");
+    assert_eq!(own.matches("fn wait(").count(), 1, "{own}");
+    let count = "\nconst REAPS: u32 = 2_000;\n";
+    assert_eq!(source.matches(count).count(), 1, "the count of exit checks");
+    assert_eq!(source.matches("\n    for check in 0..checks {\n").count(), 1);
+    assert_eq!(source.matches("Child::wait(").count(), 0);
+    assert_eq!(
+        source.matches(".wait()").count(),
+        1,
+        "the one wait of `stopped`"
+    );
+    assert_eq!(include_str!("units.rs").matches(".wait()").count(), 0);
+}
+
 /// A turn that stages the last bytes of a pipe whose writers have all closed has read neither the pipe's end nor an open writer. Behind the child's exit at the limit, its text says that the end stayed unread and says nothing of a writer.
 #[test]
 fn a_late_turn_behind_the_last_staged_block_names_the_output_s_end_as_unread() {

@@ -12,8 +12,8 @@ use super::super::AbortOnUnwind;
 use super::binding::{Binder, Host, Manifest, OwnerLock, Recorded};
 use super::channel::{Call, Remote, SOCKET, dial};
 use super::device::{
-    Spdk, Teardown, authorities, cell_arena, finish, held_dir, no_iommu_allowed, released_when,
-    reported, state_of, unbound,
+    Spdk, Teardown, authorities, cell_arena, finish, held_dir, no_iommu_allowed, reported,
+    state_of, unbound,
 };
 use super::exercise::{
     CHECK_RESERVE, FILL_RESERVE, OWNER_REMAINDER, OWNER_RESERVE, START_RESERVE, reserved,
@@ -374,6 +374,21 @@ fn passed_env(var: Var<'_>) -> Vec<(String, String)> {
     (PASSED.iter())
         .filter_map(|short| Some((Reader::name(short), Reader(var).set(short).ok()??)))
         .collect()
+}
+
+/// `passed_once` reads each `PASSED` variable from `var` once at call time. The returned closure reuses those results, including `None`, and delegates each other lookup to `var`.
+pub(crate) fn passed_once(var: Var<'_>) -> impl Fn(&str) -> Option<std::ffi::OsString> + '_ {
+    let observed: Vec<(String, Option<std::ffi::OsString>)> = (PASSED.iter())
+        .map(|short| {
+            let name = Reader::name(short);
+            let word = var(&name);
+            (name, word)
+        })
+        .collect();
+    move |asked| match observed.iter().find(|(name, _)| name == asked) {
+        Some((_, word)) => word.clone(),
+        None => var(asked),
+    }
 }
 
 fn owned_names() -> impl Iterator<Item = String> {
@@ -1738,18 +1753,19 @@ fn tenure(
     parted && served
 }
 
-/// `tenure_stopped_by` calls `finish` exactly once with the environment and arena when `idle` is true; otherwise it returns `Stopped::Unproven`.
+/// When `idle` is false, `tenure_stopped_by` suppresses destruction of `pair` because the driver's stop is unproven.
 pub(crate) fn tenure_stopped_by(
     idle: bool,
     pair: Teardown,
     finish: impl FnOnce(Teardown) -> Result<(), String>,
 ) -> Stopped {
-    match released_when(idle, pair) {
-        None => Stopped::Unproven("a driver's stop is unproven".to_owned()),
-        Some(pair) => match finish(pair) {
-            Ok(()) => Stopped::Clean,
-            Err(unfinished) => Stopped::Unfinished(unfinished),
-        },
+    if !idle {
+        std::mem::forget(pair);
+        return Stopped::Unproven("a driver's stop is unproven".to_owned());
+    }
+    match finish(pair) {
+        Ok(()) => Stopped::Clean,
+        Err(unfinished) => Stopped::Unfinished(unfinished),
     }
 }
 
@@ -2192,6 +2208,7 @@ pub(crate) fn start_command(var: Var<'_>) -> i32 {
 }
 
 pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
+    let var: Var<'_> = &passed_once(var);
     let micros = |clock| clock_ticks(clock).map(|ticks| ticks / 1_000);
     let clocks = (
         clock_us(),
@@ -2464,7 +2481,8 @@ pub(crate) fn submitted(
     let unit = unit_name(base, ordinal);
     let launch = (env.as_slice(), unset.as_slice());
     let lane = (binder.case(), super::subcommands::started());
-    let words = cased_words(&unit, base.limit_s, launch, executable, lane);
+    let words =
+        passable(&env).and_then(|()| cased_words(&unit, base.limit_s, launch, executable, lane));
     let ran = words
         .map_err(Unlaunched::Unstarted)
         .and_then(|words| units.run(&words));

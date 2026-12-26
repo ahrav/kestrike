@@ -2371,6 +2371,8 @@ fn every_stop_row_of_the_gated_owner() {
             crate::native::Environment::detached(),
             shape().arena(platform),
         );
+        let ranges = log.live();
+        assert!(ranges > 0, "the arena's mappings");
         let mut finished = 0;
         let found = tenure_stopped_by(idle, &ended, pair, |(env, arena)| {
             finished += 1;
@@ -2380,11 +2382,14 @@ fn every_stop_row_of_the_gated_owner() {
             finish.clone()
         });
         assert_eq!((found, finished), (stopped, finishes), "{row}");
-        let mapped = log.calls(Unmap).is_empty();
+        let kept = match finishes {
+            0 => ranges,
+            _ => 0,
+        };
         assert_eq!(
-            mapped,
-            finishes == 0,
-            "the pair's arena stays mapped, {row}"
+            (log.live(), log.calls(Unmap).is_empty()),
+            (kept, finishes == 0),
+            "(the arena's ranges still mapped, no unmap call), {row}"
         );
     }
 }

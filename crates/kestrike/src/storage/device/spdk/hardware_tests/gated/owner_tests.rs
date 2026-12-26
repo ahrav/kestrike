@@ -1512,6 +1512,7 @@ fn the_device_adapter_reads_the_rig_s_pair_limits_and_stop_mark_and_refuses_ahea
         let behind = direct().unproven(&rig);
         assert_eq!(behind, unstopped, "behind the registration's undo");
     }
+    rig.unstopped = true;
     let tenured = on_device(&mut rig, &mut shipped, 5);
     assert_eq!(
         tenured.stopped,

@@ -20,8 +20,7 @@ use super::super::AbortOnUnwind;
 use super::binding::{self, Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound};
 pub(crate) use super::binding::{cleared, stale_step};
 use super::device::{
-    Bound, Sessions, bound, cell_arena, drawn, finish, held_dir, no_iommu_allowed, reported,
-    state_of, unbound,
+    Bound, Lent, bound, cell_arena, finish, held_dir, no_iommu_allowed, reported, state_of, unbound,
 };
 use super::inputs::{Base, Inputs, USAGE, Workload};
 use super::ops::Pattern;
@@ -1539,22 +1538,24 @@ pub(crate) fn tenures<T>(
     last: impl FnOnce(&T) -> Option<u64>,
 ) -> Result<(T, Stopped), Untenured> {
     let early = no_iommu_allowed();
-    tenures_by(of, early, |of, bound| {
-        driven(of, io, bound, custody, run, last)
+    tenures_by(of, early, custody, unbound, |of, bound| {
+        driven(of, io, bound, run, last)
     })
 }
 
-/// `tenures_by` uses the same [`held_state`](binding::held_state) path to begin and to end the custody mark, even after `drive` takes ownership of the lock.
+/// `tenures_by` lends the lock to `drive` and holds it through `custody_ended`, keeping the custody mark in the locked directory. If `custody_ended` returns `Ok((_, Stopped::Unproven(_)))`, `tenures_by` transfers the lock to `custody`; otherwise it releases the lock. If `tenure_dir` or `custody_begun` fails after binding, `tenures_by` calls `unbound(env)`.
 pub(crate) fn tenures_by<T>(
     of: &Tenures<'_>,
     early: bool,
-    drive: impl FnOnce(&Tenures<'_>, (OwnerLock, Environment)) -> Driven<T>,
+    custody: &mut Option<OwnerLock>,
+    unbound: impl FnOnce(Environment) -> Result<(), String>,
+    drive: impl FnOnce(&Tenures<'_>, (Lent<'_>, Environment)) -> Result<(T, Stopped), Untenured>,
 ) -> Result<(T, Stopped), Untenured> {
     if !inside(clock_us(), of.limit_us) {
         let late = "the limit passed ahead of the first tenure".to_owned();
         return Err(Untenured::refused(late));
     }
-    let (lock, env) = of
+    let (mut lock, env) = of
         .binder
         .bound(of.state, of.binding, of.boot, of.shape.cpus)?;
     let held = match tenure_dir(&lock, of.state, of.admitted) {
@@ -1568,11 +1569,16 @@ pub(crate) fn tenures_by<T>(
     if let Err(why) = custody_begun(of.state, of.boot, early) {
         return Err(why.behind(unbound(env)));
     }
-    let driven = drive(of, (lock, env));
-    closed(of.state, of.boot, early, driven)
+    let ended = drive(of, (Lent::of(&mut lock), env));
+    let ended = custody_ended(of.state, of.boot, early, ended);
+    if let Ok((_, Stopped::Unproven(_))) = &ended {
+        *custody = Some(lock);
+    }
+    ended
 }
 
 /// `None` indicates that the drive transferred the owner lock to another holder.
+#[cfg(test)]
 pub(crate) type Driven<T> = (Option<OwnerLock>, Result<(T, Stopped), Untenured>);
 
 pub(crate) fn tenure_dir(
@@ -1591,6 +1597,7 @@ pub(crate) fn tenure_dir(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn closed<T>(
     state: &Path,
     boot: &str,
@@ -1602,33 +1609,32 @@ pub(crate) fn closed<T>(
     ended
 }
 
-/// `driven` runs `run` over the bench of the bound volume. It draws no session ahead of the bench: a store that an earlier process left aside is put back first, the bench draws behind each zeroing, and behind the run the store is advanced past the last session an open took. It returns the tenure's owner lock, or moves it into `custody` where a driver's stop is unproven.
+/// `driven` recovers the store before `run`, and the bench draws a session after each zeroing. If `bench.unstopped` is set after `run`, `driven` forgets `env` and `arena` and returns `Stopped::Unproven`. Otherwise, if `last(&ran)` returns a session number, `driven` attempts to advance the store past that session.
 fn driven<T>(
     of: &Tenures<'_>,
     io: &mut Option<serde_json::Value>,
-    (mut lock, env): (OwnerLock, Environment),
-    custody: &mut Option<OwnerLock>,
+    (mut lock, env): (Lent<'_>, Environment),
     run: impl FnOnce(&mut Bound<'_, '_>) -> T,
     last: impl FnOnce(&T) -> Option<u64>,
-) -> Driven<T> {
+) -> Result<(T, Stopped), Untenured> {
     let unset = |why: String, env| Err(Untenured::refused(why).behind(unbound(env)));
     // In the binding file's head form `held` is the path of the lock's descriptor, and `recover_held_store` resolves every name of the recovery in the directory the lock holds, whatever the lock's state path names by then. In the start form `held` is the lock's state path.
-    let held = binding::held_state(&lock);
-    let recovered = match held == lock.0.state_dir() {
+    let held = binding::held_state(lock.lock());
+    let recovered = match held == lock.lock().0.state_dir() {
         true => recover_store(&held),
         false => recover_held_store(&held),
     };
     if let Err(cut) = recovered {
-        return (Some(lock), unset(cut.what, env));
+        return unset(cut.what, env);
     }
     let arena = match cell_arena(of.shape, TestPlatform::linux()) {
         Ok(arena) => arena,
-        Err(refused) => return (Some(lock), unset(refused.code, env)),
+        Err(refused) => return unset(refused.code, env),
     };
     let guard = AbortOnUnwind;
     let unwound = super::said::Deferred::begin();
     let mut bench = Bound {
-        sessions: Sessions::new(&mut lock),
+        sessions: lock.sessions(),
         env: &env,
         arena: &arena,
         serial: of.binding.serial().to_owned(),
@@ -1650,18 +1656,17 @@ fn driven<T>(
     if !idle {
         // A driver whose stop is unproven may still reach the arena, so the environment stays unfinished and the arena mapped until the process ends.
         std::mem::forget((env, arena));
-        *custody = Some(lock);
         let unproven = "a driver's stop is unproven".to_owned();
-        return (None, Ok((ran, Stopped::Unproven(unproven))));
+        return Ok((ran, Stopped::Unproven(unproven)));
     }
     let last = last(&ran);
     let advance = last.map_or(Advance::Passed, |last| {
         let tries = usize::try_from(last).map_or(usize::MAX, |last| last.saturating_add(2));
         let timely = || inside(clock_us(), of.limit_us);
-        advanced(|| drawn(&mut lock), timely, last, tries)
+        advanced(|| lock.drawn(), timely, last, tries)
     });
     let stopped = stopped(finish(env, arena), advance);
-    (Some(lock), Ok((ran, stopped)))
+    Ok((ran, stopped))
 }
 
 pub(crate) fn stopped(finished: Result<(), String>, advance: Advance) -> Stopped {
@@ -2578,7 +2583,11 @@ pub(crate) fn owned(state: &Path, entry: &Path) -> bool {
     })
 }
 
-/// `collides` reports a collision if `owned` accepts the path [`located`] returns or any entry `walked` visits, including entries of symlink targets. `owned` compares each of those paths by its spelling with `state`, the state directory's resolved path. A path that reaches an entry under the state directory through another mount of the state directory, of a directory above it or of an entry under it, or through a hard link to a file under it, passes when each of those paths is spelled outside `state`. A later open of `path` resolves its components again and can reach an entry that replaced a directory `walked` visited.
+/// `collides` checks the spelling of the path [`located`] returns and the named entries `walked` visits, including entries in symlink targets. A mount alias or hard link can reach an entry under the state directory while every checked path falls outside `state`. A later open resolves `path` again and can reach a replacement for a directory `walked` visited.
+///
+/// # Errors
+///
+/// `collides` propagates a `walked` error even if a visited entry matched. It propagates a `located` error only if no visited entry matched.
 pub(crate) fn collides(state: &Path, path: &Path) -> io::Result<bool> {
     let mut crossed = false;
     let entry = |holder: &Path, level: &Path| match level.file_name() {

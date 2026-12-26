@@ -13700,6 +13700,115 @@ fn submit_open_for_case(
     result
 }
 
+#[test]
+fn start_reads_each_value_it_passes_to_its_unit_once_and_each_later_reader_gets_that_reading() {
+    use super::commands::{passable, passed_once, unit_env};
+    let asked = std::cell::RefCell::new(HashMap::<String, u32>::new());
+    let changing = |name: &str| -> Option<std::ffi::OsString> {
+        let mut asked = asked.borrow_mut();
+        let count = asked.entry(name.to_owned()).or_insert(0);
+        *count += 1;
+        match (name, *count) {
+            ("KESTRIKE_CELL_SEED", _) => None,
+            ("KESTRIKE_CELL_PEER", count) => Some(format!("peer-{count}").into()),
+            (_, 1) => Some("first".into()),
+            _ => Some("later\u{fdd0}".into()),
+        }
+    };
+    let once = passed_once(&changing);
+    let var: super::commands::Var<'_> = &once;
+    let (checked, submitted) = (unit_env(var, 1, "digest"), unit_env(var, 1, "digest"));
+    assert_eq!(passable(&checked), Ok(()));
+    assert_eq!(checked, submitted, "the second reader's values");
+    let cell: Vec<&str> = (checked.iter())
+        .filter(|(_, value)| value == "first")
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let names = [
+        "KESTRIKE_CELL_RUN",
+        "KESTRIKE_CELL_CYCLE",
+        "KESTRIKE_CELL_DEVICE",
+        "KESTRIKE_CELL_BYTES",
+        "KESTRIKE_CELL_STATE",
+        "KESTRIKE_CELL_LIMIT_S",
+        "KESTRIKE_CELL_WC_MANIFEST",
+        "KESTRIKE_CELL_WORKLOAD",
+        "KESTRIKE_CELL_KEYS",
+    ];
+    assert_eq!(
+        cell, names,
+        "each set value start passes, at its first reading"
+    );
+    assert_eq!(checked.len(), names.len() + 2, "{checked:?}");
+    let peer = [var("KESTRIKE_CELL_PEER"), var("KESTRIKE_CELL_PEER")];
+    assert_eq!(peer, [Some("peer-1".into()), Some("peer-2".into())]);
+    let counted = asked.borrow().clone();
+    let once_each = (names.iter().chain(&["KESTRIKE_CELL_SEED"])).all(|name| counted[*name] == 1);
+    assert!(
+        once_each,
+        "the provider is asked once for each value: {counted:?}"
+    );
+    let unwrapped = unit_env(&changing, 1, "digest");
+    assert!(
+        passable(&unwrapped).is_err(),
+        "premise: a second reading differs"
+    );
+}
+
+#[test]
+fn a_unit_is_submitted_only_with_values_that_pass_the_check_as_the_submission_reads_them() {
+    use super::binding::{Binder, Host, INSTANCE};
+    use super::commands::submitted;
+    let rows = [
+        ("made-run-1", None),
+        (
+            "made\u{fdd0}run",
+            Some("KESTRIKE_CELL_RUN: a value with no Unicode noncharacter"),
+        ),
+        (
+            "made\rrun",
+            Some("KESTRIKE_CELL_RUN: a value with no control character"),
+        ),
+    ];
+    for (run, refusal) in rows {
+        let scratch = Scratch::new();
+        let state = scratch.path();
+        let base = base(state);
+        let host = Host::rooted(&state.join("host"), INSTANCE, BOOT);
+        let binder = Binder::new(host, state.to_owned());
+        let mut vars = vars(state);
+        vars.insert("KESTRIKE_CELL_RUN".to_owned(), run.to_owned());
+        let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+        let digest = loaded_digest();
+        started(&scratch.anchored(), 1);
+        let mut units = Recording::new(&|| Ok(()));
+        let (now, released) = (std::cell::Cell::new(0), std::cell::Cell::new(0_u32));
+        let result = submitted(
+            &var,
+            &binder,
+            (&base, 1, EXECUTABLE, &digest),
+            &mut units,
+            &|| stepped(&now),
+            |open| opened_by(open, &mut Vec::new()),
+            |_| {
+                released.set(released.get() + 1);
+                true
+            },
+        );
+        let reasons = result.unwrap_err();
+        let found = (units.ran.len(), reasons.first().map(String::as_str));
+        let expected = match refusal {
+            Some(refusal) => (0, Some(refusal)),
+            None => (1, Some("the unit ended with no open record")),
+        };
+        assert_eq!(
+            found, expected,
+            "(the units submitted, the first reason), {run:?}"
+        );
+        assert_eq!(released.get(), 1, "the unwind's release, {run:?}");
+    }
+}
+
 const STALLED_OPEN_WRITE: &str = "KESTRIKE_CELL_CASE_STALLED_OPEN_WRITE";
 
 #[test]
@@ -18374,6 +18483,7 @@ fn start_of_forwards_its_kind_to_start_by_and_its_binder_to_the_launch() {
     }
     let start_of = start_of.concat();
     let forwards = [
+        "letvar:Var<'_>=&passed_once(var);letmicros=",
         "start_by(var,(0,(own_euid(),&host)),kind,",
         "|exercise,held,manifest,units,binder,workload_sha256|{launched(var,held,binder,(exercise,manifest,workload_sha256),units,",
     ];
@@ -20706,6 +20816,76 @@ fn a_panic_in_a_guarded_span_writes_the_queued_lines_ahead_of_the_abort() {
         assert_eq!(body.matches(&ends).count(), 1, "{span}");
         assert!(body.find(guarded).unwrap() < body.find(&ends).unwrap());
     }
+    super::binding::head_form! {
+        let gated = include_str!("../gated/commands.rs");
+        let body = &gated[gated.find("\nfn tenure(").unwrap()..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        let guarded = "\n    let guard = AbortOnUnwind;\n    let unwound = Deferred::begin();\n";
+        assert_eq!(gated.matches("\nuse super::super::cell::said::Deferred;\n").count(), 1);
+        let ends = "\n    drop(rig);\n    drop(unwound);\n    drop(guard);\n";
+        for text in [guarded, ends, "AbortOnUnwind"] {
+            assert_eq!(body.matches(text).count(), 1, "the gated tenure: {text}");
+        }
+        assert!(body.find(guarded).unwrap() < body.find(ends).unwrap());
+    }
+}
+
+#[test]
+fn an_unwinding_scope_s_write_waits_for_a_full_stream_no_longer_than_its_bound() {
+    use super::said::{UNWIND_WAIT, written_until};
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::time::{Duration, Instant};
+    const WAIT: Duration = Duration::from_millis(300);
+    let case = "an unwinding scope's write";
+    let lines = vec!["queued ahead of the span".to_owned(), "x".repeat(9_000)];
+    let (mut pipe, out) = std::io::pipe().unwrap();
+    let mut filling = filler_of(&out);
+    let filler = topped_up(case, &mut filling);
+    let fd = out.as_raw_fd();
+    let (sent, returned) = std::sync::mpsc::channel();
+    let queued = lines.clone();
+    let writer = std::thread::spawn(move || {
+        let began = Instant::now();
+        let whole = written_until(fd, &queued, WAIT);
+        let _ = sent.send((whole, began.elapsed()));
+    });
+    let stalled = returned.recv_timeout(WAIT + Duration::from_secs(20));
+    let room = topped_up(case, &mut filling);
+    let mut held = vec![0; filler + room];
+    pipe.read_exact(&mut held).unwrap();
+    writer.join().unwrap();
+    let (whole, waited) = stalled.expect("the write of a full stream returns behind its bound");
+    assert_eq!(
+        (whole, room),
+        (0, 0),
+        "(the lines written, the room the call left)"
+    );
+    assert!(waited >= WAIT, "the call waited {waited:?} of {WAIT:?}");
+    assert!(
+        held.iter().all(|byte| *byte == 0),
+        "the stream holds its filler alone"
+    );
+
+    const ROOMY: Duration = Duration::from_secs(40);
+    let scratch = Scratch::new();
+    let taking = scratch.path().join("taking");
+    let sink = std::fs::File::create(&taking).unwrap();
+    let began = Instant::now();
+    let whole = written_until(sink.as_raw_fd(), &lines, ROOMY);
+    assert_eq!(whole, 2, "a stream with room takes both lines");
+    assert!(began.elapsed() < ROOMY / 2, "{:?}", began.elapsed());
+    let text = format!("{}\n{}\n", lines[0], lines[1]);
+    assert_eq!(std::fs::read_to_string(&taking).unwrap(), text);
+
+    assert_eq!(UNWIND_WAIT, Duration::from_secs(1));
+    let said = include_str!("said.rs");
+    let bounded = "    let whole = written_until(libc::STDERR_FILENO, &lines, UNWIND_WAIT);\n";
+    assert_eq!(said.matches(bounded).count(), 1, "{bounded}");
+    let dropped = &said[said.find("\nimpl Drop for Deferred {").unwrap()..];
+    let unwinding = dropped.find("let unwritten = unwound(lines);").unwrap();
+    assert!(dropped.find("written(&line);").unwrap() < unwinding);
+    assert_eq!(dropped.matches("unwound(").count(), 1);
 }
 
 #[test]

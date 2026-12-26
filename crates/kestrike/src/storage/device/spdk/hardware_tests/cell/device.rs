@@ -463,9 +463,30 @@ pub(crate) fn held_dir_with(
     Ok(held.to_owned())
 }
 
+/// The tenure retains ownership of the lock while its drive borrows the lock through `Lent`.
+pub(crate) struct Lent<'b>(&'b mut OwnerLock);
+
+impl<'b> Lent<'b> {
+    pub(crate) fn of(lock: &'b mut OwnerLock) -> Self {
+        Self(lock)
+    }
+
+    pub(crate) fn lock(&self) -> &OwnerLock {
+        self.0
+    }
+
+    pub(crate) fn sessions(&mut self) -> Sessions<'_> {
+        Sessions::new(self.0)
+    }
+
+    pub(crate) fn drawn(&mut self) -> Result<u64, Refused> {
+        drawn(self.0)
+    }
+}
+
 /// `Sessions` draws sessions for a run's opens from the soak store in the owner lock's state directory. Each draw requires exclusive access to the lock.
 pub(crate) struct Sessions<'b> {
-    pub(crate) lock: &'b mut OwnerLock,
+    lock: &'b mut OwnerLock,
     pub(crate) drawn: VecDeque<Result<Queued, Refused>>,
 }
 
@@ -475,6 +496,10 @@ impl<'b> Sessions<'b> {
             lock,
             drawn: VecDeque::new(),
         }
+    }
+
+    pub(crate) fn lent(&mut self) -> (&OwnerLock, VecDeque<Result<Queued, Refused>>) {
+        (&*self.lock, std::mem::take(&mut self.drawn))
     }
 
     /// The returned directory contains the soak store that supplies sessions for the run's opens.
@@ -547,13 +572,14 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
         stretch: Stretch,
     ) -> Result<(), Cut> {
         self.stopped()?;
+        let (lock, authorities) = self.sessions.lent();
         let mut rig = Spdk {
-            lock: &*self.sessions.lock,
+            lock,
             host: Host::system(),
             env: self.env,
             arena: self.arena,
             registration: None,
-            authorities: std::mem::take(&mut self.sessions.drawn),
+            authorities,
             pair: crate::storage::gate_fixture::own(),
             records: None,
             failed: None,
@@ -619,15 +645,6 @@ pub(crate) fn finish_by(
 }
 
 pub(crate) type Teardown = (Environment, BufferArena<TestPlatform>);
-
-/// When `idle` is false, `released_when` keeps the environment and arena alive because a driver may still access the arena or a registration may have retained native state.
-pub(crate) fn released_when(idle: bool, pair: Teardown) -> Option<Teardown> {
-    if idle {
-        return Some(pair);
-    }
-    std::mem::forget(pair);
-    None
-}
 
 /// The rig over the bound volume: `registration` holds the arena's registration between a driver's start and its stop, and `unstopped` is set once a driver's stop or a registration's undo failed.
 /// `start_by` also sets `unstopped` where `register` fails with an error whose `retained` flag is set.

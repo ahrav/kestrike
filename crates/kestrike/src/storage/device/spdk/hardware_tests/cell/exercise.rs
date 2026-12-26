@@ -325,7 +325,7 @@ stop exits 0 in three cases, each with the device released before the limit:
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record
 reads status 0; or no start of the cycle left an open record and stop ended no unit now. stop exits 1
 while a custody mark of this boot stands, and while any mark stands where the boot id is unreadable: the
-owner writes it ahead of its attach on a host with no IOMMU and
+owner writes it ahead of its attach where KESTRIKE_ALLOW_NO_IOMMU=1 is set and
 behind an unproven driver stop, a registration that failed with its error retained or a registration's undo
 that failed, on every host, and a proven stop of the cycle's last start removes it behind its read of the
 start history and its removal of its took record. Where

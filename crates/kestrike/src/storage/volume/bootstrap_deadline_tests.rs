@@ -1435,7 +1435,7 @@ struct Reread {
 fn overdue_at_the_reading(
     between: impl FnOnce(&SimControl, &super::gate_fixture::Control, CommandToken) + 'static,
 ) -> Reread {
-    use super::gate_fixture::pick_events;
+    use super::gate_fixture::traced;
     let arena = gate_arena();
     let storage = plain(2);
     let (mut volume, control, registry) =
@@ -1454,10 +1454,8 @@ fn overdue_at_the_reading(
             act_ran.set(true);
         })))
     });
-    let _ = pick_events();
     let stale = volume.report().stale;
-    tick(&mut volume, &control);
-    let picks = pick_events();
+    let ((), picks) = traced(|| tick(&mut volume, &control));
     spend_picks(0);
     let stale_in_the_tick = volume.report().stale - stale;
     let end_after_the_tick = end(ended(&storage, &volume));
@@ -1747,7 +1745,7 @@ impl super::authority::ServingClock for Acting {
 
 #[test]
 fn a_stall_between_the_readiness_checks_sample_and_the_step_is_judged_by_the_pick_behind_it() {
-    use super::gate_fixture::{PickEvent, pick_events};
+    use super::gate_fixture::{PickEvent, traced};
     const START: u64 = 10;
     for completes in [true, false] {
         let arena = gate_arena();
@@ -1781,11 +1779,9 @@ fn a_stall_between_the_readiness_checks_sample_and_the_step_is_judged_by_the_pic
                 })));
             })))
         });
-        let _ = pick_events();
         let taken = storage.platform.samples_taken();
-        tick(&mut volume, &control);
+        let ((), picks) = traced(|| tick(&mut volume, &control));
         let samples = storage.platform.samples_taken() - taken;
-        let picks = pick_events();
         let after = end(ended(&storage, &volume));
         assert!(
             stalled.get() && samples == 1,
@@ -2357,14 +2353,12 @@ const SKIPPED: Pick = Pick {
 };
 
 fn decisive(volume: &mut Successor<'_, '_>, out: usize) -> Pick {
-    use super::gate_fixture::{PickEvent, pick_events};
+    use super::gate_fixture::{PickEvent, traced};
     let mut events = Vec::with_capacity(out);
-    let _ = pick_events();
     let stale = volume.report().stale;
-    let _ = volume.poll_storage(0, &mut events);
+    let (_, recorded) = traced(|| volume.poll_storage(0, &mut events));
     let stale = usize::try_from(volume.report().stale - stale).unwrap();
     let eligible = volume.pick_drained.get();
-    let recorded = pick_events();
     let pick = match recorded[..] {
         [] => Pick {
             stale,
@@ -3040,5 +3034,63 @@ fn an_expiry_behind_a_refused_load_leaves_the_cold_fallbacks_decision_a_hold() {
         seen,
         (HELD, Some(crate::storage::LoadCause::Limit), false),
         "the load refused with the cause `Limit` and the expiry ends the open held with no root answer"
+    );
+}
+
+#[test]
+fn the_reserving_double_keeps_a_pick_event_only_while_a_case_asks_for_its_trace() {
+    use super::gate_fixture::{PICK_EVENTS, PickEvent, traced};
+    let arena = gate_arena();
+    let storage = plain(2);
+    let (mut volume, control, _registry) =
+        attach_reserving(&storage, &arena, ServingAuthority::fixture());
+    at(&storage, Some(T0));
+    let kept = || PICK_EVENTS.with_borrow(|events| events.as_ref().map(Vec::len));
+    ticks(&mut volume, &control, 8);
+    assert_eq!(kept(), None, "the events of eight ticks outside a trace");
+    let ((), inside) = traced(|| {
+        tick(&mut volume, &control);
+        let ((), nested) = traced(|| tick(&mut volume, &control));
+        assert_eq!(nested.len(), 2, "the inner trace's tick: {nested:?}");
+    });
+    let one_tick = [
+        PickEvent::Pick { limit: 0, raw: 0 },
+        PickEvent::Drained(true),
+    ];
+    let kinds =
+        |events: &[PickEvent]| -> Vec<_> { events.iter().map(std::mem::discriminant).collect() };
+    assert_eq!(
+        kinds(&inside),
+        kinds(&one_tick),
+        "the outer trace holds its own tick's pick and word, and none of the inner trace's: {inside:?}"
+    );
+    ticks(&mut volume, &control, 8);
+    assert_eq!(kept(), None, "the events of eight ticks behind the traces");
+
+    let unwound = |act: &mut dyn FnMut()| {
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            traced(|| {
+                act();
+                std::panic::resume_unwind(Box::new("an unwinding trace"));
+            })
+        }));
+        assert!(caught.is_err(), "premise: the trace unwound");
+    };
+    unwound(&mut || tick(&mut volume, &control));
+    tick(&mut volume, &control);
+    assert_eq!(
+        kept(),
+        None,
+        "a tick behind an outermost trace that unwound"
+    );
+    let ((), outer) = traced(|| {
+        tick(&mut volume, &control);
+        unwound(&mut || ticks(&mut volume, &control, 3));
+        tick(&mut volume, &control);
+    });
+    assert_eq!(
+        outer.len(),
+        4,
+        "the outer trace holds its ticks ahead of and behind an inner trace that unwound, and none of the inner's: {outer:?}"
     );
 }

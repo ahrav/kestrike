@@ -1323,6 +1323,7 @@ pub(crate) fn tenure_served(
 /// command observes the count of the device's bytes once, here, so that the cell's launch, which reads the
 /// owner unit's settings from the command's words, hands that unit the count [`start_under`] admitted.
 fn start_command(var: Var<'_>) -> i32 {
+    let var: Var<'_> = &commands::passed_once(var);
     let var: Var<'_> = &instant::once(var, Reader::name(BYTES));
     let micros = |clock| crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000);
     let clocks = (

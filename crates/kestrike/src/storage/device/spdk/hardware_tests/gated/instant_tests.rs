@@ -756,6 +756,12 @@ fn the_start_s_own_command_runs_through_to_a_recorded_tenure_that_returns_its_la
     let command = &source[source.find("\nfn start_command(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     assert_eq!(command.matches("start_under(").count(), 1, "{command}");
+    let once = "    let var: Var<'_> = &commands::passed_once(var);\n";
+    let wrapped = command
+        .find(once)
+        .expect("the start's one reading of its variables");
+    assert!(wrapped < command.find("start_under(").unwrap(), "{command}");
+    assert_eq!(command.matches("passed_once(").count(), 1, "{command}");
     for kind in ["worded(", "ebs", "Kind"] {
         assert!(!command.contains(kind), "{kind}: {command}");
     }

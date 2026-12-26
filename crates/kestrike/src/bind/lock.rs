@@ -1033,6 +1033,7 @@ impl OverflowUserCause {
     }
 }
 
+/// The refusal an `io::Error` carries from a check of the kernel's overflow user ID. A failed overflow UID read preserves the underlying `io::ErrorKind`. Malformed overflow UID data yields `InvalidData`. A lock owner check yields `PermissionDenied` when the expected owner equals the overflow UID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverflowUserRefusal {
     path: PathBuf,
@@ -1040,6 +1041,7 @@ pub struct OverflowUserRefusal {
 }
 
 impl OverflowUserRefusal {
+    /// `of` returns the refusal carried by `error`, or `None` for other errors. `prepare_state_dir` preserves the refusal by propagating the `Trusted::read` error unchanged.
     pub fn of(error: &io::Error) -> Option<Self> {
         let carried = error.get_ref()?.downcast_ref::<Carried>()?;
         Some(carried.refusal.clone())

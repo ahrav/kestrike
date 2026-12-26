@@ -13,6 +13,7 @@ use std::io::Write;
 use std::marker::PhantomData;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 
 thread_local! {
     static QUEUED: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
@@ -100,6 +101,46 @@ pub(crate) struct Deferred {
     _thread: PhantomData<*const ()>,
 }
 
+/// During unwind, a scope shares one stderr poll budget across its entire queue.
+pub(crate) const UNWIND_WAIT: Duration = Duration::from_secs(1);
+
+/// `written_until` shares `wait` across all polls of `out`. Each write follows a poll that reported an event and carries at most `PIPE_BUF` bytes. A write can block past `wait` if `out` holds less room than the write or another writer takes the available room after the poll. The return value counts the complete lines written.
+pub(crate) fn written_until(out: libc::c_int, lines: &[String], wait: Duration) -> usize {
+    let began = Instant::now();
+    for (whole, line) in lines.iter().enumerate() {
+        let text = format!("{line}\n");
+        let mut left = text.as_bytes();
+        while !left.is_empty() {
+            let room = wait.saturating_sub(began.elapsed());
+            match super::tools::polled(out, libc::POLLOUT, room) {
+                Ok(true) => {}
+                Ok(false) if !room.is_zero() => continue,
+                _ => return whole,
+            }
+            let most = &left[..left.len().min(libc::PIPE_BUF)];
+            // SAFETY: `most` is readable for `most.len()` bytes through the call, and `write` reads that range alone.
+            let wrote = unsafe { libc::write(out, most.as_ptr().cast(), most.len()) };
+            match usize::try_from(wrote) {
+                Ok(wrote) if wrote > 0 => left = &left[wrote..],
+                _ => return whole,
+            }
+        }
+    }
+    lines.len()
+}
+
+/// In a harness, `unwound` passes every line to `kept` and returns an empty vector. Otherwise it returns the suffix starting with the first incomplete line, including any prefix already written to stderr.
+fn unwound(mut lines: Vec<String>) -> Vec<String> {
+    if harness() {
+        for line in &lines {
+            let _ = kept(format_args!("{line}\n"));
+        }
+        return Vec::new();
+    }
+    let whole = written_until(libc::STDERR_FILENO, &lines, UNWIND_WAIT);
+    lines.split_off(whole)
+}
+
 impl Deferred {
     pub(crate) fn begin() -> Self {
         let outer = QUEUED.with_borrow_mut(|queued| match queued {
@@ -118,14 +159,30 @@ impl Deferred {
 
 impl Drop for Deferred {
     fn drop(&mut self) {
-        if self.outer || std::thread::panicking() {
-            let lines = match self.outer {
-                true => QUEUED.take(),
-                false => QUEUED.with_borrow_mut(|queued| queued.as_mut().map(std::mem::take)),
-            };
-            for line in lines.unwrap_or_default() {
+        let unwinding = std::thread::panicking();
+        if !(self.outer || unwinding) {
+            return;
+        }
+        let lines = match self.outer {
+            true => QUEUED.take(),
+            false => QUEUED.with_borrow_mut(|queued| queued.as_mut().map(std::mem::take)),
+        };
+        let lines = lines.unwrap_or_default();
+        if !unwinding {
+            for line in lines {
                 written(&line);
             }
+            return;
+        }
+        // A nested scope returns the unwritten lines to the head of the queue; the outer scope drops them.
+        let unwritten = unwound(lines);
+        if !self.outer {
+            QUEUED.with_borrow_mut(|queued| {
+                if let Some(queued) = queued {
+                    let later = std::mem::replace(queued, unwritten);
+                    queued.extend(later);
+                }
+            });
         }
     }
 }

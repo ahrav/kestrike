@@ -213,7 +213,7 @@ fn reading(clock: &mut (impl FnMut() -> Option<u64> + ?Sized), limit_us: u64) ->
 ///
 /// The worker processes one request at a time from a two-slot queue. `Say` writes the phase line, `Look` sends one read result, and `End` stops the worker. Before each request, the worker checks `ended` and discards queued work if the shutdown has begun. On exit, the worker closes `go` before it closes the reply channel. [`threaded`] starts the worker with an independent copy of the creating thread's CPU mask.
 ///
-/// A look request sets `look` to [`Look::Owed`]; receiving the reply restores [`Look::Idle`]. After a timeout, each turn waits up to `POLL` for the outstanding reply. Only [`Look::Idle`] permits a look request, so the one-slot reply channel has room for its answer. The worker makes each pipe call outside every channel call.
+/// A look request sets `look` to [`Look::Owed`]; receiving the reply restores [`Look::Idle`]. After a timeout, each turn waits up to `POLL` for the outstanding reply. Only [`Look::Idle`] permits a look request. A step made over pipe ends is idle only while the one-slot reply channel is empty, so that channel has room for the answer; a step made by the test constructor `Step::answered` starts idle with its reply in the slot. The worker makes each pipe call outside every channel call.
 ///
 /// [`Step::end`] shuts the gate down. Drop calls it on a gate that is still open.
 ///

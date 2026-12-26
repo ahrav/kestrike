@@ -5347,9 +5347,10 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
     assert_eq!(handed, Some(real), "{started}");
     let (driven, closed) = (
         at("drive(of"),
-        at("closed(of.state, of.boot, early, driven)"),
+        at("custody_ended(of.state, of.boot, early, ended)"),
     );
     assert!(locked < checked && checked < driven && driven < closed);
+    assert!(closed < at("*custody = Some(lock);"));
     let from = source.find("pub(crate) fn closed<T>(").unwrap();
     let tail = &source[from..];
     let tail = &tail[..tail.find("\n}\n").unwrap()];
@@ -5357,7 +5358,7 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
     assert!(ended < tail.find("drop(held)").unwrap());
 }
 
-/// `tenures` and `driven` start an SPDK environment, so their text is held. Each refusal behind the environment's start carries the environment's end, the refusal reaches `closed` as the value `driven` returned, and the stop takes the finish's outcome with the advance's.
+/// After environment startup, each refusal carries the result of `unbound(env)`. `tenures_by` passes the result of `drive` to `custody_ended`; `driven` combines `finish(env, arena)` with `advance` through `stopped`.
 #[test]
 fn the_tenures_carry_each_refusal_with_the_environment_s_end_and_the_stop_with_the_advance() {
     let source = include_str!("measure.rs");
@@ -5370,8 +5371,8 @@ fn the_tenures_carry_each_refusal_with_the_environment_s_end_and_the_stop_with_t
     let forward = body("pub(crate) fn tenures<T>(");
     assert!(forward.ends_with(concat!(
         "    let early = no_iommu_allowed();\n",
-        "    tenures_by(of, early, |of, bound| {\n",
-        "        driven(of, io, bound, custody, run, last)\n",
+        "    tenures_by(of, early, custody, unbound, |of, bound| {\n",
+        "        driven(of, io, bound, run, last)\n",
         "    })",
     )));
     let rows = [
@@ -5382,34 +5383,33 @@ fn the_tenures_carry_each_refusal_with_the_environment_s_end_and_the_stop_with_t
         ),
         (
             tenures,
-            "    let driven = drive(of, (lock, env));\n    closed(of.state, of.boot, early, driven)",
+            "    let ended = drive(of, (Lent::of(&mut lock), env));\n    let ended = custody_ended(of.state, of.boot, early, ended);\n",
         ),
         (
             driven,
             "    let unset = |why: String, env| Err(Untenured::refused(why).behind(unbound(env)));\n",
         ),
+        (driven, "        return unset(cut.what, env);\n"),
         (
             driven,
-            "        return (Some(lock), unset(cut.what, env));\n",
+            "        Err(refused) => return unset(refused.code, env),\n",
         ),
         (
             driven,
-            "        Err(refused) => return (Some(lock), unset(refused.code, env)),\n",
+            "        advanced(|| lock.drawn(), timely, last, tries)\n",
         ),
         (
             driven,
-            "        advanced(|| drawn(&mut lock), timely, last, tries)\n",
-        ),
-        (
-            driven,
-            "    let stopped = stopped(finish(env, arena), advance);\n    (Some(lock), Ok((ran, stopped)))",
+            "    let stopped = stopped(finish(env, arena), advance);\n    Ok((ran, stopped))",
         ),
     ];
     for (text, line) in rows {
         assert_eq!(text.matches(line).count(), 1, "{line}");
     }
-    assert!(tenures.ends_with("closed(of.state, of.boot, early, driven)"));
-    assert!(driven.ends_with("(Some(lock), Ok((ran, stopped)))"));
+    assert!(tenures.ends_with("        *custody = Some(lock);\n    }\n    ended"));
+    assert!(driven.ends_with("Ok((ran, stopped))"));
+    assert_eq!(tenures.matches("unbound(env)").count(), 2);
+    assert_eq!(driven.matches("custody").count(), 0);
     for rebuilt in ["Untenured {", ".teardown", ".why", ".marked"] {
         assert!(
             !tenures.contains(rebuilt) && !driven.contains(rebuilt),
@@ -5505,25 +5505,30 @@ fn replaced_behind_the_bind(
     };
     let marker = |dir: &Path| std::fs::read_to_string(dir.join("cell-unstopped")).ok();
     let mut custody = None;
-    let ended = tenures_by(&of, early, |_, (lock, env)| {
+    let ended = tenures_by(&of, early, &mut custody, unfinished, |_, (_, env)| {
         drop(env);
-        assert_eq!(marker(&state).is_some(), early, "the begun mark");
+        let begun = early.then(|| BOOT.to_owned());
+        assert_eq!(marker(&state), begun, "the begun mark");
         std::fs::rename(&state, &aside).unwrap();
         super::owner_tests::private(&state);
-        let ended = Ok((7u8, stopped.clone()));
-        match stopped {
-            Stopped::Unproven(_) => {
-                custody = Some(lock);
-                (None, ended)
-            }
-            _ => (Some(lock), ended),
-        }
+        Ok((7u8, stopped.clone()))
     });
+    let kept = matches!(stopped, Stopped::Unproven(_));
+    assert_eq!(custody.is_some(), kept, "the lock in custody");
     assert_eq!(ended, Ok((7, stopped)));
     let next = custody_begun(&aside, BOOT, false);
     drop(custody);
     let at_name = super::commands_tests::listed(&state);
-    (marker(&aside), at_name, next.is_ok())
+    let found = (marker(&aside), at_name, next.is_ok());
+    if kept {
+        let unheld = state::remove_own(&aside, "cell-unstopped");
+        assert_eq!(unheld.ok(), Some(()), "the mark's open file");
+    }
+    found
+}
+
+fn unfinished(_: crate::native::Environment) -> Result<(), String> {
+    panic!("the tenure was refused behind its bind")
 }
 
 #[test]
@@ -5554,6 +5559,154 @@ fn an_unproven_stop_behind_a_replaced_state_path_leaves_its_custody_mark_in_the_
         [marked.clone(), marked],
         "(the held directory's mark, the names at the state path, the next tenure admitted), late then early"
     );
+}
+
+#[test]
+fn a_tenure_settles_its_custody_mark_under_its_own_lock_and_keeps_that_lock_behind_an_unproven_stop()
+ {
+    use super::binding::{BOOT, Check};
+    use super::measure::{Tenures, tenures_by};
+    let _quiet = super::binding::spawn_quiet();
+    let shape = super::owner_tests::shape();
+    let mappings = Record::sample();
+    let (recorded, _) = mappings.standing(Check::Boot).unwrap();
+    let unproven = || Stopped::Unproven("a driver's stop is unproven".to_owned());
+    let rows = [
+        (true, Stopped::Clean),
+        (true, unproven()),
+        (false, unproven()),
+    ];
+    let mut found = Vec::new();
+    let mut settled = Vec::new();
+    for (early, stopped) in rows {
+        let scratch = Scratch::new();
+        let (state, other) = (scratch.path().join("state"), scratch.path().join("other"));
+        super::owner_tests::private(&state);
+        super::owner_tests::private(&other);
+        let host = Host::rooted(&scratch.path().join("host"), mappings.pair().0, BOOT);
+        let binder = Told {
+            host: &host,
+            held: Ok(None),
+        };
+        let of = Tenures {
+            state: &state,
+            admitted: super::owner::dir_identity(&state).unwrap(),
+            binding: &recorded,
+            shape: &shape,
+            scope: ("run", 1),
+            limit_us: u64::MAX,
+            boot: BOOT,
+            binder: &binder,
+        };
+        let mut opened = Vec::new();
+        let mut custody = None;
+        let ended = tenures_by(&of, early, &mut custody, unfinished, |_, (_, env)| {
+            drop(env);
+            opened.extend((0..2).map(|_| File::open(&other).unwrap()));
+            Ok((7u8, stopped.clone()))
+        });
+        let kept = matches!(stopped, Stopped::Unproven(_));
+        let mark = std::fs::read_to_string(state.join("cell-unstopped")).ok();
+        let again = OwnerLock::acquire(&state)
+            .map(drop)
+            .map_err(|error| error.kind());
+        found.push((ended, mark, entries(&other), again, custody.is_some()));
+        let held = match kept {
+            true => Err(io::ErrorKind::WouldBlock),
+            false => Ok(()),
+        };
+        settled.push((
+            Ok((7, stopped)),
+            kept.then(|| BOOT.to_owned()),
+            Vec::new(),
+            held,
+            kept,
+        ));
+        if kept {
+            let unheld = state::remove_own(&state, "cell-unstopped");
+            assert_eq!(unheld.ok(), Some(()), "the mark's open file");
+        }
+    }
+    assert_eq!(
+        found, settled,
+        "(the verdict, the locked directory's mark, the names in the other directory, a second lock, the lock in custody): an early clean stop, an early unproven stop, a late unproven stop"
+    );
+}
+
+#[test]
+fn a_tenure_refused_behind_its_bind_ends_its_environment_once_through_the_end_it_is_given() {
+    use super::binding::{BOOT, Check};
+    use super::measure::{Tenures, tenures_by};
+    let _quiet = super::binding::spawn_quiet();
+    let shape = super::owner_tests::shape();
+    let mappings = Record::sample();
+    let (recorded, _) = mappings.standing(Check::Boot).unwrap();
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    super::owner_tests::private(&state);
+    let host = Host::rooted(&scratch.path().join("host"), mappings.pair().0, BOOT);
+    let binder = Told {
+        host: &host,
+        held: Ok(None),
+    };
+    let locked = super::owner::dir_identity(&state).unwrap();
+    let another = (locked.0, locked.1.wrapping_add(1));
+    let elsewhere =
+        "state-directory: the tenure's owner lock holds another directory than the admitted one";
+    let rows = [
+        ("another admitted directory", another, false),
+        ("a mark of this boot", locked, true),
+    ];
+    for (what, admitted, marked) in rows {
+        if marked {
+            mark(&state, BOOT).unwrap();
+        }
+        let of = Tenures {
+            state: &state,
+            admitted,
+            binding: &recorded,
+            shape: &shape,
+            scope: ("run", 1),
+            limit_us: u64::MAX,
+            boot: BOOT,
+            binder: &binder,
+        };
+        let ends = Cell::new(0_u32);
+        let unbound = |env: crate::native::Environment| {
+            ends.set(ends.get() + 1);
+            drop(env);
+            Err("the stand-in's end".to_owned())
+        };
+        let undriven = |_: &Tenures<'_>,
+                        _: (super::device::Lent<'_>, crate::native::Environment)|
+         -> Result<(u8, Stopped), Untenured> {
+            panic!("the drive ran behind a refusal: {what}")
+        };
+        let mut custody = None;
+        let refused = tenures_by(&of, true, &mut custody, unbound, undriven).unwrap_err();
+        let ended = Err("the stand-in's end".to_owned());
+        match marked {
+            false => assert_eq!(
+                refused,
+                Untenured::refused(elsewhere.to_owned()).behind(ended),
+                "{what}"
+            ),
+            true => assert_eq!(
+                refused,
+                Untenured::marked(refused.why().to_owned()).behind(ended),
+                "{what}"
+            ),
+        }
+        assert_eq!(ends.get(), 1, "the environment's ends, {what}");
+        assert!(custody.is_none(), "{what}");
+        let again = OwnerLock::acquire(&state).map(drop);
+        assert!(
+            again.is_ok(),
+            "the refused tenure's lock, {what}: {again:?}"
+        );
+    }
+    let unheld = state::remove_own(&state, "cell-unstopped");
+    assert_eq!(unheld.ok(), Some(()), "the mark's open file");
 }
 
 #[test]
@@ -5863,7 +6016,7 @@ fn the_ebs_binder_checks_reads_and_resolves_through_the_binding_file_s_items() {
     assert_eq!(binder.resolved(unplanted), host.resolved(unplanted));
 }
 
-/// `tenures` calls `of.binder.bound` once during admission, before `driven` starts the first stretch. From `staged`
+/// `tenures_by` calls `of.binder.bound` once during admission, before `driven` starts the first stretch. From `staged`
 /// onward, `command` uses `binder` only to initialize `Tenures::binder` and to call `release` after `tenures`.
 #[test]
 fn the_binder_is_read_ahead_of_the_first_stretch_and_by_no_line_of_the_timed_loop() {

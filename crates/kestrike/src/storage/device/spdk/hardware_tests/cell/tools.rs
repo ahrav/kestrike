@@ -422,15 +422,25 @@ pub(crate) fn readable(pipe: &PipeReader) -> io::Result<bool> {
     polled(pipe.as_raw_fd(), libc::POLLIN, POLL)
 }
 
+pub(crate) fn poll_ms(wait: Duration) -> libc::c_int {
+    let whole = wait.as_millis();
+    let part = u128::from(!wait.subsec_nanos().is_multiple_of(1_000_000));
+    libc::c_int::try_from(whole + part).unwrap_or(libc::c_int::MAX)
+}
+
 /// `polled` returns `Ok(true)` for any reported event, including a hangup or descriptor error. A timeout of `wait` or `EINTR` yields `Ok(false)`; other `poll` failures propagate.
-fn polled(descriptor: libc::c_int, events: libc::c_short, wait: Duration) -> io::Result<bool> {
+pub(crate) fn polled(
+    descriptor: libc::c_int,
+    events: libc::c_short,
+    wait: Duration,
+) -> io::Result<bool> {
     let mut polled = libc::pollfd {
         fd: descriptor,
         events,
         revents: 0,
     };
     // SAFETY: `&mut polled` provides one writable `pollfd` for the duration of the call, matching `nfds = 1`.
-    let ready = unsafe { libc::poll(&mut polled, 1, wait.as_millis() as libc::c_int) };
+    let ready = unsafe { libc::poll(&mut polled, 1, poll_ms(wait)) };
     match (ready, io::Error::last_os_error()) {
         (-1, error) if error.kind() == io::ErrorKind::Interrupted => Ok(false),
         (-1, error) => Err(error),
