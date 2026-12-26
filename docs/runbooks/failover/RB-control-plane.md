@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 33 |
+| Revision | 34 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -947,13 +947,14 @@
         of a host in `hosts`, a shard, or a `refused: ...` that carries a host or a shard, or `RolesMax` (the
         field `host_roles_max`), and is none of the five of the key case below. Repair it under
         [the directory-file edit rules](README.md#editing-the-directory-file): hold `{directory_lock}`, change
-        only what the error names, raise `version` by one, write and compare the new file, and rename it over the
-        old one; the previous content at a higher version undoes it. The rules' status proof needs a running
+        only what the error names, raise `version` by one, write the new file, and check and install it as
+        those rules state; the previous content at a higher version undoes it. The rules' status proof needs a running
         tick, which a unit stopped on exit 2 does not give, so the approver's check stands in its place. The
         rules' `check` exits 2 there with `uncompared`, since the configured file fails its check: the rules'
         part 4 then prints `exit 2 candidate lines 1` and keeps the line in `$refusal`, a file of the
         operator's own, where it is read. That line,
-        naming `{directory_file}` and the journal's error, stands in place of its exit 0, as the rules state. Then
+        naming `{directory_file}` and the journal's error, opens the repair, and `check` and `install` then run
+        with `--uncompared`, as [the rules state](README.md#editing-the-directory-file). Then
         start.
       - A key error has no repair in this step. It is every error of `report_keys`, of `request_keys` or of
         one of their entries: `the report key of host N` or `the request key of host N` (a key that is not 64
