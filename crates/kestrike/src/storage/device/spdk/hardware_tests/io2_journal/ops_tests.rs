@@ -455,7 +455,7 @@ fn compared(
     (outcomes.collect(), cell_drained)
 }
 
-/// With no log open, one sequence of gets and fills ends with the same outcomes through the cell's cold open and operations and through the module's, each batch in the same count of steps, and the two devices accept the same commands and deliver the same completions in the same order, from the attach to the driver's stop, as [`compared`] holds them. The sequence runs over the cases' shape under the cell's own values, which read one command at a time, and again under a record with a read-ahead of two commands, where a get asks its grants ahead; its outcomes are the same under both and as written out here. Its last batch gets a filled key under the other class, whose read completes with the split the key was filled under and reads `Mismatched`, and under a class the shape lacks, which starts no read and reads `Error`. A second sequence runs over a payload that two objects of the second class fill: the fill of a third is refused at its reservation, and the two fills of the first class that start behind it in its batch are acknowledged, which they are where the fill slot of the refused fill is taken back ahead of the next fill's start. A third sequence fails one read of a get at the device, under the read-ahead, while another command of that get is held in the device: the get reads `Error` once its read has drained, both runs report it from their drains, and a later get of the key reads `Hit`.
+/// With no log open, one sequence of gets and fills ends with the same outcomes through the cell's cold open and operations and through the module's, each batch in the same count of steps, and the two devices accept the same commands and deliver the same completions in the same order, from the attach to the driver's stop, as [`compared`] holds them. The sequence runs over the cases' shape under the cell's own values, which read one command at a time, and again under a record with a read-ahead of two commands, where a get asks its grants ahead; its outcomes are the same under both and as written out here. Its last batch gets a filled key under the other class, whose read completes with the split the key was filled under and reads `Mismatched`, and under a class the shape lacks, which starts no read and reads `Error`. A second sequence runs over a payload that two objects of the second class fill: the fill of a third is refused at its reservation, and the two fills of the first class that start behind it in its batch are acknowledged, which they are where the fill slot of the refused fill is taken back ahead of the next fill's start. A third sequence fails one read of a get at the device, under the read-ahead, while another command of that get is held in the device: the get reads `Error` once its read has drained, both runs report it from their drains, and a later get of the key reads `Hit`. A fourth sequence runs over the shape with three fill slots and starts a fill of the first class ahead of two fills of the second class in one batch: all three are acknowledged and a get of each key reads `Hit`. The first fill is published while the other two stage, so the two devices accept the same writes only where both runs keep those two in their start order.
 #[test]
 fn with_no_log_open_the_operations_give_the_cells_outcomes_and_device_acts() {
     use Outcome::{Acked, Error, Hit, Mismatched, Miss, Refused};
@@ -492,6 +492,17 @@ fn with_no_log_open_the_operations_give_the_cells_outcomes_and_device_acts() {
     );
     let late = Drained { hit: 0, other: 1 };
     assert_eq!(drained, late, "the get was reported from its read's drain");
+
+    let three = Shape {
+        concurrency: 3,
+        ..shape()
+    };
+    let mut ordered = vec![vec![fill(0, 1), fill(1, 1), fill(3, 1)]];
+    ordered.extend([0, 1, 3].map(|key| vec![get(key)]));
+    let mut expected = vec![vec![Acked; 3]];
+    expected.extend(vec![vec![Hit]; 3]);
+    let slots = compared(&three, &ordered, None);
+    assert_eq!(slots.0, expected, "three fill slots");
 }
 
 /// With the log open, each acknowledged fill appended one record, a replacement like a fill of a new key, while the record's block is neither sealed nor written. A get and an invalidation append nothing.

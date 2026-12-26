@@ -272,7 +272,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
         }
     }
 
-    /// Publishes each fill whose record is whole. A publication the log refuses, like one the index or a gate refuses, reads `Refused`.
+    /// Publishes each fill whose record is whole. A publication the log refuses, like one the index or a gate refuses, reads `Refused`. Removing a fill preserves the relative order of the remaining fills.
     fn advance(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         let mut at = 0;
         while at < self.fills.len() {
@@ -283,7 +283,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
             }
             let Filling {
                 id, fill, bytes, ..
-            } = self.fills.swap_remove(at);
+            } = self.fills.remove(at);
             self.staged -= bytes.len();
             drop(bytes);
             self.departed = true;
