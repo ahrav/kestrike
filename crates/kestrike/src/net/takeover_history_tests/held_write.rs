@@ -26,11 +26,12 @@
 //! is the one the obligation record
 //! `a-takeover-reads-the-same-checkpoint-and-journal-behind-a-write-that-failed-ahead-of-the-owners-kill` states. It
 //! holds the picked write as the held arms do and serves the held rounds, and then the device ends the write in an
-//! I/O error that moves no byte. The owner takes that status, runs until its device is quiet and is then killed. The
-//! volume writes a failed journal block again with the same bytes, inside its retry budget, and the recovery reads
-//! the block whole. A failed checkpoint unit ends its one command as failed, and the test's pass driver, which
-//! stages no failed unit again, ends there. A failed payload unit fails its fill for good. The unit of either keeps
-//! its earlier bytes, and the recovery reads what it reads behind `Completed`, save the fill.
+//! I/O error that moves no byte. The owner takes that status, runs until its device is quiet and is then killed,
+//! with its volume open and live on a device that is not lost. The volume writes a failed journal block again with
+//! the same bytes, inside its retry budget, and the recovery reads the block whole. A failed checkpoint unit ends
+//! its one command as failed, and the test's pass driver, which stages no failed unit again, ends there. A failed
+//! payload unit fails its fill for good. The unit of either keeps its earlier bytes, and the recovery reads what it
+//! reads behind `Completed`, save the fill.
 //!
 //! A pick says only where the hold falls ([`Pick`]): which write of the kind is the picked one, and how many rounds
 //! the owner serves ahead of it. A root draws one pick for each kind, and each of the two tables runs once each of
@@ -193,7 +194,9 @@ impl Seen {
     }
 }
 
-/// Runs one arm of `kind`'s history with the hold where `pick` puts it.
+/// Runs one arm of `kind`'s history with the hold where `pick` puts it. A premise of `Failed`: when the owner's
+/// `serve` call returns, its volume's metadata is open, its readiness is live and its device is not lost, so the
+/// kill ends an owner that the failed write left serving.
 fn run(kind: Kind, arm: Arm, pick: Pick) -> Seen {
     assert!(
         arm != Arm::Strayed || kind == Kind::Payload,
@@ -224,6 +227,23 @@ fn run(kind: Kind, arm: Arm, pick: Pick) -> Seen {
             Kind::Checkpoint => (checkpoint(world, serving, arm, pick), None),
             Kind::Payload => (payload(world, serving, arm), None),
         };
+        if arm == Arm::Failed {
+            let stands = (
+                serving.owner.volume_metadata_outcome(),
+                serving.owner.readiness(),
+                serving.owner.lost(),
+            );
+            assert_eq!(
+                stands,
+                (
+                    MetadataOutcome::Open,
+                    crate::storage::Readiness::Live,
+                    false
+                ),
+                "premise: {kind:?} Failed under {pick:?}: at the kill the owner's volume is open and live on a \
+                 device that is not lost"
+            );
+        }
         (unit, lsn, ahead)
     };
     let (unit, lsn, ahead) = serve(&mut world, taken, Source::Named, owner);
