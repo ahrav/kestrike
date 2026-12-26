@@ -91,7 +91,9 @@
 //!   record whose reach is not [`Reach::Shared`] names no spare and no standby, and a replacement keeps the record's
 //!   reach, label and binding ([`SuccessorRule::Tenure`]).
 //! - CREATE-WITHIN-WRITES: [`ShardRecord::creatable`] holds for a record whose format is at most
-//!   [`SHARD_CREATE_MAX`], the highest shard version a create introduces into a store. The shard write range
+//!   [`SHARD_CREATE_MAX`], the highest shard version a create introduces into a store: at every generation for a
+//!   [`Reach::Shared`] record, and at generation 1 alone for a record of [`Reach::Instance`] or
+//!   [`Reach::Attached`]. The shard write range
 //!   that `FormatSet::current` declares ends at `SHARD_CREATE_MAX.max(SHARD_SUCCESSOR_MAX)`.
 //!   A successor write preserves format 4 on a stored single-reach record. The store client's
 //!   create refuses every other record before any request: [`CodecError::Version`] for one that has an encoding,
@@ -834,7 +836,7 @@ pub struct CoveragePage {
 pub(crate) const SHARD_VERSION: u16 = 2;
 pub(crate) const STANDBY_VERSION: u16 = 3;
 pub(crate) const SINGLE_REACH_VERSION: u16 = 4;
-pub(crate) const SHARD_CREATE_MAX: u16 = STANDBY_VERSION;
+pub(crate) const SHARD_CREATE_MAX: u16 = SINGLE_REACH_VERSION;
 pub(crate) const SHARD_SUCCESSOR_MAX: u16 = WIDE_SINGLE_REACH_VERSION;
 /// The version of a [`SHARD_LEN`]-byte record whose cut or a suffix end lies past [`NARROW_END`].
 pub(crate) const WIDE_SHARD_VERSION: u16 = 5;
@@ -1310,8 +1312,11 @@ impl ShardRecord {
         (version, len)
     }
 
+    /// Whether a create may introduce the record (CREATE-WITHIN-WRITES): its format is at most
+    /// [`SHARD_CREATE_MAX`], and a single-reach record has generation 1.
     pub(crate) fn creatable(&self) -> bool {
-        self.format().0 <= SHARD_CREATE_MAX
+        let first = !self.single_reach() || self.generation.get() == 1;
+        self.format().0 <= SHARD_CREATE_MAX && first
     }
 
     pub(crate) fn storable(&self) -> bool {

@@ -1605,9 +1605,12 @@ kill therefore skips three things that the cache's restart attach does: the matc
 with the mappings, the comparison of the entry inside the connect, and the authority that the attach
 installs on the driver.
 
-Two switches that only a test build sets stand under these cases. Supply row S4 is assumed for the kind
-(`assume_label`), so a shipped build attaches neither kind. `admit_single_reach_creates` opens the create
-of a single-reach shard record, which a shipped client refuses.
+One switch that only a test build sets stands under these cases. Supply row S4 is assumed for the kind
+(`assume_label`), and a shipped build sets no such assumption, so its serving admission (`serves_kind`)
+accepts neither kind; of the shipped programs the soak run alone attaches one of the two under an
+authority, `nvme`, by its own rule (`soaks_kind`). The create of a single-reach shard record takes no
+switch: the store client's create writes such a record at generation 1 in every build
+(`ShardRecord::creatable`).
 
 **The process record.** `owner` writes `cell-process.<ordinal>` at its entry, ahead of its tenure: one
 line with the form, the run, the cycle, the ordinal, the boot ID, its process ID and its start time, the

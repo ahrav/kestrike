@@ -1416,10 +1416,6 @@ fn open_over<S: Store>(
     let host = Host::new(HOST).expect("nonzero host");
     let dir = log.dir.clone();
     let mut client = Client::open(store, log).map_err(|error| unopened(error, &dir.shown()))?;
-    #[cfg(any(test, feature = "measure"))]
-    if reach != Reach::Shared {
-        client.admit_single_reach_creates();
-    }
     let failed = |error: StoreError| Unopened::other(format!("soak store: {error:?}"));
     let read = if first {
         client
@@ -1755,7 +1751,15 @@ pub fn lab_client<'l>(
     String,
 > {
     let lock: &'l OwnerLock = lock;
-    super::policy::admitted(nvme, reach(nvme)).map_err(|refused| refused.to_string())?;
+    let single = reach(nvme);
+    if single != Reach::Shared {
+        let check = crate::failover::single_reach::SingleReachCheck::Reach(single);
+        return Err(format!(
+            "the mappings record kind {} on reach {single:?}, which a lab owner does not open since it fences through reservations: {}",
+            nvme.kind,
+            crate::storage::OpenReason::SingleReach(check)
+        ));
+    }
     attachable(nvme)?;
     let recorded = lock
         .mappings()
