@@ -3126,7 +3126,9 @@ fn a_worker_the_forwarded_stop_ended_gives_no_finding() {
     let case = Case::new();
     let mut plan = plan(&case, 1);
     plan.seconds = 30;
-    let fuzz = "trap 'exit 1' TERM\nprintf x > \"$artifacts.up\"\nwhile :; do sleep 0.05; done";
+    let fuzz = "trap 'exit 1' TERM\nprintf i > \"$artifacts/first-failure.input\"\n\
+                printf 'a claim\\n' > \"$artifacts/first-failure.claim\"\n\
+                printf x > \"$artifacts.up\"\nwhile :; do sleep 0.05; done";
     let worker = worker(&case, "worker.sh", fuzz, COPYING);
     let locked = claim(&plan.root).unwrap();
     let session = started(&plan, &worker, PEN, &locked).unwrap();
@@ -3146,6 +3148,10 @@ fn a_worker_the_forwarded_stop_ended_gives_no_finding() {
     assert!(ran.workers[0].filed.is_none());
     assert!(!plan.root.join("failures").exists());
     assert!(findings(&plan.root).is_empty());
+    assert_eq!(
+        names(&session.directory.join("w0")),
+        ["first-failure.claim", "first-failure.input"]
+    );
 }
 
 /// A rerun a stop interrupts stores its failure with `not run`. The
@@ -5579,6 +5585,35 @@ fn a_stalled_reader_of_the_output_blocks_no_second_intake_and_holds_no_list() {
     crate::store::fixture::observed(observe, repair).unwrap();
     assert_eq!(locked.try_iter().collect::<Vec<_>>(), [true]);
     assert_eq!(findings(&plan.root).len(), 3);
+}
+
+#[test]
+fn a_new_key_s_line_is_printed_though_the_write_of_its_count_fails() {
+    use crate::step::{Outcome, Step};
+    use crate::store::fixture::scripted;
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "i"),
+    ];
+    let store = {
+        session!(case, plan, worker, session);
+        let artifacts = left(&session, "w0", &files);
+        let (whole, reached) = scripted([], || filed(&session, &artifacts));
+        whole.expect("the filing returns").unwrap();
+        let print = reached.iter().position(|step| *step == Step::Print);
+        let print = print.expect("the filing prints its line");
+        let store = (0..print).rev().find(|&at| reached[at] == Step::Rename);
+        store.expect("a rename stores the count")
+    };
+    session!(case, plan, worker, session);
+    let artifacts = left(&session, "w0", &files);
+    let failed = [(store, Outcome::Errno(libc::EIO))];
+    let (held, reached) = scripted(failed, || filed(&session, &artifacts));
+    let held = held.expect("the filing returns");
+    assert!(matches!(held, Err(Error::Held(_))), "{held:?}");
+    assert_eq!(findings(&plan.root).len(), 1, "premise: the line is listed");
+    assert_eq!(count(&plan.root, "a claim"), None, "premise: no count");
+    assert!(reached.contains(&Step::Print), "{reached:?}");
 }
 
 #[test]
