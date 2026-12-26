@@ -1030,7 +1030,11 @@ fn only_a_lost_owner_of_an_unserved_shared_record_starts_the_exit() {
         HostEvidence::Unknown,
     ] {
         for hold in [false, true] {
-            assert_eq!(unfenced(&record, owner, hold), Decision::Retain, "{owner:?}");
+            assert_eq!(
+                unfenced(&record, owner, hold),
+                Decision::Retain,
+                "{owner:?}"
+            );
         }
     }
     let lost = HostEvidence::Lost;
@@ -1051,14 +1055,21 @@ fn only_a_lost_owner_of_an_unserved_shared_record_starts_the_exit() {
         },
     ];
     for record in served {
-        assert_eq!(unfenced(&record, lost, false), Decision::Retain, "{record:?}");
+        assert_eq!(
+            unfenced(&record, lost, false),
+            Decision::Retain,
+            "{record:?}"
+        );
     }
     let last = ShardRecord {
         generation: ShardGeneration::new(u64::from(u32::MAX) - 1).unwrap(),
         ..record
     };
     assert_eq!(unfenced(&last, lost, false), Decision::Hold(None));
-    assert_eq!(decide(&record, (record.active, Health::Available), 0), Decision::Retain);
+    assert_eq!(
+        decide(&record, (record.active, Health::Available), 0),
+        Decision::Retain
+    );
 }
 
 #[test]
@@ -1076,7 +1087,11 @@ fn a_receipt_of_the_exit_encodes_format_three_with_its_owner_attempts_and_run() 
     assert_eq!(bytes.len(), RECEIPT_CAUSE_LEN);
     assert_eq!(bytes[4..6], [0, 3]);
     assert_eq!(bytes[6..RECEIPT_LEN], base.encode()[6..]);
-    assert!(bytes[RECEIPT_LEN..RECEIPT_FENCE_LEN].iter().all(|&b| b == 0));
+    assert!(
+        bytes[RECEIPT_LEN..RECEIPT_FENCE_LEN]
+            .iter()
+            .all(|&b| b == 0)
+    );
     let tail = [0, 0, 0, 0, 0, 0, 0, 11, 0, 0, 0, 1, 0, 0, 0, 2];
     assert_eq!(bytes[RECEIPT_FENCE_LEN..], tail);
     assert_eq!(Receipt::decode(&bytes), Ok(caused.clone()));

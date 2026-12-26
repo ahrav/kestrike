@@ -1708,18 +1708,8 @@ impl<'a> Zone<'a> {
             }
             Some(Health::Available) | None => {}
         }
-        match unfenced_exit(self.bounds, self.view, records) {
-            Decision::Provision(_) => {
-                return done(ShardState::Replacing { phase: Phase::Open }, None);
-            }
-            Decision::Hold(Some(_)) => {
-                return done(ShardState::ReplacementHeld, Some(Blocker::CorrelatedHold));
-            }
-            Decision::Hold(None) => {
-                let blocker = Some(Blocker::ReplacementExhausted);
-                return done(ShardState::ReplacementExhausted, blocker);
-            }
-            Decision::Retain => {}
+        if let Some((state, blocker)) = exit_state(unfenced_exit(self.bounds, self.view, records)) {
+            return done(state, blocker);
         }
         if record.attempts == 0 {
             return done(ShardState::Initial, None);
@@ -2494,10 +2484,6 @@ impl<'a> Zone<'a> {
         let stopped = |receipt: &Receipt| matches!(listed_layout(receipt, self.view), Some(Err(_)));
         let unit =
             |receipt: &Receipt| !receipt.held && receipt.phase != Phase::Open && !stopped(receipt);
-        let evidenced = |records: &ShardRecords, receipt: &Receipt| {
-            let exit = receipt.cause != Cause::Loss && self.bounds.unfenced_exit().is_some();
-            complete_loss(&records.judgement, needed) || (exit && exit_admits(self.view, records))
-        };
         let mut inflight = read()
             .filter(|records| pending(records).is_some_and(unit))
             .count();
@@ -2516,6 +2502,7 @@ impl<'a> Zone<'a> {
             if !records.record.storable() {
                 continue;
             }
+            let judged = &records.judgement;
             let receipt = pending(records);
             let advances = match (plan.state, receipt) {
                 (_, Some(receipt)) if receipt.held => false,
@@ -2528,9 +2515,7 @@ impl<'a> Zone<'a> {
                 _ if held => false,
                 (ShardState::Replacing { .. }, Some(receipt)) if unit(receipt) => true,
                 (ShardState::Replacing { .. }, Some(receipt)) if stopped(receipt) => true,
-                (ShardState::Replacing { .. }, Some(receipt)) if !evidenced(records, receipt) => {
-                    true
-                }
+                (ShardState::Replacing { .. }, Some(_)) if !complete_loss(judged, needed) => true,
                 (ShardState::Replacing { .. }, Some(receipt))
                     if receipt.attempt > config.create_attempts_max =>
                 {
@@ -2549,6 +2534,21 @@ impl<'a> Zone<'a> {
             };
             if !advances {
                 continue;
+            }
+            let exit = receipt.filter(|receipt| {
+                receipt.phase == Phase::Open
+                    && receipt.cause != Cause::Loss
+                    && !complete_loss(judged, needed)
+                    && receipt.attempt <= config.create_attempts_max
+                    && unissuable(receipt, self.unissued.get(&shard.shard)).is_none()
+                    && self.bounds.unfenced_exit().is_some()
+                    && exit_admits(self.view, records)
+            });
+            if exit.is_some() {
+                if inflight >= max {
+                    continue;
+                }
+                inflight += 1;
             }
             let created = receipt.is_some_and(|receipt| matches!(receipt.phase, Phase::Created(_)));
             let host = match receipt.is_some_and(stopped) {
@@ -2975,11 +2975,10 @@ pub(crate) fn unfenced_exit(
 ) -> Decision {
     let record = &records.record;
     let judged = &records.judgement;
-    let prior = records.receipt.as_ref();
     let read = bounds.unfenced_exit().is_some()
         && judged.health == Some(Health::Available)
         && records.page_zero == Some(PageZero::Unfenced)
-        && replaced(record, &records.active, prior);
+        && replaced(record, &records.active, records.receipt.as_ref());
     if !read {
         return Decision::Retain;
     }
@@ -2987,9 +2986,22 @@ pub(crate) fn unfenced_exit(
     let mut owners = view.shards.iter().filter_map(owner);
     let beside =
         owners.any(|host| host != record.owner && verdict(view, host) == HostEvidence::Lost);
-    let repeat = prior.is_some_and(|prior| prior.cause != Cause::Loss);
-    let hold = judged.others > 0 || beside || repeat;
+    let hold = judged.others > 0 || beside;
     loss::unfenced(record, verdict(view, record.owner), hold)
+}
+
+fn exit_state(decision: Decision) -> Option<(ShardState, Option<Blocker>)> {
+    match decision {
+        Decision::Provision(_) => Some((ShardState::Replacing { phase: Phase::Open }, None)),
+        Decision::Hold(Some(_)) => {
+            Some((ShardState::ReplacementHeld, Some(Blocker::CorrelatedHold)))
+        }
+        Decision::Hold(None) => Some((
+            ShardState::ReplacementExhausted,
+            Some(Blocker::ReplacementExhausted),
+        )),
+        Decision::Retain => None,
+    }
 }
 
 pub(crate) fn exit_admits(view: &ZoneView, records: &ShardRecords) -> bool {

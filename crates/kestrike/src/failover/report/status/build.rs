@@ -49,6 +49,7 @@ use super::part::{
 use crate::failover::assignment::hmac;
 use crate::failover::bounds::Bounds;
 use crate::failover::loss::{Health, Phase as ReceiptPhase};
+use crate::failover::reconcile;
 use crate::failover::records::{
     ATTEMPTS_MAX, EventKind, Host, Reach, ShardRecord, VolumeId, VolumeRecord,
 };
@@ -300,14 +301,7 @@ fn standby(
 /// UNFENCED-LOST counts the active volume as a replacement when its record names the shard and a created receipt
 /// for the shard record's generation names the active volume.
 fn replaced(records: &ShardRecords) -> bool {
-    let record = &records.record;
-    let active = &records.active;
-    let named = active.volume == record.active && active.shard == Some(record.shard);
-    let created = records.receipt.as_ref().is_some_and(|receipt| {
-        receipt.request.generation == record.generation
-            && receipt.phase.volume() == Some(record.active)
-    });
-    named && created
+    reconcile::replaced(&records.record, &records.active, records.receipt.as_ref())
 }
 
 impl<'a> Builder<'a> {

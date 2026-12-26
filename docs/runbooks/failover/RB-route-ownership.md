@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 22 |
+| Revision | 23 |
 | Status | DRAFT |
 | Outcome | The operator knows what the ownership alarm means and has opened the procedure its row of the decision table names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `ownership` and whose `runbook` is this guide. The rows `retirement-requested`, `retirement-parked-fresh`, `fence-foreign`, `fence-overdue`, `shard-unserved`, `unknown-recovery-write`, `registrant-ended` and `quorum-unreachable` name their procedures directly ([RB-retirement](RB-retirement.md), the first four, the fence rows through its section [a fence stopped with no flip committed](RB-retirement.md#a-fence-stopped-with-no-flip-committed); [RB-shard-unserved](RB-shard-unserved.md), [RB-unknown-write](RB-unknown-write.md), [RB-attach-slots](RB-attach-slots.md), [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum)). |
@@ -205,6 +205,45 @@ that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-a
 - **Evidence:** each candidate's row and shard record lines with its `ver:` line; each page 0 `fence:` line with
   its quotient and remainder; each volume record's `shard:` line and each receipt's `generation:` and `phase:`
   lines; each shard left unread, unjudged or unconfirmed. Add them to step U1's escalation.
+
+### Step U3: Read the cause of a candidate's receipts
+
+- **Effect:** READ-ONLY
+- **Precondition:** step U2 named a candidate whose generation came from a completed replacement.
+- **Target proof:** the receipt step U2 decoded for the candidate, read again now with
+  `kestrike-record 'replacement#<shard>'`.
+- **Action:** record the receipt's `generation:`, `phase:`, `held:`, `released:` and `cause:` lines and judge
+  them against the shard record's `generation:`.
+  - `cause: loss` at the record's generation: the generation replaced a lost volume, and its lost owner has no
+    replacement. Step U1's two ends stand.
+  - `cause: owner-lost-unfenced owner <host> attempts <E> run <n>` at the generation after the record's: a loop
+    started a replacement of the record's generation because it read `<host>` lost while page 0 held no fence
+    of that generation. Such a loop creates a volume, attaches it to another host, names it spare, writes the
+    next generation at epoch 0 as page 0's fence, detaches the displaced volume and flips. From that page write
+    on, every session of the displaced generation is refused at page 0, and the shard has no owner until the
+    flip stands. Three things have to hold for a loop to take the step: its zone configuration carries the
+    operator's release, which the configuration file has no key for; its build writes receipt format 3, and
+    this tree's builds write format 1; and the table policy grants the reconciler a write of coverage page 0,
+    which the deployed policy denies. No build of this tree meets the first two, so no build of this tree
+    writes this cause, and the rows `replacement-held` and `fence-overdue` fire for it in no build.
+  - The same cause with `run:` at 2 or above: the generation that the earlier such replacement made lost its
+    first owner ahead of its fence as well. The receipt starts with `held: true` and the loop creates nothing
+    under it. Before a release, read why two first owners in a row were lost ahead of their fence: each host's
+    instance state and status checks over the stretch, and the first acquisition's refusals in each host's last
+    reports. The decision is a person's: release only where the two losses have separate, explained causes, by
+    [RB-correlated-hold step 4](RB-correlated-hold.md#step-4-release-the-hold); otherwise keep the hold and
+    escalate with both hosts' evidence.
+  - The same cause with `run: 1` and `held: true`: another volume of the zone read impaired or lost, or the
+    owner of another shard read lost on the same tick, when the receipt started.
+    [RB-correlated-hold](RB-correlated-hold.md) diagnoses and releases it.
+- **Expected invariant:** the read changes nothing.
+- **Timeout:** none.
+- **Deviation:** `no item:` under the key, or a receipt at a generation below the record's: the candidate stands
+  outside a completed replacement, and step U2 named it wrongly; read step U2 again for the shard. A `cause:`
+  line the reader cannot place among the four cases: record the receipt's lines and escalate.
+- **Retry or reconcile:** read the receipt again on the next document.
+- **Rollback or roll-forward:** none.
+- **Evidence:** the receipt's five lines with its `ver:` line. Add them to step U1's escalation.
 
 ## The label `ended-registrant`
 

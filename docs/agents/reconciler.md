@@ -611,7 +611,8 @@ so is a `null` in place of any field's value.
 | `replacement` | The replacement volume layout: `units`, `slots`, `slot_units`, `entries`. |
 
 Every other field of `ZoneConfig` in
-`crates/kestrike/src/failover/zone_loop/config.rs` but `controller` may be
+`crates/kestrike/src/failover/zone_loop/config.rs` but `controller` and
+`unfenced_exit` may be
 given under its own name (`tick_us`, `loss_ticks`, `host_hold` as
 `{"numerator": 1, "denominator": 4}`, and so on). An absent field takes the
 owner default the constant of the same name states, an absent
@@ -637,6 +638,16 @@ action log, its standing moves and the
 whole last `ZoneLoop::handover` reading (SERVED in
 `crates/kestrike/src/failover/zone_loop/deploy.rs`). The change that gives
 the service a deploy controller adds the field to the file.
+The file takes no `unfenced_exit` field and refuses one as an unknown
+field. `ZoneConfig::unfenced_exit` holds an operator's release of one
+step: the replacement of a generation that no session has fenced and
+whose owner the loop reads lost (UNFENCED-EXIT in
+`crates/kestrike/src/failover/loss.rs`). `ZoneConfig::defaults` leaves it
+`None` and the service sets nothing over it, so the service's loop plans
+no such replacement. A release is an `OperatorRelease`, which the
+crate's tests alone construct. The step also needs a build that writes
+receipt format 3, where this tree's builds write format 1, and a table
+policy that grants the reconciler a write of coverage page 0.
 `calls_per_tick` must be above `enroll_inflight_max` (the defaults are 8
 and 4): the attach and detach requests leave one call of a tick to a volume
 replacement that the survey reads able to send one, and the calls that

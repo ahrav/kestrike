@@ -535,11 +535,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let kept = self.loss_kept(shard, records);
         let admitted = admitted || (kept && judged.complete);
         let beside = if lost { others } else { 0 };
-        // ABANDON-OWED
-        if (self.owed.get(&shard)).is_some_and(|owing| owing.stands(records)) {
+        if exit.is_some() && records.page_zero == Some(PageZero::Fenced) {
             return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget);
         }
-        if exit.is_some() && records.page_zero == Some(PageZero::Fenced) {
+        // ABANDON-OWED
+        if (self.owed.get(&shard)).is_some_and(|owing| owing.stands(records)) {
             return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget);
         }
         let health = self.volumes.health(volume, self.ticks);
@@ -1015,6 +1015,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let layout = self.bounds.config().replacement;
         let started = (self.reconciler).unfenced_exit(gate, &release, at, hold, layout);
+        let decision = match &started {
+            Ok(Some(read)) if read.value().held => Decision::Hold(Some(read.value().request)),
+            _ => decision,
+        };
         self.started(at.0, started, decision, provider)
     }
 

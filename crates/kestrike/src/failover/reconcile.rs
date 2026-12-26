@@ -2604,12 +2604,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         layout: Layout,
     ) -> Result<Option<Read<Receipt>>, ReconcileError> {
         self.start(gate, shard, layout, |_, record| {
-            Ok(Some(match decide(record, evidence, others) {
-                Decision::Provision(request) => (request, false, Cause::Loss),
-                Decision::Hold(Some(request)) => (request, true, Cause::Loss),
+            let (request, hold) = match decide(record, evidence, others) {
+                Decision::Provision(request) => (request, false),
+                Decision::Hold(Some(request)) => (request, true),
                 Decision::Hold(None) => return Err(ReconcileError::Exhausted),
                 Decision::Retain => return Ok(None),
-            }))
+            };
+            Ok(Some((request, hold, Cause::Loss)))
         })
     }
 
@@ -4402,16 +4403,21 @@ pub(crate) enum Readiness {
 
 impl Readiness {
     fn of(fence: u64, tenure: &ShardRecord) -> Self {
-        match PageZero::of(fence, tenure) {
-            PageZero::Fenced => Self::Ready,
-            PageZero::Unfenced | PageZero::Sealed => Self::Unfenced(Target::of(tenure)),
-            PageZero::Unjudged => Self::Unjudged,
+        let earlier = Session::is_activated(fence) && fence >> 32 < tenure.generation.get();
+        if fences(fence, tenure) {
+            Self::Ready
+        } else if fence == 0 || earlier {
+            Self::Unfenced(Target::of(tenure))
+        } else {
+            Self::Unjudged
         }
     }
 }
 
+/// [`PageZero::read`] classifies the coverage page 0 fence against a shard record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageZero {
+    /// The coverage page 0 fence passes the shard record's fence check.
     Fenced,
     Unfenced,
     Sealed,

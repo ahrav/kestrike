@@ -429,7 +429,10 @@ fn a_host_that_returns_behind_the_seal_changes_nothing_of_the_flip() {
     assert!(live > 0, "the owner read live ahead of the flip");
     let after = cell.shard(1);
     assert_eq!(after.generation.get(), named.generation.get() + 1);
-    assert_eq!(receipt(&cell, 1).unwrap().phase, Phase::Created(after.active));
+    assert_eq!(
+        receipt(&cell, 1).unwrap().phase,
+        Phase::Created(after.active)
+    );
 }
 
 #[test]
@@ -455,6 +458,10 @@ fn a_fence_of_the_generation_ahead_of_the_seal_ends_the_exit_and_withdraws_the_s
     let kept = receipt(&cell, 1).unwrap();
     let read = (kept.attempt, kept.phase, kept.held, kept.cause);
     assert_eq!(read, (2, Phase::Open, false, exit_of(&named, 1)));
-    let untouched = (creates(&cell), detaches(&cell, &named), page_fence(&cell, 1));
+    let untouched = (
+        creates(&cell),
+        detaches(&cell, &named),
+        page_fence(&cell, 1),
+    );
     assert_eq!(untouched, (made, 0, fenced));
 }

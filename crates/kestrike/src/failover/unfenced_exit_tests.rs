@@ -125,12 +125,16 @@ fn receipt_now(store: &Shared) -> Read<Receipt> {
 fn replaced() -> (Shared, WriterHeld) {
     let raised = WriterHeld::at(RECEIPT_CAUSE_VERSION);
     let store = completed();
-    let open = start(&store).unwrap().expect("a replaced, unfenced generation");
+    let open = start(&store)
+        .unwrap()
+        .expect("a replaced, unfenced generation");
     let created = Receipt {
         phase: Phase::Created(shard_now(&store).spare.unwrap().0),
         ..open
     };
-    client(&store).replace(&receipt_now(&store), created).unwrap();
+    client(&store)
+        .replace(&receipt_now(&store), created)
+        .unwrap();
     (store, raised)
 }
 
@@ -813,3 +817,6 @@ fn a_host_refused_at_the_seal_pays_one_bump_an_attempt_and_none_behind_the_detac
     flips(&store, &witness(&store).unwrap());
     served_by_successor(&store);
 }
+
+#[path = "unfenced_replay_tests.rs"]
+mod replay;
