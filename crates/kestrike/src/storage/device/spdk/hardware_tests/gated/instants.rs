@@ -1065,13 +1065,13 @@ impl Watch {
 
     /// `hold` publishes the record and parks at the end of the first turn of an armed watch on which the
     /// instant's device operation is outstanding, or at `prefix-uncertified` the persisted prefix lies above the
-    /// certified end, and the journal's words are read. It takes one try of the
-    /// capture mutex on such a turn, and none on a turn whose report reads no operation of the instant's kind
-    /// outstanding (at `prefix-uncertified` it takes one on each armed turn); where the try finds the mutex held, the hold waits for the next such turn whose try succeeds,
-    /// which can be the turn of a later write. It parks no owner whose stop its own read has seen: as its last
-    /// step ahead of the record it reads the tenure's stop, the unit's live stop first, and the host loop's exit
-    /// predicate, which names an exit for a lost volume, and it holds nothing where that read or the turn itself
-    /// saw the tenure ending. So a write submitted under a drain parks no owner that a stop would end. A stop
+    /// certified end, and the journal's words are read. It takes one try of the capture mutex on such a turn, and
+    /// none on a turn whose report reads no operation of the instant's kind outstanding; at `prefix-uncertified` it
+    /// takes one on each armed turn. Where the try finds the mutex held, the hold waits for the next such turn whose
+    /// try succeeds, which can be the turn of a later write. It parks no owner whose stop its own read has seen: as
+    /// its last step ahead of the record it reads the tenure's stop, the unit's live stop first, and the host loop's
+    /// exit predicate, which names an exit for a lost volume, and it holds nothing where that read or the turn
+    /// itself saw the tenure ending. So a write submitted under a drain parks no owner that a stop would end. A stop
     /// behind that read meets a parked owner.
     ///
     /// The owner parks behind a publication that failed too. A publication can fail behind its rename, with the

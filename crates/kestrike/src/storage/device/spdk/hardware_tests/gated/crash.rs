@@ -547,9 +547,9 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 ///
 /// At a held instant a watcher relays the owner's record while the act in flight waits for its reply; the fill
 /// sends nothing more, and its wait ends with the channel or at the limit. At `prefix-uncertified` it first sends
-/// one round of refills behind the pattern, whose last acknowledgment arms the hold. Beside `streaming` the fill asks for
-/// the record behind the acknowledgment of half of the first fills, relays it once it stands and streams behind
-/// the pattern's last act. With no instant it waits until the owner's record counts every acknowledged act as
+/// one round of refills behind the pattern, whose last acknowledgment arms the hold. Beside `streaming` the fill
+/// asks for the record behind the acknowledgment of half of the first fills, relays it once it stands and streams
+/// behind the pattern's last act. With no instant it waits until the owner's record counts every acknowledged act as
 /// owed. The watcher and the settlement take a record only under the session of the last start's open record.
 /// Behind a pattern or a stream that it sent whole, a fill at a held instant or behind its published ask waits
 /// for the relay to its limit; a streaming fill whose ask could not be published waits for no relay and sends

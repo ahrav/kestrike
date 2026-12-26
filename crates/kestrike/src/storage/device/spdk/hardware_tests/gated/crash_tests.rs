@@ -8261,6 +8261,12 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
     );
     let sent = cut("streaming", Some(asked), None, 16);
     assert!(sent.contains("the stream's last act"), "{sent}");
+    let mut parked = held_record("prefix-uncertified", (0, 0), &[]);
+    parked.ends = Some(Vec::new());
+    assert_eq!(
+        cut("prefix-uncertified", Some(parked), None, 0),
+        "start 1 was armed with prefix-uncertified, and no damage record of the cycle stands behind it"
+    );
 }
 
 #[test]
