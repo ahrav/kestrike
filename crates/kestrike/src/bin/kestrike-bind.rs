@@ -1032,8 +1032,10 @@ fn earlier_record_slip(unmet: EarlierRecord, arguments: &Arguments) -> Option<Sl
             ),
             format!(
                 "leave the record {record} in place and run no bind and no release on this \
-                 refusal; where the read of the record and its devices that RB-bind-volume gives \
-                 shows each device on vfio-pci, the bind of this boot stands and nothing is due; \
+                 refusal; the bind of this boot stands, and nothing is due, only where no bind of \
+                 this boot over this directory was killed, ended with no line of its own, or \
+                 printed Unrestored or mappings failed, and the read of the record and its \
+                 devices that RB-bind-volume gives shows each device on vfio-pci; \
                  otherwise escalate with this output to the owner of the host's bindings"
             ),
         ),
@@ -1041,13 +1043,15 @@ fn earlier_record_slip(unmet: EarlierRecord, arguments: &Arguments) -> Option<Sl
             format!(
                 "the record {record} is of an earlier boot and names other devices than this \
                  command: another volume or kind, another serial than the one this bind looks up, \
-                 which is the --serial or, with none, the volume ID's vol form, another ENI, or a \
+                 which is the --serial or, with none, the volume ID's vol form, a controller \
+                 whose serial comes from the other of those two sources, another ENI, or a \
                  volume or an ENI that only one of the two names"
             ),
             format!(
                 "where this command gave another --volume, --kind, --serial or --eni than the \
-                 binding of this directory by mistake, or left that binding's --serial out, give \
-                 that binding's; otherwise escalate \
+                 binding of this directory by mistake, left that binding's --serial out, or gave \
+                 a --serial where that binding gave none, give that binding's options and no \
+                 --serial it did not give; otherwise escalate \
                  with this output to the owner of the host's bindings, and leave the record \
                  {record} in place"
             ),
@@ -1904,14 +1908,16 @@ mod tests {
     fn unit_settings(unit: &str) -> Result<Vec<(&str, &str, &str)>, String> {
         let mut section = None;
         let mut settings = Vec::new();
-        for line in unit.lines() {
+        for line in unit.lines().map(str::trim_start) {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
             let header = line.strip_prefix('[').and_then(|l| l.strip_suffix(']'));
             match (header, section, line.split_once('=')) {
                 (Some(name), ..) => section = Some(name),
-                (None, Some(section), Some((key, value))) => settings.push((section, key, value)),
+                (None, Some(section), Some((key, value))) => {
+                    settings.push((section, key.trim_end(), value));
+                }
                 _ => return Err(format!("the line {line:?} is no section and no setting")),
             }
         }
@@ -2208,6 +2214,15 @@ mod tests {
                 return Err(format!("{key}=0 sets no bound"));
             }
         }
+        match unit_setting(unit, "Service", "SendSIGKILL") {
+            Ok("yes") => {}
+            Err(absent) if absent == "the unit holds no SendSIGKILL" => {}
+            kill => {
+                return Err(format!(
+                    "SendSIGKILL reads {kill:?}, and a run ends by that kill"
+                ));
+            }
+        }
         seconds(unit, "Service", "RestartSec")?;
         seconds(unit, "Unit", "StartLimitBurst")
     }
@@ -2218,7 +2233,20 @@ mod tests {
         assert_eq!(unit_setting(UNIT, "Service", "Restart"), Ok("on-failure"));
         assert_eq!(
             unit_setting(UNIT, "Service", "RestartPreventExitStatus"),
-            Ok("2")
+            Ok("2 126")
+        );
+        let twice = UNIT.replace(
+            "RestartSec=60\n",
+            "RestartSec=60\n RestartPreventExitStatus = 1\n",
+        );
+        assert_ne!(twice, UNIT);
+        assert_eq!(
+            unit_setting(&twice, "Service", "RestartPreventExitStatus"),
+            Err("the unit holds RestartPreventExitStatus twice".to_owned())
+        );
+        assert_eq!(
+            unit_setting(UNIT, "Service", "SuccessExitStatus"),
+            Err("the unit holds no SuccessExitStatus".to_owned())
         );
         let ending = UNIT.replace(
             "StartLimitIntervalSec=infinity",
@@ -2231,6 +2259,9 @@ mod tests {
             .replace("RestartSec=60\n", "RestartSec=60\nStartLimitBurst=4\n");
         assert_ne!(moved, UNIT);
         assert!(bounded_starts(&moved).is_err());
+        let unkilled = UNIT.replace("TimeoutStopSec=90\n", "TimeoutStopSec=90\nSendSIGKILL=no\n");
+        assert_ne!(unkilled, UNIT);
+        assert!(bounded_starts(&unkilled).is_err());
         for bound in ["TimeoutStartSec=1800", "TimeoutStopSec=90"] {
             let (name, _) = bound.split_once('=').unwrap();
             for unbounded in ["infinity", "0"] {
@@ -2276,7 +2307,14 @@ mod tests {
                 "the record /run/kb/mappings holds the boot ID that /proc/sys/kernel/random/boot_id reads",
                 "--earlier-boot binds only over the record of an earlier boot of this instance",
             ],
-            &[kept, "run no bind and no release on this refusal"],
+            &[
+                kept,
+                "run no bind and no release on this refusal",
+                "the bind of this boot stands, and nothing is due, only where no bind of this boot \
+                 over this directory was killed, ended with no line of its own, or printed \
+                 Unrestored or mappings failed, and the read of the record and its devices that \
+                 RB-bind-volume gives shows each device on vfio-pci; otherwise escalate",
+            ],
         );
         let devices = BindError::EarlierRecord(EarlierRecord::Devices);
         assert_slip(
@@ -2284,9 +2322,27 @@ mod tests {
             "kestrike-bind: EarlierRecord(Devices)",
             &[
                 "the record /run/kb/mappings is of an earlier boot and names other devices than this command",
+                "another serial than the one this bind looks up, which is the --serial or, with \
+                 none, the volume ID's vol form, a controller whose serial comes from the other \
+                 of those two sources, another ENI",
             ],
-            &[kept, "escalate with this output"],
+            &[
+                kept,
+                "escalate with this output",
+                "left that binding's --serial out, or gave a --serial where that binding gave none, \
+                 give that binding's options and no --serial it did not give",
+            ],
         );
+        let help = words(HELP);
+        for stated in [
+            "with the serial the bind looks up, which is the `--serial` or, where the command \
+             gives none, the volume ID's `vol` form",
+            "The recorded controller takes its serial from the command's source as well: a record \
+             of a controller whose serial is stated admits a command with `--serial` alone, and \
+             a record of one that reports the volume ID a command with none",
+        ] {
+            assert!(help.contains(stated), "the help lacks: {stated}");
+        }
     }
 
     #[test]

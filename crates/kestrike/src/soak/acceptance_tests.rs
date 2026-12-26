@@ -538,7 +538,7 @@ fn the_st1_step_prints_every_supply_accepted_with_the_volume_s_label_then_stops(
         "the_st1_step_prints_every_supply_accepted_with_the_volume_s_label_then_stops",
         || {
             const ST1_DEVICE: &str = "kind=hdd serial=vol0123456789abcdef0";
-            let (out, ran, _) = printing(3, Live::Recorded, "0000:5c:1c.6");
+            let (out, ran, at_flush) = printing(3, Live::Recorded, "0000:5c:1c.6");
             let reach = format!(
                 "Mechanism::SingleReach extended_host_id=false reservations=false share_fits=true shared_namespace=false {FACTS}"
             );
@@ -565,8 +565,7 @@ fn the_st1_step_prints_every_supply_accepted_with_the_volume_s_label_then_stops(
                 Some([0; 16]),
                 "the step connects with no host identifier"
             );
-            assert!(!ran.calls.contains(&Call::GetFeature), "{:?}", ran.calls);
-            assert!(ran.calls.contains(&Call::AllocQpair), "{:?}", ran.calls);
+            stopped_after_the_flush(&at_flush, &ran);
             assert!(!ran.commanded, "{:?}", ran.calls);
             assert_eq!(ran.maps, 0, "the registration is never mapped");
             assert_eq!(ran.state.0, ran.state.1, "no soak store and no receipt");
@@ -582,7 +581,7 @@ fn an_accepted_single_reach_step_prints_s3_single_reach_with_its_five_facts_then
     child(
         "an_accepted_single_reach_step_prints_s3_single_reach_with_its_five_facts_then_stops",
         || {
-            let (out, ran, _) = printing(1, Live::Recorded, "0000:5c:1b.4");
+            let (out, ran, at_flush) = printing(1, Live::Recorded, "0000:5c:1b.4");
             let reach = format!(
                 "Mechanism::SingleReach extended_host_id=false reservations=false share_fits=true shared_namespace=false {FACTS}"
             );
@@ -612,8 +611,7 @@ fn an_accepted_single_reach_step_prints_s3_single_reach_with_its_five_facts_then
                 Some([0; 16]),
                 "the step connects with no host identifier"
             );
-            assert!(!ran.calls.contains(&Call::GetFeature), "{:?}", ran.calls);
-            assert!(ran.calls.contains(&Call::AllocQpair), "{:?}", ran.calls);
+            stopped_after_the_flush(&at_flush, &ran);
             assert!(!ran.commanded, "{:?}", ran.calls);
             assert_eq!(ran.maps, 0, "the registration is never mapped");
             assert_eq!(ran.state.0, ran.state.1, "no soak store and no receipt");

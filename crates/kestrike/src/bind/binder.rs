@@ -44,7 +44,7 @@ use super::eni::{
 use super::group::GroupError;
 use super::held_directory::{HeldDirectory, entry_of, link_target, opened_path, parent_of};
 use super::host::{Host, Kernel, batch, rereads_name_after_number, serial_of, volume_id_of};
-use super::identity::{Controller, IdentityError, LINKS_FOLLOWED, Mounts};
+use super::identity::{Controller, IdentityError, IdentityRow, LINKS_FOLLOWED, Mounts, SerialRule};
 use super::kind::DeviceRequest;
 use super::listing;
 use super::local_fs;
@@ -1373,7 +1373,7 @@ impl<K: Kernel> Binder<K> {
             Err(MappingsError::Boot) => {}
             Err(error) => return Err(BindError::Mappings(error)),
         }
-        if !names(&record, request) {
+        if !names(&record, request, &self.host.identity_rows()) {
             return Err(BindError::EarlierRecord(EarlierRecord::Devices));
         }
         if !(formed_boot_id(&record.boot) && formed_boot_id(&boot)) {
@@ -2494,14 +2494,22 @@ fn inputs<'w>(commands: impl IntoIterator<Item = Vec<&'w str>>) -> Option<Vec<St
     processes.into_iter().map(batch).collect()
 }
 
-fn names(record: &Mappings, request: &BindRequest<'_>) -> bool {
+fn names(record: &Mappings, request: &BindRequest<'_>, rows: &[IdentityRow]) -> bool {
     let volume = match (&record.nvme, request.device) {
         (None, None) => true,
         (Some(nvme), Some(device)) => {
             let looked_up = (device.serial.map(str::to_owned)).or_else(|| serial_of(device.volume));
+            let source = match device.serial {
+                Some(_) => SerialRule::Stated,
+                None => SerialRule::VolumeId,
+            };
+            let recorded = (rows.iter())
+                .find(|row| row.kind == nvme.kind && row.identity.pci == nvme.pci)
+                .map(|row| row.serial);
             volume_id_of(device.volume).as_deref() == Some(nvme.volume.as_str())
                 && device.kind == nvme.kind
                 && looked_up.as_deref() == Some(nvme.serial.as_str())
+                && recorded == Some(source)
         }
         _ => false,
     };
