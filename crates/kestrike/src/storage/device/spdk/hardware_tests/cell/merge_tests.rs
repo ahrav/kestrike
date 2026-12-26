@@ -2616,6 +2616,10 @@ fn a_third_unit_of_an_earlier_unit_s_device_or_owner_cpu_is_refused_and_three_un
 
 fn recast(pair: &mut Pair, at: usize, key: &str, value: Value) {
     let (dir, record) = pair.unit(at);
+    recast_in(dir, record, key, value);
+}
+
+fn recast_in(dir: &Path, record: &mut Value, key: &str, value: Value) {
     record[key] = value;
     let mut base = inputs(dir).base();
     base.run = record["run"].as_str().unwrap().to_owned();
@@ -3887,23 +3891,58 @@ fn two_spellings_of_one_volume_id_are_one_device_under_a_volume_kind_and_two_und
     let again = refused(&pair, None);
     assert_eq!(again, refusal, "a merge over its own mixed-kind refusal");
     drop(pair);
-    let (mut pair, third) = (Pair::golden(), Scratch::new());
-    recast(&mut pair, 0, "kind", super::binding::KIND.into());
-    planted(&third, SAMPLES, "vol-0b", 4);
-    let units = [pair.units[0].path(), pair.units[1].path(), third.path()];
-    let other_kind = unit_named(&pair, 1, "differs from unit 1 in kind");
-    for merge in ["first", "second"] {
-        state::publish(&pair.run.anchored(), CELL_SAMPLES, b"stale\n").unwrap();
-        let (exit, record) = merging(pair.run.path(), &units, None);
-        let read_back = (exit, &record["refusal"]);
-        assert_eq!(
-            read_back,
-            (1, &other_kind.as_str().into()),
-            "{merge}: {record}"
-        );
-        assert_eq!(read(pair.run.path(), CELL_SAMPLES), None, "{merge}");
+    let ebs = super::binding::KIND;
+    type Unit<'u> = (&'u str, &'u str, u64);
+    let orders: [(&[Unit<'_>], &str); 3] = [
+        (
+            &[
+                (ebs, "vol0a", 0),
+                ("made", "vol0b", 0),
+                ("made", "vol-0b", 0),
+            ],
+            "units 2 and 3 hold one device",
+        ),
+        (
+            &[
+                ("made", "vol0a", 0),
+                ("made", "vol-0a", 0),
+                (ebs, "vol-0a", 0),
+            ],
+            "units 1 and 2 hold one device",
+        ),
+        (
+            &[
+                (ebs, "vol0a", 0),
+                (ebs, "vol0b", 1),
+                ("made", "vol0c", 0),
+                ("made", "vol-0c", 0),
+            ],
+            "units 3 and 4 hold one device",
+        ),
+    ];
+    for (order, refusal) in orders {
+        let _quiet = super::binding::spawn_quiet();
+        let run = private_scratch();
+        let units: Vec<Scratch> = (order.iter().zip((0..).step_by(2)))
+            .map(|(&(kind, serial, reseeded), owner)| {
+                let unit = Scratch::new();
+                let mut record = planted(&unit, SAMPLES, serial, owner);
+                let seed = record["seed"].as_u64().unwrap() + reseeded;
+                recast_in(&unit.anchored(), &mut record, "kind", kind.into());
+                recast_in(&unit.anchored(), &mut record, "seed", seed.into());
+                unit
+            })
+            .collect();
+        let units: Vec<&Path> = units.iter().map(Scratch::path).collect();
+        let merges = ["first", "second"].map(|_| {
+            state::publish(&run.anchored(), CELL_SAMPLES, b"stale\n").unwrap();
+            let (exit, record) = merging(run.path(), &units, None);
+            let left = read(run.path(), CELL_SAMPLES);
+            (exit, record["refusal"].clone(), left)
+        });
+        let expected = (1, Value::from(refusal), None);
+        assert_eq!(merges, [expected.clone(), expected], "{order:?}");
     }
-    drop(pair);
     let serials = [
         ("vol-0a", "vol0a"),
         ("vol-0a", "vol-0a"),

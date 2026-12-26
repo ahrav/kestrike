@@ -108,11 +108,10 @@ writes at the step its units and phases name: beside phases, failure notes alone
 cell-record: with a kind, standard output: with a kind, or cell-samples: or cell-record: its removal failed:
 with a kind, or cell-record: its rewrite failed: with a kind, joined by '; ', where a kind is a name of letters
 and digits that opens with a capital, as an io::ErrorKind is named; beside units and no phase, the refusal of
-the one-device and owner CPU rule over the listed units under the record's kind or with the units after unit 1
-read as volumes, since the merge reads a pair of units as volumes where either unit is of a volume kind; where
-that rule under the record's kind refuses them and passes them with the units after unit 1 read as no volumes,
-a refusal of a unit after unit 1 at a compared key up to kind; where that rule under the record's kind passes
-them, a refusal of a later check that names a listed unit's state where it names a unit (a compared key,
+the one-device and owner CPU rule over the listed units read under the record's kind or read as volumes, since
+the merge reads every unit as a volume where any listed unit is of a volume kind; where that rule under the
+record's kind passes them, a refusal of a later check that names a listed unit's state where it names a unit
+(a compared key,
 bytes, hugepages, a load, the step rule, the merged file's limit or a sum past 64 bits; a load and a step refusal
 are read by their opening alone, since their figures stand in no such record), either one followed by such
 notes; and beside no unit, any text that is not empty; and whose exit is 0 where units lists a unit, with no
@@ -175,7 +174,7 @@ cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha2
 or whose identities differ in bytes;
 units whose loads differ in rows or in filled bytes, which one seed and one workload make alike; two
 units of one
-device (a namespace in common, or a serial in common: the same text, or, where either of the two units is of the
+device (a namespace in common, or a serial in common: the same text, or, where any unit of the run is of the
 kind ebs or hdd, a volume ID read alike with and without its -) or of one owner CPU
 (cpus.owner), which it refuses behind every unit's record and identity and ahead of every samples file's read,
 with a record that lists the units; hugepages set in one unit and not
@@ -941,14 +940,13 @@ impl Merged {
         admitted_header(run, &header, class, commit) && digests && arenas
     }
 
-    fn devices(&self, later: Option<bool>) -> Vec<Device<'_>> {
-        let first = volume_kind(self.kind.as_deref());
-        (self.units.iter().enumerate())
-            .map(|(k, Keyed(unit))| Device {
-                volume: match k {
-                    0 => first,
-                    _ => later.unwrap_or(first),
-                },
+    fn volumes(&self) -> bool {
+        volume_kind(self.kind.as_deref())
+    }
+
+    fn devices(&self) -> Vec<Device<'_>> {
+        (self.units.iter())
+            .map(|Keyed(unit)| Device {
                 serial: &unit.serial,
                 namespace: &unit.namespace,
                 owner: unit.cpus.0.owner,
@@ -960,7 +958,7 @@ impl Merged {
         let units = || self.units.iter().map(|Keyed(unit)| unit);
         let shaped = units().all(|unit| unit.shape_sha256.is_some() == self.shape.is_some());
         let pages: Vec<_> = units().map(MergedUnit::pages).collect();
-        distinct(&self.devices(None)).is_ok() && shaped && paged(&pages).is_ok()
+        distinct(&self.devices(), self.volumes()).is_ok() && shaped && paged(&pages).is_ok()
     }
 
     fn caused(&self, refusal: &str) -> bool {
@@ -976,29 +974,13 @@ impl Merged {
         if !self.phases.is_empty() {
             return noted(cause);
         }
-        let reading = |later| distinct(&self.devices(later)).err();
-        if [None, Some(true)]
-            .map(reading)
-            .iter()
+        let reading = |volumes| distinct(&self.devices(), volumes).err();
+        let [stated, volumes] = [self.volumes(), true].map(reading);
+        let shared = [&stated, &volumes]
+            .into_iter()
             .flatten()
-            .any(|why| why == cause)
-        {
-            return true;
-        }
-        match (reading(None), reading(Some(false))) {
-            (None, _) => self.later(cause),
-            (Some(_), None) => self.kinded(cause),
-            (Some(_), Some(_)) => false,
-        }
-    }
-
-    fn kinded(&self, cause: &str) -> bool {
-        let kind = COMPARED.iter().position(|&key| key == "kind");
-        let keys = &COMPARED[..kind.map_or(0, |at| at + 1)];
-        (self.units.iter().enumerate().skip(1)).any(|(k, Keyed(unit))| {
-            let dir = Path::new(&unit.state);
-            (keys.iter()).any(|key| named(k, dir)(unlike(key)) == cause)
-        })
+            .any(|why| why == cause);
+        shared || (stated.is_none() && self.later(cause))
     }
 
     fn later(&self, cause: &str) -> bool {
@@ -1450,7 +1432,8 @@ pub(crate) fn read_units(
     built: &str,
 ) -> Result<(Vec<OwnerLock>, Vec<Unit>), Refusal> {
     let (locks, heads) = headed(given, limit, built).map_err(unlisted)?;
-    if let Err(why) = distinct(&devices(&heads)) {
+    let volume = |head: &Head| volume_kind(head.listed.record["kind"].as_str());
+    if let Err(why) = distinct(&devices(&heads), heads.iter().any(volume)) {
         let listed = heads.into_iter().map(|head| head.listed);
         return Err((why, listed.collect()));
     }
@@ -1508,15 +1491,14 @@ fn headed(given: &Given, limit: u64, built: &str) -> Result<Heads, String> {
     Ok((locks, heads))
 }
 
-fn distinct(units: &[Device<'_>]) -> Result<(), String> {
+fn distinct(units: &[Device<'_>], volumes: bool) -> Result<(), String> {
     let normal: Vec<String> = units
         .iter()
         .map(|unit| serial_normal(unit.serial))
         .collect();
     for (k, unit) in units.iter().enumerate() {
         for (j, other) in units.iter().enumerate().take(k) {
-            let volume = unit.volume || other.volume;
-            let serial = unit.serial == other.serial || (volume && normal[j] == normal[k]);
+            let serial = unit.serial == other.serial || (volumes && normal[j] == normal[k]);
             let (j, k) = (j + 1, k + 1);
             if serial || unit.namespace == other.namespace {
                 return Err(format!("units {j} and {k} hold one device"));
@@ -1533,7 +1515,6 @@ fn distinct(units: &[Device<'_>]) -> Result<(), String> {
 }
 
 struct Device<'d> {
-    volume: bool,
     serial: &'d str,
     namespace: &'d str,
     owner: u64,
@@ -1546,7 +1527,6 @@ fn volume_kind(kind: Option<&str>) -> bool {
 fn devices(heads: &[Head]) -> Vec<Device<'_>> {
     (heads.iter())
         .map(|head| Device {
-            volume: volume_kind(head.listed.record["kind"].as_str()),
             serial: &head.listed.serial,
             namespace: &head.listed.namespace,
             owner: head.figures.owner,
