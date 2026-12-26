@@ -3,13 +3,15 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::rc::Rc;
+use std::sync::LazyLock;
 use std::sync::atomic::Ordering;
 
-use super::capture_tests::{CaptureDuties, policy_every, published, shard_record};
+use super::capture_tests::{CaptureDuties, owe_each_slot, policy_every, published, shard_record};
 use super::step_tests::{Choices, Held, KEYS, STEP_US, fill, tick_fills, warm_objects, wide};
 use super::tests::{Filling, TEST_VIEW_US as VIEW_US, periods, records_for};
 use super::{Duties, Linked};
 use crate::failover::records::{FIRST_SLOT_UNIT, ShardRecord};
+use crate::failover::report::alarm_tests::entry_rows;
 use crate::failover::report::{RecoveryStatus, VolumeEntry};
 use crate::host::incarnation::settle;
 use crate::host::lane::Lane;
@@ -503,6 +505,9 @@ fn live<'w>(
         },
         |owner, now| {
             let exit = duties.turn(owner, now);
+            if plan.period_us != super::step_tests::NEVER {
+                owe_each_slot(&mut duties);
+            }
             tick_fills(storage, now);
             if let Some(status) = link.status.take() {
                 entries.extend(status.entry);
@@ -725,36 +730,8 @@ fn tally(ran: &Ran, held: &Held, ever: &BTreeSet<(u8, Vec<u8>)>) -> Tally {
     tally
 }
 
-const ENTRY_ROWS: [&str; 28] = [
-    "store-regression",
-    "store-instance-change",
-    "retirement-requested",
-    "hold-recorded-holder",
-    "hold-no-holder",
-    "hold-device",
-    "hold-store",
-    "unknown-recovery-write",
-    "suffix-only",
-    "load-refused",
-    "load-refused-clock",
-    "enumeration-foreign",
-    "registrant-foreign",
-    "retention-damage",
-    "read-defect",
-    "chain-at-cap",
-    "handoff-due",
-    "exit-restarting",
-    "exit-stuck",
-    "coverage-saturated",
-    "first-hit-slow",
-    "recovery-stuck",
-    "mutation-backlog-full",
-    "suffix-backlog-full",
-    "publication-stuck",
-    "enumeration-unlisted",
-    "registrant-ended",
-    "withdrawn-unverified",
-];
+/// `ENTRY_ROWS` holds the IDs of entry-scoped catalog rows whose windows count reports.
+pub(super) static ENTRY_ROWS: LazyLock<Vec<String>> = LazyLock::new(|| entry_rows().0);
 
 fn firing(entries: &[VolumeEntry]) -> Vec<(&'static str, usize)> {
     use crate::failover::report::alarm_tests::fired_on_entries;
@@ -764,8 +741,8 @@ fn firing(entries: &[VolumeEntry]) -> Vec<(&'static str, usize)> {
             let fired = std::panic::catch_unwind(|| fired_on_entries(id, entries));
             match fired {
                 Ok(0) => None,
-                Ok(count) => Some((*id, count)),
-                Err(_) => Some((*id, usize::MAX)),
+                Ok(count) => Some((id.as_str(), count)),
+                Err(_) => Some((id.as_str(), usize::MAX)),
             }
         })
         .collect()
@@ -1497,6 +1474,20 @@ fn bytes_changed_at_rest_are_read_twice_and_one_changed_block_or_data_unit_still
         }
         assert_eq!(loads, [20, 5 * dropped.len() as u64, 0]);
     }
+}
+
+#[test]
+fn the_fault_sweeps_judge_an_entry_at_nine_tenths_of_its_largest_coverage_page() {
+    use crate::failover::report::alarm_tests::controls;
+    use crate::failover::report::{Coverage, Gauge};
+    let entry = VolumeEntry {
+        coverage: Coverage {
+            saturated: Gauge::known(0, 8),
+            largest: Gauge::known(9, 10),
+        },
+        ..controls::owner()
+    };
+    assert_eq!(firing(&[entry]), [("coverage-page-near-cap", 1)]);
 }
 
 #[path = "duties_read_span_tests.rs"]
