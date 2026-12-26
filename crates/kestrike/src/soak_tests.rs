@@ -1990,8 +1990,8 @@ fn a_volume_whose_roots_record_another_layout_names_the_root_slot_wipe() {
         "the act names its cause: {stale}"
     );
     assert!(
-        stale.contains("Do not repeat the run under this store")
-            && stale.contains("the volume then holds the sessions of two stores"),
+        stale.contains("A further run under this store is no remedy")
+            && stale.contains("is refused at every run, whatever its session count"),
         "the act names what a repeat does: {stale}"
     );
     assert!(
