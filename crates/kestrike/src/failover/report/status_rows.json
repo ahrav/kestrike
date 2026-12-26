@@ -30,6 +30,12 @@
     "first_act": "RB-correlated-hold step 1: list the zone's impaired and lost volumes"
   },
   {
+    "id": "replacement-issued",
+    "earlier_ticks": null,
+    "names": "no shard: the count is the zone's, and naming the counted shards takes each shard's receipt from the store",
+    "first_act": "decision table of RB-route-recovery: record the count with the document's tick, then read each shard's receipt twice, `create_settle_us` apart"
+  },
+  {
     "id": "replacement-exhausted",
     "earlier_ticks": null,
     "names": "`.shards[] | select(.blocker == \"ReplacementExhausted\") | .shard`",
