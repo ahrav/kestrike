@@ -776,8 +776,6 @@ fn a_bare_file_name_syncs_the_current_directory() {
     });
 }
 
-/// After name validation, a record write attempts to unlink `<name>.tmp` before creating its staging file there.
-/// A write to `backup` can therefore unlink a record named `backup.tmp`, or `backup.TMP` in a case-folding directory.
 /// Each writer refuses a name ending in the suffix, in any ASCII case, with `InvalidInput` ahead of its first step.
 #[test]
 fn a_record_name_ending_in_the_staging_suffix_is_refused_ahead_of_every_step() {
@@ -1088,8 +1086,6 @@ fn a_name_that_is_no_utf8_is_matched_by_its_bytes() {
 }
 
 /// Reserving `.tmp` in every ASCII case keeps record names distinct from staging names.
-/// Writing `backup` attempts to unlink `backup.tmp` even when the directory is empty.
-/// Reserving staging names protects published records from another write's staging unlink.
 #[test]
 fn serial_writes_of_a_staging_name_and_of_its_record_leave_every_published_record_standing() {
     use super::held_directory::HeldDirectory;

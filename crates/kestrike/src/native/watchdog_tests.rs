@@ -659,9 +659,6 @@ fn a_disarm_reads_a_deadline_reached_since_the_last_due_check_and_contains_once(
     }
 }
 
-/// The production timer: a short deadline expires and contains within the
-/// bound. Dropping `watchdog` before its 600-second deadline joins the
-/// worker in less than `BOUND`.
 #[test]
 fn the_monotonic_timer_expires_a_short_deadline_and_a_drop_ends_a_long_one_within_bounds() {
     let observer = Observer::new(None);
