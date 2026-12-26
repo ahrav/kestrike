@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 58 |
+| Revision | 59 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -535,7 +535,7 @@
   target reads lost or its attach of the active volume ended, where the record names another standby than the
   target or none, where the target's live attach holds no enrolled pair, and where another host's census entry
   displaces a target that reads live again (`held` in `failover/zone_loop/deploy.rs`). A report that lacks that
-  entry, or that the loop could not read, keeps the hold until the gate halts `progress-unverified`. The lifted hold is no designation. Behind a lost or ended target the loop
+  entry, or that the loop could not read, keeps the hold until the gate halts `progress-unverified`. So does a report that holds, in that entry's place, the diagnostic entry of a held restart, which can stand at that `(g, E)` and names no exit (`VolumeEntry::held_restart`, `VolumeEntry::held_unsent` and `VolumeEntry::held_lineage`; `idle` in `failover/zone_loop/deploy.rs`). The lifted hold is no designation. Behind a lost or ended target the loop
   reserves another host where one qualifies, and the shard has another standby, while the action waits for its
   `Abandon`, once a shard-record read at step 2's `(owner, g, E)` names it; until that read the shard has none.
   Behind a live target with no enrolled pair the loop keeps that target the one candidate while no other host
