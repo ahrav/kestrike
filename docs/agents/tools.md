@@ -714,8 +714,9 @@ registry and to each other. A family's recording holds the fields, argv and inpu
 it records. The family `starting`, which `crates/kestrike-tools/tests/quint_starts/born_in_rust.json`
 lists, has no recording: `crates/kestrike-tools/src/quint_check/starting_tests.rs` and
 `crates/kestrike-tools/tests/quint_starting_cli.rs` hold its cases. A case of `added_cases.json` stands
-in no recording either, and its family's test file holds it. The family CLI tests replay recorded outputs and refusals. The loss writer's recording test
-in `crates/kestrike-tools/src/fixtures/loss_tests.rs` checks the frozen writer blob ID and the row
+in no recording either, and its family's test file holds it. The family CLI tests replay recorded
+outputs and refusals. The loss writer's recording test in
+`crates/kestrike-tools/src/fixtures/loss_tests.rs` checks the frozen writer blob ID and the row
 counts.
 
 `crates/kestrike-tools/src/quint_check/added_cases.json` lists each case that the Rust runner
