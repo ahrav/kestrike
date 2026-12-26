@@ -1321,8 +1321,8 @@ impl BoundClaim {
 /// # Errors
 ///
 /// In this order: `Authority` with the admission's refusal; `Authority(AdmissionError::Binding)` for an admitted
-/// entry that differs from `expected`; `ReservationLimits` for an unlimited caller over a kind whose ownership
-/// mechanism is NVMe reservations.
+/// entry that differs from `expected`; the refusal of [`served`]; `ReservationLimits` for an unlimited caller over
+/// a kind whose ownership mechanism is NVMe reservations.
 pub(super) fn fresh_authority(
     host: &Host,
     lock: &OwnerLock,
@@ -1337,6 +1337,7 @@ pub(super) fn fresh_authority(
         return Err(SpdkAttachError::Authority(AdmissionError::Binding));
     }
     let mapped = authority.mapped();
+    served(mapped)?;
     if !limited && reserves(mapped.kind, mapped.pci) {
         return Err(SpdkAttachError::ReservationLimits);
     }
@@ -1351,7 +1352,7 @@ pub(super) fn fresh_authority(
 ///
 /// In this order: `Mappings` for an unreadable mappings file; `Authority` with the admission's refusal;
 /// `Authority(AdmissionError::Binding)` for an admitted entry that differs from `single`'s, then the refusals of
-/// [`single_entry`].
+/// [`single_entry`]; with no `single`, the refusal of [`served`].
 pub(super) fn restart_authority(
     host: &Host,
     lock: &OwnerLock,
@@ -1367,6 +1368,8 @@ pub(super) fn restart_authority(
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
         single_entry(built, reach)?;
+    } else {
+        served(authority.mapped())?;
     }
     Ok(authority)
 }
@@ -1377,11 +1380,25 @@ pub(super) fn single_entry(
 ) -> Result<(), SpdkAttachError> {
     let single = reach != crate::failover::records::Reach::Shared
         && crate::bind::identity_reach(mapped.kind, mapped.pci) == reach
-        && crate::storage::device::attaches_kind(mapped.kind, mapped.pci);
+        && crate::storage::device::serves_kind(mapped.kind, mapped.pci);
     if !single {
         return Err(SpdkAttachError::Authority(AdmissionError::Binding));
     }
     recorded_namespace(mapped).map_err(SpdkAttachError::Identity)
+}
+
+/// # Errors
+///
+/// `Authority(AdmissionError::Unattached)` for a single-reach `mapped` entry that
+/// [`serves_kind`](crate::storage::device::serves_kind) refuses.
+fn served(mapped: &NvmeBinding) -> Result<(), SpdkAttachError> {
+    let shared = crate::bind::identity_reach(mapped.kind, mapped.pci)
+        == crate::failover::records::Reach::Shared;
+    if shared || crate::storage::device::serves_kind(mapped.kind, mapped.pci) {
+        Ok(())
+    } else {
+        Err(SpdkAttachError::Authority(AdmissionError::Unattached))
+    }
 }
 
 #[cfg(test)]
@@ -1717,6 +1734,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 capacity: expected.capacity,
             },
             identify,
+            kind,
             block_write: BlockWrite::Atomic,
             read_share: ReadShare::Kept,
         };
@@ -1902,6 +1920,7 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
                     command: limits.transfer,
                 },
             ),
+            kind: crate::bind::DeviceKind::Ebs,
             block_write: BlockWrite::Atomic,
             read_share: ReadShare::Kept,
         };
