@@ -388,6 +388,47 @@ fn a_wide_shard_s_row_and_exposure_clock_stand_from_its_first_wide_survey_and_ta
 }
 
 #[test]
+fn a_wide_shard_whose_named_standby_falls_silent_reads_standby_silent_as_a_narrow_one_does() {
+    let rows = [NARROW_END, NARROW_END + 1].map(|end| {
+        let mut fixture = waiting_zone(1);
+        designate_all(&mut fixture);
+        silent_tick(&mut fixture, &[], NAMED);
+        chain_of(&fixture.store, end);
+        let stored = {
+            let held = fixture.store.0.borrow();
+            held.current(&Key::Shard(id(1))).unwrap().value.clone()
+        };
+        let version = u16::from_be_bytes([stored[4], stored[5]]);
+        let standby = ShardRecord::decode(&stored).unwrap().standby.unwrap();
+        fixture.stopped.insert((standby.get(), 1));
+        let read: Vec<_> = (1..=40)
+            .map(|at| {
+                let tick = silent_tick(&mut fixture, &[], NAMED + at * 10 * S);
+                let rows = &tick.survey.status().shards;
+                let row = rows.iter().find(|row| row.shard == id(1)).unwrap();
+                let counted = tick.part.blockers[Blocker::StandbySilent.position()];
+                (row.state, row.blocker, counted)
+            })
+            .collect();
+        (version, read)
+    });
+    let [(narrow, over_narrow), (wide, over_wide)] = rows;
+    assert_eq!((narrow, wide), (3, 6), "premise: the stored formats");
+    assert_eq!(
+        over_wide, over_narrow,
+        "the row and the count over the wide record are the narrow record's at each tick"
+    );
+    let silent = over_wide
+        .iter()
+        .filter(|(_, blocker, counted)| (*blocker, *counted) == (Some(Blocker::StandbySilent), 1))
+        .count();
+    assert!(
+        silent > 0,
+        "the wide shard's row carries the blocker past the silent bound: {over_wide:?}"
+    );
+}
+
+#[test]
 fn a_wide_shard_whose_standby_lists_the_role_from_no_waiting_process_reads_protected_inside_the_silent_bound_alone()
  {
     let _narrow = crate::storage::store_tests::narrow_writer();

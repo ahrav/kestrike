@@ -2300,7 +2300,7 @@ fn overwrite(store: &Shared, bytes: Vec<u8>) {
 
 #[test]
 fn an_unknown_successor_write_over_a_format_7_predecessor_settles_by_its_reread() {
-    let _narrow = crate::storage::store_tests::narrow_writer();
+    let narrow = crate::storage::store_tests::narrow_writer();
     let next = successor("vol-0c");
     let requests = |store: &Shared| store.0.borrow().requests(&Key::Shard(shard()));
 
@@ -2376,5 +2376,26 @@ fn an_unknown_successor_write_over_a_format_7_predecessor_settles_by_its_reread(
     assert!(
         matches!(rerun, Err(ReconcileError::Store(StoreError::Codec(_)))),
         "the rerun's own read names the record it cannot decode: {rerun:?}"
+    );
+
+    drop(narrow);
+    let (store, wide, held) = unknown_over_wide(Arm::Hold);
+    assert_eq!(
+        held,
+        Err(ReconcileError::Retry),
+        "this build writes the read record back in its format 7"
+    );
+    assert_eq!(commits(&store), before + 1, "the write-back");
+    assert_eq!(stored(&store).1, wide);
+    let bytes = store.0.borrow().current(&Key::Shard(shard())).cloned();
+    assert_eq!(
+        bytes.unwrap().value[4..6],
+        [0, 7],
+        "the write-back's format"
+    );
+    assert_eq!(
+        store.release(),
+        [Outcome::NotCommitted(Refusal::Condition)],
+        "the held successor write loses its condition behind the write-back"
     );
 }

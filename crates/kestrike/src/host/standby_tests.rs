@@ -3577,10 +3577,16 @@ fn a_takeover_that_unwinds_leaves_its_attempt_running() {
 
 #[test]
 fn a_waiting_host_enrolls_and_publishes_standby_only_under_a_record_version_its_build_writes() {
-    let _narrow = crate::storage::store_tests::narrow_writer();
     use crate::failover::report::RecordedRole::{Standby as Listed, Unrecorded};
-    use crate::storage::store_tests::ending_at;
-    for (named, version) in [(false, 5), (true, 6)] {
+    use crate::storage::store_tests::{ending_at, narrow_writer};
+    let rows = [
+        (false, 5, true),
+        (true, 6, true),
+        (false, 5, false),
+        (true, 6, false),
+    ];
+    for (named, version, planted) in rows {
+        let _narrow = planted.then(narrow_writer);
         let store = store(shard_record(), with_c());
         fence_page_zero(&store);
         record_d(&store);
@@ -3617,6 +3623,20 @@ fn a_waiting_host_enrolls_and_publishes_standby_only_under_a_record_version_its_
         let roles: Vec<_> = (published.iter())
             .map(|status| status.entry.and_then(|entry| entry.role).unwrap())
             .collect();
+        if !planted {
+            assert_eq!(
+                roles,
+                [Unrecorded, Listed, Listed, Listed, Listed, Listed],
+                "format {version}: this build's roles of periods 1 to 6"
+            );
+            assert_eq!(stood.persists.len(), 1, "format {version}");
+            assert!(
+                stood.period(1).contains(&(true, Key::Volume(volume_id()))),
+                "format {version}: the enrollment follows the first role read of the wide record"
+            );
+            assert!(commands(&registry).is_empty(), "format {version}");
+            continue;
+        }
         assert_eq!(
             roles,
             [
