@@ -7927,3 +7927,291 @@ fn the_header_digest_finds_its_compiler_through_a_relative_path_entry_of_its_cal
     assert_ne!(by_full_path, digest(&krate.join("native/bin")));
     assert_eq!(digest(Path::new("bin")), by_full_path);
 }
+
+/// The metadata directories of the install the crate was built against, as the build read them.
+fn install_metadata() -> OsString {
+    std::env::var_os("SPDK_PKG_CONFIG_PATH").unwrap_or_else(|| "/usr/local/lib/pkgconfig".into())
+}
+
+/// What the compiled build script wrote to standard error where Cargo's start of it for a build of
+/// the crate's own target, over the metadata directories `metadata`, ended at exit 1. `stub`, a
+/// directory of stand-in programs, leads the script's `PATH`. The script gets no `OUT_DIR`: a run
+/// that takes every answer of `pkg-config` ends where the script first asks for that directory,
+/// and writes no file.
+fn build_refusal(metadata: &OsStr, stub: Option<&Path>) -> String {
+    let inherited = std::env::var_os("PATH").unwrap();
+    let led = stub.map(Path::to_path_buf).into_iter();
+    let path = std::env::join_paths(led.chain(std::env::split_paths(&inherited))).unwrap();
+    let target = env!("SPDK_SYS_PROBE_FLAGS").split('\x1f').next();
+    let target = target
+        .and_then(|flag| flag.strip_prefix("--target="))
+        .unwrap();
+    let run = Command::new(build_script())
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .env("CARGO_MANIFEST_DIR", env!("CARGO_MANIFEST_DIR"))
+        .env("TARGET", target)
+        .env("HOST", target)
+        .env("SPDK_PKG_CONFIG_PATH", metadata)
+        .env("PATH", path)
+        .env_remove("OUT_DIR")
+        .env_remove("SPDK_SYS_BINDINGS_ONLY")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr).into_owned();
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    stderr
+}
+
+/// A directory of `tree` whose `pkg-config` runs the shell text `body` for the query `query`,
+/// where `$real` names the program of that name on the test process's `PATH` and `"$@"` the
+/// query, and hands every other query to that program.
+fn answering(tree: &Tree, query: &str, body: &str) -> PathBuf {
+    let inherited = std::env::var_os("PATH").unwrap();
+    let mut named = std::env::split_paths(&inherited).map(|entry| entry.join("pkg-config"));
+    let real = named.find(|file| file.is_file()).unwrap();
+    let real = real.to_str().filter(|path| !path.contains('\'')).unwrap();
+    let stub = tree.0.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    let text = std::format!(
+        "real='{real}'\nif [ \"$*\" = '{query}' ]; then\n{body}\nfi\nexec \"$real\" \"$@\"\n"
+    );
+    executable(&stub, "pkg-config", &text);
+    stub
+}
+
+/// The row of the table of an answer, in `native/answer.rs`, that a refusal names behind its
+/// query and what the answer held.
+fn row(name: &str) -> String {
+    std::format!("(row {name} of the table of an answer in crates/spdk-sys/native/answer.rs)")
+}
+
+/// Input 2 of the readers' eleven. libdpdk's libraries that join `-lasan` to the word ahead of it
+/// by a no-break space are one answer that two readers took apart in two ways: the selection of
+/// the sanitizer split it at spaces and read an ordinary install, and the link plan split it at
+/// every white space and named the library. The build refuses that answer by its query and the
+/// byte, 0xC2, the first of the no-break space's two, ahead of both.
+#[test]
+fn libdpdk_s_libraries_that_join_the_sanitizer_s_library_by_a_no_break_space_are_refused_by_their_query()
+ {
+    let tree = Tree::new("answer-no-break-space");
+    let joined = r#"printf '%s\302\240-lasan\n' "$("$real" "$@")"; exit"#;
+    let stub = answering(&tree, "--static --libs libdpdk", joined);
+    let refusal = build_refusal(&install_metadata(), Some(&stub));
+    let named = "pkg-config --static --libs libdpdk answered the byte 0xc2 at offset ";
+    assert!(
+        refusal.contains(named) && refusal.contains(&row("A4")),
+        "{refusal}"
+    );
+}
+
+/// Input 3 of the readers' eleven. A module's search paths that hold one directory whose name
+/// ends in an escaped space and `-L` with libdpdk's library directory gave a reader of white
+/// space a word equal to that directory, so a module that links from elsewhere passed the module
+/// link check. The build refuses the answer by its query and the backslash, which stands at
+/// offset 12, behind `-L/elsewhere`.
+#[test]
+fn a_module_s_search_paths_with_an_escaped_space_are_refused_by_their_query() {
+    let tree = Tree::new("answer-escaped-directory");
+    let escaped = r#"printf -- '-L/elsewhere\\ %s\n' "$("$real" "$@")"; exit"#;
+    let stub = answering(&tree, "--libs-only-L spdk_nvme", escaped);
+    let refusal = build_refusal(&install_metadata(), Some(&stub));
+    let named = "pkg-config --libs-only-L spdk_nvme answered the byte 0x5c at offset 12, ";
+    assert!(
+        refusal.contains(named) && refusal.contains(&row("A4")),
+        "{refusal}"
+    );
+}
+
+/// Makes `prefix` with `lib/pkgconfig` in it and writes there the metadata of a stand-in install at
+/// that prefix: for each module the build asks `pkg-config` for, a package file of the prefix and
+/// its two directories, the three lines without which `pkg-config` reads no package, the flags
+/// and the libraries. Returns the metadata directory.
+fn stand_in_metadata(prefix: &Path) -> PathBuf {
+    let directory = prefix.join("lib/pkgconfig");
+    std::fs::create_dir_all(&directory).unwrap();
+    for name in ["libdpdk", "spdk_nvme", "spdk_env_dpdk", "spdk_syslibs"] {
+        let text = std::format!(
+            "prefix={}\nlibdir=${{prefix}}/lib\nincludedir=${{prefix}}/include\nName: {name}\n\
+             Description: {name}\nVersion: 25.03.0\nCflags: -I${{includedir}} -mcpu=stub\n\
+             Libs: -L${{libdir}}\n",
+            prefix.display()
+        );
+        std::fs::write(directory.join(std::format!("{name}.pc")), text).unwrap();
+    }
+    directory
+}
+
+/// Input 4 of the readers' eleven. `pkg-config` prints a variable's value as the metadata file
+/// holds it and writes a backslash ahead of each byte at or above 0x80 in a flags answer, so an
+/// install under a path that is valid UTF-8 and not plain ASCII failed the build at its flags as
+/// bytes that are no UTF-8. The build refuses such an install at its first query, the library
+/// directory, by the query, the byte and the row: 0xC3 opens the `e` with an acute accent at its
+/// offset in the prefix.
+#[test]
+fn an_install_under_a_path_that_is_not_plain_ascii_is_refused_by_its_first_query_and_the_row() {
+    let tree = Tree::new("answer-not-ascii");
+    let prefix = tree.0.join("caf\u{e9}");
+    let refusal = build_refusal(stand_in_metadata(&prefix).as_os_str(), None);
+    let at = prefix.to_str().unwrap().find('\u{e9}').unwrap();
+    let named = std::format!(
+        "pkg-config --variable=libdir libdpdk answered the byte 0xc3 at offset {at}, "
+    );
+    assert!(
+        refusal.contains(&named) && refusal.contains(&row("A4")),
+        "{refusal}"
+    );
+}
+
+/// Input 10 of the readers' eleven. A `SPDK_PKG_CONFIG_PATH` whose value is no UTF-8 read as an
+/// unset variable, and the build asked its queries of the default metadata directory. The build
+/// refuses the value by the variable's name and starts no query.
+#[test]
+fn a_metadata_path_variable_that_is_no_utf8_is_refused_by_its_name_ahead_of_any_query() {
+    use std::os::unix::ffi::OsStrExt;
+    let refusal = build_refusal(OsStr::from_bytes(b"/opt/spdk\xff/lib/pkgconfig"), None);
+    assert!(
+        refusal.contains("SPDK_PKG_CONFIG_PATH holds a value that is no UTF-8")
+            && !refusal.contains("pkg-config --"),
+        "{refusal}"
+    );
+}
+
+/// Three further inputs of the readers, with the prefixes that `pkg-config` was measured to
+/// escape, as rows of the table of an answer. Over the crate's own install, a stand-in answers
+/// the flags query alone: a space that a flag holds behind a backslash and a NUL byte are each
+/// refused by the query, the byte and its offset; an answer of the bound's 65,536 bytes passes
+/// the reader, so the build refuses its one long word by the include root rule, and an answer of
+/// one byte more is refused by the bound. The read ends one byte past the bound: a stand-in that
+/// writes 4 MiB behind such an answer ends at a write to the closed pipe and leaves no mark of a
+/// whole write. Over a stand-in install at a prefix that holds one of `[`, `&`, `%`, `;`, `{`,
+/// `!`, `*` and `?`, the real `pkg-config` prints the character bare in each variable's answer,
+/// which the reader takes, and behind a backslash in the flags, which the reader refuses at that
+/// backslash, two bytes for `-I` behind the character's own offset in the prefix. For a prefix
+/// that holds `'`, `pkg-config` prints its variables and one empty line for each flags and
+/// libraries query: the reader takes each answer, the flags hold no word, and the module link
+/// check refuses the install. A metadata directory whose name holds a colon ahead of an absolute
+/// path is two absolute entries of the metadata path, of which neither holds the package, and
+/// the first query is refused by its exit status.
+#[test]
+fn the_table_of_an_answer_refuses_an_escaped_space_a_nul_byte_an_answer_above_its_bound_and_each_escaped_prefix()
+ {
+    const QUERY: &str = "--cflags libdpdk spdk_nvme spdk_env_dpdk";
+    let tree = Tree::new("answer-table");
+    assert!(
+        in_list(&tree.0),
+        "the case's tree {} holds a byte that pkg-config may escape ahead of the row's",
+        tree.0.display()
+    );
+    let [answer, more, whole] = ["answer", "more", "whole"].map(|name| tree.0.join(name));
+    let body = std::format!(
+        "cat '{0}'\n[ ! -e '{1}' ] || {{ cat '{1}' && : > '{2}'; }}\nexit",
+        answer.display(),
+        more.display(),
+        whole.display()
+    );
+    let stub = answering(&tree, QUERY, &body);
+    let answered = |bytes: &[u8]| {
+        std::fs::write(&answer, bytes).unwrap();
+        build_refusal(&install_metadata(), Some(&stub))
+    };
+    let flags = |what: &str| std::format!("pkg-config {QUERY} answered {what}");
+    for (bytes, byte, at) in [
+        (&b"-I/opt/x/include -DNOTE=a\\ b \n"[..], "0x5c", 25),
+        (b"-I/opt/x/include\0 -mcpu=stub \n", "0x00", 16),
+    ] {
+        let refusal = answered(bytes);
+        let named = flags(&std::format!("the byte {byte} at offset {at}, "));
+        assert!(
+            refusal.contains(&named) && refusal.contains(&row("A4")),
+            "{byte}: {refusal}"
+        );
+    }
+    let mut long = std::vec![b'a'; 65_535];
+    long.push(b'\n');
+    let refusal = answered(&long);
+    assert!(
+        !refusal.contains("(row A") && refusal.contains(" name its include root "),
+        "an answer of the bound's bytes: {}",
+        &refusal[..refusal.len().min(400)]
+    );
+    long.insert(0, b'a');
+    std::fs::write(&more, std::vec![b'a'; 4 << 20]).unwrap();
+    let refusal = answered(&long);
+    let named = flags("more than 65536 bytes ");
+    assert!(
+        refusal.contains(&named) && refusal.contains(&row("A2")),
+        "an answer of a byte above the bound: {}",
+        &refusal[..refusal.len().min(400)]
+    );
+    assert!(
+        !whole.exists(),
+        "the build read 4 MiB behind the byte above the bound"
+    );
+    for character in ['[', '&', '%', ';', '{', '!', '*', '?'] {
+        let prefix = tree.0.join(std::format!("a{character}b"));
+        let refusal = build_refusal(stand_in_metadata(&prefix).as_os_str(), None);
+        let at = prefix.to_str().unwrap().find(character).unwrap() + 2;
+        let named = flags(&std::format!("the byte 0x5c at offset {at}, "));
+        assert!(
+            refusal.contains(&named) && refusal.contains(&row("A4")),
+            "{character}: {refusal}"
+        );
+    }
+    let prefix = tree.0.join("a'b");
+    let refusal = build_refusal(stand_in_metadata(&prefix).as_os_str(), None);
+    let unlinked = std::format!(
+        "spdk_nvme does not link from libdpdk's libdir {}/lib\n",
+        prefix.display()
+    );
+    assert!(
+        !refusal.contains("(row A") && refusal.contains(&unlinked),
+        "': {refusal}"
+    );
+    let metadata = stand_in_metadata(&tree.0.join("a:/kestrike-absent"));
+    let refusal = build_refusal(metadata.as_os_str(), None);
+    let named = "pkg-config --variable=libdir libdpdk ended with status 1 ";
+    assert!(
+        refusal.contains(named) && refusal.contains(&row("A1")),
+        "a colon: {refusal}"
+    );
+}
+
+/// A further input of the readers: a tab in a stored target line. The build's `normalized` parts
+/// a record's target line at single spaces and the install script's `normalize` at every blank,
+/// so a line with a tab between two flags named one include root to the first and another form
+/// to the second. A record is read only where its target line is words of the answers' word
+/// bytes parted by single spaces: one with a tab, two spaces together, a space at its end, a byte
+/// above ASCII or a backslash is refused as invalid data by a text that names the target line,
+/// and the same record with single spaces is read.
+#[test]
+fn a_record_whose_target_line_holds_a_tab_is_refused_when_it_is_read() {
+    let tree = Tree::new("record-target-line");
+    let record = tree.0.join("installs/stub");
+    std::fs::create_dir(record.parent().unwrap()).unwrap();
+    let read = |flags: &str| {
+        let text =
+            std::format!("Target: x. Flags: {flags}\nHeader digest: 1\nOutput: 0123456789abcdef\n");
+        std::fs::write(&record, text).unwrap();
+        recorded(&tree.0)
+    };
+    let plain = read("-I/a/include -Inative").unwrap();
+    assert_eq!(
+        plain
+            .iter()
+            .map(|install| &install.target)
+            .collect::<Vec<_>>(),
+        ["Target: x. Flags: -I/a/include -Inative"]
+    );
+    for flags in [
+        "-I/a/include\t-Inative",
+        "-I/a/include  -Inative",
+        "-I/a/include -Inative ",
+        "-I/a/inclu\u{e9}de -Inative",
+        "-I/a/include\\ -Inative",
+    ] {
+        let refused = read(flags).expect_err(flags);
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData, "{flags:?}");
+        let reason = refused.to_string();
+        assert!(reason.contains("target line"), "{flags:?}: {reason}");
+    }
+}
