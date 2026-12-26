@@ -306,7 +306,7 @@ fn the_check_names_the_first_fact_that_was_not_read_or_does_not_hold() {
 fn roomy(gate: &Arc<Gate>) -> Runtime {
     let mut config = link_config();
     (config.metadata_cap, config.body_cap) = (METADATA, BODY_CAP);
-    // The link's owner serves two requests of a peer at once, so the session's slot cap stands at that share and further requests wait in the runtime's entries.
+    // The client states a session slot cap of two, inside the share the link's owner gives one peer, so at most two requests are live at the owner at once and further requests wait in the runtime's entries.
     config.clients[0].caps.slots = 2;
     link_up_over(config, None, gate, Custody::Lent)
 }

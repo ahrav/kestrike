@@ -15,7 +15,7 @@ use super::owner::OwnerConfig;
 use super::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, key, payload};
 use super::parked::{End, FollowConfig, PLANT, Plant, failure_status};
 use super::put::fill_failure;
-use super::put_tests::{Scene, request, scene_over};
+use super::put_tests::{Scene, request};
 use super::requests::RequestId;
 use super::upload::UploadOutcome;
 
@@ -35,8 +35,7 @@ pub(super) fn scene(put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
 /// The volume holds eight read operation records; `config` sets the
 /// request-slot count.
 pub(super) fn scene_with(config: OwnerConfig, put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
-    let storage = crate::storage::owner_fixture::storage_windowed(4, 8);
-    scene_over(storage, config, put, body);
+    super::put_tests::scene_four_slots(config, put, body);
 }
 
 fn fragment(object: &[u8], index: u32) -> &[u8] {

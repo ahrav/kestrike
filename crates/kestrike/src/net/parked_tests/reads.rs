@@ -682,6 +682,7 @@ fn start_counts_a_peers_reads_as_the_least_of_its_share_the_slot_cap_and_the_rea
     };
     let wide = || crate::storage::owner_fixture::storage_windowed(4, 10);
     let rows = [
+        ("its request share", owner(4, 5, 2, 1), wide(), (10, 4)),
         ("the slot cap", owner(5, 4, 2, 1), wide(), (10, 4)),
         (
             "the read-backed count",

@@ -19,7 +19,7 @@ use super::link::{Faults, LinkEnd, Net, TxRelease};
 use super::memory::{SourcesError, sources};
 use super::owner::OwnerConfig;
 use super::owner_tests::{PRINCIPALS, entries, key, payload};
-use super::put_tests::{Scene, request, scene, scene_built, scene_over, scene_with_client};
+use super::put_tests::{Scene, request, scene, scene_built, scene_with_client};
 use super::requests::{RequestId, RequestTable};
 use super::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 use super::serve::ServeConfig;
@@ -45,8 +45,7 @@ fn held(scene: &Scene<'_, '_>) -> usize {
 
 /// The scene's GET counts toward client 0's four-slot session limit. The volume provides eight read operation records.
 pub(super) fn four_slot_scene(body: impl FnOnce(Scene<'_, '_>)) {
-    let storage = crate::storage::owner_fixture::storage_windowed(4, 8);
-    scene_over(storage, super::owner_tests::FOUR_SLOTS, &PRINCIPALS, body);
+    super::put_tests::scene_four_slots(super::owner_tests::FOUR_SLOTS, &PRINCIPALS, body);
 }
 
 /// Client 0's GETs and uploads share this session wire-slot limit.

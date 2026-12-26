@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use crate::sim::round::Actor;
 use crate::storage::Crc32c;
-use crate::storage::owner_fixture::{read_tokens, storage_windowed};
+use crate::storage::owner_fixture::read_tokens;
 
 use super::client::Client;
 use super::datagram::HEADER_LEN;
@@ -17,13 +17,13 @@ use super::fetch::{FetchReport, Outcome};
 use super::frame::{Header, Kind, Status, parse};
 use super::link::{LinkEnd, Net};
 use super::owner_tests::{FOUR_SLOTS, PRINCIPALS, key, payload};
-use super::put_tests::{Scene, scene_over};
+use super::put_tests::{Scene, scene_four_slots};
 use super::requests::RequestId;
 use super::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 use super::window_tests::submitted;
 
 fn scene(put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
-    scene_over(storage_windowed(4, 8), FOUR_SLOTS, put, body);
+    scene_four_slots(FOUR_SLOTS, put, body);
 }
 
 /// What the owner shows of its requests: the serve report, the census, the lookups, the read commands the device

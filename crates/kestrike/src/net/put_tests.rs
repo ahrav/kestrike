@@ -178,6 +178,12 @@ pub(super) fn scene_with(config: OwnerConfig, put: &[u32], body: impl FnOnce(Sce
     scene_over(storage(8), config, put, body);
 }
 
+/// [`scene_with`] for an owner of eight request slots, such as [`FOUR_SLOTS`](super::owner_tests::FOUR_SLOTS): the scene stands over [`storage`]'s volume with eight read operation records, which that owner's start asks for.
+pub(super) fn scene_four_slots(config: OwnerConfig, put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
+    let storage = crate::storage::owner_fixture::storage_windowed(4, 8);
+    scene_over(storage, config, put, body);
+}
+
 pub(super) fn scene_over(
     storage: Storage<TestPlatform>,
     config: OwnerConfig,
