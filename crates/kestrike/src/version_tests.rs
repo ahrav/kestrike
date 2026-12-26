@@ -223,7 +223,7 @@ fn a_text_outside_the_form_is_refused_with_the_line_or_the_family_it_fails_on() 
             whole.strip_suffix('\n').unwrap().to_owned(),
             SetRefusal::Cut,
         ),
-        (String::new(), SetRefusal::Cut),
+        (String::new(), SetRefusal::Empty),
         (
             whole.replacen("format-set=1", "format-set=2", 1),
             SetRefusal::Form("format-set=2".to_owned()),

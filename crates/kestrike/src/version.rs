@@ -179,6 +179,7 @@ pub struct Declared {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SetRefusal {
+    Empty,
     Cut,
     Form(String),
     Digest,
@@ -192,6 +193,10 @@ pub enum SetRefusal {
 impl std::fmt::Display for SetRefusal {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Empty => write!(
+                out,
+                "the text is empty, as the redirected output of a format-set that printed no set is"
+            ),
             Self::Cut => write!(out, "the text does not end in a line feed"),
             Self::Form(line) => write!(
                 out,
@@ -251,6 +256,9 @@ impl Declared {
     }
 
     pub fn read(text: &str) -> Result<Self, SetRefusal> {
+        if text.is_empty() {
+            return Err(SetRefusal::Empty);
+        }
         let lines = text.strip_suffix('\n').ok_or(SetRefusal::Cut)?.split('\n');
         let mut lines = (1usize..).zip(lines);
         let form = lines.next().map_or("", |(_, line)| line);

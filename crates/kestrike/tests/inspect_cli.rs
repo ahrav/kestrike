@@ -2505,6 +2505,10 @@ mod format_words {
                 "the text does not end in a line feed",
             ),
             (
+                String::new(),
+                "the text is empty, as the redirected output of a format-set that printed no set is",
+            ),
+            (
                 whole.replacen("=ab", "=AB", 1),
                 "the second line is no executable-sha256= with 64 lowercase hexadecimal digits",
             ),
