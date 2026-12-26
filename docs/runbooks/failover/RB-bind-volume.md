@@ -730,8 +730,11 @@ statements, and what does not:
   a failed write cut one short, 0 runs in which a second notice of a parked owner was read, 0 runs of step 4
   and 0 hand-backs by step 1's Rollback. Step 4's one `stat` of the lock file ran on one aarch64 host in both
   outcomes, a file that stands (`stat 0` and two numbers) and one that does not (an error line and
-  `stat 1`); the lookup behind it printed no line there, on a host whose `/proc/locks` listed no lock to the
-  session that ran it, so no run shows its match. The forms step 4 names for `ps`, its heading alone at
+  `stat 1`); its key printed whole there, as `103:01` and the inode. Its check of the lock table ran there in
+  one outcome, the refusing one: that host's mount table names `/proc` twice, so the check printed two lines
+  of `/proc proc` and `locks 0`, and no run shows its one line of a host's own table or a covered
+  `/proc/locks`. The lookup behind it printed no line there, so no run shows its match. The forms step 4
+  names for `ps`, its heading alone at
   status 1 for a PID that is gone and no heading for a PID list it cannot parse, ran on that host
   (procps-ng 3.3.17).
 - The read of the lock file's descriptors (step 3's Deviation): it ran on one aarch64 host (Linux 6.12) as an
@@ -2532,7 +2535,12 @@ What the read does not see:
   The key is printed ahead of the lookup, `echo "key $key:<inode>"`, and counts only where it stands whole:
   the device's two hexadecimal numbers and the decimal inode, with a colon behind each of the two, as
   `key 103:01:50991902` reads. An empty or a partial key makes the lookup a read that shows nothing, at
-  either of its statuses.
+  either of its statuses. The lookup reads the host's own lock table only where the shell's mount table shows
+  it:
+  `awk '$5 == "/proc" || $5 == "/proc/locks" { print $5, $(NF-2) }' /proc/self/mountinfo; cat /proc/locks > /dev/null; echo "locks $?"`
+  prints one line, `/proc proc`, and then `locks 0`. A second line, a line of `/proc/locks`, another type or
+  another status shows a table that a mount covers, that is not the host's one procfs or that cannot be read,
+  and the lookup is then a read that shows nothing.
   The lookup prints a line for
   each process that holds that lock, as an owner's process and a soak run do, and exits 0 with such a
   line and 1 with none. Only behind `stat 0`, two whole numbers and a whole key is the lookup's status read:
