@@ -2,7 +2,9 @@
 //! the charge grows by one slot's bytes per slot of depth, and a driver with
 //! reservation limits adds its reservation slots to the same charge. A table
 //! over such a driver holds the arena's reservation buffers while it is alive
-//! and returns them when it drops.
+//! and returns them when it drops. The construction's two halves are held
+//! apart as well: the borrowed half makes the charge and every allocation,
+//! and the half that takes the driver calls nothing.
 
 use super::super::ledger::EngineBudget;
 use super::super::os::HugepageSize;
@@ -11,12 +13,13 @@ use super::super::test_platform::TestPlatform;
 use super::sim::{Mode, SimConfig, SimDisk, StatusForm, sim};
 use super::sim_tests::LEN;
 use super::{
-    BufferArena, BufferConfig, CommandTable, CommandToken, CompletionSink, DeviceGeometry,
-    DeviceRange, Disk, DmaRange, PoolKind, PoolSpec, QuiesceStatus, ReservationLimits,
-    SubmitRefusal,
+    AttachFacts, BufferArena, BufferConfig, CommandTable, CommandToken, CompletionSink,
+    DeviceGeometry, DeviceRange, Disk, DmaRange, LossWord, PoolKind, PoolSpec, QuiesceStatus,
+    ReportError, ReservationCommand, ReservationLimits, SingleReach, SubmitRefusal,
 };
 use crate::instrument;
 use std::cell::Cell;
+use std::rc::Rc;
 
 const QUEUE_DEPTH: u16 = 20;
 
@@ -262,4 +265,145 @@ fn negative_control_a_charge_without_the_reservation_slots_misses_their_allocati
         );
     }
     one_charge_covers(4, seen.charged, seen.allocated);
+}
+
+/// A driver over `D` whose every method unwinds once the wrapper is spent, naming the method: what a step that
+/// runs behind a caller's move of its driver meets if it calls the driver. Until then each method forwards to
+/// the wrapped driver.
+struct Spent<D>(D, Rc<Cell<bool>>);
+
+impl<D> Spent<D> {
+    fn live(&self, method: &str) {
+        assert!(!self.1.get(), "`{method}` was called on a spent driver");
+    }
+}
+
+// SAFETY: `Spent` forwards every call to the wrapped driver with the caller's arguments unchanged, so that
+// driver's contract holds; once spent it unwinds ahead of every call of the wrapped driver.
+unsafe impl<D: Disk> Disk for Spent<D> {
+    fn geometry(&self) -> DeviceGeometry {
+        self.live("geometry");
+        self.0.geometry()
+    }
+    unsafe fn submit_read(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        self.live("submit_read");
+        // SAFETY: the caller satisfies `submit_read`'s preconditions for the unchanged arguments.
+        unsafe { self.0.submit_read(token, device, memory) }
+    }
+    unsafe fn submit_write(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        self.live("submit_write");
+        // SAFETY: the caller satisfies `submit_write`'s preconditions for the unchanged arguments.
+        unsafe { self.0.submit_write(token, device, memory) }
+    }
+    fn reservation_limits(&self) -> Option<ReservationLimits> {
+        self.live("reservation_limits");
+        self.0.reservation_limits()
+    }
+    fn single_reach(&self) -> Option<SingleReach<'_>> {
+        self.live("single_reach");
+        self.0.single_reach()
+    }
+    fn check_reservation_report(&self, bytes: &[u8]) -> Result<(), ReportError> {
+        self.live("check_reservation_report");
+        self.0.check_reservation_report(bytes)
+    }
+    unsafe fn submit_reservation(
+        &mut self,
+        token: CommandToken,
+        command: ReservationCommand,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        self.live("submit_reservation");
+        // SAFETY: the caller satisfies `submit_reservation`'s preconditions for the unchanged arguments.
+        unsafe { self.0.submit_reservation(token, command, memory) }
+    }
+    fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
+        self.live("pick_completions");
+        self.0.pick_completions(sink);
+    }
+    fn drained(&self) -> bool {
+        self.live("drained");
+        self.0.drained()
+    }
+    fn admit_medium(&mut self, gate: &crate::storage::Fenced) {
+        self.live("admit_medium");
+        self.0.admit_medium(gate);
+    }
+    fn quiesce(&mut self) -> QuiesceStatus {
+        self.live("quiesce");
+        self.0.quiesce()
+    }
+    fn service(&mut self) {
+        self.live("service");
+        self.0.service();
+    }
+    fn lost(&self) -> bool {
+        self.live("lost");
+        self.0.lost()
+    }
+    fn loss_word(&self) -> Option<LossWord> {
+        self.live("loss_word");
+        self.0.loss_word()
+    }
+    fn attach_facts(&self) -> Option<&AttachFacts> {
+        self.live("attach_facts");
+        self.0.attach_facts()
+    }
+}
+
+#[test]
+fn the_spent_wrapper_forwards_its_simulated_device_s_loss_and_word() {
+    use super::loss_pairing::{Subject, reports};
+    reports::<Spent<SimDisk>>(|| {
+        let (disk, control) = sim(super::sim_tests::config(37, Mode::Direct));
+        Subject::simulated(Spent(disk, Rc::default()), control)
+    });
+}
+
+/// The build's two halves: `planned` reads the driver through a borrow, charges the budget, takes the
+/// reservation buffers and allocates the table's vectors, and `assembled` moves the driver and the plan into
+/// the table and calls nothing. Over a driver whose every method unwinds once the plan stands, the assembly
+/// still builds the table, and it allocates nothing on this thread: a caller that moved its driver out of its
+/// own state for the assembly meets no unwind before the table holds the driver. The plan's charge is the
+/// bytes the plan allocated, so the whole of the table's metadata stands ahead of the move; the table holds
+/// both reservation buffers, and returns them to the arena as it drops. An assembly that read its driver again,
+/// or that allocated the records, the free list or the completion scratch, fails here.
+#[test]
+fn the_table_s_assembly_calls_no_method_of_its_driver_and_allocates_nothing() {
+    let arena = arena();
+    let spent = Rc::new(Cell::new(false));
+    let disk = Spent(Reserving::default(), Rc::clone(&spent));
+    let mut budget = EngineBudget::new(usize::MAX);
+    let (planned, charged, allocated) = instrument::charged(&mut budget, |budget| {
+        CommandTable::<Spent<Reserving>>::planned(&disk, &arena, 4, budget)
+    });
+    let planned = planned.unwrap();
+    spent.set(true);
+    let before = instrument::allocations();
+    let table = CommandTable::assembled(disk, planned);
+    let assembling = instrument::allocations() - before;
+    let (report, held) = (table.report(), arena.report(PoolKind::Reservation).free);
+    drop(table);
+    assert_eq!(assembling, 0, "the assembly allocates nothing");
+    assert_eq!(
+        (report.depth, report.free_slots, held),
+        (4, 4, 0),
+        "the table stands at its depth with both reservation buffers"
+    );
+    one_charge_covers(4, charged, allocated);
+    assert_eq!(
+        arena.report(PoolKind::Reservation).free,
+        2,
+        "a dropped table returns its reservation buffers"
+    );
 }

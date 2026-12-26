@@ -447,11 +447,13 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             CommandTable::<D>::metadata_bytes(depth)
                 .saturating_add(CommandTable::<D>::reservation_metadata_bytes(disk)),
         );
-        // Everything the table's build reads of the driver and takes of the arena runs here, through a borrow,
-        // while the state still holds the driver: where a call of the driver unwinds, the state is as it was, the
-        // release returns the driver and the caller's stop still runs. The driver then leaves the state for the
-        // table's assembly alone, which calls no method of it: once the driver has left the state, no call can
-        // unwind before the table holds it, so the caller's stop runs for every controller the fencer acquired.
+        // Everything the table's build reads of the driver, takes of the arena and allocates runs here, through
+        // a borrow, while the state still holds the driver: where a call of the driver unwinds, the state is as
+        // it was, the release returns the driver and the caller's stop still runs. The driver then leaves the
+        // state for the table's assembly alone, which calls nothing: once the driver has left the state, no
+        // call can unwind before the table holds it, so the caller's stop runs for every controller the fencer
+        // acquired. An unwind of the build leaves this step's own budget, which drops with the step's frame,
+        // and returns to the arena the reservation buffers the build had taken.
         let Ok(planned) = CommandTable::<D>::planned(disk, self.arena, depth, &mut budget) else {
             return Err(Failed(None));
         };
@@ -460,7 +462,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         else {
             unreachable!("the state was connected above")
         };
-        let table = CommandTable::assembled(disk, self.arena, depth, planned);
+        let table = CommandTable::assembled(disk, planned);
         self.state = State::Ready { table, pair };
         Ok(())
     }

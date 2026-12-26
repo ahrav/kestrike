@@ -325,11 +325,18 @@ struct ReservationSlot<'a> {
     report: Option<Snapshot>,
 }
 
-/// What [`CommandTable::planned`] read of a driver and took of the arena for one table: the validated geometry,
-/// the reservation share and report size the driver states, and the share's buffers, which
-/// [`CommandTable::assembled`] puts into the table.
+/// What [`CommandTable::planned`] read of a driver, took of the arena and allocated for one table: every part
+/// of the table but the driver. It holds the arena's pools and the table's hold of its arena borrow, the
+/// validated geometry, the records, the free list and the completion scratch, and the reservation share and
+/// report size the driver states with the share's buffers. [`CommandTable::assembled`] moves these into the
+/// table beside the driver. A plan that drops unassembled returns its reservation buffers to the arena.
 pub(crate) struct Planned<'a> {
+    pools: &'a Pools,
+    arena_use: BorrowUntilDrop<'a>,
     geometry: ValidDeviceGeometry,
+    records: Box<[Record<'a>]>,
+    free: Vec<u16>,
+    scratch: Vec<Completion>,
     reservation_share: u32,
     reservation_bytes: u32,
     reservation_buffers: Vec<ReservationSlot<'a>>,
@@ -645,15 +652,20 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         budget: &mut EngineBudget,
     ) -> Result<Self, (TableError, D)> {
         match Self::planned(&disk, arena, depth, budget) {
-            Ok(planned) => Ok(Self::assembled(disk, arena, depth, planned)),
+            Ok(planned) => Ok(Self::assembled(disk, planned)),
             Err(error) => Err((error, disk)),
         }
     }
 
-    /// Everything [`new`](Self::new) reads of the driver and takes of the arena, through a borrow of the driver:
-    /// its checks, the charge to `budget` and the reservation buffers, in the order `new` states. A caller that
-    /// must keep its hold of the driver until none of its methods is left to call runs this first and hands the
-    /// driver to [`assembled`](Self::assembled), which calls none.
+    /// Everything [`new`](Self::new) reads of the driver, takes of the arena and allocates, through a borrow of
+    /// the driver: its checks, the charge to `budget`, the reservation buffers and the table's own vectors, in
+    /// the order `new` states. Every call of the driver and every call that can unwind stands here, so a caller
+    /// that must keep its hold of the driver until nothing is left to call runs this first and hands the driver
+    /// to [`assembled`](Self::assembled), which calls nothing.
+    ///
+    /// Where a call here unwinds, the driver is still the caller's. A charge made ahead of the unwind stays on
+    /// `budget`, which nothing refunds, and the reservation buffers acquired ahead of it return to the arena as
+    /// the unwind drops them.
     ///
     /// # Errors
     ///
@@ -689,33 +701,8 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             .reservation_limits()
             .map_or(0, |limits| limits.report_bytes());
         Ok(Planned {
-            geometry,
-            reservation_share,
-            reservation_bytes,
-            reservation_buffers,
-        })
-    }
-
-    /// The table over `disk` from what [`planned`](Self::planned) read of it and took of `arena` at `depth`. It
-    /// calls no method of the driver, so a caller that moved the driver out of its own state for this call meets
-    /// no unwind of the driver before the table holds it: the driver is stopped through the table or through the
-    /// caller, and is dropped in no frame between them.
-    pub(crate) fn assembled<P: Platform>(
-        disk: D,
-        arena: &'a BufferArena<P>,
-        depth: u16,
-        planned: Planned<'a>,
-    ) -> Self {
-        let Planned {
-            geometry,
-            reservation_share,
-            reservation_bytes,
-            reservation_buffers,
-        } = planned;
-        Self {
-            disk,
             pools: arena.pools(),
-            _arena_use: BorrowUntilDrop::new(),
+            arena_use: BorrowUntilDrop::new(),
             geometry,
             records: (0..depth)
                 .map(|slot| Record {
@@ -725,6 +712,37 @@ impl<'a, D: Disk> CommandTable<'a, D> {
                 .collect(),
             free: (0..depth).rev().collect(),
             scratch: Vec::with_capacity(usize::from(depth)),
+            reservation_share,
+            reservation_bytes,
+            reservation_buffers,
+        })
+    }
+
+    /// The table over `disk` from the plan [`planned`](Self::planned) made for it: the plan's parts and the
+    /// driver, moved into the table. It calls nothing, neither a method of the driver nor an allocation, so a
+    /// caller that moved the driver out of its own state for this call meets no unwind before the table holds
+    /// it: the driver is stopped through the table or through the caller, and is dropped in no frame between
+    /// them.
+    pub(crate) fn assembled(disk: D, planned: Planned<'a>) -> Self {
+        let Planned {
+            pools,
+            arena_use,
+            geometry,
+            records,
+            free,
+            scratch,
+            reservation_share,
+            reservation_bytes,
+            reservation_buffers,
+        } = planned;
+        Self {
+            disk,
+            pools,
+            _arena_use: arena_use,
+            geometry,
+            records,
+            free,
+            scratch,
             admission: Admission::Open,
             gone: false,
             abandoned: 0,
