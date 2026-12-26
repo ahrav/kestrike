@@ -605,7 +605,7 @@ In this engine, an upload that has offered a frame can spend its retries and rep
 
 | Wire status | Examples of causes with that status |
 | --- | --- |
-| 3 `Contended` | A busy gate, a spent work budget, a volume starting up, a superseded attempt, an invalidate covering the version, or a coverage page that saturates behind the put's BEGIN |
+| 3 `Contended` | A busy gate, a spent work budget, a volume starting up, a superseded attempt, an invalidate covering the version, a coverage page that saturates behind the put's BEGIN, or a coverage page saturated in the owner's memory alone, with no write of it acknowledged |
 | 5 `ObjectPressure` | A suffix log that refuses publication, a full key chain, or a terminal shard |
 | 27 `AttemptExhausted` | An index shard whose fill serials are spent, or a BEGIN of a key whose coverage page the owner knows saturated |
 
@@ -613,7 +613,7 @@ In this engine, an upload that has offered a frame can spend its retries and rep
 - The service bounds fresh puts by count or time. On status 3 a retry sends the same bytes under the same version, with a pause between tries. A higher version goes only with bytes read from a newer snapshot of the source, never with the bytes of the refused put ([A service's own reads of the origin](#a-services-own-reads-of-the-origin)). If those tries reach the bound, it stops putting the key, serves from origin, and counts and reports the refusal.
 - The service orders each fresh put for the key, a retry included, with the writes from all its writers. Neither the driver nor the handle keeps a refused BEGIN for another offer or resubmits a put on its own.
 - Status 26 (`PermissionDenied`) is the owner's status for a principal that may not change objects ([Permission](#permission-to-change-is-not-session-health)).
-- Status 27 (`AttemptExhausted`) says that the owner starts no fill of the key and that a retry does not change that. The service does not retry it: it stops putting the key, serves it from origin, and counts and reports the refusal. Two causes carry the status, and the number does not tell which. One is a storage index shard whose fill serials are spent: no key that the owner places on that index shard can start a new fill in that storage instance. The other is a saturated coverage page: an owner that knows the page saturated refuses the BEGIN of every key of that page at every version, and so does each later tenure of the shard, on the same volume or a replacement, since every later write of the page keeps its saturation. Under either cause the owner still answers gets and invalidates.
+- Status 27 (`AttemptExhausted`) says that the owner starts no fill of the key and that a retry does not change that. The service does not retry it: the refusal ends this put, and the service serves the key from origin and counts and reports the refusal. A later miss of the key may offer one fresh put, which costs one BEGIN and no body. A service that keeps a mark of each refused key instead bounds that list, and drops it when the endpoint's row shows an activating READY with another boot nonce or another shard (`session.active`, [The peer rows](#the-peer-rows)). Two causes carry the status, and the number does not tell which. One is a storage index shard whose fill serials are spent: no key that the owner places on that index shard can start a new fill in that storage instance. The other is a saturated coverage page: an owner that knows the page saturated refuses the BEGIN of every key of that page at every version, and so does each later tenure of the shard, on the same volume or a replacement, since every later write of the page keeps its saturation. Under either cause the owner still answers gets and invalidates.
 
 ### `Unknown` and `Expired`
 
@@ -648,7 +648,7 @@ Two recipes for a value that changes:
 - **A key for each value.** "Use a key per value first. Stop reading the old key; the new one may miss." This recipe is not shown on the wire.
 - **One key reused.** "To reuse a key, order every writer, retry and invalidator. Invalidate from its lowest version ever through the latest earlier version. Wait for `Acknowledged` on that ticket; after any other ending, send a fresh invalidate. Only then put at an admissible nonzero version above the interval." The runtime's case over the simulated link shows this order on one key with no restart of the owner (`crates/kestrike/src/native/hosted/runtime_tests.rs`): behind an acknowledged invalidate of 5 to 5, a put at 0 and a put at 5 each end `Failed` with status 3, a put at 6 ends `Published`, and a get reads the object put at 6.
 
-"Only the named receipt confirms coverage across restart; a lost reply can hide a commit. A new hold removes the current object at once, leaving a miss gap. Coverage never shrinks. Intervals can widen to include the gaps between them. A saturated page excludes every version of every key on it." A put whose BEGIN a saturated page refuses ends `Failed` with status 27. A put that the owner admitted before the page saturated, and that the page then refuses, ends `Failed` with status 3, and a fresh put of its key ends `Failed` with status 27 once the owner knows the page saturated. "This order excludes old values, not future misses."
+"Only the named receipt confirms coverage across restart; a lost reply can hide a commit. A new hold removes the current object at once, leaving a miss gap. Coverage never shrinks. Intervals can widen to include the gaps between them. A saturated page excludes every version of every key on it." A put whose BEGIN names a key whose coverage page the owner knows saturated ends `Failed` with status 27. A put that the owner admitted before the page saturated, and that the page then refuses, ends `Failed` with status 3, and a fresh put of its key ends `Failed` with status 27 once the owner knows the page saturated. "This order excludes old values, not future misses."
 
 ### Versions
 
@@ -656,7 +656,7 @@ Writers and invalidators of a key share its versions, counted from 1. Version 0 
 
 - A put at version 0 is refused with status 3 once any interval of the key is held, acknowledged or not.
 - A put at a nonzero version is refused with status 3 while an interval holds that version.
-- A saturated coverage page refuses every version of the key, with status 27 where it refuses the put's BEGIN.
+- A saturated coverage page refuses every version of the key: with status 27 at the BEGIN of a key whose coverage page the owner knows saturated, and with status 3 otherwise.
 - Status 3 alone is no instruction to retry.
 
 One example, in order, on one key:

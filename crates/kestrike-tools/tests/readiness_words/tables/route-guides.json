@@ -3607,6 +3607,14 @@
   {"case": "the_committed_store_guide_reads_a_shard_s_coverage_room_as_spent_once_and_names_no_step_that_returns_a_saturated_page",
    "document": "docs/agents/hosted-client.md",
    "region": [{"after": "### A put that ends `Failed`"}, {"before": "### `Unknown` and `Expired`"}],
-   "in": ["| 27 `AttemptExhausted` | An index shard whose fill serials are spent, or a BEGIN of a key whose coverage page the owner knows saturated |",
-          "The service does not retry it: it stops putting the key, serves it from origin, and counts and reports the refusal."]}
+   "in": ["| 3 `Contended` | A busy gate, a spent work budget, a volume starting up, a superseded attempt, an invalidate covering the version, a coverage page that saturates behind the put's BEGIN, or a coverage page saturated in the owner's memory alone, with no write of it acknowledged |",
+          "| 27 `AttemptExhausted` | An index shard whose fill serials are spent, or a BEGIN of a key whose coverage page the owner knows saturated |",
+          "The service does not retry it: the refusal ends this put, and the service serves the key from origin and counts and reports the refusal.",
+          "A later miss of the key may offer one fresh put, which costs one BEGIN and no body.",
+          "A service that keeps a mark of each refused key instead bounds that list, and drops it when the endpoint's row shows an activating READY with another boot nonce or another shard (`session.active`, [The peer rows](#the-peer-rows))."]},
+  {"case": "the_committed_store_guide_reads_a_shard_s_coverage_room_as_spent_once_and_names_no_step_that_returns_a_saturated_page",
+   "document": "docs/agents/hosted-client.md",
+   "region": [{"after": "### A new submit is a new write"}, {"before": "One example, in order, on one key:"}],
+   "in": ["A put whose BEGIN names a key whose coverage page the owner knows saturated ends `Failed` with status 27.",
+          "A saturated coverage page refuses every version of the key: with status 27 at the BEGIN of a key whose coverage page the owner knows saturated, and with status 3 otherwise."]}
 ]}
