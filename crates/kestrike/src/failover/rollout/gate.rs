@@ -535,8 +535,9 @@ pub enum Reason {
     /// A reported build or the target fails to read a format version the other writes. An owned shard's stored
     /// record version falls outside the write range of the restart target or of the shard's named standby build.
     Incompatible,
-    /// A shard of a watched action reports a refused or held restart, a hold or a retirement request, or holds an
-    /// active volume whose record names another shard, which every sequence of the shard refuses. The gate
+    /// A shard of a watched action reports a refused or held restart, a hold or a retirement request, or its row
+    /// carries `ForeignVolume`, the survey's blocker of an active volume whose record names another shard, which
+    /// every sequence of the shard refuses. The gate
     /// watches each unreleased action, and each restart of the installed release from its basic evidence to its full
     /// evidence while its host owns the shard.
     /// Before the first install the gate watches each restart it holds short of full evidence (HANDED).
@@ -837,11 +838,10 @@ pub struct HostFact<'a> {
 }
 
 /// One directory shard: its record, when read, the survey's state for it, and a blocker: the survey's blocker, or
-/// ahead of it a hold the survey read. That hold is the shard's correlated hold, on the tick it comes due and where
-/// the survey read another shard's name on the active volume's record ahead of a held receipt or of a due hold, or,
-/// on a shard of [`Gate::watchable`] whose survey blocker is no correlated hold, a hold of the shard's owner. The
-/// caller may name the owner's hold on every other such shard as well (PASS-SHARE in `zone_loop::deploy`); the gate
-/// reads it on a watched action's shard alone.
+/// ahead of it a hold the survey read, which is the shard's correlated hold on the tick it comes due and, on a
+/// shard of [`Gate::watchable`] whose survey blocker is no correlated hold, a hold of the shard's owner. The caller
+/// may name the owner's hold on every other such shard as well (PASS-SHARE in `zone_loop::deploy`); the gate reads
+/// it on a watched action's shard alone.
 /// `enrolled` holds when the active volume record shows a live attach of the record's named standby with an
 /// enrolled pair.
 #[derive(Debug, Clone, Copy)]
@@ -2748,8 +2748,8 @@ impl Gate {
     }
 
     /// The first zone-wide halt input of the tick: a held replacement, an owner change no transfer of the gate
-    /// explains, a held restart, a hold, a retirement request or an active volume whose record names another shard
-    /// on a shard of a watched action, the store client's
+    /// explains, a held restart, a hold, a retirement request or the blocker `ForeignVolume` on a shard of a
+    /// watched action, the store client's
     /// alarm, a withdrawal other than the planned one at the target digest, or a reported digest the release lacks or
     /// finds incompatible. The observation's blocker is the one reading of the owner's held restart for a transfer,
     /// whose grade reads its target's report, and for a restart whose host's report is stale, so the caller names
@@ -4468,8 +4468,11 @@ fn owner_ready(record: &ShardRecord, observation: &Observation<'_>) -> Result<()
     Ok(())
 }
 
-/// The halt a shard's own state shows: a held replacement, or a held restart, a hold, a retirement request or an
-/// active volume whose record names another shard on a shard of a watched action, which `acted` tells.
+/// The halt a shard's own state shows: a held replacement, or a held restart, a hold, a retirement request or the
+/// blocker `ForeignVolume` on a shard of a watched action, which `acted` tells. The survey names `ForeignVolume`
+/// for an active volume whose record names another shard where its plan gave the shard no blocker or a blocker of
+/// the enrollment (`ShardPlan::name_foreign` in `zone_loop::plan`); a row that keeps another blocker under such a
+/// name halts by that blocker or not at all.
 fn shard_halt(fact: &ShardFact<'_>, acted: &dyn Fn(Shard) -> bool) -> Option<Reason> {
     let held =
         fact.state == ShardState::ReplacementHeld || fact.blocker == Some(Blocker::CorrelatedHold);
