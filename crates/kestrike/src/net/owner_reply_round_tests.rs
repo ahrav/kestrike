@@ -290,3 +290,62 @@ fn a_transport_that_takes_no_frame_is_offered_a_turn_s_budget_and_loses_no_reply
         );
     });
 }
+
+/// The serving window expires between a send that took no frame and its retry. The turn of the refused send leaves the CHALLENGE to peer 0 in its slot and sends peer 1's first INVALIDATED. The window then closes and peer 0's link takes frames again, so the window alone stands before the retry: the next turn sends nothing toward either peer, the CHALLENGE waits whole in its slot, and the answers of peer 1 stay where they were, one in its ring and one with the owner.
+#[test]
+fn a_window_that_expires_behind_a_refused_send_refuses_the_retry_and_sends_no_data() {
+    use crate::failover::serving::{Denial, Event, Operation};
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+        let (_covered, asked) = keep_answers(&mut scene, 3);
+        set_refusing(&scene, 0, true);
+        let issued = scene.owner.sessions.view(PeerId(0)).issued;
+        let challenge = (Kind::Challenge, issued + 1, hello(&mut scene, 0).sequence);
+        let offered = refused(&scene, 0);
+        scene.turns(1);
+        let waited = slots(&scene);
+        assert_eq!(
+            (waited.of(0), waited.held(), refused(&scene, 0) - offered),
+            (vec![challenge], 1, 1),
+            "premise: the CHALLENGE waits behind one send of which its link took no frame"
+        );
+        assert_eq!(
+            (
+                invalidated(&left_toward(&mut scene, 1)),
+                scene.owner.kept_invalidated().len()
+            ),
+            (vec![asked[0].1.request], 1),
+            "the turn of the refused send sends peer 1's first INVALIDATED, and a kept answer takes its place in the ring"
+        );
+        let token = scene.owner.volume.serving_token().expect("a token");
+        let reply = Operation::Reply {
+            lineage: token.lineage,
+        };
+        let closed = |scene: &Scene<'_, '_>| scene.owner.volume.admit_authority(reply, Some(token));
+        let _ = scene.owner.volume.authority_event(Event::Expire { now: 0 });
+        assert_eq!(
+            closed(&scene),
+            Err(Denial::WindowExpired),
+            "premise: the window is closed ahead of the retry"
+        );
+        // The link takes frames again, so the window alone stands before the retry.
+        set_refusing(&scene, 0, false);
+        let sent = scene.owner.report.sent;
+        scene.turns(1);
+        assert_eq!(
+            closed(&scene),
+            Err(Denial::WindowExpired),
+            "premise: the window stays closed through the turn"
+        );
+        assert_eq!(
+            (
+                slots(&scene),
+                left_toward(&mut scene, 0),
+                left_toward(&mut scene, 1),
+                scene.owner.report.sent - sent,
+                scene.owner.kept_invalidated().len()
+            ),
+            (waited, Vec::new(), Vec::new(), 0, 1),
+            "the retry is refused: the CHALLENGE waits whole, no frame leaves toward either peer, and peer 1's answers stay in its ring and with the owner"
+        );
+    });
+}
