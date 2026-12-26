@@ -111,7 +111,9 @@ pub(super) fn a_deploy_wave_restarts_each_owner_in_place_by_color_and_zone_one_s
             "shard {shard}"
         );
         // The planned exit published before it withdrew: a version of the record names a checkpoint of the boot
-        // tenure's own session, which a tenure that opened before its zone's wave started publishes only for its exit.
+        // tenure's own session, which a tenure that opened over a named checkpoint before its zone's wave started
+        // publishes only for its exit. A boot tenure that opened cold would publish one at its open as well
+        // (`Duties::settle`), and this check would not tell the two apart.
         let own = crate::net::ownership::session_of(boot.tenure.g as u32, boot.tenure.a as u32);
         let published = (history.iter())
             .any(|version| (version.checkpoint).is_some_and(|named| named.session == own));
