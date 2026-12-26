@@ -486,6 +486,18 @@
   shard (step 2's Retry or reconcile), send an `Abandon` only under [RB-wave](RB-wave.md) step 7's proofs, and
   read the shard record before any other act. The state ends when the owner's entry for the shard at the admitted tenure names the action's id,
   which this step then watches, or when a shard-record read names a tenure later than step 2's `(g, E)`.
+  While the state stands and the owner reads live, the zone loop takes the shard's standby steps again where the
+  target reads lost or its attach of the active volume ended, where the record names another standby than the
+  target or none, and where the target's live attach holds no enrolled pair (`held` in
+  `failover/zone_loop/deploy.rs`). The lifted hold is no designation. Behind a lost or ended target the loop
+  reserves another host where one qualifies, and the shard has another standby, while the action waits for its
+  `Abandon`, once a shard-record read at step 2's `(owner, g, E)` names it; until that read the shard has none.
+  Behind a live target with no enrolled pair the loop keeps that target the one candidate, and the request can
+  still be delivered once the pair enrolls. While the record names another standby than the target, the deploy
+  phase sends no copy of the request (`Gate::deliverable`). A copy already in transit that reaches the owner
+  then resumes `standby` in place where the owner reads that record before its certify commits (What the code
+  does); a designation that commits between the certify and the transfer write makes that write fail, and the
+  owner restarts once on its own tenure (`restarting-transfer-refused`).
   It ends too where the owner's entry for the shard names, in place of the action's id, the id of the action's
   retry: the gate admits one retry by itself behind a resume it read, under the id it derives from step 2's
   (`Gate::retry` and `retry_identity` in `failover/rollout/gate.rs`; the readback of that id reads
