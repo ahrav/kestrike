@@ -3674,3 +3674,25 @@ fn a_fleet_of_the_base_beside_the_receipt_reader_first_build_reads_every_receipt
     };
     assert_eq!(current.versions(Family::Receipt), own);
 }
+
+#[test]
+fn a_restart_that_completes_while_its_shard_s_fence_is_capped_is_verified_and_halts_nothing() {
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    let action = first.admitted[0];
+    world.capped.push(action.shard.0);
+    world.complete(&action);
+    world.later(20);
+    let within = tick(&mut gate, &mut world, Vec::new());
+    assert_ne!(within.state, State::Halted, "{:?}", within.reason);
+    world.later(10_001);
+    let capped = tick(&mut gate, &mut world, Vec::new());
+    assert_ne!(capped.state, State::Halted, "{:?}", capped.reason);
+    world.capped.clear();
+    world.later(20);
+    let cleared = tick(&mut gate, &mut world, Vec::new());
+    assert_ne!(cleared.state, State::Halted, "{:?}", cleared.reason);
+    assert_eq!(gate.halt(), None);
+}

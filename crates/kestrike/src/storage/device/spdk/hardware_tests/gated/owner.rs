@@ -66,6 +66,7 @@ use crate::failover::evidence::Pair;
 use crate::failover::fresh::Refusals;
 use crate::failover::poll::Holder;
 use crate::failover::reconcile::StandbyGate;
+use crate::failover::record::LocalRecord;
 use crate::failover::records::{
     Ancestry, AttachmentEvent, CoveragePage, CreationSource, ERA, EXECUTION, EventKind, Execution,
     Layout, Lineage, Namespace, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
@@ -102,6 +103,9 @@ const START_FORM: u64 = 1;
 pub(crate) const WHY: &str = "the fixture owner is the measured command's executor and the only form the start \
                               commit can build; the gated owner runs the cache's own sequences for the other exercises";
 const PLAYED: [&str; 1] = ["attachment-listing"];
+/// The start record includes `RESTART_PLAYED` in `played` when `Attacher::Rig` supplies the driver for a single-host restart.
+pub(crate) const RESTART_PLAYED: &str = "restart-attach";
+pub(crate) const RESTART_REFUSED: &str = "the cache's restart attach refused the device";
 const WORDS: (&str, &str) = ("gated", "store");
 pub(crate) const WINDOW_US: u64 = 10_000_000;
 const REPORT_PERIOD_US: u64 = 100_000;
@@ -203,6 +207,15 @@ pub(crate) trait Inside<'a, R: CellRig<'a>> {
         None
     }
 
+    fn restart(
+        &mut self,
+        rig: &mut R,
+        _local: &FreshRecords<'_>,
+        _held: Restarting<'_>,
+    ) -> Result<(R::Disk, Attacher), Refused> {
+        self.gated(rig).map(|disk| (disk, Attacher::Rig))
+    }
+
     /// `laid` tells the adapter the layout of the volume record that the tenure's sizing read, once,
     /// ahead of the tenure's first driver. The device adapter takes nothing from it.
     fn laid(&mut self, _layout: &Layout) {}
@@ -225,6 +238,19 @@ pub(crate) trait Inside<'a, R: CellRig<'a>> {
 /// The device rig's adapter hands the rig's capped driver to the cache unchanged.
 pub(crate) struct Direct {
     limits: ReservationLimits,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Attacher {
+    Rig,
+    Restart,
+}
+
+pub(crate) type Restarting<'r> = (LocalRecord, Reach, &'r crate::bind::NvmeBinding);
+
+/// `restart_gated` starts the single-host restart driver under the rig's medium gate.
+pub(crate) trait RestartGated<'l> {
+    fn restart_gated(&mut self, held: Restarting<'_>) -> Result<Capped<SpdkDisk<'l>>, Refused>;
 }
 
 impl Direct {
@@ -285,6 +311,16 @@ impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
     fn single(&self, rig: &Spdk<'a, 'l>) -> Option<crate::bind::NvmeBinding> {
         let mapped = rig.lock.0.mappings().ok()?.nvme?;
         (crate::bind::identity_reach(mapped.kind, mapped.pci) != Reach::Shared).then_some(mapped)
+    }
+
+    fn restart(
+        &mut self,
+        rig: &mut Spdk<'a, 'l>,
+        _: &FreshRecords<'_>,
+        held: Restarting<'_>,
+    ) -> Result<(Capped<SpdkDisk<'l>>, Attacher), Refused> {
+        rig.restart_gated(held)
+            .map(|disk| (disk, Attacher::Restart))
     }
 }
 
@@ -547,6 +583,7 @@ struct Scope<'d> {
     /// `offered` holds the accepted line and the spare from the start of `accepted`.
     offered: OnceLock<(String, String)>,
     read: OnceLock<(u64, u64)>,
+    restart_played: AtomicBool,
 }
 
 impl Scope<'_> {
@@ -600,6 +637,8 @@ impl Scope<'_> {
         seeded: &[String],
         first: Option<Option<u64>>,
     ) -> Result<(), String> {
+        let restart = (self.restart_played.load(Ordering::Acquire)).then_some(RESTART_PLAYED);
+        let played: Vec<&str> = PLAYED.into_iter().chain(restart).collect();
         let value = json!({
             "form": START_FORM,
             "run": self.run,
@@ -609,7 +648,7 @@ impl Scope<'_> {
             "why": WHY,
             "checkpoint_named": named,
             "seeded": seeded,
-            "played": PLAYED,
+            "played": played,
             "first_publish": first.map(|turn_us| first_publish(named, turn_us)),
             "seed": self.pattern.0,
             "keys": self.pattern.1,
@@ -869,6 +908,7 @@ where
         spared: AtomicBool::new(false),
         offered: OnceLock::new(),
         read: OnceLock::new(),
+        restart_played: AtomicBool::new(false),
     };
     let taking = gated.successor;
     let (instance, pair) = (gated.local.binding.instance.clone(), gated.pair);
@@ -1514,27 +1554,31 @@ where
     // and the tenure's watermark has one writer. A record that changes behind the incarnation's read is the
     // sequence's own checks'.
     let sized_as_owner = matches!(role, Role::Fresh | Role::Restart);
-    let vet = |client: &mut Client<_, _>, _: Role, volume: &VolumeRecord, record: &ShardRecord| {
-        let outdated = match sized_as_owner {
-            false => {
-                let why = "the role read ahead of the sizing named no owner".to_owned();
-                Some(Ending::named("role")(why))
+    let restarting = Cell::new(None::<Reach>);
+    let vet =
+        |client: &mut Client<_, _>, read: Role, volume: &VolumeRecord, record: &ShardRecord| {
+            restarting.set(matches!(read, Role::Restart).then_some(record.reach));
+            let outdated = match sized_as_owner {
+                false => {
+                    let why = "the role read ahead of the sizing named no owner".to_owned();
+                    Some(Ending::named("role")(why))
+                }
+                true => sized_still(client, (volume, record), &sized_on).err(),
+            };
+            match outdated {
+                Some(barring) => {
+                    let code = barring.code.clone();
+                    *barred.borrow_mut() = Some(barring);
+                    Err(code)
+                }
+                None => Ok(()),
             }
-            true => sized_still(client, (volume, record), &sized_on).err(),
         };
-        match outdated {
-            Some(barring) => {
-                let code = barring.code.clone();
-                *barred.borrow_mut() = Some(barring);
-                Err(code)
-            }
-            None => Ok(()),
-        }
-    };
     let tap = gated.successor.map(Taking::tap);
-    let connect = || {
+    let connect = |built: Option<&crate::bind::NvmeBinding>| {
         let issued = inside.borrow().issued(&**rig.borrow(), pair);
-        let barring = match LocalSource::local(lock).map(|record| record.pair()) {
+        let held = LocalSource::local(lock);
+        let barring = match held.as_ref().map(|record| record.pair()) {
             Err(error) => Some(Ending::named("local")(format!("{error:?}"))),
             Ok(held) if held != pair || issued != pair => Some(Ending::clean("pair")),
             Ok(_) => None,
@@ -1544,9 +1588,24 @@ where
             let refused = SpdkAttachError::Authority(AdmissionError::Key);
             return Err(ConnectError::Attach(refused));
         }
-        let started = inside.borrow_mut().gated(&mut **rig.borrow_mut());
+        let restart = held.ok().zip(restarting.get()).zip(built);
+        let started = match restart {
+            Some(((record, reach), entry)) => {
+                let held = (record, reach, entry);
+                let started =
+                    (inside.borrow_mut()).restart(&mut **rig.borrow_mut(), &gated.local, held);
+                started.inspect(|(_, attach)| {
+                    let played = *attach == Attacher::Rig;
+                    scope.restart_played.store(played, Ordering::Release);
+                })
+            }
+            None => {
+                let started = inside.borrow_mut().gated(&mut **rig.borrow_mut());
+                started.map(|disk| (disk, Attacher::Rig))
+            }
+        };
         match started {
-            Ok(capped) => {
+            Ok((capped, _)) => {
                 let capped = inside.borrow_mut().wrap(capped, pair);
                 Ok((Relayed::tapped(capped, tap), pair))
             }
@@ -1578,7 +1637,10 @@ where
             *barred.borrow_mut() = Some(Ending::clean("binding"));
             return Err(ConnectError::Attach(bound()));
         }
-        connect()
+        connect(match &kept {
+            Some(Kept::Built(built)) => Some(built),
+            Some(Kept::Admission(_)) | None => None,
+        })
     });
     let single = single.map(|mapped| {
         let (entry, depth) = (mapped.clone(), planner.table_depth);
