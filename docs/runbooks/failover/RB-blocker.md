@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 106 |
+| Revision | 107 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; reading a root's format ID from the device waits for its command (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -314,7 +314,7 @@ status), in either case built from the same process's recovery status for this v
   | any, with kind `takeover` | `restart` | A takeover that leaves this host only the same-host restart; the next incarnation reads its role from the record. Return to step 2 on the next report. |
   | any, with kind `fresh` | `stop` or `restart` | [Fresh acquisition](#a-fresh-acquisition-that-refused-with-no-retirement-request) |
   | `records`, `fresh`, `local` | `stop` | [Record read failed](#a-record-read-failed-or-a-host-local-refusal) |
-  | `deposed` | `stop` | Nothing to do: a later tenure exists. |
+  | `deposed` | `stop` | Read the shard record and the record of the volume it names active ([reading a store record](README.md#reading-a-store-record)). Where the shard record names another owner, another active volume or a later tenure of this host, a later tenure exists and there is nothing to do. Where the shard record still names this host at the refused tenure and the volume record names no shard, no later tenure exists: the refusal is the missing name, it recurs at every start, and [the fresh acquisition's section](#a-fresh-acquisition-that-refused-with-no-retirement-request) states where that shows. Go to [RB-activation step 8](RB-activation.md#step-8-a-retirement-proves-that-its-volume-is-its-shards), whose naming of the record is the one way out. |
   | `coverage` | `hold` | [Coverage fencing](#a-coverage-fencing-refusal) |
   | outcome `running` with `recovery-stuck` | | [Stuck attempt](#a-recovery-attempt-that-runs-too-long) |
   | outcome `completed` with `recovery-stuck` | | [Stuck attempt](#a-recovery-attempt-that-runs-too-long): the attempt ended after the ticket; check that the owner serves. |
@@ -2376,7 +2376,25 @@ can (`short_of_live` in `host/serve.rs`): that entry reads `entries.phase` held 
 and step 3 routes it by its labels. A fresh acquisition that refuses with no flip request ends in one of four ways
 (`fresh_exit` in `host/recover.rs`):
 
-- `deposed` and `superseded` end the process `Deposed`: a later tenure exists, and there is nothing to do.
+- `deposed` and `superseded` end the process `Deposed`. Read the shard record and the record of the volume it
+  names active ([reading a store record](README.md#reading-a-store-record)). Where the shard record names
+  another owner, another active volume or a later tenure of this host, a later tenure exists, and there is
+  nothing to do. Where the shard record still names this host at the refused tenure and the volume record names
+  no shard, no later tenure exists: the sequence refuses a volume whose record names no shard (`judged_volume`
+  in `failover/poll.rs`), a restart over the same records refuses the same way, and a serving owner whose poll
+  reads such a record ends `Deposed` as well. Go to
+  [RB-activation step 8](RB-activation.md#step-8-a-retirement-proves-that-its-volume-is-its-shards): the naming
+  of the record under its shard (`Reconciler::name_active`) is the one way out, and no production command
+  reaches it on this tree, so escalate to `{escalation_owner}` with both decoded records. Until the record is
+  named the refusal recurs with no bound: the supervisor starts the process again behind every end, behind a
+  backoff of 1 s that doubles to 8 s (EVERY-END-RESTARTS of `supervise::Core`), and each start ends
+  `Deposed` again. No final status states it, since a refusal that ends `Deposed` hands over none
+  (`fresh_rerun_status` in `host/recover.rs`), so `fresh-refused` cannot fire for it and no alarm row reads
+  it. It shows in the supervisor's record, the file `supervisor` of the volume's state directory, where the
+  supervisor shell of this tree, which is compiled for tests and under the lab cfg alone, appends one line for
+  each start and each end: an `end` line of the volume that reads `label=deposed`, behind each `start`
+  line, with the incarnation one higher each time and, once the backoff stands at its cap, 8 s or a little
+  more between an `end` line and the next `start`.
 - `records` and `restart` end it `Rerun::Records`. A store outage is the usual cause of `records`: follow
   [RB-store-degraded](RB-store-degraded.md).
 - A coverage refusal (`fence`, `fencing`, `unresolved-page`) follows the classes of
