@@ -39,8 +39,9 @@
 //! below it, in a part of fills and in a part of hits. A part of hits has a rule more: its pinger starts no
 //! exchange on a turn on which a receipt still waits for the transport, and
 //! starts toward the depth again on the first turn on which none waits. The reader holds a part to that span or
-//! longer and to at most its depth of rows in flight; how far the
-//! depth was held throughout the span is the cases' rule and no check of the tool. A part holds at most
+//! longer and to at most its depth of rows in flight, and a volume's part from below as well at its first rows
+//! and at its last, by the two rules `raw` states; how far the
+//! depth was held between them is the cases' rule and no check of the tool. A part holds at most
 //! `bounds::COUNT_MAX` rows, 33,554,432, so above a span of 111 seconds those rows, and not the raw cases'
 //! reserve of 300,000 rows a second, bound the rate a part can hold: 33,554,432 rows divided by the span.
 //!

@@ -12,7 +12,9 @@ use super::super::super::device::sim::{Captured, Media, SimControl, media};
 use super::super::super::ledger::EngineBudget;
 use super::super::super::lookup::LookupError;
 use super::super::super::lookup_tests::lookup;
-use super::super::super::portable::{ClockOther, ClockReason, Untrusted};
+use super::super::super::portable::{
+    ClockContract, ClockOther, ClockReason, ClockScale, Reading, Trust, Untrusted,
+};
 use super::super::super::publication_tests::{payload, publish};
 use super::super::super::publish_tests::key;
 use super::super::super::publish_tests::{PAGE, index_config, storage_config, storage_from};
@@ -621,6 +623,62 @@ fn a_recovered_entry_misses_before_live_and_serves_exact_bytes_at_live() {
             );
         },
     );
+}
+
+#[test]
+fn a_complete_read_counts_earlier_over_a_recovered_record_and_not_over_the_reader_s_own() {
+    use super::sim_tests::SUFFIX_LIMITS;
+    use crate::failover::records::Suffix;
+    let counted = |volume: &TestVolume<'_, '_>| {
+        let reads = volume.report();
+        (reads.complete, reads.complete_earlier)
+    };
+    let fills = |storage: &Storage<TestPlatform>| {
+        let mut budget = super::super::super::budget::WorkBudget::new(1 << 20);
+        storage
+            .service_fills(crate::index::ShardIndex(0), 8, &mut budget)
+            .unwrap();
+    };
+    let store = media(MEDIA);
+    let buffers = arena_with(4, 9);
+    let entries = {
+        let writer = narrow();
+        let mut dev = Device::over(&writer, &buffers, Rc::clone(&store));
+        drop(publish(&writer, &mut dev, &key(1), &[1; 40]).unwrap());
+        fills(&writer);
+        served(&writer, &mut dev.volume, &dev.control, 1);
+        assert_eq!(counted(&dev.volume), (1, 0), "the writer's own record");
+        writer.start_capture(1024, true, 1024).unwrap();
+        drain(&writer)
+    };
+    let storage = narrow();
+    let buffers = arena_with(4, 9);
+    let (mut volume, control) = attach_over(&storage, &buffers, &store).unwrap();
+    let own = Suffix {
+        session: volume.authority.session().get(),
+        start: 0,
+        certified: 0,
+        end: 8,
+    };
+    let load = handed(&storage, entries);
+    volume.assume_warm(load, fenced(&[])).unwrap();
+    PARK.with(|park| park.set(true));
+    settle(&mut volume, &control);
+    PARK.with(|park| park.set(false));
+    assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+    live(&storage, &mut volume);
+    let layout = super::super::super::volume_fixture::prefix_layout(&storage);
+    let open = (SUFFIX_LIMITS, &layout);
+    let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), open, own, 0));
+    assert_eq!(opened, Ok(true), "the warm tenure's suffix opens");
+    let mut dev = Device { volume, control };
+    drop(publish(&storage, &mut dev, &key(9), &[9; 40]).unwrap());
+    fills(&storage);
+    assert_eq!(counted(&dev.volume), (0, 0));
+    served(&storage, &mut dev.volume, &dev.control, 9);
+    assert_eq!(counted(&dev.volume), (1, 0), "the warm volume's own fill");
+    served(&storage, &mut dev.volume, &dev.control, 1);
+    assert_eq!(counted(&dev.volume), (2, 1), "the writer's record");
 }
 
 /// A fill reservation at every stage of the warm bootstrap, the commit's own tick included, refuses
@@ -1378,7 +1436,9 @@ fn a_covered_or_expired_entry_is_omitted_and_its_units_stay_free() {
             settle(volume, control);
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
             let warm = volume.metadata.warm.as_ref().unwrap();
-            assert_eq!((warm.rows(), warm.omitted), (1, 2));
+            assert_eq!((warm.rows(), warm.omitted, warm.expired), (1, 1, 1));
+            let report = volume.recovery_record().warm;
+            assert_eq!((report.omitted, report.expired), (1, 1));
             assert_eq!(units(storage).0, writer.0 + 2);
             live(storage, volume);
             let mut reader = storage.register().unwrap();
@@ -1463,6 +1523,13 @@ fn a_reused_payload_unit_fails_identity_at_residency() {
             );
             assert!(delivered.bytes.is_empty(), "key {n}");
         }
+        let reads = volume.report();
+        let counted = (
+            reads.header_mismatch,
+            reads.complete,
+            reads.complete_earlier,
+        );
+        assert_eq!(counted, (2, 0, 0));
     });
 }
 
@@ -2388,11 +2455,11 @@ fn an_unrestorable_entry_refuses_the_attempt_and_frees_no_unit() {
     let absent: Planted = |entry, _| (entry.deadline_ns, entry.lifetime_ms) = (0, 0);
     let wide: Planted = |entry, units| entry.extents = at(units - 2, 2);
     let omitted = [
-        (expired, &[][..]),
-        (absent, &[][..]),
-        (wide, &[entries[0].key][..]),
+        (expired, &[][..], (0, 1)),
+        (absent, &[][..], (1, 0)),
+        (wide, &[entries[0].key][..], (1, 0)),
     ];
-    for (edit, covered) in omitted {
+    for (edit, covered, counted) in omitted {
         let load = planted(edit);
         relaunch_covered(
             &store,
@@ -2402,7 +2469,8 @@ fn an_unrestorable_entry_refuses_the_attempt_and_frees_no_unit() {
                 settle(volume, control);
                 assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
                 let warm = volume.metadata.warm.as_ref().unwrap();
-                assert_eq!((warm.rows(), warm.omitted), (1, 1));
+                assert_eq!(warm.rows(), 1);
+                assert_eq!((warm.omitted, warm.expired), counted);
                 live(storage, volume);
                 let n = entries[1].key[0];
                 assert_eq!(
@@ -2434,8 +2502,9 @@ fn an_absent_pair_is_omitted_at_either_of_two_clock_readings() {
             settle(volume, control);
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
             let warm = volume.metadata.warm.as_ref().unwrap();
-            let expected = if restored { (1, 1) } else { (0, 2) };
-            assert_eq!((warm.rows(), warm.omitted), expected, "at {earliest}");
+            let expected = if restored { (1, 1, 0) } else { (0, 1, 1) };
+            let counted = (warm.rows(), warm.omitted, warm.expired);
+            assert_eq!(counted, expected, "at {earliest}");
             let freed = if restored { 1 } else { 2 };
             assert_eq!(units(storage).0, writer.0 + freed, "at {earliest}");
             live(storage, volume);
@@ -2460,6 +2529,142 @@ fn an_absent_pair_is_omitted_at_either_of_two_clock_readings() {
             }
         });
     }
+}
+
+fn conversion_of(
+    storage: &Storage<TestPlatform>,
+    volume: &TestVolume<'_, '_>,
+    chunks: Vec<Chunk>,
+    covered: &[[u8; 32]],
+    (contract, sample): (ClockContract, (Option<u64>, Reading)),
+) -> super::Convert {
+    let (slots, payload_units): (usize, u64) = (4096, 4096);
+    let lanes = storage.recovery.helpers as usize;
+    super::Convert {
+        destination: 0,
+        chunks,
+        split: super::Split {
+            lane: super::super::super::tables::lane_len(slots, lanes),
+            band: (payload_units.div_ceil(64) as usize).div_ceil(lanes),
+            lanes,
+            payload_units,
+            slots,
+        },
+        coverage: std::sync::Arc::new(fenced(covered)),
+        contracts: (contract.encode(), contract),
+        sample,
+        record: storage.record,
+        max_units: u64::from(volume.max_units),
+        writer: volume.authority.session().get(),
+    }
+}
+
+fn converted_under(
+    storage: &Storage<TestPlatform>,
+    volume: &TestVolume<'_, '_>,
+    entries: &[CaptureEntry],
+    covered: &[[u8; 32]],
+    clock: (ClockContract, (Option<u64>, Reading)),
+) -> super::Converted {
+    let chunks = vec![Chunk::holding(&printed(storage, entries))];
+    super::convert(conversion_of(storage, volume, chunks, covered, clock))
+}
+
+#[test]
+fn the_conversion_counts_an_entry_expired_only_on_a_trusted_verdict_outside_the_coverage() {
+    use super::super::super::portable::scripted::TEST_EARLIEST;
+    const SECOND: u64 = 1_000_000_000;
+    let (store, mut entries, _) = written(2);
+    let mark = TEST_EARLIEST + 10 * SECOND;
+    (entries[0].deadline_ns, entries[0].lifetime_ms) = (mark + 3_600 * SECOND, 7_200_000);
+    let read = |earliest: u64, width: u64| Reading {
+        earliest,
+        latest: earliest + width,
+        trust: Trust::Trusted,
+    };
+    let sampled = (Some(5 * SECOND), read(mark, 2_000_000));
+    let ended = (mark, 1_000);
+    relaunch(&store, whole(&entries), |storage, volume, _| {
+        let smeared = storage.clock;
+        let converted = |pair: (u64, u32), covered: bool, alone: bool, clock| {
+            let mut entries = entries.clone();
+            (entries[1].deadline_ns, entries[1].lifetime_ms) = pair;
+            let key = [entries[1].key];
+            let covered = if covered { &key[..] } else { &[][..] };
+            let handed = &entries[usize::from(alone)..];
+            converted_under(storage, volume, handed, covered, clock)
+        };
+        let counted = |pair, covered, alone, clock| {
+            let out = converted(pair, covered, alone, clock);
+            let restored = out.placed.len() + out.late.len();
+            (restored, out.omitted, out.expired, out.refusal, out.cause)
+        };
+        let open = |restored, omitted, expired| (restored, omitted, expired, None, None);
+        let rows = [
+            ("on the bound", ended, false, open(1, 0, 1)),
+            (
+                "1 ms above",
+                (mark + 1_000_000, 1_000),
+                false,
+                open(2, 0, 0),
+            ),
+            ("covered", ended, true, open(1, 1, 0)),
+            ("absent", (0, 0), false, open(1, 1, 0)),
+        ];
+        for (name, pair, covered, counts) in rows {
+            let clock = (smeared, sampled);
+            assert_eq!(counted(pair, covered, false, clock), counts, "{name}");
+        }
+        assert_eq!(smeared.scale, ClockScale::UtcSmeared);
+        let stepped = ClockContract {
+            scale: ClockScale::UtcStepped,
+            ..smeared
+        };
+        let cutoff = mark - SECOND;
+        let on = counted((cutoff, 1_000), false, true, (stepped, sampled));
+        assert_eq!(on, open(0, 0, 1), "stepped, on the cutoff");
+        let above = converted((cutoff + 1, 1_000), false, true, (stepped, sampled));
+        let deadlines: Vec<u32> = (above.placed.iter())
+            .map(|placed| placed.expires_at_s)
+            .collect();
+        let kept = (deadlines, above.omitted, above.expired, above.refusal);
+        assert_eq!(
+            kept,
+            (vec![5], 0, 0, None),
+            "stepped, 1 ns above the cutoff"
+        );
+        let refusal = MetadataOutcome::Unloadable(LoadRefusal::Unrestorable);
+        let refused = (0, 0, 0, Some(refusal), Some(LoadCause::Clock));
+        let wide = storage.clock.max_uncertainty_ns + 1;
+        let withheld = [
+            (
+                "untrusted",
+                (Some(5 * SECOND), Reading::untrusted(Untrusted::Missing)),
+            ),
+            ("unsampled", (None, read(mark, 2_000_000))),
+            ("too wide", (Some(5 * SECOND), read(mark, wide))),
+        ];
+        for (name, sample) in withheld {
+            let clock = (smeared, sample);
+            assert_eq!(counted(ended, false, true, clock), refused, "{name}");
+        }
+    });
+}
+
+#[test]
+fn a_load_of_expired_entries_alone_opens_empty_and_counts_each_expired() {
+    let (store, mut entries, _) = written(3);
+    for entry in &mut entries {
+        entry.deadline_ns = u64::from(entry.lifetime_ms) * 1_000_000 + 1;
+    }
+    relaunch(&store, whole(&entries), |storage, volume, control| {
+        let before = pristine(storage);
+        settle(volume, control);
+        assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+        let warm = volume.recovery_record().warm;
+        assert_eq!((warm.installed, warm.omitted, warm.expired), (0, 0, 3));
+        assert_eq!((units(storage), resident(storage)), (before, 0));
+    });
 }
 
 /// An entry the slot decode withholds, here one of another session epoch whose pair has also expired, leaves the load's
@@ -2738,6 +2943,180 @@ fn a_torn_counts_unit_opens_a_load_of_absent_pairs_under_a_refused_clock() {
     );
 }
 
+#[test]
+fn a_checkpoint_row_that_no_writer_makes_is_omitted_as_a_sound_row_is_or_refused_at_the_conversion()
+{
+    use super::super::super::recovery::LoadCause::Saved;
+    let (store, written, _) = written(2);
+    let ended = |entries: &[CaptureEntry], covered: &[[u8; 32]]| {
+        relaunch_covered(
+            &store,
+            covered,
+            whole(entries),
+            |storage, volume, control| {
+                let before = pristine(storage);
+                settle(volume, control);
+                let outcome = volume.metadata_outcome();
+                if outcome == MetadataOutcome::Unloadable(LoadRefusal::Unrestorable) {
+                    refused(storage, volume, control, (outcome, before));
+                }
+                let warm = volume.recovery_record().warm;
+                (outcome, warm.cause, (warm.installed, warm.omitted))
+            },
+        )
+    };
+    let edited = |edit: fn(&mut CaptureEntry)| {
+        let mut entries = written.clone();
+        edit(&mut entries[0]);
+        entries
+    };
+    let malformed = edited(|entry| (entry.deadline_ns, entry.lifetime_ms) = (5_000_000_000, 0));
+    let unissued = edited(|entry| entry.allocation &= !0xFFFF_FFFF);
+    let unpaired = edited(|entry| {
+        entry.allocation &= !0xFFFF_FFFF;
+        (entry.deadline_ns, entry.lifetime_ms) = (0, 0);
+    });
+    let open = |installed, omitted| (MetadataOutcome::Open, None, (installed, omitted));
+    assert_eq!(
+        ended(&malformed, &[]),
+        (
+            MetadataOutcome::Unloadable(LoadRefusal::Unrestorable),
+            Some(Saved),
+            (0, 0)
+        ),
+        "a kept row of a malformed pair is refused at the conversion"
+    );
+    assert_eq!(
+        ended(&malformed, &[malformed[0].key]),
+        open(1, 1),
+        "a row of a malformed pair whose key the coverage holds is omitted as a sound covered row is"
+    );
+    assert_eq!(
+        ended(&unpaired, &[]),
+        open(1, 1),
+        "a row of the incarnation 0 with the absent pair is omitted as a sound row of that pair is"
+    );
+    assert_eq!(
+        ended(&unissued, &[]),
+        (
+            MetadataOutcome::Unloadable(LoadRefusal::Unrestorable),
+            Some(Saved),
+            (0, 0)
+        ),
+        "a kept row of the incarnation 0 with a present pair is refused at the conversion"
+    );
+    assert_eq!(
+        ended(&unissued, &[unissued[0].key]),
+        open(1, 1),
+        "a row of the incarnation 0 whose key the coverage holds is omitted as a sound covered row is"
+    );
+    assert_eq!(
+        ended(&written, &[]),
+        open(2, 0),
+        "control: the rows as their writer made them open"
+    );
+}
+
+fn two_units_usable() -> Storage<TestPlatform> {
+    storage_with(|volume| {
+        let payload =
+            (volume.raw_bytes / super::super::super::IO_UNIT) as u64 - volume.metadata_units;
+        volume.reserve_units = payload - 2;
+    })
+}
+
+#[test]
+fn a_load_past_the_unit_capacity_waits_for_the_clock_and_a_trusted_reading_opens_it_or_refuses_its_units()
+ {
+    use super::super::super::extent::ExtentLocator;
+    use super::super::super::portable::scripted::{ScriptedClock, TEST_EARLIEST};
+    use super::super::super::recovery::LoadCause::{Clock, Limit};
+    let (store, mut alive, _) = written(4);
+    let units = alive.iter().flat_map(|entry| &entry.extents);
+    let units = units.map(|&bits| ExtentLocator::from_bits(bits).len_units());
+    assert!(
+        units.eq([1, 1, 1, 1])
+            && (alive.iter())
+                .all(|entry| entry.lifetime_ms > 0 && entry.deadline_ns > TEST_EARLIEST + 2_000_000),
+        "premise: four entries of one unit each, whose pairs outlive the fixture's reading: {alive:?}"
+    );
+    let fourth = alive.pop().expect("premise: four entries");
+    let mut lapsed = alive.clone();
+    (lapsed[0].deadline_ns, lapsed[0].lifetime_ms) = (TEST_EARLIEST - 1, 1_000);
+    let mut passing = alive.clone();
+    (passing[0].deadline_ns, passing[0].lifetime_ms) = (TEST_EARLIEST + 1_000_000, 1_000);
+    let mut mixed = lapsed.clone();
+    mixed.push(fourth);
+    let ended = |entries: &[CaptureEntry], untrusted: bool| {
+        relaunch_in(
+            two_units_usable,
+            &store,
+            &[],
+            |storage, _| handed(storage, entries.to_vec()),
+            |storage, volume, control| {
+                if untrusted {
+                    volume.clock = super::super::clock::Clock::new(ScriptedClock::untrusted());
+                }
+                let before = pristine(storage);
+                settle(volume, control);
+                let outcome = volume.metadata_outcome();
+                if outcome != MetadataOutcome::Open {
+                    refused(storage, volume, control, (outcome, before));
+                }
+                let warm = volume.recovery_record().warm;
+                (
+                    outcome,
+                    warm.cause,
+                    volume.recovery.warm_droppable(),
+                    (warm.installed, warm.omitted, warm.expired),
+                )
+            },
+        )
+    };
+    let held = (
+        MetadataOutcome::Unloadable(LoadRefusal::Unrestorable),
+        Some(Clock),
+        false,
+        (0, 0, 0),
+    );
+    assert_eq!(
+        (ended(&alive, true), ended(&lapsed, true)),
+        (held, held),
+        "under a refused clock each load, which holds a present pair, is held for the clock"
+    );
+    assert_eq!(
+        ended(&alive, false),
+        (
+            MetadataOutcome::Unloadable(LoadRefusal::Units),
+            Some(Limit),
+            true,
+            (0, 0, 0)
+        ),
+        "under a trusted reading three restored units pass the two usable ones, ahead of any table write"
+    );
+    assert_eq!(
+        ended(&lapsed, false),
+        (MetadataOutcome::Open, None, false, (2, 0, 1)),
+        "under a trusted reading that omits the lapsed entry the two restored units fill the two usable ones"
+    );
+    let past = (
+        MetadataOutcome::Unloadable(LoadRefusal::Units),
+        Some(Limit),
+        true,
+    );
+    assert_eq!(
+        ended(&passing, false),
+        (past.0, past.1, past.2, (0, 0, 0)),
+        "an entry whose deadline lies inside the reading's bounds restores as an expired member and keeps its \
+         unit, so three restored units pass the two usable ones"
+    );
+    assert_eq!(
+        ended(&mixed, false),
+        (past.0, past.1, past.2, (0, 0, 1)),
+        "three restored units beside one omitted entry pass the two usable ones"
+    );
+}
+
 /// A load of no destination and a load whose every entry the coverage covers each commit an empty restored set: the
 /// volume opens with no resident slot and pristine units, and replay of zero rows reaches `Live`.
 #[test]
@@ -2967,7 +3346,8 @@ fn a_warm_loaded_volume_captures_the_entries_it_restored() {
 
 /// A pool gate another holder keeps at the hold, an install or the commit, and a capture lock another holder keeps at
 /// an install, leave the stage, the lane cursors and the tables as they were for the tick; once released the load
-/// opens. A poisoned capture lock ends the install `MetadataFailed` with no slot installed.
+/// opens. The install's try of a held capture lock raises the pool's count of lost tries by one, and a held pool gate
+/// raises none. A poisoned capture lock ends the install `MetadataFailed` with no slot installed and no count raised.
 #[test]
 fn a_held_pool_gate_or_capture_lock_defers_the_stage_and_a_poisoned_lock_fails_it() {
     let (store, entries, writer) = written(3);
@@ -2982,6 +3362,7 @@ fn a_held_pool_gate_or_capture_lock_defers_the_stage_and_a_poisoned_lock_fails_i
             let pool = storage.live_pool().unwrap();
             let before = (units(storage), resident(storage));
             let cursors = progress(volume);
+            let lost = storage.capture_lost();
             if capture {
                 let held = pool.capture_lock().unwrap();
                 volume.warm_step();
@@ -2992,6 +3373,11 @@ fn a_held_pool_gate_or_capture_lock_defers_the_stage_and_a_poisoned_lock_fails_i
                 held.release();
             }
             assert_eq!(stage(volume), Some(at), "{at:?} {capture}");
+            assert_eq!(
+                storage.capture_lost() - lost,
+                usize::from(capture),
+                "{at:?} {capture}: the tries of the capture lock that the step lost"
+            );
             assert_eq!(
                 (units(storage), resident(storage)),
                 before,
@@ -3016,9 +3402,15 @@ fn a_held_pool_gate_or_capture_lock_defers_the_stage_and_a_poisoned_lock_fails_i
         }));
         assert!(poisoned.is_err());
         let before = units(storage);
+        let lost = storage.capture_lost();
         volume.warm_step();
         assert_eq!(volume.metadata_outcome(), MetadataOutcome::MetadataFailed);
         assert_eq!((units(storage), resident(storage)), (before, 0));
+        assert_eq!(
+            storage.capture_lost(),
+            lost,
+            "a poisoned lock is no lost try"
+        );
     });
 }
 
@@ -3285,26 +3677,10 @@ fn measured(
     let (first, second) = held.split_at(held.len() / 4);
     let chunks = vec![Chunk::holding(first), Chunk::holding(second)];
     let one = SlotLoad::handed(vec![chunks.clone()]);
-    let (slots, payload_units): (usize, u64) = (4096, 4096);
-    let lanes = storage.recovery.helpers as usize;
     let index = storage.index().unwrap();
-    let job = super::Convert {
-        destination: 0,
-        chunks,
-        split: super::Split {
-            lane: super::super::super::tables::lane_len(slots, lanes),
-            band: (payload_units.div_ceil(64) as usize).div_ceil(lanes),
-            lanes,
-            payload_units,
-            slots,
-        },
-        coverage: std::sync::Arc::new(fenced(&[])),
-        contracts: (storage.clock.encode(), storage.clock),
-        sample: volume.recovery_sample(),
-        record: storage.record,
-        max_units: u64::from(volume.max_units),
-        writer: volume.authority.session().get(),
-    };
+    let clock = (storage.clock, volume.recovery_sample());
+    let job = conversion_of(storage, volume, chunks, &[], clock);
+    let payload_units = job.split.payload_units;
     let routing = (index.hasher.clone(), index.geometry.clone());
     let groups = super::groups_of(&index.geometry);
     let bytes = super::warm_bytes(&one, payload_units, split(storage), &job.coverage).unwrap();
@@ -4804,9 +5180,9 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
             (1, 0, 1),
         ),
         (
-            "a final-set units verdict beside a failed read and a suffix past its region",
+            "a final-set limit verdict beside a failed read and a suffix past its region",
             |load| {
-                (load.verdict, load.cause) = (Err(LoadRefusal::Units), Some(Limit));
+                (load.verdict, load.cause) = (Err(LoadRefusal::Entries), Some(Limit));
                 load.mark_final_set();
                 (load.suffix.unread, load.suffix.missed) = (vec![4, 2], 1);
                 load.suffix.overlong = 1;
@@ -4975,7 +5351,18 @@ fn each_refusal_the_stage_chooses_records_its_cause_and_the_reason_prints_it() {
                     )));
                 assert_eq!(outcome, MetadataOutcome::Unloadable(refusal), "{name}");
                 assert_eq!(recorded, (cause, clocked), "{name}");
-                assert_eq!(open, shown(refusal, cause, clocked), "{name}");
+                let account = match counts.1 {
+                    0 => String::new(),
+                    missed => format!(
+                        " unread_units=0 first_unread_unit=- unread_blocks={missed} first_unread_lsn=- \
+                         disputed_units=0 disputed_blocks=0 second_reads=0"
+                    ),
+                };
+                assert_eq!(
+                    open,
+                    format!("{}{account}", shown(refusal, cause, clocked)),
+                    "{name}: an assumed load reads no suffix, so its account names no LSN and no second read"
+                );
                 assert_eq!(counted, counts, "{name}: unread, missed and overlong");
             }
         }

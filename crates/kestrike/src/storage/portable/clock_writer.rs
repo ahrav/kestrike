@@ -11,7 +11,7 @@
 //!
 //! The digest is checked last, so [`ClockWriter::Unaudited`] names a living process whose record passes every other clause. Admission keeps the descriptor of the process's `stat` file open. The kernel binds that descriptor to the process: a read through it fails once the process is reaped, whichever process holds the number afterwards, and returns state `Z` or `X` between the process's exit and its reaping. Each later call of [`Writer::ordered`] reads the state and the start time through that descriptor and the segment file's owner and mode through the segment's descriptor, and compares the device and inode numbers of the file at the record's path with those of the record it admitted. A call whose check fails closes the `stat` descriptor. While no process is admitted, [`Writer::ordered`] reads the record at most once in [`RECORD_SPACING_NS`] of the monotonic clock and calls [`Facts::reopen`] before each such read.
 //!
-//! The kernel prints the start time of a `stat` line in the time namespace of the reading process. The start-time clause therefore requires the inspector that writes a record and the reader that checks it to run in the daemon's time namespace. A process that replaces its executable keeps its process id and its start time, so an import of a call that replaces the executable disqualifies it in the audit.
+//! The kernel prints the start time of a `stat` line in the time namespace of the reading process. The start-time clause therefore requires the inspector that writes a record and the reader that checks it to run in the daemon's time namespace. A process that replaces its executable keeps its process id and its start time, so a call site that replaces the executable disqualifies it in the audit.
 //!
 //! [`Writer`] requires the admitted process to be the segment's only writer. If two writers start from the same even generation, one can publish the next even generation while the other still updates the body. A reader can then observe equal even generations around a body containing parts of both updates.
 
@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::os::{clock_ticks, read_at};
 
-/// The audit verifies the writer's machine instructions in order: odd generation store, barrier ordering that store before every body store, body stores, then a release store of the even generation. A call or non-temporal store between the generation stores disqualifies the executable, as does an import that starts a thread or process or replaces the executable. The audit also verifies single-threaded writing, initialization of a fresh segment, restart with an existing segment, generation rollover that skips zero, and segment layout. An entry also requires that the writer takes an exclusive `flock` on the segment file before its first read or write of the segment and holds it until the process ends, and that the executable is statically linked with no interpreter and no dynamic section.
+/// The audit verifies the writer's machine instructions in order: odd generation store, barrier ordering that store before every body store, body stores, then a release store of the even generation. A call or non-temporal store between the generation stores disqualifies the executable, as does a call site that starts a thread or process or replaces the executable. The audit also verifies single-threaded writing, initialization of a fresh segment, restart with an existing segment, generation rollover that skips zero, and segment layout. An entry also requires that the writer takes an exclusive `flock` on the segment file before its first read or write of the segment and holds it until the process ends, and that the executable is statically linked with no interpreter and no dynamic section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuditedWriter {
     /// 64 lowercase hexadecimal digits; a constant assertion rejects an entry in another form.
@@ -32,8 +32,12 @@ pub struct AuditedWriter {
     pub commit: &'static str,
 }
 
-/// A reader on AArch64 trusts a reading only when the writer's digest matches an entry's `sha256`. With the table empty, every AArch64 reading is untrusted.
-pub const AUDITED_WRITERS: &[AuditedWriter] = &[];
+/// On AArch64, the reader requires the writer's executable digest to match an `AUDITED_WRITERS` entry's `sha256` before trusting a reading.
+pub const AUDITED_WRITERS: &[AuditedWriter] = &[AuditedWriter {
+    sha256: "1bfd26ab3d8e509336e78ceca26ac4d777a1183c36f4a05573a983e81795af4b",
+    version: "2.0.3",
+    commit: "75b754b234c7001021300a3ee10876e98cdfbc71",
+}];
 
 const _: () = assert!(
     digests_well_formed(AUDITED_WRITERS),
@@ -147,20 +151,19 @@ impl WriterRecord {
     }
 }
 
-/// `fmt` writes the record through the final `sha256` byte. Callers must append `\n` for [`WriterRecord::parse`]. Invalid UTF-8 in `boot` or `sha256` causes `fmt::Error`.
+/// `fmt` writes the record's fields on one line and escapes each byte of `boot` and `sha256` outside printable ASCII.
 impl fmt::Display for WriterRecord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let text = |bytes| std::str::from_utf8(bytes).map_err(|_| fmt::Error);
         write!(
             f,
             "clock-writer boot={} pid={} euid={} start={} dev={} ino={} sha256={}",
-            text(&self.boot)?,
+            self.boot.escape_ascii(),
             self.pid,
             self.euid,
             self.start,
             self.dev,
             self.ino,
-            text(&self.sha256)?,
+            self.sha256.escape_ascii(),
         )
     }
 }

@@ -246,6 +246,7 @@ pub(crate) fn unread(link: &crate::host::link::Link) -> Handover<'_> {
         holder: crate::failover::takeover::tests::holder_of(crate::failover::restart::tests::host()),
         shard: crate::storage::store_tests::shard(),
         run: crate::host::link::tests::run(2),
+        ended: None,
         status: &link.status,
         recovery: crate::failover::report::RecoveryStatus::NO_ATTEMPT,
         tries: 1,
@@ -623,10 +624,7 @@ fn the_start_draws_the_boot_nonce_from_the_os_and_the_nonce_entry_takes_its_call
         let (attachment, endpoint) = (attachment(&storage), endpoint(&wire, &receive));
         let started = match scripted {
             Some(nonce) => {
-                let fill = |drawn: &mut [u8; 16]| {
-                    *drawn = nonce;
-                    Ok(())
-                };
+                let fill = crate::entropy::fixed_draws(nonce);
                 start_up_with_nonce(
                     &gate,
                     tenure,
@@ -2291,6 +2289,7 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
         holder: holder_of(a_host()),
         shard: shard(),
         run: run(2),
+        ended: None,
         status: &link.status,
         recovery: attempts,
         tries: 8,
@@ -2438,6 +2437,22 @@ fn a_bring_up_held_on_a_refused_warm_load_reports_its_entry_at_the_renewed_tenur
         };
         assert_eq!(held.load, Some(load), "{block:?}");
     }
+}
+
+/// The control: under the plant `held-credit` of the agent's cases the gauge credits the final held entry of a
+/// restart whose bump was not sent and of a held load, so the case above reads the held load's owned role produced
+/// in the first report it checks and fails on its comparison of the gauge, whose left side is the gauge that
+/// report sealed. The expected text opens with that comparison's label, the first report behind the hand-over, so
+/// a failure at a later report alone does not pass.
+#[test]
+#[should_panic(
+    expected = "Unreadable, 1000 us after the hand-over\n  left: Known { used: 0, limit: 1 }\n right: Known { used: 1, limit: 1 }"
+)]
+fn the_control_that_credits_a_final_held_entry_fails_the_held_load_case() {
+    crate::host::agent::tests::planted(
+        "held-credit",
+        a_bring_up_held_on_a_refused_warm_load_reports_its_entry_at_the_renewed_tenure,
+    );
 }
 
 fn falls_back_with_no_final_status(held: &HeldLoad, refusal: crate::storage::LoadRefusal) {

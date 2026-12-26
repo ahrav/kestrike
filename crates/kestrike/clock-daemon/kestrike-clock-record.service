@@ -8,9 +8,9 @@ StartLimitIntervalSec=0
 Type=oneshot
 RemainAfterExit=yes
 UMask=0022
-# Asks until the record stands. A start of an owner that is ordered behind this unit waits for that, for at most TimeoutStartSec;
-# then the owner starts without a trusted clock, and this unit goes on asking.
-ExecStart=/bin/sh -c 'new=/run/kestrike-clock-writer.new; until pid=$$(systemctl show -p MainPID --value kestrike-clock.service) && /usr/local/bin/kestrike-inspect clock-writer --pid "$$pid" --segment /run/kestrike-clock/shm0 > "$$new" && [ -s "$$new" ] && mv -f "$$new" /run/kestrike-clock-writer; do sleep 1; done'
+# Asks until the record stands, and starts again behind each TimeoutStartSec without one. An owner's unit waits for the record's file by
+# a line of its own (README.md, "The units") and is not ordered behind this unit, whose start is queued again at each start of the daemon.
+ExecStart=/bin/sh -c 'new=/run/kestrike-clock-writer.new; until pid=$$(systemctl show -p MainPID --value kestrike-clock.service) && /usr/local/bin/kestrike-inspect clock-writer --pid "$$pid" --segment /run/kestrike-clock/shm0 > "$$new" && [ -s "$$new" ] && mv -fT "$$new" /run/kestrike-clock-writer; do sleep 1; done'
 TimeoutStartSec=30
 Restart=on-failure
 RestartSec=1

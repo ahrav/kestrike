@@ -7,6 +7,7 @@ use super::select::{encoded, package_root, spelling};
 use super::{CRASH, REJECTED, REPRODUCED, Stop, WATCHDOG};
 use crate::json::{Integer, Object, Value};
 use crate::python;
+use crate::red_green::expected::opening;
 use crate::selector::{self, parse_summaries};
 use crate::text::{Text, text};
 
@@ -105,6 +106,8 @@ pub fn attempt(
 /// The lines of `output` that open with `test result:`, split at the breaks of
 /// [`Text::line_ranges`]. An `output` that holds a surrogate gives no summary; [`decoded`] returns
 /// none.
+/// The trailing space in `test result: ` distinguishes summaries from test status lines beginning
+/// with `test result::`.
 pub(crate) fn summaries(output: &Text) -> Vec<Text> {
     let Some(whole) = output.to_str() else {
         return Vec::new();
@@ -112,7 +115,7 @@ pub(crate) fn summaries(output: &Text) -> Vec<Text> {
     output
         .line_ranges()
         .map(|range| &whole[range])
-        .filter(|line| line.starts_with("test result:"))
+        .filter(|line| line.starts_with("test result: "))
         .map(Text::from)
         .collect()
 }
@@ -126,7 +129,10 @@ fn judged(
     out: &Path,
 ) -> Result<(), Stop> {
     let output = decoded(&read(step, out)?);
-    let summary = summaries(&output);
+    let summary: Vec<Text> = summaries(&output)
+        .into_iter()
+        .filter(|line| opening(line.as_bytes(), test.as_bytes()).is_none())
+        .collect();
     let listed = texts(&summary);
     entry.insert("summary", listed.clone());
     if status < 0 {

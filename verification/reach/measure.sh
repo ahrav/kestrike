@@ -12,12 +12,12 @@
 # `reach-measure` (default: 1800 seconds). The TOOL_SECONDS timer starts after
 # the outer launcher builds the tools; that build runs under no bound.
 # In POSIX mode, a trapped signal interrupts Bash's `read` builtin.
-set +o posix
+builtin set +o posix
 if shopt -qo posix; then
   echo "measure.sh: POSIX mode stays on behind \`set +o posix\`" >&2
   exit 2
 fi
-set -euo pipefail
+builtin set -euo pipefail
 # Bash exports `SHELLOPTS` and `BASHOPTS` to each child when its own
 # environment holds them, and a child Bash then starts with those options:
 # with `monitor` among them, each batch's shell puts its worker in a
@@ -25,14 +25,18 @@ set -euo pipefail
 # its own shell. Group-directed signals reach every `lane-supervise`
 # process in the script's process group.
 export -n SHELLOPTS BASHOPTS
-set +m
+builtin set +m
 # The script's descriptor moves and closes need the `exec` builtin itself.
-unset -f exec
+builtin unset -f exec
 # Clearing `TMOUT` lets `read` wait past an inherited timeout.
 TMOUT=
 # The status reads and the stop traps compare `status` and `line` as strings:
 # empty for a missing answer, `0` for success. A startup file's integer
 # attribute turns an empty value into `0`.
+# The stop traps read an empty `stop` or `report` as an absent descriptor, and
+# the exit trap reads an empty `answer` as an absent directory. With `0` in
+# place of the empty value, a trap would write to or read descriptor 0, or
+# remove the path `0`.
 # Bash assigns `holder_PID` at each `coproc holder` and reads `TMOUT` at each
 # `read`. Through a name reference, the coprocess's ID goes into another
 # variable, and another variable's value bounds each `read`.
@@ -153,8 +157,9 @@ stop=
 report=
 status=
 line=
-# The stop trap uses a reported nonzero status as its exit code. A reported
-# 0 selects the signal exit code.
+# A stop trap exits with the last nonempty line that the script or the trap
+# read from the status end. Where that line is `0` or the status end gave
+# none, the trap exits with its signal's code.
 trap 'trap "" HUP INT TERM
 (builtin printf H >&"$stop") 2> /dev/null || :
 [[ $status != 0 ]] || status=
@@ -183,7 +188,7 @@ answer=$(trap "" HUP INT TERM; mktemp -d --tmpdir measure.XXXXXXXXXX)
 # endpoints.
 coproc holder {
   trap "" QUIT
-  unset MAKEFLAGS MFLAGS CARGO_MAKEFLAGS
+  builtin unset MAKEFLAGS MFLAGS CARGO_MAKEFLAGS
   exec "$bash" "$checkout/scripts/tool.sh" reach-measure hold 3 4 \
     "$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
     "$bash" "$checkout/scripts/tool.sh" reach-measure campaign-executable \
@@ -240,7 +245,7 @@ env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$flags" \
 # The workers run with the loader environment the supervisor gives an
 # archived worker: no inherited LD_* variable or GLIBC_TUNABLES.
 for name in $(compgen -e); do
-  case $name in LD_* | GLIBC_TUNABLES) unset "$name" ;; esac
+  case $name in LD_* | GLIBC_TUNABLES) builtin unset "$name" ;; esac
 done
 export archive scratch batch_seconds width
 LD_LIBRARY_PATH="$archive/lib" LLVM_PROFILE_FILE="$scratch/probe/%p.profraw" \
@@ -315,7 +320,7 @@ exit "${status:-143}"' TERM
 exec {out}>&1
 coproc holder {
   trap "" QUIT
-  unset MAKEFLAGS MFLAGS CARGO_MAKEFLAGS
+  builtin unset MAKEFLAGS MFLAGS CARGO_MAKEFLAGS
   exec "$bash" "$checkout/scripts/tool.sh" reach-measure hold --group 3 4 \
     "$xargs" -a "$scratch/batches.list" -P "$workers" -n 2 sh -c 'seq "$2" $(($2 + width - 1)) |
   LD_LIBRARY_PATH="$archive/lib" LLVM_PROFILE_FILE="$scratch/prof/$1-$2-%p.profraw" \
@@ -338,7 +343,7 @@ report=
 [[ $status == 0 ]] || exit "${status:-125}"
 coproc holder {
   trap "" QUIT
-  unset MAKEFLAGS MFLAGS CARGO_MAKEFLAGS
+  builtin unset MAKEFLAGS MFLAGS CARGO_MAKEFLAGS
   exec "$bash" "$checkout/scripts/tool.sh" reach-measure hold 3 4 \
     "$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
     "$bash" "$checkout/scripts/tool.sh" reach-measure batches \

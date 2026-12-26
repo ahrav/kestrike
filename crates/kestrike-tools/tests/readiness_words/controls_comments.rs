@@ -1,7 +1,7 @@
 //! For a path that ends in `.md`, `document` checks the text for `<!--`. It reports the 1-based
-//! line number of the first `<!--`, including one inside a fenced block. For Markdown without an
-//! opener, and for text read from a path with another suffix or none, `document` returns the text
-//! with CRLF and CR normalized to LF.
+//! line number of the first `<!--`, including one inside a fenced block. `document` normalizes
+//! CRLF and CR to LF in accepted Markdown and in files it reads as plain text, including
+//! suffixless files.
 
 use super::controls::{NONE, Tree, failed_on, row_on, within, without};
 use super::read::read_text;
