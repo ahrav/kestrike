@@ -1786,6 +1786,62 @@ fn a_reread_below_the_fence_at_the_known_version_withdraws_as_a_regression() {
     reread_withdraws(row, &record(), &store, fencing, &[lost], regressed());
 }
 
+/// A re-read at exactly the version the tenure knows, under the tenure's own fence and valid in form, is a store
+/// regression where the page differs from the known one: under the store's contract one version holds one value. Here
+/// the store lost a coverage write that it acknowledged. A first coverage write is held with its reply unknown, a
+/// second, which repeats the first's entry beside its own, is acknowledged and lost, and a third fails its condition.
+/// The first commits between that failure and the re-read, at the version of the lost write and without the lost entry.
+/// The tenure keeps the page it knew and sends no request behind the re-read. The client that fenced the pages carries
+/// every request, and its mark, which holds the page's version and fence, admits the page.
+#[test]
+fn a_reread_at_the_known_version_that_differs_from_the_known_page_withdraws_as_a_regression() {
+    let store = seeded();
+    let mut client = process(&store, &MemLog::default());
+    let mut fencing = fenced(&mut client, &earlier());
+    let (held, lost) = (entry(0, 12, 13), entry(0, 1, 2));
+    store.schedule(Arm::Hold);
+    assert_eq!(
+        fencing.cover_page(&mut client, &[held]),
+        Ok(Progress::Unresolved)
+    );
+    store.schedule(Arm::LostWrite);
+    assert_eq!(
+        fencing.cover_page(&mut client, &[held, lost]),
+        Ok(Progress::Done)
+    );
+    let known = fencing.known(0).cloned().unwrap();
+    assert_eq!(Some(known.version()), stored_version(&store).next());
+    let (committed, asked) = (commits(&store, 0), store.0.borrow().asked());
+    let third = fencing.cover_begin(&[entry(0, 5, 9)]).unwrap().unwrap();
+    let Ok(Cover::Next(reread)) = fencing.cover_end(third.run(&mut client)) else {
+        panic!("the third write fails its condition on the version the store holds");
+    };
+    assert_eq!(store.release(), [Outcome::Committed(known.version())]);
+    let first = CoveragePage {
+        entries: super::encode_entries(&[held]),
+        ..known.value().clone()
+    };
+    assert_eq!(page(&store, 0), first);
+    assert_ne!(
+        &first,
+        known.value(),
+        "the stored page lacks the lost entry"
+    );
+    let answer = fencing.cover_end(reread.run(&mut client));
+    assert_eq!(
+        answer.as_ref().err(),
+        Some(&regressed()),
+        "the re-read of the stored page answers {answer:?}"
+    );
+    assert_eq!(fencing.known(0), Some(&known));
+    assert_eq!(
+        (commits(&store, 0), store.0.borrow().asked()),
+        (committed + 1, asked + 2),
+        "the held write alone commits, and no request follows the third write and its re-read"
+    );
+    assert!(!client.withdrawn(), "the answer is the fencing's");
+}
+
 /// A re-read below a version that an earlier re-read returned is a store regression, though no write of the tenure was
 /// acknowledged at that version. The tenure's fence write is acknowledged, two commits of the same page raise the
 /// version by two, and the re-read behind the tenure's failed write takes it. The store then goes back to the fence

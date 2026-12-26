@@ -2142,16 +2142,17 @@ impl Fencing {
     /// [`Withdraw::Unpaired`], with nothing applied, when `reply` answers no request the fencing awaits. Otherwise
     /// the latched withdrawal; on a re-read, [`Withdraw::Store`] with [`StoreError::Regression`] for a read page
     /// whose fence is below the tenure's session, whatever the page's form, then [`Fencing::checked`]'s errors, and
-    /// then the same regression for a read page below the known version; [`Withdraw::Store`] for a rejected follow-up
-    /// saturated write and any other write error but [`Refusal::Rejected`] of the merged write,
-    /// [`StoreError::Unknown`], [`Refusal::Condition`] and [`Refusal::Unsent`], the refusal of a write whose call ended
-    /// before its first request byte, which withdraws nothing and ends [`Cover::Unresolved`] as an unknown outcome
-    /// does. Each error but `Unpaired` latches.
+    /// then the same regression for a read page below the known version, or at it where the page differs from the known
+    /// page; [`Withdraw::Store`] for a rejected follow-up saturated write and any other write error but
+    /// [`Refusal::Rejected`] of the merged write, [`StoreError::Unknown`], [`Refusal::Condition`] and
+    /// [`Refusal::Unsent`], the refusal of a write whose call ended before its first request byte, which withdraws
+    /// nothing and ends [`Cover::Unresolved`] as an unknown outcome does. Each error but `Unpaired` latches.
     ///
     /// A regression reaches this list from two places. The store client refuses a read or a committed write that
     /// fails its watermark check, or a commit at the wrong version, and that regression, the client's own, withdraws
-    /// the client. The regression of a page that the client returned, with a lower fence or below the known version,
-    /// is the fencing's: it withdraws the tenure and does not withdraw the client.
+    /// the client. The regression of a page that the client returned, with a lower fence, below the known version or at
+    /// it with a value that differs from the known one, is the fencing's: it withdraws the tenure and does not withdraw
+    /// the client.
     pub fn cover_end(&mut self, reply: PageReply) -> Result<Cover, Withdraw> {
         let awaited = (self.awaiting).map(|n| Step {
             fencing: self.id,
@@ -2273,9 +2274,10 @@ impl Fencing {
     ///   an earlier re-read returned, fails to show that version's write, a regression. A tenure that took such a page
     ///   as its next write basis would go on over a store that can lack an entry the tenure acknowledged. A store
     ///   client whose mark of the page is above the read refuses it first, but a step takes any client of the store,
-    ///   and another one can hold a mark that admits the read, or none. A page at the known version passes: the store
-    ///   rejects a write on its size before it checks the condition, so the re-read behind a size rejection can return
-    ///   that version. The test compares no entries, so such a page becomes the write basis whatever entries it holds.
+    ///   and another one can hold a mark that admits the read, or none. A page at the known version passes where it
+    ///   equals the known page: the store rejects a write on its size before it checks the condition, so the re-read
+    ///   behind a size rejection can return that page. One version holds one value, so a page at the known version that
+    ///   differs from the known page fails to show the write the tenure knows at that version, the same regression.
     ///
     /// So an accepted read shows the tenure's own fence, at the known version or a later one. After a failed
     /// condition the read becomes the known value and its blocked set enters the coverage. After a size rejection
@@ -2297,7 +2299,8 @@ impl Fencing {
         }
         let read = self.checked(page, read)?;
         if let (Some(read), Some(known)) = (&read, self.known(page))
-            && read.version() < known.version()
+            && read.version() <= known.version()
+            && read != known
         {
             return regressed;
         }

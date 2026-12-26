@@ -5755,6 +5755,7 @@
             "storage::cache::coverage::ack_tests::invalidates_on_one_page_share_one_write",
             "storage::cache::coverage::ack_tests::resent_invalidate_idempotent",
             "storage::cache::coverage::crash_tests::a_page_reply_applies_only_to_the_request_its_fencing_awaits",
+            "storage::cache::coverage::crash_tests::a_reread_at_the_known_version_that_differs_from_the_known_page_withdraws_as_a_regression",
             "storage::cache::coverage::crash_tests::a_reread_behind_a_size_rejection_is_the_known_value_ahead_of_the_saturated_write",
             "storage::cache::coverage::crash_tests::a_reread_behind_a_size_rejection_refuses_a_saturated_page_that_holds_entries",
             "storage::cache::coverage::crash_tests::a_reread_below_a_version_an_earlier_reread_returned_withdraws_as_a_regression",
