@@ -28,7 +28,8 @@
 use crate::sim::action::{ActionKind, Profile};
 
 use super::{
-    FRAGMENT_LEN, Mixed, Plan, Plant, QUIET, UPLOAD, UPLOAD_PLAN, exactly_read, get_decided,
+    FRAGMENT_LEN, Failure, Mixed, Plan, Plant, QUIET, UPLOAD, UPLOAD_PLAN, exactly_read,
+    get_decided,
 };
 use crate::net::upload::UploadOutcome;
 
@@ -80,9 +81,15 @@ fn unknown_then_decided(world: &Mixed<'_, '_, '_>) -> bool {
             .is_some_and(|put| put.outcome == Some(UploadOutcome::Unknown))
 }
 
+/// The premise of the tiny boundary's GET past the share: the owner refused it for the peer's full share, on a wire
+/// slot no request bound.
+const SHARE_REFUSED: &str = "the full share alone refused the GET";
+
 /// The upload and the first GET hold the session's two wire slots, so the GET past the share takes the first GET's
 /// wire slot once the client collected it, while the link withholds that GET's transmit references and the owner's
-/// record of it drains.
+/// record of it drains. The owner refuses a GET on a bound wire slot and a GET past a full share with one status, so
+/// the script reads the owner's refusal counts around the GET past the share: the run ends unsuccessful under
+/// [`SHARE_REFUSED`] unless the owner counted one more refusal for the peer's share and none more for a bound slot.
 const TINY_STEPS: [super::Step; 4] = [
     super::Step {
         name: "reserved-get",
@@ -123,6 +130,7 @@ const TINY_STEPS: [super::Step; 4] = [
                 return super::histories::STAY;
             }
             world.overlapping_get = first;
+            world.history.probed = world.scene.owner.serve_report().refused_pressure;
             outcome
         },
     },
@@ -137,6 +145,13 @@ const TINY_STEPS: [super::Step; 4] = [
             let outcome = world.read(0);
             world.gets[0] = world.overlapping_get.take();
             world.history.hold_nic = false;
+            let (before, after) = (
+                world.history.probed,
+                world.scene.owner.serve_report().refused_pressure,
+            );
+            if (after.peer, after.busy) != (before.peer + 1, before.busy) {
+                world.first.record(Failure::Unsuccessful(SHARE_REFUSED));
+            }
             outcome
         },
     },

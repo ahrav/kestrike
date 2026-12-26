@@ -137,6 +137,8 @@ pub(super) struct State<'s, 'm> {
     draining: Option<RequestId>,
     /// The number of GETs [`share_left_two`] cancelled and retired.
     drained: u32,
+    /// The owner's GET refusals for request pressure, by cause, when the tiny boundary issued its GET past the share.
+    pub(super) probed: super::super::serve::PressureRefusals,
     fill: Option<WritableFill<'s, 'm, TestPlatform>>,
     /// A fill of several extents whose placement the history keeps across
     /// its steps.
