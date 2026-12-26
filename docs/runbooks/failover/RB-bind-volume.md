@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 65 |
+| Revision | 66 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -1087,6 +1087,16 @@ statements, and what does not:
   storage tests hold, and the line a `kestrike-soak` run prints for it is the report's code, which its cases hold
   for other refusals. That a release compares neither of the two is a reading of the binder's code. The repository
   records 0 volumes grown behind a bind, 0 such refusals read on a host, and 0 releases or binds behind one.
+- The held directory, the guarded rollback, the count's comparison, the session's renewal and the wait's clock
+  (What the code does, and the items on the two listing lines and on the metadata in step 3's Deviation): each
+  is the binder's code, which cases of the bind tests hold on a fixture whose sysfs is a directory tree, whose
+  kernel is a stand-in and whose metadata service is a table or a loopback server. There a directory renamed out
+  of the tree stands for a function that left the bus. The repository records 0 binds on a host with any of the
+  five, 0 writes through the directory of a function that a host removed, 0 sessions renewed against the
+  instance metadata service and 0 hosts that ended the tool's wait early. That a process with no privilege moves
+  the count of device events ran three times on one aarch64 host (Linux 6.12): `unshare -Urn true` as a user
+  with no capability moved `/sys/kernel/uevent_seqnum` by 3 each time, and two seconds with no command moved it
+  by 0.
 - The notices of a kept controller (step 3's Deviation and Rollback): that an owner's refused attach parks under
   one of the three lines is the code of `attach_or_hold`, which scripted cases of the storage tests hold. The
   repository records 0 runs on a device in which an owner printed one of the three lines, and 0 runs in which
