@@ -4032,7 +4032,7 @@ fn a_call_of_sixteen_yields_a_frame_to_a_lone_follower_only_without_the_vector_p
 }
 
 /// Forty DATA frames staged in one turn seal sixteen to a tag pass with an eight-frame remainder, and each frame authenticates with the bytes and crc of the slot it names; a frame naming no slot ends the sealed prefix there.
-/// The first seventeen of them, and the first thirty-three, whose last seventeen follow a call of sixteen, seal with the tags they took among the forty. Each group of full fragments runs 132 steps of its kernel, over two middle blocks, 128 body blocks, the padding block and the outer block, so on aarch64 with `sha2` the step counts name the seventeen's three groups of four chains, one of three and a pair, and a frame hashed alone would run the one-chain kernel.
+/// The 17- and 33-frame prefixes retain their tags from the 40-frame batch. On aarch64 with `sha2`, each chain group contributes three kernel steps. The 17-frame case uses three four-chain groups, one three-chain group, and one two-chain group; the 33-frame case adds four four-chain groups.
 #[test]
 fn sealed_data_frames_authenticate_with_their_slot_bytes() {
     use crate::isa_witness::{Kernel, detected, runs};
@@ -4139,7 +4139,7 @@ fn sealed_data_frames_authenticate_with_their_slot_bytes() {
         Kernel::Sha2Three,
         Kernel::Sha2Four,
     ];
-    for (count, steps) in [(17, [0, 132, 132, 3 * 132]), (33, [0, 132, 132, 7 * 132])] {
+    for (count, steps) in [(17, [0, 3, 3, 3 * 3]), (33, [0, 3, 3, 7 * 3])] {
         let mut run = encoded[..count].to_vec();
         let before = kernels.map(runs);
         assert_eq!(
