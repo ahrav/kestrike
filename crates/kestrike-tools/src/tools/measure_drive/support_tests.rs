@@ -44,7 +44,7 @@ pub(super) const WORKLOAD: &str = r#"{
   "keys": "uniform"
  },
  "rates": {"concurrency": 3, "requests_per_second": 30, "miss_share": 0.1, "raw_flush": false},
- "durations": {"steady_s": 2, "saturation_s": 1, "restart_span_s": 2, "refill_cap_s": 1},
+ "durations": {"steady_s": 2, "saturation_s": 1, "restart_span_s": 2, "refill_cap_s": 2},
  "seeds": [1, 2]
 }
 "#;

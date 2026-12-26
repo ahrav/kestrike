@@ -18,7 +18,7 @@ use crate::measure::workload::Workload;
 pub(super) const PLAN: &str = "run case\nobject_bytes 64 123 1883 63\nmetadata_bytes 48 48 48 0\n\
                                concurrency 3\nsteady_s 2\nsaturation_s 1\n\
                                workload_sha256 \
-                               3a2420e3c3f274c5470fee4731c21c8f268ae1a5b7ac308c38ec083584019141\n";
+                               fe016ab4e03c9b9fe95fda571ac40158c7cc7bd9c60b529ce54c24a8c73cd7c6\n";
 
 /// The keys of the load of the cases' workload, and the steady phase's requests at its rate.
 const LOADED: u64 = 12;
