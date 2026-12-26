@@ -340,6 +340,26 @@ fn an_ended_exit_and_a_lineage_read_under_schema_6_release_nothing_in_either_ord
 }
 
 #[test]
+fn a_lineage_read_under_schema_6_beside_a_present_exit_releases_on_a_later_tick_under_schema_7() {
+    for (first, slots) in [(6, 0), (7, 1)] {
+        let (mut world, mut gate, action) = admitted();
+        let present = departed(world.entries[&shard(1)], action.id);
+        world.departed.push((host(1), present));
+        world.hosts.get_mut(&host(3)).unwrap().schema = first;
+        world.later(20);
+        serve(&mut world, action.shard.2, None);
+        world.unenrolled.push(shard(1));
+        assert_eq!(read(&mut gate, &mut world), (None, 1), "schema {first}");
+        world.unenrolled.clear();
+        world.hosts.get_mut(&host(3)).unwrap().schema = 7;
+        world.later(1);
+        let above = action.shard.2 + 3;
+        serve_at(&mut world, above, RecoveryKind::Restart, Some(Ended::Rerun));
+        assert_eq!(read(&mut gate, &mut world), (None, slots), "schema {first}");
+    }
+}
+
+#[test]
 fn an_ended_exit_read_beside_a_stale_target_counts_once_the_target_reads_role_changed() {
     let (mut world, mut gate, action) = admitted();
     world.hosts.get_mut(&host(3)).unwrap().fresh = false;
