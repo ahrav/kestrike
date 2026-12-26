@@ -3057,7 +3057,7 @@ fn follow_on<D: Disk>(
     records: &Shared,
 ) -> (PossiblyNamed, u64) {
     use super::super::super::store::Key;
-    let ends = volume.certified().unwrap_or_default();
+    let ends = (volume.certified()).expect("premise: the successor's load committed");
     let successor = volume.authority.session().get();
     let mut host = client(records);
     let read = host.read::<ShardRecord>(Key::Shard(shard())).unwrap();
@@ -3068,7 +3068,7 @@ fn follow_on<D: Disk>(
         margin: 1,
     };
     let target = Own::of(read.value());
-    let (read, opened) = open_suffix(
+    let (read, opened) = open_loaded_under_refused_bounds(
         &mut host,
         &mut possible,
         (read, target),
