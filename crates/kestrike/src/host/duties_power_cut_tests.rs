@@ -2018,21 +2018,28 @@ enum OpenCut {
     Failed(String),
 }
 
+struct Unobserved;
+
+impl Drop for Unobserved {
+    fn drop(&mut self) {
+        use crate::host::serve::loop_tests::{REFUSED, ROUND_START};
+        ROUND_START.with(|observer| observer.replace(None));
+        REFUSED.with(|observer| observer.replace(None));
+    }
+}
+
 fn restart_cut(base: &(Shared, Media), round: u64, seed: u64) -> OpenCut {
-    use crate::host::serve::loop_tests::ROUND_START;
+    use crate::host::serve::loop_tests::{REFUSED, ROUND_START};
     let (store, media) = (copied_store(&base.0), copied_media(&base.1));
     let taken = Rc::new(RefCell::new(None::<Result<CutOpen, String>>));
     let (slot, at_store, at_media) = (Rc::clone(&taken), store.clone(), media.clone());
-    struct Unobserved;
-    impl Drop for Unobserved {
-        fn drop(&mut self) {
-            ROUND_START.with(|observer| observer.replace(None));
-        }
-    }
+    let refused = Rc::new(Cell::new(false));
+    let short = Rc::clone(&refused);
     let _unobserved = Unobserved;
+    REFUSED.with(|observer| observer.replace(Some(Box::new(move |_, _| short.set(true)))));
     ROUND_START.with(|observer| {
         observer.replace(Some(Box::new(move |turn, control| {
-            if turn != round || slot.borrow().is_some() {
+            if turn != round || slot.borrow().is_some() || refused.get() {
                 return;
             }
             let waiting = match waiting_on(control) {
@@ -2075,6 +2082,26 @@ fn restart_cut(base: &(Shared, Media), round: u64, seed: u64) -> OpenCut {
             OpenCut::Failed(format!("the bring-up panicked at {panic} ahead of the cut"))
         }
     }
+}
+
+fn rounds_to_refusal(base: &(Shared, Media)) -> Option<u64> {
+    use crate::host::serve::loop_tests::{REFUSED, ROUND_START};
+    let started = Rc::new(Cell::new(0));
+    let refused = Rc::new(Cell::new(None));
+    let (count, slot) = (Rc::clone(&started), Rc::clone(&refused));
+    let _unobserved = Unobserved;
+    ROUND_START.with(|observer| {
+        observer.replace(Some(Box::new(move |turn, _| started.set(turn + 1))));
+    });
+    REFUSED.with(|observer| {
+        observer.replace(Some(Box::new(move |_, _| slot.set(Some(count.get())))));
+    });
+    let volume = (copied_store(&base.0), copied_media(&base.1));
+    let registry = crate::host::recover_tests::own_holds();
+    let ran = crate::sim::unwind::caught(|| {
+        staged_reading_on(volume, registry, TRUSTED, |staged| staged.is_ok())
+    });
+    refused.get().filter(|_| ran == Ok(false))
 }
 
 fn writes_to_live(base: &(Shared, Media)) -> Result<usize, String> {
@@ -2785,10 +2812,13 @@ fn control_a_bring_up_that_ends_short_of_live_ahead_of_a_cut_fails_the_open_swee
     use crate::host::serve::tests::{inline, warm_volume_with};
     inline(|| {
         let (store, media, _) = warm_volume_with(true);
-        let failure = sweep_open("damaged", &(store, media), &Held::new(), 4)
+        let base = (store, media);
+        let reached = rounds_to_refusal(&base).expect("a bring-up that ends short of Live");
+        let failure = sweep_open("damaged", &base, &Held::new(), 4)
             .expect_err("a bring-up that ends short of Live reaches no later cut");
-        assert!(failure.contains("the bring-up ended Held"), "{failure}");
-        assert!(failure.contains("ahead of the cut"), "{failure}");
+        let opening = format!("damaged round {reached} seed 0: the bring-up ended Held");
+        assert!(failure.starts_with(&opening), "{failure}");
+        assert!(failure.ends_with("ahead of the cut"), "{failure}");
     });
 }
 
