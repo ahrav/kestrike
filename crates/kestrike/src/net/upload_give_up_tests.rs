@@ -267,7 +267,9 @@ fn a_put_the_owner_answers_publishes_and_sends_no_cancel() {
 /// so it asks: PUT CANCEL with `TimedOut` leaves there and at each retry interval. With a deadline of one
 /// second the CANCEL's own resends are spent first, a second ladder behind the first, and the upload ends
 /// `Unknown` there behind 21 CANCEL frames; with a deadline of 100 ms the deadline ends it `Unknown` behind the
-/// 13 CANCEL frames whose times lie ahead of it.
+/// 13 CANCEL frames whose times lie ahead of it. Under the deadline of one second the caller cancels the put
+/// a turn behind the CANCEL's first resend, inside its retry interval: the frames keep their times and
+/// their status, and the upload its end.
 #[test]
 fn a_cancel_that_draws_no_reply_ends_unknown_at_the_earlier_of_its_ladder_s_end_and_the_deadline() {
     let ladder_us = fixture_ladder_us();
@@ -276,6 +278,13 @@ fn a_cancel_that_draws_no_reply_ends_unknown_at_the_earlier_of_its_ladder_s_end_
         scene(&PRINCIPALS, |mut scene| {
             let mut put = Episode::begin(&mut scene, 6, wait_us);
             put.silence = Silence::On;
+            if wait_us == SECOND_US {
+                while put.decided.is_none() && put.cancels().len() < 2 {
+                    put.turn(&mut scene, None);
+                }
+                put.turn(&mut scene, None);
+                scene.clients[0].cancel(put.id);
+            }
             put.run(&mut scene);
             seen = Some((put.sent, put.decided));
         });
