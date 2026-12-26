@@ -63,7 +63,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `serving` | the owner's SIGTERM guard, installed with no write, and the banner the owner queues through `said` | the start commit's `Serving::start`, which writes the banner at once, and no banner to queue |
 | `forward_single_reach!` | the capped driver's forwards of the single-reach statement, the drain word, the latched loss and the loss word | expands to nothing |
 | `cold_authority` | the authority a cold open attaches under, carrying the shape's layout: the head's attach binds that layout and admits the tenure's checkpoint units and suffix blocks under it alone | the authority as given: the start commit's cold attach admits a layout by its count of metadata units |
-| `membership` | `capture_membership_guard`, the pool's one try of the capture mutex for a membership change, which settles a poisoned mutex and returns the guard | the start commit's `capture_membership_lock`, the same try, which settles a poisoned mutex itself and returns the guard alone, where the head's method of that name returns the guard beside the poisoned flag |
+| `membership` | `capture_membership_guard`, the pool's one try of the capture mutex for a membership change, which settles a poisoned mutex and returns the guard | the start commit's `capture_membership_lock`, the same try, which settles a poisoned mutex itself and returns the guard alone, where the head's method of that name returns an `Unsettled`, which yields the guard through `settle` alone |
 | `joined` | the volume's checkpoint-unit write join, set to the shape's `write_join` | a `write_join` of 0 alone: the plan refuses any other, since the start commit's volume joins no checkpoint units |
 | `joins` | `true`: the merge admits every `write_join` its other bounds admit | whether `write_join` is 0, so the merge of the start form refuses a record with a join its plan refuses |
 | `checkpoint_run` | the volume's checkpoint run, the most units one checkpoint-unit write covers | 1 |
@@ -82,7 +82,7 @@ and replay are the volume's own, so the two differ by none of those calls. The h
 single reach in its simulated cases alone (`cell/owner_tests/reach.rs` over `cell/sim.rs`), whose body the start
 tree expands to nothing.
 
-`head_form!` holds what the start commit's crate cannot express in ten files: the simulated rig's statement of
+`head_form!` holds what the start commit's crate cannot express: the simulated rig's statement of
 single reach (`cell/sim.rs`), the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the
 module that the plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty),
 two items of the binding cases (`cell/binding_tests.rs`), the head form's value in three cases whose figure the
@@ -124,10 +124,11 @@ states the start form's verdict on the gated owner's codes, a failure of rule 5,
 start form's order for a gated record, none. Each sets the head form's answer inside the macro.
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
 `cell/sim.rs`, one in `cell/owner_tests/reach.rs`, two in `cell/binding_tests.rs`, one in
-`cell/exercise_tests.rs`, one in `cell/measure_tests.rs`, two in `cell/phases_tests.rs`, two in
-`cell/rules_tests.rs`, five in
-`cell/owner_tests.rs` and one in each of `cell/shape_tests.rs` and `cell/merge_tests.rs`, and none in any other
-`.rs` file at the top of this directory beside the two binding files. The capped driver (`cell/cap.rs`) names
+`cell/device_tests.rs`, one in `cell/exercise_tests.rs`, one in `cell/measure_tests.rs`, two in
+`cell/phases_tests.rs`, two in `cell/rules_tests.rs`, six in `cell/owner_tests.rs`, one in each of
+`cell/shape_tests.rs` and `cell/merge_tests.rs`, one in each of `cell/holds_tests/gone.rs`,
+`cell/replace_tests/act.rs` and `cell/commands_tests/replaced.rs`, one in `cell/returned_tests/act.rs`,
+and none in any other `.rs` file of this directory beside the two binding files. The capped driver (`cell/cap.rs`) names
 `forward_single_reach!` alone for its forwards of the single-reach statement, the drain word, the latched loss
 and the loss word, whose bodies stand in the binding file and whose cases stand in
 `cell/binding/forward_tests.rs`, as the next paragraph states.
@@ -265,6 +266,13 @@ makes ahead of `fill` and `check`. In `cell/binding.rs` it returns the serial of
 `nvme` or `hdd`: the serial of the recorded volume ID for `ebs` and `hdd`, and the stated serial for `nvme`. In
 `cell/binding_start.rs`, whose record holds no kind, it is `recorded_serial`. The `ebs` owner's preflight reads
 through `recorded_serial` in both forms.
+
+Beside it stands the function `attached_volume`, the read of the mappings record that `cell/boundary.rs` makes
+ahead of a check of a refused successor. In `cell/binding.rs` it returns the recorded volume ID where the
+record's kind and PCI pair map to attached reach, as the kind `hdd` on the EBS controller does, and none for
+every other record it reads, a format 3 record among them. In `cell/binding_start.rs`, whose record holds no
+kind, it returns none for each record that `recorded_serial` reads, so a check in the start tree refuses the
+record of a refused successor with exit 2. Both forms refuse a state directory that holds no mappings record.
 
 ## The install tick
 

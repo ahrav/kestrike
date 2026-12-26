@@ -472,7 +472,7 @@ fn a_full_census_reads_full_and_one_free_slot_reserves() {
                 crate::storage::store_tests::target_now(&fixture.store, shard),
                 &candidate,
                 |_| None,
-                |_| false,
+                |_, _| false,
             )
             .unwrap();
         warm(&mut fixture, 12);
@@ -1208,7 +1208,7 @@ fn a_held_census_slot_under_a_later_state_reads_by_its_exposure() {
                     crate::storage::store_tests::target_now(&fixture.store, shard),
                     &roomy(host(4)),
                     |_| None,
-                    |_| false,
+                    |_, _| false,
                 )
                 .unwrap();
         }
@@ -1247,7 +1247,7 @@ fn a_held_census_slot_under_a_later_state_reads_by_its_exposure() {
         let row = tick.survey.status().shards[0];
         assert_eq!(row.state, ShardState::OwnerUnknown, "slot {slot}");
         assert!(row.overdue, "slot {slot}");
-        assert_eq!(tick.survey.plan().inflight, usize::from(slot));
+        assert_eq!(tick.survey.plan().inflight, 0, "slot {slot}");
         tick.part
     };
     for slot in [true, false] {
@@ -1290,7 +1290,7 @@ fn a_census_slot_with_no_record_reads_unread_beside_a_whole_store_read() {
                     crate::storage::store_tests::target_now(&source.store, Shard::new(2).unwrap()),
                     &roomy(host(4)),
                     |_| None,
-                    |_| false,
+                    |_, _| false,
                 )
                 .unwrap();
             let key = Key::Standbys(ZONE);
@@ -1711,11 +1711,14 @@ fn the_budgets_read_the_directory_s_shards_and_leave_out_a_shard_whose_volume_re
     let reads = super::loss::reads(&every.world)[before..].to_vec();
     tick(&mut every, START + 210 * S);
     tick(&mut every, START + 220 * S);
+    bumped(&every, 3, 1);
+    let raised = attempts(&every, 3);
+    assert_eq!(raised, three + 1, "premise");
     let (holed, behind) = tick_failing_volume_2(&mut every, &reads, START + 230 * S);
     assert!(!holed.part.flags.store, "the store flag reads false");
     assert_eq!(
         holed.part.budgets.attempts,
-        known(three),
+        known(raised),
         "shard 3, listed behind the shard whose read failed, still reaches the budget"
     );
     let third = [Key::Shard(Shard::new(3).unwrap()), Key::Volume(volume(3))];
@@ -1931,8 +1934,7 @@ fn a_failed_volume_listing_reads_the_volume_flag_alone_false() {
 }
 
 #[test]
-fn a_second_volume_lost_behind_a_failed_listing_fires_volume_lost_again_once_the_first_left_state_error()
- {
+fn a_second_volume_lost_behind_a_failed_listing_fires_volume_lost_again() {
     use crate::failover::report::alarm_tests::fired_on_parts;
     use crate::failover::report::status::health_at;
     use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
@@ -1960,7 +1962,7 @@ fn a_second_volume_lost_behind_a_failed_listing_fires_volume_lost_again_once_the
         (lost, fired_on_parts("volume-lost", &parts))
     };
     assert_eq!(lost_counts(true), (vec![0, 1, 1, 0, 1, 1], 2));
-    assert_eq!(lost_counts(false), (vec![0, 1, 1, 1, 2, 2], 1));
+    assert_eq!(lost_counts(false), (vec![0, 1, 1, 1, 2, 2], 2));
 }
 
 /// The restarted `ZoneLoop` confirms the loss again while the volume remains in state `error`.

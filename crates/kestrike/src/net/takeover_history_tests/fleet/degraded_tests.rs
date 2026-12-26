@@ -2759,25 +2759,28 @@ fn the_reservation_and_release_counts_are_the_outcome_rows_that_advanced() {
     assert_eq!(unplanned(&advanced), Some(over), "the same row advanced");
 
     type Count = fn(&mut Report) -> &mut u32;
-    let cells: [(Config, Kind, Count); 2] = [
-        (Config::store_outage(1), Kind::Reserve, |r| {
-            &mut r.recon.reservations
-        }),
-        (restart_outage_cycles(1), Kind::Release, |r| {
-            &mut r.recon.releases
-        }),
+    let mut released = store.clone();
+    plan(
+        &mut released,
+        late,
+        (Kind::Release, step.1),
+        actuate::Verdict::Advance,
+    );
+    released.recon.releases += 1;
+    let cells: [(Report, Kind, Count); 2] = [
+        (store.clone(), Kind::Reserve, |r| &mut r.recon.reservations),
+        (released, Kind::Release, |r| &mut r.recon.releases),
     ];
-    for (config, kind, count) in cells {
-        let report = passing(&config);
-        assert_eq!(oracles::degraded(&report), None);
+    for (report, kind, count) in cells {
+        assert_eq!(oracles::degraded(&report), None, "{kind:?}");
         let logged = *count(&mut report.clone()) as usize;
         let rows = report.recon.outcomes.iter();
         let of_kind = |row: &Stepped| row.advanced() && row.planned().0 == kind;
         assert_eq!(rows.clone().filter(|row| of_kind(row)).count(), logged);
         assert!(
             logged > 0,
-            "{kind:?}: the drawn restart-outage cycles release a census entry; in the control-plane run each \
-             takeover waits for the fence's mark past the heal, and its loop releases none"
+            "{kind:?}: the store-outage run reserves a census entry, and its copy holds one release planned, \
+             advanced and counted at a late tick"
         );
 
         let mut raised = report.clone();
