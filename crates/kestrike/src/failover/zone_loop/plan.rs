@@ -2958,7 +2958,10 @@ impl<'a> Zone<'a> {
                 None => {}
             }
         }
-        self.refused.extend(held);
+        let target = self.withheld.get(&shard).copied();
+        let kept_back = |host: Host| target.is_some_and(|to| to != host);
+        let due = |step: &Step| !matches!(*step, Step::Detach { host, .. } if kept_back(host));
+        self.refused.extend(held.into_iter().filter(due));
         self.mismatched.extend(doubted);
         steps
     }
@@ -4129,6 +4132,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         match work {
             Work::InFlight(_, Step::Designate { .. }) | Work::Start(_) if hold.is_some() => {}
             Work::InFlight(_, Step::RecordAttach { host, .. })
+            | Work::Parked(Step::RecordAttach { host, .. }, _)
                 if hold.is_some_and(|target| target != host) => {}
             // UNITS: a slot that asked and found no unit free takes no attach record and no attach request.
             Work::InFlight(
@@ -4263,6 +4267,12 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         .extend(stood.filter(|step| !paged(step.shard())));
     steps.extend(replaces);
     steps.extend(zone.release_outside(context.tick));
+    let kept_back = |step: &Step| {
+        matches!(*step, Step::End { shard, host, fenced: false }
+            if context.withheld.get(&shard).is_some_and(|&target| target != host))
+    };
+    zone.refused.retain(|step| !kept_back(step));
+    zone.mismatched.retain(|step| !kept_back(step));
     Plan {
         steps,
         refused: {

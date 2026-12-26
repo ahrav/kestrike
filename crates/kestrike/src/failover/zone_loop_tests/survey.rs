@@ -11166,7 +11166,7 @@ fn plan_stuck(scene: &Scene, stuck: &BTreeSet<(VolumeId, u32)>) -> Plan {
 
 /// The plan of `scene` at `START` under `bounds` with the entries `stuck` aged past their stuck bounds.
 fn plan_stuck_under(scene: &Scene, bounds: &ZoneBounds, stuck: &BTreeSet<(VolumeId, u32)>) -> Plan {
-    plan_stuck_of(&scene.observation(), bounds, stuck)
+    plan_stuck_of(&scene.observation(), bounds, stuck, &[])
 }
 
 /// The plan of `observation` at `START` under `bounds` with the entries `stuck` aged past their stuck bounds.
@@ -11174,8 +11174,12 @@ fn plan_stuck_of(
     observation: &Observation,
     bounds: &ZoneBounds,
     stuck: &BTreeSet<(VolumeId, u32)>,
+    withheld: &[(u32, u64)],
 ) -> Plan {
     let exposure = Exposure::default();
+    let withheld: BTreeMap<Shard, Host> = (withheld.iter())
+        .map(|&(number, target)| (shard(number), host(target)))
+        .collect();
     let context = Context {
         bounds,
         now_us: START,
@@ -11188,7 +11192,7 @@ fn plan_stuck_of(
         silent: &BTreeSet::new(),
         slots: &Slots::default(),
         units: &counted(observation),
-        withheld: &BTreeMap::new(),
+        withheld: &withheld,
         unissued: &BTreeMap::new(),
         debts: &Debts::default(),
         moving: &Moves::NONE,
@@ -11250,11 +11254,11 @@ fn the_plans_refused_ends_keep_their_order_across_a_shard_whose_records_it_does_
         scene.census = census;
         let mut observation = scene.observation();
         observation.zone.as_mut().unwrap().shards.reverse();
-        let read = plan_stuck_of(&observation, &bounds, &stuck);
+        let read = plan_stuck_of(&observation, &bounds, &stuck, &[]);
         let every = [end(1, 15), end(2, 14), end(3, 13)];
         assert_eq!(read.refused, every, "{state:?}");
         observation.zone.as_mut().unwrap().shards[1].records = records;
-        let plan = plan_stuck_of(&observation, &bounds, &stuck);
+        let plan = plan_stuck_of(&observation, &bounds, &stuck, &[]);
         assert_eq!(state_of(&plan, 2), state);
         assert_eq!(plan.refused, [end(1, 15), end(3, 13)], "{state:?}");
         assert_eq!(ends(&plan), [] as [u64; 0], "{state:?}");
@@ -12016,4 +12020,173 @@ fn a_plan_reads_each_statement_once_a_survey_and_a_search_for_each_candidate_of_
         wide < 3 * visits,
         "{wide} visits for twice the hosts of {visits}"
     );
+}
+
+fn alarms_on(plan: &Plan, step: Step) -> Vec<Option<crate::failover::zone_loop::actuate::Reason>> {
+    let lines = plan.unrun().filter(|(line, _)| *line == step);
+    lines.map(|(_, reason)| reason).collect()
+}
+
+#[test]
+fn a_stuck_entry_s_end_that_a_transfer_s_hold_keeps_back_stands_in_no_list_and_reads_no_alarm() {
+    use crate::failover::zone_loop::actuate::Reason;
+    let mut scene = Scene::standby_needs(1);
+    let records = &mut scene.shards[0];
+    let stuck = BTreeSet::from([plant_unbound(records, 13), plant_unbound(records, 14)]);
+    scene.listing.hosts.retain(|entry| entry.host != host(14));
+    let mut observation = scene.observation();
+    let view = observation.zone.as_mut().ok().unwrap();
+    let third = view
+        .hosts
+        .iter_mut()
+        .find(|view| view.entry.host == host(13));
+    third.unwrap().stated = Some(instance(99));
+    let end = |third: u64| Step::End {
+        shard: shard(1),
+        host: host(third),
+        fenced: false,
+    };
+    let bounds = bounds_with(|_| {});
+    let lines = |withheld: &[(u32, u64)]| {
+        let plan = plan_stuck_of(&observation, &bounds, &stuck, withheld);
+        assert_eq!(ends(&plan), [0u64; 0], "{withheld:?}");
+        let alarms = [alarms_on(&plan, end(14)), alarms_on(&plan, end(13))];
+        (plan.refused, plan.mismatched, alarms)
+    };
+    let (binding, mismatch) = (vec![Some(Reason::Binding)], vec![Some(Reason::RowMismatch)]);
+    let open = (
+        vec![end(14)],
+        vec![end(13)],
+        [binding.clone(), mismatch.clone()],
+    );
+    assert_eq!(
+        lines(&[]),
+        open,
+        "with no hold each end is due and reads its alarm"
+    );
+    let none = (vec![], vec![], [vec![], vec![]]);
+    assert_eq!(
+        lines(&[(1, 20)]),
+        none,
+        "a transfer to another host keeps both ends back"
+    );
+    let unbound = (vec![end(14)], vec![], [binding, vec![]]);
+    assert_eq!(
+        lines(&[(1, 14)]),
+        unbound,
+        "the end of the transfer's target stays due"
+    );
+    let contradicted = (vec![], vec![end(13)], [vec![], mismatch]);
+    assert_eq!(
+        lines(&[(1, 13)]),
+        contradicted,
+        "the end of the transfer's target stays due"
+    );
+}
+
+#[test]
+fn a_detach_that_a_transfer_s_hold_keeps_back_stands_in_no_list_and_reads_no_alarm() {
+    use crate::failover::zone_loop::actuate::Reason;
+    let mut scene = third_attached(false);
+    let active = &mut scene.shards[0].active;
+    let seq = active.live(host(13)).unwrap();
+    let event = active.events.iter_mut().find(|event| event.seq == seq);
+    event.unwrap().kind = EventKind::Ended;
+    scene.volumes = vec![listed(volume(1), &[13])];
+    let mut observation = scene.observation();
+    let view = observation.zone.as_mut().ok().unwrap();
+    let owner = view
+        .hosts
+        .iter_mut()
+        .find(|view| view.entry.host == host(OWNER));
+    owner.unwrap().last_stated = Some(instance(13));
+    let detach = Step::Detach {
+        shard: shard(1),
+        host: host(13),
+    };
+    let (bounds, silent) = (bounds_with(|_| {}), BTreeSet::new());
+    let lines = |withheld: &[(u32, u64)]| {
+        let none = &Moves::NONE;
+        let plan = plan_silent_of(&scene, &observation, &bounds, &silent, &[], none, withheld);
+        assert!(
+            !plan.steps.contains(&detach),
+            "{withheld:?}: {:?}",
+            plan.steps
+        );
+        let alarms = alarms_on(&plan, detach);
+        (plan.refused, alarms)
+    };
+    let held = (vec![detach], vec![Some(Reason::Binding)]);
+    assert_eq!(
+        lines(&[]),
+        held,
+        "the owner's last statement of the instance holds the detach"
+    );
+    let none = (vec![], vec![]);
+    assert_eq!(
+        lines(&[(1, 20)]),
+        none,
+        "a transfer to another host keeps the detach back"
+    );
+    assert_eq!(
+        lines(&[(1, 13)]),
+        held,
+        "the detach of the transfer's target stays due"
+    );
+}
+
+#[test]
+fn a_first_record_that_a_transfer_s_hold_keeps_back_stands_in_no_list_and_reads_no_alarm() {
+    use crate::failover::zone_loop::actuate::Reason;
+    let contradicted = returning_slot(records(1, OWNER, Some(13), volume_record()));
+    let mut unaccounted = returning_slot(records(1, OWNER, Some(13), volume_record()));
+    let owner = unaccounted.shards[0].active.live(host(OWNER)).unwrap();
+    let entry = (unaccounted.shards[0].active.events.iter_mut()).find(|entry| entry.seq == owner);
+    entry.unwrap().instance = None;
+    unaccounted.volumes[0].attachments = vec![instance(77).as_str().to_owned()];
+    let target = Target::of(&contradicted.shards[0].record);
+    let record = Step::RecordAttach {
+        shard: shard(1),
+        host: host(12),
+        target,
+    };
+    let (bounds, silent) = (bounds_with(|_| {}), BTreeSet::new());
+    let lines = |scene: &Scene, withheld: &[(u32, u64)]| {
+        let mut observation = scene.observation();
+        let view = observation.zone.as_mut().ok().unwrap();
+        let slot = view
+            .hosts
+            .iter_mut()
+            .find(|view| view.entry.host == host(12));
+        slot.unwrap().stated = Some(instance(99));
+        let none = &Moves::NONE;
+        let plan = plan_silent_of(scene, &observation, &bounds, &silent, &[], none, withheld);
+        assert!(
+            !plan.steps.contains(&record),
+            "{withheld:?}: {:?}",
+            plan.steps
+        );
+        let alarms = alarms_on(&plan, record);
+        (plan.parked, plan.mismatched, alarms)
+    };
+    let mismatch = (vec![], vec![record], vec![Some(Reason::RowMismatch)]);
+    let binding = (vec![record], vec![], vec![Some(Reason::Binding)]);
+    for (scene, due) in [(&contradicted, mismatch), (&unaccounted, binding)] {
+        assert_eq!(
+            lines(scene, &[]),
+            due,
+            "with no hold the parked record reads its alarm"
+        );
+        let none = (vec![], vec![], vec![]);
+        assert_eq!(
+            lines(scene, &[(1, 20)]),
+            none,
+            "a transfer to another host keeps the record back"
+        );
+        assert_eq!(
+            lines(scene, &[(1, 12)]),
+            due,
+            "the record of the transfer's target stays due"
+        );
+    }
 }
