@@ -674,7 +674,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             shards,
             unnamed,
         };
-        self.forget_relisted(&zone);
+        let rows = zone.volumes.iter().flatten();
+        self.forget_relisted(&zone, rows.map(|row| (row.volume, &row.attachments[..])));
         Observation {
             complete,
             answered: answered && looked_up,
@@ -820,6 +821,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return Ok(None);
         };
         let active = self.volume(record.active)?;
+        self.owe_mark(&record, &active);
         let spare = record.spare.map(|(id, _)| self.volume(id)).transpose()?;
         let receipt = present(self.reconciler.read::<Receipt>(Key::Replacement(shard)))?;
         let named = |id: &VolumeId| {

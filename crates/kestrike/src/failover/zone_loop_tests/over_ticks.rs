@@ -161,17 +161,18 @@ fn steps(seen: &Fence) -> Steps {
     [seen.planned, seen.ended, seen.detached, seen.marked]
 }
 
-/// Survey 3, the first survey after the detach, starts the settling period. The mark waits for two listings, each
-/// at least `detach_settle_us` (300 s) after its predecessor.
+/// Survey 3, the first survey after the detach, starts the settling period.
 fn fenced(spacing_us: u64) -> Steps {
     let settled = (300 * S).div_ceil(spacing_us) as usize;
-    [Some(1), Some(1), Some(2), Some(3 + 2 * settled)]
+    let first_listing = 3 + settled;
+    let dated = first_listing + 1;
+    [Some(1), Some(1), Some(2), Some(dated + settled)]
 }
 
 #[test]
 fn a_nomination_is_read_where_surveys_start_at_most_two_tick_periods_apart() {
     for owner in OWNERS {
-        for (spacing_us, mark) in [(10 * S, 63), (15 * S, 43), (20 * S, 33)] {
+        for (spacing_us, mark) in [(10 * S, 64), (15 * S, 44), (20 * S, 34)] {
             let seen = fence(spacing_us, &[spacing_us], owner, 90);
             let row = format!("{owner:?} at {spacing_us}");
             assert_eq!(fenced(spacing_us)[3], Some(mark), "{row}");

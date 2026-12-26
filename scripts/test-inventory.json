@@ -3851,6 +3851,11 @@
             "failover::zone_loop::tests::fence_waits::a_shard_s_detach_writes_its_own_record_back_where_another_shard_confirmed_the_end",
             "failover::zone_loop::tests::slot_host::a_capacity_end_gives_way_to_the_takeover_fence_s_end_of_the_same_host",
             "failover::zone_loop::tests::last_mark::a_gone_write_beside_a_live_owner_lands_while_a_stray_instance_is_listed",
+            "failover::zone_loop::tests::last_mark::a_start_whose_surveys_read_no_records_of_the_shard_writes_back_at_the_first_one_that_does",
+            "failover::zone_loop::tests::last_mark::a_first_listing_stands_on_a_tick_with_no_records_beside_the_standby_s_own_instance_alone",
+            "failover::zone_loop::tests::last_mark::a_stray_instance_in_one_writer_s_last_listing_starts_the_other_host_s_kept_listing_again",
+            "failover::zone_loop::tests::last_mark::a_start_writes_nothing_back_over_a_record_that_it_may_not_write_and_settles_its_own_write_there",
+            "failover::zone_loop::tests::last_mark::a_last_write_that_the_store_refuses_or_leaves_unknown_on_every_tick_alarms_fence_at_the_bound",
             "failover::zone_loop::tests::takeover_set::an_end_parked_between_its_reads_keeps_the_entry_of_a_host_that_takes_over_meanwhile",
             "failover::zone_loop::tests::takeover_set::an_end_judged_over_an_unpaired_attach_keeps_an_entry_that_enrolls_ahead_of_its_reads",
             "failover::zone_loop::tests::fence_waits::the_fleet_s_judge_derives_each_overdue_line_that_the_loop_adds_for_each_displaced_host"
