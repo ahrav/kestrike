@@ -314,7 +314,9 @@ fn retire(
     let moved = moved(&options.state, &options.build, instance)?;
     let Some(disposal) = &options.disposal else {
         let (document, complete) = listed(&moved, LISTINGS_BOUND);
-        writeln!(out, "{document:#}").map_err(|error| format!("standard output: {error}"))?;
+        out.write_all(format!("{document:#}\n").as_bytes())
+            .and_then(|()| out.flush())
+            .map_err(|error| format!("standard output: {error}"))?;
         return Ok(if complete { EXIT_DONE } else { EXIT_UNLISTED });
     };
     let args = moved.dispose_args(&disposal.root, &disposal.finding)?;
@@ -346,12 +348,9 @@ pub fn run(options: &Retire) -> u8 {
         .map_err(|error| format!("signal handlers: {error}"))
         .and_then(|()| instance::instance_id())
         .and_then(|instance| {
-            retire(
-                options,
-                &instance,
-                &mut std::io::stdout(),
-                &mut std::io::stderr(),
-            )
+            let mut out =
+                crate::standard_output().map_err(|error| format!("standard output: {error}"))?;
+            retire(options, &instance, &mut out, &mut std::io::stderr())
         });
     match ended {
         Ok(code) => code,
