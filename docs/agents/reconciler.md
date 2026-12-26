@@ -1550,7 +1550,9 @@ in it. A tick whose reads all answered prints no such line.
   words. A tick whose store client counted such a call beside no failed
   store read prints
   `tick <n>: store calls that ended before a complete reply: <count>; the first: Fault { ... }`
-  in the line's place. The tick's duration gives one bound: a tick shorter than one
+  in the line's place; the service of this build prints that second form
+  in no run, since each call it loses fails a store read of the same tick.
+  The tick's duration gives one bound: a tick shorter than one
   second for each read the line counts rules out that every counted read
   ran to its deadline. A longer tick shows neither a silent store nor a
   slow one, and the count holds the failed reads of every fault.
@@ -1885,7 +1887,7 @@ adds one keeps it above what a run takes:
   inside a refresh and up to four lookup threads while lookups are in
   flight, so at most nineteen. Under a bound of 1 each start exits 1 with
   `stage: Credentials, kind: WouldBlock`, and under a bound of 2 with
-  `stage: Connect, kind: WouldBlock`; the unit starts it again each time.
+  `stage: Connect, step: lookup, kind: WouldBlock`; the unit starts it again each time.
   Under a bound of 3 to 6 the run goes on, and a listing whose client has
   no helper thread stays out of `complete=`. The runs measured printed no
   line for it: their build preceded the tick's line for a failed read
@@ -2041,7 +2043,9 @@ What a failure of the name service or of the path reads as:
     `ConnectionRefused` and `NetworkUnreachable` name the connect's own
     end.
   - `handshake`: the TLS handshake. `TimedOut`: the peer stalled.
-    `InvalidData`: the peer answered with something other than TLS.
+    `InvalidData`: the peer answered with something other than TLS, or with
+    TLS that the client refused for a cause other than a certificate or an
+    alert.
     `UnexpectedEof`: the peer closed the connection.
   - `unknown-issuer`: the TLS handshake ended at a certificate that no
     trust anchor of the build signs. Its `kind` reads `InvalidData`, as
