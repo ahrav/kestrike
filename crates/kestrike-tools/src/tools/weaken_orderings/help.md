@@ -605,7 +605,9 @@ nothing. The check compares these paths as texts, so it holds the root,
 each file followed and each file the kernel package includes from
 outside it to the names its directories list, component by component:
 on a file system that folds case `SRC` opens `src` under a spelling no
-listing holds, and a directory that cannot be listed spells nothing.
+listing holds, and a directory that cannot be listed spells nothing. A
+path of the package at which no entry stands is a reached file under no
+spelling and is held against nothing.
 Where one of these fails,
 the root's construct stands as it does for every other binary root, and
 the check exits 1 where the catalog lacks a file the stop makes
