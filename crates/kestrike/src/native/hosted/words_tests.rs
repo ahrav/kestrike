@@ -329,6 +329,10 @@ fn rule() -> Trusted {
     super::super::trust().expect("the rule of owner")
 }
 
+fn asked(state: &Path, trusted: Trusted, line: &str, wait: Duration) -> Result<String, String> {
+    super::asked(&held(state), state, trusted, line, wait)
+}
+
 /// Sets a service's stop flag as it goes. A scope's body holds one, so a body that fails stops its service ahead of the scope's join and the case reports its failure.
 struct Stops<'a>(&'a AtomicBool);
 

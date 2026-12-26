@@ -1206,11 +1206,10 @@ fn a_name_that_spells_a_refused_word_is_a_value_and_binds() {
 #[test]
 fn a_route_word_outside_the_replayed_attributes_refuses_the_bind() {
     let listed = format!("{PREFIX_ROUTE}10.8.0.0/16 via 10.0.1.1 dev ens6 \n");
-    let batch = released_batch(PRIMARY, &listed).expect("a route line that names its device");
     assert_eq!(
-        route_commands(&batch),
-        [PREFIX_ROUTE.trim_end()],
-        "the route line that names its device is none the capture records: {batch:?}"
+        released_batch(PRIMARY, &listed),
+        None,
+        "a route line that names its device is the complete listing's, and the listing by device holds no line of it"
     );
     for route in [
         "10.8.0.0/16 via 10.0.1.1 pervasive",
@@ -1224,6 +1223,9 @@ fn a_route_word_outside_the_replayed_attributes_refuses_the_bind() {
         "10.8.0.0/16 via inet6 10.0.1.1",
         "10.8.0.0/16 via 10.0.1.1 src ens6",
         "10.8.0.0/33 via 10.0.1.1",
+        "10.8.0.0/016 via 10.0.1.1",
+        "10.8.0.0/08 via 10.0.1.1",
+        "10.8.0.0/+16 via 10.0.1.1",
         "ten.eight/16 via 10.0.1.1",
         "10.8.0.0/16 via 10.0.1.1 mtu lock",
         "10.8.0.0/16 via 10.0.1.1 mtu big",
@@ -1826,9 +1828,9 @@ fn a_route_through_an_ipv6_gateway_binds_only_where_a_new_device_starts_with_ipv
 /// becomes the primary, whichever is the lower number.
 #[test]
 fn release_assigns_a_primary_address_before_a_lower_numbered_secondary() {
-    let addresses = "3: ens6    inet 10.0.1.9/24 brd 10.0.1.255 scope global ens6\\       valid_lft forever preferred_lft forever\n\
-                     3: ens6    inet 10.0.1.5/24 brd 10.0.1.255 scope global secondary ens6\\       valid_lft forever preferred_lft forever\n";
-    let routes = "10.0.1.0/24 proto kernel scope link src 10.0.1.9 \n";
+    let addresses = "3: ens6    inet 10.0.1.5/24 brd 10.0.1.255 scope global ens6\\       valid_lft forever preferred_lft forever\n\
+                     3: ens6    inet 10.0.1.2/24 brd 10.0.1.255 scope global secondary ens6\\       valid_lft forever preferred_lft forever\n";
+    let routes = "10.0.1.0/24 proto kernel scope link src 10.0.1.5 \n";
     let batch = released_batch(addresses, routes).expect("the bind");
     let assigned: Vec<&str> = batch
         .iter()
@@ -1837,8 +1839,8 @@ fn release_assigns_a_primary_address_before_a_lower_numbered_secondary() {
     assert_eq!(
         assigned,
         [
-            "10.0.1.9/24 brd 10.0.1.255 dev if6",
-            "10.0.1.5/24 brd 10.0.1.255 dev if6"
+            "10.0.1.5/24 brd 10.0.1.255 dev if6",
+            "10.0.1.2/24 brd 10.0.1.255 dev if6"
         ]
     );
 }

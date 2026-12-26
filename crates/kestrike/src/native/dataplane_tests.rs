@@ -581,6 +581,20 @@ fn the_patch_set_s_two_digests_are_the_binding_crate_s_constants_the_install_s_f
     );
 }
 
+pub(super) const MOUNTS: &str =
+    "20 20 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n21 21 0:21 / /sys rw - sysfs sysfs rw\n";
+
+pub(super) const COVERS: [(&str, &str); 2] = [
+    (
+        "sys/devices/virtual/dmi/id/board_asset_tag",
+        "22 21 0:40 / /sys/devices/virtual/dmi/id/board_asset_tag rw - tmpfs tmpfs rw\n",
+    ),
+    (
+        "proc/sys/kernel/random/boot_id",
+        "22 20 0:40 / /proc/sys/kernel/random/boot_id rw - tmpfs tmpfs rw\n",
+    ),
+];
+
 /// A scratch host whose instance and boot IDs are `i-0123456789abcdef0` and `boot`, in a directory of the test user's own under the crate's checked scratch base.
 pub(super) fn host() -> (Host, std::path::PathBuf) {
     let base = crate::bind::fixture::temp_base();
@@ -850,6 +864,28 @@ fn only_a_current_inventory_with_an_eni_attaches() {
         current_eni(&host, &volume_only).err(),
         Some(DataplaneError::NoEni)
     );
+    let table = root.join("proc/thread-self/mountinfo");
+    for (file, cover) in COVERS {
+        std::fs::write(&table, format!("{MOUNTS}{cover}")).unwrap();
+        assert_eq!(
+            host.instance_and_boot(),
+            Some(("i-0123456789abcdef0".to_owned(), "boot".to_owned())),
+            "premise: {file} reads the recorded value under the mount"
+        );
+        assert_eq!(
+            current_eni(&host, &current).err(),
+            Some(DataplaneError::Inventory("host")),
+            "a mount over {file}"
+        );
+    }
+    std::fs::remove_file(&table).unwrap();
+    assert_eq!(
+        current_eni(&host, &current).err(),
+        Some(DataplaneError::Inventory("host")),
+        "no mount table"
+    );
+    std::fs::write(&table, MOUNTS).unwrap();
+    assert!(current_eni(&host, &current).is_ok(), "the table restored");
     std::fs::remove_dir_all(&root).unwrap();
     assert_eq!(
         current_eni(&host, &current).err(),

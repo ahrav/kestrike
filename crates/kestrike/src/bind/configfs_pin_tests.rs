@@ -28,8 +28,8 @@ const COPY_REAP: Duration = Duration::from_secs(5);
 /// and at the time left to its deadline.
 const COPY_POLL: Duration = Duration::from_millis(10);
 
-pub(super) const NO_USER_NAMESPACE: i32 = 3;
-pub(super) const NO_ID_MAP: i32 = 4;
+pub(crate) const NO_USER_NAMESPACE: i32 = 3;
+pub(crate) const NO_ID_MAP: i32 = 4;
 pub(crate) const NO_CHROOT: i32 = 5;
 pub(crate) const NO_MOUNT: i32 = 6;
 pub(crate) const MOUNT_FAILED: i32 = 16;
@@ -109,6 +109,7 @@ fn aliased(alias: &str) -> Fixture {
 /// A new user namespace grants its creator the capabilities `chroot` and
 /// `mount` require.
 pub(crate) fn own_user_namespace(more: libc::c_int) -> Result<(), i32> {
+    crate::exact_child::child_only();
     // SAFETY: both calls read this process's credentials.
     let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
     // SAFETY: `unshare` takes its flags by value, and the forked copy has
@@ -223,6 +224,7 @@ fn finished_by(copy: libc::pid_t, until: Instant) -> i32 {
 /// returns the copy's process ID, which is positive, and the parent's
 /// unconsumed `run`, which the caller keeps until the copy is reaped.
 fn forked<F: FnOnce() -> i32>(run: F) -> (libc::pid_t, F) {
+    crate::exact_child::child_only();
     // SAFETY: the forked copy runs `run` and ends through `_exit`.
     match unsafe { libc::fork() } {
         0 => {

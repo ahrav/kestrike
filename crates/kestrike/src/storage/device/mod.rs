@@ -212,7 +212,6 @@ pub use shape::{AttachShape, ShapeMember, ShapeRefusal};
 pub use spdk::BoundClaim;
 #[cfg(test)]
 pub use spdk::CanaryError;
-pub(crate) use spdk::MAX_COMMAND;
 pub use spdk::connect;
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
@@ -232,7 +231,7 @@ pub use spdk::{
     LimitsError, Reading, SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError,
     StatisticsFailure, StatisticsHandle,
 };
-pub(crate) use spdk::{Native, Spdk};
+pub(crate) use spdk::{MAX_COMMAND, Native, Spdk};
 pub(crate) use spdk::{Unattached, attaches_binding, recorded_identity, unattached};
 pub use status::{Classification, ControllerEvent, DeviceStatus};
 pub use table::{

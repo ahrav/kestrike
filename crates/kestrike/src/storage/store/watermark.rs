@@ -921,6 +921,7 @@ impl FileLog {
     /// requires `beside` to open and decode the log in `directory` before the unlink, and the sweep writes the
     /// log's bytes back and syncs them ahead of the unlink. Otherwise, the sweep retains
     /// the staged watermark. The sweep drops the staged-file buffer before reading the log.
+    /// For a stage with marks, `beside` refuses a log file that has more than one hard link, and the sweep retains the stage.
     #[must_use]
     pub fn swept(&self, directory: std::os::fd::BorrowedFd<'_>) -> Vec<crate::bind::KeptStaging> {
         use std::os::unix::ffi::OsStrExt;

@@ -16,7 +16,8 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::os::fd::AsFd as _;
 
-use crate::failover::rollout::{Family, FormatSet};
+use crate::bind::{Host, canonical_number};
+use crate::failover::rollout::{Family, FormatRefusal, FormatSet, Versions};
 use crate::storage::device::connect::file_size_signal_blocked;
 
 /// The variable a build command sets to the source revision.
@@ -148,5 +149,133 @@ pub fn answer(name: &str, revision: Option<&str>, formats: &[Format]) -> u8 {
             "this build recorded no source revision: its build command gave no {VARIABLE}"
         )),
         (Ok(()), Some(_)) => 0,
+    }
+}
+
+pub const SET_FORM: u32 = 1;
+
+pub const SET_BYTES: u64 = 64 * 1024;
+
+const DIGEST: &str = "executable-sha256=";
+
+pub fn set_text(digest: &[u8; 32]) -> String {
+    let mut text = format!("format-set={SET_FORM}\n{DIGEST}");
+    for byte in digest {
+        let _ = write!(text, "{byte:02x}");
+    }
+    text.push('\n');
+    for family in Family::ALL {
+        text.push_str(&Format::Family(family, Access::Both).line());
+        text.push('\n');
+    }
+    text
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Declared {
+    pub digest: [u8; 32],
+    pub set: FormatSet,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SetRefusal {
+    Cut,
+    Form(String),
+    Digest,
+    Line(usize),
+    Unknown(String),
+    Twice(Family),
+    Missing(Family),
+    Rows(FormatRefusal),
+}
+
+impl std::fmt::Display for SetRefusal {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cut => write!(out, "the text does not end in a line feed"),
+            Self::Form(line) => write!(
+                out,
+                "the first line is {line:?}, where a set of form {SET_FORM} opens with format-set={SET_FORM}"
+            ),
+            Self::Digest => write!(
+                out,
+                "the second line is no {DIGEST} with 64 lowercase hexadecimal digits"
+            ),
+            Self::Line(number) => write!(
+                out,
+                "line {number} is no family=<name> reads=<low>-<high> writes=<low>-<high>"
+            ),
+            Self::Unknown(name) => write!(out, "the family {name:?} is none of this build's"),
+            Self::Twice(family) => write!(out, "the family {family:?} stands twice"),
+            Self::Missing(family) => write!(out, "the family {family:?} is missing"),
+            Self::Rows(refusal) => write!(out, "the rows are no format set: {refusal:?}"),
+        }
+    }
+}
+
+fn range(text: &str) -> Option<(u32, u32)> {
+    let (low, high) = text.split_once('-')?;
+    let bound = |text: &str| canonical_number(text.as_bytes());
+    Some((bound(low)?, bound(high)?))
+}
+
+fn row(line: &str) -> Option<(&str, Versions)> {
+    let (name, ranges) = line.strip_prefix("family=")?.split_once(" reads=")?;
+    let (reads, writes) = ranges.split_once(" writes=")?;
+    let versions = Versions {
+        reads: range(reads)?,
+        writes: range(writes)?,
+    };
+    Some((name, versions))
+}
+
+fn digest(text: &str) -> Option<[u8; 32]> {
+    let mut digest = [0; 32];
+    if text.len() != 2 * digest.len() {
+        return None;
+    }
+    let nibble = |digit: u8| match digit {
+        b'0'..=b'9' => Some(digit - b'0'),
+        b'a'..=b'f' => Some(digit - b'a' + 10),
+        _ => None,
+    };
+    for (byte, [high, low]) in digest.iter_mut().zip(text.as_bytes().as_chunks::<2>().0) {
+        *byte = nibble(*high)? << 4 | nibble(*low)?;
+    }
+    Some(digest)
+}
+
+impl Declared {
+    pub fn text(source: impl std::io::Read) -> std::io::Result<Option<String>> {
+        Host::fitting(source, SET_BYTES)
+    }
+
+    pub fn read(text: &str) -> Result<Self, SetRefusal> {
+        let lines = text.strip_suffix('\n').ok_or(SetRefusal::Cut)?.split('\n');
+        let mut lines = (1usize..).zip(lines);
+        let form = lines.next().map_or("", |(_, line)| line);
+        if form != format!("format-set={SET_FORM}") {
+            return Err(SetRefusal::Form(form.to_owned()));
+        }
+        let digest = (lines.next())
+            .and_then(|(_, line)| digest(line.strip_prefix(DIGEST)?))
+            .ok_or(SetRefusal::Digest)?;
+        let mut named = [None; Family::COUNT];
+        for (number, line) in lines {
+            let (name, versions) = row(line).ok_or(SetRefusal::Line(number))?;
+            let family = (Family::ALL.into_iter())
+                .find(|family| format!("{family:?}") == name)
+                .ok_or_else(|| SetRefusal::Unknown(name.to_owned()))?;
+            if named[family.position()].replace(versions).is_some() {
+                return Err(SetRefusal::Twice(family));
+            }
+        }
+        let mut rows = [Versions::one(0); Family::COUNT];
+        for family in Family::ALL {
+            rows[family.position()] =
+                named[family.position()].ok_or(SetRefusal::Missing(family))?;
+        }
+        let set = FormatSet::new(rows).map_err(SetRefusal::Rows)?;
+        Ok(Self { digest, set })
     }
 }

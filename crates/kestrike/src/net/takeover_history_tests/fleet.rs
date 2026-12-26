@@ -142,6 +142,7 @@ pub(crate) mod ended;
 pub(crate) mod faults;
 pub(crate) mod handoff;
 pub(crate) mod handoff_faults;
+pub(crate) mod held_attach;
 pub(crate) mod hosts;
 pub(crate) mod oracles;
 pub(crate) mod owners;
@@ -168,6 +169,10 @@ mod ended_tests;
 mod fallback_tests;
 #[cfg(test)]
 mod handoff_tests;
+#[cfg(test)]
+mod held_attach_tests;
+#[cfg(test)]
+mod hold_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
@@ -282,8 +287,6 @@ pub(crate) enum Plant {
     /// device call precedes the takeover's compare-and-swap, and the period's CAS-BEFORE-DEVICE assertion over the
     /// record the fencer's connect met panics.
     EarlyDevice,
-    /// `Fleet::held_entries` leaves the held entry of the shard at the index out of every report but its holder's.
-    EnrollBack,
     /// The log of the first admitted operation of the first returning tenure of the shard at the index reads zero
     /// commits on every coverage page, so the operation precedes the tenure's fence commits.
     EarlyAdmission,
@@ -549,7 +552,7 @@ pub(crate) enum Plant {
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 91] = [
+    pub(crate) const ALL: [Self; 90] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -566,7 +569,6 @@ impl Plant {
         Self::UnbackedBlocker,
         Self::UncoveredEntry,
         Self::EarlyDevice,
-        Self::EnrollBack,
         Self::EarlyAdmission,
         Self::SettledWrite,
         Self::LoopsDown,
@@ -662,7 +664,6 @@ impl Plant {
             Self::UnbackedBlocker => 24,
             Self::UncoveredEntry => 25,
             Self::EarlyDevice => 26,
-            Self::EnrollBack => 40,
             Self::EarlyAdmission => 45,
             Self::SettledWrite => 50,
             Self::LoopsDown => 68,
@@ -2521,6 +2522,7 @@ type SharedRuns = Vec<(Config, Arc<std::sync::OnceLock<Result<Report, Stopped>>>
 #[cfg(test)]
 pub(crate) fn run_shared(config: &Config) -> Result<Report, Stopped> {
     refuse_armed_controls();
+    held_attach::refuse_armed("a shared run");
     let seeded = volumes::SEEDED.get();
     assert!(
         seeded.is_none(),
@@ -2553,6 +2555,8 @@ pub(crate) fn run_shared(config: &Config) -> Result<Report, Stopped> {
 ///
 /// As `play_within` states.
 pub(crate) fn replay(config: &Config, recording: &Recording) -> Result<Report, Stopped> {
+    #[cfg(test)]
+    held_attach::refuse_armed("a replay");
     let replayed = config.identity();
     if replayed != recording.identity {
         let recorded = recording.identity.clone();
@@ -3962,8 +3966,6 @@ struct Episode {
     due: Vec<Due>,
 }
 
-/// One settled neighbour GET. `inside` tells whether it settled while its episode's window was open, and
-/// `beside` whether it was a `Purpose::Beside` GET.
 struct Settled {
     at: usize,
     served: bool,
@@ -4247,6 +4249,8 @@ struct Fleet<'c> {
     /// version counts a retirement alone, and a loop refuses a listing that changed at an unchanged version
     /// (`Directory::succeeds`).
     draining: Vec<u64>,
+    /// `Some((start, Some(end)))` holds for rounds `start..end`; `Some((start, None))` holds for rounds `start..`.
+    zone_hold: Option<(u64, Option<u64>)>,
     /// The cells whose tenures' serving duties are built with no capture policy and no roll cap, a build no deployed
     /// host has: such a tenure publishes no checkpoint and starts no roll at its bound. Empty unless a case that
     /// needs such an owner names its cell.
@@ -4504,9 +4508,10 @@ impl<'c> Fleet<'c> {
             retaken: std::collections::BTreeMap::new(),
             witnessed: std::collections::BTreeMap::new(),
             rerun_first: false,
-            held_rerun_rounds: None,
+            held_rerun_rounds: config.scenario.held_rerun().or_else(ended::rerun),
             capturing: Vec::new(),
             draining: Vec::new(),
+            zone_hold: None,
             plain,
             also_invalidated: Vec::new(),
             horizon: hosts::HORIZON_ROUNDS,
@@ -5111,11 +5116,13 @@ impl<'c> Fleet<'c> {
         if self.repairs() {
             self.reconcile_round();
         }
+        self.stall_land();
         self.publish_listings();
         self.advance_clocks(live);
         if self.config.scenario.serving() {
             self.serving_round(live);
         }
+        self.stall_watch(live);
         self.ended_round(live);
         self.device_errors(live);
         for (slot, serving) in live.iter_mut().enumerate() {
@@ -5389,7 +5396,7 @@ impl<'c> Fleet<'c> {
                 self.neighbours.push(Settled {
                     at,
                     served,
-                    inside: self.window,
+                    inside: self.window || !self.rises.is_empty(),
                     beside: purpose == Purpose::Beside,
                     loss,
                 });
@@ -6390,11 +6397,15 @@ impl<'c> Fleet<'c> {
         };
         (self.neighbours.iter())
             .filter(|settled| (!settled.beside && covered(settled)) || !settled.served)
-            .filter(|settled| {
-                let shard = self.cells[settled.at].placement.shard.get();
-                !self.log.exempt.contains(&shard)
-            })
+            .filter(|settled| !self.exempt(self.cells[settled.at].placement.shard.get()))
             .collect()
+    }
+
+    fn exempt(&self, shard: u32) -> bool {
+        let volumes = &self.volumes;
+        self.log.exempt.contains(&shard)
+            || volumes.stalled.contains(&shard)
+            || volumes.lost.contains(&shard)
     }
 
     fn reconcile(&mut self) {
@@ -6563,7 +6574,7 @@ impl<'c> Fleet<'c> {
             false => Vec::new(),
         };
         let watched: Vec<Watched> = (self.watched.iter())
-            .filter(|watch| !self.log.exempt.contains(&watch.shard.get()))
+            .filter(|watch| !self.exempt(watch.shard.get()))
             .copied()
             .collect();
         let judged = self.judged_neighbours(&watched);

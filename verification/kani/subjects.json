@@ -240,7 +240,9 @@
    "crates/kestrike/src/storage/record/layout.rs",
    "crates/kestrike/src/storage/record/layout_kani_bands.rs",
    "crates/kestrike/src/storage/record/mod.rs",
+   "crates/kestrike/src/storage/record/opened.rs",
    "crates/kestrike/src/storage/record/predicate.rs",
+   "crates/kestrike/src/storage/record/stream.rs",
    "crates/kestrike/src/storage/record/window.rs",
    "crates/kestrike/src/storage/volume/read_kani_bands.rs"
   ],

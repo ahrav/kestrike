@@ -3803,7 +3803,7 @@ fn widened(plant: Option<super::super::Plant>) -> Widened {
         },
     );
     store.borrow_mut()[..root_area() as usize].fill(0);
-    store.borrow_mut()[..8192].copy_from_slice(&wide_root(8192, false, Slot::A));
+    store.borrow_mut()[..12_288].copy_from_slice(&wide_root(12_288, false, Slot::A));
     relaunched_under(
         sourced(),
         (&store, 1, false),
@@ -3856,8 +3856,8 @@ fn a_root_slot_with_more_than_one_forwarded_verdict_yields_no_single_one() {
     );
     assert_eq!(
         widened.reads,
-        [(0, 4096), (4096, 4096), (4096, 4096), (8192, 4096)],
-        "each slot's own block, slot A's second block and slot B's block at the longer layout's position"
+        [(0, 4096), (4096, 4096), (8192, 4096), (12_288, 4096)],
+        "each slot's own block, slot A's third block and slot B's block at the longer layout's position"
     );
     assert_eq!(widened.outcome, MetadataOutcome::FormatMismatch);
 }
@@ -5080,8 +5080,11 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
         at_a.borrow_mut()[..8192].copy_from_slice(&wide_root(8192, other_version, Slot::A));
         let at_b = blank(&store);
         at_b.borrow_mut()[8192..16_384].copy_from_slice(&wide_root(8192, other_version, Slot::B));
+        let longer_a = blank(&store);
+        longer_a.borrow_mut()[..12_288].copy_from_slice(&wide_root(12_288, other_version, Slot::A));
         let cases = [
-            (&at_a, Slot::A, [0, 4096, 4096, 8192].as_slice()),
+            (&at_a, Slot::A, [0, 4096, 8192].as_slice()),
+            (&longer_a, Slot::A, [0, 4096, 8192, 12_288].as_slice()),
             (&at_b, Slot::B, [0, 4096, 8192, 12_288].as_slice()),
         ];
         for (medium, slot, reads) in cases {
@@ -5098,12 +5101,20 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
         }
         for label in labels {
             assert_eq!(
-                refused_attach(&at_a, label, (named, layout), 4096),
+                refused_attach(&longer_a, label, (named, layout), 4096),
                 (
                     MetadataOutcome::SlotUnreadable { slot: Slot::A },
                     nominal.clone()
                 ),
                 "{label:?}: the wider slot A piece refused for good at submit stops the probes, another version {other_version}"
+            );
+            assert_eq!(
+                refused_attach(&at_a, label, (named, layout), 4096),
+                (
+                    MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                    nominal.clone()
+                ),
+                "{label:?}: the wider layout's slot B read refused for good at submit behind a slot A that the nominal reads verified, another version {other_version}"
             );
             assert_eq!(
                 refused_attach(&at_b, label, (named, layout), 8192),
@@ -5115,11 +5126,21 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
             );
         }
         for label in labels {
+            for (medium, root) in [(&at_a, "an 8192-byte"), (&longer_a, "a 12,288-byte")] {
+                assert_eq!(
+                    labeled_attach(medium, label, (named, layout), Some((4096, 0))),
+                    (
+                        MetadataOutcome::SlotUnreadable { slot: Slot::B },
+                        nominal.clone()
+                    ),
+                    "{label:?}: a failed nominal slot B read behind the header of {root} slot A root stops the probes at the two nominal reads, another version {other_version}"
+                );
+            }
             assert_eq!(
-                labeled_attach(&at_a, label, (named, layout), Some((4096, 1))),
+                labeled_attach(&longer_a, label, (named, layout), Some((8192, 0))),
                 (
                     MetadataOutcome::SlotUnreadable { slot: Slot::A },
-                    vec![(0, 4096), (4096, 4096), (4096, 4096)]
+                    vec![(0, 4096), (4096, 4096), (8192, 4096)]
                 ),
                 "{label:?}: a failed wider slot A piece stops the probes, another version {other_version}"
             );
@@ -5127,7 +5148,7 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
                 labeled_attach(&at_a, label, (named, layout), Some((8192, 0))),
                 (
                     MetadataOutcome::SlotUnreadable { slot: Slot::B },
-                    vec![(0, 4096), (4096, 4096), (4096, 4096), (8192, 4096)]
+                    vec![(0, 4096), (4096, 4096), (8192, 4096)]
                 ),
                 "{label:?}: a failed slot B read of the wider layout behind its verified slot A stops the probes, another version {other_version}"
             );
@@ -5148,13 +5169,7 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
                 labeled_attach(&both, label, (named, layout), Some((12_288, 0))),
                 (
                     MetadataOutcome::SlotUnreadable { slot: Slot::B },
-                    vec![
-                        (0, 4096),
-                        (4096, 4096),
-                        (4096, 4096),
-                        (8192, 4096),
-                        (12_288, 4096)
-                    ]
+                    vec![(0, 4096), (4096, 4096), (8192, 4096), (12_288, 4096)]
                 ),
                 "{label:?}: a failed continuation of the wider slot B behind its verified slot A stops the probes, another version {other_version}"
             );
@@ -5170,9 +5185,8 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
             other_version,
             Slot::B,
         ));
-        let after_torn: Vec<(u64, u32)> = [0, 4096, 4096, 8192, 12_288, 16_384]
-            .map(|at| (at, 4096))
-            .into();
+        let after_torn: Vec<(u64, u32)> =
+            [0, 4096, 8192, 12_288, 16_384].map(|at| (at, 4096)).into();
         for label in labels {
             let ended = match label {
                 Labeled::Committed(_) => MetadataOutcome::BlankDevice,
@@ -5185,7 +5199,7 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
             );
             assert_eq!(
                 attach(&beside_b, label, None),
-                (refusals(other_version, Slot::B), after_torn[..5].to_vec()),
+                (refusals(other_version, Slot::B), after_torn[..4].to_vec()),
                 "{label:?}: a whole candidate root behind a torn wider slot A, another version {other_version}"
             );
         }
@@ -5240,7 +5254,7 @@ fn a_sealed_warm_attach_under_a_label_reads_the_wider_roots_before_it_reads_two_
     let starts = |parts: &[&[u64]]| -> Vec<(u64, u32)> {
         parts.concat().into_iter().map(|at| (at, 4096)).collect()
     };
-    let later = |unit: u64| pieces(4096, unit).collect::<Vec<u64>>();
+    let later = |unit: u64| pieces(8192, unit).collect::<Vec<u64>>();
     let slot_b = pieces(20_480, 40_960).collect::<Vec<u64>>();
     let (probes, scan) = ([0, 4096], [8192, 12_288, 16_384]);
     let mismatch = Some(MetadataOutcome::FormatMismatch);
@@ -5559,7 +5573,7 @@ fn a_sealed_warm_attach_under_a_label_reads_an_older_root_above_the_cap_where_th
             peer >= root_area(),
             "premise: slot B of this unit lies past the root area"
         );
-        let wider = [&[0, 4096][..], &pieces(unit, 0)[1..]].concat();
+        let wider = pieces(unit, 0);
         for other_version in [false, true] {
             let root = older_root(unit, other_version, Slot::A);
             let whole = over(&root);
@@ -5705,6 +5719,45 @@ fn labeled_reads(
     )
 }
 
+#[test]
+fn a_sealed_warm_attach_under_a_label_decodes_each_nominal_root_block_once() {
+    use super::super::super::device::BlockWrite;
+    use super::super::super::recovery::{Labeled, PROBES, Slot};
+    use super::super::super::volume_fixture::OneBlock;
+    use super::super::sealed_sim_tests::wide_root;
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (store, _, named, layout, _, _) = checkpointed(3);
+    let own = relaunch_sourced(
+        &store,
+        1,
+        naming(named, layout, Vec::new()),
+        |_, volume, control| {
+            load(volume, control);
+            volume.format_id().expect("the medium's format")
+        },
+    );
+    let headed = media(super::super::super::volume_fixture::MEDIA);
+    headed.borrow_mut().copy_from_slice(&store.borrow());
+    headed.borrow_mut()[..4096].copy_from_slice(&wide_root(8192, false, Slot::A)[..4096]);
+    let decodes = |medium: &Media, label: Labeled| {
+        let before = PROBES.get();
+        let (outcome, reads) = labeled_attach(medium, label, (named, layout), None);
+        (outcome, reads.len(), PROBES.get() - before)
+    };
+    for label in [Labeled::Committed(own), Labeled::Shared] {
+        assert_eq!(
+            decodes(&store, label),
+            (MetadataOutcome::Open, 2, 2),
+            "{label:?}: two nominal reads, each block decoded once"
+        );
+        assert_eq!(
+            decodes(&headed, label),
+            (MetadataOutcome::Open, 2, 3),
+            "{label:?}: a slot A header of a longer unit is folded once and judged once on its block"
+        );
+    }
+}
+
 type ChargedReads = Vec<((u64, u32), u64)>;
 
 /// Every poll reads the clock at 0, so the recovery I/O share's one window holds every charge. Starting with the first
@@ -5793,6 +5846,8 @@ fn a_sealed_warm_attach_under_a_label_charges_each_root_read_past_the_gates_two_
     let zeroed = blank();
     let at_a = blank();
     at_a.borrow_mut()[..8192].copy_from_slice(&wide_root(8192, false, Slot::A));
+    let longer_a = blank();
+    longer_a.borrow_mut()[..12_288].copy_from_slice(&wide_root(12_288, false, Slot::A));
     let at_b = blank();
     at_b.borrow_mut()[8192..16_384].copy_from_slice(&wide_root(8192, false, Slot::B));
     let unread = |slot| Some(MetadataOutcome::SlotUnreadable { slot });
@@ -5804,13 +5859,21 @@ fn a_sealed_warm_attach_under_a_label_charges_each_root_read_past_the_gates_two_
         &'a [(u64, u64)],
         u64,
     );
-    let rows: [Row<'_>; 5] = [
+    let rows: [Row<'_>; 7] = [
         (
-            "a whole 8192-byte root at slot A",
+            "a whole 8192-byte root at slot A, whose second block the nominal slot B read holds",
             &at_a,
             None,
             Some(refusals(false, Slot::A)),
-            &[(0, 0), (4096, 0), (4096, 4096), (8192, 8192)],
+            &[(0, 0), (4096, 0), (8192, 4096)],
+            4096,
+        ),
+        (
+            "a whole 12,288-byte root at slot A",
+            &longer_a,
+            None,
+            Some(refusals(false, Slot::A)),
+            &[(0, 0), (4096, 0), (8192, 4096), (12_288, 8192)],
             8192,
         ),
         (
@@ -5837,9 +5900,17 @@ fn a_sealed_warm_attach_under_a_label_charges_each_root_read_past_the_gates_two_
         ),
         (
             "slot A's continuation refused for good at its submit",
-            &at_a,
+            &longer_a,
             Some(4096),
             unread(Slot::A),
+            &[(0, 0), (4096, 0)],
+            0,
+        ),
+        (
+            "the wider layout's slot B read refused for good at its submit",
+            &at_a,
+            Some(4096),
+            unread(Slot::B),
             &[(0, 0), (4096, 0)],
             0,
         ),
