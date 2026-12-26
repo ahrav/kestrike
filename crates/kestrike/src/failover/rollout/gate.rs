@@ -370,7 +370,11 @@ impl Command {
             Self::Start { order, .. } | Self::Rollback { order, .. } | Self::Resume { order } => {
                 Some(*order)
             }
-            _ => None,
+            Self::Handoff { .. }
+            | Self::Abandon { .. }
+            | Self::HostMove { .. }
+            | Self::HostMoved { .. }
+            | Self::Removed { .. } => None,
         }
     }
 }
@@ -1244,6 +1248,13 @@ struct Decided {
     answered: Option<(Command, (Decision, Option<Detail>))>,
 }
 
+impl Decided {
+    /// The higher order takes precedence. At equal orders, `self` takes precedence if it represents a presumed floor.
+    fn over(&self, other: &Self) -> bool {
+        self.order > other.order || (self.order == other.order && self.answered.is_none())
+    }
+}
+
 impl Started {
     fn current(&self, now_us: u64) -> bool {
         !self.lapsed && now_us < self.authorization.until_us
@@ -1616,15 +1627,16 @@ impl Gate {
     }
 
     /// `Command::Resume` clears the halt, and so does a `Command::Rollback` that installs.
-    /// `presume` sets `floor` as the gate's highest decided order when the gate holds none or a lower one.
+    /// `presume` installs `floor` when `decided` is `None` or the held order is at or below `floor`.
     /// When `presume` sets `floor`, `Gate::ordered` refuses commands at or below `floor` with `Reason::Overtaken`.
     pub fn presume(&mut self, floor: Order) {
         self.halt.get_or_insert(Reason::Halted);
-        if (self.decided.as_ref()).is_none_or(|held| held.order < floor) {
-            self.decided = Some(Decided {
-                order: floor,
-                answered: None,
-            });
+        let floor = Decided {
+            order: floor,
+            answered: None,
+        };
+        if (self.decided.as_ref()).is_none_or(|held| floor.over(held)) {
+            self.decided = Some(floor);
         }
     }
 
@@ -1720,7 +1732,7 @@ impl Gate {
     fn succeed(&self, earlier: Gate, now_us: u64) -> Gate {
         let own = (self.decided.clone()).filter(|own| {
             let handed = earlier.decided.as_ref();
-            handed.is_none_or(|handed| handed.order < own.order)
+            handed.is_none_or(|handed| own.over(handed))
         });
         let decided = own.or_else(|| earlier.decided.clone());
         Gate {

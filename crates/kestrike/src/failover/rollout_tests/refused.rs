@@ -519,7 +519,8 @@ fn a_refused_tick_answers_a_copy_of_the_carried_rollback_as_any_tick_does() {
     );
     world.omitted.clone_from(&extra);
     world.later(1);
-    let commands = vec![carried, rollback(u64::MAX)];
+    let renewed = rollback(u64::MAX);
+    let commands = vec![carried, renewed.clone()];
     let over = tick(&mut reopened, &mut world, commands);
     let refused = Decision::Refused(Reason::Inventory);
     assert_eq!(
@@ -528,6 +529,18 @@ fn a_refused_tick_answers_a_copy_of_the_carried_rollback_as_any_tick_does() {
         "the refused tick answers the carried copy and installs no renewed rollback"
     );
     assert_eq!(reopened.halt(), Some(Reason::StoreRegression));
+    world.omitted.clear();
+    world.later(1);
+    let fitting = tick(&mut reopened, &mut world, vec![renewed.clone()]);
+    assert_eq!(
+        (read(&fitting), fitting.decisions),
+        (standing, vec![refused]),
+        "a fitting tick answers the copy of the command that the refused tick decided as that tick did"
+    );
+    world.later(1);
+    let again = tick(&mut reopened, &mut world, vec![anew(renewed)]);
+    assert_eq!(again.decisions, [Decision::Accepted]);
+    assert_eq!(reopened.halt(), None);
 }
 
 #[test]

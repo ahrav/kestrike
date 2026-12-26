@@ -272,6 +272,13 @@ fn a_stale_record_behind_an_unread_open_holds_the_higher_of_its_order_and_the_fl
             Order::of(100, 4),
             Order::of(100, 6),
         ),
+        (
+            "a floor at the record's order",
+            Order::of(100, 5),
+            OVERTAKEN,
+            Order::of(100, 4),
+            Order::of(100, 6),
+        ),
     ];
     for (name, floor, copied, between, above) in rows {
         let mut world = world.clone();
@@ -283,5 +290,50 @@ fn a_stale_record_behind_an_unread_open_holds_the_higher_of_its_order_and_the_fl
         let new = decided(&mut gate, &mut world, resume(above));
         let resumed = (vec![Decision::Accepted], (Some(1), None));
         assert_eq!((new, left(&gate)), resumed, "{name}");
+    }
+}
+
+#[test]
+fn a_command_decided_ahead_of_the_first_rebuild_keeps_its_answer_only_above_the_record_s_order() {
+    let (mut earlier, mut world) = (gate(), held());
+    let held = at(Order::of(100, 5), command(Sent::Rollback, 1));
+    assert_eq!(
+        decided(&mut earlier, &mut world, held.clone()),
+        [Decision::Accepted]
+    );
+    alarm(&mut earlier, &mut world);
+    let stands = (Some(1), HALTED);
+    let early = [Decision::Refused(Reason::Rebuilding)];
+    let rows = [
+        (
+            "above the record's order",
+            at(Order::of(100, 6), command(Sent::Rollback, 2)),
+            early[0],
+        ),
+        (
+            "below the record's order",
+            at(Order::of(100, 4), command(Sent::Rollback, 2)),
+            OVERTAKEN,
+        ),
+        (
+            "another command at the record's order",
+            at(Order::of(100, 5), command(Sent::Rollback, 2)),
+            OVERTAKEN,
+        ),
+        (
+            "a copy of the record's command",
+            held.clone(),
+            Decision::Accepted,
+        ),
+    ];
+    for (name, sent, behind) in rows {
+        let mut world = world.clone();
+        let mut gate = Gate::new(bounds());
+        let ahead = decided(&mut gate, &mut world, sent.clone());
+        assert_eq!(ahead, early, "{name}");
+        let record = earlier.handover();
+        gate.rebuild([], [], record, world.now_us).unwrap();
+        let copy = decided(&mut gate, &mut world, sent);
+        assert_eq!((copy, left(&gate)), (vec![behind], stands), "{name}");
     }
 }
