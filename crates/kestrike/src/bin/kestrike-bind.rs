@@ -897,18 +897,28 @@ fn bind_slip(
             format!("give at most {MAX_PEERS} --peer addresses"),
         ),
         BindError::Mappings(MappingsError::Io(read)) if read.kind() == io::ErrorKind::NotFound => {
+            let unlicensed = match arguments.earlier_boot {
+                true => {
+                    "; where that is the directory given, no record licenses a bind with \
+                     --earlier-boot, as where the directory was never bound, a release removed \
+                     its record or a reboot emptied it, and the bind is made without the option"
+                }
+                false => "",
+            };
             match (release, others_given) {
                 (true, false) => Slip::of(
                     format!("the state directory {dir} holds no record named mappings"),
-                    "give --state-dir the directory the bind was made with",
+                    format!("give --state-dir the directory the bind was made with{unlicensed}"),
                 ),
                 (true, true) => Slip::of(
                     format!(
                         "the state directory {dir} holds no record named mappings, or an \
                          --other-state-dir names no directory: {others}"
                     ),
-                    "give --state-dir the directory the bind was made with, and each \
-                     --other-state-dir another owner's state directory",
+                    format!(
+                        "give --state-dir the directory the bind was made with, and each \
+                         --other-state-dir another owner's state directory{unlicensed}"
+                    ),
                 ),
                 (false, true) => Slip::of(
                     format!("an --other-state-dir names no directory: {others}"),
@@ -2411,7 +2421,16 @@ mod tests {
             &bind_lines(&absent(), &bind_request(&["--earlier-boot"]), None),
             first,
             &["the state directory /run/kb holds no record named mappings"],
-            &["give --state-dir the directory the bind was made with"],
+            &[
+                "give --state-dir the directory the bind was made with; where that is the \
+                 directory given, no record licenses a bind with --earlier-boot",
+                "a reboot emptied it, and the bind is made without the option",
+            ],
+        );
+        let released = bind_lines(&absent(), &release_request(&[]), None);
+        assert!(
+            released[2].ends_with("give --state-dir the directory the bind was made with"),
+            "a release's remedy names no bind: {released:#?}"
         );
         assert_eq!(bind_lines(&absent(), &bind_request(&[]), None), [first]);
     }
