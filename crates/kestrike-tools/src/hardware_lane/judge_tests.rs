@@ -2579,7 +2579,8 @@ fn of_episode(value: &Value, episode: &str) -> Value {
 
 /// `value` with every member `monotonic_ns` of every object in it one second later: a receipt as
 /// a second run of the same course leaves it, each event it records at another reading of the
-/// clock and every other member as it was.
+/// clock and every other member as it was, the diagnostic wall reading among them, which the
+/// fixture keeps.
 fn a_second_later(value: &Value) -> Value {
     retold(value, "monotonic_ns", &|reading| {
         let reading: u64 = json::text(reading).parse().expect("a reading is a count");

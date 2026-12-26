@@ -271,7 +271,8 @@ const OPTIONS: [Opt; 5] = [
 /// of the two observations once with the recorded digest. Behind the reads of every receipt, two
 /// or more receipts whose files left no defect are held to one run, and each has at most one
 /// more reason, which names its role: a case of its own whose recorded exit event holds no text
-/// `host` or no integer `monotonic_ns`, which the lane's observer writes into every event; a log
+/// `host` or no `monotonic_ns` that is an integer of 64 unsigned bits, which the lane's observer
+/// writes into every event; a log
 /// beside it that does not hold the exit event of a recorded case of one of those receipts, equal
 /// in every member, by that event's role and case; or a log beside it that holds, for the
 /// episode, profile, role and case of such a recorded event, another exit event that does not
@@ -284,7 +285,11 @@ const OPTIONS: [Opt; 5] = [
 /// pair whose log holds another attempt's start or exit event of such a case is refused; nor is a
 /// log written or joined by hand told apart; and a receipt handed over beside a copy of the log
 /// that does not hold another role's exit event, as a copy cut ahead of it or kept to its own
-/// role's lines, is refused, though its run was whole. A profile that the receipts' own values
+/// role's lines, is refused, though its run was whole. The rule holds the exit events the
+/// receipts record to each log and does not show that a role's transcripts came from the run of
+/// those events, so a receipt of another run that is given this run's exit event as its `end` is
+/// not told apart, but for a release, whose observations the reads hold to the case's own
+/// transcripts. A profile that the receipts' own values
 /// leave uncredited keeps the reasons of [`judge_profile`] alone.
 ///
 /// `judge` writes one line to `out` and returns the corresponding exit code:
