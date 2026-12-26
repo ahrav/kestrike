@@ -1149,6 +1149,9 @@ pub(super) fn walk_turn<P: Platform>(
         Ok(0) => match storage.capture_saved(counter) {
             Ok(saved) => {
                 cut.save(saved);
+                if let Some(pair) = storage.capture_key_pair() {
+                    cut.key(pair);
+                }
                 let input = cut.bytes();
                 Walked::Done(cut, input)
             }
