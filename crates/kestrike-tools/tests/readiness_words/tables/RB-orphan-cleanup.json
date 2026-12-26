@@ -279,7 +279,7 @@
    "document": "crates/kestrike/src/failover/zone_loop/replace.rs",
    "region": [{"written": true}, {"after": "//! - VERIFY-BEFORE-NAMING:"}, {"before": "//! - ATTACH-ENTRY:"}],
    "in": ["that keeps the entry of its own abandon of that receipt attempt goes to the abandon ahead of that read and",
-          "raises no `Reason::Foreign` (ABANDON-OWED). The receipt"]},
+          "raises no `Reason::Foreign` (ABANDON-OWED). `Reconciler::retire_spare` retires"]},
   {"case": "the_zone_loop_rule_texts_name_the_owed_abandon_at_the_mark_endings_and_at_the_foreign_alarm",
    "document": "crates/kestrike/src/failover/zone_loop/replace.rs",
    "region": [{"written": true}, {"after": "//! - ABANDON-ENTRY:"}, {"before": "//! - ABANDON-OWED:"}],
