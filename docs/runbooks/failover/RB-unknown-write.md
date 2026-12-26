@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 23 |
+| Revision | 24 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when its next incarnation reads its volume active and itself owner at `E > 0`, or its standby wait on that volume when it still reads the predecessor owner and itself standby after a takeover write; after a transfer write the target that reads itself owner on the active volume reaches its restart on rerun, or the withdrawn owner's transfer calls for one rerun if a view issued after the unknown outcome still names its tenure (the next incarnation reads its role again); a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md) while its request covers the record's tenure; on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again on a rerun as owner of the active volume at `E = 0`, continues a fresh acquisition on its own acknowledged bump to `E = 1` while that incarnation runs, or reaches its same-host restart on a new incarnation as owner of the active volume at `E > 0`; where step 3 cannot compare the held bump, the recorded owner's entry passes step 4's serving check; or step 3 records its later-tenure deviation and stops, or the procedure stops at the indicated handoff or escalation, including the [recovery blocker procedure](RB-blocker.md). No write is retried. |
 | Applies to / excludes | A restart's attempt bump, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
@@ -51,8 +51,8 @@ this runbook reads exists before the change that ships one ([RB-activation](RB-a
 with check `bump`, next `hold`, store class `unknown`, and holds. Nothing in the host or the reconciler runs the
 restart again: the rerun is the supervisor's, and no supervisor ships on this tree
 ([RB-activation](RB-activation.md)). The host agent latches the held incarnation's final status
-(HELD-RESTART-LATCH in `host/agent.rs`): each host report seals one diagnostic entry for it, with `entries.phase`
-held, `entries.ended` `held` and the refused recovery part, so `unknown-recovery-write` pages on it, and while the
+(HELD-RESTART-LATCH in `host/agent.rs`), through the next incarnation's `Starting` status for at most the restart grace: each host report seals one diagnostic entry for it, with `entries.phase`
+held, `entries.ended` `held` and the refused recovery part, so `unknown-recovery-write` pages once for a fault that stands across reruns shorter than that grace, and while the
 owner reads live the reconciler shows the blocker `RestartHeld` on the shard's row (HELD-RESTART in
 `failover/zone_loop/plan.rs`), except on a row that carries a blocker the plan names ahead of the owner's hold.
 `StandbySilent` is one, on the row of a shard whose named standby the loop reads silent. The loop makes that
@@ -253,7 +253,7 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   or returns a takeover not linked to the held attempt, use the fallback below unless the evidence proves one
   of the preceding routes. Keep an unlinked entry apart and the supplied row as read. The lookup does not
   establish that the published blocker cleared. A later row could differ for several reasons:
-  the agent's latch cleared (an agent restart, or a new incarnation's start),
+  the agent's latch cleared (an agent restart, or the end of the next incarnation),
   the record names another owner, the owner no longer reads live,
   or a blocker the plan prints first hides this one. Record the current owner from the shard record.
   Name the writer only from evidence of that held attempt: the held restart's entry or the alarm's series.
@@ -353,8 +353,8 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   - the writer, at the attempt that ownership write acknowledged: record it and go to step 4's first branch. The
     rerun bumps from the next `E` and fences the pages again (NoEpochReuse;
     [RB-blocker](RB-blocker.md#a-coverage-fencing-refusal));
-  - the writer's former standby, at a later `E`: a restart that holds on its coverage fence ends its incarnation
-    and latches no entry, the host's health bit reads false once that process is silent past the restart grace
+  - the writer's former standby, at a later `E`: a restart that holds on its coverage fence ends its incarnation,
+    the host's health bit reads false from the next incarnation's `Starting` status or once that process is silent past the restart grace
     (`host/agent.rs`), and a standby the record named on another host then takes the shard over. Go to step 4's
     branch for the former standby;
   - a third host, or a later generation: this step's deviation.
@@ -491,7 +491,7 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
     tenure now read until it passes the serving check. For a third host or later generation take step 3's Deviation;
     for a different role follow step 3 on the new record. Keep the earlier takeover evidence as read.
     After a bump, the writer's latched entry can stand beside it until its agent's sync lists the
-    moved record (HELD-RESTART-LATCH in `host/agent.rs`); a coverage hold latches none. The writer's next
+    moved record (HELD-RESTART-LATCH in `host/agent.rs`). The writer's next
     incarnation, which the record no longer names owner, takes no tenure.
   - While watching the writer's restart in the first branch, read the shard record again on each report read: once
     it names the writer's former standby owner at a later `E`, leave the first branch for the branch above.
@@ -547,9 +547,8 @@ fresh host designated over that tenure holds on `Lineage::Full` with no retireme
 `hold-recorded-holder`
 ([RB-hold-device](RB-hold-device.md#step-f0-tell-a-table-at-the-bound-from-one-above-it)). The predecessor
 designated over that tenure while its own pair still holds refuses `unobserved` with no retirement request if its
-checks admit every row. That refusal hands the host agent no final status, so `hold-device` pages on it only where
-the owner binary, which does not ship on this tree ([RB-activation](RB-activation.md)), publishes the refused
-attempt in a status of its own ([RB-hold-device](RB-hold-device.md#a-full-registrant-table)).
+checks admit every row. That refusal hands the host agent its final status, so `hold-device` pages on it
+([RB-hold-device](RB-hold-device.md#a-full-registrant-table)).
 
 A restart asks for retirement on `Excess` at two or more registrants over the bound. At one over the bound its
 parse of Report #1 (`parse_above_bound`) refuses each of these tables, and the restart asks for retirement on

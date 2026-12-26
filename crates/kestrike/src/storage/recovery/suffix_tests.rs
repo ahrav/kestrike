@@ -277,6 +277,27 @@ fn limits_with_no_queue_or_region_or_a_stall_bound_within_the_flush_interval_lea
     assert_eq!(log.append(0, &widest()), Ok(position(4, 0)));
 }
 
+#[test]
+fn the_last_block_of_the_latest_record_is_the_block_its_append_returned_also_where_it_sealed_that_block()
+ {
+    let (mut within, mut sealing, mut spanning) = (0, 0, 0);
+    for extents in 1..=600 {
+        let mut log = open(0, 5, 20);
+        let at = log.append(0, &Record::Insert(wide(0, 0, extents)));
+        let at = at.expect("the record is admitted");
+        assert_eq!(position(log.last_block(), 0), at, "{extents} extents");
+        match (log.head(), log.queued().1) {
+            (0, _) => within += 1,
+            (1, 0) => sealing += 1,
+            _ => spanning += 1,
+        }
+    }
+    assert!(
+        within > 0 && sealing > 0 && spanning > 0,
+        "{within} records leave their block open, {sealing} seal it and {spanning} span blocks"
+    );
+}
+
 /// A required log stays required through a refused open and a close, and a close keeps the flush interval, so a
 /// drained block's retry keeps its pace.
 #[test]
@@ -1088,6 +1109,7 @@ struct Reach {
     partial: usize,
     split: usize,
     handoff: usize,
+    unread: usize,
 }
 
 /// One seeded run of up to four tenures over one region; the error names the first broken property.
@@ -1150,6 +1172,39 @@ fn simulate(seed: u64, reach: &mut Reach) -> Result<(), String> {
                 "epoch {epoch}: installable {} against the medium",
                 loaded.installable()
             ));
+        }
+        // A suffix that another one follows takes no read at or above its certified end, so a failed read there
+        // changes nothing of the load.
+        let withheld = (chain.iter().enumerate())
+            .flat_map(|(level, suffix)| {
+                let closed = level + 1 < chain.len();
+                (suffix.start.max(cut)..suffix.end.min(suffix.start + blocks))
+                    .map(move |lsn| (lsn, closed && lsn >= suffix.certified))
+            })
+            .filter(|_| PLANT.with(std::cell::Cell::get).is_none());
+        for (withheld, past) in withheld {
+            let unread = replay(
+                reader,
+                (&layout(blocks), &super::delta_replay_tests::limits()),
+                base.clone(),
+                cut,
+                &chain,
+                |lsn, unit| lsn != withheld && region.read(lsn, unit),
+            )
+            .unwrap();
+            let judged = match past {
+                true => unread.report.unread.is_empty() && unread.entries == loaded.entries,
+                false => !unread.installable() && unread.report.unread.contains(&withheld),
+            };
+            if !judged {
+                return Err(format!(
+                    "epoch {epoch}: with the read of LSN {withheld} failed the load is installable {} and \
+                     lists unread {:?}",
+                    unread.installable(),
+                    unread.report.unread
+                ));
+            }
+            reach.unread += usize::from(!past);
         }
         reach.damage += usize::from(!loaded.report.damage.is_empty());
         reach.dropped += usize::from(!loaded.report.dropped.is_empty());
@@ -1387,13 +1442,16 @@ fn a_b_c_chain_replays_each_tenures_suffix_in_ancestry_order_under_random_schedu
         partial: _,
         split,
         handoff,
+        unread,
     } = reach;
     assert!(
-        [damage, dropped, superseded, excluded, cut, split, handoff]
-            .iter()
-            .all(|&n| n >= 3),
-        "the schedules reach damage, dropped inserts, supersession, exclusion, a cut, split records and handoffs: \
-         {reach:?}"
+        [
+            damage, dropped, superseded, excluded, cut, split, handoff, unread
+        ]
+        .iter()
+        .all(|&n| n >= 3),
+        "the schedules reach damage, dropped inserts, supersession, exclusion, a cut, split records, handoffs and \
+         loads with a failed read: {reach:?}"
     );
     // Negative controls: each planted defect fails a seed at the check it breaks.
     let broke = |failures: &[(u64, String)], check: &str| {
