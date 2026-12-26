@@ -27,25 +27,7 @@ pub fn level(statistics: &Value, policy: &Value) -> Result<(usize, f64, f64), Re
             )));
         }
     };
-    let statistics = record(statistics, "statistics")?;
-    let alpha = match member(statistics, "statistics", "familywise_alpha")? {
-        Value::Object(alpha) => alpha,
-        other => {
-            return Err(Refusal::fault(text!(
-                "the statistics familywise_alpha is no object: ",
-                found(other)
-            )));
-        }
-    };
-    let value = match member(alpha, "statistics familywise_alpha", "value")? {
-        Value::Float(value) => *value,
-        other => {
-            return Err(Refusal::fault(text!(
-                "the statistics familywise_alpha value is no float: ",
-                found(other)
-            )));
-        }
-    };
+    let value = familywise_alpha(statistics)?;
     let m = family.len();
     let tail = value / (2 * m) as f64;
     let Some(quantile) = inv_cdf(tail) else {
@@ -60,6 +42,28 @@ pub fn level(statistics: &Value, policy: &Value) -> Result<(usize, f64, f64), Re
         )));
     };
     Ok((m, tail, -quantile))
+}
+
+/// The float `familywise_alpha.value` of the statistics record; a fault where the record, the member or
+/// its `value` is missing or of another type, in the words [`level`] gives.
+pub(super) fn familywise_alpha(statistics: &Value) -> Result<f64, Refusal> {
+    let statistics = record(statistics, "statistics")?;
+    let alpha = match member(statistics, "statistics", "familywise_alpha")? {
+        Value::Object(alpha) => alpha,
+        other => {
+            return Err(Refusal::fault(text!(
+                "the statistics familywise_alpha is no object: ",
+                found(other)
+            )));
+        }
+    };
+    match member(alpha, "statistics familywise_alpha", "value")? {
+        Value::Float(value) => Ok(*value),
+        other => Err(Refusal::fault(text!(
+            "the statistics familywise_alpha value is no float: ",
+            found(other)
+        ))),
+    }
 }
 
 /// `wilson` returns the Wilson score interval of `k` exceedances in `n` requests at the normal
