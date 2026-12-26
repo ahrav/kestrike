@@ -118,8 +118,10 @@ fn a_request_offered_while_the_client_is_busy_keeps_its_intended_time_and_shows_
             false => attempted_us,
         };
         held_back.extend((start_us > attempted_us).then_some((attempted_us, row.key)));
-        let stamps = (row.attempted_us, row.start_us);
-        assert_eq!(stamps, (attempted_us, start_us), "{}", row.line);
+        // The stand-in decides a GET in the turn behind its admission, however long it waited.
+        let stamps = (row.attempted_us, row.start_us, row.end_us);
+        let waited = (attempted_us, start_us, start_us + TURN_US);
+        assert_eq!(stamps, waited, "{}", row.line);
     }
     // Four requests wait, more than the closed loops' slots. Each turn of the busy span offers
     // every request that waits, in the tape's order and also behind a call answered `busy`, and
