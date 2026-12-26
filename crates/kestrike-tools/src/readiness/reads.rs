@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use super::constants::{README, RUNBOOKS};
 use crate::chaos_replay::opened_at;
-use crate::hit_gate::{Form, Refusal, read_file, read_open};
+use crate::hit_gate::{Form, Refusal, noted, read_file, read_open};
 use crate::paths::pure_bytes;
 use crate::plants::files::strerror;
 use crate::text::{Text, text};
@@ -181,7 +181,10 @@ fn optional_walked(
     walk: Walk<'_>,
 ) -> Result<Option<Vec<u8>>, Refusal> {
     match walk(root, &Text::from(path))? {
-        Reached::Absent => Ok(None),
+        Reached::Absent => {
+            noted(&root.join(path), None);
+            Ok(None)
+        }
         Reached::Other => Err(Refusal::refused(text!(
             "optional pinned file ",
             path,
@@ -297,7 +300,10 @@ pub fn readme_text(root: &Path, limit: u64) -> Result<Option<String>, Refusal> {
 fn readme_walked(root: &Path, limit: u64, walk: Walk<'_>) -> Result<Option<String>, Refusal> {
     let refused = |rest: Text| Refusal::refused(text!("malformed runbook index: ", README, rest));
     let (file, at) = match walk(root, &Text::from(README))? {
-        Reached::Absent => return Ok(None),
+        Reached::Absent => {
+            noted(&root.join(README), None);
+            return Ok(None);
+        }
         Reached::Other => return Err(refused(Text::from(" is no file in its own spelling"))),
         Reached::Opened(file, at) => (file, at),
     };

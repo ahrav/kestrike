@@ -1,0 +1,272 @@
+[
+  {
+    "id": "no-standby-past-target",
+    "earlier_ticks": null,
+    "names": "`.part.rows[] | select(.standby == \"past\") | .shard` (at most 32 rows; `.part.omitted` counts the rest)",
+    "first_act": "decision table of RB-route-standby-capacity: read the shard row's exposure_us, overdue, state and blocker, then step G1"
+  },
+  {
+    "id": "census-refused-full",
+    "earlier_ticks": null,
+    "names": "`.shards[] | select(.blocker == \"CensusFull\") | .shard`",
+    "first_act": "RB-census step 1: read the census"
+  },
+  {
+    "id": "census-cap-below-shards",
+    "earlier_ticks": null,
+    "names": "the zone; `.cap_below` prints the cap and the shard count",
+    "first_act": "RB-census step 1: read the census (step 4 holds a cap kept below by choice)"
+  },
+  {
+    "id": "attach-closed",
+    "earlier_ticks": null,
+    "names": "`.shards[] | select(.blocker == \"AttachClosed\") | {shard, closed}`",
+    "first_act": "RB-attach-slots step 1: name the bound"
+  },
+  {
+    "id": "replacement-held",
+    "earlier_ticks": null,
+    "names": "near: `.shards[] | select(.state == \"ReplacementHeld\")`; a held receipt behind a retirement request reads `RetirementRequested`, and a row can read `ReplacementHeld` with no receipt",
+    "first_act": "RB-correlated-hold step 1: list the zone's impaired and lost volumes"
+  },
+  {
+    "id": "replacement-issued",
+    "earlier_ticks": null,
+    "names": "no shard: the count is the zone's, and naming the counted shards takes each shard's receipt from the store",
+    "first_act": "decision table of RB-route-recovery: record the count with the document's tick, then read each shard's receipt twice, `create_settle_us` apart"
+  },
+  {
+    "id": "replacement-created-past-window",
+    "earlier_ticks": null,
+    "names": "near: `.shards[] | select(.state == \"Replacing\" and .phase == \"Created\") | {shard, volume}`; a held receipt at `Created` reads `ReplacementHeld`, and one behind a retirement request or above a record of single reach reads another state",
+    "first_act": "RB-correlated-hold step W1: name the receipts the count holds"
+  },
+  {
+    "id": "replacement-exhausted",
+    "earlier_ticks": null,
+    "names": "`.shards[] | select(.blocker == \"ReplacementExhausted\") | .shard`",
+    "first_act": "decision table of RB-route-recovery: read the shard row's state, then RB-correlated-hold step X1 (an exhausted generation)"
+  },
+  {
+    "id": "quorum-unreachable",
+    "earlier_ticks": null,
+    "names": "`.shards[] | select(.blocker == \"QuorumUnreachable\") | .shard`",
+    "first_act": "RB-blocker.md, a lost owner whose standby cannot gather a quorum, step Q1: read the premise"
+  },
+  {
+    "id": "volume-lost",
+    "earlier_ticks": null,
+    "names": "near: a shard row's `state` is a clue (`Replacing`, `ReplacementHeld`, `LossUnconfirmed`, `ReplacementExhausted`, `RetirementRequested` in front of a lost volume, `VolumeImpaired` where the count is carried, or `Protected` or `Initial` for a retained loss), and a counted shard can read a state with no sign of loss; the shard record's `active:` line names the volume, and the document prints no id of the lost volume",
+    "first_act": "decision table of RB-route-device: read the shard rows' state, then step G1 (the zone's volumes joined with their status checks)"
+  },
+  {
+    "id": "volume-unnamed",
+    "earlier_ticks": null,
+    "names": "none: no shard names the volume, and the document prints no id of the stranded volume",
+    "first_act": "RB-volume-unnamed step 1: find the stranded volume"
+  },
+  {
+    "id": "report-forged",
+    "earlier_ticks": null,
+    "names": "none: the document prints the count and no host. The unit's journal names the host the loop asked, `report of host <h>: refused (Tag)`, until its closing line for that host",
+    "first_act": "decision table of RB-route-telemetry: record the count with the tick, then RB-control-plane step F1 (compare the keys), which reads the host from the journal"
+  },
+  {
+    "id": "report-schema",
+    "earlier_ticks": null,
+    "names": "none: the document prints the count and no host. The unit's journal names the host the loop asked, `report of host <h>: refused (Schema { found: <s> })`, until its closing line for that host",
+    "first_act": "decision table of RB-route-deploy: read the count and the gate, then record an observation during a wave that changes the report schema; outside such a wave, name the host from the journal's line first, and follow the runbook's escalation for the return of a host outside the format set, which is marked TBD - BLOCKS EXECUTION"
+  },
+  {
+    "id": "stale-serving",
+    "earlier_ticks": null,
+    "names": "none: the document prints the count and `.part.stale_oldest_us`, and no host or shard",
+    "first_act": "decision table of RB-route-ownership: record both fields with the tick, then RB-blocker step V1 (compare the host with the record)"
+  },
+  {
+    "id": "shard-blocked",
+    "earlier_ticks": null,
+    "names": "`.shards[] | select(.class == \"Blocked\") | .shard`, or `.part.rows[] | select(.class == \"blocked\")`",
+    "first_act": "RB-blocker step 1: find the blocked shard"
+  },
+  {
+    "id": "shard-recovering",
+    "earlier_ticks": null,
+    "names": "`.shards[] | select(.class == \"Recovering\") | .shard`, or `.part.rows[] | select(.class == \"recovering\")`",
+    "first_act": "RB-blocker.md, a shard that stays recovering"
+  },
+  {
+    "id": "shard-silent",
+    "earlier_ticks": null,
+    "names": "`.shards[] | select(.class == \"Silent\") | .shard`, or `.part.rows[] | select(.class == \"silent\")`",
+    "first_act": "decision table of RB-route-telemetry: read .part.classes.silent, .part.rows and .part.omitted; an unread shard goes by its row's source"
+  },
+  {
+    "id": "store-unread",
+    "earlier_ticks": "status line: `blockers=StoreUnavailable:<n>`",
+    "names": "`.shards[] | select(.blocker == \"StoreUnavailable\") | {shard, source, error, ticks}`",
+    "first_act": "decision table of RB-route-store: read the shard rows with source Store, then a record that does not decode, or RB-store-degraded for failed reads"
+  },
+  {
+    "id": "sources-unread",
+    "earlier_ticks": "status line: `complete=<sources>`",
+    "names": "the zone; `.directory_version` is null on a refused directory file, and `.shards[] | select(.source == \"Directory\" or .source == \"Succession\") | {shard, source, error}` shows the refusal where the run admitted a directory before; a row with source `Store` shows a failed store read",
+    "first_act": "decision table of RB-route-control-plane: read complete and the rows with source Directory or Succession, then RB-control-plane step 1"
+  },
+  {
+    "id": "need-fresh",
+    "earlier_ticks": null,
+    "names": "near: `.shards[] | select(.state == \"Enrolling\" and .need == \"Fresh\")`; a row in another state prints no `need`",
+    "first_act": "decision table of RB-route-standby-capacity: record .part.needs.fresh with the tick, then the shard rows' state and blocker"
+  },
+  {
+    "id": "census-near-cap",
+    "earlier_ticks": null,
+    "names": "the zone; `.part.census` prints `used` and `limit`",
+    "first_act": "RB-census step 1: read the census"
+  },
+  {
+    "id": "attach-failed",
+    "earlier_ticks": null,
+    "names": "none: the count names no shard, volume or host",
+    "first_act": "RB-attach-slots step 1, whose deviation holds this row: the read that binds the refused request's target is marked TBD - BLOCKS EXECUTION"
+  },
+  {
+    "id": "fence-foreign",
+    "earlier_ticks": null,
+    "names": "none: the document prints the count and no shard",
+    "first_act": "RB-retirement step F1: find what stops the fence"
+  },
+  {
+    "id": "fence-overdue",
+    "earlier_ticks": null,
+    "names": "none: the document prints the count and no shard",
+    "first_act": "RB-retirement step F1: find what stops the fence"
+  },
+  {
+    "id": "shard-unserved",
+    "earlier_ticks": null,
+    "names": "`.shards[] | select(.unserved_past) | .shard`; a shard that serves again prints `unserved_past` false and keeps its counted time in `unserved_us`",
+    "first_act": "RB-shard-unserved step 1: name the shards"
+  },
+  {
+    "id": "self-suspect-zone",
+    "earlier_ticks": null,
+    "names": "none: the document prints the count and no host",
+    "first_act": "decision table of RB-route-network: record the count with the tick, then each host's report"
+  },
+  {
+    "id": "host-silent",
+    "earlier_ticks": null,
+    "names": "none: the document prints `used` and `limit` and no host",
+    "first_act": "decision table of RB-route-telemetry: record the gauge with the tick; an observation"
+  },
+  {
+    "id": "status-absent",
+    "earlier_ticks": null,
+    "names": "the zone and the service: `.observed_at_us` is the document's wall-clock time",
+    "first_act": "RB-control-plane step 1: tell an outage from a stopped service"
+  },
+  {
+    "id": "status-late",
+    "earlier_ticks": null,
+    "names": "the zone and the service: `.observed_at_us` is the document's wall-clock time",
+    "first_act": "RB-control-plane step 1: tell an outage from a stopped service; beside a unit that is active, its section on a late status"
+  },
+  {
+    "id": "budget-attempts",
+    "earlier_ticks": null,
+    "names": "none: the gauge names no shard",
+    "first_act": "decision table of RB-route-ownership: record the gauge with the tick and escalate"
+  },
+  {
+    "id": "budget-generation",
+    "earlier_ticks": null,
+    "names": "none: the gauge names no shard",
+    "first_act": "decision table of RB-route-ownership: record the gauge with the tick and escalate"
+  },
+  {
+    "id": "budget-lsn",
+    "earlier_ticks": null,
+    "names": "none: the gauge names no shard",
+    "first_act": "decision table of RB-route-ownership: record the gauge with the tick and escalate"
+  },
+  {
+    "id": "store-regression-reconciler",
+    "earlier_ticks": null,
+    "names": "the service's store client: `.client` and `.store_alarm`; an `Unobserved` row's `error` names a key only as `Regression(Value(...))` and a shard only as `Regression(Checkpoint(...))`, and `Log` and `Withdrawn` name none",
+    "first_act": "decision table of RB-route-store: read the firing, the stopped run's last ClientWithdrawn line, then client and store_alarm"
+  },
+  {
+    "id": "store-instance-change-reconciler",
+    "earlier_ticks": null,
+    "names": "the service's store client: `.client` and `.store_alarm`",
+    "first_act": "decision table of RB-route-store: read the stopped run's last ClientWithdrawn line, then client and store_alarm, then RB-store-degraded step R1"
+  },
+  {
+    "id": "store-unknown-rate-reconciler",
+    "earlier_ticks": null,
+    "names": "the zone's store client",
+    "first_act": "RB-store-degraded step 1: confirm the outage"
+  },
+  {
+    "id": "wave-halted",
+    "earlier_ticks": null,
+    "names": "the zone's deploy gate: `.gate.state` and `.gate.reason`",
+    "first_act": "decision table of RB-route-deploy: read gate, then RB-wave step 5 (a halted wave)"
+  },
+  {
+    "id": "fresh-held-zone-host",
+    "earlier_ticks": null,
+    "names": "near: `.shards[] | select(.state == \"Enrolling\" and .need == \"Fresh\")`; a row in another state prints no `need`",
+    "first_act": "decision table of RB-route-standby-capacity: read holds.zone_host, verdicts and complete.instances"
+  },
+  {
+    "id": "fresh-held-operator",
+    "earlier_ticks": null,
+    "names": "near: `.shards[] | select(.state == \"Enrolling\" and .need == \"Fresh\")`; a row in another state prints no `need`",
+    "first_act": "decision table of RB-route-standby-capacity: read holds.operator, then RB-zone-hold"
+  },
+  {
+    "id": "owner-attach-ended",
+    "earlier_ticks": null,
+    "names": "none: the document prints the count and no shard",
+    "first_act": "decision table of RB-route-recovery: record the count with the tick; an observation, and during a handoff the operator is running RB-handoff (a transfer to an ended target)"
+  },
+  {
+    "id": "instances-unread",
+    "earlier_ticks": "status line: `complete=<sources>`",
+    "names": "the zone's instance listing",
+    "first_act": "decision table of RB-route-control-plane: read complete.instances and verdicts, then RB-control-plane step 1"
+  },
+  {
+    "id": "volumes-unread",
+    "earlier_ticks": "status line: `complete=<sources>`",
+    "names": "the zone's volume listing",
+    "first_act": "decision table of RB-route-control-plane: read complete.volumes, then RB-control-plane step 1"
+  },
+  {
+    "id": "warm-up-unended",
+    "earlier_ticks": "status line: `holds=warm_up` and `complete=<sources>`",
+    "names": "the zone; the status lines' `complete` lists the sources that read complete on each tick",
+    "first_act": "decision table of RB-route-control-plane: read holds.warm_up, then the complete field of each status line since the start"
+  },
+  {
+    "id": "enrolling-past-stuck-bound",
+    "earlier_ticks": null,
+    "names": "near: `.shards[] | select(.state == \"Enrolling\") | {shard, need, phase, host, blocker, exposure_us}`; the document prints no enrollment time",
+    "first_act": "decision table of RB-route-standby-capacity: read the Enrolling rows on this document and the ones before it, then go by the row's blocker, or by its phase where it prints none"
+  },
+  {
+    "id": "standby-silent",
+    "earlier_ticks": null,
+    "names": "`.shards[] | select(.blocker == \"StandbySilent\") | .shard`",
+    "first_act": "decision table of RB-route-standby-capacity: read the shard rows whose blocker reads StandbySilent, each shard record's standby and active volume, then the last report of that standby's host; an observation"
+  },
+  {
+    "id": "owner-lost-unfenced",
+    "earlier_ticks": null,
+    "names": "none: the document prints the count and `.part.owners_lost_unfenced_replaced`, and no shard",
+    "first_act": "decision table of RB-route-ownership: record both counts with the tick, then step U1 (record the reading and escalate); an observation"
+  }
+]

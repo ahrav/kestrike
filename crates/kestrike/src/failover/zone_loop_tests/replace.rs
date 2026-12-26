@@ -4035,7 +4035,8 @@ fn attachers(cell: &Cell, volume: VolumeId) -> Vec<Host> {
 fn clear_spare(cell: &Cell, other: VolumeId) {
     use crate::failover::retire::{Retirement, Role, Target, Trigger};
     let target = Target::of(&cell.shard(1));
-    let request = Retirement::new(other, Role::Spare, target, Trigger::VolumeState).unwrap();
+    let request =
+        Retirement::new(shard(1), other, Role::Spare, target, Trigger::VolumeState).unwrap();
     let cleared = peer(cell).retire_spare(shard(1), &request);
     assert!(cleared.is_ok(), "{cleared:?}");
     assert_eq!(cell.shard(1).spare, None);

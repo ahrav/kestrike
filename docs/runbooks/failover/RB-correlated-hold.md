@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 42 |
+| Revision | 43 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. Behind a shard row that reads `RetirementRequested` a release ends otherwise: the row stays as it reads and the release shows in the receipt alone, no replacement advances while the request stands (`assess` and `replacements` in `failover/zone_loop/plan.rs`), and step 3 of [RB-retirement](RB-retirement.md) decides by the receipt's phase, so that behind its exit B the flip raises the shard record to the receipt's generation, the released replacement creates no volume and the shard goes on with the spare as its active volume, and behind neither exit the receipt stays released, counts as one of the zone's `replacements_inflight_max` replacements in flight while the request stands, so that another shard's released replacement at `Open` waits behind it, and goes on only once the request ends. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token a repeat makes another volume under it, and once the receipt records one of the token's volumes, each other volume under the token is a candidate of the orphan cleanup ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For a shard of single reach the loss is retained and no replacement comes: its row reads `Protected`, or `Initial` at `E = 0`, the escalation is recorded, and the page stays with the table of the device guide's step G1. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. For a created receipt that the zone's statuses count past the window of `replacement-created-past-window`, the operator names each counted receipt with its shard and escalates or hands a held one to step 1, or records that the count ended, or records the count as unread and escalates; nothing is written. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last three sections cover a loss observed alone, which provisions without an operator, an exhausted generation, and a created receipt that the zone's statuses count past its row's window. |
@@ -543,7 +543,11 @@ provisions none for such a record: the row reads `ReplacementExhausted`, the ala
   what a lone loss still lacks is a complete view of the zone, a run of `loss_ticks` complete views of the shard,
   or a zone with no unread shard, since `assess` in `failover/zone_loop/plan.rs` decides a lone loss only while no
   shard of the zone reads `Unobserved` (read that row's `source` as the `shard-silent` row of the telemetry guide
-  does); a loss beside another impaired or lost volume waits for its confirmation. The row fences nothing, and the
+  does); a loss beside another impaired or lost volume waits for its confirmation. A run of complete views counts
+  only ticks that read every shard, so the wait grows with the zone: read the status lines of the wait in the
+  journal, and where no two ticks in a row print `store` in `complete=`, name the store's unread shards as the
+  cause in the record and the escalation, with the share of ticks that print it
+  ([Store reads](../../agents/reconciler.md#store-reads) gives the wait for a share). The row fences nothing, and the
   owner may still serve from the recorded active volume. Escalate to `{escalation_provider}` with the zone's
   volumes and to `{escalation_owner}` with the rows, and record that the row read unresolved evidence.
   `VolumeImpaired` on a row that left `Replacing`, under a hold
