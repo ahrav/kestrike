@@ -516,8 +516,7 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
      read, it reads the record once more first. Where that read shows no current reference, the handler takes act 6
      from that read as it takes it at the join, and that is no return to acts 6 to 8 as act 8 counts one.
      Behind a verified reference, attach the new record with its classification to that escalation, and with it each
-     other alarm record and handoff record that the handler's latest read of the C1 record shows, since a record
-     whose handler stopped ahead of its own attachment reaches `{escalation_owner}` by no other act; run the host
+     other alarm record and handoff record that the handler's latest read of the C1 record shows, and run the host
      reads no second time. The attachment goes to `{escalation_owner}` under the verified reference and the record's
      key. It is no send of the Deviation: it takes no read of the record ahead of it and writes no reference. An
      attachment that `{escalation_owner}` refuses, or does not confirm at the Timeout's bound for it, is sent no
