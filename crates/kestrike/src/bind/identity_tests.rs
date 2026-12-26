@@ -9129,16 +9129,14 @@ fn an_entry_under_both_bases_is_refused_with_the_admitted_bind_and_without_it() 
 /// kernel's step up to the root directory enters it. The rule does not trace where a `..` leads, so under such a
 /// table an entry that names one counts as covered, in the base's own spelling and below the base: under a whole
 /// `proc` on the root below the stack, where the stack holds no further mount or a mount of its tree covers the
-/// boot ID, and under a `sys`
-/// that no record stands at or below. The stack is a mount at `/` whose parent the table lists, or one whose
+/// boot ID, and under a whole `sysfs` on the root below the stack. The stack is a mount at `/` whose parent the
+/// table lists, or one whose
 /// parent the table omits while another record names that parent away from `/`. The same entries read with no
 /// mount on the root directory, and an entry spelled as a descent reads under each table: the whole `proc` alone
-/// admits a `..`, and the admitted bind refuses one with no stack. The asset tag reads here under tables with no
-/// record at or below `sys` because the fixture plants no mount ID at that base: a fixture's base is a plain
-/// directory and its table names no mount by an ID of the kernel's, so such a case states nothing of the mount the
-/// base stands on, and a test host over a fixture shows the entry to it. With the root file system's ID planted
-/// at the base, the rule refuses the tag under the same table: a plant states that the base is the root of the
-/// mount it names, here a mount of another kind, and that mount's record is no whole `sysfs`. A base that is a
+/// admits a `..`, and the admitted bind refuses one with no stack. The asset tag reads under the whole `sysfs`
+/// that the table names at the base. With the root file system's ID planted at the base, the rule refuses the
+/// tag under the same table: a plant states the mount the base stands on, here another mount than the whole
+/// `sysfs` on top at the base's name. A base that is a
 /// plain directory inside a mount is held on the real `statx` by
 /// [`a_base_outside_a_fixture_with_no_record_at_its_name_shows_an_entry_only_as_a_mount_s_root`].
 #[test]
@@ -9161,7 +9159,7 @@ fn an_entry_that_names_a_parent_step_is_covered_where_a_mount_stands_on_the_thre
     let stepped = host.proc.join("sys/kernel/../kernel/random/boot_id");
     let tag = host.sys.join("devices/virtual/dmi/id/board_asset_tag");
     let tag_through = aliased.sys.join("devices/virtual/dmi/id/board_asset_tag");
-    let root = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n";
+    let root = OWN_SYS_ROOT;
     let stack = "30 20 0:50 / / rw - tmpfs tmpfs rw\n\
                  31 30 0:62 / /proc rw - proc proc rw\n\
                  32 31 0:40 / /proc/sys rw - tmpfs tmpfs rw\n";
@@ -9184,15 +9182,15 @@ fn an_entry_that_names_a_parent_step_is_covered_where_a_mount_stands_on_the_thre
         assert_eq!(
             reader.kernel_text(entry).as_deref(),
             Some(INSTANCE),
-            "premise: the asset tag spelled through {spelling}, with no record at or below sys and no mount ID \
-             planted at the base, where the fixture states nothing of the mount the base stands on"
+            "premise: the asset tag spelled through {spelling}, under the whole sysfs at the base and no mount \
+             ID planted there"
         );
         fs::write(host.sys.join(super::identity::PLANTED_BASE), "20\n").unwrap();
         assert_eq!(
             reader.kernel_text(entry),
             None,
-            "the asset tag spelled through {spelling}, with no record at or below sys and the base on the root \
-             file system"
+            "the asset tag spelled through {spelling}, under the whole sysfs at the base and the base on the \
+             root file system"
         );
         fs::remove_file(host.sys.join(super::identity::PLANTED_BASE)).unwrap();
     }
@@ -9206,6 +9204,7 @@ fn an_entry_that_names_a_parent_step_is_covered_where_a_mount_stands_on_the_thre
         "premise: the admitted bind reads a descent and refuses a parent step, with no mount on the root"
     );
     let omitted = "22 1 0:24 / /proc rw - proc proc rw\n\
+                   21 1 0:25 / /sys rw - sysfs sysfs rw\n\
                    30 1 0:50 / / rw - tmpfs tmpfs rw\n\
                    31 30 0:62 / /proc rw - proc proc rw\n\
                    32 31 0:40 / /proc/sys rw - tmpfs tmpfs rw\n";

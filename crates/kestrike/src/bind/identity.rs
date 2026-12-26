@@ -2887,14 +2887,6 @@ impl Host {
         if let Some(covered) = judge(&named) {
             return covered;
         }
-        // A fixture's base is a plain directory and its table names no
-        // mount by an ID of the kernel's, so a case that plants no ID at
-        // the base states nothing of the mount there. A test host over a
-        // fixture shows the entry to such a case.
-        #[cfg(test)]
-        if self.unplanted(base) {
-            return false;
-        }
         // One second pass at the most: an entry it does not pass stays
         // covered. Its origin is the mount whose root the directory held to
         // `real` above is, by the same `statx` record.
@@ -3078,15 +3070,6 @@ impl Host {
             return Some((place, self.base_mount(base)));
         }
         Some((place, mount_root(&found)))
-    }
-
-    /// Whether this is a test host over a fixture whose case planted no
-    /// mount ID at `base`.
-    #[cfg(test)]
-    fn unplanted(&self, base: &Path) -> bool {
-        let planted = fs::read_to_string(base.join(PLANTED_BASE));
-        (self.file_nodes || self.root != Path::new("/"))
-            && planted.is_err_and(|unplanted| unplanted.kind() == io::ErrorKind::NotFound)
     }
 
     /// `whole` checks whether `own` is mounted at `base` with mount root `/`:
