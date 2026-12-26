@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::io::{self, Write};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
 use std::time::Duration;
 
@@ -95,6 +95,19 @@ impl Process {
 
 const WAIT: Duration = Duration::from_millis(100);
 
+fn described(pid: u32) -> io::Result<OwnedFd> {
+    let pid = libc::pid_t::try_from(pid).map_err(|_| io::ErrorKind::InvalidInput)?;
+    // SAFETY: `pidfd_open` takes the process ID and the flags by value and returns a new descriptor, closed on
+    // exec, or -1.
+    let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    if opened < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let descriptor = i32::try_from(opened).map_err(|_| io::ErrorKind::InvalidData)?;
+    // SAFETY: `pidfd_open` returned `descriptor` to this call, so this value is its one owner.
+    Ok(unsafe { OwnedFd::from_raw_fd(descriptor) })
+}
+
 fn signalled(process: &OwnedFd) -> io::Result<()> {
     let info = std::ptr::null::<libc::siginfo_t>();
     // SAFETY: `pidfd_send_signal` takes the descriptor, the signal and the flags by value and reads a null
@@ -156,7 +169,7 @@ impl Process {
         if self.boot != boot {
             return Err(unsignalled("it is of another boot than this host's".into()));
         }
-        let process = kept_threads::descriptor::of_process(pid)
+        let process = described(pid)
             .map_err(|error| unsignalled(format!("the process {pid}: {:?}", error.kind())))?;
         if started_at(proc, pid) != Some(self.started) {
             let other = format!("the process {pid} started at another time than the record states");

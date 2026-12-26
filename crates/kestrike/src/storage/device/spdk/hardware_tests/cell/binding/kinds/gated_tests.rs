@@ -410,5 +410,6 @@ fn each_entry_runs_under_the_kind_s_label_and_the_shared_commands() {
     assert_eq!(entries.matches("gated::run(").count(), 7);
     assert_eq!(source.matches("systemctl").count(), 0);
     assert_eq!(source.matches("SYS_pidfd_send_signal").count(), 1);
+    assert_eq!(source.matches("SYS_pidfd_open").count(), 1);
     assert_eq!(source.matches("libc::kill").count(), 0);
 }
