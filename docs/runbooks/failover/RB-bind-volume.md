@@ -1682,7 +1682,10 @@ What the read does not see:
   - The tool has printed no line by `{bind_wait}`: it can still be waiting in a reading, with its locks held, and
     can still move the controller. Where it takes the ENI it can also be waiting for the host's route-step lock:
     the controller of a bind that takes both has moved by then, and the tool can still move the ENI, or return
-    the controller to `nvme`. `{bind_wait}` is the point at which a bind that has printed no line is escalated,
+    the controller to `nvme`. A bind whose move of the ENI failed can be waiting for that lock in its rollback
+    as well: by then the tool has returned the controller to `nvme` or failed to, and has returned the ENI to
+    `ena`, and what is left to it is the ENI's routes and its record. `{bind_wait}` is the point at which a
+    bind that has printed no line is escalated,
     and no proof that the tool has ended. Each of the second check's three readings of the processes waits for a
     window in which the host starts no task, through 300 windows of one pass over the process table and 100 ms each
     (`CLOSINGS` and `ENTRY` in `bind/walk.rs`): the waits alone are 30 seconds for a reading and 90 seconds for the
@@ -1701,8 +1704,10 @@ What the read does not see:
     reading and the bind's other steps come on top, and no run timed them. For a bind that takes the ENI the
     waits for the host's route-step lock come on top as well. 180 s is the bound of one acquisition: the bind
     takes the lock ahead of the ENI's second check, and a bind whose move of the ENI fails takes it again in
-    each replay of its rollback that reaches its routes, one replay unless the ENI's device is renamed
-    meanwhile. The tool bounds none of the three driver writes of a device's move, to `driver_override`,
+    each replay of its rollback that reaches its routes. A rollback makes one replay, and makes another only
+    where a replay failed and the ENI's device stands under another name by then, as udev can rename it on
+    its return to `ena`: a rename alone adds no replay and no wait. The tool bounds none of the three driver
+    writes of a device's move, to `driver_override`,
     `unbind` and `bind`: each returns when the
     kernel has made it. The ENI's three are made under the route-step lock, so a bind whose write to `unbind`
     does not return keeps that lock, and each release of another owner on `{bind_host}` that restores an ENI
@@ -1712,7 +1717,9 @@ What the read does not see:
     hosts, and 360 s above that where its binds take the ENI, for the lock's wait ahead of the ENI's second
     check and the wait of one replay of a rollback, since a shorter wait escalates a bind that can still
     answer; the fit is no run, no run timed a check
-    made again, and the longest refusal timed took 232.7 s. `ls -d /proc/[0-9]* | wc -l` prints the host's count
+    made again, and the longest refusal timed took 232.7 s. The 360 s cover no further replay of a rollback: a
+    replay that fails behind its lock runs again where the ENI's device stands under another name by then, and
+    can then wait 180 s for the lock again. `ls -d /proc/[0-9]* | wc -l` prints the host's count
     of processes, and the first number of `cat /proc/sys/fs/file-nr` its count of open files, which is a lower bound
     on the descriptors a ring pass reads, since processes can share an open file. Leave it running, signal no
     process, start no new bind and no release, keep the services stopped, take the Timeout's read and escalate to

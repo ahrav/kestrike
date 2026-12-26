@@ -1056,6 +1056,8 @@ impl RouteStepLock {
     }
 
     /// ROUTE-STEP: turns the guard into a bind's hold of the lock, which unlocks as it drops ([`RouteStepHold`]).
+    /// It is only for a guard whose file no program was started holding: a replay's guard, whose file its `ip`
+    /// holds, is never turned into a hold.
     pub(super) fn unlocked_at_drop(self) -> RouteStepHold {
         RouteStepHold(self)
     }
