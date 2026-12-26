@@ -550,10 +550,19 @@ fn the_lane_s_settings_are_read_where_each_stands_on_one_line() {
     let returned = format!("{LANE}# a comment\rLIBRARY_PEAK_MIB=1\n");
     let bounds = declared("bounds-returned-peak", &returned).expect("a comment assigns nothing");
     assert_eq!(bounds.peak_mib, 64u64.into());
-    let ended = LANE.replace("LIBRARY_PEAK_MIB=64\n", "LIBRARY_PEAK_MIB=64\r\n");
+    assert_eq!(crate::args::integer(&"64\r".into()), Ok(64u64.into()));
+    for ended in ["\nLIBRARY_PEAK_MIB=64", "\nLIBRARY_TREE_PEAK_MIB=128"] {
+        assert_eq!(LANE.matches(ended).count(), 1, "{ended}");
+        let returned = LANE.replace(ended, &format!("{ended}\r"));
+        let bounds = declared("bounds-returned-end", &returned)
+            .unwrap_or_else(|fault| panic!("{ended}: {fault}"));
+        let read = (bounds.peak_mib, bounds.tree_mib);
+        assert_eq!(read, (64u64.into(), Some(128u64.into())), "{ended}");
+    }
+    let returned = LANE.replace("unit::one\n", "unit::one\r\n");
     assert_eq!(
-        declared("bounds-returned-end", &ended).map(|_| ()),
-        Err("AttributeError: scripts/rust-lane.sh declares no LIBRARY_PEAK_MIB".to_owned())
+        declared("bounds-returned-case", &returned).map(|_| ()),
+        Err("AttributeError: scripts/rust-lane.sh declares no CONTRACT_CASE".to_owned())
     );
     let listed = "('replay-[0-9a-f]+' 'other-[0-9a-f]+')";
     assert_eq!(LANE.matches(listed).count(), 1);
