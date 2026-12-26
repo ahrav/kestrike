@@ -299,6 +299,7 @@ fn a_linked_base_redirected_during_the_lookup_certifies_no_miss() {
 }
 
 fn missed_under(root: &Path) -> i32 {
+    crate::exact_child::child_only();
     // SAFETY: both calls read this process's credentials.
     let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
     // SAFETY: `unshare` takes its flags by value, and the forked copy has
