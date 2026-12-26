@@ -1487,7 +1487,8 @@ impl<'a> Zone<'a> {
 
     fn timed_out(&self, records: &ShardRecords, host: Host) -> bool {
         let record = &records.record;
-        record.standby != Some(host) && self.slots.failed(record.shard, host)
+        let named = record.standby == Some(host) && records.active.enrolled(host).is_some();
+        !named && self.slots.failed(record.shard, host)
     }
 
     fn unhealthy(&self, host: Host) -> bool {
@@ -1937,7 +1938,10 @@ impl<'a> Zone<'a> {
         let failed = |host| self.slot_failed(records, host) || ends.contains(&host);
         let waits = |standby| self.silent(records) != Some(standby);
         let named = (record.standby).filter(|&standby| {
-            volume.live(standby).is_some() && !self.lost(standby) && waits(standby)
+            volume.live(standby).is_some()
+                && !self.lost(standby)
+                && waits(standby)
+                && !self.timed_out(records, standby)
         });
         (slot.map(|slot| slot.host))
             .filter(|&host| host != record.owner && !failed(host))

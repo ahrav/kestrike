@@ -2976,6 +2976,7 @@
             "failover::zone_loop::tests::successor::two_hosts_with_no_waiting_process_trade_no_designation",
             "failover::zone_loop::tests::successor::a_replaced_standby_with_no_process_takes_no_role_back_behind_a_lost_successor",
             "failover::zone_loop::tests::successor::a_slot_whose_host_holds_on_a_device_fault_fails_at_the_bound_and_another_host_takes_the_role",
+            "failover::zone_loop::tests::no_device::a_named_standby_that_reads_detached_fails_its_slot_at_the_bound_and_another_host_is_named",
             "failover::zone_loop::tests::successor::a_slot_whose_owner_fences_records_no_attach_while_another_slot_holds_the_one_unit",
             "failover::zone_loop::tests::successor::every_shard_of_a_zone_names_a_standby_beside_a_host_that_holds_each_slot_it_draws",
             "failover::zone_loop::tests::successor::share::at_a_window_of_one_each_silent_shard_takes_its_turn_ahead_of_a_second_turn",

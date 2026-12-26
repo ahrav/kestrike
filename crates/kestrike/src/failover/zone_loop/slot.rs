@@ -146,7 +146,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let slot = records.as_ref().and_then(|records| {
                 let (record, volume) = (&records.record, &records.active);
                 let host = census.slot(record.shard)?.host;
-                let named = record.standby == Some(host);
+                let named = record.standby == Some(host) && volume.enrolled(host).is_some();
                 let open = record.reach == Reach::Shared && volume.volume == record.active;
                 let stands = !failed.contains_key(&(record.shard, host));
                 (open && host != record.owner && !named && stands).then_some((records, host))
@@ -172,6 +172,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Some(_) if waits_on(report(host), record.shard, record.active) => Reached::Waits,
                 Some(_) => Reached::Enrolled,
             };
+            if record.standby == Some(host) && reached != Reached::Attached {
+                clocks.remove(&held.shard);
+                continue;
+            }
             let kept = (clocks.get(&held.shard).copied())
                 .filter(|clock| {
                     (clock.host, clock.volume, clock.attempt) == (host, record.active, attempt)

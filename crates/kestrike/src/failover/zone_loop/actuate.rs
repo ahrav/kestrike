@@ -916,7 +916,8 @@ impl Tick<'_> {
         let named = record.standby == Some(host);
         let surveyed = held.is_some_and(|held| held.record.standby == Some(host));
         let silent = named && surveyed && self.silent.contains(&shard);
-        let timed = !named && self.failed.contains(&(shard, host));
+        let paired = held.is_none_or(|held| held.active.enrolled(host).is_some());
+        let timed = !(named && paired) && self.failed.contains(&(shard, host));
         let unhealthy = !named && unhealthy(self.view, host);
         let refuses = held.is_some() && refuses(report(self.view, host), record);
         let failed = yields || silent || timed || unhealthy || refuses;

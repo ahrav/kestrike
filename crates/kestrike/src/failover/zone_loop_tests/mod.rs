@@ -15,6 +15,7 @@ mod held;
 mod last_mark;
 mod long_tick;
 mod loss;
+mod no_device;
 pub(crate) mod observe;
 mod over_ticks;
 mod owed;

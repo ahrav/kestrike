@@ -168,7 +168,11 @@ impl Held {
                 EnrollPhase::Attached,
             ];
             let number = held.shard.get();
-            if past.contains(&phase) && !self.waited(survey, number, host) {
+            let record = self.volume(number);
+            let view = survey.observation().zone.as_ref().ok();
+            let unread = view.is_some_and(|view| view.listing(record.volume).is_none());
+            let blocked = record.live(host).is_none() && unread;
+            if past.contains(&phase) && !blocked && !self.waited(survey, number, host) {
                 waiting.insert(number);
             }
         }
