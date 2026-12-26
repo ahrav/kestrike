@@ -157,7 +157,7 @@ fn a_replaced_lost_standby_is_ended_dropped_detached_and_released_after_two_sett
     let config = cell.bounds.config();
     let (settle, tick) = (config.detach_settle_us, config.tick_us);
     let (detached, released) = (reclaims[1].0, reclaims[2].0);
-    assert_eq!(released - detached, tick + 2 * settle, "{reclaims:?}");
+    assert_eq!(released - detached, 2 * tick + 2 * settle, "{reclaims:?}");
     assert_eq!(detaches(&cell), [instance(lost.get())]);
     assert!(
         !cell
@@ -855,6 +855,30 @@ fn a_full_volume_ends_the_third_hosts_attach_before_it_records_the_candidate() {
 }
 
 #[test]
+fn a_capacity_end_beside_an_owner_that_does_not_serve_ends_a_paired_attach() {
+    let mut cell = Cell::new(6, 1);
+    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+    let standby = cell.shard(1).standby.unwrap();
+    let third = attach_third(&mut cell);
+    assert!(cell.volume(1).enrolled(third).is_some());
+    (cell.drops, cell.fixture.owners_serve) = (false, false);
+    cell.lose(standby.get());
+    let ended = |cell: &Cell| cell.volume(1).ended(third);
+    let seen = run(&mut cell, 100, ended);
+    assert!(ended(&cell), "no capacity end");
+    let end = Step::End {
+        shard: shard(1),
+        host: third,
+        fenced: false,
+    };
+    let ends = seen.iter().filter(|(_, outcome)| outcome.step == end);
+    let verdicts: Vec<Verdict> = ends.map(|(_, outcome)| outcome.verdict).collect();
+    assert_eq!(verdicts, [Verdict::Advance]);
+    assert!(cell.volume(1).records_pair_of(third), "the pair stays");
+    cell.clean();
+}
+
+#[test]
 fn the_owner_and_the_named_standby_keep_their_attaches_and_a_deposed_owner_ranks_first() {
     let mut cell = Cell::new(6, 1);
     cell.run_until(40, |cell| cell.shard(1).standby.is_some());
@@ -1482,7 +1506,7 @@ fn every_refusal_of_the_attach_step_is_a_state_in_which_no_entry_waits_for_its_f
     // beside `requestable` sends no request on a record the function passes, and fails here.
     let (mut cell, candidate, entry, _) = unrequestable_slot_host(|_, _| ());
     let own = instance(candidate.get());
-    assert!(requestable(&cell.volume(1), shard(1), candidate, own).is_ok());
+    assert!(requestable(&cell.volume(1), shard(1), candidate, own, false).is_ok());
     cell.tick();
     assert!(!cell.zone.sighted.contains_key(&entry));
     assert_eq!(cell.attach_calls(), [(volume(1), own)]);
@@ -1491,7 +1515,7 @@ fn every_refusal_of_the_attach_step_is_a_state_in_which_no_entry_waits_for_its_f
     let mut cases = 0;
     while let Some(refused) = refusal {
         let (mut cell, candidate, entry, _) = unrequestable_slot_host(|_, _| ());
-        assert!(requestable(&cell.volume(1), shard(1), candidate, own).is_ok());
+        assert!(requestable(&cell.volume(1), shard(1), candidate, own, false).is_ok());
         // Whether the survey still finds the entry live and unenrolled under the refusal.
         let tracked = match refused {
             Unrequestable::Unreservable => {
@@ -1531,7 +1555,7 @@ fn every_refusal_of_the_attach_step_is_a_state_in_which_no_entry_waits_for_its_f
             }
         };
         assert_eq!(
-            requestable(&cell.volume(1), shard(1), candidate, own),
+            requestable(&cell.volume(1), shard(1), candidate, own, false),
             Err(refused)
         );
         let (survey, _) = cell.tick();
@@ -1574,7 +1598,7 @@ fn a_recorded_bound_entry_takes_no_attach_request_behind_another_shard_s_name_on
         plant_volume(&cell, 1, |held| held.shard = named);
         let held = cell.volume(1);
         assert_eq!(
-            requestable(&held, shard(1), candidate, own).err(),
+            requestable(&held, shard(1), candidate, own, false).err(),
             (!requests).then_some(Unrequestable::Unreservable),
             "naming {named:?}"
         );
@@ -1934,7 +1958,7 @@ fn a_slot_entry_that_can_take_no_request_is_sighted_on_its_own_slot() {
     for refused in refusals {
         let (mut cell, candidate, entry) = recorded_slot_host();
         let own = instance(candidate.get());
-        assert!(requestable(&cell.volume(1), shard(1), candidate, own).is_ok());
+        assert!(requestable(&cell.volume(1), shard(1), candidate, own, false).is_ok());
         match refused {
             // The record holds no live, unenrolled entry of the host under these two: no entry to sight.
             Unrequestable::Unattached | Unrequestable::Enrolled => continue,
@@ -1944,7 +1968,7 @@ fn a_slot_entry_that_can_take_no_request_is_sighted_on_its_own_slot() {
             Unrequestable::Bindings => unbind_owner(&cell),
         }
         assert_eq!(
-            requestable(&cell.volume(1), shard(1), candidate, own),
+            requestable(&cell.volume(1), shard(1), candidate, own, false),
             Err(refused)
         );
         let refused_us = cell.now_us;
@@ -3777,7 +3801,7 @@ fn a_listing_with_an_unreadable_identifier_is_kept_for_no_release() {
     let cleared = cell.now_us;
     let seen = run(&mut cell, 200, |cell| gone(cell, 1, lost));
     let released = reclaims_of(&seen, lost).last().unwrap().0;
-    assert_eq!(released - cleared, settle_us);
+    assert_eq!(released - cleared, tick_us + settle_us);
     cell.clean();
 }
 
@@ -5132,7 +5156,7 @@ fn a_fresh_listing_without_the_ended_instance_leaves_its_release_pair_in_place()
     let config = cell.bounds.config();
     let (settle, tick) = (config.detach_settle_us, config.tick_us);
     let (detached, released) = (reclaims[1].0, reclaims[2].0);
-    assert_eq!(released - detached, tick + 2 * settle, "{reclaims:?}");
+    assert_eq!(released - detached, 2 * tick + 2 * settle, "{reclaims:?}");
     let polls = seen.iter().filter(|(at, outcome)| {
         *at > detached + settle && matches!(outcome.step, Step::Attach { .. })
     });
@@ -5343,7 +5367,7 @@ fn a_tick_that_fails_to_read_the_shard_keeps_its_volumes_first_clean_listing() {
     let config = cell.bounds.config();
     let (settle, tick) = (config.detach_settle_us, config.tick_us);
     let (detached, released) = (reclaims[1].0, reclaims[2].0);
-    assert_eq!(released - detached, tick + 2 * settle, "{reclaims:?}");
+    assert_eq!(released - detached, 2 * tick + 2 * settle, "{reclaims:?}");
 }
 
 /// A shard that a survey lists with a failed record read keeps its request times, also past the longer of
