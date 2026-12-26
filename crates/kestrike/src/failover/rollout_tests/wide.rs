@@ -356,6 +356,7 @@ fn a_transfer_is_verified_only_beside_a_standby_whose_build_writes_the_record_s_
         world.later(20);
         world.complete(&action);
         world.records.get_mut(&shard(1)).unwrap().standby = Some(host(2));
+        world.hosts.get_mut(&host(2)).unwrap().digest = Some(NEW);
         end_at(&mut world, 1, end);
         for _ in 0..2 {
             tick(&mut gate, &mut world, Vec::new());

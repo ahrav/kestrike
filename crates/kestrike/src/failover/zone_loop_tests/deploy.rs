@@ -4566,7 +4566,8 @@ fn an_ended_exit_stops_the_resend_at_the_admitted_tenure_alone() {
         for round in 1..=6 {
             zone.publish();
             let writer = (host(OWNER), &host_key(OWNER), [0xEE; 16]);
-            let state = super::observe::host_state();
+            let mut state = super::observe::host_state();
+            state.build.digest = zone.fixture.digests.get(&OWNER).copied();
             let sealed = sealed_9(writer, &state, &[entry], (round, u64::MAX / 2 + round));
             zone.fixture.world.reports.insert(host(OWNER), sealed);
             zone.surveyed();
@@ -7989,6 +7990,8 @@ fn a_tenure_that_shows_no_mark_keeps_its_slot_published_until_the_owner_s_restar
     assert_eq!(busy.decisions, [Decision::Refused(Reason::Busy)]);
     let sent = zone.requests().len();
     zone.restart_owner();
+    let build = zone.fixture.digests[&TARGET];
+    zone.fixture.digests.insert(OWNER, build);
     zone.serving = Serving::Recovering;
     for _ in 0..2 {
         zone.step();

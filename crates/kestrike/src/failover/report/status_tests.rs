@@ -1624,6 +1624,7 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
         R::Resumed,
         R::Moved,
         R::Inventory,
+        R::Digest,
         R::Incompatible,
         R::Receipts,
         R::OperatorHold,
@@ -1655,7 +1656,7 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
     published.extend(beside(State::Verifying, &waits));
     published.extend(beside(State::Held, &holds));
     published.extend(beside(State::Halted, &halts));
-    assert_eq!(published.len(), 42, "the pairs a gate tick publishes");
+    assert_eq!(published.len(), 43, "the pairs a gate tick publishes");
     let states = std::iter::once(None).chain(State::ALL.map(Some));
     let mut sealed = 0;
     for state in states {
@@ -1674,5 +1675,5 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
             }
         }
     }
-    assert_eq!(sealed, 43, "the 42 pairs and the closed phase");
+    assert_eq!(sealed, 44, "the 43 pairs and the closed phase");
 }

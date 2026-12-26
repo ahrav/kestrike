@@ -146,7 +146,7 @@ pub fn published(state: State, reason: Option<Reason>) -> bool {
     let beside: &[State] = match reason {
         R::NoWave => &[State::Idle],
         R::Busy => &[State::Verifying, State::Held],
-        R::Incompatible => &[State::Held, State::Halted],
+        R::Digest | R::Incompatible => &[State::Held, State::Halted],
         R::HostCap | R::HandoffCap | R::Spacing | R::Canary => &[State::Verifying],
         R::Rebuilding
         | R::Authorization
@@ -168,8 +168,7 @@ pub fn published(state: State, reason: Option<Reason>) -> bool {
         | R::Receipts
         | R::OperatorHold
         | R::OwnBuild => &[State::Held],
-        R::Digest
-        | R::RestartRefused
+        R::RestartRefused
         | R::Takeover
         | R::Withdrawal
         | R::LoadDamage
