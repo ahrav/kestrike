@@ -282,7 +282,7 @@ impl Piece<'_> {
         match self {
             Self::Copied(copied) => copied,
             Self::Held(hold) => hold.bytes(),
-            // SAFETY: the address came from a hold on the source's range, `len` initialized bytes of an arena's backing. A piece is unheld only under the mode `Net::set_tx_release_premature` selects, whose caller keeps that backing mapped through the entry's last read and, while the link reads the entry, lets no mutable view of the bytes be live, nothing write them, and no device have custody of their buffer. The bytes may have changed between reads, which is what the negative control observes.
+            // SAFETY: the address came from a hold on the source's range, `len` bytes of an arena's backing. A piece is unheld only under the mode `Net::set_tx_release_premature` selects, whose caller keeps that backing mapped through the entry's last read and answers, at each read of the entry, that every byte is initialized, that no mutable view of the bytes is live, that nothing writes them, and that no device has custody of their buffer. The bytes may have changed between reads, which is what the negative control observes.
             Self::Unheld(addr, len) => unsafe { std::slice::from_raw_parts(addr.as_ptr(), *len) },
         }
     }
@@ -402,6 +402,7 @@ impl<'a> Net<'a> {
     ///
     /// - The backing of every returned source stays mapped for that whole span. A buffer taken under a borrow of its arena is kept mapped by that borrow; a pool anchor alone keeps nothing mapped, since the arena can be released while an anchor lives.
     /// - At each read no mutable view of a returned source's bytes is live and nothing writes them, through a view, a raw pointer or foreign code, on any thread: each write of them is ordered wholly before the read or wholly after it. A write made on the link's own thread between two reads meets that, and the control lives on such writes.
+    /// - At each read every byte of a returned source is initialized, whatever wrote it last.
     /// - At each read no device has custody of a returned source's buffer: no storage command over it is pending or has its completion unpicked, and the buffer is not posted for receive, to the link's own ring or to another device. A command's contract and a posting bar every other reader for as long as they last, whichever device holds them.
     pub(crate) unsafe fn set_tx_release_premature(&mut self) {
         self.release = Release::Premature;

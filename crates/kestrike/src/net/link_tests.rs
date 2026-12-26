@@ -1398,7 +1398,7 @@ fn a_premature_return_alteration_is_a_containment_control() {
     let mut buffer = arena.acquire(PoolKind::PacketHeader).unwrap();
     buffer.bytes_mut()[..4].copy_from_slice(b"abcd");
     let (mut near, mut far, net) = network(8, 8384, 0, [Faults::default(); 2]);
-    // SAFETY: each mutable view of `buffer` is a temporary that ends in its own statement, one ahead of the send and one between the send and the first receive, the one read of the entry that names `buffer`. Those views are the only writes of the source and run on the link's thread, so each is ordered before that read. The case keeps `buffer`'s handle, taken under a borrow of `arena`, so its backing stays mapped and no device takes the buffer: the case submits no command over it, and its receives post from `pool`, a view of the arena's receive pool.
+    // SAFETY: each mutable view of `buffer` is a temporary that ends in its own statement, one ahead of the send and one between the send and the first receive, the one read of the entry that names `buffer`. Those views are the only writes of the source, copy initialized bytes and run on the link's thread, so each is ordered before that read. The case keeps `buffer`'s handle, taken under a borrow of `arena`, so its backing stays mapped and no device takes the buffer: the case submits no command over it, and its receives post from `pool`, a view of the arena's receive pool.
     unsafe { net.borrow_mut().set_tx_release_premature() };
     {
         let datagram = Outgoing {
@@ -1460,7 +1460,7 @@ fn every_read_of_a_queued_entry_reads_a_returned_source_in_place() {
     let duplicate = vec![Rule::new(Selector::Any, Effect::Duplicate)];
     net.borrow_mut()
         .set_rules(Chain::new(duplicate, &[], &MANIFEST).unwrap());
-    // SAFETY: each mutable view of `buffer` is a temporary that ends in its own statement, one ahead of the send and one behind it, ahead of every read of the two queued copies: the `peek`, the `retain` and the receive, which delivers one copy and misses the other. Those views are the only writes of the source and run on the link's thread, so each is ordered before those reads. The case keeps `buffer`'s handle, taken under a borrow of `arena`, so its backing stays mapped and no device takes the buffer: the case submits no command over it, and its receive posts from `pool`, a view of the arena's receive pool.
+    // SAFETY: each mutable view of `buffer` is a temporary that ends in its own statement, one ahead of the send and one behind it, ahead of every read of the two queued copies: the `peek`, the `retain` and the receive, which delivers one copy and misses the other. Those views are the only writes of the source, copy initialized bytes and run on the link's thread, so each is ordered before those reads. The case keeps `buffer`'s handle, taken under a borrow of `arena`, so its backing stays mapped and no device takes the buffer: the case submits no command over it, and its receive posts from `pool`, a view of the arena's receive pool.
     unsafe { net.borrow_mut().set_tx_release_premature() };
     {
         let datagram = Outgoing {
@@ -1558,7 +1558,7 @@ fn an_alteration_is_classified_by_its_send_time_release_mode() {
     let mut buffer = arena.acquire(PoolKind::PacketHeader).unwrap();
     buffer.bytes_mut()[..4].copy_from_slice(b"abcd");
     let (mut near, mut far, net) = network(8, 8384, 0, [Faults::default(); 2]);
-    // SAFETY: each mutable view of `buffer` is a temporary that ends in its own statement, one ahead of the send and one between the change of mode and the receive, the queued entry's one read. Those views are the only writes of the source and run on the link's thread, so each is ordered before that read. The case keeps `buffer`'s handle, taken under a borrow of `arena`, so its backing stays mapped and no device takes the buffer: the case submits no command over it, and its receive posts from `pool`, a view of the arena's receive pool.
+    // SAFETY: each mutable view of `buffer` is a temporary that ends in its own statement, one ahead of the send and one between the change of mode and the receive, the queued entry's one read. Those views are the only writes of the source, copy initialized bytes and run on the link's thread, so each is ordered before that read. The case keeps `buffer`'s handle, taken under a borrow of `arena`, so its backing stays mapped and no device takes the buffer: the case submits no command over it, and its receive posts from `pool`, a view of the arena's receive pool.
     unsafe { net.borrow_mut().set_tx_release_premature() };
     {
         let datagram = Outgoing {
@@ -1679,7 +1679,7 @@ fn a_frame_cut_into_a_header_and_two_payload_pieces_is_decoded_kept_and_read_who
         let returned = if premature { sources } else { 0 };
         let (mut near, mut far, net) = network(8, 8384, 0, [Faults::default(); 2]);
         if premature {
-            // SAFETY: the case's one mutable view of `buffer`, the temporary that fills it, is the only write of the source and ended ahead of every send. The case keeps `buffer`'s handle, taken under a borrow of `arena`, so its backing stays mapped and no device takes the buffer: the case submits no command over it, and its receives post from `pool`, a view of the arena's receive pool.
+            // SAFETY: the case's one mutable view of `buffer`, the temporary that fills it with initialized bytes, is the only write of the source and ended ahead of every send. The case keeps `buffer`'s handle, taken under a borrow of `arena`, so its backing stays mapped and no device takes the buffer: the case submits no command over it, and its receives post from `pool`, a view of the arena's receive pool.
             unsafe { net.borrow_mut().set_tx_release_premature() };
         }
         net.borrow_mut()
