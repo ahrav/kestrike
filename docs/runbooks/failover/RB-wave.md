@@ -1587,7 +1587,11 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
      another owner, generation or attempt counter than the action's, or, for a transfer, another standby than its
      target. A record at the action's own `(owner, g, E)` that names another standby is a proof only together
      with the report read: a transfer that never resumed goes on once the record names its target standby again
-     (`Planned::refusal` in `failover/planned/machine.rs`).
+     (`Planned::refusal` in `failover/planned/machine.rs`). The same record can stand for a transfer whose
+     request reached no owner: while its owner reads live and reports no exit in progress of the action, the
+     zone loop takes the shard's standby steps again where the target reads lost, its attach ended or the record
+     names another standby (`held` in `failover/zone_loop/deploy.rs`), so a shard-record read can name another
+     standby while the action waits for its `Abandon`, and that record with no `resumed-*` report is no proof.
   3. For an unreleased canary whose record moved, a shard-record read
      ([reading a store record](README.md#reading-a-store-record)) names another owner or another generation than
      the canary's, the two fields the canary check compares (`Gate::check`). An attempt counter that alone

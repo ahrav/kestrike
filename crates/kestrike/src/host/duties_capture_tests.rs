@@ -3906,8 +3906,14 @@ fn placement_under(at: AtPlacement) -> Placed {
                 let refused = duties.capture.as_ref().unwrap().refused;
                 match at {
                     AtPlacement::Busy => {
+                        let lost = storage.capture_lost();
                         let exit = storage.with_suffix(|_| duties.capture(owner, now));
                         assert_eq!(exit, Ok(None));
+                        let lost = storage.capture_lost() - lost;
+                        assert_eq!(
+                            lost, 1,
+                            "the placement's one try, lost, in the pool's count"
+                        );
                     }
                     AtPlacement::Poisoned => {
                         let unwound =
@@ -3997,7 +4003,7 @@ fn a_drained_storage_at_the_start_refuses_every_later_start() {
 }
 
 /// Retryable: the reopen's placement that finds the capture mutex held keeps the start owed, the kept unit buffers
-/// and the planned pass's request for a later turn.
+/// and the planned pass's request for a later turn, and raises the pool's count of lost tries by one.
 #[test]
 fn a_busy_capture_at_the_reopen_s_placement_keeps_the_start_owed() {
     assert_eq!(
