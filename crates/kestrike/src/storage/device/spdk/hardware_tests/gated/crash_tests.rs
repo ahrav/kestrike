@@ -11245,11 +11245,7 @@ fn a_fill_behind_its_relayed_instant_exits_0_on_a_call_with_no_reply_and_1_on_an
         ("the clock is unreadable", 1),
     ];
     for (error, expected) in errors {
-        let (exit, out) = ended_in_its_stream(Ends::BehindTheRelay, error, false);
-        assert!(
-            out.starts_with("\nHELD ") && out.ends_with("\nINSTANT streaming\n"),
-            "{error}: both lines stand ahead of the call: {out}"
-        );
+        let exit = ended_in_its_stream(Ends::BehindTheRelay, error, false);
         assert_eq!(
             exit, expected,
             "{error}: a fill exits 0 on a call with no reply or at its limit, and 1 on another error"
@@ -11301,8 +11297,9 @@ enum Ends {
 }
 
 /// `ended_in_its_stream` runs a streaming fill whose fourth refill ends with `error`, at the place that `ends`
-/// names, and with `unsent` ahead of the request's write. It returns the fill's exit and its output.
-fn ended_in_its_stream(ends: Ends, error: &str, unsent: bool) -> (i32, String) {
+/// names, and with `unsent` ahead of the request's write. It returns the fill's exit. It holds the output to the
+/// owner's answer and the word on the two lines, or to no byte where the call ends ahead of the watcher's take.
+fn ended_in_its_stream(ends: Ends, error: &str, unsent: bool) -> i32 {
     let given = Given {
         instant: Some(Instant::Streaming),
         rounds: 2,
@@ -11328,10 +11325,12 @@ fn ended_in_its_stream(ends: Ends, error: &str, unsent: bool) -> (i32, String) {
                 noted.fetch_or(free, Ordering::AcqRel);
                 free
             };
+            // The rest of the pattern and three refills can stand ahead of the call that frees the ledger, so the
+            // bound is longer than one wait's `SPAN`.
             let held = || {
                 reached.store(true, Ordering::Release);
                 let begun = Reading::now();
-                while !free() && begun.elapsed() < SPAN {
+                while !free() && begun.elapsed() < 3 * SPAN {
                     std::thread::sleep(Duration::from_millis(1));
                 }
             };
@@ -11389,14 +11388,23 @@ fn ended_in_its_stream(ends: Ends, error: &str, unsent: bool) -> (i32, String) {
         ends != Ends::BehindTheRelay,
         "{ends:?}: the stream freed the ledger behind its failed call while the watcher was held"
     );
-    (exit, out)
+    let answer = cycle.record(1).expect("the answer to the fill's ask");
+    let lines = match ends {
+        Ends::AheadOfTheTake => String::new(),
+        _ => format!("\nHELD {}\n\nINSTANT streaming\n", line(&answer).trim_end()),
+    };
+    assert_eq!(
+        out, lines,
+        "{ends:?}, {error}, unsent {unsent}: exit {exit}"
+    );
+    exit
 }
 
 /// A call that ends with no reply is the cut only where its error finds the fill's word taken. One whose error
 /// closes the word ahead of the watcher's take exits 1, and the watcher that sees the owner's answer afterwards
 /// prints no line, whatever that error says. The take stands ahead of the first byte of the `HELD` line.
 #[test]
-fn a_fill_exits_1_with_no_line_on_a_call_with_no_reply_ahead_of_its_watcher_s_first_line_and_0_on_one_behind_it()
+fn a_fill_exits_1_with_no_line_on_a_call_with_no_reply_ahead_of_its_watcher_s_take_and_0_on_one_behind_it()
  {
     for (ends, error, expected) in [
         (Ends::AheadOfTheTake, "the channel ended", 1),
@@ -11404,40 +11412,40 @@ fn a_fill_exits_1_with_no_line_on_a_call_with_no_reply_ahead_of_its_watcher_s_fi
         (Ends::InTheFirstWrite, "the channel ended", 0),
         (Ends::InTheFlush, "the channel ended", 0),
     ] {
-        let (exit, out) = ended_in_its_stream(ends, error, false);
-        let relayed = out.ends_with("\nINSTANT streaming\n");
+        let exit = ended_in_its_stream(ends, error, false);
         assert_eq!(
-            (exit, relayed, out.is_empty()),
-            (expected, expected == 0, expected == 1),
-            "{ends:?}, {error}: exit 0 behind both lines, or exit 1 and no line: {out}"
+            exit, expected,
+            "{ends:?}, {error}: exit 0 behind both lines, or exit 1 and no line"
         );
     }
 }
 
 /// A refill that ends with no reply and whose request was not written lost no reply: behind the relayed instant the
 /// fill states that cut in one line and exits 0, and where its error closes the word ahead of the watcher's take
-/// it exits 1 with no line. A refill whose request was written states no such line, and neither does an unsent one
-/// that ends with another error, which exits 1 behind the relayed instant.
+/// it exits 1 with no line. A refill whose request was written states no such line, also where it ends with the same
+/// error, and neither does an unsent one that ends with another error, which exits 1 behind the relayed instant.
 #[test]
-fn a_refill_that_ends_unsent_is_a_stated_cut_behind_the_relayed_instant_and_exits_1_ahead_of_it() {
+fn a_refill_that_ends_unsent_with_no_reply_is_a_stated_cut_behind_the_relayed_instant_and_exits_1_ahead_of_it()
+ {
     crate::exact_child::run(
-        "storage::device::spdk::hardware_tests::gated::crash_tests::a_refill_that_ends_unsent_is_a_stated_cut_behind_the_relayed_instant_and_exits_1_ahead_of_it",
+        "storage::device::spdk::hardware_tests::gated::crash_tests::a_refill_that_ends_unsent_with_no_reply_is_a_stated_cut_behind_the_relayed_instant_and_exits_1_ahead_of_it",
         Duration::from_secs(120),
         || {
             for (ends, error, unsent, expected, stated) in [
                 (Ends::BehindTheRelay, "the channel: BrokenPipe", true, 0, 1),
+                (Ends::BehindTheRelay, "the channel ended", true, 0, 1),
                 (Ends::BehindTheRelay, "the channel ended", false, 0, 0),
                 (Ends::BehindTheRelay, "the clock is unreadable", true, 1, 0),
                 (Ends::AheadOfTheTake, "the channel ended", true, 1, 0),
             ] {
                 let (ran, told) = heard(|| ended_in_its_stream(ends, error, unsent));
-                let (exit, out) =
+                let exit =
                     ran.unwrap_or_else(|| panic!("{ends:?}, {error}, unsent {unsent}: {told}"));
                 let cuts = told.lines().filter(|line| line.contains("lost no reply"));
                 assert_eq!(
-                    (exit, out.is_empty(), cuts.count()),
-                    (expected, ends == Ends::AheadOfTheTake, stated),
-                    "{ends:?}, {error}, unsent {unsent}: {out}{told}"
+                    (exit, cuts.count()),
+                    (expected, stated),
+                    "{ends:?}, {error}, unsent {unsent}: {told}"
                 );
                 assert!(told.contains(error), "{ends:?}, unsent {unsent}: {told}");
             }
@@ -11739,6 +11747,14 @@ fn a_call_that_ends_with_no_acknowledgment_closes_the_fill_s_word_ahead_of_the_f
         pace_ms: 0,
         ..Given::default()
     };
+    // No row appends one, so the pattern's ledger serves each of them.
+    let cycle = Cycle::new();
+    let (exercise, acts) = (&cycle.exercise, &cycle.acts);
+    let mut book = Book::create(cycle.dir(), &exercise.header()).unwrap();
+    for act in acts.steps() {
+        book.append(act.op, act.key, act.version, SESSION).unwrap();
+    }
+    drop(book);
     for (erred, refused) in [
         (Some(("the channel ended", false)), false),
         (Some(("the reply is of session 9", false)), false),
@@ -11747,13 +11763,6 @@ fn a_call_that_ends_with_no_acknowledgment_closes_the_fill_s_word_ahead_of_the_f
         (None, true),
         (None, false),
     ] {
-        let cycle = Cycle::new();
-        let (exercise, acts, dir) = (&cycle.exercise, &cycle.acts, cycle.dir());
-        let mut book = Book::create(dir, &exercise.header()).unwrap();
-        for act in acts.steps() {
-            book.append(act.op, act.key, act.version, SESSION).unwrap();
-        }
-        drop(book);
         let (sent, ended) = (Cell::new(0), AtomicBool::new(erred.is_some()));
         let (error, unsent) = erred.unwrap_or_default();
         let call = Counting(&sent, SESSION);
@@ -11984,7 +11993,8 @@ fn standing_in(
 /// fill is connected and has written no such request: where the channel then ends ahead of that request's first
 /// byte, the fill prints no line and exits 1. In the other arm a text that the record's reader refuses stands in
 /// that time, so a watcher that read it would end with an error, and the record takes its place ahead of the
-/// write: the fill prints both lines while the first request awaits its reply.
+/// write: the fill prints both lines while the first act's request awaits its reply. The owner's end acknowledges
+/// that request once both lines stand. Where they do not come inside its bound it leaves with no acknowledgment.
 #[test]
 fn a_fill_reads_no_record_ahead_of_its_first_whole_request_and_relays_one_while_that_request_awaits_its_reply()
  {
@@ -12025,13 +12035,16 @@ fn a_fill_reads_no_record_ahead_of_its_first_whole_request_and_relays_one_while_
                     let (lined, session) = (Arc::clone(&seen), record.session);
                     let (taken, closed, waited, state) = (&taken, &closed, &waited, &beside);
                     let owner = threads.spawn(move || {
-                        // `standing_in` asks `answers` first behind the first whole request.
+                        // `standing_in` asks `answers` first behind the first act's whole request.
                         let begun = std::cell::OnceCell::new();
                         let answers = || {
                             let lined = lined.load(Ordering::Acquire);
                             let over = begun.get_or_init(Reading::now).elapsed() >= SPAN;
-                            waited.fetch_or(!lined && over, Ordering::AcqRel);
-                            lined || waited.load(Ordering::Acquire)
+                            if !lined && over {
+                                waited.store(true, Ordering::Release);
+                                closed.store(true, Ordering::Release);
+                            }
+                            lined
                         };
                         standing_in(state, session, taken, &answers, closed);
                     });
@@ -12073,38 +12086,40 @@ fn a_fill_reads_no_record_ahead_of_its_first_whole_request_and_relays_one_while_
                     Some((false, Some("the channel ended".to_owned()))),
                     0
                 ),
-                "the channel ended ahead of the first byte of the first request"
+                "the channel ended ahead of the first byte of the first act's request"
             );
             continue;
         }
+        assert!(
+            !waited,
+            "both lines stand while the first act's request awaits its reply: exit {exit}: {out}"
+        );
         let lines: Vec<&str> = out.lines().filter(|line| !line.is_empty()).collect();
-        let record = cycle.record(1).expect("the record of the first request");
+        let record = cycle
+            .record(1)
+            .expect("the record of the first act's request");
         assert_eq!(
             lines,
             [
                 format!("HELD {}", line(&record).trim_end()),
                 format!("INSTANT {}", instant.word())
             ],
-            "the record that stood once the first request was written: exit {exit}"
+            "the record that stood once the first act's request was written: exit {exit}"
         );
         assert_eq!(
-            (exit, call, taken, waited),
-            (
-                0,
-                Some((true, None)),
-                cycle.acts.steps().count() as u64,
-                false
-            ),
-            "both lines stood ahead of the first reply"
+            (exit, call, taken),
+            (0, Some((true, None)), cycle.acts.steps().count() as u64),
+            "the owner's end took every act, and the first act's call was answered"
         );
     }
 }
 
 /// The cell's connection runs the hook of `called` once for a request that it wrote whole, ahead of that request's
-/// reply, and runs none for a call that wrote no request. The owner's end here counts a request once it read it
-/// whole, answers the first one only behind the hook's run, and leaves behind the second one with no reply. Behind
-/// that failed reply, whether `call` or `called` awaited it, the connection refuses a later call ahead of its
-/// write, in its words for a channel that failed on an earlier operation.
+/// reply, and runs none for a call that wrote no request. The owner's end here counts a request of an act once it
+/// read it whole, answers the first act only behind the hook's run, and leaves behind the second one with no reply.
+/// Behind that failed reply, whether `call` or `called` awaited it, the connection refuses a later call ahead of its
+/// write, in its words for a channel that failed on an earlier operation. The hook waits until the owner's end read
+/// the request, so the connection's own limit is longer than that wait.
 #[test]
 fn a_connection_runs_a_call_s_hook_once_behind_its_whole_request_and_ends_behind_a_failed_reply_as_a_plain_call_does()
  {
@@ -12131,7 +12146,7 @@ fn a_connection_runs_a_call_s_hook_once_behind_its_whole_request_and_ends_behind
                 };
                 standing_in(dir, SESSION, &taken, &answers, &closed);
             });
-            let clock = (clock_us as fn() -> Option<u64>, SPAN);
+            let clock = (clock_us as fn() -> Option<u64>, 3 * SPAN);
             let mut call = Remote::connect(dir, (RUN, CYCLE, SESSION), 0, clock).unwrap();
             let (mut runs, mut whole) = (0, false);
             let first = call.called(fill(0), &mut || {
@@ -12150,7 +12165,7 @@ fn a_connection_runs_a_call_s_hook_once_behind_its_whole_request_and_ends_behind
             assert_eq!(
                 (first, runs, whole),
                 (Ok(acked), 1, true),
-                "one run of the hook, behind a request that the owner read whole and ahead of its reply"
+                "one run of the hook ahead of the reply, inside which the owner's end read the whole request"
             );
             leave.store(true, Ordering::Release);
             let mut runs = 0;
@@ -12161,7 +12176,7 @@ fn a_connection_runs_a_call_s_hook_once_behind_its_whole_request_and_ends_behind
             assert_eq!(
                 (ended, runs, taken.load(Ordering::Acquire)),
                 (Err("the channel ended".to_owned()), u64::from(hooked), 2),
-                "hooked {hooked}: the owner read the second request whole and left with no reply"
+                "hooked {hooked}: the owner's end read the second act's request whole and left with no reply"
             );
             let mut runs = 0;
             let later = call.called(fill(2), &mut || runs += 1);
@@ -12195,7 +12210,6 @@ fn a_call_s_provided_body_runs_its_caller_s_hook_once_ahead_of_the_call_whatever
             }
         }
     }
-    let cycle = Cycle::new();
     for fails in [false, true] {
         let runs = Cell::new(0);
         let mut call = Observing(&runs, Vec::new(), fails);
@@ -12203,7 +12217,7 @@ fn a_call_s_provided_body_runs_its_caller_s_hook_once_ahead_of_the_call_whatever
             op: Op::Fill,
             key: 0,
             version: 1,
-            class: cycle.acts.class(0),
+            class: 0,
         };
         let reply = call.called(request, &mut || runs.set(runs.get() + 1));
         assert_eq!(
