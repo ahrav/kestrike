@@ -496,12 +496,12 @@ pub(crate) fn serves_kind(kind: DeviceKind, pci: (u16, u16)) -> bool {
 }
 
 #[cfg(test)]
-fn serving_selected(kind: DeviceKind) -> bool {
+pub(super) fn serving_selected(kind: DeviceKind) -> bool {
     assumed(kind)
 }
 
 #[cfg(not(test))]
-const fn serving_selected(_: DeviceKind) -> bool {
+pub(super) const fn serving_selected(_: DeviceKind) -> bool {
     false
 }
 

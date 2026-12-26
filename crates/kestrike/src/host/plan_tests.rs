@@ -53,7 +53,7 @@ use crate::storage::device::identify_fixture::{NVME_CD01, facts_sized};
 use crate::storage::device::sim::{
     Media, Mode, SCRIPT, SimConfig, SimControl, StatusForm, media, sim_attached,
 };
-use crate::storage::device::DeviceAcceptance;
+use crate::storage::device::{DeviceAcceptance, assume_label};
 use crate::storage::gate_fixture::{Control, OwnerClock, Strategy, reserving_as};
 use crate::storage::owner_fixture::{set_clock, storage_watched};
 use crate::storage::page_coverage::{Coverage, Interval};
@@ -252,6 +252,11 @@ impl Composed {
     }
 
     fn admitted(&self, kind: DeviceKind, max_transfer: u32) -> Result<(), ShapeRefusal> {
+        let _assumed = assume_label(kind);
+        self.judged(kind, max_transfer)
+    }
+
+    fn judged(&self, kind: DeviceKind, max_transfer: u32) -> Result<(), ShapeRefusal> {
         let config = SimConfig {
             seed: 7,
             capacity: MEDIA,
@@ -296,6 +301,16 @@ fn the_plan_and_the_serving_gate_agree_on_the_shape_of_each_kind() {
         let composed = Composed::of(kind);
         assert_eq!(composed.shape(), shape, "{kind:?}");
         assert_eq!(composed.admitted(kind, granted), Ok(()), "{kind:?}");
+    }
+}
+
+#[test]
+fn the_serving_gate_refuses_a_single_host_kind_s_own_plan_by_its_kind_with_no_assumption_held() {
+    for (kind, granted) in [(DeviceKind::Nvme, 131_072), (DeviceKind::Hdd, 262_144)] {
+        let composed = Composed::of(kind);
+        assert_eq!(composed.admitted(kind, granted), Ok(()), "premise: {kind}");
+        let refusal = ShapeRefusal::Kind(kind);
+        assert_eq!(composed.judged(kind, granted), Err(refusal), "{kind}");
     }
 }
 
@@ -1519,6 +1534,7 @@ fn single_reach_tenure(
     volume: &Volume,
     script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
 ) -> Exit {
+    let _assumed = assume_label(DeviceKind::Nvme);
     let (storage, arena) = initialized(plan, Role::Fresh);
     let sim = SimConfig {
         seed: 7,

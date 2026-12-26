@@ -54,11 +54,9 @@
 //!   cap, so no plan a layout fits refuses a load for either count. An equal layout does not show that a warm
 //!   load installs: the text of [`Plan::vet`] names the limits it leaves to the load.
 //!
-//! The constants are this module's: the configuration names the volume's bytes, its keys and its largest
-//! object, and every other value of the sizing stands here; the members a host gate compares are the attach
-//! shape's own ([`AttachShape::of`]). This module's cases exercise attachment on the simulated device. The storage's
-//! own constructors, its engine budget and the gate's comparison of the shape are what a build checks. The
-//! recovery's I/O share is the whole host's, for a host of one owner. The storage is sized for a base page of
+//! Configuration supplies the volume size in bytes, key count, and maximum object size. This module defines the
+//! remaining sizing constants.
+//! The recovery's I/O share is the whole host's, for a host of one owner. The storage is sized for a base page of
 //! 4 KiB, and on a host of another page size the storage's initialization refuses. The plan rounds its metadata
 //! prefix up to four units of 4 KiB, the root's largest unit, so the prefix is a whole number of blocks for an
 //! atomic persistence unit of 4, 8 or 16 KiB, and for sealed metadata, whose blocks are 4 KiB. An atomic unit
@@ -287,6 +285,7 @@ const ENGINE_WORDS: &str = "the engine budget is the plan's and no key sets it; 
     a workload that needs all three as they are needs more than one owner";
 /// The length of a maintenance buffer and of a packet receive buffer, a multiple of the record's chunk length.
 const BUFFER_BYTES: u32 = 16_384;
+const CHUNK: u32 = 8192;
 /// Request slots of the owner's table: a session's four for each of two peers. Two limits of the storage's
 /// configuration follow the count: its lease credits, twice the slots and 16 more, 32, and the rights one
 /// object's holders take, one more than the slots, 9.
@@ -678,7 +677,9 @@ impl Plan {
         recovery: CpuSet,
         mapped: Option<&NvmeBinding>,
     ) -> Result<Self, Refused> {
-        let shape = mapped.map_or(AttachShape::EBS, |entry| AttachShape::of(entry.kind));
+        let shape = mapped.map_or(AttachShape::EBS, |entry| {
+            AttachShape::expected(entry.kind, CHUNK)
+        });
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
         let sizing = refused(&SIZING);
         let typed = |keys: &'static [&'static str], words: &str| refused(keys)(words.to_owned());
@@ -723,7 +724,7 @@ impl Plan {
             // one the storage holds objects of one extent and refuses a fill of more at its reservation.
             block_roots: 0,
             reserve_units: 1,
-            record: RecordConfig { chunk_len: 8192 },
+            record: RecordConfig { chunk_len: CHUNK },
             nodes: node_zero(),
             // `watermarked` sets the watermarks, from figures the validated configuration states.
             maintenance: None,

@@ -12,6 +12,7 @@
 use super::super::geometry::EXTENT_CHARGE_LIMIT;
 use super::super::os::Platform;
 use super::super::owner::Storage;
+use super::acceptance::serving_selected;
 use super::arena::BufferArena;
 use super::config::PoolKind;
 use super::disk::Disk;
@@ -89,25 +90,6 @@ impl AttachShape {
         metadata_commands: 1,
         write_join: 0,
     };
-
-    /// - `read_commands`, 16: two for each of the eight live reads.
-    /// - `table_depth`, 24: sixteen read slots, one metadata slot and seven write slots under 0 reservation commands.
-    pub const NVME: Self = Self {
-        read_ops: 8,
-        read_commands: 16,
-        read_ahead: 1,
-        buffer_bytes: 131_072,
-        table_depth: 24,
-        metadata_commands: 1,
-        write_join: 0,
-    };
-
-    pub const fn of(kind: DeviceKind) -> Self {
-        match kind {
-            DeviceKind::Nvme => Self::NVME,
-            DeviceKind::Ebs | DeviceKind::Hdd => Self::EBS,
-        }
-    }
 
     /// # Errors
     ///
@@ -209,7 +191,9 @@ impl AttachShape {
         let geometry = (disk.geometry().validate())
             .map_err(|error| ShapeRefusal::Table(TableError::Geometry(error)))?;
         let granted = geometry.max_transfer();
-        let of_kind = disk.attach_facts().map(|facts| Self::of(facts.kind));
+        let of_kind = disk
+            .attach_facts()
+            .map(|facts| Self::expected(facts.kind, chunk));
         match of_kind.filter(|shape| granted >= shape.buffer_bytes) {
             Some(shape) => Ok(shape),
             None => Self::select(granted, chunk),
@@ -251,8 +235,7 @@ impl AttachShape {
     /// # Errors
     ///
     /// `admit_serving` returns [`ShapeRefusal::Kind`] when the driver's attach facts report `DeviceKind::Nvme`
-    /// or `DeviceKind::Hdd`, before shape validation. When attach facts report `DeviceKind::Ebs` or are absent,
-    /// it returns the refusals of [`admit_granted`](Self::admit_granted).
+    /// or `DeviceKind::Hdd` and `serving_selected(kind)` is `false`, before shape validation.
     pub fn admit_serving<P: Platform, D: Disk>(
         storage: &Storage<P>,
         arena: &BufferArena<P>,
@@ -260,8 +243,10 @@ impl AttachShape {
         depth: u16,
     ) -> Result<Self, ShapeRefusal> {
         match disk.attach_facts().map(|facts| facts.kind) {
-            Some(DeviceKind::Ebs) | None => Self::admit_granted(storage, arena, disk, depth),
-            Some(kind @ (DeviceKind::Nvme | DeviceKind::Hdd)) => Err(ShapeRefusal::Kind(kind)),
+            Some(kind @ (DeviceKind::Nvme | DeviceKind::Hdd)) if !serving_selected(kind) => {
+                Err(ShapeRefusal::Kind(kind))
+            }
+            _ => Self::admit_granted(storage, arena, disk, depth),
         }
     }
 }

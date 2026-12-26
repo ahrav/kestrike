@@ -1,5 +1,3 @@
-//! The expected shapes are literals, so a changed member of [`AttachShape::EBS`] or [`AttachShape::NVME`] fails a case.
-
 use super::sim::{Mode, SCRIPT, SimConfig, SimDisk, StatusForm, media, sim_attached, sim_over};
 use super::{AttachShape, ShapeRefusal};
 use crate::bind::DeviceKind;

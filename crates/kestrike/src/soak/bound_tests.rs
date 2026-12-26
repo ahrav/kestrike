@@ -4416,10 +4416,11 @@ fn attached_with<'c>(
 
 fn run_built_under(
     address: &'static str,
-    first: AttachShape,
+    (kind, first): (DeviceKind, AttachShape),
     grants: &[(u32, u32)],
 ) -> (Result<Option<SoakFailure>, String>, Steps) {
     let mut steps = Steps::new(address, grants, &Log::default());
+    steps.kind = kind;
     steps.first_shape = first;
     let built = super::bound::first_build(&mut steps).expect("the first storage and arena");
     steps.first = steps.builds[0].1.clone();
@@ -4467,13 +4468,13 @@ fn assert_first_drained_before_the_second_attach(steps: &Steps) {
 
 fn attaches_once(
     address: &'static str,
-    first: AttachShape,
+    (kind, first): (DeviceKind, AttachShape),
     granted: u32,
     depth: u32,
     served_buffer: u32,
 ) {
     let grant = (QUEUE_ENTRIES, granted);
-    let (outcome, steps) = run_built_under(address, first, &[grant, grant]);
+    let (outcome, steps) = run_built_under(address, (kind, first), &[grant, grant]);
     assert_eq!(steps.requests, [depth]);
     assert_eq!(outcome, Ok(Some(SoakFailure::NeverServing)));
     assert_eq!(built_shapes(&steps), [first], "no rebuild");
@@ -4485,13 +4486,13 @@ fn attaches_once(
 
 fn attaches_twice(
     address: &'static str,
-    first: AttachShape,
+    (kind, first): (DeviceKind, AttachShape),
     granted: u32,
     depths: [u32; 2],
     served_buffer: u32,
 ) {
     let grant = (QUEUE_ENTRIES, granted);
-    let (outcome, steps) = run_built_under(address, first, &[grant, grant]);
+    let (outcome, steps) = run_built_under(address, (kind, first), &[grant, grant]);
     assert_eq!(steps.requests, depths);
     assert_eq!(
         outcome,
@@ -4525,7 +4526,8 @@ fn a_run_of_the_ebs_kind_over_a_131_072_grant_attaches_twice_the_second_at_24_an
                 "premise: the listing shows an armed teardown watchdog"
             );
             drop(armed);
-            let first = AttachShape::expected(DeviceKind::Ebs, CHUNK);
+            let kind = DeviceKind::Ebs;
+            let first = (kind, AttachShape::expected(kind, CHUNK));
             attaches_twice(
                 "scripted:soak-two-attaches",
                 first,
@@ -4543,7 +4545,8 @@ fn a_run_of_the_nvme_kind_over_a_131_072_grant_attaches_once_at_24() {
         "soak::bound_tests::a_run_of_the_nvme_kind_over_a_131_072_grant_attaches_once_at_24",
         Duration::from_secs(120),
         || {
-            let first = AttachShape::expected(DeviceKind::Nvme, CHUNK);
+            let kind = DeviceKind::Nvme;
+            let first = (kind, AttachShape::expected(kind, CHUNK));
             attaches_once("scripted:soak-nvme-one-attach", first, 131_072, 24, 131_072);
         },
     );
@@ -4555,27 +4558,22 @@ fn a_run_of_the_nvme_kind_over_a_196_608_grant_attaches_once_at_24() {
         "soak::bound_tests::a_run_of_the_nvme_kind_over_a_196_608_grant_attaches_once_at_24",
         Duration::from_secs(120),
         || {
-            let first = AttachShape::expected(DeviceKind::Nvme, CHUNK);
+            let kind = DeviceKind::Nvme;
+            let first = (kind, AttachShape::expected(kind, CHUNK));
             attaches_once("scripted:soak-nvme-196608", first, 196_608, 24, 131_072);
         },
     );
 }
 
 #[test]
-fn a_run_of_the_nvme_kind_over_a_262_144_grant_attaches_twice_and_serves_under_the_ebs_shape() {
+fn a_run_of_the_nvme_kind_over_a_262_144_grant_attaches_once_at_24() {
     crate::exact_child::run(
-        "soak::bound_tests::a_run_of_the_nvme_kind_over_a_262_144_grant_attaches_twice_and_serves_under_the_ebs_shape",
+        "soak::bound_tests::a_run_of_the_nvme_kind_over_a_262_144_grant_attaches_once_at_24",
         Duration::from_secs(120),
         || {
-            let first = AttachShape::expected(DeviceKind::Nvme, CHUNK);
-            attaches_twice(
-                "scripted:soak-nvme-wide-grant",
-                first,
-                262_144,
-                [24, 16],
-                262_144,
-            );
-            assert_eq!(selected(262_144), EBS);
+            let kind = DeviceKind::Nvme;
+            let first = (kind, AttachShape::expected(kind, CHUNK));
+            attaches_once("scripted:soak-nvme-wide-grant", first, 262_144, 24, 131_072);
         },
     );
 }
@@ -4586,7 +4584,8 @@ fn a_run_of_the_nvme_kind_over_a_65_536_grant_attaches_twice_at_24_under_the_gra
         "soak::bound_tests::a_run_of_the_nvme_kind_over_a_65_536_grant_attaches_twice_at_24_under_the_grant_s_shape",
         Duration::from_secs(120),
         || {
-            let first = AttachShape::expected(DeviceKind::Nvme, CHUNK);
+            let kind = DeviceKind::Nvme;
+            let first = (kind, AttachShape::expected(kind, CHUNK));
             attaches_twice(
                 "scripted:soak-nvme-narrow-grant",
                 first,
@@ -4605,7 +4604,7 @@ fn a_run_built_for_65_536_bytes_over_a_131_072_grant_attaches_twice_at_24_under_
         "soak::bound_tests::a_run_built_for_65_536_bytes_over_a_131_072_grant_attaches_twice_at_24_under_the_grant_s_shape",
         Duration::from_secs(120),
         || {
-            let first = selected(65_536);
+            let first = (DeviceKind::Ebs, selected(65_536));
             attaches_twice(
                 "scripted:soak-unselected-first-shape",
                 first,
@@ -4618,72 +4617,27 @@ fn a_run_built_for_65_536_bytes_over_a_131_072_grant_attaches_twice_at_24_under_
 }
 
 #[test]
+fn a_run_of_the_hdd_kind_over_a_262_144_grant_attaches_once_at_16() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_run_of_the_hdd_kind_over_a_262_144_grant_attaches_once_at_16",
+        Duration::from_secs(120),
+        || {
+            let kind = DeviceKind::Hdd;
+            let first = (kind, AttachShape::expected(kind, CHUNK));
+            attaches_once("scripted:soak-hdd-one-attach", first, 262_144, 16, 262_144);
+        },
+    );
+}
+
+#[test]
 fn a_run_of_the_ebs_kind_over_a_262_144_grant_attaches_once_at_16() {
     crate::exact_child::run(
         "soak::bound_tests::a_run_of_the_ebs_kind_over_a_262_144_grant_attaches_once_at_16",
         Duration::from_secs(120),
         || {
-            let first = AttachShape::expected(DeviceKind::Ebs, CHUNK);
+            let kind = DeviceKind::Ebs;
+            let first = (kind, AttachShape::expected(kind, CHUNK));
             attaches_once("scripted:soak-one-attach", first, 262_144, 16, 262_144);
-        },
-    );
-}
-
-#[test]
-fn a_run_over_nvme_facts_attaches_twice_the_second_at_24_and_drains() {
-    crate::exact_child::run(
-        "soak::bound_tests::a_run_over_nvme_facts_attaches_twice_the_second_at_24_and_drains",
-        Duration::from_secs(120),
-        || {
-            const ADDRESS: &str = "scripted:soak-nvme-two-attaches";
-            for granted in [131_072, 262_144] {
-                let grant = (QUEUE_ENTRIES, granted);
-                let (storage, mut steps) = first_steps(ADDRESS, &[grant, grant]);
-                steps.kind = DeviceKind::Nvme;
-                let outcome = attached_over(&mut steps, storage)
-                    .expect("the controller stopped, so the run hands its outcome back");
-                assert_eq!(outcome, Ok(Some(SoakFailure::NeverServing)), "{granted}");
-                assert_eq!(steps.requests, [16, 24], "{granted}");
-                assert_first_drained_before_the_second_attach(&steps);
-                let [(shape, log)] = &steps.builds[..] else {
-                    panic!("one rebuild: {:?}", steps.builds.len());
-                };
-                assert_eq!(
-                    *shape,
-                    AttachShape {
-                        read_ops: 8,
-                        read_commands: 16,
-                        read_ahead: 1,
-                        buffer_bytes: 131_072,
-                        table_depth: 24,
-                        metadata_commands: 1,
-                        write_join: 0,
-                    },
-                    "{granted}"
-                );
-                assert_unmapped_in_reverse(log);
-                assert!(!scripted_attached(ADDRESS));
-            }
-        },
-    );
-}
-
-#[test]
-fn a_run_over_hdd_facts_at_262_144_attaches_once_at_16() {
-    crate::exact_child::run(
-        "soak::bound_tests::a_run_over_hdd_facts_at_262_144_attaches_once_at_16",
-        Duration::from_secs(120),
-        || {
-            const ADDRESS: &str = "scripted:soak-hdd-one-attach";
-            let (storage, mut steps) = first_steps(ADDRESS, &[(QUEUE_ENTRIES, 262_144)]);
-            steps.kind = DeviceKind::Hdd;
-            let outcome = attached_over(&mut steps, storage)
-                .expect("the controller stopped, so the run hands its outcome back");
-            assert_eq!(outcome, Ok(Some(SoakFailure::NeverServing)));
-            assert_eq!(steps.requests, [16]);
-            assert!(steps.builds.is_empty(), "no rebuild");
-            assert_unmapped_in_reverse(&steps.first);
-            assert!(!scripted_attached(ADDRESS));
         },
     );
 }
