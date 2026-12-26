@@ -632,7 +632,14 @@ fn answers(cell: &Cell, arm: Arm) -> Box<dyn FnOnce()> {
 /// The retirement another reconciler's rejection of `replacement` makes.
 fn rejection(cell: &Cell, replacement: VolumeId) -> Retirement {
     let target = Target::of(&cell.shard(1));
-    Retirement::new(replacement, Role::Spare, target, Trigger::VolumeState).unwrap()
+    Retirement::new(
+        shard(1),
+        replacement,
+        Role::Spare,
+        target,
+        Trigger::VolumeState,
+    )
+    .unwrap()
 }
 
 fn witnessed_beside(
@@ -668,7 +675,8 @@ fn witnessed_beside(
         };
         create(key, stored.encoded(&key).unwrap());
         let target = Target::of(&planted);
-        let request = Retirement::new(volume, Role::Spare, target, Trigger::VolumeState).unwrap();
+        let request =
+            Retirement::new(own, volume, Role::Spare, target, Trigger::VolumeState).unwrap();
         requests.push((own, request, 1 + number % 2));
     }
     let mut minter = Reconciler::new(reconciler_client(&scratch));

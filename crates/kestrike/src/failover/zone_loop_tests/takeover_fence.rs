@@ -1,3 +1,4 @@
+use crate::failover::reconcile::Readiness;
 use crate::failover::records::{EventKind, Host, ShardRecord, VolumeRecord};
 use crate::failover::report::tests::bare;
 use crate::failover::report::{
@@ -7,7 +8,7 @@ use crate::failover::report::{
 use crate::failover::retire::Target;
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Reclaim, Verdict};
-use crate::failover::zone_loop::config::FENCE_PERIODS;
+use crate::failover::zone_loop::config::{FENCE_PERIODS, ZoneBounds};
 use crate::failover::zone_loop::evidence::{HostEvidence, InstanceState};
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState};
@@ -27,7 +28,11 @@ fn enrolled(cell: &Cell) -> bool {
 }
 
 pub(super) fn fenced_cell() -> (Cell, Host) {
-    let mut cell = Cell::new(6, 1);
+    fenced_under(super::config::bounds())
+}
+
+pub(super) fn fenced_under(bounds: ZoneBounds) -> (Cell, Host) {
+    let mut cell = Cell::with(6, 1, true, bounds);
     cell.fixture.waiting = true;
     cell.run_until(80, enrolled);
     let owner = cell.shard(1).owner;
@@ -507,13 +512,16 @@ pub(super) fn plans_end(survey: &Survey, owner: Host) -> bool {
 #[test]
 fn a_takeover_attempt_entry_outside_a_waiting_standby_s_shape_starts_no_fence() {
     use crate::failover::serving::State as ServingState;
+    let standing = Some(OwnerPhase::Standby);
     let shapes = [
-        (Some(OwnerPhase::Serving), None),
-        (None, None),
-        (Some(OwnerPhase::Standby), Some(ServingState::Serving)),
-        (Some(OwnerPhase::Standby), None),
+        (Some(OwnerPhase::Serving), None, Some(true)),
+        (None, None, Some(true)),
+        (standing, Some(ServingState::Serving), Some(true)),
+        (standing, None, Some(false)),
+        (standing, None, None),
+        (standing, None, Some(true)),
     ];
-    for (phase, serving) in shapes {
+    for (phase, serving, named) in shapes {
         let (mut cell, owner) = fenced_cell();
         let standby = cell.shard(1).standby.unwrap();
         let mut outcomes = Vec::new();
@@ -521,6 +529,7 @@ fn a_takeover_attempt_entry_outside_a_waiting_standby_s_shape_starts_no_fence() 
             let entry = VolumeEntry {
                 phase,
                 serving,
+                named,
                 ..nomination(&cell, FRESH_US)
             };
             let survey = cell.survey_of(|number| match number == standby.get() {
@@ -530,9 +539,10 @@ fn a_takeover_attempt_entry_outside_a_waiting_standby_s_shape_starts_no_fence() 
             outcomes.extend(cell.actuate(&survey));
             cell.after_actuate();
         }
-        let fences = phase == Some(OwnerPhase::Standby) && serving.is_none();
+        let fences = (phase, serving, named) == (standing, None, Some(true));
         let ended = outcomes.iter().any(advanced_end(owner));
-        assert_eq!(ended, fences, "{phase:?} {serving:?}: {outcomes:?}");
+        let shape = format!("{phase:?} {serving:?} {named:?}");
+        assert_eq!(ended, fences, "{shape}: {outcomes:?}");
         if !fences {
             assert!(!outcomes.iter().any(owner_step(owner)), "{outcomes:?}");
         }
@@ -1585,7 +1595,10 @@ fn a_standby_s_write_at_the_cap_ahead_of_the_gone_mark_is_refused_and_the_next_o
     let mut peer = Reconciler::new(super::actuate::reconciler_client(cell.store()));
     let active = cell.shard(1).active;
     let shard = cell.shard(1).shard;
-    assert_eq!(peer.standby_ready(shard, active, third), Ok(true));
+    assert_eq!(
+        peer.standby_ready(shard, active, third),
+        Ok(Readiness::Ready)
+    );
     let written = commits(&cell);
     let refused = peer.record_standby(&gate, shard, active, third, ERA, &bounds, &binding);
     assert_eq!(refused.err(), Some(ReconcileError::Conflict));
@@ -1857,7 +1870,10 @@ fn a_host_closed_behind_a_bare_detach_takes_a_new_entry_once_the_mark_at_the_cap
     let (shard, active) = (cell.shard(1).shard, cell.shard(1).active);
     let gate = StandbyGate::qualified();
     let mut peer = Reconciler::new(super::actuate::reconciler_client(cell.store()));
-    assert_eq!(peer.standby_ready(shard, active, third), Ok(true));
+    assert_eq!(
+        peer.standby_ready(shard, active, third),
+        Ok(Readiness::Ready)
+    );
     let mut record = |listing: &[String]| {
         let binding = Binding {
             instance: instance(third.get()),

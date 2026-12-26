@@ -44,7 +44,7 @@ pub enum Outcome {
     Pressure = 7,
     /// A put that may be published; the driver never sends it again.
     Unknown = 8,
-    /// An operation the driver ended with no send call that reported a frame of it taken: the engine held no session or no route for it at each endpoint of its slot that the router offered it to, every endpoint of its slot holds the slot's fault, or its key names no slot. It is a refusal at admission and no reading that the owner is dark: an opening in flight or a backoff of the session policy is no refusal by itself, since the engine admits under an earlier session while one serves, and a request an earlier session admitted ends by its own ending. For an invalidate that says less than unsent where a transport reports no datagram taken for a post it may have placed: an INVALIDATE the driver offered before may have reached the owner of the endpoint it waited at, also where the walk then passed that endpoint and a later endpoint of the slot took the invalidate, and a repeat under a new request field may evict again.
+    /// An operation the driver ended with no send call that reported a frame of it taken: at each endpoint of its slot that the router offered it to, the engine held no session or no route for it or, for an invalidate, its client had spent its request numbers; every endpoint of its slot holds the slot's fault; or its key names no slot. It is a refusal at admission and no reading that the owner is dark: an opening in flight or a backoff of the session policy is no refusal by itself, since the engine admits under an earlier session while one serves, and a request an earlier session admitted ends by its own ending. For an invalidate that says less than unsent where a transport reports no datagram taken for a post it may have placed: an INVALIDATE the driver offered before may have reached the owner of the endpoint it waited at, also where the walk then passed that endpoint and a later endpoint of the slot took the invalidate, and a repeat under a new request field may evict again.
     OwnerUnavailable = 9,
     /// An operation its deadline ended ahead of any terminal, but for a put that the engine never admitted where the driver's turn ends it, or that still waited in its entry of a hosted handle's completion table, which reads `NotStarted`; a put or an invalidate may have applied. An invalidate whose session ended with no later session active by its deadline ends so.
     Expired = 10,
@@ -789,7 +789,7 @@ impl Operation {
         shown
     }
 
-    /// Offers a waiting operation to `client`, the engine client of the endpoint it stands at, at `turn`, with the engine's wait ending at the operation's deadline. An admitted operation keeps `turn` as its admission; the engine's pressure leaves it waiting at this endpoint, and the wait carries the room a get or a put was refused for; and a refusal for no session or no route, with no send call that reported a frame of it taken, leaves it waiting for the router to stand it at a later endpoint of its slot, at an earlier one that holds the slot's route where it [`revisits`](Self::revisits), or to end it, and carries what the session policy is shown.
+    /// Offers a waiting operation to `client`, the engine client of the endpoint it stands at, at `turn`, with the engine's wait ending at the operation's deadline. An admitted operation keeps `turn` as its admission; the engine's pressure leaves it waiting at this endpoint, and the wait carries the room a get or a put was refused for; and a refusal for no session or no route, with no send call that reported a frame of it taken, leaves it waiting for the router to stand it at a later endpoint of its slot, at an earlier one that holds the slot's route where it [`revisits`](Self::revisits), or to end it, and carries what the session policy is shown. An invalidate whose client has spent its request numbers is refused alike, with nothing sent, and is left for the router to stand at a later endpoint or to end; that refusal carries nothing for the policy.
     ///
     /// A GET COUNTS ONCE A CAUSE: a get the engine refuses adds one to `counted` under the refusal's cause where no engine refused this get for that cause before, at this endpoint or at another, and nothing where one did. One get can count under more than one cause, and an offer that is not made counts nothing.
     pub(super) fn offer<'m, D: Datagrams<'m>>(
@@ -803,11 +803,13 @@ impl Operation {
         let now_us = turn.now_us;
         // The turn's deadline step ran first, so the wait is above zero; the engine bounds what its frames carry of it.
         let wait_us = self.deadline_us.saturating_sub(now_us);
-        // A put's or an invalidate's refusal: what the policy is shown where the owner is unavailable at this endpoint, else the wait, with `room` where the engine has no room yet.
+        // A put's or an invalidate's refusal: what the policy is shown where the owner is unavailable at this endpoint, else the wait, with `room` where the engine has no room yet. Spent request numbers are neither, and show the policy nothing.
         let refused = |refused, room| match refused {
             PutRefused::NoSession => Offered::Refused(Signal::Lost),
             PutRefused::Unrouted => Offered::Refused(Signal::Unrouted),
             PutRefused::RequestPressure | PutRefused::Interval => Offered::Waits(room),
+            // The engine builds the spent request numbers for an invalidate alone.
+            PutRefused::RequestNumbersSpent => Offered::NumbersSpent,
         };
         let offered = match self.request {
             Request::Get => client
@@ -874,4 +876,6 @@ pub(super) enum Offered {
     Waits(Option<Room>),
     /// The engine refused it unsent, for no session or no route, which the session policy is shown.
     Refused(Signal),
+    /// The engine refused an invalidate unsent because its client has spent its request numbers. The session policy is shown nothing: the session stands, and no opening restores the numbers.
+    NumbersSpent,
 }
