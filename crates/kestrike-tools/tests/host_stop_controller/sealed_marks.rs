@@ -68,9 +68,7 @@ fn a_restore_after_the_seal_opens_the_stopped_report_and_the_abort_once_each() {
     // with its open, so one read of the file queues two events.
     let mask = libc::IN_OPEN | libc::IN_CLOSE_NOWRITE;
     let watch = |name: &str| held(label, Opens::of(&root.join("injection").join(name), mask));
-    let (Some(mut stopped), Some(mut abort)) = (watch("stopped.json"), watch("abort.json")) else {
-        return;
-    };
+    let mut watches = watch("stopped.json").zip(watch("abort.json"));
     let calls = case.log().len();
     assert_eq!(
         case.restore_at(&root, Some(&reviewed)),
@@ -78,12 +76,15 @@ fn a_restore_after_the_seal_opens_the_stopped_report_and_the_abort_once_each() {
         "{}",
         case.output()
     );
-    assert_eq!(
-        (stopped.taken(), abort.taken()),
-        (2, 2),
-        "{}",
-        case.output()
-    );
+    match watches.as_mut() {
+        Some((stopped, abort)) => assert_eq!(
+            (stopped.taken(), abort.taken()),
+            (2, 2),
+            "{}",
+            case.output()
+        ),
+        None => println!("not run: the count of the two marks' opens needs an inotify watch"),
+    }
     let ops = &case.ops()[calls..];
     assert!(
         !ops.is_empty() && !ops.iter().any(|op| CHANGES.contains(&op.as_str())),
