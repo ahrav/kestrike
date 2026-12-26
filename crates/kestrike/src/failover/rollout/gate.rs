@@ -27,6 +27,7 @@
 //!   holds none and [`Gate::rebuild`] restores none, the kept baselines it takes included (KEPT), since a
 //!   baseline holds no volume. A shard the view omits that no held report and no unreleased action makes known
 //!   stays outside the rule, and the gate reads no listing for its volume.
+//!   A tick takes its names once: its admission checks read [`Gate::named`] as the tick's [`Gate::name`] left it.
 //! - SUPERSEDED: a fresh reading of a `(shard, volume)` retired or deleted ends the naming of that pair by every
 //!   stale report and every retired host's report, on the tick of the reading and on each later tick until the
 //!   view lists the shard. A volume record's state only advances, so a role entry of the pair in a stale or a
@@ -2284,15 +2285,17 @@ impl Gate {
     /// Each tick updates [`Gate::superseded`] under the module's SUPERSEDED rule and [`Gate::named`] under its
     /// NAMED rule.
     fn name(&mut self, observation: &Observation<'_>) {
+        let ended = ended(observation);
         (self.superseded).retain(|&(shard, _)| observation.shard(shard).is_none());
-        for pair in ended(observation) {
+        for &pair in (ended.iter()).filter(|(shard, _)| observation.shard(*shard).is_none()) {
             if self.superseded.len() < MAX_HOSTS {
                 self.superseded.insert(pair);
             }
         }
         let refused = self.refused;
-        (self.named).retain(|&name| !released(observation, &self.superseded, name, refused));
-        for name in named(observation, &self.superseded) {
+        (self.named)
+            .retain(|&name| !released(observation, &self.superseded, &ended, name, refused));
+        for name in named(observation, &self.superseded, &ended) {
             if self.named.len() < MAX_HOSTS {
                 self.named.insert(name);
             } else if !self.named.contains(&name) {
@@ -2305,23 +2308,21 @@ impl Gate {
     /// `observation` does not release, and each name its reports give, a superseded pair's old entries left out
     /// (SUPERSEDED). [`Gate::deliverable`] may read a view that no tick of the gate read, so the names of that
     /// view's reports count beside the kept ones.
-    fn names(&self, observation: &Observation<'_>) -> Vec<(Shard, VolumeId)> {
+    fn names(&self, observation: &Observation<'_>) -> BTreeSet<(Shard, VolumeId)> {
+        let ended = ended(observation);
         let kept = (self.named.iter().copied())
-            .filter(|&name| !released(observation, &self.superseded, name, self.refused));
-        let given = named(observation, &self.superseded);
-        let mut names: Vec<(Shard, VolumeId)> = kept.chain(given).collect();
-        names.sort_unstable();
-        names.dedup();
-        names
+            .filter(|&name| !released(observation, &self.superseded, &ended, name, self.refused));
+        kept.chain(named(observation, &self.superseded, &ended))
+            .collect()
     }
 
     /// Whether an unreleased action stands on a shard that the view omits while `names`, ascending, lacks the
     /// action's own `(shard, volume)` (BOUND). The listing is read for the named volumes alone, so until that pair
     /// is named it cannot show which hosts hold the action's volume.
-    fn unnamed(&self, observation: &Observation<'_>, names: &[(Shard, VolumeId)]) -> bool {
+    fn unnamed(&self, observation: &Observation<'_>, names: &BTreeSet<(Shard, VolumeId)>) -> bool {
         (self.unreleased()).any(|action| {
             let (shard, ..) = action.shard;
-            let bound = names.binary_search(&(shard, action.volume)).is_ok();
+            let bound = names.contains(&(shard, action.volume));
             observation.shard(shard).is_none() && !bound
         })
     }
@@ -3618,7 +3619,8 @@ impl Gate {
             saved: true,
         };
         let flight = self.flight(observation);
-        match self.check(&action, observation, &flight, &observation.pairs()) {
+        let pairs = observation.pairs();
+        match self.check(&action, observation, &flight, &pairs, &self.named) {
             Ok(()) => Ok(action),
             Err(reason @ Reason::Busy) => {
                 let owner = observation.host(action.host);
@@ -3679,7 +3681,7 @@ impl Gate {
         if let Some(reason) = self.graded(observation).standing_halt(observation) {
             return Err(reason);
         }
-        self.delivers(&action, observation)
+        self.delivers(&action, observation, &self.names(observation))
     }
 
     fn graded(&self, observation: &Observation<'_>) -> Cow<'_, Self> {
@@ -3706,7 +3708,12 @@ impl Gate {
         self.wave.as_ref().is_some_and(other)
     }
 
-    fn delivers(&self, action: &Action, observation: &Observation<'_>) -> Result<(), Reason> {
+    fn delivers(
+        &self,
+        action: &Action,
+        observation: &Observation<'_>,
+        names: &BTreeSet<(Shard, VolumeId)>,
+    ) -> Result<(), Reason> {
         if self.foreign(observation) {
             return Err(Reason::Authorization);
         }
@@ -3733,7 +3740,7 @@ impl Gate {
             }
         }
         let flight = self.flight_without(observation, Some(action.id));
-        self.check(action, observation, &flight, &observation.pairs())
+        self.check(action, observation, &flight, &observation.pairs(), names)
     }
 
     /// [`Reason::Stale`] when a zone host's build is unknown: the host has no fresh report that names a build and
@@ -3877,16 +3884,20 @@ impl Gate {
             return (State::Held, Some(reason));
         }
         let pairs = observation.pairs();
+        // While `barred` holds, `check` refuses each candidate, so the loop ends at the first refusal.
+        let barred = self.unkept || self.unnamed(observation, &self.named);
+        #[cfg(test)]
+        let barred = barred && !super::tests::planted(super::tests::Plant::NamesByCheck);
         let mut first = None;
         for action in self.candidates(observation) {
-            match self.check(&action, observation, &flight, &pairs) {
+            match self.check(&action, observation, &flight, &pairs, &self.named) {
                 Ok(()) => {
                     self.admit(action, out);
                     return (State::Admitting, None);
                 }
                 Err(reason) => {
                     first.get_or_insert(reason);
-                    if unpaired {
+                    if unpaired || barred {
                         break;
                     }
                 }
@@ -3914,7 +3925,8 @@ impl Gate {
     fn withholds(&self, observation: &Observation<'_>) -> bool {
         let store = Err(Reason::Store);
         self.unpaired(observation)
-            && (self.unreleased()).any(|action| self.delivers(action, observation) == store)
+            && (self.unreleased())
+                .any(|action| self.delivers(action, observation, &self.named) == store)
     }
 
     /// Admits the one retry of the resumed action at `at` once its backoff has passed, through the admission checks
@@ -3978,7 +3990,8 @@ impl Gate {
         let checked = match unknown {
             Some(reason) => Err(reason),
             None => {
-                self.check_in_place(&retry, Some(at), observation, &flight, &observation.pairs())
+                let pairs = observation.pairs();
+                self.check_in_place(&retry, Some(at), observation, &flight, &pairs, &self.named)
             }
         };
         if let Err(reason) = checked {
@@ -4315,8 +4328,9 @@ impl Gate {
         observation: &Observation<'_>,
         flight: &Flight,
         pairs: &[(Host, Option<Host>)],
+        names: &BTreeSet<(Shard, VolumeId)>,
     ) -> Result<(), Reason> {
-        self.check_in_place(action, None, observation, flight, pairs)
+        self.check_in_place(action, None, observation, flight, pairs, names)
     }
 
     /// [`Gate::check`] for an action that takes the place of the row at `replaces`: the retry that
@@ -4328,6 +4342,7 @@ impl Gate {
         observation: &Observation<'_>,
         flight: &Flight,
         pairs: &[(Host, Option<Host>)],
+        names: &BTreeSet<(Shard, VolumeId)>,
     ) -> Result<(), Reason> {
         let host = action.host;
         let mut first = false;
@@ -4460,10 +4475,14 @@ impl Gate {
         };
         let sides = [Some((fact.instance, report)), target_side];
         let reported = (sides.iter().flatten()).any(|(_, report)| reports_omitted(report));
-        let names = self.names(observation);
+        #[cfg(test)]
+        let anew = super::tests::planted(super::tests::Plant::NamesByCheck)
+            .then(|| self.names(observation));
+        #[cfg(test)]
+        let names = anew.as_ref().unwrap_or(names);
         let listed = || {
             (sides.iter().flatten())
-                .any(|&(instance, report)| attached(observation.volumes, &names, instance, report))
+                .any(|&(instance, report)| attached(observation.volumes, names, instance, report))
         };
         // With `Plant::ListingUnread`, the gate uses only reports to detect omitted shards on either side of the
         // action.
@@ -4477,7 +4496,7 @@ impl Gate {
         if omitted {
             return Err(Reason::Inventory);
         }
-        if self.unkept || names.len() > MAX_HOSTS || self.unnamed(observation, &names) {
+        if self.unkept || names.len() > MAX_HOSTS || self.unnamed(observation, names) {
             return Err(Reason::Inventory);
         }
         if self.unpaired(observation) {
@@ -4681,9 +4700,13 @@ fn omitted<'a>(
         .filter(|entry| observation.shard(entry.shard).is_none())
 }
 
-/// The `(shard, volume)` pairs that a fresh report reads retired or deleted under the shards the view omits.
 fn ended(observation: &Observation<'_>) -> BTreeSet<(Shard, VolumeId)> {
-    (omitted(observation, true).filter(|entry| !may_hold_role(entry)))
+    #[cfg(test)]
+    super::tests::walked();
+    let fresh = (observation.hosts.iter()).filter(|fact| fact.fresh);
+    (fresh.filter_map(|fact| fact.report))
+        .flat_map(|report| &report.entries)
+        .filter(|entry| !may_hold_role(entry))
         .map(|entry| (entry.shard, entry.volume))
         .collect()
 }
@@ -4696,8 +4719,10 @@ fn ended(observation: &Observation<'_>) -> BTreeSet<(Shard, VolumeId)> {
 fn named(
     observation: &Observation<'_>,
     superseded: &BTreeSet<(Shard, VolumeId)>,
+    ended: &BTreeSet<(Shard, VolumeId)>,
 ) -> Vec<(Shard, VolumeId)> {
-    let ended = ended(observation);
+    #[cfg(test)]
+    super::tests::walked();
     let pair = |entry: &VolumeEntry| (entry.shard, entry.volume);
     let standing =
         |entry: &&VolumeEntry| !ended.contains(&pair(entry)) && !superseded.contains(&pair(entry));
@@ -4714,26 +4739,31 @@ fn named(
 fn released(
     observation: &Observation<'_>,
     superseded: &BTreeSet<(Shard, VolumeId)>,
+    ended: &BTreeSet<(Shard, VolumeId)>,
     (shard, volume): (Shard, VolumeId),
     refused: bool,
 ) -> bool {
-    let ended = |entry: &VolumeEntry| {
-        (entry.shard, entry.volume) == (shard, volume) && !may_hold_role(entry)
-    };
-    let mut fresh = (observation.hosts.iter())
-        .filter(|fact| fact.fresh)
-        .filter_map(|fact| fact.report);
     let judged = !refused && (observation.shard(shard)).is_some_and(|fact| fact.record.is_some());
-    judged
-        || superseded.contains(&(shard, volume))
-        || fresh.any(|report| report.entries.iter().any(ended))
+    #[cfg(test)]
+    if super::tests::planted(super::tests::Plant::NamesByCheck) {
+        let reads = |entry: &VolumeEntry| {
+            (entry.shard, entry.volume) == (shard, volume) && !may_hold_role(entry)
+        };
+        let walk = || {
+            super::tests::walked();
+            let fresh = (observation.hosts.iter()).filter(|fact| fact.fresh);
+            (fresh.filter_map(|fact| fact.report)).any(|report| report.entries.iter().any(reads))
+        };
+        return judged || superseded.contains(&(shard, volume)) || walk();
+    }
+    judged || superseded.contains(&(shard, volume)) || ended.contains(&(shard, volume))
 }
 
 /// For each volume of `names` in `open`, `attached` treats unavailable attachment rows as evidence of attachment
 /// to `instance`.
 fn attached(
     listed: Option<&[ListedVolume]>,
-    names: &[(Shard, VolumeId)],
+    names: &BTreeSet<(Shard, VolumeId)>,
     instance: InstanceId,
     report: &HostReport,
 ) -> bool {

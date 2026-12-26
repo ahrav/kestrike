@@ -1185,7 +1185,7 @@ fn ended_handoff_reads_complete(window_us: u64) {
 }
 
 #[test]
-fn a_successor_by_the_record_is_the_way_past_the_name_bound() {
+pub(super) fn a_successor_by_the_record_is_the_way_past_the_name_bound() {
     let mut world = super::gate::naming(MAX_HOSTS + 1);
     let mut earlier = gate_with(2, 2);
     let past = tick(&mut earlier, &mut world, vec![start(A, release(1, NEW))]);

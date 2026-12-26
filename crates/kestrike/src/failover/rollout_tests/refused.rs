@@ -215,7 +215,7 @@ fn a_delivery_reads_both_bounds_on_the_view_it_is_given() {
 /// shard, the name stands: the removal and a handoff onto host 4 read `inventory`. Where the tick judged the
 /// listed shard, the name ended there.
 #[test]
-fn a_listing_the_gate_does_not_judge_keeps_the_name_of_the_shard_s_volume() {
+pub(super) fn a_listing_the_gate_does_not_judge_keeps_the_name_of_the_shard_s_volume() {
     #[derive(Debug, Clone, Copy, PartialEq)]
     enum Listing {
         Refused,

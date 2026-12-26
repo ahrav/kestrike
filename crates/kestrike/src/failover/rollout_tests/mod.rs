@@ -35,6 +35,7 @@ mod host_move;
 mod landed;
 mod moved;
 mod moves;
+mod names;
 mod operator_hold;
 mod presumed;
 mod refused;
@@ -81,11 +82,21 @@ pub(crate) enum Plant {
     /// omits, where the host's own report lists none.
     ListingUnread,
     SavedUnread,
+    NamesByCheck,
 }
 
 thread_local! {
     static PLANTED: Cell<Option<Plant>> = const { Cell::new(None) };
     static CHANGED: Cell<bool> = const { Cell::new(false) };
+    static WALKS: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(super) fn walked() {
+    WALKS.with(|cell| cell.set(cell.get() + 1));
+}
+
+pub(crate) fn walks() -> usize {
+    WALKS.with(|cell| cell.replace(0))
 }
 
 pub(super) fn planted(plant: Plant) -> bool {

@@ -452,7 +452,7 @@ fn a_retired_host_s_held_entry_refuses_a_removal_until_a_fresh_report_reads_its_
 /// entry of the shard. A gate built anew holds no name and accepts on the same view, and the first gate accepts
 /// once a fresh report reads the volume retired.
 #[test]
-fn a_kept_name_refuses_a_removal_after_its_entries_leave_the_reports() {
+pub(super) fn a_kept_name_refuses_a_removal_after_its_entries_leave_the_reports() {
     let (mut gate, mut world, _) = held_by_shard_5();
     world.unreported.push(shard(5));
     world.unlisted.push(shard(5));
@@ -505,8 +505,8 @@ fn a_removal_queued_ahead_of_a_reopen_is_refused_on_the_new_gate_s_first_tick() 
 }
 
 #[test]
-fn a_removal_queued_ahead_of_a_reopen_over_a_latched_halt_is_read_against_the_names_the_gate_keeps()
-{
+pub(super) fn a_removal_queued_ahead_of_a_reopen_over_a_latched_halt_is_read_against_the_names_the_gate_keeps()
+ {
     let (mut gate, mut world, _) = held_by_shard_5();
     world.unreported.push(shard(5));
     world.unlisted.push(shard(5));
@@ -548,7 +548,7 @@ fn a_removal_queued_ahead_of_a_reopen_over_a_latched_halt_is_read_against_the_na
 /// accepts the removal of shard 5, whose own volume a fresh report reads retired. One name more has no place, and
 /// the gate refuses the removal: the name it could not keep may be one of shard 5's.
 #[test]
-fn a_gate_whose_names_passed_their_bound_refuses_a_removal() {
+pub(super) fn a_gate_whose_names_passed_their_bound_refuses_a_removal() {
     let refused = Decision::Refused(Reason::Inventory);
     for (names, expected) in [(MAX_HOSTS, Decision::Accepted), (MAX_HOSTS + 1, refused)] {
         let mut world = naming(names);
@@ -942,7 +942,7 @@ fn a_refused_tick_delivers_no_action() {
 /// entries leave the reports before the next tick. The refused tick read the volume's name, so the listing's row
 /// of that volume, which shows host 1 attached, holds the delivery of host 1's restart on the ticks behind it.
 #[test]
-fn a_refused_tick_keeps_the_names_its_view_gives() {
+pub(super) fn a_refused_tick_keeps_the_names_its_view_gives() {
     let (mut gate, mut world, extra) = crowded();
     let id = gate.unreleased().next().unwrap().id;
     apart(&mut world, 5);
