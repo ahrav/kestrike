@@ -1445,7 +1445,7 @@
   {"case": "a_committed_recovery_guide_gives_no_roll_and_no_publication_to_an_owner_with_no_capture_policy",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"cells": "publication-stuck", "cell": 3}],
-   "equals": "`entries.publication_due`, `entries.suffix.blocks`, `entries.pressure.ancestry`, `entries.checkpoint_age_us`, `entries.roll_due`, `entries.roll_active`, `entries.captures.refused`"},
+   "equals": "`entries.publication_due`, `entries.suffix.blocks`, `entries.checkpoint`, `entries.phase`, `entries.withdrawal`, `entries.withheld`, `entries.pressure.ancestry`, `entries.checkpoint_age_us`, `entries.roll_due`, `entries.roll_active`, `entries.captures.refused`, `entries.captures.abandoned`, `entries.pressure.quarantine`"},
   {"case": "a_committed_recovery_guide_gives_no_roll_and_no_publication_to_an_owner_with_no_capture_policy",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"cells": "publication-stuck", "cell": 4}, {"after": "`entries.roll_due` true:"}, {"before": "Both false:"}],

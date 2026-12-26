@@ -1341,6 +1341,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     /// In `Open::Confirming` or `Open::Opening`, an acknowledged write replaces `self.read` and clears `self.unsettled`.
+    /// An open that settles to `Open::Opened` over a record that names no checkpoint sets the capture's first
+    /// publication due.
     ///
     /// `spent` is the decision of the job's opening that the record leaves no LSN for a suffix of the tenure
     /// ([`Done::Open`]), and `false` for a Confirm. It sets `self.spent` in every state of the open and whatever
@@ -1375,6 +1377,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     self.open_at = now.saturating_add(self.periods.view_us);
                 } else {
                     self.reopen(next);
+                }
+                // A cold tenure owes its first publication from its open: its record names no checkpoint, so its log
+                // stays closed until a Publish commits, and a pass that starts now captures what little the tenure
+                // stored. Where a FILL releases that pass, `Duties::finish` places its retry. A record that names
+                // one, a warm tenure's or one behind a committed Publish, owes nothing.
+                if next == Open::Opened
+                    && !named
+                    && let Some(capture) = self.capture.as_mut()
+                {
+                    capture.publish_due = true;
                 }
             }
             Err(WriteRefused::Chain) if next == Open::Opened && self.reopens() => {
@@ -1585,12 +1597,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
     }
 
-    /// A committed Publish settles the publication the tenure owed. It clears the capture's flag and the publication
-    /// bit of the last suffix step's signal: that step sampled the log before the Publish, and the next one samples
-    /// the floor the Publish raised. The handoff bit stays as sampled.
+    /// A committed Publish settles the publication the tenure owed. It clears the capture's flag, with the wait for
+    /// the time ceiling that a retry of that publication held, and the publication bit of the last suffix step's
+    /// signal: that step sampled the log before the Publish, and the next one samples the floor the Publish
+    /// raised. The handoff bit stays as sampled.
     fn publication_settled(&mut self) {
         if let Some(capture) = self.capture.as_mut() {
-            capture.publish_due = false;
+            (capture.publish_due, capture.waits_ceiling) = (false, false);
         }
         if let Some(due) = self.due.as_mut() {
             due.publication = false;

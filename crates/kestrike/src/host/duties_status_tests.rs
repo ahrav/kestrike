@@ -1570,7 +1570,7 @@ fn a_settled_publish_clears_the_owed_publication_before_the_next_step_samples() 
 
 /// Why a tenure's suffix reservation refuses `Chain`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Refused {
+pub(super) enum Refused {
     /// The record's chain holds `MAX_CHAIN` suffixes.
     Cap,
     /// The record's required history fills the delta region, with the chain below its cap.
@@ -1581,7 +1581,7 @@ enum Refused {
 /// written suffix the record names, for [`Refused::Cap`], a one-block reservation of each of three later tenures, and
 /// for [`Refused::Region`], one later tenure's reservation that ends at the region's bound over the cut. The later
 /// tenures wrote no block.
-fn refusing_volume(refused: Refused) -> (Shared, Media) {
+pub(super) fn refusing_volume(refused: Refused) -> (Shared, Media) {
     let (store, media) = warm_volume_certified(0);
     let record = shard_record(&store);
     let first = record.ancestry.as_slice()[0];

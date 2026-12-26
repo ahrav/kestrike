@@ -587,9 +587,10 @@ impl<'c> Fleet<'c> {
         let member = self.cells[at].holder;
         let host = self.topology.members[member].host;
         let now_us = serving.turn * ROUND_US;
-        // A tenure that opens once its zone's wave has started takes the policy whose first pass is due at its open,
-        // so the record names a checkpoint of its own tenure. One that opened before the wave publishes only for
-        // its planned exit.
+        // A tenure that opens once its zone's wave has started takes the policy whose time ceiling is due at its
+        // open, so the record names a checkpoint of its own tenure. One that opened before the wave over a named
+        // checkpoint publishes only for its planned exit. A cold tenure owes its first publication from its open
+        // under either policy (`Duties::settle`).
         let zone = self.cells[at].placement.zone.0;
         let waving = (self.waves.controllers.get(&zone)).is_some_and(|c| c.started.is_some());
         let policy = match waving {

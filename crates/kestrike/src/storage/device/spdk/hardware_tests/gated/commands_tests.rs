@@ -4085,6 +4085,21 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
             true,
             true,
         ),
+        (
+            serde_json::json!({"cause": "cold-open", "turn_us": 1}),
+            true,
+            true,
+        ),
+        (
+            serde_json::json!({"cause": "cold-open", "turn_us": null}),
+            true,
+            false,
+        ),
+        (
+            serde_json::json!({"cause": "cold-open", "turn_us": -1}),
+            false,
+            false,
+        ),
         (serde_json::json!({}), false, false),
         (
             serde_json::json!({"cause": "another", "turn_us": 1}),

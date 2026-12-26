@@ -21043,8 +21043,13 @@ fn gated_cell(open: Opened) -> (Cell, Mem) {
     (cell, mem)
 }
 
-/// The gated start's record of start 1, whole, with its first Publish committed.
+/// The gated start's record of start 1, whole, with its first Publish committed and its cause word as the writer
+/// classes the start: `cold-open` for a start whose store named no checkpoint, and `time-ceiling` for any other.
 fn gated_start(cell: &Cell, named: bool) -> Value {
+    let cause = match named {
+        true => "time-ceiling",
+        false => "cold-open",
+    };
     serde_json::json!({
         "form": 1,
         "run": cell.exercise.base.run,
@@ -21055,7 +21060,7 @@ fn gated_start(cell: &Cell, named: bool) -> Value {
         "checkpoint_named": named,
         "seeded": ["shard-0"],
         "played": ["attachment-listing"],
-        "first_publish": {"cause": "time-ceiling", "turn_us": 7},
+        "first_publish": {"cause": cause, "turn_us": 7},
         "seed": cell.exercise.seed,
         "keys": cell.exercise.keys,
     })
@@ -21345,7 +21350,8 @@ fn check_of_a_gated_open_exits_2_unless_the_start_s_record_stands_whole_and_name
             noted(text.as_bytes());
             refused(&cell, &mut mem, &row(what));
         }
-        for first in [Value::Null, ceiling(Value::Null)] {
+        let unread = serde_json::json!({"cause": "cold-open", "turn_us": null});
+        for first in [Value::Null, ceiling(Value::Null), unread] {
             let mut record = whole.clone();
             record["first_publish"] = first.clone();
             noted(line(&record).as_bytes());

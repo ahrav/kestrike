@@ -235,7 +235,7 @@ fn pass_stage(duties: &CaptureDuties<'_>) -> Option<(u32, u32)> {
     }
 }
 
-fn idle(duties: &CaptureDuties<'_>) -> bool {
+pub(super) fn idle(duties: &CaptureDuties<'_>) -> bool {
     matches!(duties.capture.as_ref().unwrap().pass, Pass::Idle)
 }
 

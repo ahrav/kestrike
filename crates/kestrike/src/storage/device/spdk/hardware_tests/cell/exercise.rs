@@ -33,7 +33,8 @@ refused there. A gated owner's state directory holds a host-local record of the 
 instance and volume, or its open is refused with local or pair. Behind a warm or cold gated open, fill and
 check exit 2 where cell-gated.<ordinal> is absent, malformed, names another owner or states another seed or key
 count than the command's, and behind a refused one where it stands so; its first_publish is null or the
-writer's time-ceiling object beside a refused open, and that object with a turn_us of a non-negative integer
+writer's object beside a refused open, whose cause reads time-ceiling or, for a start whose store named no
+checkpoint, cold-open, and that object with a turn_us of a non-negative integer
 beside a warm or cold one.
 A refused gated open may carry a word of the cache's fall back as its fallback (dropped, held,
 dropped-log-error, unknown, refused), and fill, stop and check read it as a refused open; a warm or cold gated
@@ -985,8 +986,8 @@ struct Gated {
 /// members than `GATED_MEMBERS`; whose `owner` is no string; whose `why` is no nonempty string; whose
 /// `checkpoint_named` is no boolean; whose `seeded` or `played` is no array of strings; whose `seed` or `keys` is
 /// no `u64`; or whose `first_publish` is neither null nor an object of two members, `cause` with the string
-/// `time-ceiling` and `turn_us` with null or a `u64`. It returns an error for such a record whose `owner` is
-/// another word than the cache's own.
+/// `time-ceiling` or `cold-open` and `turn_us` with null or a `u64`. It returns an error for such a record whose
+/// `owner` is another word than the cache's own.
 fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String> {
     let name = record_name("gated", ordinal);
     let Some(value) = held(dir, "gated", ordinal, base)? else {
@@ -998,7 +999,11 @@ fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String>
     let published = match value.get("first_publish") {
         Some(Value::Null) => Some(false),
         Some(Value::Object(first))
-            if first.len() == 2 && first.get("cause") == Some(&Value::from("time-ceiling")) =>
+            if first.len() == 2
+                && matches!(
+                    first.get("cause").and_then(Value::as_str),
+                    Some("time-ceiling" | "cold-open")
+                ) =>
         {
             match first.get("turn_us") {
                 Some(Value::Null) => Some(false),
