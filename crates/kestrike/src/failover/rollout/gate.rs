@@ -269,6 +269,15 @@ impl Action {
             ActionKind::Transfer { target } => target != self.host,
         }
     }
+
+    fn compared(&self, shard: Shard, running: Option<[u8; 32]>) -> [Option<End>; 2] {
+        let own = (Some(self.host), running);
+        match self.kind {
+            ActionKind::Restart { digest, .. } => [Some(own), Some((None, Some(digest)))],
+            ActionKind::Transfer { .. } if shard == self.shard.0 => [Some(own), None],
+            ActionKind::Transfer { .. } => [None, None],
+        }
+    }
 }
 
 /// The identity of one move outside the gate. The controller mints one per move, above every identity it minted
@@ -353,8 +362,7 @@ pub enum Decision {
 /// A `Handoff` that the admission checks refuse [`Reason::Busy`] carries the first fact they matched, in the order
 /// [`Gate::busy`] reads them: `Move`, then `Exit` or `Roll`, then `Unreleased`. Each names the host it stands on:
 /// the handoff's owner host, or for `Unreleased` the owner host or the target. The gate refuses a `Handoff` whose
-/// target stands under a move [`Reason::HostMove`] ahead of those checks, so a `Move` names the owner host. Every
-/// other refusal, a `Busy` of another command included, stands with `None` beside it.
+/// target stands under a move [`Reason::HostMove`] ahead of those checks, so a `Move` names the owner host.
 /// A `Start` or `Rollback` carries its first format fault when the format checks return `Digest` or `Incompatible`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Detail {
@@ -392,6 +400,8 @@ pub enum Detail {
     },
     /// `Incompatible` names the `host` whose fresh report names `digest`, and the `refusal` that [`compatible`] gave.
     /// `refusal` identifies the first incompatible family and which build's read range the other build exceeds.
+    /// For a `Handoff`, `host` identifies the transfer target. In `refusal`, the transfer target's build takes the
+    /// present role and the owner host's build takes the target role.
     Incompatible {
         host: Host,
         digest: [u8; 32],
@@ -1275,7 +1285,6 @@ pub struct TickOutcome {
     /// `details` contains one entry per decision, in decision order.
     /// A `Handoff` has a [`Detail`] when admission checks return `Busy` or a receipt answers the command.
     /// A `Start` or `Rollback` has a [`Detail`] when the format-list checks return `Digest` or `Incompatible`.
-    /// Every other decision has `None`.
     pub details: Vec<Option<Detail>>,
     pub admitted: Vec<Action>,
     pub state: State,
@@ -3479,8 +3488,27 @@ impl Gate {
                 let fact = owner.and_then(|fact| self.busy(&action, fact, observation));
                 Err((reason, fact))
             }
+            Err(reason @ (Reason::Digest | Reason::Incompatible)) => {
+                let fault = self.ends_fault(&action, observation);
+                let detail = fault.and_then(|(of, detail)| detail.filter(|_| of == reason));
+                Err((reason, detail))
+            }
             Err(reason) => Err(plain(reason)),
         }
+    }
+
+    fn ends_fault(
+        &self,
+        action: &Action,
+        observation: &Observation<'_>,
+    ) -> Option<(Reason, Option<Detail>)> {
+        let to = target(action)?;
+        let build = |host: Host| {
+            let report = observation.report(host)?;
+            report.host.build.digest
+        };
+        let owner = (Some(action.host), build(action.host));
+        ends_read(self.bound(), (to, build(to)), owner).err()
     }
 
     /// Whether the unreleased action `id` may be delivered on this tick: the gate is rebuilt, not halted, within
@@ -4267,10 +4295,12 @@ impl Gate {
         if self.unwritten(action, observation).is_some() {
             return Err(Reason::Incompatible);
         }
+        let running = report.host.build.digest;
         for fact in &observation.shards {
             let Some(record) = fact.record else { continue };
             if record.owner == host {
-                standby_ready(fact, record, own, (observation, self.bound()))?;
+                let compared = action.compared(fact.shard, running);
+                standby_ready(fact, record, own, (observation, self.bound()), compared)?;
             }
             if record.standby == Some(host) {
                 owner_ready(record, observation)?;
@@ -4396,16 +4426,21 @@ fn standby_ready(
     record: &ShardRecord,
     own: Placement,
     (observation, release): (&Observation<'_>, Option<&Release>),
+    compared: [Option<End>; 2],
 ) -> Result<(), Reason> {
     #[cfg(test)]
     if super::tests::replaces(super::tests::Plant::StandbyUnchecked, || {
-        standby_ready(fact, record, own, (observation, release)).is_err()
+        standby_ready(fact, record, own, (observation, release), compared).is_err()
     }) {
         return Ok(());
     }
     let (standby, report) = standby_of(fact, record, observation)?;
     if !writes(release, report.host.build.digest, record) {
         return Err(Reason::Incompatible);
+    }
+    for other in compared.into_iter().flatten() {
+        let taking = (standby, report.host.build.digest);
+        ends_read(release, taking, other).map_err(|(reason, _)| reason)?;
     }
     let room = match report.host.headroom.recovery {
         Gauge::Known { used, limit } => used < limit.get(),
@@ -4436,6 +4471,41 @@ fn writes(release: Option<&Release>, digest: Option<[u8; 32]>, record: &ShardRec
     let narrow = (SHARD_VERSION.into(), SINGLE_REACH_VERSION.into());
     let (low, high) = listed.map_or(narrow, |set| set.versions(Family::ShardRecord).writes);
     (low..=high).contains(&u32::from(record.version()))
+}
+
+/// One end of a planned exit: a build digest and the host whose fresh report names it. A restart's target digest
+/// uses `None` for the host.
+type End = (Option<Host>, Option<[u8; 32]>);
+
+fn ends_read(
+    release: Option<&Release>,
+    (host, taking): (Host, Option<[u8; 32]>),
+    (owner, other): End,
+) -> Result<(), (Reason, Option<Detail>)> {
+    #[cfg(test)]
+    if super::tests::planted(super::tests::Plant::EndsUncompared) {
+        return Ok(());
+    }
+    let (Some(taking), Some(other)) = (taking, other) else {
+        return Err((Reason::Stale, None));
+    };
+    if taking == other {
+        return Ok(());
+    }
+    let set = |host: Option<Host>, digest: [u8; 32]| {
+        let listed = release.and_then(|release| release.formats(&digest));
+        listed.ok_or((Reason::Digest, Some(Detail::Digest { host, digest })))
+    };
+    let (present, target) = (set(Some(host), taking)?, set(owner, other)?);
+    compatible(present, target).map_err(|refusal| {
+        let digest = taking;
+        let detail = Detail::Incompatible {
+            host,
+            digest,
+            refusal,
+        };
+        (Reason::Incompatible, Some(detail))
+    })
 }
 
 fn standby_writes(

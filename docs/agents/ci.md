@@ -6658,6 +6658,19 @@ in the same commit. `LANDED` is the table that the rollout cases judge beside
 this build. A commit that changes `TABLE` writes into `LANDED` the rows that
 `TABLE` held in the commit's parent.
 
+The deploy gate compares the declared sets of the builds at the two ends of a
+transfer and of a restart (`ends_read` in
+`crates/kestrike/src/failover/rollout/gate.rs`). It reads no device, and a
+cache volume can hold a form of a build that no host reports any longer. So a
+commit that raises a version that a build writes to a cache volume, in the
+family `Activation`, `RecordHeader`, `RecoveryBlock`, `CheckpointUnit` or
+`ClockContract`, adds in the same change a read of the forms that a volume
+holds, from its checkpoint slots and its suffix, and the gate's refusal of a
+transfer and of a restart onto a build that does not read one of them. Until
+that read stands, the stop for a person in
+`docs/runbooks/failover/RB-rollback.md` and
+`docs/runbooks/failover/RB-wave.md` is the one check of what a device holds.
+
 The weakened-test scan holds the head of each range it scans to that rule: in
 the hook, in the `Weakened-test scan` step and in a run by hand,
 `bash scripts/tool.sh scan-weakened-tests --base origin/main`. The rule reads

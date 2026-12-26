@@ -2830,6 +2830,7 @@ fn a_restored_row_that_its_accounted_retry_replaced_sets_no_takeover_baseline() 
     gate.rebuild([retry], [], None, world.now_us).unwrap();
     world.later(20);
     world.complete(&retry);
+    world.hosts.get_mut(&host(3)).unwrap().digest = Some(NEW);
     let command = handoff(&world, 1, 7);
     let moved = tick(&mut gate, &mut world, vec![command]);
     assert_eq!(admitted_pairs(&moved), [(1, 1)]);
@@ -7179,7 +7180,12 @@ fn control_finished_builds_unread_fails_the_finished_release_scenario() {
             "a handoff was admitted while a zone host reports a build outside the installed release's sets"
         ]
     );
-    assert_eq!(refusals, [None; 6]);
+    let (digest, incompatible) = (Some(Reason::Digest), Some(Reason::Incompatible));
+    assert_eq!(
+        refusals,
+        [None, None, digest, None, incompatible, None],
+        "the comparison of the transfer's two ends refuses the handoff from host 3, on a build the release lists no set for and on one whose set fails beside its target's"
+    );
 }
 
 #[test]

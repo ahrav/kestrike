@@ -27,6 +27,7 @@ mod baseline;
 mod changed;
 mod complete;
 mod detail;
+mod ends;
 mod gate;
 mod handed;
 mod handover;
@@ -80,6 +81,7 @@ pub(crate) enum Plant {
     /// omits, where the host's own report lists none.
     ListingUnread,
     SavedUnread,
+    EndsUncompared,
 }
 
 thread_local! {
@@ -442,7 +444,11 @@ impl World {
         let mut entry = serving_entry(&record);
         entry.recovery.kind = kind;
         self.entries.insert(at, entry);
+        let reported = self.hosts[&serving].digest;
         self.renew(serving);
+        if matches!(action.kind, ActionKind::Transfer { .. }) {
+            self.hosts.get_mut(&serving).unwrap().digest = reported;
+        }
     }
 
     pub(crate) fn renew(&mut self, number: Host) {

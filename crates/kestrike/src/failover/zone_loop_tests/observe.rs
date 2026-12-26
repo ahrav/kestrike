@@ -76,6 +76,8 @@ pub(super) fn error() -> VolumeCondition {
     condition(ListedVolumeState::Error, VolumeStatus::Impaired)
 }
 
+pub(crate) const BUILD: [u8; 32] = [0x0D; 32];
+
 pub(crate) fn period() -> NonZeroU64 {
     NonZeroU64::new(REPORT_PERIOD_US).unwrap()
 }
@@ -191,7 +193,7 @@ impl Fixture {
             shards,
             listing: None,
             headroom: unavailable_headroom(),
-            digests: BTreeMap::new(),
+            digests: (1..=hosts).map(|number| (number, BUILD)).collect(),
             suspects: BTreeMap::new(),
             waiting: false,
             stopped: std::collections::BTreeSet::new(),

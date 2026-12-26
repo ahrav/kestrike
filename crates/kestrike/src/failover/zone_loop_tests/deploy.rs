@@ -2451,7 +2451,7 @@ fn a_resend_waits_one_report_period_and_one_tick_under_a_shorter_deadline() {
     assert_eq!(sent, [0, 1, 1, 2]);
 }
 
-const OLD: [u8; 32] = [0x0D; 32];
+const OLD: [u8; 32] = super::observe::BUILD;
 const NEW: [u8; 32] = [0x1E; 32];
 
 /// A `Start` of release 1 toward `NEW` for `color`, with a format set for `OLD` and `NEW`.

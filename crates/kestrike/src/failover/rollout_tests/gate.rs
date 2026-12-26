@@ -8,6 +8,8 @@ pub(crate) const EXCLUSION: &str =
 pub(crate) const CAPS: &str = "the in-flight set exceeded a cap";
 pub(crate) const SLOT: &str = "an action left flight with no verified evidence and no abandonment";
 pub(crate) const COLD: &str = "an action was admitted toward a build a present build cannot read";
+pub(crate) const INSTALLED: &str =
+    "a wave was installed toward a build a present build cannot read";
 pub(crate) const HEALTHY: &str = "an action was verified without fresh evidence of its new tenure";
 
 pub(crate) fn tick(gate: &mut Gate, world: &mut World, commands: Vec<Command>) -> TickOutcome {
@@ -269,6 +271,10 @@ fn compatibility_failures() -> (Vec<&'static str>, Vec<Decision>) {
         };
         let outcome = tick(&mut gate, &mut world, vec![command]);
         decisions.extend(outcome.decisions.iter().copied());
+        let installed = outcome.decisions == [Decision::Accepted];
+        if installed && !admissible && !failures.contains(&INSTALLED) {
+            failures.push(INSTALLED);
+        }
         if !outcome.admitted.is_empty() && !admissible && !failures.contains(&COLD) {
             failures.push(COLD);
         }
@@ -370,7 +376,8 @@ fn control_cold_on_mismatch_fails_the_compatibility_scenario() {
     let (failures, _) = with_plant(Plant::ColdOnMismatch, compatibility_failures);
     assert_eq!(
         failures,
-        ["an action was admitted toward a build a present build cannot read"]
+        ["a wave was installed toward a build a present build cannot read"],
+        "each wave is installed, and the comparison of each standby's build with the target admits no restart"
     );
 }
 
@@ -2748,6 +2755,9 @@ fn sixth_admitted() -> (World, Gate, [Action; 2]) {
 /// Host 1 gains shard 5. The view omits shard 6, and the held reports omit its volume.
 fn omit_sixth(world: &mut World) {
     world.put(shard_record(5, 1, Some(4)));
+    for number in [3, 4] {
+        world.hosts.get_mut(&host(number)).unwrap().digest = Some(NEW);
+    }
     world.omitted.push(shard(6));
     world.unreported.push(shard(6));
     world.unlisted.push(shard(6));
