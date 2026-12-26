@@ -592,6 +592,96 @@ fn a_status_carries_its_incarnation_at_its_offset_and_a_version_1_reader_s_bytes
     );
 }
 
+/// The fixed bytes test `encoded` and `decode` independently against the stored layout of a nomination, a peer read
+/// and a status. A round trip passes if `encoded` and `decode` agree on the same incorrect layout.
+#[test]
+fn each_message_encodes_its_stored_bytes() {
+    let owner = [0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28];
+    let named = target(0x1112_1314, u64::from_be_bytes(owner), 0x3132_3334);
+    let target_bytes = [
+        &[0, 0, 0, 0, 0x11, 0x12, 0x13, 0x14][..],
+        &owner,
+        &[0x31, 0x32, 0x33, 0x34],
+    ]
+    .concat();
+    let shard = Shard::new(0x0102_0304).unwrap();
+
+    let nominate = Message::Inbound(Inbound::Nominate(Revalidated {
+        shard,
+        target: named,
+        until_us: 0x4142_4344_4546_4748,
+    }));
+    let stored = [
+        &[0, 7, 2][..],
+        &[0x01, 0x02, 0x03, 0x04],
+        &target_bytes,
+        &[0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48],
+    ]
+    .concat();
+    assert_eq!(stored.len(), NOMINATE_LEN);
+    assert_eq!(encoded(&nominate), stored);
+    assert_eq!(decode(&stored), Ok(nominate));
+
+    let peer = Message::Inbound(Inbound::Peer {
+        read_at: Some(0x5152_5354_5556_5758),
+    });
+    let stored = [
+        &[0, 7, 3, 1][..],
+        &[0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58],
+    ]
+    .concat();
+    assert_eq!(stored.len(), PEER_LEN);
+    assert_eq!(encoded(&peer), stored);
+    assert_eq!(decode(&stored), Ok(peer));
+
+    let status = Message::Status(Box::new(Status {
+        tenure: Some((
+            ShardGeneration::new(0x6162_6364).unwrap(),
+            ActivatedEpoch::new(0x7172_7374).unwrap(),
+        )),
+        target: Some(named),
+        report_age_us: Some(0x8182_8384_8586_8788),
+        read_age_us: Some(0x9192_9394_9596_9798),
+        io: 0xa1a2_a3a4_a5a6_a7a8,
+        completions: 0xb1b2_b3b4_b5b6_b7b8,
+        pending: 0xc1c2_c3c4_c5c6_c7c8,
+        sampled_us: Some(0xe1e2_e3e4_e5e6_e7e8),
+        ended: Some(Ended::Rerun),
+        ..Status::idle(
+            shard,
+            volume(),
+            (
+                0x0a0b_0c0d,
+                Incarnation::new(0xd1d2_d3d4_d5d6_d7d8).unwrap(),
+            ),
+            Phase::Serving,
+        )
+    }));
+    let stored = [
+        &[0, 7, 1][..],
+        &[5, 0x2f, 2],
+        &[0x01, 0x02, 0x03, 0x04],
+        &[0x0a, 0x0b, 0x0c, 0x0d],
+        &[0xd1, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8],
+        &[21],
+        b"vol-0123456789abcdef0",
+        &[0, 0, 0, 0, 0x61, 0x62, 0x63, 0x64],
+        &[0x71, 0x72, 0x73, 0x74],
+        &target_bytes,
+        &[0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88],
+        &[0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98],
+        &[0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8],
+        &[0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8],
+        &[0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8],
+        &[0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8],
+        &[0; crate::failover::report::ENTRY_LEN],
+    ]
+    .concat();
+    assert_eq!(stored.len(), STATUS_LEN);
+    assert_eq!(encoded(&status), stored);
+    assert_eq!(decode(&stored), Ok(status));
+}
+
 /// `Incarnation::next` assigns the clock reading, or one above the last incarnation where that is greater, and
 /// refuses zero with no last incarnation and a last incarnation at the top of its range.
 #[test]
