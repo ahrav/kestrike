@@ -220,7 +220,8 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   replaces this receipt at its first write. A
   named step comes first: a format mismatch, a blank device under a committed label, a stale session, whose
   act is to restore the `soak-store` of the state directory that last attached the volume or to bind a
-  replacement, and a failed receipt line with no withdrawal beside it, whose act is to give the receipt's file
+  replacement, a volume of shared reach that the store's label refuses (`OtherDevice`), whose act the label's
+  item below states, and a failed receipt line with no withdrawal beside it, whose act is to give the receipt's file
   system room or make it writable. A failed receipt line beside a withdrawal keeps the volume, as every other
   failure does. For every other failure the receipt and the volume stay as they stand until someone has read them:
   start no run, release, bind or zeroing on the volume, and escalate to `{escalation_owner}` with the three
@@ -291,7 +292,8 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   stays with the volume for its whole life: copy `soak-store` with `cp -a` behind each run, and restore only
   the last copy. Make and restore a copy with no run, bind or owner at work on the state directory, whole,
   into an absent `soak-store`. A run refused behind its store's open has spent an attempt, so its copy is the
-  last one too. Where the last copy is damaged, or the restored store refuses again, restore no older copy:
+  last one too, but for a run that the store's label refused, whose copy the label's item below sets aside.
+  Where the last copy is damaged, or the restored store refuses again, restore no older copy:
   bind a replacement volume into a new state directory, or escalate. A line
   `kestrike-soak: soak watermark <path>: format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the log stands as it was written`
   names a watermark log whose header another build wrote. The line rests on the file's first 64 bytes
@@ -318,25 +320,39 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   ground for a release or a new bind. A cleanup at a clean end repairs no registration that earlier runs or
   crashes left. The unregistration the soak's teardown names is the DMA arena's.
 - A first soak formats the volume and so destroys what it holds, and the bind checks a volume's use and not its
-  contents: step 2 and the tool's count read who holds the namespace open, and no read of this runbook's steps
-  judges what the namespace holds. The operator identifies the namespace in step 1 and reads it there, under the
+  contents: step 2 and the tool's count read who holds the namespace open, and step 1's read of the namespace
+  is the one read of this runbook's steps that looks at what the namespace holds. The operator identifies the namespace in step 1 and reads it there, under the
   kernel's `nvme` driver and ahead of the bind, with `lsblk -f` and `blkid -p`; a read that finds no signature
   shows no empty volume. The soak holds its first format back with no byte written, and fails
   `Metadata { outcome: Unformatted }` at exit 1, in three cases: a sector of a root slot's first block is
   neither zero nor this build's reset root, a Btrfs or ZFS signature stands at its published place in the
-  volume's first 262,144 bytes, or a read of those places fails. The look matches those signatures alone and
+  volume's first 262,144 bytes, or a read of one of those signature places fails. A failed read of a root slot
+  ends `SlotUnreadable`, and a read of a signature place that stays pending past 30 seconds ends the bootstrap
+  held, with the volume's readiness withheld and no byte written. The look matches those signatures alone and
   ends at byte 262,144, so a volume whose root slots read zero and that holds none of them is formatted,
-  whatever else it holds. That refusal is the one ending whose escalation can order a zeroing: keep the
+  whatever else it holds. For that refusal an escalation can order a zeroing: keep the
   receipt, the volume and its binding as they stand, start no run, release, bind, zeroing or reboot for the
   volume, and escalate to `{escalation_owner}` with the three lines and the receipt. A store that stopped inside
-  its own first format asks for none, since its label holds the format pending and its next run formats again.
+  its own first format asks for none: its next run formats again. A root block of a volume of shared reach
+  lands whole or not at all, so such a stop leaves each root slot blank or a whole root, and bytes of another
+  kind in either slot hold the format back under every label. On a device whose root block can tear, a pending
+  label of the shard record admits other bytes in root slot A alone, where that store's own format can have
+  torn: there, bytes of another owner in slot A alone are formatted over.
   The cases of the refusal run on the simulated device alone.
 - The soak store of a volume of shared reach keeps a label record, `soak-store/label`, with the format ID that
   store wrote: pending ahead of the format and committed at the replay. A store whose label names another
   format ID than the volume's roots, or states that it formatted nothing, fails
   `Metadata { outcome: OtherDevice }` at every run with no byte written, and a further run under it is no
-  remedy: run the soak under the state directory whose store formatted the volume, or bind a replacement
-  volume into a new state directory. A store that an earlier build made holds no label record. Its first run
+  remedy. That store can be another volume's, an older copy of the store that formatted this volume, as a
+  restore of the state directory's disk leaves it, or a store that ended `StaleSession` at an earlier run,
+  which marks its label as one that formatted nothing. For an older copy and for a marked store, restore whole,
+  into an absent `soak-store`, the copy made behind the last run that opened the volume; a copy made behind a
+  refused run holds the refusal's label and is none to restore. For another store's volume, run the soak under
+  the state directory whose store formatted it. Where neither can be done, or the restored store is refused
+  again, bind a replacement volume into a new state directory. A run whose mark did not reach the label record
+  prints `the label record could not be marked behind this refusal` with the error: start no run under that
+  state directory while its `soak-store/label` reads otherwise than `none`, and escalate to
+  `{escalation_owner}` with the line. A store that an earlier build made holds no label record. Its first run
   under this build adopts the volume's roots where its earlier sessions cover them, writes the label ahead of
   any device write, and names the adopted format ID on standard error and in the receipt's lifecycle line; a
   store that was refused once is refused from then on. Where two state directories were ever used on one
@@ -887,7 +903,9 @@ statements, and what does not:
   Where `{volume_id}` is empty, stands as written in braces or is not `vol-` or `vol` and hexadecimal digits, where
   no controller carries its serial, where two or more do and where the controller lists no namespace or more than
   one, the block prints one line that begins `stop:` and says which, names the controllers where two or more carry
-  the serial, and keeps no name and no address. Then, in the same shell, run the second block, the read of the VFIO
+  the serial, and keeps no name and no address. Where the block kept a namespace's name, read next what the
+  namespace holds, in the same shell and while the block's driver link ends in `/nvme`, since step 3's bind takes
+  the namespace from the kernel: `lsblk -f "/dev/$ns"; blkid -p "/dev/$ns"; echo "exit $?"`. Then, in the same shell, run the second block, the read of the VFIO
   posture and modules: it prints the mounts at `/sys` and under `/sys/bus`, `/sys/class` and `/sys/module` from the
   mount table, or `mount table: unreadable`; what `/sys/class/iommu` lists, whose units are the guest IOMMU the tool
   reads; what `/sys/module/vfio/parameters/enable_unsafe_noiommu_mode` holds; whether `/sys/bus/pci/drivers` lists
@@ -927,7 +945,9 @@ statements, and what does not:
 - **Expected invariant:** the read prints one line: `io2`, a tab and `True`. The block prints one controller name,
   one namespace name, one PCI address and a driver link that ends in `/nvme`, then one line for the namespace, one
   for each of its partitions and one for each of the two character devices, each with its kind and its device
-  number. For a bind that takes the ENI, the metadata read prints `200` and `exit 0`: the endpoint is enabled, it
+  number. The read of the namespace prints the header line of `lsblk`, one line that holds the namespace's name
+  and nothing behind it, no line of `blkid` and `exit 2`: no file system, partition table or other signature
+  that these two reads know. For a bind that takes the ENI, the metadata read prints `200` and `exit 0`: the endpoint is enabled, it
   answered the request for a token, and that answer reached this shell. For a bind of kind `hdd` of an EBS volume,
   the read prints `st1` or `sc1`, a tab and `False` in the place of that line. The second block prints the posture
   and the modules the tool accepts:
@@ -974,7 +994,13 @@ statements, and what does not:
   `record:` line holds `nvme.volume=` with `{volume_id}` in its `vol-` form, or where it prints `record: refused:`
   or `record: unread:`, escalate to `{escalation_owner}` with that read's output. Where two or more carry it, the
   tool refuses with `identity: duplicate`. A name missing, more than one of a kind, or another driver: stop. In
-  those cases the tool refuses the volume as well. The second block: any other output than its Expected invariant:
+  those cases the tool refuses the volume as well. The read of the namespace: a value behind the namespace's
+  name, a line for a partition, a line of `blkid` or another exit than 2: stop ahead of step 2 and make no bind.
+  The namespace holds a file system, a partition table or another signature, which a first format destroys, as
+  another owner's volume does where `{volume_id}` was mistyped: compare `{volume_id}` with the volume meant, and
+  escalate to `{escalation_owner}` with the read's output. The output of the Expected invariant shows no empty
+  volume: a volume this cache formatted reads so, and so does a volume of a format that these two reads do not
+  know. The second block: any other output than its Expected invariant:
   stop ahead of step 2, make no bind, and escalate to `{escalation_owner}` with the block's output. The host's
   provisioning loads the approved modules and sets the posture, and no line of this runbook loads a module, sets the
   parameter or writes the manifest. Each such output shows a state the tool refuses ahead of every driver write, but
@@ -1041,7 +1067,8 @@ statements, and what does not:
   abandoned here are handed back once no bind is in progress and the controller is on `nvme`; for a retry
   that is pending they stay stopped; where a stop of a hosted client reads unresolved, or the client
   use of the host since the boot began cannot be established, start nothing, as the Entry conditions state.
-- **Evidence:** the read's command as run with its line, the block's printed lines, and the second block's output.
+- **Evidence:** the read's command as run with its line, the block's printed lines, the read of the namespace as
+  run with its output, and the second block's output.
   The Entry conditions' reads of a hosted client as run, with their output and time, and the operator's account of
   the client use of the host since the boot began. For the second form, in the place of the command and its line:
   the request as made, which is its action, the program that sent it with that program's version, that it went over
