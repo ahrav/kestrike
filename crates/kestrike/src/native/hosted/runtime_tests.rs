@@ -1285,7 +1285,7 @@ fn a_hosted_client_s_park_makes_one_attempt_at_its_notice_however_long_it_stands
         crate::native::Supervisor::contain(&super::Parked);
     });
     assert_eq!(kept, NOTICE);
-    assert_eq!(waits, [None; 3]);
+    assert_eq!(waits, [(None, NOTICE.len()); 3]);
 }
 
 /// A refusal the start makes ahead of any native step names its field, spawns no polling thread, so no stage is acquired, and the corrected value starts in the same process: every bound of the configuration's own cases, refused here by the start.
