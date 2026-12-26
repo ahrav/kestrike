@@ -2023,15 +2023,26 @@ fn a_passed_directory_sync_clears_every_pending_key_and_a_create_that_published_
 
     let key = |shard: u32| Key::Shard(Shard::new(shard).unwrap());
     let failed = Scripted::Errno(libc::EIO);
+    let text = |item: Item| String::from_utf8(item.value).unwrap();
     let mut seen = Vec::new();
-    for (case, ended, passes) in [
-        ("rename", RecordStep::Rename, true),
+    for (case, ended, passing) in [
+        ("create", RecordStep::Rename, true),
+        ("renewal", RecordStep::Rename, true),
         ("file-sync", RecordStep::FileSync, false),
     ] {
         let state = state(&format!("pending-{case}"));
+        let one = Write::Create(b"one".to_vec());
+        if case == "renewal" {
+            let mut earlier = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
+            assert_eq!(
+                earlier.write(&key(2), &one),
+                Outcome::Committed(Version::FIRST),
+                "premise: an earlier store value's record, which the store value under test renews"
+            );
+        }
         let staged = state.join(format!("shard-1{}", crate::bind::STAGING_SUFFIX));
         let (record, mut renames) = (state.join("shard-1"), ended == RecordStep::Rename);
-        let passed = passes.then_some((RecordStep::DirectorySync, Scripted::Pass));
+        let passed = passing.then_some((RecordStep::DirectorySync, Scripted::Pass));
         let outcomes = [Some((ended, failed)), passed]
             .into_iter()
             .flatten()
@@ -2047,10 +2058,16 @@ fn a_passed_directory_sync_clears_every_pending_key_and_a_create_that_published_
             }),
         }));
         let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
-        let shards = if passes { vec![1, 2, 3] } else { vec![1, 3] };
-        let made: Vec<Outcome> = (shards.iter())
-            .map(|shard| store.write(&key(*shard), &Write::Create(b"one".to_vec())))
-            .collect();
+        let mut made = vec![format!("{:?}", store.write(&key(1), &one))];
+        match case {
+            "create" => made.push(format!("{:?}", store.write(&key(2), &one))),
+            "renewal" => made.push(format!(
+                "{:?}",
+                store.read(&key(2)).map(|item| item.map(text))
+            )),
+            _ => {}
+        }
+        made.push(format!("{:?}", store.write(&key(3), &one)));
         let syncs = || {
             SCRIPT.with_borrow(|script| {
                 let reached = &script.as_ref().unwrap().reached;
@@ -2059,7 +2076,6 @@ fn a_passed_directory_sync_clears_every_pending_key_and_a_create_that_published_
             })
         };
         let ahead = syncs();
-        let text = |item: Item| String::from_utf8(item.value).unwrap();
         let read = store.read(&key(1)).map(|item| item.map(text));
         let behind = syncs() - ahead;
         let script = SCRIPT.take().unwrap();
@@ -2067,23 +2083,34 @@ fn a_passed_directory_sync_clears_every_pending_key_and_a_create_that_published_
         drop(store);
         remove(&state);
     }
-    let first = Outcome::Committed(Version::FIRST);
+    let made = |between: &[&str]| {
+        let calls = [&["Unknown"], between, &["Unknown"]].concat();
+        Vec::from_iter(calls.into_iter().map(str::to_owned))
+    };
     assert_eq!(
         seen,
         [
             (
-                "rename",
-                vec![Outcome::Unknown, first, Outcome::Unknown],
+                "create",
+                made(&["Committed(Version(1))"]),
                 Ok(Some("one".to_owned())),
                 0,
                 0
             ),
-            ("file-sync", vec![Outcome::Unknown; 2], Ok(None), 0, 0),
+            (
+                "renewal",
+                made(&["Ok(Some(\"one\"))"]),
+                Ok(Some("one".to_owned())),
+                0,
+                0
+            ),
+            ("file-sync", made(&[]), Ok(None), 0, 0),
         ],
-        "(the step shard 1's create ends at with an error, its rename having taken effect in the first row; \
-         the creates of shard 1, of shard 2 in the first row, whose directory sync passes, and of shard 3, \
-         whose directory sync fails; a read of shard 1; the directory syncs that read reached; the scripted \
-         outcomes unreached)"
+        "(the call whose directory sync passes, or the step shard 1's create ends at with no entry made; the \
+         create of shard 1, which ends with an error behind a rename that took effect in the first two rows, \
+         then the create of shard 2 or the first read of an earlier store value's shard 2, then the create \
+         of shard 3, whose directory sync fails; a read of shard 1; the directory syncs that read reached; \
+         the scripted outcomes unreached)"
     );
 }
 
