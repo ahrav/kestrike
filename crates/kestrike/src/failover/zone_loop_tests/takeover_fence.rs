@@ -1,3 +1,4 @@
+use crate::failover::reconcile::Readiness;
 use crate::failover::records::{EventKind, Host, ShardRecord, VolumeRecord};
 use crate::failover::report::tests::bare;
 use crate::failover::report::{
@@ -7,7 +8,7 @@ use crate::failover::report::{
 use crate::failover::retire::Target;
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Reclaim, Verdict};
-use crate::failover::zone_loop::config::FENCE_PERIODS;
+use crate::failover::zone_loop::config::{FENCE_PERIODS, ZoneBounds};
 use crate::failover::zone_loop::evidence::{HostEvidence, InstanceState};
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState};
@@ -27,7 +28,11 @@ fn enrolled(cell: &Cell) -> bool {
 }
 
 pub(super) fn fenced_cell() -> (Cell, Host) {
-    let mut cell = Cell::new(6, 1);
+    fenced_under(super::config::bounds())
+}
+
+pub(super) fn fenced_under(bounds: ZoneBounds) -> (Cell, Host) {
+    let mut cell = Cell::with(6, 1, true, bounds);
     cell.fixture.waiting = true;
     cell.run_until(80, enrolled);
     let owner = cell.shard(1).owner;
@@ -507,13 +512,16 @@ pub(super) fn plans_end(survey: &Survey, owner: Host) -> bool {
 #[test]
 fn a_takeover_attempt_entry_outside_a_waiting_standby_s_shape_starts_no_fence() {
     use crate::failover::serving::State as ServingState;
+    let standing = Some(OwnerPhase::Standby);
     let shapes = [
-        (Some(OwnerPhase::Serving), None),
-        (None, None),
-        (Some(OwnerPhase::Standby), Some(ServingState::Serving)),
-        (Some(OwnerPhase::Standby), None),
+        (Some(OwnerPhase::Serving), None, Some(true)),
+        (None, None, Some(true)),
+        (standing, Some(ServingState::Serving), Some(true)),
+        (standing, None, Some(false)),
+        (standing, None, None),
+        (standing, None, Some(true)),
     ];
-    for (phase, serving) in shapes {
+    for (phase, serving, named) in shapes {
         let (mut cell, owner) = fenced_cell();
         let standby = cell.shard(1).standby.unwrap();
         let mut outcomes = Vec::new();
@@ -521,6 +529,7 @@ fn a_takeover_attempt_entry_outside_a_waiting_standby_s_shape_starts_no_fence() 
             let entry = VolumeEntry {
                 phase,
                 serving,
+                named,
                 ..nomination(&cell, FRESH_US)
             };
             let survey = cell.survey_of(|number| match number == standby.get() {
@@ -530,9 +539,10 @@ fn a_takeover_attempt_entry_outside_a_waiting_standby_s_shape_starts_no_fence() 
             outcomes.extend(cell.actuate(&survey));
             cell.after_actuate();
         }
-        let fences = phase == Some(OwnerPhase::Standby) && serving.is_none();
+        let fences = (phase, serving, named) == (standing, None, Some(true));
         let ended = outcomes.iter().any(advanced_end(owner));
-        assert_eq!(ended, fences, "{phase:?} {serving:?}: {outcomes:?}");
+        let shape = format!("{phase:?} {serving:?} {named:?}");
+        assert_eq!(ended, fences, "{shape}: {outcomes:?}");
         if !fences {
             assert!(!outcomes.iter().any(owner_step(owner)), "{outcomes:?}");
         }
@@ -1291,23 +1301,17 @@ fn nominated_part(
 fn the_fence_s_foreign_and_overdue_alarms_give_their_rows_and_a_clean_fence_their_twins() {
     use crate::failover::report::alarm_tests::{controls, fired_on_parts};
     use crate::failover::report::status::{ALARMS, Alarmed};
-    let run = |alarm: Alarmed, faulted: bool| {
+    let run = |reason: Reason, faulted: bool| {
         let (mut cell, owner) = fenced_cell();
         let standby = cell.shard(1).standby.unwrap();
         if faulted {
-            match alarm {
-                Alarmed::Foreign => attachments(&mut cell).push(instance(9).as_str().to_owned()),
-                Alarmed::Fence => {
-                    (cell.fixture.world.faults.detach).extend(vec![DetachFault::Lingers; 64])
-                }
+            match reason {
+                Reason::Foreign => attachments(&mut cell).push(instance(9).as_str().to_owned()),
+                _ => (cell.fixture.world.faults.detach).extend(vec![DetachFault::Lingers; 64]),
             }
         }
         cell.lose(owner.get());
         reach_verdict(&mut cell, owner, HostEvidence::Lost);
-        let reason = match alarm {
-            Alarmed::Foreign => Reason::Foreign,
-            Alarmed::Fence => Reason::Fence,
-        };
         let (mut parts, mut first) = (Vec::new(), None);
         for _ in 0..TICKS {
             let (part, outcomes) = nominated_part(&mut cell, standby);
@@ -1326,21 +1330,23 @@ fn the_fence_s_foreign_and_overdue_alarms_give_their_rows_and_a_clean_fence_thei
         (first, parts)
     };
     let slot = |alarm| controls::slot(ALARMS, alarm);
-    for (alarm, row, control) in [
-        (Alarmed::Foreign, "fence-foreign", controls::fence_foreign()),
-        (Alarmed::Fence, "fence-overdue", controls::fence_overdue()),
+    let foreign = (Alarmed::Foreign, Reason::Foreign);
+    let fence = (Alarmed::Fence, Reason::Fence);
+    for ((alarm, reason), row, control) in [
+        (foreign, "fence-foreign", controls::fence_foreign()),
+        (fence, "fence-overdue", controls::fence_overdue()),
     ] {
-        let (first, faulted) = run(alarm, true);
+        let (first, faulted) = run(reason, true);
         let at = first.expect("the faulted fence alarms");
         let fault = [
-            faulted[at].events.alarms[slot(alarm)],
-            faulted[at + 1].events.alarms[slot(alarm)],
+            faulted[at].events.begun[slot(alarm)],
+            faulted[at + 1].events.begun[slot(alarm)],
         ];
-        let (none, clean_parts) = run(alarm, false);
+        let (none, clean_parts) = run(reason, false);
         assert_eq!(none, None, "{row}: the clean fence raises no alarm");
-        let clean = [0, clean_parts.len() - 1].map(|at| clean_parts[at].events.alarms[slot(alarm)]);
+        let clean = [0, clean_parts.len() - 1].map(|at| clean_parts[at].events.begun[slot(alarm)]);
         assert_eq!(controls::Twin { fault, clean }, control, "{row}");
-        assert!(fired_on_parts(row, &faulted) >= 1, "{row}");
+        assert_eq!(fired_on_parts(row, &faulted), 1, "{row}");
         assert_eq!(fired_on_parts(row, &clean_parts), 0, "{row}");
     }
 }
@@ -1589,7 +1595,10 @@ fn a_standby_s_write_at_the_cap_ahead_of_the_gone_mark_is_refused_and_the_next_o
     let mut peer = Reconciler::new(super::actuate::reconciler_client(cell.store()));
     let active = cell.shard(1).active;
     let shard = cell.shard(1).shard;
-    assert_eq!(peer.standby_ready(shard, active, third), Ok(true));
+    assert_eq!(
+        peer.standby_ready(shard, active, third),
+        Ok(Readiness::Ready)
+    );
     let written = commits(&cell);
     let refused = peer.record_standby(&gate, shard, active, third, ERA, &bounds, &binding);
     assert_eq!(refused.err(), Some(ReconcileError::Conflict));
@@ -1861,7 +1870,10 @@ fn a_host_closed_behind_a_bare_detach_takes_a_new_entry_once_the_mark_at_the_cap
     let (shard, active) = (cell.shard(1).shard, cell.shard(1).active);
     let gate = StandbyGate::qualified();
     let mut peer = Reconciler::new(super::actuate::reconciler_client(cell.store()));
-    assert_eq!(peer.standby_ready(shard, active, third), Ok(true));
+    assert_eq!(
+        peer.standby_ready(shard, active, third),
+        Ok(Readiness::Ready)
+    );
     let mut record = |listing: &[String]| {
         let binding = Binding {
             instance: instance(third.get()),
@@ -3783,6 +3795,7 @@ struct Held {
     standby: Host,
     is: Owner,
     parts: Vec<crate::failover::report::status::ZonePart>,
+    pages: usize,
     warming: bool,
 }
 
@@ -3801,6 +3814,7 @@ impl Held {
             standby,
             is,
             parts: Vec::new(),
+            pages: 0,
             warming: false,
         }
     }
@@ -3834,6 +3848,8 @@ impl Held {
         cell.after_actuate();
         self.parts.drain(..self.parts.len().saturating_sub(1));
         self.parts.push(tick.part);
+        self.pages +=
+            crate::failover::report::alarm_tests::fired_on_parts("fence-overdue", &self.parts);
         (at, nominated, outcomes)
     }
 
@@ -3866,7 +3882,7 @@ impl Held {
     }
 
     fn paged(&self) -> usize {
-        crate::failover::report::alarm_tests::fired_on_parts("fence-overdue", &self.parts)
+        self.pages
     }
 }
 

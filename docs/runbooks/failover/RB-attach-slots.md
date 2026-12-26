@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 36 |
+| Revision | 38 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -50,7 +50,7 @@ for the zone host hold. That end waits for no owner's service, but it counts the
 the owner serves, since no other owner drops a pair. So at the pair cap, beside an owner that does not serve, the plan
 ends no attach and the shard stays `Closed` until the owner serves ([stall 1](#stall-1-the-pair-cap-is-reached)).
 The tickets `no-standby-past-target` and `attach-closed` fire for it, with `shard-silent` where the owner's report
-holds no entry for the shard, and no row pages. The loop's other ends, and its detach and release of an ended entry, read no hold and
+holds no entry for the shard, and `shard-unserved` pages once nobody has served the shard for longer than its bound ([RB-shard-unserved](RB-shard-unserved.md)). The loop's other ends, and its detach and release of an ended entry, read no hold and
 run under both (`Zone::ends`, `Zone::unwinds`). While `holds.warm_up` reads true the plan holds no step, so none
 of them is planned (`plan`). Either end takes an attach that `end_ready` admits (`failover/reconcile.rs`):
 the host's latest event is an attach bound to an instance, and the pair the record pins to it, if any, carries
@@ -117,6 +117,10 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
 - **Action:** read `closed` of the row ([reading the reconciler status](README.md#reading-the-reconciler-status)),
   the volume record (`volume#<volume id>`, [reading a store record](README.md#reading-a-store-record)) and the
   volume's attachments: `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids <volume id>`.
+  The row `attach-closed` fires once, at the first status outside warm-up whose `zones.blockers.attach-closed`
+  counts a shard, and fires no second time while each later status counts one, so one status is its whole
+  window; the row fires again once a status has ended the firing, as one outside warm-up that counts none and
+  reads `zones.flags.store` true does (`run` of the reference evaluator in `failover/report/alarm_tests/mod.rs`).
 - **Expected invariant:** the record's live attaches, entries and pairs match the bound named; a row whose
   `closed` reads null names no bound: go on to step 2, which routes it.
 - **Timeout:** none.

@@ -52,7 +52,7 @@ use crate::failover::loss::{FenceMark, Phase, Request};
 use crate::failover::reconcile::{
     Deposition, Displacement, Judged, Leftovers, Listing, ReconcileError, Settle, StandbyGate,
     UNREAD, bound as bound_instance, end_binds, fence_waits, foreign as other_shard,
-    mark_successor, reclaims, shows_marked, unrecorded as foreign,
+    mark_successor, reclaims, shows_marked, standby_awaited, unrecorded as foreign,
 };
 use crate::failover::records::{EventKind, Host, MAX_EVENTS, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::retire::Target;
@@ -493,7 +493,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             // reported age.
             let stands = |bounds: &ZoneBounds, at_us: u64| {
                 let elapsed_us = at_us.checked_sub(tick.surveyed_us);
-                let aged = |(view, elapsed_us)| nominated(bounds, view, &record, elapsed_us);
+                let aged = |(view, elapsed_us)| nominated(bounds, view, records, host, elapsed_us);
                 standby.zip(elapsed_us).is_some_and(aged)
             };
             if !stands(&self.bounds, tick.now_us) {
@@ -558,8 +558,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             (false, None) => Judged::Unpaired,
             (false, Some(_)) => Judged::Exempt,
         };
+        let zone = self.bounds.config().zone;
         let ended = (self.reconciler)
-            .end_attach_bound(gate, shard, volume, host, seq, &rows, listed, judged);
+            .end_attach_bound(gate, zone, shard, volume, host, seq, &rows, listed, judged);
         if ended.is_ok() {
             self.confirmed.insert((shard, volume, seq));
         }
@@ -732,16 +733,23 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             },
             false => None,
         };
+        let zone = self.bounds.config().zone;
         let (ended, relisted) = if fenced {
             (None, None)
         } else if gone {
-            match self.reconciler.relisted(&record, volume, host, &peers) {
+            match self
+                .reconciler
+                .relisted(zone, &record, volume, host, &peers)
+            {
                 Ok(witness) if surveyed(witness.seq(), witness.instance()) => (None, Some(witness)),
                 Ok(_) => return (Verdict::Wait(Reason::Moved), None),
                 Err(error) => return (self.failed(error), None),
             }
         } else {
-            match self.reconciler.detachable(&record, volume, host, &peers) {
+            match self
+                .reconciler
+                .detachable(zone, &record, volume, host, &peers)
+            {
                 Ok(witness) if surveyed(witness.seq(), witness.instance()) => (Some(witness), None),
                 Ok(_) => return (Verdict::Wait(Reason::Moved), None),
                 Err(error) => return (self.failed(error), None),
@@ -891,6 +899,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
+    /// The shard record's write-back ahead of a detach of an ended entry, once for the ended entries the survey
+    /// shows. A kept confirmation serves the shard whose record was written back and no other: where two shards'
+    /// steps act on entries of one volume, as under the exit of HOLD-UNDER-NAMED-SHARD, each writes its own record
+    /// back ahead of its own detach.
     fn confirm_ends(
         &mut self,
         gate: &StandbyGate,
@@ -1050,6 +1062,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Wait(Reason::Settling), None);
         };
         if fenced {
+            let standby = record.standby;
+            if standby.is_some_and(|standby| standby_awaited(held, standby, survey)) {
+                return (Verdict::Wait(Reason::Unlisted), None);
+            }
             return self.mark(
                 gate,
                 tick,
@@ -1059,7 +1075,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (requested, budget, effects),
             );
         }
-        let witness = match self.reconciler.detachable(&record, volume, host, &peers) {
+        let zone = self.bounds.config().zone;
+        let witness = match self
+            .reconciler
+            .detachable(zone, &record, volume, host, &peers)
+        {
             Ok(witness) if witness.seq() == seq && witness.instance() == instance => witness,
             Ok(_) => return (Verdict::Wait(Reason::Moved), None),
             Err(error) => return (self.failed(error), None),

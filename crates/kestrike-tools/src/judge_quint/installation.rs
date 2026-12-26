@@ -20,7 +20,7 @@ use crate::python::{equal, repr, same, str_of, truthy};
 use crate::text::{Text, text};
 
 /// The registry's path below the checkout's top.
-pub(super) const REGISTRY: &str = "verification/quint/expected.json";
+pub const REGISTRY: &str = "verification/quint/expected.json";
 
 const NULL: &Value = &Value::Null;
 
@@ -241,4 +241,15 @@ fn recorded_install(tool: &Value) -> Result<&Value, Error> {
         Some(install) if truthy(install) => Ok(lookup(install, "sha256")?.unwrap_or(NULL)),
         _ => Ok(NULL),
     }
+}
+
+pub fn declared_versions(top: &Path) -> Result<[Text; 2], Error> {
+    let registry = read_json(top, Path::new(REGISTRY))?.0;
+    let declared = |tool: &str| match registry.get(tool).map(|row| lookup(row, "version")) {
+        Some(Ok(Some(Value::String(version)))) => Ok(version.clone()),
+        _ => Err(tool_failure(format!(
+            "{REGISTRY} declares no version of {tool} as a string"
+        ))),
+    };
+    Ok([declared("quint")?, declared("java")?])
 }

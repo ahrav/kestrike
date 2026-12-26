@@ -46,7 +46,7 @@ const PINS: &str = "- rustc 1.99.0\n";
 const COMMITTED: &str = "verification/obligations.json";
 const MANIFEST: &str = "[workspace]\n";
 const CONTRACT: &str = "test contract::case ... ok\n";
-const PEAK: &str = "lib-0a\texited\t11534336\t4194304\n";
+const PEAK: &str = "lib-0a\texit 0\t11534336\t4194304\n";
 
 fn parsed(text: &str) -> Value {
     json::parse(text).expect("the case's JSON")
@@ -212,6 +212,17 @@ fn judge(
     unheld: Option<&str>,
     asked: &Cell<usize>,
 ) -> Result<(Vec<String>, Refusals), Fault> {
+    judge_under(world, (job, module), receipt, unheld, asked, true)
+}
+
+fn judge_under(
+    world: &World,
+    (job, module): (&str, Option<&str>),
+    receipt: &Value,
+    unheld: Option<&str>,
+    asked: &Cell<usize>,
+    bounded: bool,
+) -> Result<(Vec<String>, Refusals), Fault> {
     let texts = |names: &[&str]| -> Vec<Text> { names.iter().map(|name| (*name).into()).collect() };
     let (job_text, revision) = (Text::from(job), Text::from(REVISION));
     let module = module.map(Text::from);
@@ -219,7 +230,7 @@ fn judge(
         asked.set(asked.get() + 1);
         Ok(unheld.map(Text::from))
     };
-    let lane = Lane {
+    let mut lane = Lane {
         job: &job_text,
         module: module.as_ref(),
         revision: &revision,
@@ -246,6 +257,9 @@ fn judge(
             unheld_gap: &unheld_gap,
         }),
     };
+    if !bounded {
+        lane.workspace = None;
+    }
     let catalog = parsed(CATALOG);
     let mut answers = Declared::new(PROFILES, &[]);
     let (records, refusals) = credit(&catalog, receipt, &lane, &parsed(INVENTORY), &mut answers)?;
@@ -961,8 +975,8 @@ fn a_completed_workspace_receipt_needs_its_contract_line_its_peak_and_its_unheld
     rebind("contract.txt", CONTRACT);
     let gap = "no peak-rss.txt that the receipt binds shows each library test process within its \
                bounds";
-    let over = rebind("peak-rss.txt", "lib-0a\texited\t4194305\t4194305\n");
-    let line = "the library's test process lib-0a (exited) peaked at 4097 MiB resident, above \
+    let over = rebind("peak-rss.txt", "lib-0a\texit 0\t4194305\t4194305\n");
+    let line = "the library's test process lib-0a (exit 0) peaked at 4097 MiB resident, above \
                 its bound of 4096 MiB, and the largest process of its tree at 4097 MiB resident, \
                 within that tree's bound of 11264 MiB";
     assert_eq!(
@@ -999,6 +1013,18 @@ fn a_completed_workspace_receipt_needs_its_contract_line_its_peak_and_its_unheld
                 "{gap}: the receipt binds no run.txt that names the executables the run started"
             )
         )
+    );
+}
+
+#[test]
+fn a_completed_workspace_receipt_judged_with_no_bounds_is_a_fault() {
+    let world = World::new("credit-no-bounds");
+    let receipt = honest("workspace", "null", r#""ordinary""#);
+    let lane = ("workspace", None);
+    let judged = judge_under(&world, lane, &receipt, None, &Cell::new(0), false);
+    assert_eq!(
+        judged.expect_err("credit has no bounds").to_string(),
+        "AttributeError: the workspace lane is credited with no bounds of scripts/rust-lane.sh"
     );
 }
 

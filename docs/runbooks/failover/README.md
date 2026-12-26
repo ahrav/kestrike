@@ -319,6 +319,14 @@ names the member at fault as a path from the index's top.
 - A commit that adds, removes or re-routes a row edits the `alarms` of the
   entries it touches; `check` refuses an entry whose `alarms` are not exactly
   the rows that name it.
+- A commit that adds or removes a row whose `source` is `status` adds or
+  removes the row's notes in
+  `crates/kestrike/src/failover/report/status_rows.json`, and a commit that
+  changes such a row or its notes writes the row's line of the table in
+  [the reconciler guide](../../agents/reconciler.md#from-a-printed-field-to-the-alarm-row)
+  again, in the same commit: the cases beside the catalog's validator render
+  each line from the catalog and the notes, and refuse a status row without
+  notes and a table that differs from the rendering.
 - Each pin in `verification/readiness/failover.json` is the SHA-256 of the
   bytes of the file it names, and `check` refuses a set pin that differs from
   that file. So a commit that changes any byte of `index.json` (an entry's
@@ -467,7 +475,7 @@ document holds the zone's fields, among them `tick`, `observed_us`,
 `store_alarm`, `census`, `cap`, `cap_below`, `inflight`, `owed`, `holds`, `verdicts`,
 `complete`, `unnamed_volumes`, `gate` and `part`, and one row per shard under `shards`
 (`shard`, `state` and its fields, `blocker`, `closed`, `target`,
-`exposure_us`, `overdue`, `class`). The state and blocker names are those of
+`exposure_us`, `overdue`, `unserved_us`, `unserved_past`, `class`). The state and blocker names are those of
 `ShardState` and `Blocker` in
 `crates/kestrike/src/failover/zone_loop/status.rs`. A row's `class` is the
 serving class its tick counted for the shard: `Served`, `Recovering`,
@@ -479,7 +487,8 @@ prints none. `owed` is the number of abandons the zone loop owes when the
 tick's survey runs, the loop's own count and no read of the store; the
 reconciler service of this tree actuates no step and prints 0 on every tick
 ([the reconciler guide](../../agents/reconciler.md#status-output) states the
-count). A document carries `owed` from `"format": 6` on. `status.json` prints variant names
+count). A document carries `owed` from `"format": 6` on. It carries
+`unserved_us` and `unserved_past` from `"format": 7` on. `status.json` prints variant names
 (`StoreUnavailable`, `Halted`, `ProgressUnverified`, `Blocked`); the sealed
 status and the alarm rows read the same values as kebab-case labels
 (`store-unavailable`, `halted`, `progress-unverified`, `blocked`). A runbook
@@ -498,7 +507,11 @@ the name `status.json`, or that a link there names, holds the keys of every
 listed host. `init` and `run` refuse such an input by a line of their own
 only where the load passed every earlier check and the state directory
 opened: a start that exits 2 on an earlier check, or 4 on the state
-directory, compared nothing and prints no line on it. The `jq` filters
+directory, finished no comparison and prints no line on it. The comparison
+resolves a link at each name the service writes, so a start that made it
+refuses a link at `status.json` that leads to an input. A link placed
+while the unit stands stopped is compared by no start until the next one.
+The `jq` filters
 below choose what a read prints and bound no access: the sudo rule allows
 the file whole.
 
@@ -906,7 +919,11 @@ lock file the operator file names for one zone's directory file, which an
 edit takes with `flock --nonblock`), tools (`{report_viewer}`) and
 the waits, wave values and controller commands each runbook names. A read step
 runs under a read-only role. A runbook that needs a value the operator file
-does not hold stops at that step.
+does not hold stops at that step. For each role slot of RB-activation's step
+13, the operator file that
+`bash scripts/tool.sh activation-records check --operator FILE` reads holds
+a member under the slot's name: the persons who may sign for the slot, by the
+names they sign with. The tool's help (`-h`) states that member's form.
 
 ## Evidence
 
