@@ -150,6 +150,7 @@ impl Opened {
 
     pub(crate) fn settled(
         &self,
+        dir: &super::HeldDir,
         wait: std::time::Duration,
         path: &Path,
         bound: u64,
@@ -169,7 +170,7 @@ impl Opened {
         });
         let synced = measured.and_then(|end| {
             step::call(Step::Sync, || self.file.sync_all())?;
-            super::host::sync_parent(path)?;
+            dir.sync()?;
             Ok(end)
         });
         let released = self.file.unlock();

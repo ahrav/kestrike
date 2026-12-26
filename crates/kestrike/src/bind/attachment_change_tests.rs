@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use super::binder::{BindError, BindRequest, Binder, mappings_path};
 use super::binder_tests::{ALLOWLISTED, bind_eni, observed};
+use super::fake_links;
 use super::fixture::{
     BDF, ENI_BDF, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, VOLUME, answered, group_of,
     listened,
@@ -320,7 +321,8 @@ fn a_release_behind_a_left_controller_restores_the_recorded_eni_and_the_volume_b
     assert_eq!(
         outcome.commands,
         [
-            "ip -o link show",
+            fake_links::VERSION,
+            fake_links::LINKS,
             "ip link set dev if6 mtu 9001",
             "ip link set dev if6 up",
             "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6",

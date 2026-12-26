@@ -66,7 +66,10 @@ fn send_uevents(fixture: &Fixture, sent: u64) {
 
 /// The extra [`SECOND_READING`] step lets the counter detect an attempt
 /// beyond `UNUSED_TRIES`.
-fn second_readings(fixture: &Rc<Fixture>, moved: u32) -> (VecDeque<Step>, Rc<Cell<u32>>) {
+pub(super) fn second_readings(
+    fixture: &Rc<Fixture>,
+    moved: u32,
+) -> (VecDeque<Step>, Rc<Cell<u32>>) {
     let read = Rc::new(Cell::new(0));
     let steps = (0..=UNUSED_TRIES).map(|_| {
         let (fixture, read) = (Rc::clone(fixture), Rc::clone(&read));
