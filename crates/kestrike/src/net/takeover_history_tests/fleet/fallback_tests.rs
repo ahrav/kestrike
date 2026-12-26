@@ -198,6 +198,31 @@ fn a_version_behind_a_drop_names_a_checkpoint_only_where_its_tenure_published_it
 }
 
 #[test]
+fn a_cold_publication_of_a_shard_the_report_holds_no_row_of_fails_the_checkpoint_rule() {
+    let unlisted = judged_beside(&|report| {
+        let seventh = crate::net::ownership::Shard::new(7).expect("a shard id");
+        report.shards[FAULTED].placement.shard = seventh;
+    });
+    assert_eq!(unlisted, dropped_or_replaced());
+}
+
+#[test]
+fn a_damaged_fallback_that_published_nothing_reaches_no_cold_publication() {
+    let published = "witness cold-published missing";
+    assert_eq!(published, hosts::COLD_PUBLISHED);
+    let reached = |report: &Report| {
+        let situations = hosts::situations(report);
+        let of = situations.iter().find(|(_, name)| *name == published);
+        of.map(|(reached, _)| *reached)
+    };
+    assert_eq!(reached(&published_cold(1)), Some(true));
+    let damaged = Config::fallback(1, hosts::Fallback::Damaged);
+    let mut report = run_shared(&damaged).expect("a run that ends");
+    report.config = Config::fallback(1, hosts::Fallback::Publishing);
+    assert_eq!(reached(&report), Some(false));
+}
+
+#[test]
 fn a_second_drop_receipt_beside_a_cold_publication_fails_the_checkpoint_rule() {
     let doubled = judged_beside(&|report| {
         let [first] = report.evidence.drops[..] else {

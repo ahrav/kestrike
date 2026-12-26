@@ -1909,7 +1909,8 @@ pub(crate) struct Dropped {
 impl Report {
     pub(crate) fn activated(&self, shard: crate::net::ownership::Shard) -> Vec<(Tenure, Host)> {
         let entries = self.evidence.activations.iter();
-        let own = entries.filter(|(of, ..)| *of == shard);
+        let listed = (self.shards.iter()).any(|row| row.placement.shard == shard);
+        let own = entries.filter(|(of, ..)| listed && *of == shard);
         own.map(|&(_, tenure, host, _)| (tenure, host)).collect()
     }
 
