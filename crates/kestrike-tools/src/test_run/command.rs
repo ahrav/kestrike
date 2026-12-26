@@ -156,6 +156,9 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
 
 const LEVEL_LIMIT: Duration = Duration::from_secs(60);
 
+/// `below_top` returns the refusal for a working directory below its repository's top level, which
+/// Git names from that directory with the repository variables removed. A Git that fails to start,
+/// exits nonzero or runs past [`LEVEL_LIMIT`] gives `None`, and so does a recorded signal.
 fn below_top(environ: &Environ, interrupt: &Interrupt) -> Option<Text> {
     let here = std::env::current_dir().ok()?;
     let mut set = |git: &mut Command| {
@@ -167,15 +170,10 @@ fn below_top(environ: &Environ, interrupt: &Interrupt) -> Option<Text> {
             .stderr(Stdio::piped());
         Ok(())
     };
-    let mut git =
-        process::spawned_hooked(OsStr::new("git"), environ, Overlong::Refused, &mut set).ok()?;
-    match process::captured_from(&mut git, LEVEL_LIMIT, interrupt) {
+    let git = process::spawned_hooked(OsStr::new("git"), environ, Overlong::Refused, &mut set);
+    match process::captured_within(git.ok()?, LEVEL_LIMIT, interrupt) {
         Ok(Ok(Some(found))) => below(&here, &found).map(Text::from),
-        Ok(Err(_)) => {
-            let _ = git.kill().and_then(|()| git.wait());
-            None
-        }
-        Ok(Ok(None)) | Err(_) => None,
+        _ => None,
     }
 }
 
