@@ -1,10 +1,6 @@
 //! Made registrations exercise family selection independently of the families enabled in the runner.
 
-use super::super::{
-    CaseFields,
-    case_tests::{array, fields as recorded_fields, object, text},
-    names_tests::rows,
-};
+use super::super::CaseFields;
 use super::*;
 use crate::paths::tests::Scratch;
 use std::cell::Cell;
@@ -306,53 +302,116 @@ fn trace_binding_follows_both_settings_checks_and_precedes_the_input_read() {
     assert_eq!(CALLS.get(), 2);
 }
 
+/// A case of `family` named `stray`, under `command` with `settings`.
+fn stray(family: &str, command: Command, settings: &[(&str, &str)]) -> Case {
+    let mut f = fields(family);
+    f.command = command;
+    for &(key, value) in settings {
+        f.settings.insert(key.into(), value.into());
+    }
+    Case::try_from(f).unwrap()
+}
+
+fn sentence<T>(ended: Result<T, Refusal>) -> Option<String> {
+    ended.err().map(|refusal| refusal.to_string())
+}
+
 #[test]
-fn recorded_inputs_commands_and_mutations_give_the_first_refusal() {
-    let no_property =
-        crate::json::parse_unique(r#"{"family":"allowance","step":"declared"}"#).unwrap();
-    assert!(Case::try_from(recorded_fields(&no_property)).is_err());
-    let rows = rows("refusals");
-    assert_eq!(rows.len(), 21);
-    for (i, row) in rows.iter().enumerate() {
-        assert!(!rows[..i].contains(row), "duplicate refusal row: {row:?}");
-        let r = object(row);
-        let get = |k| r.get(k).unwrap();
-        let args = get("fields");
-        let family = text(object(args).get("family").unwrap());
-        let c = Case::try_from(recorded_fields(args)).unwrap();
-        assert_eq!(c.fields().family, family);
-        let refusal = match text(get("op")) {
-            "family" => EMPTY.family_checks(&c).err(),
-            "inputs" => MADE_ROWS.inputs(&c, Path::new(".")).err(),
-            "command" => {
-                let argv: Vec<OsString> =
-                    array(get("argv")).iter().map(|v| text(v).into()).collect();
-                checked_argv(&c, argv.clone())
-                    .map(|result| assert_eq!(result, argv))
-                    .err()
-            }
-            "mutation" => forms::mutate(&c, text(get("model")).into())
-                .map(|result| assert_eq!(result, text(get("output"))))
-                .err(),
-            s => panic!("unexpected operation {s}"),
+fn a_family_outside_the_table_is_unknown_or_unregistered() {
+    for (family, reason) in [
+        ("nope", "stray: unknown family nope"),
+        ("allowance", "stray: family allowance is not registered"),
+    ] {
+        let case = stray(family, Command::Tlc, &[]);
+        assert_eq!(sentence(EMPTY.family_checks(&case)).unwrap(), reason);
+    }
+}
+
+/// Of two breaches the inputs refuse the unknown setting first. A replay whose traces the family
+/// has yet to bind is refused behind both settings checks.
+#[test]
+fn the_inputs_refuse_an_unknown_setting_ahead_of_a_setting_the_command_does_not_apply() {
+    let unknown = "stray: settings ['OTHER'] name no allowance constant";
+    for (family, command, settings, reason) in [
+        (
+            "allowance",
+            Command::Tlc,
+            &[("z", "0"), ("a'z", "1")][..],
+            "stray: settings [\"a'z\", 'z'] name no allowance constant",
+        ),
+        (
+            "allowance",
+            Command::Typecheck,
+            &[("BOUND", "9")],
+            "stray: a typecheck applies no settings",
+        ),
+        ("allowance", Command::Typecheck, &[("OTHER", "0")], unknown),
+        (
+            "allowance",
+            Command::Replay,
+            &[("BOUND", "9")],
+            "stray: a replay applies no settings",
+        ),
+        ("allowance", Command::Replay, &[("OTHER", "0")], unknown),
+        (
+            "creation",
+            Command::Replay,
+            &[],
+            "stray: the creation replay requires committed traces",
+        ),
+    ] {
+        let case = stray(family, command, settings);
+        let refused = sentence(MADE_ROWS.inputs(&case, Path::new(".")));
+        assert_eq!(refused.as_deref(), Some(reason));
+    }
+}
+
+/// The words behind `quint verify` name the step the case declares, or `recipe` for a case with a
+/// recipe, once.
+#[test]
+fn a_command_that_drops_the_step_or_the_recipe_of_its_case_is_refused() {
+    let mut stepped = fields("allowance");
+    stepped.step = Some("declared".into());
+    let mut scripted = fields("allowance");
+    scripted.recipe = vec!["seal".into()];
+    for (f, step, dropped) in [
+        (stepped, "declared", "step declared"),
+        (scripted, "recipe", "recipe"),
+    ] {
+        let case = Case::try_from(f).unwrap();
+        let words = |behind: &[&str]| -> Vec<OsString> {
+            let words = ["quint", "verify"].iter().chain(behind);
+            words.map(OsString::from).collect()
         };
-        let script = text(get("result"));
-        let expected = match r.get("difference").map(text) {
-            None => script,
-            Some(d) => {
-                assert_eq!(script, "ok");
-                match d {
-                    "unregistered" => "stray: family allowance is not registered",
-                    "trace binding" => "stray: the creation replay requires committed traces",
-                    _ => panic!("{d}"),
-                }
-            }
-        };
-        assert_eq!(
-            refusal.map_or_else(|| "ok".into(), |e| e.to_string()),
-            expected,
-            "{row:?}"
-        );
+        let whole = words(&["--step", step]);
+        assert_eq!(checked_argv(&case, whole.clone()).unwrap(), whole);
+        for behind in [
+            &[][..],
+            &["--step"],
+            &["--step", "step"],
+            &["--step", "step", "--step", step],
+        ] {
+            assert_eq!(
+                sentence(checked_argv(&case, words(behind))),
+                Some(format!(
+                    "stray: the allowance command drops the case's {dropped}"
+                )),
+                "{behind:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_mutation_replaces_its_one_target_and_refuses_a_text_with_none_or_two() {
+    let mut f = fields("allowance");
+    f.mutations = vec![("needle".into(), "changed".into())];
+    let case = Case::try_from(f).unwrap();
+    let mutated = |model: &str| forms::mutate(&case, model.into());
+    assert_eq!(mutated("only needle").unwrap(), "only changed");
+    for model in ["missing", "needle needle"] {
+        let refused = sentence(mutated(model));
+        assert_eq!(refused.unwrap(), "stray: mutation target is not unique");
     }
 }
 

@@ -184,9 +184,11 @@ pub(in crate::quint_check) fn holds_recording(
         |case| (family.argv)(case, quint, evidence, Some(1), None),
     )
     .unwrap();
+    let mut listed = DISPATCH.cases(&source).unwrap();
+    listed.retain(|case| case.fields().family == direct[0].fields().family);
     let through = |rows: &[Value]| {
         compare(
-            &DISPATCH.family_cases(&direct[0], None).unwrap(),
+            &listed,
             rows,
             holds,
             |case| DISPATCH.inputs(case, &source),
