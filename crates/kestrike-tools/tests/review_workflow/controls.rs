@@ -1237,6 +1237,18 @@ fn a_line_behind_the_comment_that_ends_a_body_is_refused() {
     refuses(generated_diff, &[(&[(next, &behind)], FRAMED)]);
 }
 
+/// It is an error in YAML for a blank line ahead of a block's first nonblank line to hold more spaces
+/// than that line stands deep (YAML 1.2.2, section 8.1.1.1). The frame passes over blank lines, so
+/// [`super::workflow::scalar`] is what refuses such a workflow.
+#[test]
+fn a_blank_line_deeper_than_the_first_line_of_the_body_behind_it_is_refused() {
+    let header =
+        "          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}\n        run: |\n";
+    let behind = format!("{header}    \n           \n          :\n");
+    let refused = "the first nonblank line under \"        run: |\" holds more than 10 spaces";
+    refuses(isolated_runner, &[(&[(header, &behind)], refused)]);
+}
+
 /// The last line of the body of the step `Rust format check` and the key behind it.
 const FORMAT_END: &str = "          fi\n        env:\n";
 
