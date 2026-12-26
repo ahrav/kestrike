@@ -679,6 +679,11 @@ fn fence_cover_waits_for_every_page() {
 /// fencing of the later tenure fences every page in one call over a store that counts its requests, under a record
 /// of one page more than the `AT_ONCE` reads of one group: it answers the same refusal, and the store serves the
 /// reads of the one group that held page 0 and no write, so a fence step that reads on behind that group fails.
+///
+/// A last row is the control of the three under a fence that is no activated session. It plants the same entry
+/// under the later tenure's generation at epoch zero, a seal, which is no activated session either. The step
+/// fences it as it fences an empty page: the fence of page 0 is done, the stored page holds the tenure's session
+/// over the planted entry, and the entry is in the tenure's coverage.
 #[test]
 fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
     let misplaced = entry(1, 1, 1);
@@ -688,13 +693,15 @@ fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
     let held = super::encode_entries(&[entry(0, 1, 1)]);
     let lower = earlier().get();
     let odd = session_of(record().generation.get() as u32, 1);
+    let seal = session_of(record().generation.get() as u32, 0);
     for (fence, entries, cap) in [
         (lower, vec![0; 47], page_len(1)),
         (lower, super::encode_entries(&[misplaced]), page_len(1)),
         (lower, oversized, page_len(1)),
         (1, held.clone(), page_len(1)),
         (2, held.clone(), page_len(1)),
-        (odd, held, page_len(1)),
+        (odd, held.clone(), page_len(1)),
+        (seal, held, page_len(1)),
     ] {
         let capped = ShardRecord {
             page_cap: NonZeroU32::new(cap as u32).unwrap(),
@@ -722,6 +729,17 @@ fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
         let before = commits(&store, 0);
         let mut fencing = Fencing::new(&capped, &later(), INTERVALS).unwrap();
         let mut successor = process(&store, &MemLog::default());
+        if fence == seal {
+            let fenced = fencing.fence(&mut successor, 0);
+            assert_eq!(fenced, Ok(Progress::Done), "the fence of the sealed page");
+            let stored = page(&store, 0);
+            assert_eq!(
+                (stored.fence, stored.entries),
+                (later().get(), planted.entries)
+            );
+            assert!(covers(&fencing, entry(0, 1, 1)), "the sealed page's entry");
+            continue;
+        }
         let malformed = Err(Withdraw::Malformed { page: 0 });
         assert_eq!(
             fencing.fence(&mut successor, 0),

@@ -1470,8 +1470,8 @@ pub enum Withdraw {
     Store(StoreError),
     /// Page `page` holds entry bytes that do not decode, an entry whose key lies on another page, an encoding longer
     /// than `C_page`, more intervals of one key than the tenure's interval bound, or a set saturation flag beside
-    /// entries; or the fence step read it under a nonzero fence below the tenure's session that is no activated
-    /// session ([`Session::is_activated`]), a value no tenure wrote.
+    /// entries; or the fence step read it under a fence below the tenure's session whose epoch is not zero and that
+    /// is no activated session ([`Session::is_activated`]): neither a tenure's fence nor a seal.
     Malformed { page: u16 },
     /// The caller named page `page`, at or past the shard's page count `B`.
     NoPage { page: u16 },
@@ -2082,17 +2082,20 @@ impl Fencing {
     /// Fences page `page`: reads it and writes it back with the tenure's session as its fence by an exact-version
     /// compare-and-swap on the read version, which confirms the fence when the read already shows it. The page's
     /// blocked set enters the coverage only on that write's acknowledged success. A fenced page returns
-    /// [`Progress::Done`] with no request. The step fences a read page whose fence is zero, as an empty page's is, or
-    /// an activated session at or below the tenure's ([`Session::is_activated`]): a predecessor's or the tenure's
-    /// own. Every tenure writes its activated session as its fence, so any other fence below the tenure's session is
-    /// a value no tenure wrote, and the step refuses that page before its write.
+    /// [`Progress::Done`] with no request. The step fences a read page whose fence holds epoch zero or is an
+    /// activated session at or below the tenure's ([`Session::is_activated`]): a predecessor's or the tenure's own.
+    /// Epoch zero is the fence of an empty page, which is zero, and of a seal: a generation at epoch zero, the value
+    /// by which the replacement of a generation that no session fenced orders its read of page 0 ahead of the new
+    /// generation's first fence (`quint/unfenced.qnt`). Every tenure writes its activated session as its fence, so
+    /// any other fence below the tenure's session is neither a tenure's fence nor a seal, and the step refuses that
+    /// page before its write.
     ///
     /// # Errors
     ///
     /// [`Fencing::fence`] returns a latched withdrawal before issuing any request. Otherwise, it returns
     /// [`Withdraw::NoPage`] when `page` is at or past `B`, and, before issuing a write, [`Fencing::checked`]'s errors
-    /// and then [`Withdraw::Malformed`] for a read page whose fence is neither zero nor an activated session
-    /// ([`Session::is_activated`]); where the client's log write for the mark the read raised fails,
+    /// and then [`Withdraw::Malformed`] for a read page whose fence holds an epoch other than zero and is no
+    /// activated session ([`Session::is_activated`]); where the client's log write for the mark the read raised fails,
     /// [`Withdraw::Store`] answers ahead of them.
     /// A failed condition, an unknown outcome and [`Refusal::Unsent`] leave the page unresolved; [`Fencing`]
     /// latches and returns every other write error as [`Withdraw::Store`].
@@ -2122,7 +2125,7 @@ impl Fencing {
     ///
     /// A latched withdrawal returns before requests begin. Otherwise, [`Fencing`] latches and returns the first
     /// withdrawal in page order: [`Fencing::checked`]'s errors and, behind them, [`Withdraw::Malformed`] for a read
-    /// page whose fence is neither zero nor an activated session, before any write is issued, then
+    /// page whose fence holds an epoch other than zero and is no activated session, before any write is issued, then
     /// [`Withdraw::Store`] for any other write error. The reads go out a group of pages at a time, and no group is
     /// read behind the one that held a page whose check withdraws. Where the
     /// client's log write for the marks the reads raised fails, [`Withdraw::Store`] answers for the first page whose
@@ -2139,8 +2142,9 @@ impl Fencing {
     }
 
     /// Each page in `pages` must index `self.known`. Reads the unfenced ones in page order and checks each as its
-    /// read returns: [`Fencing::checked`] first, and then the fence of a page that passed, which must be zero or an
-    /// activated session ([`Session::is_activated`]); any other fence refuses the page as [`Withdraw::Malformed`].
+    /// read returns: [`Fencing::checked`] first, and then the fence of a page that passed, which must hold epoch
+    /// zero, as an empty page's fence and a seal do, or be an activated session ([`Session::is_activated`]); any
+    /// other fence refuses the page as [`Withdraw::Malformed`].
     /// The first page that withdraws ends the reads: [`Client::read_until`] reads a group of pages at a time, and no
     /// group is read behind the one that held that page. The step then writes each read page back with
     /// the tenure's session as its fence by an exact-version compare-and-swap on its read version. Returns
@@ -2175,9 +2179,10 @@ impl Fencing {
                 .expect("the client shows one read for each key");
             refusal = match self.checked(page, read) {
                 // A fence that passed the check is at or below the tenure's session. Every tenure writes its
-                // activated session and an empty page holds zero, so any other fence is a value no tenure wrote:
-                // the page is refused before its write, and nothing of it is adopted.
-                Ok(Some(read)) if read.fence != 0 && !Session::is_activated(read.fence) => {
+                // activated session, an empty page holds zero and a seal holds a generation at epoch zero, so a
+                // fence of another epoch that is no activated session is none of the three: the page is refused
+                // before its write, and nothing of it is adopted.
+                Ok(Some(read)) if read.fence as u32 != 0 && !Session::is_activated(read.fence) => {
                     Some(Withdraw::Malformed { page })
                 }
                 checked => checked.err(),
