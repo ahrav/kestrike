@@ -1162,7 +1162,7 @@ fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
                      the present /boot/config-{running} released by its owner, once its \
                      dataplane has stopped; then restore that file to the \
                      configuration the binding was made under and run this release again with \
-                     the same --state-dir and --other-state-dir arguments, with every other \
+                     the same arguments, with every other \
                      bind, release and client start kept off the directory until it takes its \
                      lock; where such a binding cannot be released or the file cannot be \
                      restored, escalate with this output to the owner of the host's bindings, \
@@ -1289,7 +1289,7 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
              from the approving deployment's files, whose SHA-256 and srcversion match their \
              lines, each in place of a loaded one of another srcversion, unload every other of \
              vfio, vfio_pci_core and vfio_pci, and run this release again with the same \
-             --state-dir and --other-state-dir arguments, with every other bind, release and \
+             arguments, with every other bind, release and \
              client start kept off the directory until it takes its lock; where another binding \
              cannot be released, as where its dataplane runs or its own release refuses, where \
              that hold cannot be kept, or where the modules cannot be returned to the ones that \
@@ -2559,7 +2559,7 @@ mod tests {
                 &["is ab12", "the record /run/kb/mappings holds is cd34"],
                 &[
                     "first have each other binding of this host whose release passes under the present /boot/config-6.1.0-wc released by its owner, once its dataplane has stopped; then restore that file to the configuration the binding was made under",
-                    "run this release again with the same --state-dir and --other-state-dir arguments, with every other bind, release and client start kept off the directory until it takes its lock",
+                    "run this release again with the same arguments, with every other bind, release and client start kept off the directory until it takes its lock",
                     "where such a binding cannot be released or the file cannot be restored, escalate with this output",
                     "leave the record /run/kb/mappings in place",
                 ],
@@ -2804,7 +2804,7 @@ mod tests {
                 "where the record's wc.modules line names no vfio_pci, change no module and escalate with this output to the owner of the host's bindings",
                 "otherwise first have every other binding of this host released by its owner, once its dataplane has stopped, and keep every bind and client start off this host until the modules that manifest approves stand, then load those modules from the approving deployment's files",
                 "each in place of a loaded one of another srcversion",
-                "run this release again with the same --state-dir and --other-state-dir arguments, with every other bind, release and client start kept off the directory until it takes its lock",
+                "run this release again with the same arguments, with every other bind, release and client start kept off the directory until it takes its lock",
                 "where another binding cannot be released, as where its dataplane runs or its own release refuses, where that hold cannot be kept, or where the modules cannot be returned to the ones that manifest approves, escalate",
                 "leave the record /run/kb/mappings in place",
             ],
