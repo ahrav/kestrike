@@ -1178,9 +1178,9 @@ workspace() {
   [ "$status" -eq 0 ] \
     || fail "the classify-atomics tool did not build; see classify-atomics-build.txt in the evidence"
   step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
-  # The launcher built the tools' binary at the lane's first start of it, the first query of `pins`, under no
-  # limit of the lane, so this step finds the binary built. Exit 0 says that the tool `peak-rss` is registered
-  # and started and that its child `true` ended with 0.
+  # The launcher built the tools' binary at the lane's first start of it, the check of the evidence directory at
+  # the lane's opening, under no limit of the lane, so this step finds the binary built. Exit 0 says that the tool
+  # `peak-rss` is registered and started and that its child `true` ended with 0.
   step tool deadline 1m env PEAK_RSS_RECORD=/dev/null bash scripts/tool.sh peak-rss run true
   # `check` and `clippy` link no test binary, so the build steps are the lane's first commands that compile and
   # link every test binary from an empty target directory.
