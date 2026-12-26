@@ -2718,6 +2718,61 @@ fn a_start_makes_its_seeds_in_the_run_directory_it_made() {
 }
 
 #[test]
+fn a_start_that_fails_between_its_two_looks_refuses_a_directory_that_took_its_run_s_name() {
+    use crate::step::{Outcome, Script, Step};
+    let _processes = processes();
+    let mut listings = None;
+    for failing in [None, Some(Step::List), Some(Step::Mkdir)] {
+        let case = Case::new();
+        let plan = plan(&case, 1);
+        let worker = worker(&case, "worker.sh", PASSING, COPYING);
+        let locked = claim(&plan.root).unwrap();
+        std::fs::create_dir_all(plan.root.join("runs")).unwrap();
+        let session = opened(&plan, &worker, PEN, &locked).unwrap();
+        let (run, aside) = (session.directory.clone(), case.root.join("aside"));
+        let Some(kind) = failing else {
+            let (clean, reached) = crate::store::fixture::traced(|_| {}, || session.advance(None));
+            clean.unwrap();
+            let seeds = reached.iter().rposition(|step| *step == Step::Mkdir);
+            let ahead = reached[..seeds.unwrap()].iter();
+            listings = Some(ahead.filter(|step| **step == Step::List).count());
+            continue;
+        };
+        let nth = match kind {
+            Step::List => listings.unwrap() - 2,
+            _ => 1,
+        };
+        let (onto, mut reached) = (run.clone(), 0);
+        crate::step::install(Some(Script {
+            nth: Some((kind, nth, Outcome::Errno(libc::EIO))),
+            observe: Some(Box::new(move |step| {
+                if step == kind && reached == nth {
+                    std::fs::rename(&onto, &aside).unwrap();
+                    std::fs::create_dir_all(onto.join("w0")).unwrap();
+                    std::fs::write(onto.join("w0/first-failure.claim"), "a claim\n").unwrap();
+                }
+                reached += usize::from(step == kind);
+            })),
+            ..Default::default()
+        }));
+        let held = session.advance(None);
+        crate::step::install(None);
+        assert!(matches!(&held, Err(Error::Held(_))), "{kind:?}: {held:?}");
+        assert!(run.join("w0").is_dir(), "premise: {kind:?} was reached");
+        let last = read(&plan.root).unwrap().unwrap().last.unwrap();
+        assert_eq!(
+            (last.run, last.refused),
+            (0, vec!["0".to_owned()]),
+            "{kind:?}"
+        );
+        drop(session);
+        started(&plan, &worker, PEN, &locked).unwrap();
+        assert!(!plan.root.join("findings.jsonl").exists(), "{kind:?}");
+        assert_eq!(names(&run.join("w0")), ["first-failure.claim"], "{kind:?}");
+    }
+}
+
+#[test]
 fn a_swap_whose_corpus_is_gone_keeps_its_record_and_the_next_start_keeps_the_merged_corpus() {
     let case = Case::new();
     let root = case.root.join("fuzz");

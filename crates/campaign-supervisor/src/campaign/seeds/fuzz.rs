@@ -1522,12 +1522,12 @@ impl Session<'_> {
                 .map_err(refusing)
         };
         standing()?;
-        let above = pruned(&runs, self.number).map_err(held)?;
-        if let Some(line) = unpruned(self.number, &above) {
+        let seeded = pruned(&runs, self.number).map_err(held);
+        let seeded = seeded.and_then(|above| self.made("seeds").map(|_| above));
+        standing()?;
+        if let Some(line) = unpruned(self.number, &seeded?) {
             crate::output::line(line);
         }
-        self.made("seeds")?;
-        standing()?;
         let seeds = self.directory.join("seeds");
         let mut command = archived(&self.worker.program, &self.worker.environment);
         command.arg("--seeds").arg("campaign").arg(&seeds);
