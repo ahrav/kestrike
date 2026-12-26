@@ -228,6 +228,8 @@ const LOCK_MODE: u32 = 0o600;
 
 pub(super) const LOCK_TRIES: u32 = 4;
 
+pub(super) const DIRECTORY_BYTE: libc::off_t = 1;
+
 /// `path_still_names` returns `true` when the entry at `path` has the same device and inode as `held`. It
 /// reads the entry without following a final symbolic link, so a link at `path` to the held file returns
 /// `false`. If `path` names a different inode, the holder's lock still applies to the inode of `held`.
@@ -313,6 +315,30 @@ fn locked(file: File) -> io::Result<File> {
     Ok(file)
 }
 
+/// `alone_on` places an open-file-description read lock on `byte` of `held`, which `held` keeps until its last
+/// copy closes. It returns `false` when `F_OFD_GETLK` for a write lock on that byte names a lock of another
+/// open file description.
+pub(super) fn alone_on(held: &File, byte: libc::off_t) -> io::Result<bool> {
+    let mut mark = libc::flock {
+        l_type: libc::F_RDLCK as libc::c_short,
+        l_whence: libc::SEEK_SET as libc::c_short,
+        l_start: byte,
+        l_len: 1,
+        l_pid: 0,
+    };
+    let fd = held.as_raw_fd();
+    // SAFETY: `F_OFD_SETLK` reads one `flock` record, and `mark` lives through the call.
+    if unsafe { libc::fcntl(fd, libc::F_OFD_SETLK, &raw const mark) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    mark.l_type = libc::F_WRLCK as libc::c_short;
+    // SAFETY: `F_OFD_GETLK` reads and writes one `flock` record, and `mark` is writable through the call.
+    if unsafe { libc::fcntl(fd, libc::F_OFD_GETLK, &raw mut mark) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(libc::c_int::from(mark.l_type) == libc::F_UNLCK)
+}
+
 /// ROUTE-STEP: takes the lock on `file` as [`locked`] does, but waits for it, up to `bound`, while another open file
 /// holds it. Ahead of the request it holds the entry to one name: a second name of the file can be the entry of a
 /// device lock this caller holds, and a request on that file would wait for the caller itself.
@@ -371,9 +397,9 @@ fn waited(file: File, bound: Duration) -> io::Result<File> {
 ///
 /// [`directory`](Self::directory) identifies the directory whose `bind.lock` entry this lock opened.
 ///
-/// ONE-OWNER: the lock excludes another `acquire` while the directory's `bind.lock` entry names the locked
-/// file. LOCK-NAME: `acquire` checks the entry with [`path_still_names`] after locking and locks again when
-/// the entry names another file or none. Operators must keep `bind.lock` in place and pointing to the locked
+/// ONE-STATE-OWNER: the lock excludes another `acquire` while the directory's `bind.lock` entry names the locked
+/// file. LOCK-NAME: After locking, `acquire` checks whether the entry still names the locked file.
+/// Operators must keep `bind.lock` in place and pointing to the locked
 /// file while a holder may run. If the entry disappears or names another file, the next `acquire` can lock a
 /// different file.
 ///
@@ -680,19 +706,21 @@ impl OwnerLock {
         }
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockLook");
-        let entry = directory.anchored().join(LOCK_NAME);
-        Ok(path_still_names(file, &entry)?.then_some(canonical))
+        let named = match directory.links(OsStr::new(LOCK_NAME), file) {
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => false,
+            named => named?,
+        };
+        Ok(named.then_some(canonical))
     }
 
     fn held(directory: &HeldDirectory) -> io::Result<File> {
         let held = directory.readable()?;
-        match held.try_lock() {
-            Ok(()) => Ok(held),
-            Err(fs::TryLockError::WouldBlock) => Err(io::Error::new(
+        match alone_on(&held, DIRECTORY_BYTE)? {
+            true => Ok(held),
+            false => Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 DirectoryLockRefusal,
             )),
-            Err(fs::TryLockError::Error(error)) => Err(error),
         }
     }
 
@@ -814,7 +842,8 @@ impl DirectoryLockRefusal {
 impl std::fmt::Display for DirectoryLockRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(
-            "the state directory's own lock is held through another descriptor of the directory",
+            "another open of the state directory holds the owner lock's byte of the directory: \
+             a holder lives, or two acquisitions read each other and both gave way, so try again",
         )
     }
 }

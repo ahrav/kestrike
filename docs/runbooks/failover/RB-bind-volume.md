@@ -2153,7 +2153,9 @@ What the read does not see:
     and so does a hosted client of this directory, which keeps the lock until its process exits. `bind.lock`
     stays in its place while a process that may hold it runs: nobody and no cleanup removes it, moves it aside or
     replaces it then. The tool compares the name with the file it locked only while it takes the lock, so behind
-    such a change the next bind, release or client start locks the file the name then holds, beside the holder.
+    such a change the next bind, release or client start locks the file the name then holds. Each of them takes
+    the lock of `{bind_state_dir}` itself behind the file's, so that start is then refused with the line of
+    `DirectoryLockRefusal` below, while the holder keeps the directory's lock.
     A hosted client
     of `{bind_state_dir}` is a `kestrike-client` process with `serve` or `start-fail` whose state directory or
     whose mappings' directory is `{bind_state_dir}`: a start takes the lock of its mappings' directory and,
@@ -2269,6 +2271,24 @@ What the read does not see:
     each lock back, holds none, and refused ahead of the checks of the devices and of every driver write. Do not
     remove or replace `bind.lock`, run no bind and no release, and escalate to `{escalation_owner}` with the line
     and the output of `ls -lind {bind_state_dir} {bind_state_dir}/bind.lock`, read twice.
+  - `kestrike-bind: Lock(Custom { kind: WouldBlock, error: DirectoryLockRefusal })`: the tool took the lock of
+    the file at `bind.lock` and then read another holder of the lock of `{bind_state_dir}` itself, a lock that
+    a bind, a release and a client each place on the directory behind the file's. So the holder this line meets
+    holds no lock of the file that `bind.lock` names now: the lock file was removed, moved aside or replaced
+    under it, or it is a holder at its end, which gives the file's lock back a moment ahead of the
+    directory's, or it is a second start that took another lock file at the same moment, in which case both
+    gave way. The tool gave both locks back, holds none, and refused ahead of the checks of the devices and of
+    every driver write. Run the command once more. Where the line repeats, do not remove or replace
+    `bind.lock`, and read the holder by the directory's device and inode: with `dir={bind_state_dir}`,
+    `dev=$(stat -c %d "$dir")` and `key` as the item on `Lock(Kind(WouldBlock))` takes it from `dev`,
+    `grep -lE "OFDLCK +ADVISORY +READ +-1 +$key:$(stat -c %i "$dir") 1 1" /proc/[0-9]*/fdinfo/*` prints a path
+    `/proc/<pid>/fdinfo/<fd>` for each descriptor that holds the lock, and `<pid>` is a process that holds it.
+    `/proc/locks` lists the same lock with `-1` in the place of a process, since the lock belongs to an open
+    file and to no process. Where the holder is a bind or a release, wait for its return
+    within `{bind_wait}`, then run step 2 and this step again. Every other holder is left as it is:
+    escalate to `{escalation_owner}` with the line, the output of
+    `ls -lind {bind_state_dir} {bind_state_dir}/bind.lock` and, of the process, what that item lets an
+    escalation carry.
   - `kestrike-bind: Lock(Custom { kind: PermissionDenied, error: LockOwnerRefusal { owner: <n>, directory: <m> } })`:
     the file `bind.lock` of `{bind_state_dir}` belongs to user `<n>` and the directory to user `<m>`. The tool
     takes only a lock file that its directory's owner owns, whoever runs it; it took no lock, and the refusal

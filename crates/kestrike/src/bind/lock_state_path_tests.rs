@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use super::fixture::Live;
 use super::held_directory::HeldDirectory;
-use super::lock::OwnerLock;
+use super::lock::{DIRECTORY_BYTE, OwnerLock, alone_on};
 use super::replay_control::ahead_of;
 use crate::exact_child;
 
@@ -605,7 +605,8 @@ fn a_refused_directory_lock_unlocks_the_lock_file_a_forked_copy_holds_open() {
             let ahead = ahead_of("ownerLockDirectory", move || {
                 let copy = Sleeper::forked();
                 let reader = fs::File::open(&state).ok();
-                let reader = reader.filter(|reader| reader.try_lock().is_ok());
+                let reader = reader
+                    .filter(|reader| alone_on(reader, DIRECTORY_BYTE).is_ok_and(|alone| alone));
                 *ran.borrow_mut() = (copy, reader);
             });
             let outcome = OwnerLock::acquire(&scene.state)
@@ -627,8 +628,8 @@ fn a_refused_directory_lock_unlocks_the_lock_file_a_forked_copy_holds_open() {
                     true,
                     true
                 ),
-                "(another descriptor took the directory's lock, acquire, the entry, the copy has the lock file \
-                 open after the entry's probe, the kill ended the copy)"
+                "(another descriptor took the directory's byte alone, acquire, the entry, the copy has the lock \
+                 file open after the entry's probe, the kill ended the copy)"
             );
         },
     );

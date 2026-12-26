@@ -5,8 +5,10 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use super::fixture::{Live, temp_base};
-use super::lock::{DirectoryLockRefusal, LockNameRefusal, OwnerLock, path_still_names};
+use super::fixture::{Live, temp_base, tmpfs_or_temp_dir};
+use super::lock::{
+    DIRECTORY_BYTE, DirectoryLockRefusal, LockNameRefusal, OwnerLock, alone_on, path_still_names,
+};
 use super::lock_link_tests::locked;
 use super::replay_control::{Ahead, ahead_of};
 
@@ -40,7 +42,11 @@ const REFUSED: Beside = Beside {
 };
 
 fn beside(name: &str, act: impl FnOnce(&Path, &Path)) -> Beside {
-    let dir = scratch(name);
+    beside_in(&temp_base(), name, act)
+}
+
+fn beside_in(base: &Path, name: &str, act: impl FnOnce(&Path, &Path)) -> Beside {
+    let dir = crate::scratch::own_dir(base, &format!("lock-name-{name}"), 0o700);
     let _live = Live::enter();
     let (entry, aside) = (dir.join("bind.lock"), dir.join("bind.lock.aside"));
     let holder = OwnerLock::acquire(&dir).unwrap();
@@ -65,6 +71,15 @@ fn beside(name: &str, act: impl FnOnce(&Path, &Path)) -> Beside {
 fn a_lock_file_removed_under_a_live_holder_admits_no_second_holder() {
     let seen = beside("removed", |entry, _| fs::remove_file(entry).unwrap());
     assert_eq!(seen, REFUSED);
+}
+
+#[test]
+fn a_lock_file_removed_under_a_live_holder_admits_no_second_holder_on_the_tmpfs_base_of_the_host() {
+    let base = tmpfs_or_temp_dir();
+    let seen = beside_in(&base, "removed-tmpfs", |entry, _| {
+        fs::remove_file(entry).unwrap();
+    });
+    assert_eq!(seen, REFUSED, "under {}", base.display());
 }
 
 #[test]
@@ -108,7 +123,7 @@ fn a_directory_lock_held_through_another_descriptor_refuses_the_acquisition_with
     let dir = scratch("directory");
     let _live = Live::enter();
     let reader = File::open(&dir).unwrap();
-    reader.try_lock().unwrap();
+    let alone = alone_on(&reader, DIRECTORY_BYTE).ok();
     let refused = OwnerLock::acquire(&dir).map(drop);
     let named = refused.as_ref().err().and_then(DirectoryLockRefusal::of);
     let refused = kind(refused);
@@ -117,6 +132,11 @@ fn a_directory_lock_held_through_another_descriptor_refuses_the_acquisition_with
     drop(reader);
     let later = kind(OwnerLock::acquire(&dir));
     let _ = fs::remove_dir_all(&dir);
+    assert_eq!(
+        alone,
+        Some(true),
+        "premise: the reader holds the byte alone"
+    );
     assert_eq!(
         (refused, named, made, file_locked, later),
         (
@@ -193,6 +213,59 @@ fn a_lock_entry_replaced_behind_its_lock_is_locked_again_under_its_name() {
             "{phase}"
         );
     }
+}
+
+#[test]
+fn a_flock_of_the_directory_and_the_owner_lock_refuse_each_other_in_neither_order() {
+    let dir = scratch("flock");
+    let _live = Live::enter();
+    let first = File::open(&dir).unwrap();
+    let flocked = first.try_lock().is_ok();
+    let under = kind(OwnerLock::acquire(&dir));
+    drop(first);
+    let holder = OwnerLock::acquire(&dir).unwrap();
+    let second = File::open(&dir).unwrap();
+    let beside = second.try_lock().is_ok();
+    let byte = alone_on(&File::open(&dir).unwrap(), DIRECTORY_BYTE).ok();
+    let control = kind(OwnerLock::acquire(&dir));
+    drop((holder, second));
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(
+        (flocked, under, beside, byte, control),
+        (
+            true,
+            Ok(()),
+            true,
+            Some(false),
+            Err(io::ErrorKind::WouldBlock)
+        ),
+        "(a flock of the directory was taken, an acquire under it, a flock of the directory under a held \
+         owner lock, another descriptor is alone on the owner lock's byte under that holder, a second \
+         acquire beside the holder)"
+    );
+}
+
+#[test]
+fn a_lock_of_byte_0_stands_beside_the_owner_lock_s_byte() {
+    let dir = scratch("byte-0");
+    let _live = Live::enter();
+    let cycle = File::open(&dir).unwrap();
+    let first = alone_on(&cycle, 0).ok();
+    let holder = OwnerLock::acquire(&dir);
+    let taken = holder.as_ref().map(|_| ()).map_err(|error| error.kind());
+    let busy = alone_on(&File::open(&dir).unwrap(), 0).ok();
+    drop(cycle);
+    let free = alone_on(&File::open(&dir).unwrap(), 0).ok();
+    let own = alone_on(&File::open(&dir).unwrap(), DIRECTORY_BYTE).ok();
+    drop(holder);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(
+        (first, taken, busy, free, own),
+        (Some(true), Ok(()), Some(false), Some(true), Some(false)),
+        "(a descriptor is alone on byte 0, an acquire under its holder, a second descriptor is alone on \
+         byte 0 beside that holder, a descriptor is alone on byte 0 under the owner lock alone, a \
+         descriptor is alone on the owner lock's byte under the owner lock)"
+    );
 }
 
 #[test]
