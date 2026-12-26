@@ -484,6 +484,8 @@ pub(crate) use authority::{
 pub(crate) use authority::{authority_directory, private_read};
 #[cfg(test)]
 pub(crate) use behind_open::STAND_IN_READ;
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use binder::private_canonical_outside_proc;
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, PathFault, RELEASE_SCOPE,
     Released, StateDirFault, StateDirRefusal, VfioPosture, mappings_path, prepare_state_dir,
@@ -491,7 +493,7 @@ pub use binder::{
 };
 #[cfg(test)]
 pub(crate) use binder::{OPENED, STAND_IN_TYPE};
-pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
+pub(crate) use binder::{Trusted, VFIO};
 pub use block_device::Part;
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
 pub(crate) use eni::ENA_PCI;
@@ -518,10 +520,10 @@ pub(crate) use identity::{
 };
 pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
-pub(crate) use lock::{
-    DEVICE_LOCKS, LOCK_NAME, OtherDirectory, OwnerLockShare, open_directory, overflow_uid,
+pub use lock::{
+    DEVICE_LOCKS, DeviceLock, LOCK_NAME, LockOwnerRefusal, OverflowUserRefusal, OwnerLock,
 };
-pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
+pub(crate) use lock::{OtherDirectory, OwnerLockShare, open_directory, overflow_uid};
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use mappings::DISPLACED_SUFFIX;
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
@@ -541,4 +543,7 @@ pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};
 pub(crate) use tool::{Word, raw};
-pub use wc::{KernelFault, ManifestStep, ModuleLine, VFIO_MODULES, WcError, WcManifest, WcModule};
+pub use wc::{
+    KernelFault, MANIFEST_BYTES, ManifestStep, ModuleLine, VFIO_MODULES, WcError, WcManifest,
+    WcModule,
+};

@@ -1126,7 +1126,10 @@ fn the_inotify_premise_names_the_error_of_an_instance_limit_it_cannot_read() {
 const OWN: &str = "the case's own panic; ";
 
 fn fixture_dropped_in_a_panic(stderr: &impl AsRawFd, text: &str) -> (PathBuf, Box<dyn Any + Send>) {
-    let [fixture, quiet] = [(); 2].map(|()| super::fixture::Fixture::new(512));
+    let [mut fixture, mut quiet] = [(); 2].map(|()| super::fixture::Fixture::new(512));
+    fixture.host.unwatched = false;
+    quiet.host.unwatched = false;
+    let stand_in = super::fixture::Fixture::new(512);
     let root = fixture.root.clone();
     super::tool_tests::refuse(libc::SYS_inotify_init1, libc::EMFILE);
     // SAFETY: each call takes descriptors this process holds.
@@ -1137,7 +1140,7 @@ fn fixture_dropped_in_a_panic(stderr: &impl AsRawFd, text: &str) -> (PathBuf, Bo
     };
     drop(quiet);
     let caught = std::panic::catch_unwind(AssertUnwindSafe(move || {
-        let _fixture = fixture;
+        let _fixtures = (stand_in, fixture);
         panic!("{text}")
     }));
     // SAFETY: `saved` is open.
