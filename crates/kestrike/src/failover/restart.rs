@@ -113,8 +113,11 @@
 //!   and, where it passes step 1 and the local record's step, a checkpoint the layout cannot hold and a page cap
 //!   below the empty page at step 2, each ahead of its device and its bump and on each such rerun, as
 //!   [`Check::Reach`], [`Check::PastLimit`], [`Check::SuffixOnly`], [`Check::Named`] and [`Check::Coverage`]
-//!   state. The hold lasts for the run that makes it: a rerun reads the record it finds as its first, so over a
-//!   record whose page count alone was lowered it completes at that count. The sequence drops the record that the
+//!   state. The hold lasts for the run that makes it: a rerun reads the record it finds as its first, and no check
+//!   of that read holds a lowered page count, or a suffix of the refused run's session, to an earlier record.
+//!   Over such a record the rerun passes its two record steps and runs on: it bumps, and where its device steps
+//!   and its fencing of the pages the record now counts pass, it completes over that record. The sequence drops the
+//!   record that the
 //!   arm's shard read ahead of its preempt returns and checks that read's tenure and active volume alone. The
 //!   self preempt completes on the record its own bump committed, which differs in `E` alone from the step-1
 //!   record that step 2 judged.
@@ -167,9 +170,10 @@
 //!   A Report #2
 //!   refusal of the self preempt ends at the rerun, whose Report #1 takes the lineage arm while the record names this
 //!   host owner. A [`Check::Lineage`] refusal after the arm's bump consumed one `E`, and its rerun takes the arm
-//!   again at the next `E` while the recorded holder still holds; the arm's refusals of its last shard read
-//!   (LAST-READ-JUDGED) that recur do so at the rerun's step 1 or step 2 instead, ahead of its bump, and take no
-//!   further `E`. A
+//!   again at the next `E` while the recorded holder still holds. A refusal of the arm's last shard read
+//!   (LAST-READ-JUDGED) follows its preempt and a Report #2 that showed the own pair holding: where it recurs, it
+//!   does so at the rerun's step 1 or step 2, ahead of its bump, and takes no further `E`, and a rerun that passes
+//!   both steps bumps to the next `E` and takes the self preempt while the own pair holds. A
 //!   [`Lineage::Full`] refusal consumed none and recurs on every rerun while
 //!   the table stays full: the ended-attach pair drop and reclaim need a serving owner past its fencing boundary, so
 //!   no automatic step of this tree ends it; it ends when an operator removes a registration or another host takes

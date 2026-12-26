@@ -155,7 +155,10 @@
 //!   cannot hold and a page cap below the empty page at its step 2, each ahead of its device and its bump, as
 //!   `restart::Check` states for each: a restart refused there issues no device command either, and one that
 //!   passes both steps issues its own. The hold lasts for the run that makes it: a restart reads the record it
-//!   finds as its first, so over a record whose page count alone was lowered it completes at that count. The
+//!   finds as its first, and no check of that read holds a lowered page count, or a suffix of the refused
+//!   takeover's session, to an earlier record. Over such a record the restart passes its two record steps and
+//!   runs on: it bumps, and where its device steps and its fencing of the pages the record now counts pass, it
+//!   completes over that record. The
 //!   sequence drops the record that the shard read ahead of the preempt returns and checks that read's tenure and
 //!   active volume alone.
 //! - STANDBY-WRITERS: the reconciler's shard creation refuses a record naming a standby, and
