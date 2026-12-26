@@ -310,7 +310,7 @@ fn settled(
         };
         let unstarted = match &ended {
             Ok(completion) => completion.outcome() == Outcome::OwnerUnavailable,
-            Err(cause) => *cause == Refusal::Busy,
+            Err(cause) => *cause == crate::net::driver::Refusal::Busy,
         };
         let again_us = u64::try_from(AGAIN.as_micros()).unwrap_or(u64::MAX);
         if !unstarted || handle.now_us().saturating_add(again_us) >= deadline_us {
