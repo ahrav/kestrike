@@ -26,7 +26,14 @@
 //!   positive canonical `ver`, a base64 `val` of at most `ITEM_LIMIT` bytes
 //!   and a 16-byte `wid`. An
 //!   `ok` read records the item's `ver` and `wid`, neither for an absent
-//!   item. For a write, HTTP 200 with an empty JSON object signals success.
+//!   item. A write that asks for `ALL_OLD` is `ok` when the object is empty,
+//!   or when the object's only member among `Table`, `Item` and
+//!   `Attributes` is `Attributes`, which contains a stored item for the
+//!   line's key whose `ver` is below `u64::MAX`. Its line records as
+//!   `reported` the version `Table` takes from the reply: that `ver + 1`,
+//!   or 1 for the empty object. A write that asks for its `TOTAL` capacity
+//!   is `ok` when the object's one member is `ConsumedCapacity` with the
+//!   request's `TableName`.
 //! - A line reaches its file when its send returns, or when the journal
 //!   drops, as `unknown` with the code `PENDING` and `complete` stamped at
 //!   the drop. A process killed between the two loses the pending line. A
@@ -340,29 +347,47 @@ enum Accepted {
     Absent,
     /// A read's item: its `ver` and hex `wid`.
     Item(u64, String),
-    Committed,
+    /// A write's committed version as `Table` takes it from the reply.
+    Committed(u64),
+    /// A `TOTAL` capacity reply that names the request's table at
+    /// `ConsumedCapacity.TableName`.
+    Charged,
 }
 
 /// How `Table` reads the HTTP 200 object `body` for `line`: `None` when it
-/// refuses the reply.
-fn accepted(line: &Line, body: &Line) -> Option<Accepted> {
-    if line["op"] != "read" {
-        return body.is_empty().then_some(Accepted::Committed);
+/// refuses the reply. `capacity` holds the request's `TableName` when
+/// `ReturnConsumedCapacity` is `TOTAL`.
+fn accepted(line: &Line, capacity: Option<&Value>, body: &Line) -> Option<Accepted> {
+    if let Some(name) = capacity {
+        let named = body.len() == 1
+            && (body.get("ConsumedCapacity")).is_some_and(|used| used["TableName"] == *name);
+        return (name.is_string() && named).then_some(Accepted::Charged);
     }
-    if ["Table", "Attributes"]
+    let read = line["op"] == "read";
+    let member = if read { "Item" } else { "Attributes" };
+    if ["Table", "Item", "Attributes"]
         .iter()
-        .any(|other| body.contains_key(*other))
+        .any(|other| *other != member && body.contains_key(*other))
     {
         return None;
     }
-    let Some(item) = body.get("Item") else {
-        return body.is_empty().then_some(Accepted::Absent);
+    let Some(item) = body.get(member) else {
+        let absent = if read {
+            Accepted::Absent
+        } else {
+            Accepted::Committed(1)
+        };
+        return body.is_empty().then_some(absent);
     };
     let (ver, wid) = stored(item, &line["key"])?;
-    Some(Accepted::Item(ver, wid))
+    if read {
+        Some(Accepted::Item(ver, wid))
+    } else {
+        ver.checked_add(1).map(Accepted::Committed)
+    }
 }
 
-fn complete(line: &mut Line, result: &Result<Reply, Lost>, done: u64) {
+fn complete(line: &mut Line, capacity: Option<&Value>, result: &Result<Reply, Lost>, done: u64) {
     line.insert("complete".into(), json!(done));
     let reply = match result {
         Ok(reply) => reply,
@@ -377,14 +402,17 @@ fn complete(line: &mut Line, result: &Result<Reply, Lost>, done: u64) {
         return;
     };
     match (reply.status, body.get("__type")) {
-        (200, None) => match accepted(line, &body) {
+        (200, None) => match accepted(line, capacity, &body) {
             Some(accepted) => {
                 line.insert("outcome".into(), json!("ok"));
                 match accepted {
-                    Accepted::Absent | Accepted::Committed => {}
+                    Accepted::Absent | Accepted::Charged => {}
                     Accepted::Item(ver, wid) => {
                         line.insert("ver".into(), json!(ver));
                         line.insert("wid".into(), json!(wid));
+                    }
+                    Accepted::Committed(ver) => {
+                        line.insert("reported".into(), json!(ver));
                     }
                 }
             }
@@ -435,6 +463,7 @@ impl<W: Wire> Wire for Recorder<W> {
         let Some(mut line) = intent(action(request), &body) else {
             return self.inner.send(request, deadline);
         };
+        let capacity = (body["ReturnConsumedCapacity"] == "TOTAL").then(|| &body["TableName"]);
         line.insert("scenario".into(), json!(self.scenario));
         line.insert("client".into(), json!(self.client));
         line.insert("outcome".into(), json!("unknown"));
@@ -470,7 +499,7 @@ impl<W: Wire> Wire for Recorder<W> {
         let done = now();
         let (scenario, text) = {
             let mut lines = self.journal.0.lines.lock().unwrap();
-            complete(&mut lines.lines[at], &result, done);
+            complete(&mut lines.lines[at], capacity, &result, done);
             lines.take(at)
         };
         // The file write holds only the file lock, so a slow write delays
@@ -1898,21 +1927,26 @@ fn the_recorder_reads_its_fields_from_the_request_and_reply_bytes() {
             }),
             json!(["unknown", "lost Exchange TimedOut"]),
         ),
-        (&write, reply(200, "{}"), json!(["ok", ""])),
+        (&write, reply(200, "{}"), json!(["ok", "", 1])),
         (
             &write,
             reply(200, &found("Attributes", json!({ "ver": { "N": "7" } }))),
-            refused.clone(),
+            json!(["ok", "", 8]),
         ),
         (
             &write,
             reply(200, &found("Attributes", json!({ "ver": { "N": "9" } }))),
-            refused.clone(),
+            json!(["ok", "", 10]),
+        ),
+        (
+            &write,
+            reply(200, &found("Attributes", json!({ "ver": { "N": "8" } }))),
+            json!(["ok", "", 9]),
         ),
         (
             &write,
             reply(200, &found("Attributes", json!({ "ver": { "N": "6" } }))),
-            refused.clone(),
+            json!(["ok", "", 7]),
         ),
         (&write, reply(200, r#"{"Other":1}"#), refused.clone()),
         (
@@ -2001,18 +2035,77 @@ fn the_recorder_reads_its_fields_from_the_request_and_reply_bytes() {
     ];
     for (base, result, expected) in cases {
         let mut line = pending(base);
-        complete(&mut line, &result, 42);
+        complete(&mut line, None, &result, 42);
         let mut found = vec![line["outcome"].clone(), line["code"].clone()];
         if line.contains_key("ver") {
             found.extend([line["ver"].clone(), line["wid"].clone()]);
         }
-        assert_eq!(line.get("reported"), None, "{result:?}");
+        if let Some(reported) = line.get("reported") {
+            found.push(reported.clone());
+        }
         assert_eq!(Value::Array(found), expected, "{result:?}");
         assert_eq!(line["complete"], 42);
         if base["op"] == "cas" {
             assert_eq!(line["wid"], wid, "a write keeps its request's write ID");
         }
     }
+    let name = json!("kestrike-store");
+    let charged = |used: Value| reply(200, &json!({ "ConsumedCapacity": used }).to_string());
+    let beside = json!({
+        "ConsumedCapacity": { "TableName": name, "CapacityUnits": 1.0 },
+        "Attributes": item(json!({ "ver": { "N": "7" } })),
+    });
+    let of_a_call = [
+        (
+            charged(json!({ "TableName": name, "CapacityUnits": 1.0 })),
+            json!(["ok", ""]),
+        ),
+        (
+            charged(json!({ "TableName": name, "CapacityUnits": 41.0 })),
+            json!(["ok", ""]),
+        ),
+        (reply(200, "{}"), refused.clone()),
+        (
+            reply(200, &found("Attributes", json!({ "ver": { "N": "7" } }))),
+            refused.clone(),
+        ),
+        (charged(json!({})), refused.clone()),
+        (charged(json!({ "CapacityUnits": 1.0 })), refused.clone()),
+        (
+            charged(json!({ "TableName": "kestrike-stor", "CapacityUnits": 1.0 })),
+            refused.clone(),
+        ),
+        (
+            charged(json!({ "TableName": [name], "CapacityUnits": 1.0 })),
+            refused.clone(),
+        ),
+        (reply(200, &beside.to_string()), refused.clone()),
+        (
+            reply(
+                201,
+                r#"{"ConsumedCapacity":{"TableName":"kestrike-store"}}"#,
+            ),
+            json!(["unknown", "HTTP 201"]),
+        ),
+        (
+            reply(400, &coded(CONDITION_FAILED)),
+            json!(["fail", CONDITION_FAILED]),
+        ),
+    ];
+    for (result, expected) in of_a_call {
+        let mut line = pending(&write);
+        complete(&mut line, Some(&name), &result, 42);
+        assert_eq!(line.get("reported"), None, "{result:?}");
+        assert_eq!(
+            json!([line["outcome"], line["code"]]),
+            expected,
+            "{result:?}"
+        );
+    }
+    let mut line = pending(&write);
+    let unnamed = charged(json!({ "TableName": null, "CapacityUnits": 1.0 }));
+    complete(&mut line, Some(&Value::Null), &unnamed, 42);
+    assert_eq!(line["outcome"], "unknown", "a request that names no table");
     let lost = [
         (
             LostAt::Connect,
@@ -2058,7 +2151,7 @@ fn the_recorder_reads_its_fields_from_the_request_and_reply_bytes() {
                 step: None,
                 kind,
             };
-            complete(&mut line, &Err(lost), 42);
+            complete(&mut line, None, &Err(lost), 42);
             assert_eq!(
                 (&line["outcome"], &line["code"]),
                 (&json!("unknown"), &json!(code)),
@@ -2181,12 +2274,65 @@ fn the_journal_outcome_is_ok_exactly_when_the_table_accepts_the_reply() {
                 "{status} {body}: {got:?}"
             );
             accepted.insert(("write", got.is_ok()));
-            if got.is_ok() {
-                assert_eq!((status, body.as_str()), (200, "{}"));
+            if let Ok(version) = got {
+                assert_eq!(line["reported"], json!(version.get()), "{body}");
             }
         }
     }
     assert_eq!(accepted.len(), 4, "accepted and refused reads and writes");
+    let expect = 7;
+    let write = Write::Exact {
+        expect: Version::new(expect).unwrap(),
+        value: Vec::new(),
+    };
+    for old in [1, expect - 1, expect, expect + 1, expect + 2] {
+        fake.plant(Plant::Reply {
+            apply: false,
+            status: 200,
+            body: json!({ "Attributes": with("ver", json!({ "N": old.to_string() })) }).to_string(),
+        });
+        let before = bench.journal.len();
+        let got = table.write(&key, &write).map(Version::get);
+        assert_eq!(got, Ok(old + 1));
+        let line = bench.journal.line(before).unwrap();
+        assert_eq!(
+            (&line["outcome"], &line["reported"], &line["expect"]),
+            (&json!("ok"), &json!(old + 1), &json!(expect)),
+            "an old item at version {old}"
+        );
+    }
+    let capacity = |name: &str| {
+        json!({ "ConsumedCapacity": { "TableName": name, "CapacityUnits": 1.0 } }).to_string()
+    };
+    let mut of_a_call = replies("Attributes");
+    of_a_call.extend([200, 201].map(|status| (status, capacity(NAME))));
+    of_a_call.push((200, capacity("kestrike-stor")));
+    let mut charged = BTreeSet::new();
+    for (status, body) in of_a_call {
+        fake.plant(Plant::Reply {
+            apply: false,
+            status,
+            body: body.clone(),
+        });
+        let before = bench.journal.len();
+        let got = table.write_all(&[(key.clone(), &write)]).pop().unwrap();
+        let line = bench.journal.line(before).unwrap();
+        assert_eq!(
+            line["outcome"] == "ok",
+            got.is_ok(),
+            "{status} {body}: {got:?}"
+        );
+        assert_eq!(line.get("reported"), None, "{status} {body}");
+        if got.is_ok() {
+            assert_eq!(got, Ok(Version::new(expect + 1).unwrap()), "{body}");
+            charged.insert((status, body));
+        }
+    }
+    assert_eq!(
+        charged,
+        BTreeSet::from([(200, capacity(NAME))]),
+        "the one reply a write of a call commits on"
+    );
     drop((table, bench));
     std::fs::remove_dir_all(&dir).unwrap();
 }

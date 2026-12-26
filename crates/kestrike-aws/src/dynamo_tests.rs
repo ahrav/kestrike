@@ -570,115 +570,8 @@ fn an_exact_write_conditions_on_its_version_and_commits_the_next() {
         json!({ ":expect": { "N": "4" } })
     );
     assert_eq!(body["Item"]["ver"], json!({ "N": "5" }));
+    assert_eq!(body["ReturnValues"], "ALL_OLD");
     assert_eq!(fake.item("shard#7").unwrap()["ver"], json!({ "N": "5" }));
-}
-
-#[test]
-fn a_write_request_holds_its_table_its_item_and_its_condition_alone() {
-    let create = BTreeSet::from(["ConditionExpression", "Item", "TableName"]);
-    let mut exact = create.clone();
-    exact.insert("ExpressionAttributeValues");
-    let fake = FakeTable::new();
-    fake.seed("page#7#1", 4, b"old", [9; 16]);
-    let mut table = opened(&fake);
-    let first = Write::Create(b"new".to_vec());
-    let replace = |expect: u64| Write::Exact {
-        expect: Version::new(expect).unwrap(),
-        value: b"new".to_vec(),
-    };
-    assert_eq!(table.write("page#7#0", &first), Ok(Version::FIRST));
-    assert_eq!(
-        table.write("page#7#1", &replace(4)),
-        Ok(Version::new(5).unwrap())
-    );
-    let second = replace(5);
-    let both = [
-        ("page#7#2".to_owned(), &first),
-        ("page#7#1".to_owned(), &second),
-    ];
-    assert_eq!(
-        table.write_all(&both),
-        [Ok(Version::FIRST), Ok(Version::new(6).unwrap())]
-    );
-    let requests = fake.requests();
-    let sent: Vec<BTreeSet<&str>> = requests
-        .iter()
-        .filter(|(action, _)| action == "PutItem")
-        .map(|(_, body)| {
-            let members = body.as_object().unwrap();
-            members.keys().map(String::as_str).collect()
-        })
-        .collect();
-    assert_eq!(sent, [create.clone(), exact.clone(), create, exact]);
-}
-
-struct Sized(FakeTable, Arc<Mutex<Vec<usize>>>);
-
-impl Wire for Sized {
-    fn send(&self, request: &Request<'_>, deadline: Instant) -> Result<Reply, Lost> {
-        let reply = self.0.send(request, deadline)?;
-        self.1.lock().unwrap().push(reply.body.len());
-        Ok(reply)
-    }
-}
-
-#[test]
-fn the_reply_to_a_write_holds_no_value_it_replaces() {
-    let fake = FakeTable::new();
-    let keys = ["page#7#0", "page#7#1"];
-    for key in keys {
-        fake.seed(key, 1, &[7; 102_400], [9; 16]);
-    }
-    let sizes = Arc::new(Mutex::new(Vec::new()));
-    let wire = Sized(fake.clone(), Arc::clone(&sizes));
-    let mut table = Table::open(store_client(wire, "fake", DEADLINE), NAME).unwrap();
-    sizes.lock().unwrap().clear();
-    let replace = |expect: u64| Write::Exact {
-        expect: Version::new(expect).unwrap(),
-        value: vec![8; 102_400],
-    };
-    assert_eq!(
-        table.write(keys[0], &replace(1)),
-        Ok(Version::new(2).unwrap())
-    );
-    let (second, first) = (replace(2), replace(1));
-    let both = [(keys[0].to_owned(), &second), (keys[1].to_owned(), &first)];
-    assert_eq!(
-        table.write_all(&both),
-        [Ok(Version::new(3).unwrap()), Ok(Version::new(2).unwrap())]
-    );
-    let sizes = sizes.lock().unwrap();
-    assert_eq!(sizes.len(), 3, "one reply for each write");
-    assert!(
-        sizes.iter().all(|size| *size <= 1024),
-        "reply bodies of {sizes:?} bytes"
-    );
-}
-
-#[test]
-fn a_committed_write_returns_the_version_after_its_condition_s_in_both_call_forms() {
-    let replay = Replay::new(200, "{}");
-    let create = Write::Create(Vec::new());
-    let exact = [4, 1, 41, u64::MAX - 1].map(|expect| Write::Exact {
-        expect: Version::new(expect).unwrap(),
-        value: Vec::new(),
-    });
-    let next = [5, 2, 42, u64::MAX, 1].map(|version| Ok(Version::new(version).unwrap()));
-    let writes: Vec<&Write> = exact.iter().chain([&create]).collect();
-    for (write, next) in writes.iter().zip(&next) {
-        assert_eq!(
-            &table_at(&replay, "fake", DEADLINE).write("shard#7", write),
-            next,
-            "{write:?}"
-        );
-    }
-    let named: Vec<(String, &Write)> = writes
-        .iter()
-        .enumerate()
-        .map(|(at, write)| (format!("page#7#{at}"), *write))
-        .collect();
-    assert_eq!(table_at(&replay, "fake", DEADLINE).write_all(&named), next);
-    assert_eq!(replay.sent(), 10, "one request for each write");
 }
 
 #[test]
@@ -771,7 +664,6 @@ fn unknown_outcomes_adopt_nothing() {
         body: body.to_owned(),
     };
     let get_shaped = json!({ "Item": image("ver", &json!({ "N": "1" })) }).to_string();
-    let replaced = json!({ "Attributes": image("ver", &json!({ "N": "1" })) }).to_string();
     for (plant, commits) in [
         (Plant::Lose { apply: true }, true),
         (Plant::Lose { apply: false }, false),
@@ -779,8 +671,6 @@ fn unknown_outcomes_adopt_nothing() {
         (coded(false, 500, internal), false),
         (coded(true, 500, &refused), true),
         (coded(false, 200, &get_shaped), false),
-        (coded(true, 200, &replaced), true),
-        (coded(false, 200, &replaced), false),
     ] {
         let fake = seeded();
         let log = Log::default();
@@ -878,26 +768,72 @@ fn contract_arms_adopt_only_acknowledged_values() {
 }
 
 #[test]
-fn a_create_answered_with_an_item_reads_unknown_and_keeps_the_client_admitted() {
+fn a_misreported_old_version_regresses_and_withdraws_the_client() {
     let key = Key::Shard(shard());
-    let fake = FakeTable::new();
-    let mut creator = over(&fake);
-    fake.plant(Plant::Reply {
+    let misreport = |ver: u64| Plant::Reply {
         apply: true,
         status: 200,
-        body: json!({ "Attributes": image("ver", &json!({ "N": "1" })) }).to_string(),
-    });
+        body: json!({ "Attributes": {
+            "pk": { "S": "shard#7" },
+            "ver": { "N": ver.to_string() },
+            "val": { "B": "" },
+            "wid": { "B": "AAAAAAAAAAAAAAAAAAAAAA==" },
+        }})
+        .to_string(),
+    };
+    let fake = FakeTable::new();
+    let mut creator = over(&fake);
+    fake.plant(misreport(1));
     assert_eq!(
         creator.create(key, record()).map(drop),
-        Err(StoreError::Unknown)
+        Err(StoreError::Regression(Regression::Value(key)))
     );
     assert_eq!(
         fake.item("shard#7").unwrap()["ver"],
         json!({ "N": "1" }),
         "the create committed"
     );
-    let read = creator.read::<ShardRecord>(key).unwrap();
-    assert_eq!(read.version(), Version::FIRST, "the next read shows it");
+    assert_eq!(
+        creator.read::<ShardRecord>(key).map(drop),
+        Err(StoreError::Withdrawn)
+    );
+
+    let no_old_item = Plant::Reply {
+        apply: true,
+        status: 200,
+        body: "{}".into(),
+    };
+    for (name, offset) in [
+        ("ahead", Some(5)),
+        ("behind", Some(-1)),
+        ("no old item", None),
+    ] {
+        let fake = seeded();
+        let mut owner = over(&fake);
+        let current = owner.read::<ShardRecord>(key).unwrap();
+        owner.bump(&current).unwrap();
+        let read = owner.read::<ShardRecord>(key).unwrap();
+        let mut writer = over(&fake);
+        fake.plant(match offset {
+            Some(offset) => misreport(read.version().get().checked_add_signed(offset).unwrap()),
+            None => no_old_item.clone(),
+        });
+        assert_eq!(
+            writer.replace(&read, *read.value()).map(drop),
+            Err(StoreError::Regression(Regression::Value(key))),
+            "{name}"
+        );
+        assert_eq!(
+            fake.item("shard#7").unwrap()["ver"],
+            json!({ "N": "3" }),
+            "{name}: the replacement committed"
+        );
+        assert_eq!(
+            writer.read::<ShardRecord>(key).map(drop),
+            Err(StoreError::Withdrawn),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -1248,6 +1184,10 @@ fn each_transcribed_exchange_builds_its_request_and_maps_its_reply() {
                 Dynamo(table).write(&key, &exact),
                 Outcome::Committed(Version::new(5).unwrap())
             ),
+            "put-item-of-a-call" => assert_eq!(
+                Dynamo(table).write_all(&[(key, exact.clone())]),
+                [Outcome::Committed(Version::new(5).unwrap())]
+            ),
             "conditional-check-failed" => assert_eq!(
                 Dynamo(table).write(&key, &exact),
                 Outcome::NotCommitted(Refusal::Condition)
@@ -1327,6 +1267,7 @@ fn each_transcribed_exchange_builds_its_request_and_maps_its_reply() {
             "provisioned-throughput-exceeded",
             "put-item-create",
             "put-item-exact",
+            "put-item-of-a-call",
             "throttling",
             "validation-item-size",
         ])
@@ -1360,7 +1301,8 @@ fn the_fake_table_answers_each_transcribed_request_it_models() {
         let fake = FakeTable::new();
         match name {
             "get-item" => fake.seed("shard#7", 3, b"record", wid(&response["Item"])),
-            "put-item-exact" => fake.seed("shard#7", 4, b"record", [9; 16]),
+            "put-item-exact" => fake.seed("shard#7", 4, b"record", wid(&response["Attributes"])),
+            "put-item-of-a-call" => fake.seed("shard#7", 4, b"record", [9; 16]),
             "conditional-check-failed" => fake.seed("shard#7", 5, b"record", [0; 16]),
             "validation-item-size" => fake.set_limit(8),
             _ => {}
@@ -1399,6 +1341,7 @@ fn the_fake_table_answers_each_transcribed_request_it_models() {
             "get-item-absent",
             "put-item-create",
             "put-item-exact",
+            "put-item-of-a-call",
             "validation-item-size",
         ])
     );
@@ -1597,16 +1540,6 @@ fn only_a_wholly_parsed_success_commits_and_every_other_reply_is_a_transport_fau
         ),
         (400, json!({ "__type": "x".repeat(257) }).to_string()),
         (500, format!(r#"{{"__type":"{CONDITION_FAILED}"}}"#)),
-        (200, old("ver", json!({ "N": "4" }))),
-        (200, old("ver", json!({ "N": "9" }))),
-        (200, old("ver", json!({ "N": "3" }))),
-        (200, old("ver", json!({ "N": "1" }))),
-        (200, old("ver", json!({ "N": (u64::MAX - 1).to_string() }))),
-        (
-            200,
-            json!({ "Attributes": image("ver", &json!({ "N": "4" })), "ConsumedCapacity": {} })
-                .to_string(),
-        ),
     ];
     let writes = writes.into_iter().chain(
         malformed
@@ -1619,19 +1552,32 @@ fn only_a_wholly_parsed_success_commits_and_every_other_reply_is_a_transport_fau
             .map(|body| (200, body.to_string())),
     );
     for (status, body) in writes {
-        for write in [&exact, &Write::Create(Vec::new())] {
-            let replay = Replay::new(status, &body);
-            assert_eq!(
-                table_at(&replay, "fake", DEADLINE).write("shard#7", write),
-                Err(Fault::Transport),
-                "{status} {body} {write:?}"
-            );
-            assert_eq!(replay.sent(), 1, "{status} {body}: one request");
-        }
+        let replay = Replay::new(status, &body);
+        assert_eq!(
+            table_at(&replay, "fake", DEADLINE).write("shard#7", &exact),
+            Err(Fault::Transport),
+            "{status} {body}"
+        );
+        assert_eq!(replay.sent(), 1, "{status} {body}: one request");
     }
     for (status, body, expected) in [
-        (200, "{}".to_owned(), Ok(5)),
-        (200, "{} ".to_owned(), Ok(5)),
+        (200, old("ver", json!({ "N": "4" })), Ok(5)),
+        (200, old("ver", json!({ "N": "9" })), Ok(10)),
+        (200, old("ver", json!({ "N": "5" })), Ok(6)),
+        (200, old("ver", json!({ "N": "3" })), Ok(4)),
+        (200, old("ver", json!({ "N": "1" })), Ok(2)),
+        (
+            200,
+            old("ver", json!({ "N": (u64::MAX - 1).to_string() })),
+            Ok(u64::MAX),
+        ),
+        (200, "{} ".to_owned(), Ok(1)),
+        (
+            200,
+            json!({ "Attributes": image("ver", &json!({ "N": "4" })), "ConsumedCapacity": {} })
+                .to_string(),
+            Ok(5),
+        ),
         (
             400,
             format!(r#"{{"__type":"{CONDITION_FAILED}"}} "#),
@@ -2224,6 +2170,367 @@ fn a_batch_pairs_each_outcome_with_its_own_write() {
     let keys: Vec<&str> = commits.iter().map(|commit| commit.key.as_str()).collect();
     assert_eq!(keys, ["page#7#0", "page#7#1"]);
     assert_ne!(commits[0].wid, commits[1].wid);
+}
+
+const CHARGED: &str = r#"{"ConsumedCapacity":{"TableName":"kestrike-store","CapacityUnits":1.0}}"#;
+
+#[test]
+fn a_write_asks_for_the_old_item_and_a_write_of_a_call_for_its_capacity() {
+    let fake = FakeTable::new();
+    fake.seed("page#7#1", 4, b"old", [9; 16]);
+    let mut table = opened(&fake);
+    let first = Write::Create(b"new".to_vec());
+    let replace = |expect: u64| Write::Exact {
+        expect: Version::new(expect).unwrap(),
+        value: b"new".to_vec(),
+    };
+    assert_eq!(table.write("page#7#0", &first), Ok(Version::FIRST));
+    assert_eq!(
+        table.write("page#7#1", &replace(4)),
+        Ok(Version::new(5).unwrap())
+    );
+    let second = replace(5);
+    let both = [
+        ("page#7#2".to_owned(), &first),
+        ("page#7#1".to_owned(), &second),
+    ];
+    assert_eq!(
+        table.write_all(&both),
+        [Ok(Version::FIRST), Ok(Version::new(6).unwrap())]
+    );
+    let requests = fake.requests();
+    let sent: Vec<Vec<(&str, &str)>> = requests
+        .iter()
+        .filter(|(action, _)| action == "PutItem")
+        .map(|(_, body)| {
+            let members = body.as_object().unwrap().iter();
+            members
+                .map(|(name, value)| (name.as_str(), value.as_str().unwrap_or("")))
+                .collect()
+        })
+        .collect();
+    let create = |name, value| {
+        vec![
+            ("ConditionExpression", "attribute_not_exists(pk)"),
+            ("Item", ""),
+            (name, value),
+            ("TableName", NAME),
+        ]
+    };
+    let exact = |name, value| {
+        vec![
+            ("ConditionExpression", "ver = :expect"),
+            ("ExpressionAttributeValues", ""),
+            ("Item", ""),
+            (name, value),
+            ("TableName", NAME),
+        ]
+    };
+    assert_eq!(
+        sent,
+        [
+            create("ReturnValues", "ALL_OLD"),
+            exact("ReturnValues", "ALL_OLD"),
+            create("ReturnConsumedCapacity", "TOTAL"),
+            exact("ReturnConsumedCapacity", "TOTAL"),
+        ]
+    );
+}
+
+struct Sized(FakeTable, Arc<Mutex<Vec<usize>>>);
+
+impl Wire for Sized {
+    fn send(&self, request: &Request<'_>, deadline: Instant) -> Result<Reply, Lost> {
+        let reply = self.0.send(request, deadline)?;
+        self.1.lock().unwrap().push(reply.body.len());
+        Ok(reply)
+    }
+}
+
+#[test]
+fn a_write_of_a_call_receives_no_value_it_replaces_and_a_single_write_the_item() {
+    let fake = FakeTable::new();
+    let keys = ["page#7#0", "page#7#1"];
+    for key in keys {
+        fake.seed(key, 1, &[7; 102_400], [9; 16]);
+    }
+    let sizes = Arc::new(Mutex::new(Vec::new()));
+    let wire = Sized(fake.clone(), Arc::clone(&sizes));
+    let mut table = Table::open(store_client(wire, "fake", DEADLINE), NAME).unwrap();
+    sizes.lock().unwrap().clear();
+    let replace = |expect: u64| Write::Exact {
+        expect: Version::new(expect).unwrap(),
+        value: vec![8; 102_400],
+    };
+    let (first, second, third) = (replace(1), replace(2), replace(3));
+    assert_eq!(
+        table.write_all(&[(keys[0].to_owned(), &first)]),
+        [Ok(Version::new(2).unwrap())]
+    );
+    let both = [(keys[0].to_owned(), &second), (keys[1].to_owned(), &first)];
+    assert_eq!(
+        table.write_all(&both),
+        [Ok(Version::new(3).unwrap()), Ok(Version::new(2).unwrap())]
+    );
+    assert_eq!(table.write(keys[0], &third), Ok(Version::new(4).unwrap()));
+    let sizes = sizes.lock().unwrap();
+    assert_eq!(sizes.len(), 4, "one reply for each write");
+    assert!(
+        sizes[..3].iter().all(|size| *size <= 1024),
+        "reply bodies of {sizes:?} bytes to the writes of a call"
+    );
+    assert!(
+        sizes[3] > 102_400,
+        "a reply body of {} bytes to the single write",
+        sizes[3]
+    );
+}
+
+#[test]
+fn a_write_of_a_call_commits_at_the_version_its_request_stores() {
+    let replay = Replay::new(200, CHARGED);
+    let create = Write::Create(Vec::new());
+    let exact = [4, 1, 41, u64::MAX - 1].map(|expect| Write::Exact {
+        expect: Version::new(expect).unwrap(),
+        value: Vec::new(),
+    });
+    let next = [5, 2, 42, u64::MAX, 1].map(|version| Ok(Version::new(version).unwrap()));
+    let named: Vec<(String, &Write)> = exact
+        .iter()
+        .chain([&create])
+        .enumerate()
+        .map(|(at, write)| (format!("page#7#{at}"), write))
+        .collect();
+    for (write, next) in named.iter().zip(&next) {
+        assert_eq!(
+            table_at(&replay, "fake", DEADLINE).write_all(std::slice::from_ref(write)),
+            std::slice::from_ref(next),
+            "{write:?}"
+        );
+    }
+    assert_eq!(table_at(&replay, "fake", DEADLINE).write_all(&named), next);
+    assert_eq!(replay.sent(), 10, "one request for each write");
+}
+
+#[test]
+fn only_the_capacity_of_its_table_commits_a_write_of_a_call() {
+    let old = json!({ "Attributes": image("ver", &json!({ "N": "4" })) }).to_string();
+    let charged: Value = serde_json::from_str(CHARGED).unwrap();
+    let capacity = |used: Value| json!({ "ConsumedCapacity": used }).to_string();
+    let mut beside = charged.clone();
+    beside["Attributes"] = image("ver", &json!({ "N": "4" }));
+    let mut typed = charged.clone();
+    typed["__type"] = Value::Null;
+    let exact = Write::Exact {
+        expect: Version::new(4).unwrap(),
+        value: Vec::new(),
+    };
+    let create = Write::Create(Vec::new());
+    let refused = [
+        (200, "{}".to_owned()),
+        (200, "{} ".to_owned()),
+        (200, String::new()),
+        (200, old),
+        (
+            200,
+            json!({ "Item": image("ver", &json!({ "N": "4" })) }).to_string(),
+        ),
+        (200, capacity(json!({}))),
+        (200, capacity(Value::Null)),
+        (200, capacity(json!(NAME))),
+        (200, capacity(json!([NAME]))),
+        (200, capacity(json!({ "CapacityUnits": 1.0 }))),
+        (
+            200,
+            capacity(json!({ "TableName": null, "CapacityUnits": 1.0 })),
+        ),
+        (
+            200,
+            capacity(json!({ "TableName": [NAME], "CapacityUnits": 1.0 })),
+        ),
+        (
+            200,
+            capacity(json!({ "TableName": "kestrike-stor", "CapacityUnits": 1.0 })),
+        ),
+        (
+            200,
+            capacity(json!({ "TableName": "kestrike-store2", "CapacityUnits": 1.0 })),
+        ),
+        (200, beside.to_string()),
+        (200, typed.to_string()),
+        (200, format!("{CHARGED}x")),
+        (200, format!("x{CHARGED}")),
+        (200, CHARGED[..CHARGED.len() - 1].to_owned()),
+        (201, CHARGED.to_owned()),
+        (204, CHARGED.to_owned()),
+        (307, CHARGED.to_owned()),
+        (500, CHARGED.to_owned()),
+        (500, format!(r#"{{"__type":"{CONDITION_FAILED}"}}"#)),
+    ];
+    for (status, body) in refused {
+        for write in [&exact, &create] {
+            let replay = Replay::new(status, &body);
+            assert_eq!(
+                table_at(&replay, "fake", DEADLINE).write_all(&[("shard#7".to_owned(), write)]),
+                [Err(Fault::Transport)],
+                "{status} {body} {write:?}"
+            );
+            assert_eq!(replay.sent(), 1, "{status} {body}: one request");
+        }
+    }
+    let larger = capacity(json!({ "TableName": NAME, "CapacityUnits": 41.0 }));
+    for (status, body, expected) in [
+        (200, CHARGED.to_owned(), Ok(5)),
+        (200, format!("{CHARGED} \n"), Ok(5)),
+        (200, larger, Ok(5)),
+        (
+            400,
+            format!(r#"{{"__type":"{CONDITION_FAILED}"}}"#),
+            Err(Fault::Error(CONDITION_FAILED.into())),
+        ),
+    ] {
+        let replay = Replay::new(status, &body);
+        assert_eq!(
+            table_at(&replay, "fake", DEADLINE).write_all(&[("shard#7".to_owned(), &exact)]),
+            [expected.map(|ver| Version::new(ver).unwrap())],
+            "{status} {body}"
+        );
+    }
+}
+
+#[test]
+fn a_page_write_answered_with_the_empty_object_reads_unknown_and_adopts_nothing() {
+    let fake = seeded();
+    let log = Log::default();
+    let mut owner = logged(&fake, &log);
+    let page = Key::Page(shard(), 1);
+    let read = owner.read::<CoveragePage>(page).unwrap();
+    let before = (log.load().unwrap(), fake.item("page#7#1"));
+    fake.plant(Plant::Reply {
+        apply: false,
+        status: 200,
+        body: "{}".into(),
+    });
+    let next = CoveragePage {
+        fence: 9,
+        ..read.value().clone()
+    };
+    let written = owner.replace_all([(&read, next)]).pop().unwrap();
+    assert_eq!(written.map(drop), Err(StoreError::Unknown));
+    assert_eq!(
+        (log.load().unwrap(), fake.item("page#7#1")),
+        before,
+        "nothing adopted and nothing stored"
+    );
+    let again = owner.read::<CoveragePage>(page).unwrap();
+    assert_eq!(
+        (again.version(), again.value()),
+        (read.version(), read.value()),
+        "the client stays admitted and reads the page as it stood"
+    );
+}
+
+#[test]
+fn a_single_write_applied_against_its_condition_withdraws_its_writer_at_the_reply() {
+    let key = Key::Shard(shard());
+    let fake = seeded();
+    let (mut owner, mut stale) = (over(&fake), over(&fake));
+    let old = stale.read::<ShardRecord>(key).unwrap();
+    let current = owner.read::<ShardRecord>(key).unwrap();
+    owner.bump(&current).unwrap();
+    assert_eq!(fake.item("shard#7").unwrap()["ver"], json!({ "N": "2" }));
+    let commits = fake.commits().len();
+    fake.plant(Plant::Unconditioned);
+    assert_eq!(
+        stale.replace(&old, *old.value()).map(drop),
+        Err(StoreError::Regression(Regression::Value(key)))
+    );
+    assert_eq!(
+        fake.commits().len(),
+        commits + 1,
+        "the table applied the write over version 2 under a condition on version 1"
+    );
+    assert_eq!(
+        stale.read::<ShardRecord>(key).map(drop),
+        Err(StoreError::Withdrawn)
+    );
+}
+
+#[test]
+fn a_page_write_applied_against_its_condition_commits_and_the_owner_s_read_regresses() {
+    let fake = seeded();
+    let page = Key::Page(shard(), 1);
+    let (mut owner, mut stale) = (over(&fake), over(&fake));
+    let old = stale.read::<CoveragePage>(page).unwrap();
+    let fenced = |read: &kestrike::storage::store::Read<CoveragePage>, fence| CoveragePage {
+        fence,
+        ..read.value().clone()
+    };
+    let mut held = owner.read::<CoveragePage>(page).unwrap();
+    for fence in [1, 2] {
+        let next = fenced(&held, fence);
+        held = owner.replace_all([(&held, next)]).pop().unwrap().unwrap();
+    }
+    assert_eq!(held.version(), Version::new(3).unwrap());
+    fake.plant(Plant::Unconditioned);
+    let next = fenced(&old, 9);
+    let written = stale.replace_all([(&old, next)]).pop().unwrap().unwrap();
+    assert_eq!(
+        (old.version(), written.version()),
+        (Version::FIRST, Version::new(2).unwrap()),
+        "the stale writer reads a commit at its condition's successor"
+    );
+    assert_eq!(
+        fake.item("page#7#1").unwrap()["ver"],
+        json!({ "N": "2" }),
+        "the table holds the stale write below the owner's version"
+    );
+    assert!(stale.read::<CoveragePage>(page).is_ok(), "still admitted");
+    assert_eq!(
+        owner.read::<CoveragePage>(page).map(drop),
+        Err(StoreError::Regression(Regression::Value(page)))
+    );
+}
+
+#[test]
+fn a_write_refused_ahead_of_sending_takes_no_reply_of_the_writes_beside_it() {
+    let fake = FakeTable::new();
+    let mut table = opened(&fake);
+    let sent = fake.requests().len();
+    let create = Write::Create(b"new".to_vec());
+    let over_limit = Write::Create(vec![0; ITEM_LIMIT]);
+    let writes = [
+        ("page#7#0".to_owned(), &create),
+        ("page#7#1".to_owned(), &over_limit),
+        ("page#7#2".to_owned(), &create),
+    ];
+    fake.plant(Plant::Reply {
+        apply: true,
+        status: 200,
+        body: CHARGED.into(),
+    });
+    fake.plant(Plant::Reply {
+        apply: false,
+        status: 400,
+        body: format!(r#"{{"__type":"{CONDITION_FAILED}"}}"#),
+    });
+    assert_eq!(
+        table.write_all(&writes),
+        [
+            Ok(Version::FIRST),
+            Err(Fault::Error("ValidationException".into())),
+            Err(Fault::Error(CONDITION_FAILED.into())),
+        ]
+    );
+    let keys: Vec<Value> = fake.requests()[sent..]
+        .iter()
+        .map(|(_, body)| body["Item"]["pk"]["S"].clone())
+        .collect();
+    assert_eq!(
+        keys,
+        ["page#7#0", "page#7#2"],
+        "the refused write sends nothing"
+    );
 }
 
 /// A wire that records the size of each `send_all` call it receives.

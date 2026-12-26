@@ -30,56 +30,63 @@
   {
     "name": "put-item-create",
     "action": "PutItem",
-    "request": {"TableName": "kestrike-store", "Item": {"pk": {"S": "shard#7"}, "ver": {"N": "1"}, "val": {"B": "cmVjb3Jk"}, "wid": {"B": "AQIDBAUGBwgAAAAAAAAAAA=="}}, "ConditionExpression": "attribute_not_exists(pk)"},
+    "request": {"TableName": "kestrike-store", "Item": {"pk": {"S": "shard#7"}, "ver": {"N": "1"}, "val": {"B": "cmVjb3Jk"}, "wid": {"B": "AQIDBAUGBwgAAAAAAAAAAA=="}}, "ConditionExpression": "attribute_not_exists(pk)", "ReturnValues": "ALL_OLD"},
     "status": 200,
     "response": {}
   },
   {
     "name": "put-item-exact",
     "action": "PutItem",
-    "request": {"TableName": "kestrike-store", "Item": {"pk": {"S": "shard#7"}, "ver": {"N": "5"}, "val": {"B": "cmVjb3Jk"}, "wid": {"B": "AQIDBAUGBwgAAAAAAAAAAA=="}}, "ConditionExpression": "ver = :expect", "ExpressionAttributeValues": {":expect": {"N": "4"}}},
+    "request": {"TableName": "kestrike-store", "Item": {"pk": {"S": "shard#7"}, "ver": {"N": "5"}, "val": {"B": "cmVjb3Jk"}, "wid": {"B": "AQIDBAUGBwgAAAAAAAAAAA=="}}, "ConditionExpression": "ver = :expect", "ExpressionAttributeValues": {":expect": {"N": "4"}}, "ReturnValues": "ALL_OLD"},
     "status": 200,
-    "response": {}
+    "response": {"Attributes": {"pk": {"S": "shard#7"}, "ver": {"N": "4"}, "val": {"B": "cmVjb3Jk"}, "wid": {"B": "AQIDBAUGBwgAAAAAAAAAAQ=="}}}
+  },
+  {
+    "name": "put-item-of-a-call",
+    "action": "PutItem",
+    "request": {"TableName": "kestrike-store", "Item": {"pk": {"S": "shard#7"}, "ver": {"N": "5"}, "val": {"B": "cmVjb3Jk"}, "wid": {"B": "AQIDBAUGBwgAAAAAAAAAAA=="}}, "ConditionExpression": "ver = :expect", "ExpressionAttributeValues": {":expect": {"N": "4"}}, "ReturnConsumedCapacity": "TOTAL"},
+    "status": 200,
+    "response": {"ConsumedCapacity": {"TableName": "kestrike-store", "CapacityUnits": 1.0}}
   },
   {
     "name": "conditional-check-failed",
     "action": "PutItem",
-    "request": {"TableName": "kestrike-store", "Item": {"pk": {"S": "shard#7"}, "ver": {"N": "5"}, "val": {"B": "cmVjb3Jk"}, "wid": {"B": "AQIDBAUGBwgAAAAAAAAAAA=="}}, "ConditionExpression": "ver = :expect", "ExpressionAttributeValues": {":expect": {"N": "4"}}},
+    "request": {"TableName": "kestrike-store", "Item": {"pk": {"S": "shard#7"}, "ver": {"N": "5"}, "val": {"B": "cmVjb3Jk"}, "wid": {"B": "AQIDBAUGBwgAAAAAAAAAAA=="}}, "ConditionExpression": "ver = :expect", "ExpressionAttributeValues": {":expect": {"N": "4"}}, "ReturnValues": "ALL_OLD"},
     "status": 400,
     "response": {"__type": "com.amazonaws.dynamodb.v20120810#ConditionalCheckFailedException", "message": "The conditional request failed"}
   },
   {
     "name": "validation-item-size",
     "action": "PutItem",
-    "request": {"TableName": "kestrike-store", "Item": {"pk": {"S": "shard#7"}, "ver": {"N": "1"}, "val": {"B": "cmVjb3Jk"}, "wid": {"B": "AQIDBAUGBwgAAAAAAAAAAA=="}}, "ConditionExpression": "attribute_not_exists(pk)"},
+    "request": {"TableName": "kestrike-store", "Item": {"pk": {"S": "shard#7"}, "ver": {"N": "1"}, "val": {"B": "cmVjb3Jk"}, "wid": {"B": "AQIDBAUGBwgAAAAAAAAAAA=="}}, "ConditionExpression": "attribute_not_exists(pk)", "ReturnValues": "ALL_OLD"},
     "status": 400,
     "response": {"__type": "com.amazon.coral.validate#ValidationException", "message": "Item size has exceeded the maximum allowed size"}
   },
   {
     "name": "access-denied",
     "action": "PutItem",
-    "request": {"TableName": "kestrike-store", "Item": {"pk": {"S": "shard#7"}, "ver": {"N": "1"}, "val": {"B": "cmVjb3Jk"}, "wid": {"B": "AQIDBAUGBwgAAAAAAAAAAA=="}}, "ConditionExpression": "attribute_not_exists(pk)"},
+    "request": {"TableName": "kestrike-store", "Item": {"pk": {"S": "shard#7"}, "ver": {"N": "1"}, "val": {"B": "cmVjb3Jk"}, "wid": {"B": "AQIDBAUGBwgAAAAAAAAAAA=="}}, "ConditionExpression": "attribute_not_exists(pk)", "ReturnValues": "ALL_OLD"},
     "status": 400,
     "response": {"__type": "com.amazon.coral.service#AccessDeniedException", "Message": "User: arn:aws:sts::111122223333:assumed-role/kestrike-host/i-0123456789abcdef0 is not authorized to perform: dynamodb:PutItem on resource: arn:aws:dynamodb:us-east-1:111122223333:table/kestrike-store"}
   },
   {
     "name": "throttling",
     "action": "PutItem",
-    "request": {"TableName": "kestrike-store", "Item": {"pk": {"S": "shard#7"}, "ver": {"N": "1"}, "val": {"B": "cmVjb3Jk"}, "wid": {"B": "AQIDBAUGBwgAAAAAAAAAAA=="}}, "ConditionExpression": "attribute_not_exists(pk)"},
+    "request": {"TableName": "kestrike-store", "Item": {"pk": {"S": "shard#7"}, "ver": {"N": "1"}, "val": {"B": "cmVjb3Jk"}, "wid": {"B": "AQIDBAUGBwgAAAAAAAAAAA=="}}, "ConditionExpression": "attribute_not_exists(pk)", "ReturnValues": "ALL_OLD"},
     "status": 400,
     "response": {"__type": "com.amazonaws.dynamodb.v20120810#ThrottlingException", "message": "Throughput exceeds the current capacity of your table or index. DynamoDB is automatically scaling your table or index so please try again shortly."}
   },
   {
     "name": "provisioned-throughput-exceeded",
     "action": "PutItem",
-    "request": {"TableName": "kestrike-store", "Item": {"pk": {"S": "shard#7"}, "ver": {"N": "1"}, "val": {"B": "cmVjb3Jk"}, "wid": {"B": "AQIDBAUGBwgAAAAAAAAAAA=="}}, "ConditionExpression": "attribute_not_exists(pk)"},
+    "request": {"TableName": "kestrike-store", "Item": {"pk": {"S": "shard#7"}, "ver": {"N": "1"}, "val": {"B": "cmVjb3Jk"}, "wid": {"B": "AQIDBAUGBwgAAAAAAAAAAA=="}}, "ConditionExpression": "attribute_not_exists(pk)", "ReturnValues": "ALL_OLD"},
     "status": 400,
     "response": {"__type": "com.amazonaws.dynamodb.v20120810#ProvisionedThroughputExceededException", "message": "The level of configured provisioned throughput for the table was exceeded. Consider increasing your provisioning level with the UpdateTable API."}
   },
   {
     "name": "internal-server-error",
     "action": "PutItem",
-    "request": {"TableName": "kestrike-store", "Item": {"pk": {"S": "shard#7"}, "ver": {"N": "1"}, "val": {"B": "cmVjb3Jk"}, "wid": {"B": "AQIDBAUGBwgAAAAAAAAAAA=="}}, "ConditionExpression": "attribute_not_exists(pk)"},
+    "request": {"TableName": "kestrike-store", "Item": {"pk": {"S": "shard#7"}, "ver": {"N": "1"}, "val": {"B": "cmVjb3Jk"}, "wid": {"B": "AQIDBAUGBwgAAAAAAAAAAA=="}}, "ConditionExpression": "attribute_not_exists(pk)", "ReturnValues": "ALL_OLD"},
     "status": 500,
     "response": {"__type": "com.amazonaws.dynamodb.v20120810#InternalServerError", "message": "Internal server error"}
   }

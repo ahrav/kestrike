@@ -6882,7 +6882,15 @@ client call, one store event or one host event:
 - `bumpPass` is the client's exact-version bump of the value it holds under
   a store that follows its contract. `bumpLost` and `bumpDoubleWin` are the
   kill arms: an acknowledgment of a write the store never applies, and a
-  write applied whether or not its condition holds. `bumpTimeoutCommit` and
+  write applied whether or not its condition holds. Both acknowledge the
+  version after the record's current one, which the production class's
+  single write reads from the old item of its reply. A page write of that
+  class, a write of its `write_all` call, reads no old item and returns the
+  version after its condition's, so `bumpDoubleWin` and the store's
+  `Arm::DoubleWin` state what a single write does and nothing about a page
+  write: a page write applied against its condition is acknowledged, and
+  the page's owner refuses it at a read below its mark or under another
+  fence. `bumpTimeoutCommit` and
   `bumpTimeoutNoCommit` lose the reply of a write that commits under its
   condition or does not.
 - `other`, `otherKeeps` and `otherFlips` are another writer's bump, its
