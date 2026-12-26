@@ -2886,22 +2886,25 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
 
 /// The same-host restart reaches the fencing boundary through the host fencer and `connect_restart` on the bound
 /// volume, after `a_production_attach_reaches_live_and_serving_on_the_volume` on the same binding, and its driver or
-/// outstanding table ends through the shared proven stop.
+/// outstanding table ends through the shared proven stop. The case reads the local record and enrolls it under its
+/// owner lock ahead of its environment's start ([`locked`], then [`started`]), so a record that does not read or
+/// that the fixture refuses ends the case with the mapped function untouched.
 #[test]
 #[ignore = "needs a disposable Multi-Attach io2 volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound under /var/lib, named by KESTRIKE_MAPPINGS, whose own pair holds the reservation"]
 fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {
-    let (lock, env) = bound();
+    let (lock, mappings) = locked();
+    let limits = crate::storage::ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
+    let record = crate::failover::restart::LocalSource::local(&lock)
+        .expect("the local record a production attach wrote");
+    let enrolled = enrolled(record, limits).unwrap_or_else(|refusal| panic!("{refusal}"));
+    let env = started(&mappings);
     let host = Host::system();
     let arena = arena_on(TestPlatform::linux(), 16, 5);
     let policy = DmaPolicy {
         allow_no_iommu: true,
     };
     let mut registration = ArenaRegistration::register(&env, &arena, policy).unwrap();
-    let limits = crate::storage::ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
     let clock = crate::storage::BootClock::default();
-    let record = crate::failover::restart::LocalSource::local(&lock)
-        .expect("the local record a production attach wrote");
-    let enrolled = enrolled(record, limits).unwrap_or_else(|refusal| panic!("{refusal}"));
     let (restarted, released, _) =
         restart_through_the_fencer(&lock, &host, (&arena, &clock), &mut registration, &enrolled);
     let watchdog = stop_released(released, registration, Duration::from_secs(30))
