@@ -578,24 +578,46 @@ fn a_read_that_the_image_refuses_ends_the_scan_with_exit_2_and_names_its_length_
     );
 }
 
-/// The front page shows the scan of the fixture `body.rec` from the repository's root: the command, and
-/// behind it the first four lines of the report, each behind `# `. The case runs that command there and
-/// holds the report's first four lines to the page's, so a change of a line's form that leaves the page as
-/// it was fails here. The report's other lines are the three the page names, and the scan exits 0.
+/// The front page shows the scan of the fixture `body.rec` from the repository's root: a sentence that
+/// names the three lines the report closes with and the exit status, then a block with the command and
+/// the report's first four lines, each behind `# `. The case holds the page to that form, with the command
+/// once in the page and the block closed behind the four lines, runs the command at the root and holds the
+/// report to the page: its first four lines to the lines shown, the first word of each line behind them to
+/// the sentence's three, and the exit status to 0. A change of a line's form that leaves the page as it was
+/// fails here.
 #[test]
 fn the_front_page_s_scan_of_a_fixture_shows_the_lines_the_scan_prints() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let page = fs::read_to_string(top.join("README.md")).unwrap();
     let fixture = "crates/kestrike/src/storage/record/fixtures/body.rec";
     let command = format!("\ntarget/release/kestrike-inspect --image {fixture}\n");
-    let (_, behind) = page
-        .split_once(&command)
-        .expect("the page shows the command on a line of its own");
-    let shown: Vec<&str> = behind
-        .lines()
-        .map_while(|line| line.strip_prefix("# "))
+    assert_eq!(
+        page.matches(&command).count(),
+        1,
+        "the page shows the command once, on a line of its own"
+    );
+    let (ahead, behind) = page.split_once(&command).unwrap();
+    let closing = ["unseen:", "authority:", "mapper:"];
+    let [first, second, third] = closing;
+    assert!(
+        ahead.ends_with(&format!(
+            "open `{first}`, `{second}` and `{third}`, and exits 0:\n\n```sh"
+        )),
+        "the sentence ahead of the block names the three closing lines and the exit status"
+    );
+    let block: Vec<&str> = behind.lines().take(5).collect();
+    assert_eq!(
+        block.get(4),
+        Some(&"```"),
+        "the block closes behind four lines: {block:?}"
+    );
+    let shown: Vec<&str> = block[..4]
+        .iter()
+        .map(|line| {
+            line.strip_prefix("# ")
+                .unwrap_or_else(|| panic!("a shown line opens with `# `: {line}"))
+        })
         .collect();
-    assert_eq!(shown.len(), 4, "the page shows four lines: {shown:?}");
     let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
         .env_clear()
         .current_dir(&top)
@@ -605,12 +627,13 @@ fn the_front_page_s_scan_of_a_fixture_shows_the_lines_the_scan_prints() {
     assert_eq!(status(&output), Some(0), "{output:?}");
     let report = String::from_utf8(output.stdout).unwrap();
     let lines: Vec<&str> = report.lines().collect();
+    assert_eq!(lines.len(), 7, "{report}");
     assert_eq!(lines[..4], shown[..]);
-    let rest: Vec<&str> = lines[4..]
+    let words: Vec<&str> = lines[4..]
         .iter()
         .map(|line| line.split_once(' ').map_or(*line, |(word, _)| word))
         .collect();
-    assert_eq!(rest, ["unseen:", "authority:", "mapper:"]);
+    assert_eq!(words, closing);
 }
 
 /// Image V represents the start of a volume: root blocks at 0 and 4,096, zeros to 32,768, then three
