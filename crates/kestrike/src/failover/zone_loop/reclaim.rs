@@ -54,7 +54,7 @@ use crate::failover::reconcile::{
     UNREAD, bound as bound_instance, end_binds, fence_waits, foreign as other_shard,
     mark_successor, reclaims, shows_marked, unrecorded as foreign,
 };
-use crate::failover::records::{EventKind, Host, ShardRecord, VolumeId, VolumeRecord};
+use crate::failover::records::{EventKind, Host, MAX_EVENTS, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{
@@ -1251,7 +1251,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Ok(()) => {
                 self.clean.remove(&(shard, volume, seq));
                 self.deposing.remove(&waiting(record, seq));
-                (Verdict::Advance, None)
+                let held = records(tick.view, shard);
+                let full = held.is_some_and(|held| held.active.events.len() >= MAX_EVENTS);
+                (Verdict::Advance, full.then_some(Reclaim::Removed))
             }
             Err(ReconcileError::Unlisted) => {
                 self.unread(volume);

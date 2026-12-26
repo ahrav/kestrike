@@ -1476,6 +1476,13 @@ fn twenty_fenced_takeover_cycles_on_one_volume_each_commit_their_end_and_mark_wi
             .filter(|outcome| matches!(outcome.verdict, Verdict::Alarm(_)))
             .collect();
         assert!(alarms.is_empty(), "cycle {cycle}: {alarms:?}");
+        let mark = (seen.iter().flat_map(|(_, outcomes)| outcomes)).find(|outcome| {
+            let release = matches!(outcome.step, Step::ReleaseAttach { host, .. } if host == owner);
+            release && outcome.verdict == Verdict::Advance
+        });
+        let removed = mark.map(|mark| mark.reclaim == Some(Reclaim::Removed));
+        let at_cap = before.events.len() == MAX_EVENTS;
+        assert_eq!(removed, Some(at_cap), "cycle {cycle}: {mark:?}");
         let held = cell.volume(1);
         let fenced = Some((seq, instance(owner.get())));
         assert_eq!(held.deposed(owner), fenced, "cycle {cycle}: {held:?}");
@@ -2248,6 +2255,65 @@ fn a_kept_listing_that_shows_the_only_shed_s_instance_is_taken_again_once_a_list
     assert!(
         mark <= removed + 2 * settle + 3 * tick,
         "the mark at {mark}, the shed's instance gone from the listing at {removed}"
+    );
+    cell.clean();
+}
+
+#[test]
+fn a_kept_listing_that_shows_an_instance_inside_the_leading_run_keeps_the_run_s_entries_from_it_on()
+{
+    use crate::failover::records::{ERA, MAX_EVENTS};
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby;
+    let third = bystander(&cell);
+    let bound = instance(third.get());
+    let front = [
+        (EventKind::Gone, 41, true),
+        (EventKind::Gone, third.get(), true),
+    ];
+    plant_front(&mut cell, &front, &[]);
+    plant_volume(&cell, 1, |held| held.events.truncate(MAX_EVENTS - 1));
+    cell.drops = false;
+    cell.lose(owner.get());
+    let detached = |cell: &Cell| detach_calls(cell, owner) > 0 && !listed(cell, owner);
+    run(&mut cell, standby, TICKS, detached);
+    assert!(
+        cell.zone.clean.is_empty(),
+        "a listing kept ahead of the plant"
+    );
+    plant_volume(&cell, 1, |held| {
+        let seq = held.push(EventKind::Attach, third, ERA);
+        let entry = held.events.iter_mut().find(|entry| Some(entry.seq) == seq);
+        entry.unwrap().instance = Some(bound);
+    });
+    attachments(&mut cell).push(bound.as_str().to_owned());
+    cell.enroll_listed();
+    plant_volume(&cell, 1, |held| {
+        let entry = held.events.iter_mut().rfind(|entry| entry.host == third);
+        entry.unwrap().kind = EventKind::Ended;
+    });
+    let lingers = vec![DetachFault::Lingers; 64];
+    cell.fixture.world.faults.detach.extend(lingers);
+    let inside = cell.volume(1).events[1];
+    assert_eq!(
+        (inside.kind, inside.instance),
+        (EventKind::Gone, Some(bound))
+    );
+    run(&mut cell, standby, TICKS, |cell| {
+        !cell.zone.clean.is_empty()
+    });
+    assert!(listed(&cell, third), "the kept listing shows the instance");
+    cell.fixture.world.faults.detach.clear();
+    attachments(&mut cell).retain(|id| id != bound.as_str());
+    run(&mut cell, standby, TICKS, |cell| {
+        marked(&cell.volume(1), owner)
+    });
+    let held = cell.volume(1);
+    assert!(marked(&held, owner), "no mark within {TICKS} ticks");
+    assert_eq!(
+        (held.events[0], held.events.len()),
+        (inside, MAX_EVENTS),
+        "the mark removes the one entry ahead of the instance its kept listing shows: {held:?}"
     );
     cell.clean();
 }
