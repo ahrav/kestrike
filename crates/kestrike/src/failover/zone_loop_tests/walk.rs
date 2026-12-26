@@ -10,14 +10,14 @@ use crate::failover::detect::host::{Revalidated, WatchBounds};
 use crate::failover::records::{Host, VolumeId};
 use crate::failover::report::alarm_tests::fired_on_parts;
 use crate::failover::report::status::ZonePart;
-use crate::failover::report::{Health, Phase, VolumeEntry};
+use crate::failover::report::{Health, Phase, Reader, VolumeEntry};
 use crate::failover::retire::Target;
 use crate::failover::sim::host;
 use crate::failover::zone_loop::slot::{MOVE_WINDOW_US, MOVES_MAX, UNCOUNTED};
-use crate::failover::zone_loop::status::{Blocker, Moved};
+use crate::failover::zone_loop::status::{Blocker, Moved, ShardState};
 use crate::host::HostGate;
-use crate::host::agent::tests::{boot_of, keys, reporting, slices};
-use crate::host::agent::{Agent, HostSample, Inputs, RESTART_GRACE_US, Synced, UNSERVED_STARTS};
+use crate::host::agent::tests::{boot_of, keys, planted, reader_key, reporting, slices};
+use crate::host::agent::{Agent, HostSample, Inputs, RESTART_GRACE_US, Synced};
 use crate::host::link::tests::run;
 use crate::host::link::{Inbound, Status};
 
@@ -111,6 +111,8 @@ struct Walk {
     now: u64,
     pids: Vec<u32>,
     owner: Looping,
+    load_us: u64,
+    sealed: Vec<Vec<VolumeEntry>>,
     waits: Option<(Host, u32)>,
     refused: Option<(Host, u64)>,
     fell: Vec<Option<u64>>,
@@ -132,7 +134,7 @@ fn next_pid(pids: &mut [u32], host: Host) -> u32 {
 }
 
 impl Walk {
-    fn new() -> Self {
+    fn new(load_us: u64) -> Self {
         let (cell, owner) = zone(1);
         let hosts: Vec<Host> = (1..=HOSTS).map(host).collect();
         let agent = |own: &Host| {
@@ -158,6 +160,8 @@ impl Walk {
                 since: now,
                 first_pid,
             },
+            load_us,
+            sealed: vec![Vec::new(); HOSTS as usize],
             waits: None,
             refused: None,
             fell: vec![None; HOSTS as usize],
@@ -225,6 +229,10 @@ impl Walk {
                 host: HostSample::UNAVAILABLE,
             };
             let out = agent.turn(now, inputs);
+            if let Some(report) = &out.report {
+                let read = Reader::default().accept(report, reader_key).unwrap();
+                self.sealed[at].clone_from(&read.entries);
+            }
             for (to, bytes) in out.heartbeats {
                 next[index(to)].beats.push(bytes);
                 next[index(to)].senders.push(own);
@@ -270,7 +278,7 @@ impl Walk {
         });
         self.owner = Looping {
             host: to,
-            since: self.now + TURN,
+            since: self.now + TURN + self.load_us,
             first_pid: next_pid(&mut self.pids, to),
         };
         (self.refused, self.waits) = (None, None);
@@ -290,7 +298,8 @@ impl Walk {
                 by.get() == number && record.standby == Some(by) && now - at <= TICK
             });
             let entry = refused.map(|(_, at)| nominating(&record, Some(now - at)));
-            let entries: Vec<VolumeEntry> = entry.into_iter().collect();
+            let sealed = self.sealed[number as usize - 1].iter().copied();
+            let entries: Vec<VolumeEntry> = entry.into_iter().chain(sealed).collect();
             self.cell.fixture.publish(number, &entries);
         }
         let directory = Ok(self.cell.fixture.directory());
@@ -317,36 +326,36 @@ impl Walk {
     }
 }
 
-const _: () = assert!(UNSERVED_STARTS == 8 && MOVES_MAX == 2);
+const _: () = assert!(MOVES_MAX == 2);
 
-const BACKOFFS: [u64; 7] = [1, 2, 4, 8, 8, 8, 8];
+const BACKOFFS: [u64; 10] = [1, 2, 4, 8, 8, 8, 8, 8, 8, 8];
 
 fn start_at(since: u64, number: usize) -> u64 {
     let waits = BACKOFFS[..number - 1].iter();
     since + waits.map(|backoff| TURN + backoff * S).sum::<u64>()
 }
 
-fn fall_behind(since: u64, number: usize) -> u64 {
-    start_at(since, number) + RESTART_GRACE_US + TURN
+struct Moved1 {
+    walk: Walk,
+    first: Host,
+    second: Host,
+    one: Move,
+    last_us: u64,
 }
 
-#[test]
-fn a_shard_whose_owner_exits_behind_every_start_moves_twice_and_keeps_its_third_owner_for_the_hour()
-{
-    let mut walk = Walk::new();
+fn one_move(load_us: u64) -> Moved1 {
+    let mut walk = Walk::new(load_us);
     let (start, first) = (walk.now, walk.owner.host);
     let second = walk.cell.shard(1).standby.expect("the zone's standby");
-    while walk.moves.len() < 2 {
-        assert!(walk.now < start + MOVE_WINDOW_US, "{:?}", walk.moves);
+    while walk.moves.is_empty() {
+        assert!(walk.now < start + MOVE_WINDOW_US, "no move in an hour");
         walk.tick();
     }
-    let [one, two] = walk.moves[..] else {
-        panic!("two moves: {:?}", walk.moves)
-    };
-    let third = two.to;
-
-    let first_fall = fall_behind(start, 8);
-    assert_eq!(first_fall, start + 103 * S);
+    let one = walk.moves[0];
+    let first_fall = start_at(start, 11);
+    assert_eq!(first_fall, start + 68 * S);
+    assert_eq!(first_fall - start_at(start, 10), 8 * S + TURN);
+    assert!(start_at(start, 10) - start <= RESTART_GRACE_US);
     assert_eq!(walk.fell[index(first)], Some(first_fall));
     let (nominated, by, heard) = walk.nominated[0];
     assert_eq!(by, second);
@@ -358,16 +367,25 @@ fn a_shard_whose_owner_exits_behind_every_start_moves_twice_and_keeps_its_third_
     assert!(windows.contains(&nominated), "nominated at {nominated}");
     assert_eq!((one.from, one.to), (first, second));
     assert!(one.at > nominated);
+    let last_us = (one.at / TICK + 1) * TICK;
+    Moved1 {
+        walk,
+        first,
+        second,
+        one,
+        last_us,
+    }
+}
 
-    assert_eq!(walk.named, [third]);
-    assert!(third != first && third != second);
-    let second_fall = fall_behind(one.at + TURN, 7);
-    assert_eq!(second_fall, one.at + 95 * S);
-    assert_eq!(walk.fell[index(second)], Some(second_fall));
-    assert_eq!((two.from, two.to), (second, third));
-    assert!(two.at > second_fall);
-
-    let last_us = (two.at / TICK + 1) * TICK;
+#[test]
+fn a_shard_whose_owner_exits_behind_every_start_moves_once_and_keeps_its_second_owner() {
+    let Moved1 {
+        mut walk,
+        second,
+        one,
+        last_us,
+        ..
+    } = one_move(0);
     while walk.now < last_us + MOVE_WINDOW_US {
         walk.tick();
     }
@@ -375,43 +393,117 @@ fn a_shard_whose_owner_exits_behind_every_start_moves_twice_and_keeps_its_third_
         .filter(|read| read.at >= last_us)
         .collect();
     assert_eq!(held.len() as u64, MOVE_WINDOW_US / TICK);
-    let moved = Some(Moved {
-        count: MOVES_MAX,
-        last_us,
-    });
+    let moved = Some(Moved { count: 1, last_us });
     for read in &held {
         let at = read.at;
         assert_eq!((read.row, read.moved), (BOUND, moved), "at {at}");
-        assert_eq!((read.owner, read.standby), (third, None), "at {at}");
+        assert_eq!((read.owner, read.standby), (second, None), "at {at}");
         assert!(!read.enrolls, "at {at}");
     }
     for part in &walk.parts[walk.parts.len() - held.len()..] {
         let blocked = part.blockers[Blocker::MoveBound.position()];
         assert_eq!((blocked, part.moved_unserved), (1, 1));
     }
-    assert_eq!(walk.moves, [one, two]);
+    assert_eq!(walk.named, []);
+
+    for _ in 0..60 {
+        walk.tick();
+    }
+    let third = walk
+        .cell
+        .shard(1)
+        .standby
+        .expect("a standby behind the hour");
     assert_eq!(walk.named, [third]);
-    assert_eq!(walk.fell[index(third)], None);
+    assert_eq!(walk.moves, [one]);
+    assert_eq!(walk.fell[index(second)], None);
+    assert_eq!(fired_on_parts("moved-unserved", &walk.parts), 1);
+}
+
+const LOAD: u64 = 120 * S;
+
+#[test]
+fn a_successor_whose_first_load_outlasts_the_loop_s_ticks_keeps_the_shard_beside_its_named_standby()
+{
+    let Moved1 {
+        mut walk,
+        first,
+        second,
+        one,
+        last_us,
+    } = one_move(LOAD);
+    while walk.now < last_us + MOVE_WINDOW_US {
+        walk.tick();
+    }
+    let third = walk
+        .cell
+        .shard(1)
+        .standby
+        .expect("the first load's standby");
+    assert_eq!(walk.named, [third]);
+    assert!(third != first && third != second);
+    let began = one.at + TURN + LOAD;
+    let named = (walk.reads.iter()).find(|read| read.standby == Some(third));
+    let named = named.expect("a read behind the designation").at;
+    assert!(named < began, "named at {named}, the load ends at {began}");
+    let withheld = (ShardState::Protected, Some(Blocker::MoveBound));
+    let moved = Some(Moved { count: 1, last_us });
+    let shown = (began / TICK + 2) * TICK;
+    for read in walk.reads.iter().filter(|read| read.at >= shown) {
+        let at = read.at;
+        assert_eq!((read.row, read.moved), (withheld, moved), "at {at}");
+        assert_eq!((read.owner, read.standby), (second, Some(third)), "at {at}");
+    }
+    assert_eq!(walk.moves, [one]);
+    assert_eq!(walk.fell[index(second)], None);
     assert_eq!(fired_on_parts("moved-unserved", &walk.parts), 1);
 }
 
 #[test]
-fn the_control_that_counts_no_move_moves_the_shard_a_third_time_inside_the_hour() {
+fn the_control_that_reads_no_takeover_mark_moves_the_shard_a_second_time_inside_the_hour() {
+    let (moves, fired) = planted("unmarked", || {
+        let Moved1 {
+            mut walk,
+            second,
+            one,
+            last_us,
+            ..
+        } = one_move(LOAD);
+        while walk.moves.len() < 2 && walk.now < last_us + MOVE_WINDOW_US {
+            walk.tick();
+        }
+        assert!(
+            walk.fell[index(second)].is_some_and(|fell| fell < one.at + TURN + LOAD),
+            "the successor's host reads unhealthy inside its first load: {:?}",
+            walk.fell[index(second)]
+        );
+        (walk.moves, crate::host::agent::tests::fired())
+    });
+    let [one, two] = moves[..] else {
+        panic!("two moves: {moves:?}")
+    };
+    assert_eq!(two.from, one.to);
+    assert!(two.at - one.at < MOVE_WINDOW_US);
+    assert!(fired);
+}
+
+#[test]
+fn the_control_that_counts_no_move_names_a_standby_and_raises_no_alarm() {
     UNCOUNTED.set(true);
-    let mut walk = Walk::new();
-    let start = walk.now;
-    while walk.moves.len() < 3 && walk.now < start + 2 * MOVE_WINDOW_US {
+    let Moved1 {
+        mut walk,
+        second,
+        one,
+        last_us,
+        ..
+    } = one_move(0);
+    while walk.now < last_us + MOVE_WINDOW_US {
         walk.tick();
     }
     UNCOUNTED.set(false);
-    let [_, two, three] = walk.moves[..] else {
-        panic!("three moves: {:?}", walk.moves)
-    };
-    assert_eq!(three.from, two.to);
-    assert!(
-        three.at - two.at < MOVE_WINDOW_US,
-        "the planted count moves a shard that moved twice with no served tenure a third time inside the hour"
-    );
     assert!(walk.reads.iter().all(|read| read.row != BOUND));
+    assert_eq!(walk.named.len(), 1, "{:?}", walk.named);
+    assert_eq!(walk.moves, [one]);
+    assert_eq!(walk.fell[index(second)], None);
     assert_eq!(fired_on_parts("moved-unserved", &walk.parts), 0);
 }

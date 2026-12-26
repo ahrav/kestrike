@@ -719,6 +719,15 @@ pub(super) fn device_hold(entry: &VolumeEntry) -> bool {
         && !entry.held_unsent()
 }
 
+pub(super) fn short_of_service(entry: &VolumeEntry) -> bool {
+    let early = matches!(
+        entry.phase,
+        Some(OwnerPhase::Starting | OwnerPhase::Recovering)
+    );
+    let unobserved = entry.tenure.is_none() && entry.role.is_none() && entry.serving.is_none();
+    device_hold(entry) || (early && unobserved)
+}
+
 /// The hold an owner's entry shows: its recorded-holder hold, else its device hold.
 #[inline]
 fn entry_hold(entry: &VolumeEntry) -> Option<Blocker> {
@@ -1782,10 +1791,11 @@ impl<'a> Zone<'a> {
             None => {
                 let capped = protected && self.fence_capped(records);
                 let (mut plan, work, silent) = match protected {
-                    true => done(
-                        ShardState::Protected,
-                        self.protected_blocker(records, host_side),
-                    ),
+                    true => {
+                        let short = self.slots.short(shard).then_some(Blocker::MoveBound);
+                        let blocker = short.or_else(|| self.protected_blocker(records, host_side));
+                        done(ShardState::Protected, blocker)
+                    }
                     false => done(ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed)),
                 };
                 if capped {

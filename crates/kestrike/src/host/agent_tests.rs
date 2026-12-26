@@ -47,6 +47,7 @@ thread_local! {
     static EARLY_CREDIT: Cell<bool> = const { Cell::new(false) };
     static HELD_CREDIT: Cell<bool> = const { Cell::new(false) };
     static UNBOUNDED: Cell<bool> = const { Cell::new(false) };
+    static UNMARKED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The health rule's mutant: a held or silent process makes the host unhealthy whether or not its shard names a
@@ -65,6 +66,10 @@ pub(super) fn unordered(older: bool) -> bool {
 
 pub(super) fn unbounded(bounded: bool) -> bool {
     fire(&UNBOUNDED, bounded)
+}
+
+pub(super) fn unmarked(marked: bool) -> bool {
+    fire(&UNMARKED, marked)
 }
 
 /// The plant under which a latched held restart seals only while its status is fresh.
@@ -134,6 +139,7 @@ pub(crate) fn armed() -> bool {
         &EARLY_CREDIT,
         &HELD_CREDIT,
         &UNBOUNDED,
+        &UNMARKED,
     ]
     .into_iter()
     .any(|plant| plant.with(Cell::get))
@@ -162,6 +168,7 @@ fn cell_of(plant: &'static str) -> &'static std::thread::LocalKey<Cell<bool>> {
         "early-credit" => &EARLY_CREDIT,
         "held-credit" => &HELD_CREDIT,
         "unbounded" => &UNBOUNDED,
+        "unmarked" => &UNMARKED,
         _ => panic!("no plant {plant}"),
     }
 }
@@ -348,7 +355,7 @@ fn dead_votes(agent: &Agent) -> Vec<Vec<u8>> {
     votes_on(agent, |_| true)
 }
 
-fn nominated(records: &[ShardRecord], statuses: &[Status]) -> (Agent, Outputs) {
+pub(super) fn nominated(records: &[ShardRecord], statuses: &[Status]) -> (Agent, Outputs) {
     let mut agent = synced(records, statuses);
     for t in [10, 20, 30] {
         at(&mut agent, t, &[]);
@@ -5394,7 +5401,15 @@ fn a_held_load_s_final_status_seals_its_entry_past_the_freshness_bound_with_no_h
     let starting = Status::idle(held.shard, held.volume, run(8), Phase::Starting);
     let next = 11 * STALE_US;
     let after = of_shard(sealed_entries(&mut agent, next, &[starting], None));
-    assert_eq!(after, [], "the next incarnation's Starting status");
+    let second = VolumeEntry {
+        phase: Some(Phase::Starting),
+        ..VolumeEntry::unobserved(held.volume, held.shard)
+    };
+    assert_eq!(
+        after,
+        [second],
+        "the next incarnation's Starting status ends the latch's entry and seals the second start"
+    );
     let mut agent = synced(&records, &[held]);
     let moved = ShardRecord {
         owner: host(11),

@@ -1,6 +1,6 @@
 use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::records::{Host, ShardRecord, VolumeId};
-use crate::failover::report::{Phase, VolumeEntry};
+use crate::failover::report::{Ended, Phase, VolumeEntry};
 use crate::failover::standbys::{Need, Population};
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::slot::{MOVE_WINDOW_US, MOVES_MAX, STALE_SERVES, UNCOUNTED};
@@ -493,4 +493,192 @@ fn the_loop_s_parts_give_the_moved_unserved_row_its_control_pair() {
     assert_eq!(counts, controls::moved_unserved());
     assert_eq!(fired_on_parts("moved-unserved", &fault), 1);
     assert_eq!(fired_on_parts("moved-unserved", &clean), 0);
+}
+
+fn holding(record: &ShardRecord) -> VolumeEntry {
+    VolumeEntry {
+        serving: None,
+        phase: Some(Phase::Held),
+        ..serving(record)
+    }
+}
+
+fn began(record: &ShardRecord, phase: Phase, ended: Ended) -> VolumeEntry {
+    VolumeEntry {
+        phase: Some(phase),
+        ended: Some(ended),
+        ..VolumeEntry::unobserved(record.active, record.shard)
+    }
+}
+
+fn shown(record: &ShardRecord) -> [VolumeEntry; 5] {
+    [
+        VolumeEntry {
+            phase: Some(Phase::Starting),
+            ..VolumeEntry::unobserved(record.active, record.shard)
+        },
+        holding(record),
+        began(record, Phase::Starting, Ended::Held),
+        began(record, Phase::Starting, Ended::Fault),
+        began(record, Phase::Recovering, Ended::Rerun),
+    ]
+}
+
+#[test]
+fn behind_a_takeover_a_successor_that_shows_a_hold_or_a_short_start_gets_no_standby() {
+    for at in 0..5 {
+        let (mut cell, first) = zone(1);
+        let second = hand_over(&mut cell);
+        let last_us = cell.now_us;
+        let record = cell.shard(1);
+        let shows = shown(&record)[at];
+        let moved = Some(Moved { count: 1, last_us });
+        for tick in 0..30 {
+            let round = publishing_tick(&mut cell, Some((second, &[shows])));
+            assert_eq!(row(&round.survey), (BOUND, moved), "{at}: tick {tick}");
+            assert!(!enrolls(&round.survey), "{at}: tick {tick}");
+            let blocked = round.part.blockers[Blocker::MoveBound.position()];
+            assert_eq!((blocked, round.part.moved_unserved), (1, 1), "{at}");
+            cell.actuate(&round.survey);
+            cell.after_actuate();
+            let held = cell.shard(1);
+            assert_eq!((held.owner, held.standby), (second, None), "{at}");
+        }
+        let (survey, _) = cell.tick();
+        assert_eq!(
+            row(&survey),
+            (BOUND, moved),
+            "{at}: a report with no entry keeps what an earlier one showed"
+        );
+        assert!(second != first);
+    }
+}
+
+#[test]
+fn a_successor_in_its_first_load_gets_its_standby_and_a_later_hold_reads_move_bound_beside_it() {
+    let (mut cell, _) = zone(1);
+    let second = hand_over(&mut cell);
+    let last_us = cell.now_us;
+    let (survey, _) = cell.tick();
+    let (state, moved) = row(&survey);
+    assert!(state != BOUND && moved.is_none(), "{state:?}");
+    cell.run_until(TICKS, enrolled);
+    let record = cell.shard(1);
+    let named = record.standby.expect("the standby of the first load");
+    let survey = round(&mut cell, second, &[holding(&record)]);
+    let withheld = (ShardState::Protected, Some(Blocker::MoveBound));
+    let moved = Some(Moved { count: 1, last_us });
+    assert_eq!(row(&survey), (withheld, moved));
+    let part = part_tick(&mut cell).part;
+    assert_eq!(part.moved_unserved, 1);
+    assert_eq!(
+        cell.shard(1).standby,
+        Some(named),
+        "the named standby stays"
+    );
+}
+
+#[test]
+fn the_predecessor_s_entry_a_missing_entry_and_a_stale_report_withhold_nothing() {
+    let (mut cell, first) = zone(1);
+    let second = hand_over(&mut cell);
+    let record = cell.shard(1);
+    let mut former = holding(&record);
+    former.tenure = serving(&ShardRecord {
+        attempts: record.attempts - 1,
+        ..record
+    })
+    .tenure;
+    let survey = round(&mut cell, first, &[former]);
+    let (state, moved) = row(&survey);
+    assert!(
+        state != BOUND && moved.is_none(),
+        "the predecessor: {state:?}"
+    );
+    let survey = round(&mut cell, second, &[]);
+    let (state, moved) = row(&survey);
+    assert!(state != BOUND && moved.is_none(), "no entry: {state:?}");
+
+    cell.faults.borrow_mut().unread = Some(Key::Shard(shard(1)));
+    let held = [holding(&record)];
+    let unread = publishing_tick(&mut cell, Some((second, &held)));
+    assert!(matches!(row(&unread.survey).0.0, ShardState::Unobserved(_)));
+    cell.actuate(&unread.survey);
+    cell.after_actuate();
+    cell.silent.push(second.get());
+    for _ in 0..4 {
+        cell.tick();
+    }
+    cell.faults.borrow_mut().unread = None;
+    let (survey, _) = cell.tick();
+    let (state, moved) = row(&survey);
+    assert!(
+        state != BOUND && moved.is_none(),
+        "a stale report: {state:?}"
+    );
+}
+
+#[test]
+fn a_served_tenure_ends_the_hold_and_a_later_hold_of_that_owner_withholds_nothing() {
+    let (mut cell, _) = zone(1);
+    let second = hand_over(&mut cell);
+    let record = cell.shard(1);
+    let survey = round(&mut cell, second, &[holding(&record)]);
+    assert_eq!(row(&survey).0, BOUND);
+    let survey = round(&mut cell, second, &[serving(&record)]);
+    let (state, moved) = row(&survey);
+    assert!(matches!(state.0, ShardState::Enrolling { .. }), "{state:?}");
+    assert_eq!(moved, None);
+    let survey = round(&mut cell, second, &[holding(&record)]);
+    let (state, moved) = row(&survey);
+    assert!(state != BOUND && moved.is_none(), "{state:?}");
+}
+
+#[test]
+fn a_planned_transfer_s_target_that_shows_a_hold_keeps_its_standby_road() {
+    let (mut cell, _) = zone(1);
+    let target = take_over(&cell, 1);
+    let record = cell.shard(1);
+    let survey = round(&mut cell, target, &[holding(&record)]);
+    let (state, moved) = row(&survey);
+    assert!(state != BOUND && moved.is_none(), "{state:?}");
+}
+
+#[test]
+fn a_lost_successor_s_fresh_need_passes_the_hold() {
+    let (mut cell, _) = zone(1);
+    let second = hand_over(&mut cell);
+    let record = cell.shard(1);
+    let survey = round(&mut cell, second, &[holding(&record)]);
+    assert_eq!(row(&survey).0, BOUND);
+    cell.lose(second.get());
+    let mut fresh = false;
+    for _ in 0..TICKS {
+        let (survey, _) = cell.tick();
+        let state = row(&survey).0.0;
+        let need = Need::Fresh;
+        fresh |= matches!(state, ShardState::Enrolling { need: held, .. } if held == need);
+        if cell.shard(1).standby.is_some() {
+            break;
+        }
+    }
+    assert!(fresh && cell.shard(1).standby.is_some());
+}
+
+#[test]
+fn a_new_loop_names_a_standby_and_holds_the_shard_behind_one_move_more() {
+    let (mut cell, _) = zone(1);
+    let second = hand_over(&mut cell);
+    let record = cell.shard(1);
+    let survey = round(&mut cell, second, &[holding(&record)]);
+    assert_eq!(row(&survey).0, BOUND);
+    cell.restart();
+    let survey = round(&mut cell, second, &[holding(&record)]);
+    let (state, moved) = row(&survey);
+    assert!(state != BOUND && moved.is_none(), "a new loop: {state:?}");
+    let third = hand_over(&mut cell);
+    let record = cell.shard(1);
+    let survey = round(&mut cell, third, &[holding(&record)]);
+    assert_eq!(row(&survey).0, BOUND, "the new loop's first move");
+    assert!(third != second);
 }

@@ -20,7 +20,8 @@ use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{Reason, Verdict};
 use crate::failover::zone_loop::evidence::{HostEvidence, waits_on};
-use crate::failover::zone_loop::observe::{Observation, ShardRecords, ZoneView};
+use crate::failover::zone_loop::observe::{HostView, Observation, ShardRecords, ZoneView};
+use crate::failover::zone_loop::plan::short_of_service;
 use crate::failover::zone_loop::status::Moved;
 use crate::net::ownership::Shard;
 use crate::storage::store::{Store, WatermarkLog};
@@ -71,6 +72,8 @@ struct Walk {
     count: u32,
     last_us: u64,
     unserved: bool,
+    taken: bool,
+    short: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -116,9 +119,14 @@ impl Slots {
         passed.is_some_and(|passed| passed.owned)
     }
 
+    pub(super) fn short(&self, shard: Shard) -> bool {
+        let walk = self.walks.get(&shard);
+        walk.is_some_and(|walk| walk.count > 0 && walk.short)
+    }
+
     pub(super) fn bound(&self, shard: Shard) -> bool {
         let walk = self.walks.get(&shard);
-        walk.is_some_and(|walk| walk.count >= MOVES_MAX)
+        walk.is_some_and(|walk| walk.count >= MOVES_MAX) || self.short(shard)
     }
 
     pub(super) fn moved(&self, shard: Shard) -> Option<Moved> {
@@ -163,6 +171,8 @@ impl Slots {
             count,
             last_us: 0,
             unserved: count >= MOVES_MAX,
+            taken: false,
+            short: false,
         });
         Self {
             clocks: BTreeMap::new(),
@@ -172,17 +182,30 @@ impl Slots {
     }
 }
 
+fn fresh(view: &ZoneView, host: Host, fresh_us: u64) -> Option<&HostView> {
+    let at = (view.hosts).binary_search_by_key(&host, |seen| seen.entry.host);
+    let seen = at.ok().map(|at| &view.hosts[at])?;
+    (seen.advanced_us.is_some() && seen.held_us <= fresh_us).then_some(seen)
+}
+
 fn served(view: &ZoneView, records: &ShardRecords, fresh_us: u64) -> bool {
     let owner = records.record.owner;
-    let at = (view.hosts).binary_search_by_key(&owner, |seen| seen.entry.host);
-    let fresh = at.is_ok_and(|at| {
-        let seen = &view.hosts[at];
-        seen.advanced_us.is_some() && seen.held_us <= fresh_us
-    });
+    let fresh = fresh(view, owner, fresh_us).is_some();
     #[cfg(test)]
     let fresh = fresh || STALE_SERVES.get();
     let mut entries = records.entries.iter();
     fresh && entries.any(|(host, entry)| *host == owner && entry.phase == Some(Phase::Serving))
+}
+
+fn short(view: &ZoneView, records: &ShardRecords, fresh_us: u64) -> bool {
+    let record = &records.record;
+    let live =
+        fresh(view, record.owner, fresh_us).filter(|seen| seen.verdict == HostEvidence::Live);
+    let report = live.and_then(|seen| seen.report.as_ref());
+    let mut entries = report.into_iter().flat_map(|report| report.entries.iter());
+    entries.any(|entry| {
+        (entry.shard, entry.volume) == (record.shard, record.active) && short_of_service(entry)
+    })
 }
 
 fn settle(
@@ -277,6 +300,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 count: 0,
                 last_us: now_us,
                 unserved: false,
+                taken: false,
+                short: false,
             };
             let seen = walks.entry(held.shard).or_insert(first);
             if seen.volume != volume {
@@ -286,7 +311,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 for host in [seen.owner, owner] {
                     passed.entry((held.shard, host)).or_default().owned = true;
                 }
-                (seen.owner, seen.last_us) = (owner, now_us);
+                seen.taken = records.active.marked(seen.owner).is_some();
+                (seen.owner, seen.last_us, seen.short) = (owner, now_us, false);
                 #[cfg(test)]
                 let counted = u32::from(!UNCOUNTED.get());
                 #[cfg(not(test))]
@@ -294,9 +320,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 seen.count = seen.count.saturating_add(counted);
             }
             if served(view, records, fresh_us) {
-                (seen.count, seen.unserved) = (0, false);
+                (seen.count, seen.unserved, seen.short) = (0, false, false);
             }
-            seen.unserved |= seen.count >= MOVES_MAX;
+            seen.short |= seen.taken && seen.count > 0 && short(view, records, fresh_us);
+            seen.unserved |= seen.count >= MOVES_MAX || seen.short;
         }
         settle(
             passed,

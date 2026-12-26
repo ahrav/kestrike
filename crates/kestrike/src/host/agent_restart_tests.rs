@@ -424,12 +424,12 @@ fn a_host_that_reads_healthy_again_keeps_its_shards_beside_a_restarting_process(
 }
 
 #[test]
-fn a_shard_whose_owner_restarts_and_never_serves_moves_once_its_eighth_start_reads_silent() {
+fn a_shard_whose_owner_restarts_and_never_serves_moves_once_a_start_comes_more_than_one_grace_behind_the_first()
+ {
     for h in [SECOND, 2 * SECOND, 3 * SECOND] {
         let every = 5 * h / 2;
         let zone = Zone::new(bounds(h, h / 2), &[(LOOPING, STANDBY, restarts(h))]).run();
-        let renewed = 7 * every + (every - 1) / SECOND * SECOND;
-        let fell = renewed + RESTART_GRACE_US + TURN;
+        let fell = (RESTART_GRACE_US / every + 1) * every;
         assert_eq!(zone.fell(), Some(fell), "window {h}");
         let moved = zone.moved(LOOPING);
         assert!(
@@ -439,6 +439,11 @@ fn a_shard_whose_owner_restarts_and_never_serves_moves_once_its_eighth_start_rea
         assert!(zone.moved.iter().all(|m| m.owner_unhealthy), "window {h}");
     }
 }
+
+const FELL: u64 = 69 * SECOND;
+const _: () = assert!(
+    FELL - SECOND > RESTART_GRACE_US && FELL - SECOND - 8 * SECOND - TURN <= RESTART_GRACE_US
+);
 
 fn refused(count: usize, until: u64) -> [(u32, u64, u64, Process); 3] {
     let process = |n| match n < count {
@@ -454,24 +459,45 @@ fn refused(count: usize, until: u64) -> [(u32, u64, u64, Process); 3] {
 
 #[test]
 fn no_shard_moves_from_three_owners_that_serve_again_behind_a_store_outage() {
-    let outage = 120 * SECOND;
-    let (fell, serves) = (104 * SECOND, 125 * SECOND);
-    for h in [SECOND, 2 * SECOND, 3 * SECOND] {
-        for b in graced(h) {
-            let grace = b.arbiter.holder_grace;
-            let name = format!("window {h}, holder grace {grace}");
-            let zone = Zone::out(b, outage, &refused(3, outage)).run();
-            assert!(zone.moved.is_empty(), "{name}: {:?}", zone.moved);
-            for owner in 0..3 {
-                assert_eq!(
-                    zone.turned[owner],
-                    [fell, serves],
-                    "{name}: host {}",
-                    owner + 1
-                );
+    for (outage, serves) in [(120 * SECOND, 125 * SECOND), (300 * SECOND, 312 * SECOND)] {
+        for h in [SECOND, 2 * SECOND, 3 * SECOND] {
+            for b in graced(h) {
+                let grace = b.arbiter.holder_grace;
+                let name = format!("outage {outage}, window {h}, holder grace {grace}");
+                let zone = Zone::out(b, outage, &refused(3, outage)).run();
+                assert!(zone.moved.is_empty(), "{name}: {:?}", zone.moved);
+                for owner in 0..3 {
+                    assert_eq!(
+                        zone.turned[owner],
+                        [FELL, serves],
+                        "{name}: host {}",
+                        owner + 1
+                    );
+                }
+                assert!(zone.turned[3..].iter().all(Vec::is_empty), "{name}");
             }
-            assert!(zone.turned[3..].iter().all(Vec::is_empty), "{name}");
         }
+    }
+}
+
+#[test]
+fn a_store_away_for_five_minutes_moves_each_shard_of_two_restarting_owners_once() {
+    let outage = 300 * SECOND;
+    for h in [SECOND, 2 * SECOND, 3 * SECOND] {
+        let zone = Zone::out(bounds(h, h / 2), outage, &refused(2, outage)).run();
+        let mut shards: Vec<u32> = zone.moved.iter().map(|m| m.shard).collect();
+        shards.sort_unstable();
+        assert_eq!(shards, [1, 2], "window {h}: {:?}", zone.moved);
+        for m in &zone.moved {
+            assert!(
+                m.owner_unhealthy && (outage..=outage + 13 * TURN).contains(&m.at),
+                "window {h}: {m:?}"
+            );
+        }
+        for owner in 0..2 {
+            assert_eq!(zone.turned[owner].first(), Some(&FELL), "window {h}");
+        }
+        assert!(zone.turned[2..].iter().all(Vec::is_empty), "window {h}");
     }
 }
 
@@ -500,12 +526,7 @@ fn an_unhealthy_heartbeat_that_arrives_in_the_publishing_turn_confirms_as_its_ow
     let zone = Zone::out(bounds(SECOND, SECOND / 2), outage, &refused(3, outage)).run();
     let serves = 133 * SECOND + TURN;
     for owner in 0..3 {
-        assert_eq!(
-            zone.turned[owner],
-            [104 * SECOND, serves],
-            "host {}",
-            owner + 1
-        );
+        assert_eq!(zone.turned[owner], [FELL, serves], "host {}", owner + 1);
     }
     let served = |shard| Move {
         shard,
@@ -523,22 +544,26 @@ fn an_unhealthy_heartbeat_that_arrives_in_the_publishing_turn_confirms_as_its_ow
 fn every_shard_that_moves_behind_a_store_outage_leaves_an_owner_that_reads_unhealthy() {
     for h in [SECOND, 2 * SECOND, 3 * SECOND] {
         for count in 1..=3 {
-            for seconds in [104, 105, 110, 120, 150, 180] {
+            for seconds in [104, 105, 110, 120, 150, 180, 300] {
                 let outage = seconds * SECOND;
                 let zone = Zone::out(bounds(h, h / 2), outage, &refused(count, outage)).run();
-                assert!(
-                    zone.moved.iter().all(|m| m.owner_unhealthy),
-                    "window {h}, {count} owners, {seconds} s: {:?}",
-                    zone.moved
-                );
+                for m in &zone.moved {
+                    let turned = &zone.turned[m.shard as usize - 1];
+                    let behind = turned.get(1).map(|&served| m.at.saturating_sub(served));
+                    assert!(
+                        m.owner_unhealthy || behind.is_some_and(|behind| behind < h),
+                        "window {h}, {count} owners, {seconds} s: {m:?} behind {turned:?}"
+                    );
+                }
             }
         }
-        let outage = 120 * SECOND;
+        let outage = 150 * SECOND;
         let zone = Zone::out(bounds(h, h / 2), outage, &refused(1, outage)).run();
         let moved = zone.moved(1);
         assert!(
-            moved.is_some_and(|at| (outage..=outage + h).contains(&at)),
+            moved.is_some_and(|at| (outage..=outage + 2 * h).contains(&at)),
             "window {h}: the one restarting owner's shard moved at {moved:?}"
         );
+        assert!(zone.moved.iter().all(|m| m.owner_unhealthy), "window {h}");
     }
 }
