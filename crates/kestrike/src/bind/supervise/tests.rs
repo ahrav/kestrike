@@ -69,8 +69,10 @@ const BACKOFF_US: u64 = 10_000;
 /// The stub child: `sh -c STUB stub <directory> <incarnation> <label> <act> <status descriptor>`. An act
 /// that holds a comma is a list of steps, run in their order: `t` traps `SIGTERM` with an exit of 0,
 /// `f=<name>` writes the frame the case laid out under that name to the status pipe in one write, `b`
-/// writes the start line, `w=<name>` waits for the file of that name, `x=<code>` exits, and `i` idles until
-/// a signal ends the child. A list whose child the case stops opens with `t`, so the stop finds the trap.
+/// writes the start line, `w=<name>` waits for the file of that name, `x=<code>` exits, `i` idles until a
+/// signal ends the child, and `k` starts a process that keeps the status pipe's write end, and neither of
+/// the child's output streams, for 90 s and writes its process ID to the file `keeper`. A list whose child
+/// the case stops opens with `t`, so the stop finds the trap.
 const STUB: &str = r#"
 dir=$1 n=$2 label=$3 act=$4 fd=$5
 held=
@@ -102,6 +104,7 @@ case $act in
         w=*) await "${step#w=}" ;;
         x=*) exit "${step#x=}" ;;
         i) idle ;;
+        k) sh -c 'echo $$ > "$1"; exec sleep 90' keeper "$dir/keeper" > /dev/null 2>&1 & ;;
       esac
     done ;;
 esac
@@ -307,6 +310,24 @@ struct Staging<'s> {
     /// The frames laid out in the stage's directory ahead of each start.
     laid: Laid<'s>,
     policy: Policy,
+    /// Called on the shell's thread with each write of the shell to its error stream, ahead of the write's
+    /// return.
+    said: &'s dyn Fn(&[u8]),
+}
+
+/// The shell's error stream in a case: what the shell wrote, each write passed to the staging's hook first.
+struct Said<'s>(Vec<u8>, &'s dyn Fn(&[u8]));
+
+impl io::Write for Said<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        (self.1)(bytes);
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Runs one supervision over `stage` on the calling thread, each start's child taking the next act of `acts`
@@ -333,6 +354,7 @@ fn supervised_with(
         cell: &StatusCell::default(),
         laid: &|_, _| Vec::new(),
         policy: policy(),
+        said: &|_| (),
     };
     ran(stage, acts, &staging, script)
 }
@@ -351,6 +373,7 @@ fn staged(
         cell,
         laid,
         policy: policy(),
+        said: &|_| (),
     };
     ran(stage, acts, &staging, script)
 }
@@ -364,7 +387,7 @@ fn ran(
     script: impl FnOnce(&Stage) + Send,
 ) -> (Result<Stopped, Failed>, String) {
     let stop = AtomicBool::new(false);
-    let mut err = Vec::new();
+    let mut err = Said(Vec::new(), staging.said);
     let started = Cell::new(0);
     let words = |incarnation: Incarnation, ended: Option<Ended>, status: RawFd| {
         (staging.ahead)(started.get());
@@ -405,7 +428,7 @@ fn ran(
             err: &mut err,
         })
     });
-    (ended, String::from_utf8(err).unwrap())
+    (ended, String::from_utf8(err.0).unwrap())
 }
 
 /// The judge of a reap ahead of a start: a wait through `process` that consumes nothing answers `ECHILD`,
@@ -2233,6 +2256,122 @@ fn a_child_takes_the_write_end_of_its_status_pipe_and_no_other_descriptor_of_its
     );
 }
 
+/// A process that outlives a child with the write end of its status pipe holds no start: at the child's end
+/// the shell takes what the pipe holds and waits for no end of the pipe. The first child starts a process
+/// that keeps the write end for 90 s, writes a starting and a held status and exits, and the second start
+/// stands while that process still holds a pipe under the status descriptor's number. A shell that read the
+/// pipe to its end would start no child before that process ended, past the 30 s a case waits for a state.
+#[test]
+fn a_process_that_keeps_the_status_pipe_s_write_end_behind_its_child_holds_no_start() {
+    exact_child::run(
+        "bind::supervise::tests::a_process_that_keeps_the_status_pipe_s_write_end_behind_its_child_holds_no_start",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-kept-end");
+            let cell = StatusCell::default();
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                let held = status(incarnation, Phase::Held, Some(Ended::Held));
+                let starting = status(incarnation, Phase::Starting, ended);
+                vec![("starting", starting), ("final", held)]
+            };
+            let kept = std::sync::OnceLock::new();
+            let first = "k,f=starting,f=final,b,x=4";
+            let (ended, said) = staged(&stage, &[first, "serve"], &cell, &laid, |stage| {
+                until("the second start", || stage.starts().get(1).cloned());
+                let keeper = until("the keeping process", || {
+                    stage.text("keeper").trim().parse::<u32>().ok()
+                });
+                let start = stage.recorded("start ", "");
+                let named = start.rsplit(' ').next().expect("a last word");
+                let status: RawFd = named.parse().expect("the status descriptor's number");
+                kept.set(linked(&keeper.to_string(), status)).unwrap();
+                kill(keeper);
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let kept = kept
+                .into_inner()
+                .flatten()
+                .expect("the keeper's descriptor");
+            assert!(kept.starts_with("pipe:["), "{kept}");
+            // The cell holds the child's last status: the shell took the frames ahead of the end.
+            let held = status(run_of(&stage.starts()[0]), Phase::Held, Some(Ended::Held));
+            assert_eq!(cell.take(), Some(held));
+        },
+    );
+}
+
+/// Whether the process `pid` has ended and stands unreaped, as the process table states it.
+fn ended_unreaped(pid: u32) -> bool {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    let state = stat.rsplit_once(')').map(|(_, behind)| behind.trim_start());
+    state.is_some_and(|state| state.starts_with('Z'))
+}
+
+/// The frames a child left in its status pipe are taken whole at its end, ahead of the wait that reaps it.
+/// The first child writes a starting status, a frame the shell refuses and eight statuses behind it, each
+/// of another phase than the one before it, and exits. The shell's line for the refused frame returns, as a
+/// slow error stream's would, only once that child has ended and stands unreaped, so the eight frames stand
+/// in the pipe then: the turn that said the line takes three of them at the most, and the turn of the end
+/// the rest. A shell that took no frame at a child's end would leave five or more of them unread, and one
+/// that took a turn's four would leave one or more.
+#[test]
+fn the_frames_a_child_left_behind_a_blocked_line_are_taken_whole_at_its_end() {
+    exact_child::run(
+        "bind::supervise::tests::the_frames_a_child_left_behind_a_blocked_line_are_taken_whole_at_its_end",
+        CHILD_DEADLINE,
+        || {
+            const BEHIND: [(&str, Phase); 8] = [
+                ("a", Phase::Recovering),
+                ("b", Phase::Serving),
+                ("c", Phase::Withdrawn),
+                ("d", Phase::Serving),
+                ("e", Phase::Withdrawn),
+                ("f", Phase::Serving),
+                ("g", Phase::Withdrawn),
+                ("h", Phase::Closing),
+            ];
+            let stage = Stage::new("supervise-left-frames");
+            let cell = StatusCell::default();
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                let mut frames = vec![("starting", status(incarnation, Phase::Starting, ended))];
+                frames.extend(BEHIND.map(|(name, phase)| (name, status(incarnation, phase, None))));
+                frames
+            };
+            let blocked = |line: &[u8]| {
+                if line.ends_with(b"is refused and dropped: Length\n") {
+                    let began = until("the first start", || stage.starts().first().cloned());
+                    until("the first child's end", || {
+                        ended_unreaped(began.pid).then_some(())
+                    });
+                }
+            };
+            let staging = Staging {
+                ahead: &|_| (),
+                cell: &cell,
+                laid: &laid,
+                policy: policy(),
+                said: &blocked,
+            };
+            let left: Vec<String> = BEHIND.iter().map(|(name, _)| format!("f={name}")).collect();
+            let first = format!("b,f=starting,f=short,{},x=3", left.join(","));
+            let (ended, said) = ran(&stage, &[&first, "serve"], &staging, |stage| {
+                until("the second start", || stage.starts().get(1).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            let running = run_of(&stage.starts()[0]);
+            let one_line =
+                said.lines().count() == 1 && said.ends_with("is refused and dropped: Length\n");
+            assert!(one_line, "{said}");
+            let mut told = vec!["start 1".to_owned(), "status 1 phase=Starting".to_owned()];
+            told.extend(BEHIND.map(|(_, phase)| format!("status 1 phase={phase:?}")));
+            told.push("end 1 exit=3 label=rerun".to_owned());
+            assert_eq!(stage.told().get(..told.len()), Some(&told[..]));
+            assert_eq!(cell.take(), Some(status(running, Phase::Closing, None)));
+        },
+    );
+}
+
 /// The backoff starts over behind each incarnation that served (CORE-DECIDES): the shell steps the core with
 /// each status of the running child, so an incarnation that published `Serving` ends with the core's count
 /// of ends without `Serving` at zero, and the next start stands the policy's first backoff behind it. Twelve
@@ -2261,6 +2400,7 @@ fn the_backoff_starts_over_behind_each_incarnation_that_served() {
                 cell: &StatusCell::default(),
                 laid: &tenure,
                 policy: Policy::new(terms, None).unwrap(),
+                said: &|_| (),
             };
             let mut acts = vec!["f=starting,f=serving,b,x=0"; SERVED];
             acts.push("serve");
