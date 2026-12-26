@@ -703,7 +703,7 @@ so is a `null` in place of any field's value.
 | `zone`, `name` | The zone's number and its EC2 availability-zone name, such as `us-east-1a`. |
 | `directory` | The absolute path of the fleet directory file. |
 | `report_period_us` | The host report producers' sealing period. |
-| `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. |
+| `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. `window` is above the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`: a file with `report_period` 100000, `report_deadline` 1000000, `clock_error` 0 and `window` 1500000 is refused with `zone configuration refused: Bounds(WindowTooShort { window: 1500000, needed_above: 2000000 })`. A `window` that an earlier build admitted can be refused where `report_deadline` is above `report_period`: raise it here and at the owners before the new executable starts. A longer `window` also lengthens the time in which a displaced owner on a path with no device fence can answer. |
 | `replacement` | The replacement volume layout: `units`, `slots`, `slot_units`, `entries`. |
 
 Every other field of `ZoneConfig` in

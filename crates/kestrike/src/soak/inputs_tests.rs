@@ -232,6 +232,7 @@ fn the_help_text_states_each_input_s_bound_the_defaults_and_the_starting_values(
         "One Report is pending at a time, so a Report that takes longer than the period delays the next submission until it completes.",
         "The bound assumes each Report reaches certification within `T_REPORT`, the next submission occurs as soon as both the period has elapsed and the pending Report has completed, and the clock error stays within `KESTRIKE_CLOCK_ERROR_US`.",
         "A scheduling stall of arbitrary length delays a submission past that point, and the window can then close between two Reports that each meet their deadline.",
+        "The bound leaves no room for the run's own turn between a Report's completion and the next submission, for a full device queue, or for a refused submit, which waits one more period: choose a window above the bound by more than those.",
         "under which no run on a device has measured a soak pass, from the gated owner case",
         "`N_REG` 2, `N_RESV` 2, `T_REPORT` and `T_PA` 1,000,000, `N_RETRY` 1, a window of 10,000,000, a period of 100,000 and a clock error of 0.",
     ] {

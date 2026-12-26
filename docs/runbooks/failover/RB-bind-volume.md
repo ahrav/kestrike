@@ -172,6 +172,9 @@ what to do. What follows states the soak's inputs and lines as its code holds th
   next submission occurs as soon as both the period has elapsed and the pending Report has completed, and the
   clock error stays within `KESTRIKE_CLOCK_ERROR_US`. A scheduling stall of arbitrary length delays a
   submission past that point, and the window can then close between two Reports that each meet their deadline.
+  The bound leaves no room for the run's own turn between a Report's completion and the next submission, for a
+  full device queue, or for a refused submit, which waits one more period: choose a window above the bound by
+  more than those.
   No run on a device has measured a Report's time on an `ebs` volume. The five times are
   microseconds of the boot clock (`CLOCK_BOOTTIME`), which counts suspended time and never steps back;
   `T_PA` counts from the serving clock's reading ahead of a Register's or an Acquire's submit, and a missing

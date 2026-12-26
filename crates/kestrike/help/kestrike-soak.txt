@@ -79,7 +79,12 @@ The soak run requires eight counts and times:
                              of arbitrary length delays a submission past
                              that point, and the window can then close
                              between two Reports that each meet their
-                             deadline.
+                             deadline. The bound leaves no room for the
+                             run's own turn between a Report's completion
+                             and the next submission, for a full device
+                             queue, or for a refused submit, which waits
+                             one more period: choose a window above the
+                             bound by more than those.
 
 The five timing inputs are 64-bit counts of microseconds of `BootClock`
 (`CLOCK_BOOTTIME`), whose readings are nondecreasing and include suspended
