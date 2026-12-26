@@ -1606,6 +1606,35 @@ fn a_path_below_a_kept_name_that_no_entry_stands_at_collides_by_its_spelling() {
 }
 
 #[test]
+fn a_kept_name_under_any_spelling_of_the_staging_suffix_collides() {
+    use super::measure::owned;
+    let state = Path::new("/state");
+    let at = |name: &str| owned(state, &state.join(name).join("workload.json"));
+    for staged in [
+        "mappings.tmp",
+        "mappings.TMP",
+        "mappings.Tmp",
+        "mappings.t\u{ad}mp",
+        "mappings.tmp\u{ad}",
+        "mappings.tmp.",
+        "cell-record.TMP",
+        "soak-store.TMP",
+    ] {
+        assert!(at(staged), "{staged:?}");
+    }
+    for apart in [
+        "mappings.tm",
+        "mappings.tmpx",
+        "mappings.displaced",
+        "other.TMP",
+    ] {
+        assert!(!at(apart), "{apart:?}");
+    }
+    let bytes: &std::ffi::OsStr = std::os::unix::ffi::OsStrExt::from_bytes(b"mappings.\xfftmp");
+    assert!(owned(state, &state.join(bytes)), "a name outside UTF-8");
+}
+
+#[test]
 fn a_hard_link_outside_the_state_directory_to_a_kept_file_passes_the_collision_check() {
     use std::os::unix::fs::MetadataExt;
     let scratch = Scratch::new();
