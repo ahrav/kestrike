@@ -234,12 +234,7 @@ fn a_receipt_another_reconciler_moved_ends_the_owed_write() {
     let (mut cell, replacement) = retired_under_its_receipt();
     assert!(cell.zone.owed.contains_key(&shard(1)));
     let observed = receipt(&cell, 1).unwrap();
-    let request = rejection(&cell, replacement);
-    let mut other = peer(&cell);
-    let retired = other.retire_spare(shard(1), &request).unwrap();
-    let gate = StandbyGate::qualified();
-    let moved = other.abandon(&gate, shard(1), &observed, &retired, 0);
-    assert_eq!(moved.unwrap().value().attempt, 2);
+    assert_eq!(abandoned(&cell, replacement, &observed).attempt, 2);
     cell.faults.borrow_mut().unwritten.clear();
     let settled = versions(&cell, Key::Shard(shard(1)));
     cell.tick();
@@ -500,12 +495,7 @@ fn an_owed_step_that_its_receipt_read_stops_leaves_the_tick_s_write_to_the_next_
         match since {
             Since::Unchanged => {}
             Since::Moved => {
-                let request = rejection(&cell, replacement);
-                let mut other = peer(&cell);
-                let retired = other.retire_spare(shard(1), &request).unwrap();
-                let gate = StandbyGate::qualified();
-                let moved = other.abandon(&gate, shard(1), &observed, &retired, 0);
-                assert_eq!(moved.unwrap().value().attempt, 2);
+                assert_eq!(abandoned(&cell, replacement, &observed).attempt, 2);
             }
             Since::Unread => cell.faults.borrow_mut().unread = Some(key),
         }
@@ -630,7 +620,7 @@ fn answers(cell: &Cell, arm: Arm) -> Box<dyn FnOnce()> {
 }
 
 /// The retirement another reconciler's rejection of `replacement` makes.
-pub(super) fn rejection(cell: &Cell, replacement: VolumeId) -> Retirement {
+fn rejection(cell: &Cell, replacement: VolumeId) -> Retirement {
     let target = Target::of(&cell.shard(1));
     Retirement::new(
         shard(1),
@@ -640,6 +630,15 @@ pub(super) fn rejection(cell: &Cell, replacement: VolumeId) -> Retirement {
         Trigger::VolumeState,
     )
     .unwrap()
+}
+
+pub(super) fn abandoned(cell: &Cell, replacement: VolumeId, observed: &Receipt) -> Receipt {
+    let request = rejection(cell, replacement);
+    let mut other = peer(cell);
+    let retired = other.retire_spare(shard(1), &request).unwrap();
+    let gate = StandbyGate::qualified();
+    let moved = other.abandon(&gate, shard(1), observed, &retired, 0);
+    moved.unwrap().value().clone()
 }
 
 fn witnessed_beside(

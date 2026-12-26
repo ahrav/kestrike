@@ -937,18 +937,37 @@ fn issued_beside_a_lost_shared_shard(reach: Reach) -> (Cell, crate::failover::lo
 
 #[test]
 fn an_issued_receipt_beside_a_single_reach_shard_leaves_a_lost_shared_neighbor_its_replacement() {
-    for reach in [Reach::Instance, Reach::Attached] {
-        let (mut cell, seeded) = issued_beside_a_lost_shared_shard(reach);
+    use crate::failover::loss::{JudgedTenure, WriterHeld};
+    let key = Key::Replacement(id(1));
+    for (reach, judged) in [
+        (Reach::Instance, false),
+        (Reach::Instance, true),
+        (Reach::Attached, false),
+        (Reach::Attached, true),
+    ] {
+        let context = format!("{reach:?} judged {judged}");
+        let (mut cell, issued) = issued_beside_a_lost_shared_shard(reach);
+        let record = cell.shard(1);
+        let tenure = JudgedTenure {
+            owner: record.owner,
+            attempts: record.attempts,
+            committed: true,
+        };
+        let seeded = Receipt {
+            judged: judged.then_some(tenure),
+            ..issued
+        };
+        rewrite::<Receipt>(cell.store(), key, |_| seeded.clone());
+        let writer_held = WriterHeld::judged();
         let (surveys, _) = run(&mut cell);
-        assert!(replaces(&surveys, 2), "{reach:?}");
+        drop(writer_held);
+        assert!(replaces(&surveys, 2), "{context}");
         for (tick, survey) in surveys.iter().enumerate() {
-            assert_no_plan(survey, &format!("{reach:?} tick {tick}"));
+            assert_no_plan(survey, &format!("{context} tick {tick}"));
         }
-        let held = (cell.store().0.borrow())
-            .current(&Key::Replacement(id(1)))
-            .cloned();
-        let stored = crate::failover::loss::Receipt::decode(&held.unwrap().value).unwrap();
-        assert_eq!(stored, seeded, "{reach:?}");
+        let held = cell.store().0.borrow().current(&key).cloned();
+        let stored = Receipt::decode(&held.unwrap().value).unwrap();
+        assert_eq!(stored, seeded, "{context}");
     }
 }
 

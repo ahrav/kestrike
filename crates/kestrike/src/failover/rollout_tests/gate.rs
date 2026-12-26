@@ -3308,20 +3308,20 @@ fn the_state_and_reason_tables_list_each_variant_once() {
 #[test]
 fn a_fleet_of_the_base_beside_the_receipt_reader_first_build_reads_every_receipt_either_stores() {
     let current = FormatSet::current();
+    let receipts = |reads, writes| with_row(current, Family::Receipt, Versions { reads, writes });
+    let writer = receipts((1, 3), (1, 3));
+    assert_eq!(compatible(&current, &writer), Ok(()));
+    assert_eq!(compatible(&writer, &current), Ok(()));
     for highest in [1, 2] {
-        let receipt = Versions {
-            reads: (1, highest),
-            writes: (1, 1),
-        };
-        let rows: Vec<Versions> = (Family::ALL.iter())
-            .map(|&family| match family {
-                Family::Receipt => receipt,
-                _ => current.versions(family),
-            })
-            .collect();
-        let base = FormatSet::new(rows.try_into().unwrap()).unwrap();
+        let base = receipts((1, highest), (1, 1));
         assert_eq!(compatible(&base, &current), Ok(()), "reads to {highest}");
         assert_eq!(compatible(&current, &base), Ok(()), "reads to {highest}");
+        let refused = (
+            Err(FormatRefusal::PresentReads(Family::Receipt)),
+            Err(FormatRefusal::TargetReads(Family::Receipt)),
+        );
+        let paired = (compatible(&base, &writer), compatible(&writer, &base));
+        assert_eq!(paired, refused, "reads to {highest}");
     }
     let own = Versions {
         reads: (1, 3),
