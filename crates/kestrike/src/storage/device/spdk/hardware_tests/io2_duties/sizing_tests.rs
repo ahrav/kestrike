@@ -288,7 +288,8 @@ fn a_plan_takes_its_record_s_members_and_holds_its_endpoint_to_the_request_table
 ///
 /// A buffer that another holder has refuses the rig where a step of the open needs it: a response buffer at the plan's
 /// own check, since the owner's start asks for every one, and a maintenance or a reservation buffer at the dry attach,
-/// which asks for one free buffer a command. A lent receive buffer comes back to its pool and refuses nothing.
+/// which asks for one free buffer a command. One lent receive buffer comes back to its pool and refuses nothing. With
+/// all 40 of them lent the fencer has none for its activation block, and the plan's own check refuses the rig.
 #[test]
 fn a_rig_is_carried_at_its_record_s_figures_and_with_the_buffers_its_open_needs() {
     let planned = |record: &str| {
@@ -353,6 +354,10 @@ fn a_rig_is_carried_at_its_record_s_figures_and_with_the_buffers_its_open_needs(
         drop(held);
         assert_eq!(taken(), Ok(()), "{kind:?} back");
     }
+    let lent: Vec<_> =
+        std::iter::from_fn(|| arena.pools().acquire(PoolKind::ReceiveWrite).ok()).collect();
+    let none = "arena: no receive buffer is free".to_owned();
+    assert_eq!((lent.len(), taken()), (40, Err(none)));
 }
 
 /// Figures that every other check of the plan takes and that no attach does: a record with no read command, one that

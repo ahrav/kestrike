@@ -187,10 +187,10 @@ impl Plan {
     }
 
     /// Holds a rig to what the plan and a driver of `limits` ask of it: `cap`, the bytes the owner may write, its
-    /// `planner`, and its `arena`, whose response buffers are all free at this reading, as the owner's start asks. The
-    /// volume's attach and that start refuse a rig short of these as well, but behind the store's first records and the
-    /// driver. The rig runs at the depth and the buffer lengths that the shape's record states, so a run's record names
-    /// what it ran at.
+    /// `planner`, and its `arena`, whose response buffers are all free at this reading, as the owner's start asks, and
+    /// which has a receive buffer free, as the fencer asks. The volume's attach, that start and the fencer refuse a rig
+    /// short of these as well, but behind the store's first records and the driver. The rig runs at the depth and the
+    /// buffer lengths that the shape's record states, so a run's record names what it ran at.
     ///
     /// # Errors
     ///
@@ -239,12 +239,19 @@ impl Plan {
                 "arena: {reserving} commands and a Report of {report} bytes, and the rig holds {held:?}"
             ));
         }
-        let responses = arena.report(PoolKind::ReadResponse);
+        let (responses, receive) = (
+            arena.report(PoolKind::ReadResponse),
+            arena.report(PoolKind::ReceiveWrite),
+        );
         if responses.free != responses.count {
             let (free, count) = (responses.free, responses.count);
             return Err(format!(
                 "arena: {free} of {count} response buffers are free"
             ));
+        }
+        // The fencer writes its activation block from one.
+        if receive.free == 0 {
+            return Err("arena: no receive buffer is free".to_owned());
         }
         Ok(())
     }
