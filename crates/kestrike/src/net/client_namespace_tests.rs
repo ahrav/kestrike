@@ -678,6 +678,58 @@ fn an_upload_the_owner_never_answered_leaves_the_earlier_ended_upload_of_its_wir
 }
 
 #[test]
+fn an_upload_its_spent_resends_ended_marks_its_wire_slot_and_an_ended_get_marks_none() {
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut requests = namespace(&releases, RequestTable::new(4, 2, 4));
+    let next = |requests: &mut ClientNamespace<'_, Record>, peer: u16| {
+        let (id, wire) = admit(requests, Operation::Put, PeerId(peer), 4).unwrap();
+        (id, wire, RequestId::from_wire(wire).slot())
+    };
+    let (get, wire, _) = next(&mut requests, 0);
+    requests.leave(left(0, wire, Operation::Get));
+    assert!(requests.release(get));
+    let (first, wire, slot) = next(&mut requests, 0);
+    assert_eq!(slot, 0, "an ended GET leaves its wire slot unmarked");
+    let held = Left {
+        serial: 5,
+        ..left(0, wire, Operation::Put)
+    };
+    requests.leave(held);
+    assert!(requests.release(first));
+    let (other, _, slot) = next(&mut requests, 1);
+    assert_eq!(slot, 0, "another peer's wire slot 0 carries no mark");
+    assert!(requests.release(other));
+    let later = [(); 4].map(|()| next(&mut requests, 0));
+    assert_eq!(
+        later.map(|(_, _, slot)| slot),
+        [1, 2, 3, 0],
+        "the ended upload's wire slot is taken behind every free unmarked one"
+    );
+    requests.leave(left(0, later[3].1, Operation::Put));
+    for (id, _, _) in later {
+        assert!(requests.release(id));
+    }
+    requests.heard();
+    assert_eq!(
+        (requests.take_left(), requests.take_left()),
+        (Some(held), None),
+        "the unanswered upload left the earlier upload's identity in place"
+    );
+    let (second, _, slot) = next(&mut requests, 0);
+    assert_eq!(
+        slot, 1,
+        "an unanswered upload behind an earlier one marks the wire slot again"
+    );
+    assert!(requests.release(second));
+    requests.forget_refused();
+    assert_eq!(
+        next(&mut requests, 0).2,
+        0,
+        "the ended session cleared the mark"
+    );
+}
+
+#[test]
 fn the_namespace_charges_two_identities_of_64_bytes_for_each_wire_slot() {
     let table = RequestTable::<Record>::new(8, 2, 4);
     let wire_slot = size_of::<u16>() + 2 * 64;
