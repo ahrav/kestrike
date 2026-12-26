@@ -304,9 +304,15 @@ fn the_run_keeps_one_spare_buffer_and_no_buffer_of_an_earlier_backlog() {
     });
     assert!(client.busy > 4, "{} offers answered busy", client.busy);
     let handed = |key: u64| handed(&trace, key);
+    let admitted = |key: u64| admitted(&trace, key);
+    // The fills of each pair wait together: the second is generated ahead of the first's
+    // admission, so the run holds two contents at once and the client has taken neither.
+    for [earlier, later] in [first, next] {
+        let together = handed(later).0 < admitted(earlier);
+        assert!(together, "{earlier} and {later} wait together: {trace:?}");
+    }
     // Both fills of the first backlog were admitted ahead of the next two fills' generation.
-    let admitted = first.map(|key| admitted(&trace, key));
-    let ahead = admitted.iter().all(|at| *at < handed(next[0]).0);
+    let ahead = first.iter().all(|key| admitted(*key) < handed(next[0]).0);
     assert!(ahead, "{trace:?}");
     // The first of the next two fills is generated into the run's one spare buffer. The second
     // is generated while the first waits with that buffer, so it is handed a buffer with no
