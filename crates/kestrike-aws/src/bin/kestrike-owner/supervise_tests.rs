@@ -424,9 +424,10 @@ fn child_signal() -> (libc::sighandler_t, bool) {
 /// request once that part stands. The supervisor has started a child by then, so it reads that child's end
 /// and writes its `end` line, at the limit, ahead of its own end: behind the entry's first act, which sets
 /// the write signals ignored, that write fails as a write, and the word ends with the status of a stop that
-/// was carried out. The record holds the part alone, the file at the limit keeps its size, and the process's
-/// action for `SIGCHLD` is the default one with no `SA_NOCLDWAIT`, as it stood. `status`, answered through
-/// the same entry with its standard output a file, then prints that the record holds no whole line.
+/// was carried out. The record holds the part alone, the first 22 bytes of a `start` line that names the
+/// mappings' volume, the file at the limit keeps its size, and the process's action for `SIGCHLD` is the
+/// default one with no `SA_NOCLDWAIT`, as it stood. `status`, answered through the same entry with its
+/// standard output a file, then prints that the record holds no whole line.
 fn limited() {
     exposed_to_the_size_signal();
     let (files, state, config) = lab_host("supervise-limit", None);
@@ -442,11 +443,9 @@ fn limited() {
     };
     assert_eq!(supervised, Some(0), "a stop that was carried out");
     let part = std::fs::read(&record).expect("the record");
-    assert!(
-        part.len() as u64 == size && part.starts_with(b"start volume="),
-        "{:?}",
-        String::from_utf8_lossy(&part)
-    );
+    let line = format!("start volume={VOLUME} incarnation=");
+    let taken = usize::try_from(size).expect("a size of the file");
+    assert_eq!(String::from_utf8_lossy(&part), line[..taken]);
     assert_eq!(file.metadata().expect("the file's size").len(), size);
     assert_eq!(child_signal(), (libc::SIG_DFL, false));
     let printed = files.join("printed");
