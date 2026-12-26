@@ -8374,7 +8374,7 @@ fn the_bare_name_of_a_tree_of_cell_unit_is_a_name_the_target_builds() {
 }
 
 #[test]
-fn a_command_s_own_name_in_the_library_s_lists_is_no_problem() {
+fn a_command_s_own_name_is_a_problem_in_the_library_s_tests_and_none_in_its_asan_tests() {
     const INVENTORY: &str = "scripts/test-inventory.json";
     let lists = [
         (
@@ -8393,13 +8393,21 @@ fn a_command_s_own_name_in_the_library_s_lists_is_no_problem() {
     ];
     for command in &commands {
         for (list, path) in lists {
+            let named = |test: &str| {
+                format!("{list} in scripts/test-inventory.json name {test}, which cell_unit builds")
+            };
+            let own = if path[0] == "asan" {
+                Vec::new()
+            } else {
+                vec![named(command)]
+            };
             let scratch = Top::new();
             scratch.edit(INVENTORY, |inventory| {
                 push_name(inventory, path, command);
             });
             assert_eq!(
                 rule(&scratch, super::cell_unit_cited),
-                [""; 0],
+                own,
                 "{list}: {command}"
             );
             let nested = command.replace("::a_case", "::tests::a_case");
@@ -8409,9 +8417,7 @@ fn a_command_s_own_name_in_the_library_s_lists_is_no_problem() {
             });
             assert_eq!(
                 rule(&scratch, super::cell_unit_cited),
-                [format!(
-                    "{list} in scripts/test-inventory.json name {nested}, which cell_unit builds"
-                )],
+                [named(&nested)],
                 "{list}: {nested}"
             );
         }
