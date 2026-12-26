@@ -86,8 +86,15 @@ impl SuffixLimits {
     }
 }
 
-pub fn widest_span() -> u64 {
-    Packer::widest(BlockWrite::Atomic).max(Packer::widest(BlockWrite::Sealed)) as u64
+/// The most blocks past an open block that a record's last part lies under either block write, which the compiler
+/// folds once: a call reads a constant and runs no fold.
+pub const fn widest_span() -> u64 {
+    const SPAN: usize = {
+        let atomic = Packer::widest(BlockWrite::Atomic);
+        let sealed = Packer::widest(BlockWrite::Sealed);
+        if atomic > sealed { atomic } else { sealed }
+    };
+    SPAN as u64
 }
 
 /// A tenure's suffix blocks not yet durable, of the queue bound, and the age in nanoseconds of the oldest one's first

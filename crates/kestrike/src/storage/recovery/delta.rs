@@ -390,15 +390,19 @@ impl Packer {
 
     /// The body bytes a part opened in a payload of `open` bytes holds, at least one; `None` when the payload has
     /// room for no body byte after a part header and seals first.
-    fn part_room(room: usize, open: usize) -> Option<usize> {
-        let free = room - open.max(PARTS_AT);
-        (free > PART_HEADER).then(|| free - PART_HEADER)
+    const fn part_room(room: usize, open: usize) -> Option<usize> {
+        let free = room - if open > PARTS_AT { open } else { PARTS_AT };
+        if free > PART_HEADER {
+            Some(free - PART_HEADER)
+        } else {
+            None
+        }
     }
 
     /// Where a body of `len` bytes would land if pushed onto an open payload of `open` bytes: its last part lies
     /// `last` blocks after that block, in `parts` parts; `None` when the parts exceed `u16::MAX`. A body of more
     /// than one part fills the first part's block, and every later part opens the next one.
-    pub fn plan(write: BlockWrite, open: usize, len: usize) -> Option<(usize, u16)> {
+    pub const fn plan(write: BlockWrite, open: usize, len: usize) -> Option<(usize, u16)> {
         let room = room_under(write);
         let part_room = room - PARTS_AT - PART_HEADER;
         let (sealed, first) = match Self::part_room(room, open) {
@@ -406,17 +410,28 @@ impl Packer {
             None => (1, part_room),
         };
         let later = len.saturating_sub(first).div_ceil(part_room);
-        Some((sealed + later, u16::try_from(1 + later).ok()?))
+        if later >= u16::MAX as usize {
+            return None;
+        }
+        Some((sealed + later, 1 + later as u16))
     }
 
-    pub fn widest(write: BlockWrite) -> usize {
-        let last = |open| {
-            let planned = Self::plan(write, open, BODY_LIMIT);
-            planned
-                .expect("a body of BODY_LIMIT bytes fits u16::MAX parts")
-                .0
-        };
-        (0..=room_under(write)).map(last).fold(0, usize::max)
+    /// The most blocks past an open block that a record's last part lies under `write`: the last block [`plan`]
+    /// gives a body of `BODY_LIMIT` bytes, over every length of the open payload. The fold reads constants alone,
+    /// so a caller that names `write` in a constant takes its value from the compiler.
+    ///
+    /// [`plan`]: Self::plan
+    pub const fn widest(write: BlockWrite) -> usize {
+        let (mut open, mut widest) = (0, 0);
+        while open <= room_under(write) {
+            let (last, _) = Self::plan(write, open, BODY_LIMIT)
+                .expect("a body of BODY_LIMIT bytes fits u16::MAX parts");
+            if last > widest {
+                widest = last;
+            }
+            open += 1;
+        }
+        widest
     }
 
     /// Appends a record of kind `kind` as sequence `seq`, sealing full blocks as its parts fill them; `fill` appends
