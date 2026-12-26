@@ -6067,9 +6067,9 @@ impl<'c> Fleet<'c> {
     /// checkpoint of that tenure and a later restart or takeover of the shard loads warm, and a pass is due again
     /// each time the tenure has served as long as the run had run when it opened. In the drawn cycles
     /// ([`Scenario::Cycles`]) a cold attach takes [`one_pass_policy`] in its place, whose one pass is due at the
-    /// open and none by time: under the timed passes such a tenure fills the volume's three checkpoint slots and
-    /// rolls, and the zone rule ([`hosts::zone_outcome`]) reads the commits of the restart's open as a change made
-    /// by a loss of another zone that covers them. A tenure that loaded a
+    /// open and none by time: under the timed passes such a tenure that serves three such spans fills the volume's
+    /// three checkpoint slots and rolls, and the zone rule ([`hosts::zone_outcome`]) reads the commits of the
+    /// restart's open as a change made by a loss of another zone that covers them. A tenure that loaded a
     /// named checkpoint takes [`standing_policy`], whose time ceiling no run reaches, so it publishes only when its
     /// suffix makes a publication due. A cell of [`Fleet::capturing`] takes [`open_policy`] for every tenure. With
     /// the roll cap, a tenure whose capture start finds no free checkpoint slot rolls: its duties end
@@ -7072,9 +7072,10 @@ fn standing_policy(now_us: u64) -> crate::storage::CapturePolicy {
 
 /// The capture policy of a tenure of the drawn cycles that attached cold at `now_us` outside a capturing cell:
 /// [`standing_policy`] with its changed bytes fed up to the byte trigger ahead of the duties' build, the count the
-/// duties themselves feed for a due publication. One pass is due at the tenure's open and its start clears the
-/// count; no pass is due by time inside a run, so no timed pass fills the checkpoint slots, and from then on the
-/// tenure publishes as under [`standing_policy`].
+/// duties themselves feed for a due publication. The build keeps the fed count until the first start, so one pass
+/// is due at the tenure's open, and its start clears the count. No pass is due by time inside a run, so no timed
+/// pass fills the checkpoint slots, and from then on the tenure publishes as under [`standing_policy`]: a first
+/// pass that ends unpublished gets no later pass by time.
 fn one_pass_policy(now_us: u64) -> crate::storage::CapturePolicy {
     let mut policy = standing_policy(now_us);
     policy.changed_bytes(u64::MAX);

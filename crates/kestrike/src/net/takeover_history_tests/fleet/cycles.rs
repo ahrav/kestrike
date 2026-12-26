@@ -2659,10 +2659,12 @@ mod tests {
     /// A cold attach of the drawn cycles takes one capture pass, at its open, so no timed pass rolls its tenure.
     /// Root 392 of the `large` layout, over the sixteen kinds this case names for itself, loses the volume of shard
     /// 14 in round 1, whose replacement attaches cold, and the other zone in round 14. The run earns credit beside an
-    /// equal replay, and no tenure's duties end at a roll. Under the timed passes that a cold attach of another
-    /// scenario keeps, the replacement's first tenure fills its three checkpoint slots and rolls at its fourth
-    /// capture start, which the roll's exit shows whatever the outage covers; where the other zone's loss covers
-    /// the commits of the restart's open, the zone rule fails the run.
+    /// equal replay, no tenure's duties end at a roll, and the shard's record ends the run naming the cold tenure's
+    /// first capture, the pass at its open. Under the timed passes that a cold attach of another scenario keeps,
+    /// the replacement's first tenure fills its three checkpoint slots and rolls at its fourth capture start, which
+    /// the roll's exit shows whatever the outage covers; where the other zone's loss covers the commits of the
+    /// restart's open, the zone rule fails the run. Under a policy with no pass at the open the record names no
+    /// checkpoint.
     #[test]
     fn a_cold_attach_of_the_drawn_cycles_starts_no_roll_and_root_392_keeps_its_credit() {
         use crate::host::{Exit, Rerun};
@@ -2686,5 +2688,11 @@ mod tests {
             .filter(|(_, _, exit, _)| *exit == planned)
             .collect();
         assert!(rolled.is_empty(), "a tenure rolled: {rolled:?}");
+        let (shard, versions) = &report.evidence.histories[13];
+        let named = versions.last().and_then(|version| version.checkpoint);
+        let pass =
+            named.map(|named| (super::super::super::tenure_of(named.session), named.capture));
+        let cold = super::super::Tenure { g: 4, a: 2 };
+        assert_eq!((shard.get(), pass), (14, Some((cold, 1))), "{named:?}");
     }
 }
