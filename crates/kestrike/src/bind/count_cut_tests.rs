@@ -16,15 +16,18 @@
 //! namespace open, and where an open file stands it refuses as any bind
 //! does, until the file is released.
 
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
-use std::path::PathBuf;
+use std::path::Path;
 use std::time::Instant;
 
 use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{ALLOWLISTED, bind_volume, new_binder};
-use super::cut_tests::{DEADLINE, LIFETIME, STRAY, reached, rendezvous};
+use super::cut_tests::{DEADLINE, LIFETIME, STRAY, handed, reached, rendezvous};
 use super::fake_disk::{Reference, hold_open, soft_size};
-use super::fixture::{Action, BDF, FakeKernel, Fixture, Journal, Live, VOLUME, host_at};
+use super::fixture::{
+    Action, BDF, FakeKernel, Fixture, Journal, Live, VOLUME, host_at, temp_base, with_non_utf8_base,
+};
 use super::identity::IdentityError;
 use crate::exact_child::{self, ExactChild, Outcome};
 
@@ -91,14 +94,14 @@ fn the_count_child_binds_to_its_cut() {
     }
     exact_child::report(&exact_child::entered(CHILD));
     let env = |key: &str| std::env::var(key).unwrap_or_else(|_| panic!("{key} is set"));
-    let root = PathBuf::from(env(ROOT));
+    let root = handed(ROOT);
     let cut: usize = env(AT).parse().unwrap();
     let host = host_at(&root);
     let state_dir = root.join("run");
     let kernel = FakeKernel::new(&host);
     let log = || {
         let mut options = OpenOptions::new();
-        options.create(true).append(true).open(env(LOG)).unwrap()
+        options.create(true).append(true).open(handed(LOG)).unwrap()
     };
     kernel.journal.replace(Some(Journal {
         log: log(),
@@ -128,7 +131,11 @@ fn the_count_child_binds_to_its_cut() {
 /// page size, so the canary is 512 bytes, with no open descriptor of the
 /// parent's, so the parent may spawn while it holds it.
 fn fixture() -> Fixture {
-    let fixture = Fixture::new(512).unlisted();
+    fixture_under(&temp_base())
+}
+
+fn fixture_under(base: &Path) -> Fixture {
+    let fixture = Fixture::under(base, 512).unlisted();
     let sectors = ((64u64 << 30) + 4096) / 512;
     fixture.file("sys/class/nvme/nvme1/nvme1n1/size", &format!("{sectors}\n"));
     fixture
@@ -140,10 +147,10 @@ fn killed_at(fixture: &Fixture, cut: usize) -> Vec<String> {
     let log = fixture.root.join(format!("log-{cut}"));
     let (lifetime, at) = (LIFETIME.as_millis().to_string(), cut.to_string());
     let env = [
-        (ROOT, fixture.root.to_str().unwrap()),
-        (AT, at.as_str()),
-        (LOG, log.to_str().unwrap()),
-        (STRAY, lifetime.as_str()),
+        (ROOT, fixture.root.as_os_str()),
+        (AT, OsStr::new(&at)),
+        (LOG, log.as_os_str()),
+        (STRAY, OsStr::new(&lifetime)),
     ];
     let mut child = ExactChild::spawn(CHILD, &env).unwrap();
     let until = Instant::now() + DEADLINE;
@@ -226,6 +233,20 @@ fn a_bind_killed_at_each_call_of_the_count_leaves_the_next_bind_an_unused_device
         assert_eq!(*binder.kernel.disk.outside_at_unbind.borrow(), [0]);
         assert_eq!(soft_size(&fixture.host, NAMESPACE), 4096, "{}", name(cut));
     }
+}
+
+/// The child must preserve the root's exact path bytes to reach the tree its parent created.
+#[test]
+fn a_child_under_a_base_with_a_component_outside_utf_8_binds_over_the_tree_its_parent_made() {
+    with_non_utf8_base(|base| {
+        let fixture = fixture_under(base);
+        assert!(
+            fixture.root.to_str().is_none(),
+            "premise: the root is outside UTF-8"
+        );
+        let log = killed_at(&fixture, 0);
+        left_by_the_kill(&fixture, 0, &CALLS, &log, 4096);
+    });
 }
 
 /// A bind killed at each call of the count beside an open file that no

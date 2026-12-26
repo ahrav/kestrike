@@ -247,7 +247,7 @@ pub(crate) fn open_followed(
     }
 }
 
-/// The directory whose entries name this process's descriptors.
+/// The directory whose entries name the calling thread's descriptors.
 #[cfg(target_os = "linux")]
 pub(crate) const DESCRIPTORS: &str = "/proc/thread-self/fd";
 

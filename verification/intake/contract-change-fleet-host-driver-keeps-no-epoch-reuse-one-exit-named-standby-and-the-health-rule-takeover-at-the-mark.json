@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-host-driver-keeps-no-epoch-reuse-one-exit-named-standby-and-the-health-rule-takeover-at-the-mark",
+  "kind": "contract-change",
+  "changed": "The invariant and the transition of fleet-host-driver-keeps-no-epoch-reuse-one-exit-named-standby-and-the-health-rule. The one fleet run that reaches the silent clause of the health rule is the ended-target handoff with the takeover at the mark planted out, since the plain run settles at the mark while every health bit stands.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-host-driver-keeps-no-epoch-reuse-one-exit-named-standby-and-the-health-rule",
+    "reason": "The invariant names the plant in the two clauses on the ended-target handoff. net::takeover_history_tests::fleet::handoff_tests::a_transfer_to_an_ended_target_parks_it_and_the_designated_host_takes_the_shard_over_warm reads the exempt shard in the planted run and none in the plain one."
+  }
+}

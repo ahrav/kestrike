@@ -1,7 +1,9 @@
 //! `Wire::send` makes at most one request per call. `Https` implements it
 //! over a ureq agent that connects directly to the request host, returns
-//! redirect statuses as replies, and keeps at most one idle connection,
-//! which a later send reuses while it is younger than `IDLE_AGE`. `Https`
+//! redirect statuses as replies, and keeps at most `IDLE_CONNECTIONS` idle
+//! connections, each reused by a later send while it is younger than `IDLE_AGE`. A send
+//! on a reused connection reads the reply to its own request: ureq 3.5.2
+//! pools a connection only after consuming all input. `Https`
 //! accepts a reply body only when the reply frames it with `Content-Length`
 //! or chunked transfer coding, and only up to the request's `body_cap`.
 //! `Https::new` restricts requests to `https`; the test-only `Https::plain`
@@ -10,18 +12,25 @@
 use std::error;
 use std::fmt;
 use std::io;
+use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use ureq::Agent;
 use ureq::http::uri::Authority;
 use ureq::http::{Response, StatusCode, Version, header};
+use ureq::tls::{RootCerts, TlsConfig};
 
 use crate::config::MAX_DEADLINE;
-use crate::dial::{Dial, Lookup, is_unsent};
+use crate::dial::{Dial, Lookup, Shared, unsent_step};
 
 /// `IDLE_AGE` bounds the age at which a send still reuses an idle
 /// connection.
 pub const IDLE_AGE: Duration = Duration::from_secs(5);
+
+/// `Https` retains at most `IDLE_CONNECTIONS` idle connections across all hosts; one host can use the entire
+/// pool.
+pub const IDLE_CONNECTIONS: usize = kestrike::storage::store::AT_ONCE;
 
 /// The header names that control how the body is sent, which `Https::send`
 /// derives from the body itself.
@@ -73,6 +82,36 @@ pub enum LostAt {
     Exchange,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Lookup,
+    Connect,
+    Handshake,
+    UnknownIssuer,
+    Expired,
+    NotValidYet,
+    NotValidForName,
+    /// `BadCertificate` is the fallback category for certificate faults.
+    BadCertificate,
+    Alert(u8),
+}
+
+impl fmt::Display for Step {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Lookup => "lookup",
+            Self::Connect => "connect",
+            Self::Handshake => "handshake",
+            Self::UnknownIssuer => "unknown-issuer",
+            Self::Expired => "expired",
+            Self::NotValidYet => "not-valid-yet",
+            Self::NotValidForName => "not-valid-for-name",
+            Self::BadCertificate => "bad-certificate",
+            Self::Alert(code) => return write!(f, "alert-{code}"),
+        })
+    }
+}
+
 /// `kind` names a category: `TimedOut` for a send that reached its
 /// deadline, `FileTooLarge` for a reply head or body past its limit,
 /// `InvalidData` for a malformed or unframed reply, `InvalidInput` for a
@@ -83,6 +122,7 @@ pub enum LostAt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lost {
     pub at: LostAt,
+    pub step: Option<Step>,
     pub kind: io::ErrorKind,
 }
 
@@ -104,6 +144,15 @@ pub trait Wire {
     /// `send` returns `Lost` if it ends before receiving a complete reply.
     /// An implementation reports `LostAt::Connect` only for a send that wrote no request byte.
     fn send(&self, request: &Request<'_>, deadline: Instant) -> Result<Reply, Lost>;
+
+    /// `send_all` sends each request once under `deadline` and returns the results in input order. This default
+    /// sends them in order.
+    fn send_all(&self, requests: &[Request<'_>], deadline: Instant) -> Vec<Result<Reply, Lost>> {
+        requests
+            .iter()
+            .map(|request| self.send(request, deadline))
+            .collect()
+    }
 }
 
 /// `Https` is the production `Wire`. Each send refuses a deadline more than
@@ -113,11 +162,14 @@ pub trait Wire {
 /// late by up to its timer granularity, ureq gives each connect attempt at
 /// least 10 ms and splits the connect time among a host's addresses, and
 /// ureq gives each socket write of a body larger than the socket buffer
-/// the time left when the body write began.
+/// the time left when the body write began. The check of a kept connection,
+/// which runs behind a reply and ahead of a send that reuses it, bounds a
+/// write that the TLS layer still owes by 100 ms of its own.
 ///
-/// The agent resolves the host through `Lookup`, on one of its at most
-/// `LOOKUPS` helper threads, a send that reuses the idle connection
-/// included.
+/// The agent asks `Lookup` for the host's addresses at every send, a send
+/// that reuses the idle connection included. `Lookup` answers from its kept
+/// answer where it holds one for the host (KEPT-ANSWER in `dial`), and
+/// from a lookup on one of its at most `LOOKUPS` helper threads otherwise.
 /// Each new connection builds its own TLS client configuration and runs a
 /// full handshake.
 ///
@@ -128,35 +180,40 @@ pub trait Wire {
 pub struct Https {
     agent: Agent,
     scheme: &'static str,
+    lookup: Arc<Lookup>,
 }
 
 impl Https {
     pub fn new() -> Self {
-        Self::build(true, Lookup::default())
+        Self::build(true, Lookup::default(), RootCerts::WebPki)
     }
 
     #[cfg(test)]
     pub(crate) fn plain() -> Self {
-        Self::build(false, Lookup::default())
+        Self::build(false, Lookup::default(), RootCerts::WebPki)
     }
 
     #[cfg(test)]
     pub(crate) fn resolving(resolve: fn(&str) -> io::Result<Vec<std::net::SocketAddr>>) -> Self {
-        Self::build(false, Lookup::new(resolve))
+        Self::build(false, Lookup::new(resolve), RootCerts::WebPki)
     }
 
-    fn build(https: bool, lookup: Lookup) -> Self {
+    fn build(https: bool, lookup: Lookup, roots: RootCerts) -> Self {
         let config = Agent::config_builder()
             .https_only(https)
             .proxy(None)
+            .tls_config(TlsConfig::builder().root_certs(roots).build())
             .max_redirects(0)
             .http_status_as_error(false)
-            .max_idle_connections(1)
+            .max_idle_connections(IDLE_CONNECTIONS)
+            .max_idle_connections_per_host(IDLE_CONNECTIONS)
             .max_idle_age(IDLE_AGE)
             .build();
+        let lookup = Arc::new(lookup);
         Self {
-            agent: Agent::with_parts(config, Dial::default(), lookup),
+            agent: Agent::with_parts(config, Dial::default(), Shared(Arc::clone(&lookup))),
             scheme: if https { "https" } else { "http" },
+            lookup,
         }
     }
 }
@@ -171,6 +228,7 @@ impl Wire for Https {
     fn send(&self, request: &Request<'_>, deadline: Instant) -> Result<Reply, Lost> {
         let refused = |kind| Lost {
             at: LostAt::Connect,
+            step: None,
             kind,
         };
         let controls_body = request.headers.iter().any(|(name, _)| {
@@ -206,6 +264,7 @@ impl Wire for Https {
         let cap = u64::try_from(request.body_cap).unwrap_or(u64::MAX);
         let exchange = |kind| Lost {
             at: LostAt::Exchange,
+            step: None,
             kind,
         };
         match framing(&response) {
@@ -223,6 +282,61 @@ impl Wire for Https {
             .read_to_vec()
             .map_err(|error| exchange(lost(error).kind))?;
         Ok(Reply { status, body })
+    }
+
+    /// `Https::send_all` allows requests to overlap under the shared `deadline`. A request whose thread fails to
+    /// start reports `LostAt::Connect`.
+    fn send_all(&self, requests: &[Request<'_>], deadline: Instant) -> Vec<Result<Reply, Lost>> {
+        let Some((first, rest)) = requests.split_first() else {
+            return Vec::new();
+        };
+        if let Err(unresolved) = self.resolved(requests, deadline) {
+            return requests.iter().map(|_| Err(unresolved)).collect();
+        }
+        thread::scope(|scope| {
+            let started: Vec<_> = rest
+                .iter()
+                .map(|request| {
+                    thread::Builder::new().spawn_scoped(scope, move || self.send(request, deadline))
+                })
+                .collect();
+            let mut results = vec![self.send(first, deadline)];
+            results.extend(started.into_iter().map(joined));
+            results
+        })
+    }
+}
+
+impl Https {
+    fn resolved(&self, requests: &[Request<'_>], deadline: Instant) -> Result<(), Lost> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Some((first, rest)) = requests.split_first() else {
+            return Ok(());
+        };
+        let one_host = rest.iter().all(|request| request.host == first.host);
+        if rest.is_empty() || !one_host || left.is_zero() || left > MAX_DEADLINE {
+            return Ok(());
+        }
+        match format!("{}://{}/", self.scheme, first.host).parse() {
+            Ok(uri) => self.lookup.kept_for(&uri, left).map_err(lost),
+            Err(_) => Ok(()),
+        }
+    }
+}
+
+fn joined(
+    started: io::Result<thread::ScopedJoinHandle<'_, Result<Reply, Lost>>>,
+) -> Result<Reply, Lost> {
+    let lost = |at, kind| Lost {
+        at,
+        step: None,
+        kind,
+    };
+    match started {
+        Ok(sender) => sender
+            .join()
+            .unwrap_or(Err(lost(LostAt::Exchange, io::ErrorKind::Other))),
+        Err(error) => Err(lost(LostAt::Connect, error.kind())),
     }
 }
 
@@ -280,24 +394,26 @@ fn framing<B>(response: &Response<B>) -> Framing {
 fn lost(error: ureq::Error) -> Lost {
     use io::ErrorKind;
     use ureq::Error;
-    let (at, kind) = match &error {
-        Error::Io(io) if is_unsent(io) => (LostAt::Connect, io.kind()),
-        Error::HostNotFound => (LostAt::Connect, ErrorKind::NotFound),
-        Error::BadUri(_) | Error::Http(_) => (LostAt::Connect, ErrorKind::InvalidInput),
+    let (at, step, kind) = match &error {
+        Error::Io(io) => match unsent_step(io) {
+            Some(step) => (LostAt::Connect, Some(step), io.kind()),
+            None => (LostAt::Exchange, None, io.kind()),
+        },
+        Error::HostNotFound => (LostAt::Connect, Some(Step::Lookup), ErrorKind::NotFound),
+        Error::BadUri(_) | Error::Http(_) => (LostAt::Connect, None, ErrorKind::InvalidInput),
         Error::ConnectionFailed
         | Error::RequireHttpsOnly(_)
         | Error::TlsRequired
         | Error::Tls(_)
-        | Error::Rustls(_) => (LostAt::Connect, ErrorKind::Other),
-        Error::Timeout(_) => (LostAt::Exchange, ErrorKind::TimedOut),
-        Error::Io(io) => (LostAt::Exchange, io.kind()),
+        | Error::Rustls(_) => (LostAt::Connect, None, ErrorKind::Other),
+        Error::Timeout(_) => (LostAt::Exchange, None, ErrorKind::TimedOut),
         Error::BodyExceedsLimit(_) | Error::LargeResponseHeader(..) => {
-            (LostAt::Exchange, ErrorKind::FileTooLarge)
+            (LostAt::Exchange, None, ErrorKind::FileTooLarge)
         }
-        Error::Protocol(_) => (LostAt::Exchange, ErrorKind::InvalidData),
-        _ => (LostAt::Exchange, ErrorKind::Other),
+        Error::Protocol(_) => (LostAt::Exchange, None, ErrorKind::InvalidData),
+        _ => (LostAt::Exchange, None, ErrorKind::Other),
     };
-    Lost { at, kind }
+    Lost { at, step, kind }
 }
 
 #[cfg(test)]

@@ -381,6 +381,30 @@ fn ib_http_framing_admits_only_complete_supported_responses() {
     }
 }
 
+#[test]
+fn an_answer_of_a_status_other_than_200_carries_its_status_and_every_other_refusal_none() {
+    for (response, status) in [
+        ("HTTP/1.1 401 Unauthorized\r\n\r\n", Some(401)),
+        ("HTTP/1.1 403 Forbidden\r\n\r\n", Some(403)),
+        ("HTTP/1.1 500 Internal\r\n\r\nx", Some(500)),
+        ("HTTP/1.1 404 Not Found\r\n\r\n", Some(404)),
+        ("garbage", None),
+        ("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nab", None),
+    ] {
+        let error = super::metadata::body(response.to_owned()).unwrap_err();
+        assert_eq!(super::Answered::of(&error), status, "{response:?}");
+    }
+    let refused =
+        super::metadata::body("HTTP/1.1 401 Unauthorized\r\n\r\n".to_owned()).unwrap_err();
+    assert_eq!(
+        (refused.kind(), refused.to_string()),
+        (
+            io::ErrorKind::InvalidData,
+            "the instance metadata service answered status 401".to_owned()
+        )
+    );
+}
+
 /// The admitted grammar written over bytes alone, for the generated cases:
 /// the version, one space, three digits and a space or the line's end; then
 /// CRLF-ended header lines up to the first blank line, each `name:value`

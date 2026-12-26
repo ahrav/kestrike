@@ -138,14 +138,16 @@ impl Tree {
     }
 
     fn git(&self, words: &[&str]) -> String {
-        let output = Command::new("git")
-            .args(words)
-            .current_dir(self.path())
-            .env_clear()
-            .envs(GIT)
-            .stdin(Stdio::null())
-            .output()
-            .expect("git starts");
+        let output = crate::git_support::unmaintained(&mut Command::new(
+            crate::git_support::git_under(&GIT),
+        ))
+        .args(words)
+        .current_dir(self.path())
+        .env_clear()
+        .envs(GIT)
+        .stdin(Stdio::null())
+        .output()
+        .expect("git starts");
         assert!(output.status.success(), "git {words:?}: {output:?}");
         String::from_utf8(output.stdout).expect("git prints UTF-8")
     }

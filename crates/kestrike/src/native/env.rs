@@ -258,8 +258,8 @@ trait EnvSteps {
     /// call, and the reservation that set [`latch`](Self::latch) admitted
     /// this init.
     unsafe fn init(&mut self, opts: &sys::spdk_env_opts) -> (i32, String);
-    /// Echoes `log`, the native log an init returned, to the stream the
-    /// native libraries log to.
+    /// Writes `log`, the native log an init returned, with [`echo`], to the
+    /// stream the native libraries log to.
     fn replay(&mut self, log: &str);
     /// Runs DPDK's timer subsystem init and returns its result.
     ///
@@ -342,6 +342,7 @@ fn timers_ready(rc: i32) -> Result<(), i32> {
 const PROBE_LOG_LEVEL: &std::ffi::CStr = c"--log-level=pmd.net.ena.driver:info";
 
 unsafe extern "C" {
+    static mut stderr: *mut libc::FILE;
     fn flockfile(stream: *mut libc::FILE);
     fn funlockfile(stream: *mut libc::FILE);
     fn __fpending(stream: *mut libc::FILE) -> libc::size_t;
@@ -474,21 +475,45 @@ pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
     (out, log)
 }
 
-/// `echo` writes each line of `log` to the stream [`held_stream`] returns, under the stream's lock, so other threads using that lock write before or after the whole echo. Where `held_stream` returns none, `echo` writes nothing: a start sets the native log's destination up ahead of its first capture, so only a process that started no environment echoes there.
+/// `echo` writes each line of `log` to the stream [`held_stream`] returns, under the stream's lock, so other threads using that lock write before or after the whole echo. When `held_stream` returns null, `echo` writes `log` to standard error in parts of at most `PIPE_BUF` bytes, holds the C `stderr` lock across those writes, and ends at the first part that fails; other threads using that lock write before or after the entire sequence. A start sets the native log's destination up ahead of its first capture, so only a process that started no environment echoes there.
 /// `echo` drops a write's error: a failed write leaves the echo incomplete, and each caller keeps the captured log and acts on the native call's result.
 pub(crate) fn echo(log: &str) {
     let stream = held_stream().cast::<libc::FILE>();
     if stream.is_null() {
+        use std::io::Write;
+        if !super::write_signals_blocked() {
+            return;
+        }
+        let mut error = std::io::stderr().lock();
+        // SAFETY: The C library initializes `stderr` before `main`. This thread releases the lock with `funlockfile` after the last write.
+        unsafe { flockfile(stderr) };
+        for part in log.as_bytes().chunks(libc::PIPE_BUF) {
+            if error.write_all(part).is_err() {
+                break;
+            }
+        }
+        // SAFETY: This thread holds the `stderr` lock that `flockfile` took above.
+        unsafe { funlockfile(stderr) };
         return;
     }
-    // SAFETY: The stream stays open for the rest of the process. Each `line` provides `line.len()` readable bytes to `fwrite`. Holding the stream lock through `fflush` prevents other writers using that lock from interleaving output with the echo.
+    // SAFETY: The stream stays open for the rest of the process, so through `echoed`'s call to `funlockfile`.
+    unsafe { echoed(stream, log.split_inclusive('\n')) };
+}
+
+/// `echoed` writes `lines` to `stream` under the stream's lock.
+///
+/// # Safety
+///
+/// `stream` is an open C stream and stays open through the call.
+pub(super) unsafe fn echoed<'a>(stream: *mut libc::FILE, lines: impl Iterator<Item = &'a str>) {
+    // SAFETY: The caller keeps `stream` open through `funlockfile`. Each `line` provides `line.len()` readable bytes to `fwrite`. Holding the stream lock through `fflush` prevents other writers using that lock from interleaving output with the echo.
     unsafe {
         flockfile(stream);
         // The added newline separates pending output from the echo's first line.
         if __fpending(stream) != 0 {
             libc::fputc(libc::c_int::from(b'\n'), stream);
         }
-        for line in log.split_inclusive('\n') {
+        for line in lines {
             libc::fwrite(line.as_ptr().cast(), 1, line.len(), stream);
         }
         libc::fflush(stream);

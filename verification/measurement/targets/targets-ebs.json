@@ -84,71 +84,71 @@
    "measure": "hit-latency-p90",
    "unit": "ms",
    "direction": "below",
-   "value": 5.528,
-   "noise_floor": 0.013,
+   "value": 5.29,
+   "noise_floor": 0.012,
    "runs": 5,
    "rule": "median",
    "controlled_by": "both",
    "evidence": [
     {
      "record": "runs.jsonl",
-     "id": "series-ebs-2-2"
+     "id": "instrument-ebs-4b1a"
     },
     {
      "record": "runs.jsonl",
-     "id": "series-ebs-2-3"
+     "id": "instrument-ebs-4b2a"
     },
     {
      "record": "runs.jsonl",
-     "id": "series-ebs-2-4"
+     "id": "instrument-ebs-4b3a"
     },
     {
      "record": "runs.jsonl",
-     "id": "series-ebs-2-5"
+     "id": "instrument-ebs-4b4a"
     },
     {
      "record": "runs.jsonl",
-     "id": "series-ebs-2-6"
+     "id": "instrument-ebs-4b5a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-e1"
+     "id": "instrument-ebs-4e1a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-e2"
+     "id": "instrument-ebs-4e2a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-e3"
+     "id": "instrument-ebs-4e3a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-e4"
+     "id": "instrument-ebs-4e4a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-e5"
+     "id": "instrument-ebs-4e5a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-f1"
+     "id": "instrument-ebs-4f1a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-f2"
+     "id": "instrument-ebs-4f2a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-f3"
+     "id": "instrument-ebs-4f3a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-f4"
+     "id": "instrument-ebs-4f4a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-f5"
+     "id": "instrument-ebs-4f5a"
     },
     {
      "path": "verification/measurement/targets/value-rules.md",
@@ -162,71 +162,71 @@
    "measure": "hit-latency-p99",
    "unit": "ms",
    "direction": "below",
-   "value": 6.191,
-   "noise_floor": 0.042,
+   "value": 5.902,
+   "noise_floor": 0.0415,
    "runs": 5,
    "rule": "median",
    "controlled_by": "both",
    "evidence": [
     {
      "record": "runs.jsonl",
-     "id": "series-ebs-2-2"
+     "id": "instrument-ebs-4b1a"
     },
     {
      "record": "runs.jsonl",
-     "id": "series-ebs-2-3"
+     "id": "instrument-ebs-4b2a"
     },
     {
      "record": "runs.jsonl",
-     "id": "series-ebs-2-4"
+     "id": "instrument-ebs-4b3a"
     },
     {
      "record": "runs.jsonl",
-     "id": "series-ebs-2-5"
+     "id": "instrument-ebs-4b4a"
     },
     {
      "record": "runs.jsonl",
-     "id": "series-ebs-2-6"
+     "id": "instrument-ebs-4b5a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-e1"
+     "id": "instrument-ebs-4e1a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-e2"
+     "id": "instrument-ebs-4e2a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-e3"
+     "id": "instrument-ebs-4e3a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-e4"
+     "id": "instrument-ebs-4e4a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-e5"
+     "id": "instrument-ebs-4e5a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-f1"
+     "id": "instrument-ebs-4f1a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-f2"
+     "id": "instrument-ebs-4f2a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-f3"
+     "id": "instrument-ebs-4f3a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-f4"
+     "id": "instrument-ebs-4f4a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-f5"
+     "id": "instrument-ebs-4f5a"
     },
     {
      "path": "verification/measurement/targets/value-rules.md",
@@ -240,71 +240,71 @@
    "measure": "hit-latency-large-p99",
    "unit": "ms",
    "direction": "below",
-   "value": 6.911,
-   "noise_floor": 0.0495,
+   "value": 6.559,
+   "noise_floor": 0.067,
    "runs": 5,
    "rule": "median",
    "controlled_by": "both",
    "evidence": [
     {
      "record": "runs.jsonl",
-     "id": "series-ebs-2-2"
+     "id": "instrument-ebs-4b1a"
     },
     {
      "record": "runs.jsonl",
-     "id": "series-ebs-2-3"
+     "id": "instrument-ebs-4b2a"
     },
     {
      "record": "runs.jsonl",
-     "id": "series-ebs-2-4"
+     "id": "instrument-ebs-4b3a"
     },
     {
      "record": "runs.jsonl",
-     "id": "series-ebs-2-5"
+     "id": "instrument-ebs-4b4a"
     },
     {
      "record": "runs.jsonl",
-     "id": "series-ebs-2-6"
+     "id": "instrument-ebs-4b5a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-e1"
+     "id": "instrument-ebs-4e1a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-e2"
+     "id": "instrument-ebs-4e2a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-e3"
+     "id": "instrument-ebs-4e3a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-e4"
+     "id": "instrument-ebs-4e4a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-e5"
+     "id": "instrument-ebs-4e5a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-f1"
+     "id": "instrument-ebs-4f1a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-f2"
+     "id": "instrument-ebs-4f2a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-f3"
+     "id": "instrument-ebs-4f3a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-f4"
+     "id": "instrument-ebs-4f4a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-f5"
+     "id": "instrument-ebs-4f5a"
     },
     {
      "path": "verification/measurement/targets/value-rules.md",
@@ -396,71 +396,71 @@
    "measure": "hit-throughput",
    "unit": "bytes/s",
    "direction": "above",
-   "value": 169600000,
-   "noise_floor": 194000.0,
+   "value": 176600000,
+   "noise_floor": 101000.0,
    "runs": 5,
    "rule": "median",
    "controlled_by": "both",
    "evidence": [
     {
      "record": "runs.jsonl",
-     "id": "series-ebs-2-2"
+     "id": "instrument-ebs-4b1a"
     },
     {
      "record": "runs.jsonl",
-     "id": "series-ebs-2-3"
+     "id": "instrument-ebs-4b2a"
     },
     {
      "record": "runs.jsonl",
-     "id": "series-ebs-2-4"
+     "id": "instrument-ebs-4b3a"
     },
     {
      "record": "runs.jsonl",
-     "id": "series-ebs-2-5"
+     "id": "instrument-ebs-4b4a"
     },
     {
      "record": "runs.jsonl",
-     "id": "series-ebs-2-6"
+     "id": "instrument-ebs-4b5a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-e1"
+     "id": "instrument-ebs-4e1a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-e2"
+     "id": "instrument-ebs-4e2a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-e3"
+     "id": "instrument-ebs-4e3a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-e4"
+     "id": "instrument-ebs-4e4a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-e5"
+     "id": "instrument-ebs-4e5a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-f1"
+     "id": "instrument-ebs-4f1a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-f2"
+     "id": "instrument-ebs-4f2a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-f3"
+     "id": "instrument-ebs-4f3a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-f4"
+     "id": "instrument-ebs-4f4a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-f5"
+     "id": "instrument-ebs-4f5a"
     },
     {
      "path": "verification/measurement/targets/value-rules.md",
@@ -552,71 +552,71 @@
    "measure": "first-recovered-hit",
    "unit": "s",
    "direction": "below",
-   "value": 1.629,
-   "noise_floor": 0.0325,
+   "value": 1.573,
+   "noise_floor": 0.0318,
    "runs": 5,
    "rule": "median",
    "controlled_by": "cache",
    "evidence": [
     {
      "record": "runs.jsonl",
-     "id": "series-ebs-2-2"
+     "id": "instrument-ebs-4b1a"
     },
     {
      "record": "runs.jsonl",
-     "id": "series-ebs-2-3"
+     "id": "instrument-ebs-4b2a"
     },
     {
      "record": "runs.jsonl",
-     "id": "series-ebs-2-4"
+     "id": "instrument-ebs-4b3a"
     },
     {
      "record": "runs.jsonl",
-     "id": "series-ebs-2-5"
+     "id": "instrument-ebs-4b4a"
     },
     {
      "record": "runs.jsonl",
-     "id": "series-ebs-2-6"
+     "id": "instrument-ebs-4b5a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-e1"
+     "id": "instrument-ebs-4e1a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-e2"
+     "id": "instrument-ebs-4e2a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-e3"
+     "id": "instrument-ebs-4e3a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-e4"
+     "id": "instrument-ebs-4e4a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-e5"
+     "id": "instrument-ebs-4e5a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-f1"
+     "id": "instrument-ebs-4f1a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-f2"
+     "id": "instrument-ebs-4f2a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-f3"
+     "id": "instrument-ebs-4f3a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-f4"
+     "id": "instrument-ebs-4f4a"
     },
     {
      "record": "runs.jsonl",
-     "id": "noise-ebs-2-f5"
+     "id": "instrument-ebs-4f5a"
     },
     {
      "path": "verification/measurement/targets/value-rules.md",

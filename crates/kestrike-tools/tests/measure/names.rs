@@ -24,7 +24,7 @@ pub(crate) const ROOTS: [&str; 65] = [
 ];
 
 #[rustfmt::skip]
-const ITEMS: [&str; 9] = ["struct", "enum", "union", "trait", "type", "fn", "const", "static", "mod"];
+const ITEMS: [&str; 8] = ["struct", "enum", "union", "trait", "type", "fn", "static", "mod"];
 
 const TYPES: [&str; 6] = ["struct", "enum", "union", "trait", "type", "mod"];
 
@@ -56,7 +56,7 @@ pub(crate) fn bound(text: &str, entries: &[Entry], called: &[&str]) -> Result<Bo
     let (mut uses, mut parameters) = (Vec::new(), Vec::new());
     for (at, entry) in entries.iter().enumerate() {
         let generic = word(at) == "<"
-            && (before(at) == "impl" || at >= 2 && ident(at - 1) && ITEMS.contains(&written(at - 2)));
+            && (before(at) == "impl" || at >= 2 && name(at - 1) && ITEMS.contains(&written(at - 2)));
         let item_end = || (at + 1..entries.len())
             .filter(|&next| entries[next].group() == entry.group())
             .find(|&next| word(next) == ";" || matches!(entries[next].kind(), Kind::Group { bracket: Bracket::Brace, .. }))

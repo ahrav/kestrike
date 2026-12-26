@@ -54,7 +54,7 @@ pub(crate) fn made_host(root: &Path, instance: &str, boot: &str) -> Host {
 
 #[test]
 fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this_boot() {
-    let _quiet = super::binding::spawn_quiet();
+    let mut quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
@@ -164,7 +164,18 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
     assert!(linked.starts_with("the mappings file: "), "{linked}");
     std::fs::remove_file(&path).unwrap();
     let mut mkfifo = std::process::Command::new("mkfifo");
-    let made = mkfifo.arg(&path).output().unwrap();
+    let pipe = std::process::Stdio::piped;
+    let made = super::binding::spawned(
+        &mut quiet,
+        mkfifo
+            .arg(&path)
+            .stdin(std::process::Stdio::null())
+            .stderr(pipe())
+            .stdout(pipe()),
+    );
+    let made = made
+        .and_then(std::process::Child::wait_with_output)
+        .unwrap();
     assert!(made.status.success());
     let piped = probed(&inputs.base(), &host, &lock).unwrap_err();
     assert!(piped.starts_with("the mappings file: "), "{piped}");
@@ -324,15 +335,22 @@ fn a_reused_binding_needs_its_identity_record_and_a_fresh_bind_writes_one() {
         })
     })
     .unwrap();
-    for (serial, namespace) in [("vol0abc", "nvme2n1"), ("vol0abd", "nvme1n1")] {
+    for (serial, namespace, admitted) in [
+        ("vol0abc", "nvme2n1", true),
+        ("vol0abd", "nvme1n1", false),
+        ("vol0abd", "nvme2n1", false),
+    ] {
         let other = Device {
             serial: serial.to_owned(),
             namespace: namespace.to_owned(),
             ..device(&inputs, Binding::Reuse)
         };
-        let refused = freed(|| admit(&inputs.base(), user, |_| Ok(other.clone())));
-        let refused = refused.err().unwrap();
-        assert!(refused.contains("of another run"), "{refused}");
+        let judged = freed(|| admit(&inputs.base(), user, |_| Ok(other.clone())));
+        match (admitted, judged) {
+            (true, Ok(_)) => {}
+            (false, Err(refused)) => assert!(refused.contains("of another run"), "{refused}"),
+            (_, judged) => panic!("{serial} under {namespace}: {:?}", judged.map(drop)),
+        }
     }
     let short = Device {
         size: inputs.bytes + 4095,
@@ -1838,6 +1856,93 @@ fn the_measure_cuts_its_own_unresolved_claim_and_refuses_another_run_s() {
             "{serial}: both names stay"
         );
     }
+}
+
+#[test]
+fn the_measure_refuses_a_tmpfs_state_directory_ahead_of_its_device_probe() {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let inputs = inputs(dir);
+    std::fs::write(dir.join("cell-samples"), "samples\n").unwrap();
+    let admitted = |kind: libc::c_long| {
+        let _typed = super::binding::typed_as(dir, Ok(kind));
+        let probed = Cell::new(false);
+        let probe = |_: &OwnerLock| {
+            probed.set(true);
+            Err("probed".to_owned())
+        };
+        let admitted = admit_by(&inputs.base(), owner(dir), probe, claimed).map(drop);
+        (admitted, probed.get(), entries(dir))
+    };
+    let left = vec!["bind.lock".into(), "cell-samples".into()];
+    assert_eq!(
+        [admitted(libc::TMPFS_MAGIC), admitted(libc::XFS_SUPER_MAGIC)],
+        [
+            (
+                Err(format!(
+                    "KESTRIKE_CELL_STATE: {}: StateDirectory",
+                    super::measure::HELD_STATE
+                )),
+                false,
+                left.clone()
+            ),
+            (Err("KESTRIKE_CELL_DEVICE: probed".to_owned()), true, left),
+        ],
+        "(the admission, the probe run, the entries left) with the state directory read as tmpfs, then as XFS"
+    );
+    let kept = state::read(dir, "cell-samples").unwrap();
+    assert_eq!(kept.as_deref(), Some("samples\n"));
+}
+
+/// A volatile root that is a symlink includes the state directories beneath its target.
+#[test]
+fn the_measure_refuses_a_state_directory_below_a_volatile_root_s_link_target_ahead_of_its_device_probe()
+ {
+    use std::os::unix::fs::DirBuilderExt;
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let target = scratch.path().join("target");
+    let state = target.join("state");
+    let made = std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&state);
+    made.unwrap();
+    let run = scratch.path().join("var-run");
+    symlink(&target, &run).unwrap();
+    std::fs::write(state.join("cell-samples"), "samples\n").unwrap();
+    let inputs = inputs(&state);
+    let admitted = |root: PathBuf| {
+        let _root = super::binding::volatile_at(root);
+        let probed = Cell::new(false);
+        let probe = |_: &OwnerLock| {
+            probed.set(true);
+            Err("probed".to_owned())
+        };
+        let admitted = admit_by(&inputs.base(), owner(&state), probe, claimed).map(drop);
+        (admitted, probed.get())
+    };
+    assert_eq!(
+        [admitted(run), admitted(scratch.path().join("elsewhere"))],
+        [
+            (
+                Err(format!(
+                    "KESTRIKE_CELL_STATE: {}: StateDirectory",
+                    super::measure::HELD_STATE
+                )),
+                false
+            ),
+            (Err("KESTRIKE_CELL_DEVICE: probed".to_owned()), true),
+        ],
+        "(the admission, the probe run) with the volatile root a link to the state directory's parent, then a \
+         root that names no directory"
+    );
+    let kept = state::read(&state, "cell-samples").unwrap();
+    assert_eq!(kept.as_deref(), Some("samples\n"));
 }
 
 #[test]
@@ -5484,7 +5589,7 @@ fn a_refusal_behind_the_state_directory_s_creation_leaves_the_directory_and_its_
     let sentences = [
         "place, root and the PID namespace, an ENI, the kind) has no effect.",
         "sync is refused, the levels made ahead of it stay.",
-        "its size or of the identity record leaves its cell-lifecycle.lock, and a refusal of the device,\nof its size or of the identity record leaves its bind.lock too.",
+        "refusal of the owner lock, of the store's rule, of the device, of its size or of the identity record leaves its\ncell-lifecycle.lock, and a refusal of the store's rule, of the device, of its size or of the identity record\nleaves its bind.lock too; the owner lock itself refuses a ramfs state directory, and the store's rule a tmpfs one.",
         "lifecycle lock, cell-lifecycle.lock, without waiting, and keeps it until its tenure holds the owner lock, or\nuntil it has handed the device back where no tenure does.",
         "measure command of the state directory holds that lock, the command exits 2 ahead of the owner lock and binds\nnothing.",
     ];
@@ -6714,6 +6819,54 @@ fn parted_unbound(
 }
 
 #[test]
+fn a_claim_stands_no_longer_where_another_file_takes_the_identity_s_name_alone() {
+    use super::measure::resealed;
+    let _quiet = super::binding::spawn_quiet();
+    for replaced in [false, true] {
+        let scratch = Scratch::new();
+        let path = scratch.path().join("state");
+        super::owner_tests::private(&path);
+        let inputs = inputs(&path);
+        let fresh = |_: &OwnerLock| Ok(device(&inputs, Binding::Bind));
+        let Admitted { device, lock, left } =
+            admit_by(&inputs.base(), owner(&path), fresh, claimed).unwrap();
+        begun(&super::binding::held_state(&lock), &device, left).unwrap();
+        let claim = Claim::of(&lock).unwrap();
+        let named = path.join("cell-identity");
+        let line = std::fs::read(&named).unwrap();
+        let before = entries(&path);
+        if replaced {
+            std::fs::write(path.join("aside"), &line).unwrap();
+            std::fs::rename(path.join("aside"), &named).unwrap();
+        }
+        assert_eq!(entries(&path), before, "premise: the same names");
+        assert_eq!(
+            std::fs::read(&named).unwrap(),
+            line,
+            "premise: the same bytes"
+        );
+        let mut custody = Some(lock);
+        let sealing = resealed(&inputs.state, &claim, &mut custody);
+        let row = format!("replaced {replaced}, under the custody lock");
+        assert_eq!(sealing.is_some(), !replaced, "{row}");
+        assert_eq!(
+            custody.is_some(),
+            replaced,
+            "{row}: the lock stays with the caller"
+        );
+        drop((sealing, custody));
+        let sealing = resealed(&inputs.state, &claim, &mut None);
+        assert_eq!(
+            sealing.is_some(),
+            !replaced,
+            "replaced {replaced}, with no custody lock"
+        );
+        drop(sealing);
+        drop(OwnerLock::acquire(&path).expect("a lock that seals nothing is released"));
+    }
+}
+
+#[test]
 fn a_measure_refused_behind_its_admission_seals_unlocked_where_another_command_sealed_in_between() {
     use super::measure::{resealed, sealing_inputs};
     let _quiet = super::binding::spawn_quiet();
@@ -6819,4 +6972,45 @@ fn a_refused_sealed_copy_publishes_no_samples_and_names_its_error_s_kind() {
     let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
     let unjudged = guarded(Err(why.clone()), unstarted, &mut || Some(0), 10);
     assert_eq!(unjudged, Err(Unjudged { why, late: false }));
+}
+
+#[test]
+fn the_admission_takes_the_same_volume_under_another_node_and_refuses_another_volume_run_cycle_or_size()
+ {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), inputs(scratch.path()).base());
+    let stood = identity(&base, "vol0abc", "nvme1n1");
+    assert_eq!(admitted(dir, &stood, Binding::Bind), Ok(()));
+    let moved = identity(&base, "vol0abc", "nvme0n1");
+    assert_eq!(
+        admitted(dir, &moved, Binding::Bind),
+        Ok(()),
+        "the volume's node moved over a reboot"
+    );
+    let recorded = state::read(dir, "cell-identity").unwrap();
+    assert_eq!(
+        recorded.as_deref(),
+        Some(stood.as_str()),
+        "the recorded name stays"
+    );
+    let another = Err(Unclaimed::Refused(
+        "the state directory is of another run, cycle, size or device".to_owned(),
+    ));
+    let other = identity(&base, "vol0abd", "nvme1n1");
+    assert_eq!(
+        admitted(dir, &other, Binding::Bind),
+        another,
+        "another volume under the recorded node's name"
+    );
+    let (mut run, mut cycle, mut size) = (base.clone(), base.clone(), base.clone());
+    run.run.push('x');
+    cycle.cycle += 1;
+    size.bytes += 4096;
+    for (changed, what) in [(run, "run"), (cycle, "cycle"), (size, "size")] {
+        let line = identity(&changed, "vol0abc", "nvme0n1");
+        assert_eq!(admitted(dir, &line, Binding::Bind), another, "{what}");
+    }
+    assert_eq!(recorded, state::read(dir, "cell-identity").unwrap());
+    assert_eq!(entries(dir), ["cell-identity"]);
 }
