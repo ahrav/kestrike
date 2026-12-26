@@ -315,6 +315,49 @@ impl Composed<'_> {
         }
     }
 
+    /// Takes the client's datagrams off the link, as a receiver does, and drops them: a stopped device
+    /// receives nothing.
+    fn lose_inbound(&mut self) {
+        use super::Datagrams;
+        loop {
+            let mut into: [Option<super::PacketLease<'_>>; 8] = Default::default();
+            let mut meta = [super::Received::default(); 8];
+            let count = self
+                .link
+                .receive(self.bridge_pool, &mut into, &mut meta)
+                .unwrap();
+            if count == 0 {
+                break;
+            }
+        }
+    }
+
+    /// Turns in which the owner takes no turn, as while a recovery of its port holds its polling thread: the
+    /// link advances and the client polls at each turn's time. With `carried` the client's datagrams reach the
+    /// port, as at a restarted device whose start call has not returned; without it they are lost, as at a
+    /// stopped device.
+    pub(super) fn owner_held(&mut self, turns: u64, carried: bool) {
+        for _ in 0..turns {
+            self.net.borrow_mut().advance(self.turn);
+            let _ = self.client.poll(self.turn * 100);
+            if carried {
+                self.inbound();
+            } else {
+                self.lose_inbound();
+            }
+            self.turn += 1;
+        }
+    }
+
+    /// The owner's turn alone at `now_us`, the time its caller read for it: the device ticks, the owner polls,
+    /// and the chains the device accepted reach the client. It counts no turn, since the client had its poll.
+    pub(super) fn owner_turn_at(&mut self, now_us: u64) {
+        self.control.tick(64);
+        self.outbound();
+        self.owner.poll(now_us);
+        self.outbound();
+    }
+
     /// Carries each chain the device accepted since the last turn toward the
     /// client, reading its bytes while the mock still holds it; the mock keeps
     /// the chain until the device returns it.
