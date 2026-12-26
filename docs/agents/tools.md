@@ -1469,7 +1469,7 @@ standard error and exit 2; a failed write to standard output exits 120.
 | bands | none | writes each band file the declaration renders under `crates/kestrike/src/`, following a link at the name | 0 |
 | batches | `--profile` | prints the profile's batches, one a line, harnesses separated by spaces | 0 |
 | cases | `--profile` | prints the profile's harnesses, one a line | 0 |
-| committed | `--evidence` | prints one JSON array of the checkout paths a receipt of that evidence binds | 0 |
+| committed | `--evidence` | prints one JSON array of the committed files a judgment of that evidence depends on; a receipt binds each of them, with the catalogs and the evidence files beside them | 0 |
 | compare | `--evidence` | compares `compare-without.*` with `compare-with.*`; prints the comparison | 0 equal, 1 a difference |
 | derive | `--evidence`, `--revision`, `--profile` | judges away from the lane's host; prints one JSON object with `report` and `receipt`, and writes no file | 0 |
 | evidence-files | `--profile` | prints the run record's name and every batch file of the profile, one a line | 0 |
@@ -1573,9 +1573,11 @@ The lane keeps Cargo's dependency record of each build in the evidence: `kani-li
 listing's build and `<stem>.d` behind each batch (`kani.d`, or `kani-N.d` for batch N). Cargo writes
 the record beside the library it builds, `kani/<target>/debug/libkestrike.d` of the lane's target
 directory, when a build finishes. Each of the lanes `kani` and `kani-compare` takes an exclusive
-lock (`flock`) on the file `kani-target.lock` beside its target directory, ahead of provisioning,
+lock (`flock`) on a file beside its resolved target directory, ahead of provisioning,
 and holds it until the lane's shell exits; each command the lane starts inherits the lock's
-descriptor. Where the lock is held, the lane fails with the lock's path and builds nothing. The
+descriptor. The file's path is the resolved directory's path and `.lock`: `kani-target.lock`
+beside `kani-target`, and for a `kani-target` that is a link, a file beside the directory the
+link names, under that directory's name. Where the lock is held, the lane fails with the lock's path and builds nothing. The
 lane opens the lock's name for reading and writing, an open that returns at once on a FIFO, and
 fails where the entry it opened is no regular file. Under
 the lock the lane removes the `kani` directory of its target directory,
@@ -1586,8 +1588,10 @@ directory, which a `build.build-dir` of a configuration file sets apart from the
 directory: `kani-compare` exports `CARGO_BUILD_BUILD_DIR`, which outranks that key, as the
 `kani` directory it removed, and `kani` refuses a configuration that sets the key through
 `judge-genmc config`. The lane `kani` removes the record ahead of
-each batch, so the copy it keeps is that build's own and a batch whose build does not finish has
-no `.d` file. The target directory is `kani-target` under `RUNNER_TEMP`, or under `TMPDIR` or
+each batch, so the copy it keeps is one that batch's build wrote. A build that does not finish
+can leave no record or a part of one: the lane fails behind a listing that left none, and the
+judge refuses a batch whose record is absent, is no whole rule or names another set of paths
+than the listing's. The target directory is `kani-target` under `RUNNER_TEMP`, or under `TMPDIR` or
 `/tmp` where that is unset. The lane resolves that name from the top and builds in the resolved
 directory, so a relative name means one place for the listing, which Cargo starts in the
 package's directory, and for the batches. The lane fails ahead of provisioning where the name resolves to a place at
@@ -1634,7 +1638,8 @@ is: the build script of `crates/spdk-sys` takes `crates/kestrike-tools/src/measu
 is refused, inside the packages and outside them, and so is a file the record brings in at the
 checkout's top under a name a receipt gives an evidence file, such as `Cargo.lock`. A file the
 record names itself is scanned whatever its extension, since the record does not say which inputs
-the compiler read as Rust; one that is no UTF-8 and no declared source is passed over as data. A
+the compiler read as Rust; one that is no UTF-8, no `.rs` file and no declared source is passed
+over as data. A
 path outside the top, such as a file of the build's output directory or an installed library, is
 not read. Behind the batches' judgments the judge compares
 each batch's record with the listing's and refuses a batch whose record is absent or names another
@@ -1643,7 +1648,7 @@ set of paths. A judgment of evidence with no `kani-list.d` refuses by that name.
 declaration, the Verus declaration and inventory, the manifests, the packages' tracked files, the
 tracked files at or below the paths that the record of `DIR` names outside the packages, and the
 judge's hashed sources. A receipt binds each of them, and the catalogs beside them. Where `DIR`
-holds no record the command prints the same list with no file from outside the packages. The record names no manifest and no lock file; the judge binds the
+holds no record the command prints the same list without the files that a record names outside the packages. The record names a manifest or a lock file only where a build script asks Cargo to watch one; the judge binds the
 manifests by its own walk and the lane keeps `Cargo.lock` and the Cargo configuration beside it. A
 file that a build script reads without asking Cargo to watch it stands in no record.
 

@@ -1442,8 +1442,11 @@ when the step's test selection or the nightly pin changes.
   its target directory, which `kani-compare` takes as well, the lane removes
   the builds of earlier runs from that directory ahead of provisioning, and
   it removes the
-  record ahead of each batch, so a batch whose build does
-  not finish writes no `.d` file. The tool `lane-supervise`
+  record ahead of each batch, so the `.d` file the lane keeps for a batch is
+  one that batch's build wrote. A build that does not finish can leave no
+  record or a part of one: the lane fails behind a listing that left none,
+  and the judge refuses a batch whose record is absent, is no whole rule
+  or names another set of paths than the listing's. The tool `lane-supervise`
   writes the end file, which states
   the batch's end apart from the exit the lane's wait returned. Behind an
   exit of 137 the lane starts `lane-read killed` on that file, which prints
