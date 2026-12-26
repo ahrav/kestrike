@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use super::derive::{Runner, derive, pins};
 use super::identity::{Paths, Shard, identity};
-use super::installation::{REGISTRY, trees};
+use super::installation::{REGISTRY, installed, trees};
 use super::models::{bound_files, model_digests};
 use super::readers::{read_json, write_output};
 use super::registry::{Pinned, blocked_cases, declared_cases, runner_cases, shard_cases};
@@ -41,8 +41,9 @@ use crate::text::Text;
 const TOOL: &str = "judge-quint";
 const STREAM_FAILED: u8 = 120;
 
-const WORDS: [&str; 13] = [
+const WORDS: [&str; 14] = [
     "trees",
+    "installed",
     "identity",
     "judge",
     "pins",
@@ -58,16 +59,17 @@ const WORDS: [&str; 13] = [
 ];
 
 const HELP: &str = concat!(
-    "usage: judge-quint [-h] [--shard {0,1}] [--java JAVA] [--node NODE]\n",
+    "usage: judge-quint [-h] [--shard {0,1}] [--jdk JDK] [--java JAVA] [--node NODE]\n",
     "                   [--apalache APALACHE] [--quint QUINT] [--modules MODULES]\n",
     "                   [--evidence EVIDENCE] [--revision REVISION]\n",
-    "                   {trees,identity,judge,pins,shard,artifact,host-run,derive,model-files,blocked-cases,outcomes,properties,sources}\n\n",
+    "                   {trees,installed,identity,judge,pins,shard,artifact,host-run,derive,model-files,blocked-cases,outcomes,properties,sources}\n\n",
     "Pin the Quint installation and judge the Quint models' cases.\n\n",
     "positional arguments:\n",
-    "  {trees,identity,judge,pins,shard,artifact,host-run,derive,model-files,blocked-cases,outcomes,properties,sources}\n\n",
+    "  {trees,installed,identity,judge,pins,shard,artifact,host-run,derive,model-files,blocked-cases,outcomes,properties,sources}\n\n",
     "optional arguments:\n",
     "  -h, --help            show this help message and exit\n",
     "  --shard {0,1}\n",
+    "  --jdk JDK\n",
     "  --java JAVA\n",
     "  --node NODE\n",
     "  --apalache APALACHE\n",
@@ -77,7 +79,7 @@ const HELP: &str = concat!(
     "  --revision REVISION\n",
 );
 
-const OPTIONS: [Opt; 10] = [
+const OPTIONS: [Opt; 11] = [
     Opt {
         names: &["-h", "--help"],
         kind: Kind::Help,
@@ -93,6 +95,7 @@ const OPTIONS: [Opt; 10] = [
             check: shard_index,
         },
     },
+    value(&["--jdk"]),
     value(&["--java"]),
     value(&["--node"]),
     value(&["--apalache"]),
@@ -219,6 +222,16 @@ pub fn run_declared(
             Path::new(given("--modules")),
         )
         .map(|()| Done::Quiet),
+        b"installed" => installed(
+            declared.registry,
+            [
+                ("java", Path::new(given("--jdk"))),
+                ("node", Path::new(given("--node"))),
+                ("apalache", Path::new(given("--apalache"))),
+                ("quint", Path::new(given("--modules"))),
+            ],
+        )
+        .map(|()| Done::Quiet),
         b"identity" => recorded(
             top,
             declared.registry,
@@ -252,7 +265,7 @@ pub fn run_declared(
         b"outcomes" => outcomes(top, declared),
         b"properties" => properties(top, declared, &model),
         b"sources" => sources(top, given("--revision"), environ).map(|()| Done::Quiet),
-        _ => unreachable!("parse admits the thirteen words of WORDS alone"),
+        _ => unreachable!("parse admits the fourteen words of WORDS alone"),
     };
     match done {
         Ok(Done::Quiet) => 0,
@@ -288,6 +301,7 @@ fn choice(word: &OsStr) -> String {
 fn needs(word: &[u8]) -> &'static [&'static str] {
     match word {
         b"trees" => &["--node", "--modules"],
+        b"installed" => &["--jdk", "--node", "--apalache", "--modules"],
         b"identity" => &["--java", "--node", "--apalache", "--quint", "--evidence"],
         b"judge" | b"pins" | b"derive" => &["--evidence"],
         _ => &[],

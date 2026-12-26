@@ -320,8 +320,10 @@ readonly MOUNT_CASE
 # QUINT_UNCHECKED keeps EVIDENCE read-only for the lane, including its failure and signal handlers.
 # QUINT_PHYSICAL is the physical path of EVIDENCE for a Quint lane: the deepest existing entry, resolved, and
 # the remaining steps of EVIDENCE as named. It is empty where that entry cannot be entered.
+# During reinstallation, QUINT_REPLACES preserves the last line of the failed cache check for step failure reports.
 QUINT_UNCHECKED=
 QUINT_PHYSICAL=
+QUINT_REPLACES=
 if [ "${1:-}" = quint ]; then
   QUINT_UNCHECKED=1
   QUINT_STANDING=$EVIDENCE
@@ -705,7 +707,7 @@ step() {
     case " $* " in
       *" PEAK_RSS_RECORD=$EVIDENCE/$name-peak.txt "*) compiler_bound --failed "$name" ;;
     esac
-    fail "$name failed; see $name.txt in the evidence"
+    fail "$name failed; see $name.txt in the evidence${QUINT_REPLACES:+; $QUINT_REPLACES}"
   }
   exec {log}>&-
 }
@@ -2751,9 +2753,22 @@ quint_prefix() {
 }
 
 quint_tools() {
-  local prefix
-  prefix=$(quint_prefix)
-  [ -x "$prefix/npm/node_modules/.bin/quint" ] || quint_install "$prefix"
+  local prefix=$1 cache=$HOME/.cache/kestrike-quint apalache differs
+  local -a compared
+  [[ $prefix == "$cache"/* && ${prefix#"$cache"/} =~ ^[0-9a-f]{12}(-[0-9a-f]{12}){4}$ ]] \
+    || fail "the Quint tool cache entry is not 12 hexadecimal digits of each declared digest under $cache: $prefix; the lane removes no other path"
+  apalache=$(quint_apalache)
+  compared=(bash scripts/tool.sh judge-quint installed --jdk "$prefix/jdk" --node "$prefix/node"
+    --apalache "$prefix/home/$apalache" --modules "$prefix/npm/node_modules")
+  if [ -x "$prefix/npm/node_modules/.bin/quint" ]; then
+    differs=$("${compared[@]}" 2>&1) && return
+    QUINT_REPLACES="the lane starts nothing of the cached Quint install, which differs from its declaration: ${differs##*$'\n'}"
+    echo "$QUINT_REPLACES; the lane installs it anew"
+  fi
+  quint_install "$prefix"
+  QUINT_REPLACES=
+  differs=$("${compared[@]}" 2>&1) \
+    || fail "the Quint tools differ from their declaration behind their install: ${differs##*$'\n'}"
 }
 
 # Judges the Quint evidence under EVIDENCE, a single run's or a join's, and records the verdict's code.
@@ -2947,7 +2962,7 @@ quint() {
   target_dir
   judged inputs bash scripts/tool.sh cargo-config check --directory . "${assigned[@]}"
   prefix=$(quint_prefix)
-  step quinttools quint_tools
+  step quinttools quint_tools "$prefix"
   if [ -n "$shard" ]; then
     prefix=$(cd "$prefix" && pwd -P && printf x)
     prefix=${prefix%$'\nx'}
@@ -3548,7 +3563,9 @@ case "${1:-}" in
     TLC_PREFIX=$(tlc_prefix)
     step tlctools tlc_tools "$TLC_PREFIX" ;;
   tlc) tlc "${2:?usage: rust-lane.sh tlc pr|scheduled}" ;;
-  quinttools) step quinttools quint_tools ;;
+  quinttools)
+    QUINT_PREFIX=$(quint_prefix)
+    step quinttools quint_tools "$QUINT_PREFIX" ;;
   quint) quint "${2:-}" ;;
   fuzz | fuzz-smoke) fuzz "$1" ;;
   quarantine) quarantine ;;

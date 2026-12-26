@@ -76,6 +76,31 @@ pub(super) fn trees_by(
     Ok(())
 }
 
+/// `installed` verifies each tool tree's SHA-256 digest against the tool's `install` entry in the
+/// registry below `top`, in the order of `tools`.
+///
+/// # Errors
+///
+/// `installed` returns the tool failure `the <tool> tree <path> digests to <digest>, declared <value>`
+/// for the first tree whose digest differs. `installed` propagates registry lookup errors and tree
+/// digest errors.
+pub fn installed(top: &Path, tools: [(&str, &Path); 4]) -> Result<(), Error> {
+    let registry = read_json(top, Path::new(REGISTRY))?.0;
+    for (tool, root) in tools {
+        let declared = member(subscript(&registry, tool)?, "install")?;
+        let found = install_digest(root).map_err(digest_error)?;
+        if !equal(&Value::String(Text::from(found.sha256())), declared) {
+            return Err(tool_failure(format!(
+                "the {tool} tree {} digests to {}, declared {}",
+                Text::from_os(root.as_os_str()),
+                found.sha256(),
+                str_of(declared)
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn digest_error(error: DigestError) -> Error {
     let kind = match &error {
         DigestError::Walk { error, .. } => error.kind(),
@@ -148,7 +173,7 @@ pub fn check_identity(
         )));
     }
     let tree = |key: &str, name: &str| {
-        let found = installed(subscript(record, key)?)?;
+        let found = recorded_install(subscript(record, key)?)?;
         let declared = declared(key, "install")?;
         if equal(found, declared) {
             return Ok(());
@@ -173,7 +198,8 @@ pub fn check_identity(
     let quint = tool("quint");
     let reported = lookup(quint, "version")?.unwrap_or(NULL);
     let version = declared("quint", "version")?;
-    if !equal(reported, version) || !equal(installed(quint)?, declared("quint", "install")?) {
+    if !equal(reported, version) || !equal(recorded_install(quint)?, declared("quint", "install")?)
+    {
         return Err(tool_failure(format!(
             "quint {} or its node_modules tree differs from the declared {} install",
             repr(reported),
@@ -210,7 +236,7 @@ fn listed(found: &Value, listing: &Object) -> bool {
             .all(|(name, value)| index.get(name).is_some_and(|listed| same(value, listed)))
 }
 
-fn installed(tool: &Value) -> Result<&Value, Error> {
+fn recorded_install(tool: &Value) -> Result<&Value, Error> {
     match lookup(tool, "install")? {
         Some(install) if truthy(install) => Ok(lookup(install, "sha256")?.unwrap_or(NULL)),
         _ => Ok(NULL),
