@@ -162,7 +162,7 @@ pub(super) enum Unit {
 thread_local! {
     /// The Publish carries the owner thread's epoch minus one, standing for an epoch read before a load commit.
     pub(super) static STALE_EPOCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// [`Duties::capturing`] admits a storage with a sequence arena.
+    /// Setting `ADMIT_ARENA` to `true` bypasses the `SequenceArena` refusal in tests.
     pub(super) static ADMIT_ARENA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Setting `ADMIT_SIDE_LIST` to `true` bypasses the `SideList` refusal in tests.
     pub(super) static ADMIT_SIDE_LIST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -189,21 +189,28 @@ pub enum CaptureRefusal {
 }
 
 impl CaptureRefusal {
+    pub(in crate::host) fn of_arena(arena: bool) -> Option<Self> {
+        #[cfg(test)]
+        let admit_arena = ADMIT_ARENA.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let admit_arena = false;
+        if arena && !admit_arena {
+            return Some(Self::SequenceArena);
+        }
+        None
+    }
+
     pub(in crate::host) fn of(
         policy: &CapturePolicy,
         mut budget: EngineBudget,
         arena: bool,
     ) -> Option<Self> {
         #[cfg(test)]
-        let admit_arena = ADMIT_ARENA.with(std::cell::Cell::get);
-        #[cfg(not(test))]
-        let admit_arena = false;
-        #[cfg(test)]
         let admit_side_list = ADMIT_SIDE_LIST.with(std::cell::Cell::get);
         #[cfg(not(test))]
         let admit_side_list = false;
-        if arena && !admit_arena {
-            return Some(Self::SequenceArena);
+        if let Some(refused) = Self::of_arena(arena) {
+            return Some(refused);
         }
         if !policy.covers_snapshot() && !admit_side_list {
             return Some(Self::SideList);
@@ -869,14 +876,19 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.publication_settled();
                 self.read = Some(read);
                 self.unsettled = None;
+                self.wrote = vec![submitted];
                 if first || open_again {
                     self.reopen(Open::Opening);
                 }
             }
             Err(refusal) => {
                 self.counts().abandoned += 1;
-                if matches!(refusal, WriteRefused::Store(_)) {
+                if let WriteRefused::Store(error) = refusal {
                     self.read = None;
+                    // The record may name this checkpoint only where the request may have committed.
+                    if error.may_commit() {
+                        self.wrote.push(submitted);
+                    }
                     if let Some(prior) = prior {
                         let unsettled = self.unsettled.get_or_insert(Unsettled {
                             prior,
