@@ -24,6 +24,8 @@
 //! with the header's names for its parameters in the header's order. The
 //! ladder case holds the four numbers of the fetch ladder to the engine's
 //! own constants, as each of the two compilers reads them from the header. The
+//! members case reads the comment ahead of a put's record for each member's
+//! name. The
 //! control case plants a defect for each check and shows that it then
 //! fails.
 //!
@@ -403,6 +405,28 @@ fn exported(root: &str) -> Result<Vec<Call>, String> {
     Ok(names)
 }
 
+/// `unnamed` returns the names of undocumented members of `record`.
+fn unnamed(header: &str, record: &str) -> Result<Vec<String>, String> {
+    let other = || format!("no struct `{record}` behind a comment of its own");
+    let opening = format!("typedef struct {record} {{");
+    let (ahead, behind) = header.split_once(&opening).ok_or_else(other)?;
+    let comment = ahead.trim_end().strip_suffix("*/");
+    let (_, comment) = (comment.and_then(|text| text.rsplit_once("/*"))).ok_or_else(other)?;
+    let (body, _) = behind.split_once('}').ok_or_else(other)?;
+    let body = uncommented(body)?;
+    let name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let named = |member: &str| {
+        let member = member.split('[').next().unwrap_or_default().trim_end();
+        member[member.rfind(|c| !name(c)).map_or(0, |at| at + 1)..].to_owned()
+    };
+    let members = body
+        .split(';')
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let lacking = |member: &String| !comment.contains(&format!("`{member}`"));
+    Ok(members.map(named).filter(lacking).collect())
+}
+
 /// The cases stand in a module of their own, so the test inventory names
 /// them as cases the target must hold.
 mod interface {
@@ -410,7 +434,7 @@ mod interface {
 
     use super::{
         FIRST, LADDER, LANGUAGES, LINES, SCRIPTS, UNGUARDED, agreed, compiled, copied, declared,
-        exported, include, ladder, probe, program, scripted, shipped, unbudgeted,
+        exported, include, ladder, probe, program, scripted, shipped, unbudgeted, unnamed,
     };
 
     /// The crate's root, as the checkout under test holds it: read where the
@@ -517,6 +541,12 @@ mod interface {
         assert_eq!(ladder(&header), [Ok(()), Ok(())]);
     }
 
+    #[test]
+    fn each_member_of_a_put_is_named_in_the_comment_ahead_of_its_record() {
+        let header = fs::read_to_string(include().join("kestrike.h")).expect("the header");
+        assert_eq!(unnamed(&header, "kestrike_put"), Ok(Vec::new()));
+    }
+
     /// Each check fails on its planted defect. A header with a member named
     /// by a C++ keyword is refused as C++ and taken as C; one with a C++
     /// namespace is refused as C and taken as C++; one with an array of no
@@ -547,6 +577,8 @@ mod interface {
     /// signal ignored, as every run does, and ends with the stand-in's
     /// status all the same. The copy with no budget of a first program whose
     /// mappings' path counts its NUL prints two numbers that differ.
+    /// `unnamed` counts a member name only in the comment preceding
+    /// `kestrike_put`.
     #[test]
     fn control_each_check_fails_on_its_planted_defect() {
         let header = fs::read_to_string(include().join("kestrike.h")).expect("the header");
@@ -732,5 +764,15 @@ mod interface {
             &unbudgeted(&counted),
         );
         assert!(agreed(&printed, &FIRST).is_err(), "{printed:?}");
+
+        let last = "\tuint32_t ttl_ms;\n} kestrike_put;";
+        assert!(header.contains(last), "the header states `{last}`");
+        assert!(header.contains("`held`"), "a comment names `held`");
+        let more = header.replacen(
+            last,
+            "\tuint32_t ttl_ms;\n\tuint32_t held;\n} kestrike_put;",
+            1,
+        );
+        assert_eq!(unnamed(&more, "kestrike_put"), Ok(vec!["held".to_owned()]));
     }
 }
