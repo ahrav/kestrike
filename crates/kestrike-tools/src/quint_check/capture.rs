@@ -3,9 +3,9 @@
 //! and binds the committed traces of [`REPLAY_TRACES`], which the storage replay drives.
 
 use super::dispatch::Module;
-use super::{Case, CaseFields, Command, Declaration, Family, Refusal, Trace, Traces, forms};
+use super::{Case, CaseFields, Command, Declaration, Family, Refusal, Traces, forms};
 use crate::fixtures::case::grouped;
-use crate::json::{Integer, Object, Value};
+use crate::json::Integer;
 
 #[cfg(test)]
 #[path = "capture_tests.rs"]
@@ -175,17 +175,7 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
 
 /// Each committed trace binds by its recipe, its count of steps and the model's digest.
 fn declaration() -> Result<Declaration, Refusal> {
-    let traces = REPLAY_TRACES
-        .iter()
-        .map(|&(name, recipe)| {
-            let actions = recipe.iter().map(|&action| Value::String(action.into()));
-            let mut metadata = Object::new();
-            metadata.insert("recipe", Value::Array(actions.collect()));
-            metadata.insert("steps", Value::Integer(Integer::from(recipe.len())));
-            Trace::new(name, MODEL, metadata)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Declaration::new(FIXTURES, FAMILY_NAME, traces)
+    forms::recipe_traces((FIXTURES, FAMILY_NAME, MODEL), REPLAY_TRACES)
 }
 
 pub(super) const FAMILY: Family = Family {

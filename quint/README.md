@@ -253,7 +253,8 @@ for the runner and judge contracts.
 ### Writing replay traces
 
 The trace writers `binder_fixtures`, `burst_fixtures`, `capture_fixtures`,
-`creation_fixtures`, `detect_route_fixtures`, `detect_witness_fixtures`,
+`coverage_fixtures`, `creation_fixtures`, `detect_route_fixtures`,
+`detect_witness_fixtures`,
 `escrow_fixtures`, `extent_fixtures`, `fill_fixtures`, `gate_fixtures`,
 `grace_fixtures`, `keyops_fixtures`, `lookup_fixtures`, `marklog_fixtures`,
 `pool_fixtures`, `put_fixtures`, `read_fixtures`, `reclaim_fixtures`,
@@ -2678,6 +2679,67 @@ length (`successorRefusesAckedFill`, `successorRefusesAckedFillsOnBothPages`,
 `carryAfterConfirm`, `fenceLosesRace`, `successorRefusesFillOfAckedResident`, `successorAdmitsUncoveredKey` and `fencedBeforeFirstFill`), and twelve
 mutations that must each break one property; the module docstring states each
 run. These are finite checks at the stated bounds.
+
+### Replay against the coverage client
+
+`crates/kestrike/src/storage/coverage_replay_fixtures` holds fifteen directed
+traces of the unchanged model, 215 steps together: the recipe of each of the
+fifteen runs above, from a start with every page unfenced. Each carries its
+recipe, its step count and the model's SHA-256, and none is seeded.
+`coverage_fixtures` writes them.
+
+`crates/kestrike/src/storage/coverage_replay_tests.rs` drives the coverage
+client through every recorded step: two `Fencing`, the two tenures, under two
+sessions with a store client each, over one store double whose shard record
+holds two pages capped at one entry. Model key `k` is a key of page
+`(k - 1) % 2` at version 1. A `fence` with its `apply` and its `reply` or
+`timeout` is one `Fencing::fence` call, and the states inside it are compared
+in their places, behind the call's read and behind its write; the tenure
+whose call it is stands there as it was read ahead of the call. The module's
+head holds the calls of every step, the compared variables and their offsets,
+and what no trace reaches. A mismatch names the trace, the state's index and
+the component.
+
+On these traces the model and the code differ at two places. The replay
+holds the client there to the model's set less the one element that differs,
+so a model or a client that closes a difference fails it.
+
+- The model marks a page stale at the timeout of a coverage write and so
+  admits a re-read straight behind it; `Fencing::settle` answers an unknown
+  outcome `Cover::Unresolved`, keeps the basis, and re-reads only behind a
+  failed condition or a size rejection. `stale` is not compared at states 9
+  to 11 of `rereadAfterCondition`, and no trace takes a re-read behind a
+  timeout. The model admits more than the code there and each invariant holds
+  over the wider set; the code's path, a retried write that fails its
+  condition and then re-reads, is that run's own schedule, and the record
+  `coverage-step-ends-done-only-on-its-own-acknowledged-commit` holds it for
+  the client.
+- The model's `cov` keeps a page's entries beside its saturation and
+  `Coverage::saturate` removes them, so at states 10 to 12 of
+  `saturateAfterReject` and state 10 of `saturationCoveredInFlight` a
+  tenure's coverage is compared as its covered set and its saturated pages
+  and not by `entries`. Both cover every pair of a saturated page, and every
+  invariant of the model reads the coverage through `covered`.
+
+The traces take the nine alternatives of `step`, or eleven actions as the
+model defines them, of which `submit` and `withdraw` run inside others:
+`fence` 50 times, `invalidate` 17, `applyId` 65, `rejectId` 1, `replyId` 63,
+`timeoutId` 3, `reread` 3, `saturateId` 1 and `fill` 12. The model has no
+recovery step, so no trace reaches a warm load; the record
+`a-warm-load-omits-a-covered-live-entry` holds what a load omits.
+
+A driver with no `cover_begin`, no re-read or no saturation fails at the
+state of that step, the client under each of two planted defects fails at a
+named state, each of the listed edits of a recorded state, one or more for
+each compared variable, fails its trace, and a trace of another model text or
+step count, or whose recipe names another action, is refused ahead of the
+replay. The `coverage-replay` case makes the
+traces again with `coverage_fixtures`, requires each to equal its committed
+fixture byte for byte and replays them, so a changed model fails it. The
+replay is a simulation result: it shows agreement on these fifteen schedules
+at the compared observations and is exhaustive over no bound of the model or
+of the code. Its records are `coverage-trace-correspondence` and
+`coverage-trace-regeneration`.
 
 ## Capture model
 

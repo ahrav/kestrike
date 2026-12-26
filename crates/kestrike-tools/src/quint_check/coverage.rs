@@ -1,12 +1,17 @@
 //! `read` returns a model's text with `\r\n` and `\r` read as `\n`. The coverage family's inputs
-//! include `case.qnt`, which imports the mutated model under `bindings`.
+//! include `case.qnt`, which imports the mutated model under `bindings`. The replay case comes last and binds one
+//! committed trace for each run, the run's recipe under the run's settings as the unchanged model takes it, which the
+//! replay against the coverage client drives.
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use super::dispatch::{Family, Module};
-use super::{Case, CaseFields, Command, Expected, InputTexts, Refusal, Settings, Traces, forms};
-use crate::fixtures::case::grouped;
+use super::{
+    Case, CaseFields, Command, Declaration, Expected, InputTexts, Refusal, Settings, Traces, forms,
+};
+use crate::fixtures;
+use crate::fixtures::case::{grouped, module};
 
 #[cfg(test)]
 #[path = "coverage_tests.rs"]
@@ -67,6 +72,13 @@ pub(super) type Planted = (
     &'static str,
     &'static [(&'static str, &'static str)],
 );
+
+const FAMILY_NAME: &str = "coverage";
+const MODEL: &str = "coverage.qnt";
+const FIXTURES: &str = "crates/kestrike/src/storage/coverage_replay_fixtures";
+const REPLAY_TEST: &str = "storage::coverage_replay_tests::generated_coverage_traces_replay";
+/// The seed of every replay trace.
+const REPLAY_SEED: u64 = 0xc0e0;
 
 const CONSTANTS: &[(&str, &str)] = &[("BOUND", "9"), ("TENURES", "2"), ("FENCED_FIRST", "true")];
 const UNFENCED: (&str, &str) = ("FENCED_FIRST", "false");
@@ -435,6 +447,36 @@ fn unfenced() -> Settings {
     settings
 }
 
+/// A run's bound is its recipe's length, and a run starts with every page unfenced.
+fn run_settings(steps: usize) -> Settings {
+    let mut settings = Settings::default();
+    settings.insert("BOUND".into(), steps.to_string());
+    settings.insert(UNFENCED.0.into(), UNFENCED.1.into());
+    settings
+}
+
+/// The replay's traces, one for each run in the runs' order.
+pub(crate) fn writer_traces() -> Vec<fixtures::Trace> {
+    let trace = |(name, recipe, _): (&str, Vec<String>, _)| {
+        let bound = Settings::overlaid(CONSTANTS, &run_settings(recipe.len()));
+        let actions: Vec<&str> = recipe.iter().map(String::as_str).collect();
+        let case = module(
+            "coverageCase",
+            FAMILY_NAME,
+            &forms::binding_text(&bound),
+            &grouped(Some(&actions)),
+        );
+        fixtures::Trace::directed(name.into(), REPLAY_SEED, recipe, case, Vec::new())
+    };
+    runs().into_iter().map(trace).collect()
+}
+
+/// Each committed trace binds by its recipe, its count of steps and the model's digest.
+fn declaration() -> Result<Declaration, Refusal> {
+    let recipes = runs().into_iter().map(|(name, recipe, _)| (name, recipe));
+    forms::recipe_traces((FIXTURES, FAMILY_NAME, MODEL), recipes)
+}
+
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     let named = |name: String| forms::declaration("coverage", name);
     let mut cases = vec![
@@ -457,13 +499,10 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     }
     for (name, recipe, outcome) in runs() {
         let len = recipe.len();
-        let mut settings = Settings::default();
-        settings.insert("BOUND".into(), len.to_string());
-        settings.insert(UNFENCED.0.into(), UNFENCED.1.into());
         cases.push(Case::try_from(CaseFields {
             invariant: Some("runSafety".into()),
             recipe,
-            settings,
+            settings: run_settings(len),
             extra: format!("  val runSafety = safety and (turn == {len} implies ({outcome}))\n"),
             ..named(format!("coverage-run-{name}"))
         })?);
@@ -484,6 +523,12 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
             ..named(format!("coverage-mutant-{name}"))
         })?);
     }
+    let replay = CaseFields {
+        command: Command::Replay,
+        family: FAMILY_NAME.into(),
+        ..CaseFields::new("coverage-replay")
+    };
+    cases.push(Case::try_from(replay)?);
     Ok(cases)
 }
 
@@ -504,6 +549,9 @@ fn argv(
     port: Option<u16>,
     _model: Option<&str>,
 ) -> Result<Vec<OsString>, Refusal> {
+    if case.fields().command == Command::Replay {
+        return Ok(forms::replay_argv(REPLAY_TEST));
+    }
     let step = (!case.fields().recipe.is_empty()).then_some("recipe");
     framed_argv(case, quint, directory, port, "coverage", step)
 }
@@ -516,5 +564,5 @@ pub(super) const FAMILY: Family = Family {
     },
     inputs,
     argv,
-    binds_traces: Traces::None,
+    binds_traces: Traces::Bound(|_| declaration()),
 };

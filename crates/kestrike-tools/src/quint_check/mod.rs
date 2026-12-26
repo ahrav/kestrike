@@ -13,7 +13,7 @@ mod case;
 mod claims;
 #[cfg(target_os = "linux")]
 pub mod command;
-mod coverage;
+pub(crate) mod coverage;
 pub(crate) mod creation;
 mod custody;
 mod detect_route;

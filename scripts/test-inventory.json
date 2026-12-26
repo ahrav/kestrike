@@ -3958,6 +3958,7 @@
             "sim::cut_tests",
             "sim::ledger_tests",
             "storage::capture_replay_tests",
+            "storage::coverage_replay_tests",
             "storage::keyops_replay_tests"
           ],
           "tests": [

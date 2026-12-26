@@ -82,8 +82,8 @@ fn object() -> Key {
     key(1)
 }
 
-/// The trace with every ITF integer as a number, every set as an array and every map as an object keyed by its
-/// keys' decimal text.
+/// The trace with every ITF integer as a number, every set and tuple as an array and every map as an object keyed by
+/// its keys' decimal text.
 pub(super) fn plain(v: &mut Value) {
     match v {
         Value::Object(map) if map.contains_key("#bigint") => {
@@ -94,8 +94,9 @@ pub(super) fn plain(v: &mut Value) {
                 .unwrap()
                 .into();
         }
-        Value::Object(map) if map.contains_key("#set") => {
-            let mut members = map.remove("#set").unwrap();
+        Value::Object(map) if map.contains_key("#set") || map.contains_key("#tup") => {
+            let members = map.remove("#set").or_else(|| map.remove("#tup"));
+            let mut members = members.unwrap();
             plain(&mut members);
             *v = members;
         }

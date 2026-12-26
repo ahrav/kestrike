@@ -73,7 +73,7 @@ impl Writer {
 
 /// Each `case.qnt` text is the case module of one directed and, where the writer writes one, one seeded trace
 /// of the model.
-const WRITERS: [Writer; 25] = [
+const WRITERS: [Writer; 26] = [
     Writer {
         tool: "escrow_fixtures",
         style: Style::Format,
@@ -792,6 +792,44 @@ const WRITERS: [Writer; 25] = [
                 "    all { Set(3, 6, 7).contains(turn), scan },\n    all { Set(4).contains(turn), remove(0) },\n",
                 "    all { Set(5).contains(turn), release(0) },\n    all { Set(8).contains(turn), complete },\n",
                 "    all { Set(9).contains(turn), crash },\n    all { Set(10).contains(turn), load },\n  }\n}\n",
+            ),
+        ),
+        seeded: None,
+        seed: None,
+        extra: None,
+    },
+    Writer {
+        tool: "coverage_fixtures",
+        style: Style::Record,
+        count: 15,
+        recipes: &[
+            "successorRefusesAckedFill",
+            "successorRefusesAckedFillsOnBothPages",
+            "coverLosesToSuccessorFence",
+            "confirmAfterFenceTimeout",
+            "newerFenceWithdraws",
+            "saturationCoveredInFlight",
+            "ackBeforeSuccessorFence",
+            "successorFenceBeforeCover",
+            "rereadAfterCondition",
+            "saturateAfterReject",
+            "carryAfterConfirm",
+            "fenceLosesRace",
+            "successorRefusesFillOfAckedResident",
+            "successorAdmitsUncoveredKey",
+            "fencedBeforeFirstFill",
+        ],
+        model: "coverage",
+        fixtures: "crates/kestrike/src/storage/coverage_replay_fixtures",
+        directed: (
+            "confirmAfterFenceTimeout",
+            concat!(
+                "module coverageCase {\n",
+                "  import coverage(BOUND = 6, TENURES = 2, FENCED_FIRST = false).* from \"./coverage\"\n",
+                "  action recipe = any {\n    all { Set(0, 3).contains(turn), fence(1, 0) },\n",
+                "    all { Set(1).contains(turn), applyId(1) },\n    all { Set(2).contains(turn), timeoutId(1) },\n",
+                "    all { Set(4).contains(turn), applyId(2) },\n    all { Set(5).contains(turn), replyId(2) },\n",
+                "  }\n}\n",
             ),
         ),
         seeded: None,

@@ -239,15 +239,15 @@ fn var<'v>(state: &'v Value, name: &str) -> &'v Value {
     &state[format!("captureCase::capture::{name}")]
 }
 
-/// The trace with its ITF values plain, once its record names this model's digest and a step for each state
-/// behind the first.
-fn parsed(json: &str) -> Result<Value, String> {
+/// The trace with its ITF values plain, once its record under `key` of `#meta` names the digest of `model` and a
+/// step for each state behind the first.
+pub(super) fn parsed(json: &str, key: &str, model: &[u8]) -> Result<Value, String> {
     let mut trace: Value = serde_json::from_str(json).map_err(|_| "fixture json")?;
-    let digest: String = Sha256::digest(MODEL)
+    let digest: String = Sha256::digest(model)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let record = &trace["#meta"]["capture"];
+    let record = &trace["#meta"][key];
     if record["model_sha256"] != digest {
         return Err("fixture model digest".into());
     }
@@ -656,7 +656,7 @@ impl Kept {
 /// Replays `json` under `driver` and returns the choice of the model's `step` each of its steps took, or the
 /// first disagreement with the index of its state.
 fn replay(json: &str, driver: Driver) -> Result<Vec<&'static str>, String> {
-    let trace = parsed(json)?;
+    let trace = parsed(json, "capture", MODEL)?;
     let states = trace["states"].as_array().unwrap();
     let at = |i: usize| move |error: String| format!("state {i}: {error}");
     let storage = storage(SLOTS, &index_config(&[SLOTS], (1, 1), 2));
@@ -760,11 +760,11 @@ fn st(trace: &mut Value, i: usize) -> &mut Value {
     &mut trace["states"][i]["captureCase::capture::st"]
 }
 
-fn int(value: i64) -> Value {
+pub(super) fn int(value: i64) -> Value {
     serde_json::json!({ "#bigint": value.to_string() })
 }
 
-fn empty() -> Value {
+pub(super) fn empty() -> Value {
     serde_json::json!({ "#set": [] })
 }
 
