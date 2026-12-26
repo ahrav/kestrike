@@ -15,7 +15,7 @@ The file's name carries no hash, so every release build that selects this crate 
 file there is the one the last such build left. A build of the whole workspace with every target,
 `cargo build --locked --release --workspace --all-targets`, unifies the features of the members' development
 dependencies into the library and leaves other bytes at the path, with no line that tells the two apart. The
-command for this crate alone, run behind it, writes the shipped library's bytes back.
+command for this crate alone, run behind it, writes the shipped build to the path again.
 
 ## The exported names
 
