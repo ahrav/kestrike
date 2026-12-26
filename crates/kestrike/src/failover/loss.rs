@@ -77,7 +77,7 @@ use std::marker::PhantomData;
 use crate::failover::attachments::Unlisted;
 use crate::failover::flip::next_generation;
 use crate::failover::records::{
-    CodecError, Host, Label, LabelState, Layout, LayoutRefusal, Namespace, Reach, Reader, Record,
+    CodecError, Label, LabelState, Layout, LayoutRefusal, Namespace, Reach, Reader, Record,
     ShardRecord, SuccessorRule, TenureBinding, VOLUME, VolumeId, head,
 };
 use crate::failover::retire::Target;
@@ -154,11 +154,6 @@ fn next(record: &ShardRecord) -> Option<Request> {
 /// # use kestrike::failover::loss::Evidence;
 /// fn cloned<T: Clone>() {}
 /// cloned::<Evidence>();
-/// ```
-///
-/// ```
-/// # use kestrike::failover::loss::Evidence;
-/// let owner = Evidence::owner;
 /// ```
 ///
 /// ```compile_fail,E0599
@@ -250,13 +245,6 @@ impl Evidence {
                 tenure: Target::of(&records.record),
             })
         })
-    }
-
-    pub fn owner(&self) -> Option<Host> {
-        match self.form {
-            Form::Opened { tenure, .. } => Some(tenure.owner),
-            Form::Instance { .. } | Form::Volume { .. } => None,
-        }
     }
 }
 
