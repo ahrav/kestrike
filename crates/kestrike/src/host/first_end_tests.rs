@@ -1,48 +1,63 @@
-//! The host restarts after the first process exits during the activation write of a fresh acquisition.
+//! The host starts again after the first process exits inside a fresh acquisition: in its activation write, behind
+//! which the restart completes and serves, and between its bump and its Acquire, behind which the restart refuses
+//! `unheld` and parks (NO-HOLDER-HOLD in `failover::restart`).
 
 use std::cell::{Cell, RefCell};
+use std::num::NonZeroU32;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::cause::Cause;
+use super::duties::STATUS_US;
 use super::duties::step_tests::fill;
-use super::duties::tests::Filling;
+use super::duties::tests::{Filling, periods};
 use super::fencer::Release;
-use super::fencer_tests::{Driving, commands, fencer_of, shared_table, stop};
+use super::fencer_tests::{Driving, commands, connected, fencer_of, stop};
+use super::incarnation::{
+    Announce, Composition, Device, Held, Incarnated, Opening, Serving, Stopped, incarnate,
+};
+use super::link::tests::run;
+use super::link::{Link, Run, Status};
 use super::recover::{Role, Sources, recover, role};
 use super::recover_tests::{inputs, reached_over};
 use super::serve::loop_tests::{ROUND_START, Short, Stage, TRUSTED, staged_reading_by};
-use super::serve::tests::{content, host_over};
-use super::{Exit, HostGate};
+use super::serve::tests::{Wire, attachment, content, endpoint, host_over, inline, turns};
+use super::{Exit, HostGate, Lane, Refusal};
 use crate::bind::authority_tests::{Setup, marker_path, owner_records, owner_setup};
 use crate::failover::evidence::Pair;
-use crate::failover::fresh::tests as fresh_tests;
+use crate::failover::fresh::tests::{self as fresh_tests, registrant};
 use crate::failover::fresh::{self, Refusals};
 use crate::failover::identity::Exhid;
-use crate::failover::records::ACTIVATION_UNIT;
-use crate::failover::report::RecoveryStatus;
-use crate::failover::restart::{Failed, LocalSource};
+use crate::failover::poll::Holder;
+use crate::failover::reconcile::StandbyGate;
+use crate::failover::records::{ACTIVATION_UNIT, EXECUTION, Execution, VolumeRecord};
+use crate::failover::report::{RecoveryStatus, VolumeEntry};
+use crate::failover::restart::{self, Failed, LocalSource};
 use crate::failover::retire::Target;
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
 use crate::storage::activation::RECORD_LEN;
 use crate::storage::device::Operation;
 use crate::storage::device::sim::{Captured, Fault, Media, media};
-use crate::storage::gate_fixture::{Control, arena_with};
+use crate::storage::gate_fixture::{Control, ZeroClock, arena_with, registry};
+use crate::storage::store::Key;
 use crate::storage::store::sim::Shared;
 use crate::storage::store_tests::{client, shard};
 use crate::storage::volume_fixture::MEDIA;
 use crate::storage::warm_sim::storage;
 use crate::storage::{
-    DeviceStatus, Fenced, FillPublishError, IO_UNIT, MetadataOutcome, WorkBudget,
+    DeviceStatus, EngineBudget, Fenced, FillPublishError, IO_UNIT, MetadataOutcome, WorkBudget,
 };
 
 /// The unwind payload of a process exit.
 struct Exited;
 
-/// `Exiting` unwinds with [`Exited`] when the wrapped device's activation write fails.
+/// `Exiting` unwinds with [`Exited`] ahead of the Register or the Acquire that `exits` names, which the wrapped
+/// device then never receives, and when the wrapped device's activation write fails.
 struct Exiting<'f, F> {
     device: &'f mut F,
     activation: &'f Cell<Option<(u64, [u8; RECORD_LEN])>>,
+    exits: Exits,
 }
 
 impl<F: fresh::Device> fresh::Device for Exiting<'_, F> {
@@ -51,10 +66,16 @@ impl<F: fresh::Device> fresh::Device for Exiting<'_, F> {
     }
 
     fn register(&mut self, own: Pair) -> Result<(), Failed> {
+        if self.exits == Exits::AheadOfRegister {
+            resume_unwind(Box::new(Exited));
+        }
         self.device.register(own)
     }
 
     fn acquire(&mut self, own: Pair) -> Result<(), Failed> {
+        if self.exits == Exits::AheadOfAcquire {
+            resume_unwind(Box::new(Exited));
+        }
         self.device.acquire(own)
     }
 
@@ -101,13 +122,26 @@ enum Written {
     Outstanding,
 }
 
-/// Runs the fresh first acquisition to its activation write and exits the process there.
-/// The returned volume holds `E = 1`, the own pair's reservation and one activation write at the device.
-fn first_start(written: Written) -> Volume {
+/// Where the first process exits. Each exit follows the commit of the fresh path's bump.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Exits {
+    /// Ahead of the Register, so the device received no reservation command.
+    AheadOfRegister,
+    /// Behind the Register and ahead of the Acquire, so the own pair is registered and holds nothing.
+    AheadOfAcquire,
+    /// In the activation write, behind the Acquire and the fresh Report.
+    Writing(Written),
+}
+
+/// Runs the fresh first acquisition over a volume that awaits it and exits the process where `exits` names.
+/// The returned volume holds `E = 1` and no retention marker. Behind an exit in the activation write it holds the
+/// own pair's reservation and one activation write at the device; behind an exit ahead of the Acquire nobody holds
+/// its reservation and the device received no medium command.
+fn first_start(exits: Exits) -> Volume {
     let mut volume = Volume {
         setup: owner_setup(),
         store: fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record()),
-        registry: shared_table(Vec::new()),
+        registry: registry(),
         media: media(MEDIA),
         activation: [0; RECORD_LEN],
     };
@@ -115,11 +149,20 @@ fn first_start(written: Written) -> Volume {
     let own = fresh_tests::own();
     let (disk, control) = host_over(&volume.registry, &volume.media, own);
     let arena = arena_with(16, 9);
-    let fault = match written {
-        Written::Failed => Fault::Status(FAILING),
-        Written::Outstanding => Fault::DropCommand,
+    // The fault of the activation write, the reservation commands the device receives ahead of the exit and the
+    // count of its medium commands.
+    let (fault, sent, medium): (_, &[&str], _) = match exits {
+        Exits::AheadOfRegister => (None, &[], 0),
+        Exits::AheadOfAcquire => (None, &["register"], 0),
+        Exits::Writing(written) => {
+            let fault = match written {
+                Written::Failed => Fault::Status(FAILING),
+                Written::Outstanding => Fault::DropCommand,
+            };
+            (Some(fault), &["register", "acquire", "report"], 1)
+        }
     };
-    let clock = Driving::new(&control, [Some(fault)]);
+    let clock = Driving::new(&control, [fault]);
     let mut fencer = fencer_of(disk, own, &arena, &clock);
     let run = catch_unwind(AssertUnwindSafe(|| {
         fresh_tests::fresh_of(shard(), fresh_tests::holder())
@@ -130,6 +173,7 @@ fn first_start(written: Written) -> Volume {
                 &mut Exiting {
                     device: &mut fencer,
                     activation: &submitted,
+                    exits,
                 },
                 &mut Refusals::default(),
             )
@@ -141,9 +185,9 @@ fn first_start(written: Written) -> Volume {
         Ok(returned) => panic!("the first start returned {returned:?}"),
     }
     match fencer.release() {
-        Release::Driver(_) => assert_eq!(written, Written::Failed),
+        Release::Driver(_) => assert_ne!(exits, Exits::Writing(Written::Outstanding)),
         Release::Outstanding(table) => {
-            assert_eq!(written, Written::Outstanding);
+            assert_eq!(exits, Exits::Writing(Written::Outstanding));
             drop(stop(table, &control));
         }
         Release::Unconnected => panic!("the first start connected"),
@@ -154,12 +198,12 @@ fn first_start(written: Written) -> Volume {
             commands(&volume.registry),
             volume.registry.borrow().medium,
         ),
-        (1, vec!["register", "acquire", "report"], 1),
-        "{written:?}: the bump, the fresh Report and one activation write precede the exit"
+        (1, sent.to_vec(), medium),
+        "{exits:?}: the bump, the reservation commands and the medium commands that precede the exit"
     );
     assert!(
         volume.media.borrow().iter().all(|byte| *byte == 0),
-        "{written:?}: the activation write moved no byte"
+        "{exits:?}: no write moved a byte"
     );
     let record = fresh_tests::local_record();
     assert_eq!(
@@ -168,11 +212,18 @@ fn first_start(written: Written) -> Volume {
             owner_records(&volume.setup).local(),
         ),
         (false, Ok(record)),
-        "{written:?}: the state directory holds the local record and no marker"
+        "{exits:?}: the state directory holds the local record and no marker"
     );
-    let (unit, bytes) = submitted.get().expect("the activation write");
-    assert_eq!(unit, ACTIVATION_UNIT, "{written:?}");
-    volume.activation = bytes;
+    let submitted = submitted.get();
+    assert_eq!(
+        submitted.is_some(),
+        medium == 1,
+        "{exits:?}: the activation write is the one medium command"
+    );
+    if let Some((unit, bytes)) = submitted {
+        assert_eq!(unit, ACTIVATION_UNIT, "{exits:?}");
+        volume.activation = bytes;
+    }
     volume
 }
 
@@ -373,7 +424,7 @@ fn serve_one_fill(mut stage: Stage<'_>, landing: Option<&dyn Fn()>) -> Served {
 #[test]
 fn a_restart_completes_and_serves_after_a_failed_activation_write_whose_process_exited() {
     for faulting in [Faulting::Nothing, Faulting::ActivationUnit] {
-        let volume = first_start(Written::Failed);
+        let volume = first_start(Exits::Writing(Written::Failed));
         let (served, census) = second_start(&volume, faulting, |staged, census| {
             let stage = staged.unwrap_or_else(|short| panic!("{faulting:?}: {short:?}"));
             (serve_one_fill(stage, None), census.borrow().clone())
@@ -404,7 +455,7 @@ fn a_restart_completes_and_serves_after_a_failed_activation_write_whose_process_
 
 #[test]
 fn a_restart_s_first_write_meets_a_fault_of_every_write() {
-    let volume = first_start(Written::Failed);
+    let volume = first_start(Exits::Writing(Written::Failed));
     let (short, census) = second_start(&volume, Faulting::EveryWrite, |staged, census| {
         (staged.err(), census.borrow().clone())
     });
@@ -430,7 +481,7 @@ fn a_restart_s_first_write_meets_a_fault_of_every_write() {
 /// The fill is the tenure's first write to [`FILL_UNIT`].
 #[test]
 fn a_fill_of_the_restart_s_tenure_meets_a_fault_of_its_unit_and_publishes_nothing() {
-    let volume = first_start(Written::Failed);
+    let volume = first_start(Exits::Writing(Written::Failed));
     let (served, census) = second_start(&volume, Faulting::FillUnit, |staged, census| {
         let stage = staged.unwrap_or_else(|short| panic!("{short:?}"));
         (serve_one_fill(stage, None), census.borrow().clone())
@@ -467,7 +518,7 @@ fn a_fill_of_the_restart_s_tenure_meets_a_fault_of_its_unit_and_publishes_nothin
 #[test]
 fn a_late_landing_of_an_outstanding_activation_write_changes_nothing_the_restart_reads() {
     for ahead_of_the_restart in [true, false] {
-        let volume = first_start(Written::Outstanding);
+        let volume = first_start(Exits::Writing(Written::Outstanding));
         let record = volume.activation;
         let at = ACTIVATION_UNIT as usize * IO_UNIT;
         let media = Rc::clone(&volume.media);
@@ -497,5 +548,222 @@ fn a_late_landing_of_an_outstanding_activation_write_changes_nothing_the_restart
         assert!(record.iter().any(|byte| *byte != 0));
         assert_eq!(volume.media.borrow()[at..at + RECORD_LEN], record);
         assert_eq!(census.at_activation_unit, 0);
+    }
+}
+
+/// The view periods a later start's park passes ahead of its stop request.
+const PARK_PERIODS: usize = 3;
+
+/// What one later start of the host left.
+#[derive(Debug)]
+struct Later {
+    exit: Exit,
+    /// How the park behind `exit` ended, and `None` where no park ran.
+    left: Option<Exit>,
+    open: Opening,
+    /// The reservation commands the start sent.
+    sent: Vec<&'static str>,
+    /// What the link's cell held at each call of the park.
+    took: Vec<Option<Status>>,
+}
+
+/// One incarnation of the host over `volume` through [`incarnate`], as the start of a process behind the first
+/// one's exit. The caller's stop takes a fencer's driver as stopped and refuses every other custody. Each call of
+/// the park takes the status the link's cell holds and ends a view period, and the stop request stands from the
+/// end of period [`PARK_PERIODS`]. A serving turn ends the incarnation with a fault.
+fn later_start(volume: &Volume) -> Later {
+    let own = fresh_tests::own();
+    let first = commands(&volume.registry).len();
+    let (disk, control) = host_over(&volume.registry, &volume.media, own);
+    let arena = arena_with(16, 9);
+    // The fencer's clock ticks the device, so a Register and an Acquire of this start would complete.
+    let steps = Driving::new(&control, []);
+    let (link, fixed, storage) = (Link::default(), inputs(), storage(1));
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut recovery = RecoveryStatus::NO_ATTEMPT;
+    let stop = AtomicBool::new(false);
+    let took = RefCell::new(Vec::new());
+    let incarnated = inline(|| {
+        incarnate(
+            (&HostGate::qualified(), StandbyGate::qualified()),
+            Composition {
+                announce: Announce {
+                    link: &link,
+                    run: run(2),
+                    ended: None,
+                    tries: NonZeroU32::MIN,
+                    taken_us: 0,
+                },
+                inputs: &fixed,
+                instance: &|_| None,
+                execution: Execution::new([0; EXECUTION]),
+                client: client(&volume.store),
+                local: &mut owner_records(&volume.setup),
+                plane: &mut fresh_tests::plane(),
+                refusals: &mut Refusals::default(),
+                device: Device {
+                    connect: connected(disk, own),
+                    arena: &arena,
+                    clock: &steps,
+                },
+                clock: Box::new(ZeroClock),
+                recovery: &mut recovery,
+                attachment: attachment(&storage),
+                endpoint: endpoint(&wire, &receive),
+                budget: &mut EngineBudget::new(1 << 26),
+                serving: Serving {
+                    plane: None,
+                    bounds: super::lane::tests::bounds(),
+                    periods: periods(),
+                    capture: None,
+                    roll: None,
+                    requests: None,
+                    status_us: Some(STATUS_US),
+                },
+                stop: &stop,
+                witness_us: &mut || 0,
+                window_us: 2 * STATUS_US,
+                persist: &mut |_| panic!("a restart role persists no local record"),
+                record: &mut std::io::sink(),
+                sink: &mut std::io::sink(),
+                opens: &mut std::io::sink(),
+                patience_us: u64::MAX,
+            },
+            turns(&control),
+            (
+                |_, _, _, _| Ok(()),
+                |client| Ok(Lane::inline(client.take().expect("the client"), &storage)),
+                |_| {},
+            ),
+            |_, _, _| Some(Exit::Fault("the later start served".to_owned())),
+            |held| match held {
+                Held::Driver { .. } => Ok(()),
+                _ => Err(()),
+            },
+            |_| {
+                let mut took = took.borrow_mut();
+                took.push(link.status.take());
+                stop.store(took.len() == PARK_PERIODS, Ordering::Release);
+                true
+            },
+        )
+    });
+    let Incarnated::Ended(ending) = incarnated else {
+        panic!("the later start waits");
+    };
+    assert!(
+        matches!(ending.stopped, Stopped::Custody(Ok(()))),
+        "the caller's stop takes the driver the later start connected"
+    );
+    Later {
+        exit: ending.exit,
+        left: ending.left,
+        open: ending.open,
+        sent: commands(&volume.registry).split_off(first),
+        took: took.into_inner(),
+    }
+}
+
+/// The parked status the agent's cases write out for a restart that refused `unheld`
+/// ([`unheld_parked`](super::agent::tests::unheld_parked)), for `holder`'s volume and the run `run`.
+fn unheld_parked(holder: &Holder, run: Run) -> Status {
+    let written = super::agent::tests::unheld_parked(shard().get());
+    let entry = written.entry.map(|entry| VolumeEntry {
+        volume: holder.volume,
+        ..entry
+    });
+    Status {
+        volume: holder.volume,
+        pid: run.0,
+        incarnation: run.1,
+        entry,
+        ..written
+    }
+}
+
+/// NO-HOLDER-HOLD at the host: a first start that exits behind the commit of its bump and ahead of its Acquire
+/// leaves `E = 1`, no reservation and no retention marker, with the own pair registered behind an exit ahead of
+/// the Acquire alone. A later start of the host reads the restart role, sends its first Report and no other
+/// reservation command, refuses `unheld` and parks: the caller's stop takes its driver, the park publishes the
+/// refusal's parked status ahead of each view period and stays until its stop request, and the shard record, the
+/// volume record, the reservation, the medium and the local record stay as the first start left them.
+#[test]
+fn a_start_behind_a_first_start_that_exited_between_its_bump_and_its_acquire_parks_unheld_and_sends_no_register_or_acquire()
+ {
+    for exits in [Exits::AheadOfRegister, Exits::AheadOfAcquire] {
+        let volume = first_start(exits);
+        let (own, holder) = (fresh_tests::own(), fresh_tests::holder());
+        let registered = match exits {
+            Exits::AheadOfAcquire => vec![registrant(own, 1, false)],
+            Exits::AheadOfRegister | Exits::Writing(_) => Vec::new(),
+        };
+        let reservation = || {
+            let table = volume.registry.borrow();
+            (table.rtype, table.entries.clone(), table.medium)
+        };
+        let records = || {
+            let volume_record = client(&volume.store)
+                .read::<VolumeRecord>(Key::Volume(holder.volume))
+                .expect("the volume record")
+                .into_value();
+            (fresh_tests::shard_now(&volume.store), volume_record)
+        };
+        let unheld = (0, registered, 0);
+        assert_eq!(
+            reservation(),
+            unheld,
+            "{exits:?}: the first start leaves no reservation and no medium command"
+        );
+        let left = records();
+        assert_eq!(left.0, fresh_tests::shard_record(1), "{exits:?}");
+        assert_eq!(
+            role(&mut client(&volume.store), shard(), &holder),
+            Ok(Role::Restart),
+            "{exits:?}"
+        );
+        let later = later_start(&volume);
+        assert_eq!(
+            later.sent,
+            ["report"],
+            "{exits:?}: the later start sends its first Report and no Register, Acquire or preempt"
+        );
+        let check = restart::Check::Unheld;
+        assert_eq!(
+            (later.exit, later.left),
+            (
+                Exit::Refused(Refusal::Restart(check.clone())),
+                Some(Exit::Stopped)
+            ),
+            "{exits:?}: the refusal parks, and the park stays until its stop request"
+        );
+        assert_eq!(
+            later.open,
+            Opening::Refused(Cause::Restart(check)),
+            "{exits:?}"
+        );
+        assert_eq!(
+            later.took,
+            [Some(unheld_parked(&holder, run(2))); PARK_PERIODS],
+            "{exits:?}: the park publishes the refusal's parked status ahead of each view period"
+        );
+        assert_eq!(
+            (records(), reservation()),
+            (left, unheld),
+            "{exits:?}: no bump, no record write, no reservation change and no medium command"
+        );
+        assert!(
+            volume.media.borrow().iter().all(|byte| *byte == 0),
+            "{exits:?}: the medium stays blank"
+        );
+        let record = fresh_tests::local_record();
+        assert_eq!(
+            (
+                marker_path(&volume.setup, &record).exists(),
+                owner_records(&volume.setup).local(),
+            ),
+            (false, Ok(record)),
+            "{exits:?}: the state directory holds the local record and no marker"
+        );
     }
 }
