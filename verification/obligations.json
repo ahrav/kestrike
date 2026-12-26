@@ -8387,6 +8387,8 @@
         "storage::volume::authority::suspend_tests::control_time_that_both_clocks_count_ends_no_tenure_and_the_object_expires_at_its_deadline",
         "storage::volume::authority::suspend_tests::control_a_failed_clock_read_closes_the_window_and_the_next_report_opens_it",
         "storage::volume::authority::suspend_tests::a_machine_before_the_fencing_boundary_keeps_its_state_through_a_detected_suspend",
+        "storage::volume::authority::suspend_tests::a_suspend_that_an_admission_reads_first_refuses_it_and_the_next_pass_withdraws_the_tenure",
+        "storage::volume::authority::suspend_tests::the_boot_clock_reports_a_suspend_from_the_reading_that_detects_it_until_clear_suspend",
         "host::serve::suspend_tests::a_suspend_ends_the_serving_tenure_as_a_rerun_and_no_recovered_entry_is_granted_after_it",
         "host::serve::suspend_tests::control_time_the_serving_clock_counts_ends_no_tenure_and_every_recovered_entry_stays_granted",
         "host::serve::suspend_tests::a_suspend_inside_a_warm_load_ends_the_bring_up_held_with_the_checkpoint_named"

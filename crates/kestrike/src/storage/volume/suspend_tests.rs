@@ -15,7 +15,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use super::{AuthorityRefusal, BootClock, ServingAuthority, ServingClock};
-use crate::failover::serving::{Cause, Operation, State};
+use crate::failover::serving::{Cause, Denial, Operation, State};
 use crate::storage::MetadataOutcome;
 use crate::storage::lookup::LookupError;
 use crate::storage::publication_tests::{payload, reserved};
@@ -73,6 +73,8 @@ impl ServingClock for Boot {
 enum Passes {
     /// The boot offset rises by this many nanoseconds.
     Suspend(u64),
+    /// The boot offset rises by this many nanoseconds between two GET and reply admission pairs.
+    SuspendBetweenAdmissions(u64),
     /// The monotonic time rises by this many nanoseconds.
     Counted(u64),
     FailedRead,
@@ -94,6 +96,8 @@ struct Seen {
     /// The ticks after the `Passes` event until a GET admission passed, capped at [`REOPEN_WAIT_TICKS`].
     shut_ticks: u32,
     word: Ready,
+    /// The GET and reply admission refusals: the pair before the suspend, then the pair after it.
+    admissions: Option<[[Option<Denial>; 2]; 2]>,
     /// Each GET's whole seconds since the publication on the engine's clock, and its outcome.
     gets: Vec<(u64, Get)>,
 }
@@ -214,8 +218,20 @@ fn run(passes: Passes) -> Seen {
         gets.push((age(&kernel), read));
     }
     quiet(&mut volume, &control);
+    let admit = |volume: &Vol<'_, '_>| {
+        let token = volume.serving_token();
+        let lineage = token.expect("premise: the tenure serves").lineage;
+        [Operation::Get, Operation::Reply { lineage }]
+            .map(|operation| volume.admit_authority(operation, token).err())
+    };
+    let mut admissions = None;
     match passes {
         Passes::Suspend(ns) => kernel.boot_offset.set(kernel.boot_offset.get() + ns),
+        Passes::SuspendBetweenAdmissions(ns) => {
+            let before = admit(&volume);
+            kernel.boot_offset.set(kernel.boot_offset.get() + ns);
+            admissions = Some([before, admit(&volume)]);
+        }
         Passes::Counted(ns) => kernel.monotonic.set(kernel.monotonic.get() + ns),
         Passes::FailedRead => kernel.fail_next_read.set(true),
     }
@@ -254,6 +270,7 @@ fn run(passes: Passes) -> Seen {
         state,
         shut_ticks,
         word,
+        admissions,
         gets,
     }
 }
@@ -313,6 +330,53 @@ fn a_detected_suspend_withdraws_the_tenure_and_every_get_after_it_is_refused() {
 #[test]
 fn a_detected_suspend_of_a_quarter_second_ends_the_tenure_as_an_hour_does() {
     a_suspend_ends_the_tenure(SECOND / 4, false);
+}
+
+/// The first GET admission after the suspend detects the suspend. The reply admission and the deadline pass read the latched suspend.
+#[test]
+fn a_suspend_that_an_admission_reads_first_refuses_it_and_the_next_pass_withdraws_the_tenure() {
+    let seen = run(Passes::SuspendBetweenAdmissions(30 * SECOND));
+    assert_eq!(
+        seen.gets[..2],
+        [(5, Get::Served), (10, Get::Served)],
+        "premise"
+    );
+    assert_eq!(
+        seen.admissions,
+        Some([[None; 2], [Some(Denial::WindowExpired); 2]]),
+        "the GET and the reply, before the suspend and after it"
+    );
+    assert_eq!(
+        (seen.fault, seen.cause, seen.state),
+        (
+            Some(AuthorityRefusal::Clock),
+            Some(Cause::Suspend),
+            State::Withdrawn
+        ),
+        "after one tick"
+    );
+    assert_eq!(
+        seen.shut_ticks, REOPEN_WAIT_TICKS,
+        "a Report opened the window again"
+    );
+    assert_eq!(seen.after_first_two(), [Get::AdmissionRefused; 52]);
+}
+
+#[test]
+fn the_boot_clock_reports_a_suspend_from_the_reading_that_detects_it_until_clear_suspend() {
+    let kernel = kernel();
+    let mut clock = boot(&kernel);
+    assert!(clock.now_us().is_some(), "premise");
+    assert!(!clock.suspended(), "premise: a constant offset");
+    kernel.boot_offset.set(30 * SECOND);
+    assert_eq!(clock.now_us(), None, "the reading that detects the suspend");
+    assert!(clock.suspended());
+    assert_eq!(clock.now_us(), None, "a second reading at the same offset");
+    assert!(clock.suspended(), "after the second reading");
+    clock.clear_suspend();
+    assert!(!clock.suspended(), "after clear_suspend");
+    assert!(clock.now_us().is_some(), "a reading at the same offset");
+    assert!(!clock.suspended());
 }
 
 #[test]
