@@ -348,9 +348,15 @@
   it. The store class reads a write so when its call times out or fails in transport with a request byte that
   may have been written, when the reply is a 5xx
   or one it cannot use, and when a 4xx reply carries any code but `ConditionalCheckFailedException`,
-  `ValidationException` or `AccessDeniedException`, a throttling code among them (`Dynamo::write` and `classify`
+  `ValidationException`, `AccessDeniedException` or a throttling code (`Dynamo::write` and `classify`
   in `storage/store/dynamo.rs`, over the faults `Table` returns in `crates/kestrike-aws/src/dynamo.rs`). The
   client counts such a write as `unknown` (`submit` in `storage/store/client.rs`), and it may still commit.
+  A 4xx reply that carries `ThrottlingException`, `ProvisionedThroughputExceededException` or
+  `RequestLimitExceeded` is the class's throttled reply: the client counts that write as `unknown` as well
+  (`judge` in `storage/store/client.rs`), and it may still commit. The owner writes a throttled coverage page
+  again a thirty-second of the view period later, and its other pages' writes go on; while every reply of a
+  page job is throttled it holds every page write, for that span at first and for twice as long behind each
+  further such job, up to the view period (`Done::Page` in `host/duties.rs`).
   Escalate to `{escalation_store}` with the host and return to step 2. A wire caller holds no acknowledgment
   for an INVALIDATE at `{store_wait}`: its coverage write is neither confirmed nor refuted. The read that shows
   it is the caller's own, its request fields against `take_invalidated` or its invalidates' completions. No
