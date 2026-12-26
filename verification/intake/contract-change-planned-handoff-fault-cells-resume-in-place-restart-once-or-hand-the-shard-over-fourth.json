@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-planned-handoff-fault-cells-resume-in-place-restart-once-or-hand-the-shard-over-fourth",
+  "kind": "contract-change",
+  "changed": "One sentence of the invariant of the obligation record planned-handoff-fault-cells-resume-in-place-restart-once-or-hand-the-shard-over. The old words: \"in every cell the sink hands exactly one request, to H0's tenure of shard 3, however long the gate then waits\". The new words: \"in every cell but refused the sink hands exactly one request, to H0's tenure of shard 3, however long the gate then waits, and in the refused cell two\". The third row of this record changed the refused cell to the deploy phase's resend rule, under which the sink hands a second copy one resend interval behind the first, and left this sentence standing beside it, so the invariant stated both rules for that cell. The third row's change also edited the record's transition, where the refused cell reads \"the sink resealing each copy of the request one attempt below its tenure\"; its changed text names the invariant alone, and this row names that edit for it. No case and no code changes here.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "planned-handoff-fault-cells-resume-in-place-restart-once-or-hand-the-shard-over",
+    "reason": "The invariant states one count of handed requests for each cell: two for the refused cell, one for every other. The case net::takeover_history_tests::fleet::planned_handoff_tests::a_planned_handoff_fault_cell_ends_as_its_cell_states_on holds two rows of the wave log's handed requests for the refused cell and one for every other cell, as the third row states; it ran in no build of this change."
+  }
+}

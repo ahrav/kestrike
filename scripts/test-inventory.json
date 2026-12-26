@@ -1386,6 +1386,8 @@
             "failover::rollout::tests::rules::a_handoff_replay_answers_its_first_decision_and_another_shard_under_its_id_is_refused",
             "failover::rollout::tests::rules::a_handoff_under_the_identity_of_a_restart_of_its_shard_and_tenure_is_refused",
             "failover::rollout::tests::rules::a_handoff_waits_out_the_zone_holds_and_standing_halt_inputs",
+            "failover::rollout::tests::operator_hold::the_gate_names_the_operator_s_hold_ahead_of_the_hosts_input_and_the_other_once_one_clears",
+            "failover::rollout::tests::operator_hold::a_tick_refused_whole_under_the_operator_s_hold_reads_inventory_and_leaves_the_progress_halt_to_the_tick_that_grades",
             "failover::rollout::tests::rules::a_held_restart_on_the_shard_of_a_watched_action_halts_the_gate",
             "failover::rollout::tests::rules::a_hold_on_a_shard_without_an_action_and_load_damage_of_the_tenure_before_the_restart_halt_nothing",
             "failover::rollout::tests::rules::a_host_between_its_shards_keeps_its_slot_against_the_other_host_of_its_color",

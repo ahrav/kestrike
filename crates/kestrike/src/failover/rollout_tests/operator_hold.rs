@@ -128,6 +128,10 @@ fn a_tick_refused_whole_under_the_operator_s_hold_reads_inventory_and_leaves_the
     let (mut gate, mut world, extra) = crowded();
     let canary = gate.unreleased().next().copied().unwrap();
     world.inputs.operator = true;
+    let fitting = tick(&mut gate, &mut world, Vec::new());
+    let under_hold = (State::Held, Some(Reason::OperatorHold));
+    assert_eq!(read(&fitting), under_hold);
+    assert_eq!(fitting.admitted, []);
     world.omitted.clone_from(&extra);
     world.later(20_000);
     let refused = tick(&mut gate, &mut world, Vec::new());
