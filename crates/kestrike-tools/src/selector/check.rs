@@ -2644,7 +2644,7 @@ const FAILOVER_LIBRARY: [(&str, &str); 7] = [
     ("tenure_replay_tests.rs", "failover::tenure_replay_tests::"),
 ];
 
-const STORAGE_LIBRARY: [(&str, &str); 36] = [
+const STORAGE_LIBRARY: [(&str, &str); 37] = [
     ("barrier_tests.rs", "storage::barrier_tests::"),
     ("capture_replay_tests.rs", "storage::capture_replay_tests::"),
     ("churn_tests.rs", "storage::churn_tests::"),
@@ -2690,6 +2690,7 @@ const STORAGE_LIBRARY: [(&str, &str); 36] = [
     ("publication_tests.rs", "storage::publication_tests::"),
     ("readiness.rs", "storage::readiness::authority_model::"),
     ("record/crc32c_tests.rs", "storage::record::crc32c_tests::"),
+    ("suffix_replay_tests.rs", "storage::suffix_replay_tests::"),
     (
         "volume/helpers_model.rs",
         "storage::volume::helpers_model::",
