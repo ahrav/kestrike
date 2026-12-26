@@ -5007,3 +5007,130 @@ fn each_run_starts_with_sigxfsz_ignored_by_the_process() {
         },
     );
 }
+
+#[test]
+fn the_mode_blocks_sigxfsz_sigpipe_and_sigttou_on_its_owner_thread_ahead_of_its_owner_lock() {
+    child(
+        "the_mode_blocks_sigxfsz_sigpipe_and_sigttou_on_its_owner_thread_ahead_of_its_owner_lock",
+        || {
+            const SIGNALS: [libc::c_int; 3] = [libc::SIGXFSZ, libc::SIGPIPE, libc::SIGTTOU];
+            let setup = recorded_attach(0, Live::Recorded, "0000:5d:07.1");
+            let me = std::fs::read_link("/proc/thread-self").unwrap();
+            let me = me.file_name().expect("the thread-self link names its task");
+            let blocked = || SIGNALS.map(|signal| blocks(me, signal));
+            assert_eq!(
+                blocked(),
+                [Some(false); 3],
+                "the premise: the thread starts with the three signals open"
+            );
+            let refused = super::acceptance::device_acceptance(&setup.state.join("sibling"), OFF);
+            assert!(
+                refused
+                    .as_ref()
+                    .is_err_and(|error| text(error).starts_with("a mappings path")),
+                "the mode refused the path at its owner lock: {refused:?}"
+            );
+            assert_eq!(
+                blocked(),
+                [Some(true); 3],
+                "the mode's owner thread behind the refusal"
+            );
+        },
+    );
+}
+
+fn stalled_start(term: bool) {
+    use std::io::Read;
+    use std::os::fd::AsFd;
+
+    use super::output_tests::{drained, filled};
+    use crate::net::serving::Serving;
+    const SLACK: Duration = Duration::from_secs(5);
+    let setup = recorded_attach(0, Live::Recorded, "0000:5d:07.2");
+    let (mut reader, writer, fill) = filled(0);
+    let (returned, heard) = std::sync::mpsc::channel();
+    let reading = std::thread::spawn(move || {
+        let unwaited = heard.recv_timeout(SLACK).is_ok();
+        reader.read_exact(&mut vec![0; fill]).unwrap();
+        (unwaited, reader)
+    });
+    let starting = Instant::now();
+    let outcome = crate::exact_child::on_standard_error(writer.as_fd(), || {
+        ordered(
+            setup.host(),
+            OFF,
+            || Ok::<_, String>(&setup.lock),
+            |_, _, _, _| {
+                let started = super::acceptance::environment(|log| {
+                    let at_init = move || {
+                        // SAFETY: `raise` sends `SIGTERM` to the calling thread.
+                        assert!(!term || unsafe { libc::raise(libc::SIGTERM) } == 0);
+                    };
+                    // SAFETY: the child's sole thread uses SPDK's and DPDK's log.
+                    let started = unsafe { crate::native::held_start(log, at_init) };
+                    assert_eq!(
+                        Serving::requested(),
+                        term,
+                        "the mode's guard took the signal"
+                    );
+                    let _ = returned.send(());
+                    started
+                });
+                Err(started.unwrap_err().into())
+            },
+        )
+    });
+    let took = starting.elapsed();
+    drop(writer);
+    let (unwaited, reader) = reading.join().unwrap();
+    assert!(
+        unwaited,
+        "the start's native lines waited on standard error's reader past {SLACK:?}"
+    );
+    assert_eq!(
+        exit_status(outcome.unwrap()),
+        (
+            2,
+            Some("kestrike-soak: environment: Timers(-12)".to_owned())
+        )
+    );
+    assert!(
+        took < SMOKE.patience,
+        "the mode ended {took:?} into its bound"
+    );
+    let landed = String::from_utf8(drained(reader)).unwrap();
+    let lines: Vec<&str> = landed.lines().collect();
+    let [ahead, error, captured, behind] = lines[..] else {
+        panic!("the reader that reads again gets the start's four lines: {landed}");
+    };
+    assert_eq!(
+        (ahead, captured, behind),
+        (
+            "EAL: ahead of the init",
+            "probe report",
+            "EAL: behind the init"
+        )
+    );
+    assert!(
+        error.ends_with("start.c:   7:start: *ERROR*: the init failed"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_failed_start_s_native_lines_wait_on_no_reader_of_standard_error_and_reach_the_reader_that_reads_again()
+ {
+    child(
+        "a_failed_start_s_native_lines_wait_on_no_reader_of_standard_error_and_reach_the_reader_that_reads_again",
+        || stalled_start(false),
+    );
+}
+
+#[test]
+fn a_sigterm_during_a_failed_start_whose_standard_error_takes_no_byte_ends_the_mode_with_status_2()
+{
+    child(
+        "a_sigterm_during_a_failed_start_whose_standard_error_takes_no_byte_ends_the_mode_with_status_2",
+        || stalled_start(true),
+    );
+}

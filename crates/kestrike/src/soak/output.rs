@@ -75,7 +75,7 @@ pub(super) fn delivered<W: Output>(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Pipe,
     Socket,
     Polled,
@@ -154,6 +154,11 @@ impl Descriptor {
             partial: Some(partial),
             ..Self::emptying(file, lock)
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn kind(&self) -> Option<Kind> {
+        self.kind
     }
 
     #[cfg(test)]

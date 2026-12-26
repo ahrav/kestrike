@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use super::acceptance_tests::{lingering, until};
 use super::complain_within;
 use super::output::{
-    AHEAD, Attempt, Descriptor, Output, Sink, Threaded, WRITERS, delivered, poll_wait, said,
+    AHEAD, Attempt, Descriptor, Kind, Output, Sink, Threaded, WRITERS, delivered, poll_wait, said,
     unix_stream, writes,
 };
 use crate::bind::fixture::not_run;
@@ -434,6 +434,34 @@ fn a_unix_stream_socket_alone_takes_the_send_that_does_not_wait() {
             .map_err(|error| error.raw_os_error()),
         Err(Some(libc::ENOTSOCK)),
         "a failed read of a descriptor's socket options is that error"
+    );
+    let line = b"kestrike-soak: line\n";
+    let stored = |socket: OwnedFd| {
+        let mut writer = Descriptor::new(std::fs::File::from(socket));
+        let printed = delivered(&mut writer, line, Instant::now() + SLACK);
+        (printed.map_err(|error| error.to_string()), writer.kind())
+    };
+    let (stream, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
+    assert_eq!(
+        stored(OwnedFd::from(stream)),
+        (Ok(true), Some(Kind::Socket)),
+        "a line over a Unix stream socket"
+    );
+    let (datagram, other) = std::os::unix::net::UnixDatagram::pair().unwrap();
+    assert_eq!(
+        stored(OwnedFd::from(datagram)),
+        (Ok(true), Some(Kind::Polled)),
+        "a line over a Unix datagram socket takes the plain write behind a poll"
+    );
+    let mut landed = [[0; 32]; 2];
+    let lengths = [
+        peer.read(&mut landed[0]).unwrap(),
+        other.recv(&mut landed[1]).unwrap(),
+    ];
+    assert_eq!(
+        [&landed[0][..lengths[0]], &landed[1][..lengths[1]]],
+        [line, line],
+        "each peer reads the line"
     );
 }
 
