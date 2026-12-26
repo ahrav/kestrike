@@ -212,3 +212,32 @@ ran.
 | `the start failed: the mappings: <file>: the boot identity the record names differs from the one this host reads now ...` | The boot identity in the file is another text than the one this host reads now, as a reboot behind the bind leaves it. The start compares the two texts and does not tell which boot came first. The line clears no release and no bind. Read the Entry conditions of `docs/runbooks/failover/RB-bind-volume.md`: they say when this host may take either, and they count a start refused for its mappings among the boot's hosted client starts. |
 | Lines of `stop` | `stop` attempts the words behind `--` ahead of every line it writes, so its refusal does not show that no stop was sent. Two calls attempt no stop. Words the program refuses end at 2 with the usage. `--version` or `-V` ahead of `--` prints the build's revision and formats and ends at that answer's status: 0 where the text went out and the build recorded its revision, 1 otherwise. Read the unit's state, and send no second stop while the first one's outcome is unresolved. |
 | `kestrike: ... custody stays held until the host is contained` | The client parked and keeps custody. Neither reason that line can give, a network function that may still reach memory or a stop that stayed unproven or passed its deadline, shows that the device failed to prove its stop. See "The stop timeout". |
+
+## Requests across an owner's restart
+
+A client's requests meet each restart of its owner. The hosted client's
+guide states the rules (`docs/agents/hosted-client.md`, "Sessions and
+recovery"). Three of them shape a caller that reads at a low rate:
+
+- **Set a deadline on each get.** A get sent to an owner that is away draws
+  no answer. It ends `Failed` with status 19 once its resends are spent,
+  693 ms behind its first send under this program's fetch values, or
+  `Expired` at its deadline where that comes first. The deadline is the one
+  bound the caller sets on that wait, and `--limit-ms` sets it for a request
+  word.
+- **`Busy` and `Unknown` say nothing of the owner.** `Busy` refuses a submit
+  while the client's table has no free entry, as when gets that wait on an
+  absent owner hold every entry, and it starts no request. `Unknown` ends a
+  put of which a frame may have reached the owner: the put may have
+  published, and the client sends it no second time. A caller that still
+  wants the change submits it as a new write, in order with the key's other
+  writers.
+- **The first request behind a pause can fail while the owner serves.** A
+  client with no request in flight sends no probe, and it opens a session
+  again only behind a request of its own that drew no answer or found no
+  session (`crates/kestrike/src/net/driver/policy.rs`). Where the owner
+  restarted during the pause, the first get behind it goes out on a session
+  the owner no longer holds and ends as the first item states, however long
+  the owner has served again. A get in flight when the new session arrives
+  ends `Failed` with status 20. The caller reads each as a miss and submits
+  again.
