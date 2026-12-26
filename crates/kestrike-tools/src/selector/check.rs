@@ -652,11 +652,15 @@ fn put_census(loaded: &Loaded) -> Result<Vec<Text>, Error> {
 }
 
 const CELL: &str = "storage::device::spdk::hardware_tests::cell::";
-const CELL_FILES: [(&str, &str); 4] = [
+const CELL_FILES: [(&str, &str); 5] = [
     ("measure", "measure.rs"),
     ("merge", "merge.rs"),
     ("commands", "commands.rs"),
     ("binding::kinds", "binding/kinds.rs"),
+    (
+        "plan_tests::composed::measure",
+        "plan_tests/composed/measure.rs",
+    ),
 ];
 
 fn cell_cases() -> Vec<String> {
@@ -664,6 +668,7 @@ fn cell_cases() -> Vec<String> {
         format!("{CELL}measure::measure"),
         format!("{CELL}measure::built_at_the_shipped_tick"),
         format!("{CELL}merge::merge"),
+        format!("{CELL}plan_tests::composed::measure::measure"),
     ];
     cases.extend(
         ["owner", "start", "stop", "fill", "check"].map(|case| format!("{CELL}commands::{case}")),
@@ -2526,7 +2531,7 @@ const STORAGE: Split = Split {
     commands: false,
 };
 
-const CELL_LIBRARY: [(&str, &str); 4] = [
+const CELL_LIBRARY: [(&str, &str); 5] = [
     (
         "binding/kinds.rs",
         "storage::device::spdk::hardware_tests::cell::binding::kinds::",
@@ -2542,6 +2547,10 @@ const CELL_LIBRARY: [(&str, &str); 4] = [
     (
         "merge.rs",
         "storage::device::spdk::hardware_tests::cell::merge::",
+    ),
+    (
+        "plan_tests/composed/measure.rs",
+        "storage::device::spdk::hardware_tests::cell::plan_tests::composed::measure::",
     ),
 ];
 

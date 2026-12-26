@@ -3249,10 +3249,11 @@ fn a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery() {
     );
     use crate::storage::page_coverage::SHRINKS;
     use crate::storage::warm_sim::{
-        FLOORLESS, HOLD_SKIPS_RESTORE, NO_QUEUE, OVER_RESERVE, REFUSE_ABSENT, RETAIN_ABSENT,
+        FLOORLESS, HOLD_SKIPS_RESTORE, KEPT_PAIRS_ALONE, NO_QUEUE, OVER_RESERVE, REFUSE_ABSENT,
+        RETAIN_ABSENT,
     };
     type Control = std::thread::LocalKey<std::cell::Cell<bool>>;
-    let controls: [(&Control, &str); 7] = [
+    let controls: [(&Control, &str); 8] = [
         (&SHRINKS, "the coverage merge's SHRINKS is armed"),
         (
             &HOLD_SKIPS_RESTORE,
@@ -3260,6 +3261,10 @@ fn a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery() {
         ),
         (&REFUSE_ABSENT, "the warm load's REFUSE_ABSENT is armed"),
         (&RETAIN_ABSENT, "the warm load's RETAIN_ABSENT is armed"),
+        (
+            &KEPT_PAIRS_ALONE,
+            "the warm load's KEPT_PAIRS_ALONE is armed",
+        ),
         (&OVER_RESERVE, "the warm load's OVER_RESERVE is armed"),
         (&NO_QUEUE, "the suffix's NO_QUEUE is armed"),
         (&FLOORLESS, "the suffix's FLOORLESS is armed"),
