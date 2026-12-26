@@ -652,7 +652,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             volumes: volumes.is_ok(),
             store: store && looked_up && counted,
         };
-        let zone = Ok(ZoneView {
+        let zone = ZoneView {
             directory,
             hosts,
             volumes,
@@ -660,11 +660,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             census,
             shards,
             unnamed,
-        });
+        };
+        let rows = zone.volumes.iter().flatten();
+        self.forget_relisted(&zone, rows.map(|row| (row.volume, &row.attachments[..])));
         Observation {
             complete,
             answered: answered && looked_up,
-            zone,
+            zone: Ok(zone),
             dropped,
         }
     }
@@ -801,6 +803,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return Ok(None);
         };
         let active = self.volume(record.active)?;
+        self.owe_mark(&record, &active);
         let spare = record.spare.map(|(id, _)| self.volume(id)).transpose()?;
         let receipt = present(self.reconciler.read::<Receipt>(Key::Replacement(shard)))?;
         let named = |id: &VolumeId| {

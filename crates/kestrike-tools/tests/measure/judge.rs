@@ -7235,10 +7235,19 @@ fn a_stage_that_holds_bytes_or_stands_past_offset_0_is_refused_with_both_names_l
         unlink: unlinked_ahead,
         staged_sync: staged_ahead,
     };
-    for (name, length, offset) in [("prefilled", FOREIGN.len(), 0), ("advanced", 0, 5)] {
+    const HELD: &[u8] = b"a file that stands at the receipt's name ahead of the run\n";
+    for (name, length, offset, present) in [
+        ("prefilled", FOREIGN.len(), 0, false),
+        ("advanced", 0, 5, false),
+        ("prefilled-present", FOREIGN.len(), 0, true),
+        ("advanced-present", 0, 5, true),
+    ] {
         let dir = scratch.path().join(name);
         fs::create_dir(&dir).expect("the directory is made");
         let (path, part) = (dir.join("r.receipt"), dir.join("r.receipt.part"));
+        if present {
+            super::planted(&path, HELD);
+        }
         let mut made = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -7268,7 +7277,13 @@ fn a_stage_that_holds_bytes_or_stands_past_offset_0_is_refused_with_both_names_l
             &FOREIGN[..length],
             "{name}: the stage keeps its bytes and its length"
         );
-        assert_eq!(lookup_error(&path), gone, "{name}: no receipt is linked");
+        if present {
+            let kept = "the receipt's name keeps the file it held";
+            assert_eq!(read(&path), HELD, "{name}: {kept}");
+            fs::remove_file(&path).expect("the held file is removed");
+        } else {
+            assert_eq!(lookup_error(&path), gone, "{name}: no receipt is linked");
+        }
         fs::remove_file(&part).expect("the staging file is removed");
         fs::remove_dir(&dir).expect("the directory is removed");
     }

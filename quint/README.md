@@ -164,7 +164,7 @@ reach each one.
 
 A reach case holds the states of its witness's shortest trace, the initial
 state among them, as a floor: the judge refuses a violation's trace of fewer
-states and passes a longer one. `LEAST` of
+states, and a longer trace meets the floor. `LEAST` of
 `crates/kestrike-tools/src/quint_check/session_cases.rs` holds the 29 counts,
 from 2 states for `witnessReboot` and `witnessRekey` to 12. A witness
 declaration is a line `  val witness<word> =` of the model, the one spelling
@@ -188,12 +188,22 @@ stands too high states its own in the refusal, as `holds K states`.
 the counts with the model's blob and the constants of their runs, and a case
 of the tools crate fails where either differs from the checkout's: an edit of
 the model or of the family's constants owes the 29 runs again in the same
-change. The lane searches with the registry's eight workers, whose first
-violation need not be a shortest one, so a case holds its count as a floor
-and no exact length, and a lane run passes on any trace of that count or
-more. The judge counts the states of a trace and does not read them: a log of
-enough ordered states that reaches no step of the witness passes it, and a
-log of two states passes the cases of `witnessReboot` and `witnessRekey`. A
+change. An edit of the model owes two more things in that change, and a case
+of the tools crate fails on each: the two logs of
+`crates/kestrike-tools/src/quint_check/session_reach_recorded.json`, recorded
+again with the model's blob as the record's head states, and the row of
+`ACTS` in `session_cases.rs` for each witness whose declaration gains, loses
+or changes `last.act == "<action>"`. The lane searches with the registry's
+eight workers, whose first violation need not be a shortest one, so a case
+holds its count as a floor and no exact length, and a lane run passes the
+floor on any trace of that count or more. The judge counts the states of a
+trace. For a reach case of one of the nine witnesses that `ACTS` lists, it
+also reads the event that the trace's last state binds to `session_last`,
+and refuses a log whose event names another action than the witness's, or
+none, as a top-level field. It reads no other event: a log of enough ordered
+states that reaches no step of the witness passes a case of the twenty other
+witnesses, and a log of two states that print no such binding passes the
+cases of `witnessReboot` and `witnessRekey`. A
 reach case's credit therefore rests on the log being the checker's own for
 the case's inputs, which the judge holds by their digests.
 
@@ -4751,6 +4761,9 @@ with no reply, fails at the failed range's state; a range recorded as
 `failed` in the state that publishes the upload, as `none` in that state,
 as `written` where its command ended in a device error, or as `written` or
 `failed` in an upload that submitted no write fails at that state; a
+range that completed on an earlier step and is recorded as `failed` on a
+later step, or as `none` at the other range's terminal, fails at that
+state under the range's name; a
 reply, a base, a
 stage, a range, a visibility or an action label altered at one state fails
 at that state, a `ws`, `stage`, `succ` or `published` outside the model's
@@ -6400,9 +6413,12 @@ replay is evidence for exactly the schedules these traces record.
 allocator, the reservation and the return of `storage/extent/allocator.rs`
 over the capped run index of `storage/extent/index.rs` and the first fit of
 `storage/extent/bitmap.rs`. It restates four clauses of the invariant of
-the obligation record `index-names-maximal-free-runs-placement-follows-fit`
-and, for the property the table below marks, two clauses of the record
-`owned-extents-disjoint-ledger-matches-census`. It claims nothing stronger.
+the obligation record `index-names-maximal-free-runs-placement-follows-fit`,
+the clause on a full-index offer as the bound on the index's size alone,
+and, for the property the table below marks, one clause of the record
+`owned-extents-disjoint-ledger-matches-census`, read over distinct ranges, with
+the free units held to the complement of the held extents. It claims nothing
+stronger.
 
 The finite instance has eight units and an index of at most two runs, and
 reserves one to three units. A run is a length and a start, ordered by
@@ -6442,9 +6458,9 @@ Abstractions:
 |---|---|---|
 | `IndexNamesMaximalRuns` | Every indexed run is a maximal free run. | `index-names-maximal-free-runs-placement-follows-fit`: "index keys name maximal free runs" |
 | `NoDropsMeansWholeFreeSet` | While the drop count is zero, the index holds every maximal free run. | the same record: "zero drops means the index holds the whole free set" |
-| `IndexWithinCapacity` | The index holds at most its capacity. | the same record: "a full-index offer drops its smallest key" |
+| `IndexWithinCapacity` | The index holds at most its capacity. | the same record: "a full-index offer drops its smallest key", read as the bound on the index's size alone: the property cannot see which key a full offer drops. The directed run `extent-run-fullIndexDrop` holds the dropped key for its one recipe, by comparing the exact index and the drop count at its end state. |
 | `PlacementFollowsFit` | No reservation passed over a smaller indexed run that held it, or, without one, over a lower free run that held it. | the same record: "a reservation takes the best indexed fit by length then start, else first fit, else NoFit" |
-| `HeldDisjoint` | Held extents lie inside the volume and share no unit, and the free units are exactly the units no held extent covers. | `owned-extents-disjoint-ledger-matches-census`: "owned slots hold disjoint in-volume locators" and "a return frees only its own record's extent" |
+| `HeldDisjoint` | Held extents lie inside the volume and share no unit, and the free units are exactly the units no held extent covers. | `owned-extents-disjoint-ledger-matches-census`: "owned slots hold disjoint in-volume locators", read over distinct ranges. The model's held extents are a set of ranges and name no owner, so the model cannot tell two slots that name one range from one slot and cannot check whose extent a return frees. It leaves both to that record's tests, the second as that record's clause "a return frees only its own record's extent". |
 
 [The extent family](../crates/kestrike-tools/src/quint_check/extent.rs) checks `safety`, the conjunction of the
 five, with the free scheduler at `BOUND = 15` steps. Fourteen reachability
@@ -6516,9 +6532,14 @@ which run the trace records: an empty recipe marks a trace of the model's
 own `step`, which labels a reservation `someReserve` and a return
 `someRelease`, the wrappers that draw their arguments, and a nonempty
 recipe marks a directed run, which labels them `reserve` and `release`. It
-fails a state that carries the other run's label for its event's action,
-and a state whose label is neither of that action's two; the comparison
-is case-sensitive. The
+fails a state whose label is another than its run's label for the event's
+action, and the failure names the run's label and the recorded one; the
+comparison is case-sensitive. A directed run's recipe holds one entry for
+each step, `reserve(len)` or `release(start, len)` with the length and the
+start its state's event records. The replay refuses a directed run whose
+recipe holds another count of entries than the trace has steps, before any
+state replays, and it fails a state whose recipe entry differs from its
+event; the failure names the entry and the event. The
 model's draw bounds apply to every reservation and return of a trace of
 the model's own `step` and to no state of a directed run. It fails a trace
 whose first state is
@@ -6543,10 +6564,17 @@ of the model's own `step`, a return relabelled `release` with a start of
 relabelled `someRESERVE` each fail at their state by the label; in a
 directed run, a reservation relabelled `someReserve` and a return
 relabelled `someRelease` do; a directed run whose recipe is emptied and a
-trace of the model's own `step` whose recipe is given an entry each fail
-at their first step by the label; and a trace whose recipe is missing,
-null or a string fails before any state replays. One further
-case appends four states to `fullIndexDrop`, each with the event, free
+trace of the model's own `step`, cut to its first step, whose recipe is
+given that step's entry each fail at their first step by the label; a
+directed run whose recipe holds one entry more or one fewer than its steps
+fails before any state replays; a recipe entry that names another length,
+another start or the other action than its state's event fails at that
+state; and a trace whose recipe is missing,
+null or a string fails before any state replays. Each control of a directed
+run that alters an event's length or a return's start, or removes the first
+state, alters the recipe to match; a reservation's entry names no start. One further
+case appends four states to `fullIndexDrop`, each with the recipe entry, the
+event, free
 units, indexed runs and drop count the model gives: two reservations of
 two units that take the indexed runs, a reservation of one unit that takes
 the first fit at unit 0 and offers the remainder at unit 1 to the index,
@@ -6717,7 +6745,7 @@ Abstractions:
 | `NameFollowsUnnamed` | Within one process, an admitted record that names a checkpoint above an observed record that named none names a capture of that record's value or a later one. |
 | `DropClearsActivated` | The record a drop's write appended is a clear of the checkpoint the client held before the call, and the record of another tenure's drop names no checkpoint and is a clear of the checkpoint the version before it named: a tenure activated the capturing session, and the record is of that session's generation with a value above it. It writes the activation and the value comparison out and calls `sameGeneration`, the one helper it shares with the guard. |
 
-[The watermark family](../crates/kestrike-tools/src/quint_check/watermark.rs) declares 150 cases. It checks
+[The watermark family](../crates/kestrike-tools/src/quint_check/watermark.rs) declares 151 cases. It checks
 `safety`, the conjunction of the ten, and each invariant alone, with the
 free scheduler at `BOUND = 9` steps. Thirty-nine reachability witnesses, each
 checked as the inverted invariant `not(witness)`, reach every step choice and
@@ -6824,20 +6852,20 @@ cap on versions guards a refused write of the client as it guards a
 committed one, so at five versions no drop is offered behind the fifth;
 `watermark-run-refused-drop-keeps-the-adopted-floor`, at six versions, the
 same recipe, whose outcome adds to that run's the floor the client's bump
-adopted, the same floor in the log and the observation of the bump's
-record, each as it stood before the refused drop;
+adopted, the same floor in the log, the observation of the bump's
+record and `obs`, each as it stood before the refused drop;
 `watermark-run-drop-timeout-behind-another-writers-fifth-version`, at six
 versions, the same recipe with the drop's reply lost, in which the store
 appends nothing behind the other writer's fifth version and the client
-keeps the value it held, its mark, its floor in the process and in the log
-and its observation;
+keeps the value it held, its mark, its floor in the process and in the log,
+its observation and `obs`;
 `watermark-run-clear-of-an-unactivated-capture-refused`, in which the client
 adopts by its bump a capture of value 0, which no tenure activated, the
 record then loses that checkpoint one value above the capturing session's,
 and the next process, which holds the floor and no observation, refuses the
 record; and `watermark-run-clear-of-a-capture-at-the-flips-zero-refused`,
 the same behind a flip, in which the capture is of the flipped record's own
-value, the attempt counter zero of the second generation. Eighteen recipe mutations break the checkpoint invariants,
+value, the attempt counter zero of the second generation. Nineteen recipe mutations break the checkpoint invariants,
 each first at the last step of its recipe: `floor-admits-any-clear`, a rule
 that takes every record without a checkpoint as a clear, under which another
 tenure's drop clears a capture at the capturing session's own value, breaks
@@ -6872,8 +6900,8 @@ and breaks `ClearFollowsPresence`; `clears-ignores-the-generation`, a clear
 that asks no generation, at six versions, under which another tenure drops
 behind a flip a capture of value 1 that the flipped record names again,
 breaks `DropClearsActivated`.
-Eight of the eighteen close terms of an invariant that no other mutation
-breaks alone. Six each break one term. The two of `ClearIsAdmitted` each
+Nine of the nineteen close terms of an invariant that no other mutation
+breaks alone. Seven each break one term. Two of `ClearIsAdmitted` each
 rest on a pair of terms: the removal of either term of the pair ends that
 mutation's violation, and its verdict does not say which of the two was
 removed. Of `ClearFollowsPresence`:
@@ -6889,11 +6917,16 @@ above the capturing session's, admits a record that lost a capture of value
 `floor-refuses-the-clear` in a process that holds the floor and no
 observation, refuses a clear of the floor's checkpoint, so the invariant
 fails through its term on a clear of the floor and its term on a process
-with no observation; and `floor-binds-every-generation`, a floor that binds
+with no observation; `floor-binds-every-generation`, a floor that binds
 results of every generation, refuses the flip's record behind the client's
 adoption of a capture of value 1, so the invariant fails through its two
 terms on a record of another generation, the floor's and the observed
-record's. Of `DropClearsActivated`, each by the client's own acknowledged
+record's; and `floor-binds-every-generation-behind-a-restart`, the same
+rule in the next process, which holds the floor from the log and no
+observation, refuses the flip's record, so the invariant fails through its
+term on a record of another generation than the floor's alone: the removal
+of that term ends the violation, and the removal of either term on the
+observation leaves it. Of `DropClearsActivated`, each by the client's own acknowledged
 drop: `drop-clears-an-unactivated-capture`, the rule of
 `clears-ignores-activation` over a capture of value 0;
 `drop-clears-a-capture-at-the-flips-zero`, the same rule over a capture of
@@ -9676,7 +9709,7 @@ against the reconciler and not against the model: it compares the digest
 each trace records with the model file's bytes, reads the actions of the
 model's `step` from its text, and runs no state of the model.
 `bash scripts/tool.sh endbind_fixtures --quint QUINT --output DIR` writes the
-traces from that declaration. The model's 68 runner cases stand in the same
+traces from that declaration. The model's 69 runner cases stand in the same
 declaration; the runner's dispatch does not list the family, so `safety`
 below is checked only where a person runs those cases under
 `quint verify --backend tlc`.
@@ -9750,7 +9783,7 @@ The model leaves out, and so the replay of its traces does not show:
 | `WitnessHolds` | No gone mark's second read refuses over a moved entry: the entry a detach witness names stays as the witness left it until it is gone. |
 | `KindMovesForward` | An entry's kind stays, or moves from attach to ended or from ended to gone. |
 | `EndReturnsBehindItsWriteBack` | An end returns `ended` or `found` in the step that commits its write of the shard record at the version it read. |
-| `RefusedWritesNothing` | An end that holds a refusal of its volume read stands ahead of its shard read, which ends it, so it reaches no write. |
+| `RefusedWritesNothing` | An end that holds a refusal of its volume read stands ahead of its shard read, which ends it, so it reaches no write. An end at its volume write ends an attach under a named instance, and one at its shard write stands behind an entry that reads ended or gone. |
 
 ## Parked table model
 

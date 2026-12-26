@@ -1584,10 +1584,17 @@ impl Fleet<'_> {
                 ]
             })
             .collect();
+        let round = self.round.saturating_sub(self.host_start);
+        let (mut edges, mut zone_hold) = (0, false);
+        if let Some((from, until)) = self.zone_hold {
+            let (began, ended) = (from <= round, until.is_some_and(|until| until <= round));
+            edges = u64::from(began) + u64::from(ended);
+            zone_hold = began && !ended;
+        }
         let listing = Listing {
-            version: 1 + u64::from(!self.recon.retired.is_empty()),
+            version: 1 + u64::from(!self.recon.retired.is_empty()) + edges,
             zone,
-            zone_hold: false,
+            zone_hold,
             host_roles_max: self.config.shape.roles_max,
             hosts,
             shards,

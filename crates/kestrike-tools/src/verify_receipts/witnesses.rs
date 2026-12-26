@@ -125,6 +125,10 @@ impl LibtestRoot {
         &self.directory
     }
 
+    pub fn source(&self) -> &Path {
+        &self.source
+    }
+
     pub fn target(&self) -> &str {
         &self.target
     }

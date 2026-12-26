@@ -317,6 +317,7 @@
 //! [`check`]: crate::failover::attachments::check
 
 use core::ops::Range;
+use std::collections::BTreeSet;
 
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{InstanceId, Peer, Unlisted};
@@ -2264,21 +2265,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         Ok(())
     }
 
-    pub fn bar_mark(
+    pub fn settle_mark(
         &mut self,
         _gate: &StandbyGate,
-        record: &ShardRecord,
+        volume: VolumeId,
     ) -> Result<(), ReconcileError> {
-        reclaims(record, record.active)?;
-        let read = (self.client).read::<VolumeRecord>(Key::Volume(record.active))?;
-        let held = read.value();
-        nameable(held, record.shard)?;
-        let mut hosts = held.events.iter().map(|event| event.host);
-        let waits = |host| record.standby != Some(host) && fence_waits(held, record.owner, host);
-        if hosts.any(waits) {
-            (self.client.replace(&read, held.clone())).map_err(written_back)?;
+        let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
+        match (self.client.replace(&read, read.value().clone())).map_err(written_back) {
+            Ok(_) | Err(ReconcileError::Conflict) => Ok(()),
+            Err(error) => Err(error),
         }
-        Ok(())
     }
 
     /// Records the entry `witness` names gone by one exact-version replace, once two settled listings show its
@@ -2351,7 +2347,18 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Conflict);
         }
         let next = moved(held, seq, EventKind::Gone).ok_or(ReconcileError::Conflict)?;
-        if fence_waits(held, record.owner, witness.host) {
+        let hosts = held.events.iter().map(|event| event.host);
+        let open: BTreeSet<Host> = hosts
+            .filter(|&other| other != witness.host && !held.fenced(other))
+            .collect();
+        let owner = if open.len() < 2 {
+            let current = self.client.read::<ShardRecord>(Key::Shard(record.shard))?;
+            reclaims(current.value(), witness.volume)?;
+            current.value().owner
+        } else {
+            record.owner
+        };
+        if fence_waits(held, owner, witness.host) {
             listed_last(held, peers, instance, newest)?;
         }
         self.client.replace(&read, next)?;
@@ -4009,7 +4016,7 @@ fn standby_tenure(tenure: &ShardRecord, volume: VolumeId, host: Host) -> bool {
         && tenure.storable()
 }
 
-fn reclaims(record: &ShardRecord, volume: VolumeId) -> Result<(), ReconcileError> {
+pub(crate) fn reclaims(record: &ShardRecord, volume: VolumeId) -> Result<(), ReconcileError> {
     shared(record)?;
     if record.active != volume {
         return Err(ReconcileError::Conflict);

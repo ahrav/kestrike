@@ -81,6 +81,10 @@ pub fn check_bound(evidence: &Evidence) -> Result<String, Error> {
     }
 }
 
+fn over_pins(bound: String) -> Error {
+    tool_failure(format!("pins.txt holds {bound}"))
+}
+
 pub(crate) fn decode_error(bytes: &[u8], error: &std::str::Utf8Error) -> String {
     let at = error.valid_up_to();
     let byte = bytes[at];
@@ -109,8 +113,7 @@ pub fn judge(
 ) -> Result<Vec<(String, HarnessResult)>, Error> {
     check_identity(expected, record, host)?;
     let pins = newlines(check_bound(evidence)?);
-    let lines: Vec<String> = Text::from(pins.as_str())
-        .splitlines()
+    let lines: Vec<String> = crate::verify_receipts::pin_lines(&pins, false, over_pins)?
         .iter()
         .map(ToString::to_string)
         .collect();
@@ -404,12 +407,12 @@ pub fn receipt(
         pins => pins?,
     };
     let provenance: Vec<Value> = if let Some(Entry::File { bytes, .. }) = pins.as_deref() {
-        let text = Text::from(String::from_utf8_lossy(bytes).into_owned());
-        text.strip()
-            .splitlines()
-            .into_iter()
-            .map(Value::String)
-            .collect()
+        let text = String::from_utf8_lossy(bytes);
+        match crate::verify_receipts::pin_lines(&text, true, over_pins) {
+            Ok(lines) => lines.into_iter().map(Value::String).collect(),
+            Err(_) if !credited => Vec::new(),
+            Err(error) => return Err(error),
+        }
     } else {
         Vec::new()
     };

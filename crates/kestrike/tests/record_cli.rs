@@ -1433,6 +1433,17 @@ fn the_help_s_example_asks_the_store_for_the_key_entered_and_for_none_it_did_not
     }
 }
 
+fn store_read_blocks(readme: &str) -> Vec<&str> {
+    let mut sections = readme.split("\n### Reading a store record\n");
+    let section = sections.nth(1).unwrap();
+    assert!(sections.next().is_none());
+    let section = section.split("\n### ").next().unwrap();
+    let blocks = section.split("```bash\n").skip(1);
+    blocks
+        .map(|block| block.split("\n```\n").next().unwrap())
+        .collect()
+}
+
 #[test]
 fn readme_s_store_read_is_the_help_s_example_under_the_operator_file_s_names() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/runbooks/failover/README.md");
@@ -1441,12 +1452,27 @@ fn readme_s_store_read_is_the_help_s_example_under_the_operator_file_s_names() {
         .replace("<profile>", "{store_read_profile}")
         .replace("<region>", "{region}")
         .replace("<table>", "{store_table}");
-    let fence = "```bash\n";
-    let first = expected.lines().next().unwrap();
-    let opened = readme.find(&format!("{fence}{first}\n")).unwrap() + fence.len();
-    let block = &readme[opened..];
-    let block = &block[..block.find("\n```\n").unwrap()];
-    assert_eq!(block, expected);
+    assert_eq!(store_read_blocks(&readme), [expected.as_str()]);
+}
+
+#[test]
+fn the_store_read_s_blocks_are_those_of_the_operator_s_section_alone() {
+    let example = "(\n  read -r pk\n)";
+    let changed = "set -x\n(\n  read -r pk\n)";
+    let document = |blocks: &[&str]| {
+        let fenced = |block: &&str| format!("```bash\n{block}\n```\n");
+        let section: Vec<String> = blocks.iter().map(fenced).collect();
+        format!(
+            "# Runbooks\n\n### Reading a store record\n\nRead it.\n\n{}\n### Reading the clock probe\n\n{}",
+            section.join("\nThen:\n\n"),
+            fenced(&example)
+        )
+    };
+    assert_eq!(store_read_blocks(&document(&[changed])), [changed]);
+    assert_eq!(
+        store_read_blocks(&document(&[example, changed])),
+        [example, changed]
+    );
 }
 
 const LISTINGS: &str = "#!/bin/bash\nprintf 'arg %s\\n' \"$@\" >&2\n\

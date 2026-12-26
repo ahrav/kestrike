@@ -92,12 +92,117 @@ fn the_contract_step_fails_a_run_that_selects_no_case() {
     }
 }
 
+const RAN: &str = "     Running unittests src/lib.rs (target/debug/deps/kestrike-0a1b)\n\
+                   \x20    Running tests/net_unit.rs (target/debug/deps/net_unit-6a7b)\n\
+                   \x20    Running tests/failover_unit.rs (target/debug/deps/failover_unit-8c9d)\n\
+                   \x20    Running tests/storage_unit.rs (target/debug/deps/storage_unit-0e1f)\n\
+                   \x20    Running tests/cell_unit.rs (target/debug/deps/cell_unit-2a3b)\n";
+
 fn row(process: &str, kib: i64) -> String {
     format!("{process}\texit 0\t{kib}\t{kib}\n")
 }
 
 fn tree_row(process: &str, tree: i64, own: i64) -> String {
     format!("{process}\texit 0\t{tree}\t{own}\n")
+}
+
+#[test]
+fn the_peak_bound_fails_on_an_empty_list_of_processes_where_the_script_s_list_passes() {
+    let Some(host) = tool::host() else { return };
+    let script = lane_script();
+    let bound = cut(&script, &["peak_bound"]);
+    let listed = &first(r"(?m)^UNIT_TEST_PROCESSES=\([^()]+\)$", &script)[0];
+    let record = [
+        "kestrike-0a1b",
+        "net_unit-6a7b",
+        "failover_unit-8c9d",
+        "storage_unit-0e1f",
+        "cell_unit-2a3b",
+    ]
+    .map(|process| row(process, 1024))
+    .concat();
+    for (processes, code, said) in [
+        (listed, 0, None),
+        (
+            "UNIT_TEST_PROCESSES=()",
+            1,
+            Some("scripts/rust-lane.sh lists no test process in UNIT_TEST_PROCESSES\n"),
+        ),
+    ] {
+        let lane = Lane::new();
+        made(&lane.path("evidence"));
+        new_file(&lane.path("evidence/peak-rss.txt"), record.as_bytes());
+        let fixture = lane.path("workspace");
+        tool::stand_in_peak(&fixture, &host, None);
+        let mut bash = lane.command("bash");
+        bash.current_dir(fixture).args(["-c", &format!(
+            "fail() {{ echo \"$1\"; exit 1; }}\nsummary() {{ :; }}\nLIBRARY_PEAK_MIB=64\nLIBRARY_TREE_PEAK_MIB=128\n{processes}\n{bound}\npeak_bound\n"
+        )]);
+        let judged = lane.run(bash);
+        assert_eq!(
+            (judged.code, judged.stderr.as_str()),
+            (Some(code), ""),
+            "{processes}: {judged:?}"
+        );
+        if let Some(said) = said {
+            assert_eq!(judged.stdout, said, "{processes}");
+        }
+    }
+}
+
+/// A later write to a read-only name ends the lane, so the value a reader of the script's text
+/// takes from a declaration is the value the lane ran with.
+#[test]
+fn each_setting_that_credit_reads_is_read_only_behind_its_declaration_and_a_later_write_ends_the_script()
+ {
+    let script = lane_script();
+    let group = [
+        "LIBRARY_PEAK_MIB",
+        "LIBRARY_TREE_PEAK_MIB",
+        "UNIT_TEST_PROCESSES",
+    ];
+    for (name, write) in [
+        ("CONTRACT_CASE", "printf -v CONTRACT_CASE x"),
+        ("LIBRARY_PEAK_MIB", "(( LIBRARY_PEAK_MIB += 1 ))"),
+        ("LIBRARY_TREE_PEAK_MIB", "LIBRARY_TREE_PEAK_MIB\\\n=1"),
+        ("UNIT_TEST_PROCESSES", "UNIT_TEST_PROCESSES[0]=x"),
+        ("MOUNT_CASE", "read -r MOUNT_CASE <<< x"),
+    ] {
+        let declared = format!("\n{name}=");
+        assert_eq!(script.matches(&declared).count(), 1, "{name}");
+        let from = script.find(&declared).expect("the declaration") + 1;
+        let mut block = String::new();
+        let mut lines = script[from..].lines();
+        let mut open = false;
+        let locked = lines.by_ref().find(|line| {
+            block.push_str(line);
+            block.push('\n');
+            let other = group
+                .iter()
+                .any(|other| line.starts_with(&format!("{other}=")));
+            open = (open || line.ends_with('(')) && *line != ")";
+            let kept = block.lines().count() == 1 || open || *line == ")";
+            !(kept || other || line.starts_with('#') || line.starts_with("  "))
+        });
+        let locked = locked.unwrap_or_else(|| panic!("{name}: no line behind the declaration"));
+        let words: Vec<&str> = locked.split(' ').collect();
+        assert!(
+            words[0] == "readonly" && words[1..].contains(&name),
+            "{name}: {locked}"
+        );
+        let lane = Lane::new();
+        let mut bash = lane.command("bash");
+        bash.args([
+            "-c",
+            &format!("set -Eeuo pipefail\n{block}{write}\necho survived\n"),
+        ]);
+        let ran = lane.run_within(bash, Duration::from_secs(30));
+        assert!(
+            ran.code != Some(0) && !ran.stdout.contains("survived"),
+            "{name}: {ran:?}"
+        );
+        assert!(ran.stderr.contains("readonly variable"), "{name}: {ran:?}");
+    }
 }
 
 #[test]
@@ -112,9 +217,10 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
     let tree_mib: i64 = first(r"(?m)^LIBRARY_TREE_PEAK_MIB=(\d+)$", &script)[1]
         .parse()
         .expect("a count in MiB");
-    assert!(
-        tree_mib > mib,
-        "the tree's bound stands above the process's"
+    assert_eq!(
+        (mib, tree_mib),
+        (4096, 7168),
+        "the lane script holds a test process to 4096 MiB and its tree's largest process to 7168"
     );
     let tree_at = tree_mib.checked_mul(1024).expect("the bound fits in KiB");
     let at = mib.checked_mul(1024).expect("the bound fits in KiB");
@@ -155,6 +261,11 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
         (
             "an own peak above its tree's",
             Some((tree_row("kestrike-0a1b", half, half + 1) + &within).into_bytes()),
+            1,
+        ),
+        (
+            "an own peak beside a signal's end",
+            Some((format!("kestrike-0a1b\tsignal 9\t{half}\t{half}\n") + &within).into_bytes()),
             1,
         ),
         (
@@ -284,6 +395,7 @@ fn the_peak_bound_and_credit_give_one_verdict_on_each_peak_record() {
         if let Some(data) = &data {
             new_file(&lane.path("evidence/peak-rss.txt"), data);
         }
+        new_file(&lane.path("evidence/run.txt"), RAN.as_bytes());
         let fixture = lane.path("workspace");
         tool::stand_in_peak(&fixture, &host, None);
         let mut bash = lane.command("bash");

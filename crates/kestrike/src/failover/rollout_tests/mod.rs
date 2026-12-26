@@ -31,10 +31,13 @@ mod handed;
 mod handover;
 mod host_move;
 mod landed;
+mod operator_hold;
 mod refused;
+mod release;
 mod reopen;
 mod rules;
 mod send;
+mod succession;
 mod unknown_build;
 mod wait;
 mod wide;
@@ -453,7 +456,7 @@ impl World {
 }
 
 pub(crate) fn bounds() -> Bounds {
-    Bounds::new(1, 1, 10, 10_000, 5_000, 100, 0).unwrap()
+    Bounds::new(1, 1, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap()
 }
 
 pub(crate) fn release(id: u64, target: [u8; 32]) -> Release {
@@ -479,9 +482,20 @@ pub(crate) fn start(color: Color, release: Release) -> Command {
     }
 }
 
+pub(crate) fn renewal(color: Color, release: Release, by: u64) -> Command {
+    Command::Start {
+        authorization: Authorization {
+            wave: Wave { zone: ZONE, color },
+            target: release.target,
+            until_us: 1_000_000_000 + by,
+        },
+        release,
+    }
+}
+
 pub(crate) fn gate() -> Gate {
     let mut gate = Gate::new(bounds());
-    gate.rebuild([], [], [], None, 0).unwrap();
+    gate.rebuild([], [], None, 0).unwrap();
     gate
 }
 

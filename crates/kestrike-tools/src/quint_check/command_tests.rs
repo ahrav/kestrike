@@ -234,6 +234,7 @@ fn placed(scratch: &Path, words: &Path, row: &Value) -> Result<(), String> {
 
 fn laid_out(row: &Value) -> (Scratch, Scratch, String) {
     let scratch = Scratch::new("quint-command");
+    crate::paths::tests::clear_default_list(&scratch.0);
     let top = Scratch::new("quint-command-top");
     placed(&scratch.0, &top.0.join(GIT_WORDS), row)
         .unwrap_or_else(|refusal| panic!("{}: {refusal}", text(member(row, "name"))));
@@ -477,12 +478,19 @@ fn holds(name: &str) -> Ran {
                 "{name}: the mode"
             );
         }
-        Value::Null => assert!(
-            !recorded_output
-                .as_deref()
-                .is_some_and(|output| output.contains("kestrike-quint-{random}")),
-            "{name}: a made scratch directory records its mode"
-        ),
+        Value::Null => {
+            assert!(
+                !recorded_output
+                    .as_deref()
+                    .is_some_and(|output| output.contains("kestrike-quint-{random}")),
+                "{name}: a made scratch directory records its mode"
+            );
+            if let Some(made) = &made {
+                let masked = 0o777 & !crate::plants::umask().unwrap();
+                let found = fs::metadata(made).unwrap().permissions().mode() & 0o7777;
+                assert_eq!(found, masked, "{name}: an explicit output's mode");
+            }
+        }
         other => panic!("{name}: the mode {other:?} is a string or null"),
     }
     let results = made

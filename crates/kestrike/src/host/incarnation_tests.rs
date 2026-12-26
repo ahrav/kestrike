@@ -8668,7 +8668,7 @@ fn a_gate_reads_no_handled_exit_from_a_tenure_withdrawn_to_a_no_holder_hold_unde
             retry: 0,
         };
         let mut gate = Gate::new(fixture::bounds());
-        gate.rebuild([action], [], [], None, zone.now_us).unwrap();
+        gate.rebuild([action], [], None, zone.now_us).unwrap();
         zone.later(1);
         let mut view = zone.observation();
         let owner = view.hosts.iter_mut().find(|fact| fact.host == own);

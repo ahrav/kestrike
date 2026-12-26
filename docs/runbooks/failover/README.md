@@ -160,7 +160,10 @@ only on the form it can read in full, and every other form is held:
   `<a id="..."></a>` that leads it, and a link only as `[text](destination)`
   with a destination free of spaces, quotes, parentheses, angle brackets,
   backslashes, `%` and `&`: no other tag, no image, no reference link and no
-  link title. A code span is one `check` pairs on one line: a run of
+  link title. A runbook that a word table of the tools crate's cases names
+  holds no anchor either: the tables' reader refuses every tag outside a
+  code span and a fenced block, as the section on the readiness word tables
+  of `docs/agents/tools.md` states. A code span is one `check` pairs on one line: a run of
   backticks, not behind a backslash, up to the next run of that length on
   the line. The page pairs a run with one on a later line of the paragraph
   too, and can show as text what stands between two spans of a line. It
@@ -705,13 +708,30 @@ CLI on `PATH` whatever alias or function the shell defines under that name.
 They unset `LC_ALL` with their own names and then export `LC_ALL=C`, with
 `nocasematch` off, so the checks of the reply match ASCII characters alone and
 in their case, and each program the commands start runs under the C locale,
-whatever value, attribute or reference the shell holds under `LC_ALL`.
-Build the decoder in a clean checkout of `main`'s head with
-`cargo build --release -p kestrike --bin kestrike-record`, on a host that holds
-the native SPDK install the crate links (the build stops and names it where it
-is missing), record that checkout's commit (`git rev-parse HEAD`) when it
-builds, put the checkout's `target/release` directory on `PATH`, since the
+whatever value, attribute or reference the shell holds under `LC_ALL`. Build the
+decoder in a clean checkout of `main`'s head: remove the file
+`target/release/kestrike-record` where the checkout holds one, then run
+`cargo build --release -p kestrike --bin kestrike-record --target-dir target`,
+on a host that holds the native SPDK install the crate links (the build stops and
+names it where it is missing). `--target-dir` puts the build under the
+checkout's `target` directory whatever target directory the shell or Cargo's
+configuration names, so behind a build that ends with status 0 a file at
+`target/release/kestrike-record` is the one that build made. Where the build
+fails, or no file stands there behind it, as under a configuration that names a
+build target, stop: correct the configuration and build again. Record that
+checkout's commit (`git rev-parse HEAD`) when it builds, put the checkout's
+`target/release` directory on `PATH`, since the
 commands call the decoder by its name, and record the commit with each decode.
+The recorded commit names the decoder that ran only where that name resolved
+to the built file: the commands run what the shell finds under the bare name,
+a function or an alias of that name or an earlier entry of `PATH` among them.
+So ahead of each decode, in the shell that runs the commands, enter
+`hash -r; type -a kestrike-record`, and go on only where its first line names
+the file `kestrike-record` in that checkout's `target/release` directory;
+record that line with the decode. The line shows what the name resolved to
+when it was entered, and a file replaced behind it is not shown. Where it
+names a function, an alias or another file, the decode is of an unknown
+build: correct the shell or `PATH`, and decode again.
 A decoder older than a record's writer refuses a later format with `Length` or
 `Version`: on either refusal from a build of a commit behind `main`'s head,
 build again from `main`'s head and decode again before the step takes its
@@ -760,7 +780,9 @@ link `ns/time_for_children` under that of the process that starts the owner, who
 that cannot be read, the probe's `time-ns=unreadable` among them, reads the run blocked. An absent `ns/time`
 entry counts as one time namespace only on evidence: where the `ns` directory of the process lists another
 namespace entry and no `time`, which the probe prints for its own process as `time-ns=absent` and the
-operator shows for a compared process by that directory's listing. An `ns` directory that is missing, that
+operator shows for a compared process by that directory's listing. The same evidence reads an absent
+`ns/time_for_children` entry of the process that starts the owner: its `ns` directory lists another namespace
+entry and neither `time` nor `time_for_children`. An `ns` directory that is missing, that
 cannot be listed or that lists no namespace entry reads the run blocked, since a masked or partial `/proc`
 gives the same absence, and the probe prints `time-ns=unreadable` for such a directory of its own. A run
 whose printed link is not shown equal to theirs reads

@@ -305,11 +305,13 @@ fn a_returning_host_whose_record_names_another_owner_waits_unnamed_and_serves_no
         })
         .collect();
     let shards: BTreeSet<u32> = released.iter().map(|(shard, _)| *shard).collect();
+    let inside = released.iter().filter(|(_, round)| *round == stopped);
     assert!(
-        zones.down_releases == 0
+        zones.down_releases == inside.count()
             && shards == BTreeSet::from([1, 2, 4])
-            && released.iter().all(|(_, round)| *round < stopped),
-        "the loop releases H3's ended attaches on its three shards before the zone stops at round {stopped}: H0's \
+            && released.iter().all(|(_, round)| *round <= stopped),
+        "the loop releases H3's ended attaches on its three shards by the round of the zone's stop, and the outage \
+         counts the ones of that round alone: it opens at round {stopped}: H0's \
          takeover of s3 waits for the fence's mark of H3's entry, and the zone stops once H0 recovered s3: \
          {released:?}"
     );

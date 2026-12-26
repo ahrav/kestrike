@@ -20,8 +20,9 @@ use super::fault::Fault;
 use super::shared::{READ_LIMIT, dict_of, spelled};
 use super::values::{key, member, members, said};
 use crate::guest_binder::{
-    self, CONSOLE_BYTES, REPORT_BOUND, console_entries, console_exit, console_lines, console_ready,
-    console_reports, console_summary, namespace_gaps, ordered, overflowed, passing_summary,
+    self, CONSOLE_BYTES, CONSOLE_LINES, REPORT_BOUND, console_entries, console_exit, console_lines,
+    console_ready, console_reports, console_summary, namespace_gaps, ordered, over_lines,
+    overflowed, passing_summary,
 };
 use crate::json::{Integer, Object, Text, Value};
 use crate::measure::sha256::is_hex;
@@ -863,9 +864,11 @@ pub(super) fn evidence_text(evidence: &Path, name: &str, bytes: Vec<u8>) -> Resu
 
 /// `console_gaps` returns why the guest lane's logged console does not support the `guest`
 /// record of `receipt`. [`console_lines`] splits the text after the first newline in `console`.
-/// The gaps, in order: the
+/// At [`CONSOLE_BYTES`] characters or more, `console_gaps` returns only the character-limit gap.
+/// Below that, at more than [`CONSOLE_LINES`] lines, it returns only the line-limit gap.
+/// Otherwise, `console_gaps` returns these gaps in order: the
 /// gaps of [`namespace_gaps`] over every report against `ids`; more counted reports than
-/// [`REPORT_BOUND`]; a console of [`CONSOLE_BYTES`] characters or more; the first
+/// [`REPORT_BOUND`]; the first
 /// [`REPORT_BOUND`] counted reports other than the record's `reports`; no handshake, or one
 /// whose facts are not the record's `ready`; an exit other than one `exit 0` report, or else a
 /// record whose `guest_exit` is not the integer 0; and a summary other than one passing test. A
@@ -891,6 +894,13 @@ pub(super) fn console_gaps_with<'a>(
             "the log reached its bound of ",
             CONSOLE_BYTES,
             " characters"
+        )]);
+    }
+    if over_lines(log) {
+        return Ok(vec![text!(
+            "the log holds more than ",
+            CONSOLE_LINES,
+            " lines"
         )]);
     }
     let lines = table(log);

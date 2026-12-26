@@ -22,6 +22,12 @@ const UNRELEASED_FLOOR: Duration = Duration::from_secs(5);
 /// closed. The gate has `bound` to end, then a SIGKILL attempt, whose
 /// result is not kept, and `bound` again. `None` is a gate still
 /// unreaped then, which the run records as held.
+///
+/// # Errors
+///
+/// `unreleased` returns each [`sys::reap_within`] error. If the first
+/// [`sys::reap_within`] call returns `Ok(None)`, `unreleased` attempts
+/// SIGKILL.
 pub(super) fn unreleased(
     mut gate: std::process::Child,
     bound: Duration,
@@ -39,6 +45,56 @@ pub(super) fn unreleased(
         Ok(None) | Err(_) => sys::retain(gate),
     }
     reaped
+}
+
+pub(super) fn supervised(
+    child: &mut std::process::Child,
+    signals: &sys::Signals,
+    wall: Duration,
+    grace: Duration,
+) -> std::io::Result<(Option<std::process::ExitStatus>, bool)> {
+    let began = Instant::now();
+    let (mut stopped_at, mut stopped) = (None, false);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok((Some(status), stopped));
+        }
+        let interrupted = signals.take()?.is_some();
+        if stopped_at.is_none() && (interrupted || began.elapsed() >= wall) {
+            stopped_at = Some(Instant::now());
+            stopped = sys::terminate_child(child)?;
+        }
+        if stopped_at.is_some_and(|at: Instant| at.elapsed() >= grace) {
+            return Ok((child.try_wait()?, stopped));
+        }
+        let left = match stopped_at {
+            Some(at) => grace.saturating_sub(at.elapsed()),
+            None => wall.saturating_sub(began.elapsed()),
+        };
+        let wait = POLL.min(left);
+        if let Err(refused) = sys::pause(wait)
+            && let Err(polled) = sys::PollSet::new(signals).poll(wait)
+            && polled.kind() != std::io::ErrorKind::Interrupted
+        {
+            if stopped_at.is_none() {
+                let _ = sys::terminate_child(child);
+            }
+            return Err(refused);
+        }
+    }
+}
+
+pub(super) fn overseen(
+    mut child: std::process::Child,
+    signals: &sys::Signals,
+    wall: Duration,
+    grace: Duration,
+) -> std::io::Result<(Option<std::process::ExitStatus>, bool)> {
+    let ended = supervised(&mut child, signals, wall, grace);
+    if ended.is_err() {
+        sys::retain(child);
+    }
+    ended
 }
 
 fn finish_reason(
@@ -238,7 +294,7 @@ pub(super) fn run(store: &Store, target: Target) -> Result<Hardware, Error> {
     }
     let signals = sys::Signals::open()?;
     runs::write(store, &dir, "intent", &record)?;
-    let mut command = Command::new(crate::store::canonical_host(std::path::Path::new(
+    let mut command = sys::Passed::new(crate::store::canonical_host(std::path::Path::new(
         "/proc/self/exe",
     ))?);
     command
@@ -269,22 +325,9 @@ pub(super) fn run(store: &Store, target: Target) -> Result<Hardware, Error> {
     let released = !interrupted && go.write_all(b"G").is_ok();
     drop(go);
     let status = if released {
-        let began = Instant::now();
-        let mut stopped_at = None;
-        loop {
-            if let Some(status) = child.try_wait()? {
-                break Some(status);
-            }
-            let interrupted = signals.take()?.is_some();
-            if stopped_at.is_none() && (interrupted || began.elapsed() >= target.wall) {
-                stopped_at = Some(Instant::now());
-                record.stopped = sys::terminate_child(&mut child)?;
-            }
-            if stopped_at.is_some_and(|at: Instant| at.elapsed() >= target.grace) {
-                break child.try_wait()?;
-            }
-            std::thread::sleep(POLL);
-        }
+        let (status, stopped) = overseen(child, &signals, target.wall, target.grace)?;
+        record.stopped = stopped;
+        status
     } else {
         record.stopped = interrupted;
         unreleased(child, target.grace.max(UNRELEASED_FLOOR))?

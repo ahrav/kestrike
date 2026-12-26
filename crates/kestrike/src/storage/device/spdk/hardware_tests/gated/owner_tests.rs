@@ -243,6 +243,8 @@ pub(super) struct Run<'r> {
     pub(super) stops_at_open: bool,
     pub(super) launch: Option<String>,
     pub(super) intake: &'r dyn Fn() -> bool,
+    /// The creator of the endings record's file that the tenure's `Gated` carries; `None` arms no record.
+    pub(super) endings: Option<&'r super::endings::Create<'r>>,
 }
 
 pub(super) const SEED: u64 = 0x6761_7465_6400_0001;
@@ -273,6 +275,7 @@ impl Run<'_> {
             stops_at_open: true,
             launch: None,
             intake: &|| true,
+            endings: None,
         }
     }
 }
@@ -342,6 +345,7 @@ where
                 timed: &|| run.timed,
                 publish: run.publish,
                 launch: run.launch.clone(),
+                endings: run.endings,
             },
         )
     });

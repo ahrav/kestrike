@@ -14066,7 +14066,7 @@ fn an_unknown_gone_write_leaves_one_gone_entry() {
             },
         ];
         let before = commits(&store, Key::Volume(active));
-        park(&store, 1, Arm::Timeout { commit });
+        park(&store, 2, Arm::Timeout { commit });
         assert_eq!(
             reconciler(&store).release_attach(
                 &gate,

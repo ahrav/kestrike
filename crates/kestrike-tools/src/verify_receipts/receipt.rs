@@ -17,7 +17,9 @@ use super::evidence::{named, opened, read_committed, read_open};
 use super::fault::Fault;
 use super::fuzz::{Logs, count, fuzz_completion_through};
 use super::lane_evidence::lane_evidence;
-use super::shared::{NUMBER_BYTES, READ_LIMIT, dict_of, json_of, positive, read_json, same_json};
+use super::shared::{
+    NUMBER_BYTES, READ_LIMIT, dict_of, json_of, pin_lines, positive, read_json, same_json,
+};
 use super::values::{holds, listed, member};
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::text::{newlines, text};
@@ -636,7 +638,9 @@ fn digests(lane: &LaneRun<'_>, held: &mut Held<'_>, fuzz: bool) -> Result<Object
 /// cannot be read as JSON, where `report.json` holds no object, where an evidence file is a
 /// symbolic link, exceeds [`READ_LIMIT`] or is no UTF-8 where its text is read, where the exit
 /// code of a lane without [`selection_args`] is no integer, where the inventory lacks a member a
-/// rule reads, and where a committed file cannot be read.
+/// rule reads, where a committed file cannot be read, and, as a `ValueError` fault, where
+/// `pins.txt` holds more than [`super::shared::PINS_LINES`] lines or more than
+/// [`super::shared::PINS_BYTES`] bytes.
 pub fn build_receipt(lane: &LaneRun<'_>, evidence: &Path) -> Result<Value, Fault> {
     derived(lane, evidence).map(|(receipt, _)| receipt)
 }
@@ -737,7 +741,7 @@ pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Pas
         };
         match names {
             Ok(names) => (passed, failed) = names,
-            Err(refusal) if refusal.contains(&Text::from(CANCELLED)) => {
+            Err(refusal) if refusal.starts_with(&Text::from(CANCELLED)) => {
                 (completion, detail) = (Completion::Timeout, Value::String(refusal));
             }
             Err(refusal) if completion == Completion::Completed => {
@@ -764,13 +768,16 @@ pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Pas
     let mut executed: Vec<Text> = passed.iter().flat_map(|(_, names)| names.clone()).collect();
     executed.sort();
     failed.sort();
-    let pins: Vec<Value> = held
-        .text("pins.txt")?
-        .map(|pins| Text::from(pins).splitlines())
-        .unwrap_or_default()
+    let pins = match held.text("pins.txt")? {
+        Some(pins) => pin_lines(&pins, false, |bound| {
+            let path = named(evidence, "pins.txt");
+            Fault::new("ValueError", text!(path, ": it holds ", bound))
+        })?
         .into_iter()
         .map(Value::String)
-        .collect();
+        .collect(),
+        None => Vec::new(),
+    };
     let inputs = digests(lane, &mut held, fuzz)?;
     let name = match (job.to_str(), module) {
         (Some("loom"), Some(module)) => text!("loom ", module),

@@ -2297,10 +2297,7 @@ fn a_live_writer_s_bodies_are_adopted_whole_and_its_recorded_process_s_end_refus
     std::fs::set_permissions(&segment, private.clone()).unwrap();
 
     crate::bind::fixture::assert_exited_children_wait();
-    let mut child = std::process::Command::new("sleep")
-        .arg("120")
-        .spawn()
-        .expect("the child starts");
+    let mut child = sleeper();
     let stat = format!("/proc/{}/stat", child.id());
     let start = living_start(&std::fs::read(&stat).unwrap()).expect("the child lives");
     let boot = std::fs::read("/proc/sys/kernel/random/boot_id").unwrap();
@@ -2442,10 +2439,13 @@ impl Drop for Live {
 }
 
 fn sleeper() -> std::process::Child {
-    std::process::Command::new("sleep")
+    let quiet = crate::bind::fixture::spawn_quiet();
+    let child = std::process::Command::new("sleep")
         .arg("120")
         .spawn()
-        .expect("the child starts")
+        .expect("the child starts");
+    drop(quiet);
+    child
 }
 
 impl Live {

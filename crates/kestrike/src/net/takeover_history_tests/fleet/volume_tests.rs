@@ -815,14 +815,14 @@ fn a_stall_the_control_plane_reports_healthy_moves_the_shard_once_holds_and_reco
         .iter()
         .find(|(round, gauge)| *round >= recovered && *gauge == free);
     let (freed, _) = *freed.expect("a report of H0 sealed after its recovery");
+    let mark = marked(&report, S3, H3).expect("the fence's mark of H3");
     let runs = runs(&report, S3);
     assert!(
-        matches!(runs[..], [(Blocker::DeviceFailureHold, from, Some(to))] if (held..=first_row_by(held)).contains(&from) && from < recovered && recovered < to + hosts::REPORT_ROUNDS && to <= freed),
-        "the status names DeviceFailureHold in one run from the successor's hold into the report period in which it \
+        matches!(runs[..], [(Blocker::DeviceFailureHold, from, Some(to))] if (mark..=first_row_by(held)).contains(&from) && from < recovered && recovered < to + hosts::REPORT_ROUNDS && to <= freed),
+        "the status names DeviceFailureHold in one run from the fence's mark into the report period in which it \
          recovers: the takeover fence ends H3's attach at H0's nomination, and H0's takeover commits and holds behind \
          the fence's mark: {runs:?} after H3's hold at {first} and H0's at {held}, recovered {recovered}, freed {freed}"
     );
-    let mark = marked(&report, S3, H3).expect("the fence's mark of H3");
     assert!(
         first < mark && mark < held,
         "the fence's mark of H3 at {mark} stands between H3's hold at {first} and H0's at {held}"

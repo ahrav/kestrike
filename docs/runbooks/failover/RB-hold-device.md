@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 47 |
+| Revision | 48 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -51,7 +51,8 @@ the device acceptance record, so no hold stands on that record's refusal.
   ([RB-blocker](RB-blocker.md#an-owner-that-stalls-while-its-health-bit-reads-true)), so the stall starts no restart
   and reaches no device check. A restart that holds at a device check ends its incarnation and hands over no
   status: the host code builds a final status for a held incarnation only behind a bump whose reply is unknown
-  or that was not sent, a refused warm load and a root of an unsupported version (`held_status`,
+  or that was not sent, a refused warm load or one matching the held-load form in the Target
+  proof, and a root of an unsupported version (`held_status`,
   `held_load_status` and `unsupported_status` in `recover.rs`). So the host agent seals no entry of such a hold,
   `hold-device` reads none, and the planner raises `DeviceFailureHold` for none, as
   [RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error) states for the store holds, until an owner binary
@@ -64,10 +65,19 @@ the device acceptance record, so no hold stands on that record's refusal.
   report. That entry raises the blocker only where it is a device hold (`device_hold`): it reads `entries.phase` held
   and is not a recorded holder's entry, which raises `RecordedHolderHold` in its place, not one of an `unheld` or
   `unverified` withdrawal or of a recovery check `unheld`, which raises none, and not the diagnostic entry of an
-  unknown bump, which reads `RestartHeld` while its host reads live. For every other host the planner reads any entry
+  unknown bump, which reads `RestartHeld` while its host reads live, nor the diagnostic entry of an unsent
+  bump, nor an entry that reads `entries.metadata`
+  `collided` or `metadata-failed` with no `entries.load_refusal` and otherwise matches the final entry of a
+  bring-up held on such a load (`entries.phase` held, owner role, activated tenure, `entries.ended` held, zero
+  served, retention present, no load cause, a recovery whose `entries.recovery.outcome` is `completed` or `null`
+  and whose `entries.recovery.check`, `entries.recovery.next` and `entries.recovery.store` are all
+  `null`, all remaining fields as in an unobserved entry for this shard and volume), which raises no
+  `DeviceFailureHold`.
+  For every other host the planner reads any entry
   of the host's last accepted report for the shard and active volume that is a device hold, at whatever tenure: the
-  `host` of a row in state `Enrolling` (`enroll`), and on a row in state `NoCandidate` a host with a live attach in
-  the active volume's record (DEVICE-HOLD-GUARD) or every candidate left to the shard (`choose`). Another host's hold
+  `host` of a row in state `Enrolling` (`enroll`), and on a row in state `NoCandidate` a host with a live attach or
+  a pinned, fence-marked ended attach in the active volume's record (DEVICE-HOLD-GUARD) or every candidate left to
+  the shard (`choose`). Another host's hold
   prints ahead of the owner's side, so a row can read this blocker beside an owner's entry that raises
   `RecordedHolderHold` or none, and a row in state `Enrolling` also prints it for the owner's device hold beside a
   `host` that holds nothing. So read the owner's entry on every row. On a row in state `Enrolling` read the row's
@@ -239,12 +249,15 @@ the device acceptance record, so no hold stands on that record's refusal.
   below. Any other check outside the
   nine above, such as `bump` with a store label or `coverage`, names no device step: the planner prints this blocker
   for every held entry but a recorded holder's, one of an `unheld` or `unverified` withdrawal, one whose recovery
-  check reads `unheld` and the diagnostic entry of an unknown bump (`device_hold` in `failover/zone_loop/plan.rs`).
+  check reads `unheld` and the diagnostic entry of an unknown or unsent bump, and one that reads `entries.metadata`
+  `collided`
+  or `metadata-failed` with no `entries.load_refusal` and otherwise matches the final held-load form in the Target
+  proof (`device_hold` in `failover/zone_loop/plan.rs`).
   Route it by [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check) and leave this section. An entry
   that reads `entries.phase` held with no `entries.recovery.check` held after the restart's or the acquisition's
   checks passed, when the bring-up ended short of `Live` (`short_of_live` in `host/serve.rs`), so no device step is
   named; read its `entries.metadata`, `entries.load_refusal`, `entries.readiness`, `entries.ended` and
-  `entries.withdrawal`. A label `unsupported`, `format-mismatch`, `slot-unreadable`, `unloadable` or `fault`, or `foreign-format` on an entry that requests no retirement, routes by RB-blocker step 3.
+  `entries.withdrawal`. A label `unsupported`, `format-mismatch`, `slot-unreadable`, `unloadable` or `fault`, a label `collided` or `metadata-failed` on an entry that matches the final held-load form in the Target proof, or `foreign-format` on an entry that requests no retirement, routes by RB-blocker step 3.
   An `entries.metadata` label `other-device` or `blank-device`: a single-reach open found a root pair its record's
   label does not admit; open [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) and
   open no provider case by step D2 for it.
@@ -252,12 +265,17 @@ the device acceptance record, so no hold stands on that record's refusal.
   holder: follow [a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host), take that restart's check
   through RB-blocker step 3, and open no provider case by step D2 for it. With none of them, go on to step D2.
 - **Expected invariant:** the shard record names the same `(g, owner)`; `health` reads `unhealthy` while the
-  restart holds and the record names a standby on another host.
+  restart holds and the record names a standby on another host, except where the owner's entry matches the
+  final held-load form in the Target proof: in that case `health` reads as the paragraph on the health bit in
+  [RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses) states.
 - **Timeout:** none.
 - **Deviation:** the blocker's hold is on a host other than the owner. The owner's entry can raise a device hold
   only in phase held; whether it reads held, withdrawn or parked, follow the Action's route for that phase.
   The blocker stops the shard's standby enrollment
-  while another attached host holds and the owner's entry is absent, is a device hold itself, or does not serve with
+  while another attached or fence-marked deposed host holds and the owner's entry is absent, is a device hold
+  itself, reads `entries.phase`
+  held with `entries.metadata` `collided` or `metadata-failed` and no `entries.load_refusal` and otherwise matches
+  the final held-load form in the Target proof, or does not serve with
   `entries.phase` null, starting or recovering (DEVICE-HOLD-GUARD), withholds the steps of a slot host that holds
   (DEVICE-HOLD), or reads that every remaining candidate holds (`choose`), each in `failover/zone_loop/plan.rs`.
   The Action's routes, the Expected invariant and step D2 describe a held owner and do not apply to that host.
@@ -673,9 +691,10 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   `entries.ended` `held`: a single-reach open found a root pair its record's label does not admit, and the
   bring-up holds with no retirement request; open [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)
   and stop this path before step V4.
-  `entries.metadata` reads `unsupported`, `format-mismatch`, `slot-unreadable` or `unloadable`, or
-  `foreign-format` with no retirement request, or `entries.ended` reads `fault`, with the entry held: the attach
-  refused the volume's stored roots or its load, and the hold is no impairment hold. Route the owner entry read here by
+  `entries.metadata` reads `unsupported`, `format-mismatch`, `slot-unreadable` or `unloadable`, or `collided` or
+  `metadata-failed` on an entry that matches the final held-load form in step D1's Target proof, or
+  `foreign-format` with no retirement request, or `entries.ended` reads `fault`, with the entry held: the hold is
+  no impairment hold. Route the owner entry read here by
   [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check), using the shard record's reach in the
   `format-mismatch` rows. Follow the first matching row's instructions, or that step's Deviation for a check not
   in the table, rather than sending this entry to step 1. Retain the root

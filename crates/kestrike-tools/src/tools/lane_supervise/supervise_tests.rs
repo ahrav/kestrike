@@ -386,6 +386,8 @@ fn a_clearing_or_a_reap_that_fails_gives_the_code_of_an_unread_exit() {
 
 type Pass = fn() -> io::Result<bool>;
 
+const KILL_HOLD: Duration = Duration::from_secs(2);
+
 /// `Outlasted` holds the exit code, the attempted signals in order, the normalized lines, the two
 /// spans [`outlasted`] measures, and whether `left` read the command as `Held::Gone`.
 type Outlasted = (
@@ -416,10 +418,8 @@ fn outlasted(
     let signal = |to: libc::pid_t, signal: libc::c_int| {
         group.set(to);
         sends.borrow_mut().push(signal);
-        match signal {
-            libc::SIGTERM => termed.set(termed.get().or_else(|| Some(Instant::now()))),
-            libc::SIGKILL => killed.set(Some(Instant::now())),
-            _ => {}
+        if signal == libc::SIGTERM {
+            termed.set(termed.get().or_else(|| Some(Instant::now())));
         }
         if refused && signal == libc::SIGTERM {
             return Err(io::Error::from_raw_os_error(libc::EPERM));
@@ -428,6 +428,8 @@ fn outlasted(
         if signal == libc::SIGKILL {
             let left = ended(to.unsigned_abs());
             assert!(matches!(left, Held::Ended(_)), "premise: {left:?}");
+            thread::sleep(KILL_HOLD);
+            killed.set(Some(Instant::now()));
         }
         sent
     };
@@ -873,6 +875,101 @@ fn a_state_reading_that_fails_at_both_signals_sends_neither_and_names_the_failed
     assert_eq!(*sends.borrow(), [] as [libc::c_int; 0]);
 }
 
+#[test]
+fn a_command_that_runs_on_behind_a_clearing_that_sent_no_kill_gets_a_line_that_names_no_kill() {
+    let mut child = leader("sleep", &["600"]);
+    let lines = RefCell::new(Vec::new());
+    let kernel = Kernel {
+        signal: &|_, _| Err(io::Error::from_raw_os_error(libc::EPERM)),
+        say: &|line| lines.borrow_mut().push(line),
+        ..Kernel::REAL
+    };
+    let began = Instant::now();
+    let complete = stopped(&kernel, None, &mut child, "sleep");
+    let took = began.elapsed();
+    child.kill().expect("the leader takes its KILL");
+    child.wait().expect("the leader is reaped");
+    let (id, refused) = (child.id(), "Operation not permitted (os error 1)");
+    let said = [
+        format!(
+            "deadline: the group of sleep ({id}) was not cleared: the TERM was refused: \
+             {refused}; the KILL was not sent: {refused}"
+        ),
+        format!(
+            "deadline: sleep ({id}) stays unreaped 10 seconds behind the clearing that sent no KILL"
+        ),
+    ];
+    assert_eq!(*lines.borrow(), said);
+    assert!(
+        !complete,
+        "a clearing that sent no signal reads as complete"
+    );
+    assert!(took >= REAP, "{took:?}");
+}
+
+#[test]
+fn a_state_reading_that_fails_inside_the_grace_keeps_the_kill_and_the_pass_behind_it() {
+    let mut child = leader("sleep", &["600"]);
+    let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let (failed, passes) = (Cell::new(false), Cell::new(0));
+    let held = |pid: u32| {
+        if *sends.borrow() == [libc::SIGTERM] && !failed.replace(true) {
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        process::held(pid)
+    };
+    let signal = |group: libc::pid_t, signal: libc::c_int| {
+        sends.borrow_mut().push(signal);
+        (Kernel::REAL.signal)(group, signal)
+    };
+    let live = |leader: u32| {
+        if sends.borrow().contains(&libc::SIGKILL) {
+            passes.set(passes.get() + 1);
+        }
+        (Kernel::REAL.live)(leader)
+    };
+    let kernel = Kernel {
+        held: &held,
+        signal: &signal,
+        live: &live,
+        say: &|line| lines.borrow_mut().push(line),
+        ..Kernel::REAL
+    };
+    let complete = stopped(&kernel, None, &mut child, "sleep");
+    assert_eq!(*sends.borrow(), [libc::SIGTERM, libc::SIGKILL]);
+    let said = format!(
+        "deadline: the state of sleep ({}) was not read inside the grace behind its TERM: \
+         Input/output error (os error 5); the group got its KILL",
+        child.id()
+    );
+    assert_eq!(*lines.borrow(), [said]);
+    assert!(passes.get() > 0, "no pass over the group followed the KILL");
+    assert!(
+        !complete,
+        "a stop with a failed state reading reads as complete"
+    );
+    let left = process::held(child.id()).expect("the leader's state reads");
+    assert_eq!(left, Held::Gone, "the stop left the leader unreaped");
+}
+
+#[test]
+fn a_stop_recorded_behind_a_grace_that_ran_to_its_bound_keeps_the_report_of_unread_members() {
+    let killed = Cell::new(false);
+    let (read, _) = graced(|kernel, child| {
+        let signal = |to: libc::pid_t, signal: libc::c_int| {
+            killed.set(killed.get() || signal == libc::SIGKILL);
+            (kernel.signal)(to, signal)
+        };
+        let kernel = Kernel {
+            signal: &signal,
+            ..*kernel
+        };
+        let grace = Grace::Behind(Duration::from_secs(1));
+        cleared(&kernel, child.id(), grace, &|| killed.get())
+    });
+    assert!(matches!(read, Ok(Cleared::Unread(..))), "{read:?}");
+}
+
 /// The leader remains unreaped through both signal attempts, so `cleared` counts `ESRCH` for its
 /// group as a refusal: after `SIGTERM` returns `ESRCH`, `cleared` attempts `SIGKILL`; if `SIGKILL`
 /// returns `ESRCH`, `cleared` propagates the error.
@@ -1306,6 +1403,8 @@ const CUT: Cutting = Cutting {
 struct Seen {
     mark_reads: usize,
     pauses_between_the_term_and_the_kill: usize,
+    state_readings_between_the_term_and_the_kill: usize,
+    passes_between_the_term_and_the_kill: usize,
     member_ran_at_the_kill: Option<bool>,
     member_runs: Option<bool>,
 }
@@ -1354,11 +1453,21 @@ fn cut(placed: Cutting) -> (Cut, Duration, Seen) {
     let (at, sent) = (Cell::new(None), Cell::new(None));
     let (membership, member) = (OnceCell::new(), OnceCell::<Pinned>::new());
     let (reads, between, ran_at_the_kill) = (Cell::new(0), Cell::new(0), Cell::new(None));
+    let (readings, passes) = (Cell::new(0), Cell::new(0));
     let held = |pid: u32| {
         if stop == Some(Stop::AheadOfTheStart) {
             interrupt.record(libc::SIGTERM);
         }
+        if *sends.borrow() == [libc::SIGTERM] {
+            readings.set(readings.get() + 1);
+        }
         (Kernel::REAL.held)(pid)
+    };
+    let live = |leader: u32| {
+        if *sends.borrow() == [libc::SIGTERM] {
+            passes.set(passes.get() + 1);
+        }
+        (Kernel::REAL.live)(leader)
     };
     let signal = |to: libc::pid_t, signal: libc::c_int| {
         group.set(to);
@@ -1430,6 +1539,7 @@ fn cut(placed: Cutting) -> (Cut, Duration, Seen) {
     let kernel = Kernel {
         held: &held,
         signal: &signal,
+        live: &live,
         pause: &pause,
         prepare: &prepare,
         start,
@@ -1451,7 +1561,11 @@ fn cut(placed: Cutting) -> (Cut, Duration, Seen) {
     let after = returned.duration_since(signalled);
     // A report that arrived behind the tool's last pause is read here.
     let arrived = child.get().or_else(|| report.get().and_then(reported));
-    let child = arrived.unwrap_or(group.get().unsigned_abs());
+    let signalled_group = group.get().unsigned_abs();
+    if let Some(id) = arrived.filter(|_| signalled_group != 0) {
+        assert_eq!(signalled_group, id, "the group the tool signalled");
+    }
+    let child = arrived.unwrap_or(signalled_group);
     let reaped = left(child).map(|left| left == Held::Gone);
     let named = format!("({child})");
     let lines = lines
@@ -1481,6 +1595,8 @@ fn cut(placed: Cutting) -> (Cut, Duration, Seen) {
     let seen = Seen {
         mark_reads: reads.get(),
         pauses_between_the_term_and_the_kill: between.get(),
+        state_readings_between_the_term_and_the_kill: readings.get(),
+        passes_between_the_term_and_the_kill: passes.get(),
         member_ran_at_the_kill: ran_at_the_kill.get(),
         member_runs: member.get().map(runs),
     };
@@ -1583,9 +1699,17 @@ fn lost_start(_: &mut Command) -> io::Result<Child> {
 
 static STARTED_BY_THE_LOST_THREAD: AtomicU32 = AtomicU32::new(0);
 
+static LOST_THREAD: AtomicU32 = AtomicU32::new(0);
+
+static WAITID_REFUSED: AtomicBool = AtomicBool::new(false);
+
 fn lost_behind_its_fork(command: &mut Command) -> io::Result<Child> {
+    // SAFETY: `gettid` takes no operand and reads no memory of the caller.
+    let thread = unsafe { libc::gettid() };
+    LOST_THREAD.store(thread.unsigned_abs(), Ordering::SeqCst);
     let child = crate::restart::exempt(|| command.spawn())?;
     STARTED_BY_THE_LOST_THREAD.store(child.id(), Ordering::SeqCst);
+    released();
     panic!("the case ends the starter thread behind its fork and ahead of its answer");
 }
 
@@ -1703,8 +1827,16 @@ fn overtaken(placed: Placed) -> Overtaken {
     let last_line = Cell::new(None::<Instant>);
     let (pauses, member) = (RefCell::new(Vec::new()), OnceCell::new());
     let mark_reads = Cell::new(0);
+    let release = || {
+        if let (Some(held), Some(began)) = (placed.release, cut.get())
+            && began.elapsed() >= held
+        {
+            RELEASED.store(true, Ordering::SeqCst);
+        }
+    };
     let read_mark = |pipe: &File| {
         mark_reads.set(mark_reads.get() + 1);
+        release();
         (placed.mark)(pipe)
     };
     // The tool says `said` lines at the cut, before it waits for the start's return.
@@ -1746,7 +1878,7 @@ fn overtaken(placed: Placed) -> Overtaken {
         if child.get().is_none() {
             child.set(report.get().and_then(reported));
         }
-        let Some(began) = cut.get() else {
+        if cut.get().is_none() {
             if placed.cause == Cause::Bound {
                 if report.get().is_some() {
                     marked();
@@ -1762,20 +1894,19 @@ fn overtaken(placed: Placed) -> Overtaken {
             let paused = (Kernel::REAL.pause)(time);
             ahead.set(Instant::now());
             return paused;
-        };
+        }
         let follows = read.get().unwrap_or(entered);
         read.set(Some(follows));
         let killed = sends.borrow().iter().any(|send| send.0 == libc::SIGKILL);
         if lines.borrow().len() == said && !killed {
             pauses.borrow_mut().push(entered.duration_since(follows));
         }
-        match (placed.release, child.get()) {
-            (Some(held), _) if began.elapsed() >= held => RELEASED.store(true, Ordering::SeqCst),
-            // The tool blocks in this pause, so the read precedes the tool's next signal.
-            (None, Some(child)) if lines.borrow().len() == said => {
-                before.set(Some(process::held(child).expect("the child's state reads")));
-            }
-            _ => {}
+        release();
+        // The tool blocks in this pause, so the read precedes the tool's next signal.
+        if let (None, Some(child)) = (placed.release, child.get())
+            && lines.borrow().len() == said
+        {
+            before.set(Some(process::held(child).expect("the child's state reads")));
         }
         (Kernel::REAL.pause)(time)
     };
@@ -1818,7 +1949,8 @@ fn overtaken(placed: Placed) -> Overtaken {
     let code = supervised(&request, &kernel, &interrupt);
     let out = last_line.get().map(|last| last.duration_since(ahead.get()));
     assert!(cut.get().is_some(), "the launch was cut");
-    let child: u32 = child.get().expect("the child reported");
+    let child = child.get().or_else(|| report.get().and_then(reported));
+    let child: u32 = child.expect("the child reported");
     let pinned = member.get().expect("the member was pinned at the cut");
     // The test executable's fork handler requests SIGKILL as the child's parent-death signal.
     // Holding the start keeps the forking thread alive while `overtaken` polls the child's state.
@@ -1863,7 +1995,7 @@ fn kernel_takes_the_group_flag() -> bool {
     // SAFETY: The null `info` argument tells `pidfd_send_signal` to use kernel-generated signal
     // information.
     let sent = unsafe {
-        let words = [number, 0, 0, group, 0, 0];
+        let words = [number, libc::SIGKILL.into(), 0, group, 0, 0];
         crate::process_support::raw(libc::SYS_pidfd_send_signal, words)
     };
     let refused = io::Error::last_os_error();
@@ -1987,6 +2119,33 @@ fn the_grace_of_a_child_handed_back_behind_a_cut_counts_from_the_cut() {
 }
 
 #[test]
+fn the_grace_of_a_child_handed_back_behind_a_cut_at_the_bound_counts_from_ahead_of_its_line() {
+    if !alone(
+        "the_grace_of_a_child_handed_back_behind_a_cut_at_the_bound_counts_from_ahead_of_its_line",
+    ) {
+        return;
+    }
+    let left = overtaken(Placed {
+        trap: "''",
+        cause: Cause::Bound,
+        line: LINE_HOLD,
+        ..PLAIN
+    });
+    let said = "deadline: the start of sh passed its 2s; stopping it";
+    assert_eq!((left.code, &left.lines), (UNREAD, &vec![said.to_owned()]));
+    assert_eq!(signals(&left), [libc::SIGTERM, libc::SIGKILL]);
+    let late = late(&left.pauses_of_the_cut, super::GRACE);
+    let grace = super::GRACE;
+    assert!(
+        late <= 1,
+        "{late} pauses began {grace:?} behind the cut; {ONE_PAUSE}"
+    );
+    assert_eq!(left.stated, "signal 9\n");
+    assert_eq!(left.state, Held::Gone, "the child stays unreaped");
+    assert!(!left.member_runs, "a member of the group runs on");
+}
+
+#[test]
 fn a_launch_cut_by_a_failed_pause_stops_a_running_program_by_term_and_gives_an_unread_exit() {
     if !alone(
         "a_launch_cut_by_a_failed_pause_stops_a_running_program_by_term_and_gives_an_unread_exit",
@@ -2095,6 +2254,41 @@ fn a_launch_cut_by_a_signal_gives_the_signal_s_code_where_the_start_then_fails()
 }
 
 #[test]
+fn a_signal_recorded_behind_the_spent_launch_bound_leaves_the_cut_a_cut_at_the_bound() {
+    if !alone("a_signal_recorded_behind_the_spent_launch_bound_leaves_the_cut_a_cut_at_the_bound") {
+        return;
+    }
+    let interrupt = Interrupt::new();
+    let lines = RefCell::new(Vec::new());
+    let launch = Duration::from_millis(300);
+    let pause = |time: Duration| {
+        if interrupt.recorded().is_some() {
+            RELEASED.store(true, Ordering::SeqCst);
+        } else if RETURNED.load(Ordering::SeqCst) {
+            thread::sleep(launch);
+            interrupt.record(libc::SIGTERM);
+            return Ok(());
+        }
+        (Kernel::REAL.pause)(time)
+    };
+    let kernel = Kernel {
+        pause: &pause,
+        start: held_start,
+        say: &|line| lines.borrow_mut().push(line),
+        ..Kernel::REAL
+    };
+    let command = words(&["sh", "-c", "exit 0"]);
+    let request = Request {
+        launch,
+        ..requested(Duration::from_secs(600), "600", &command)
+    };
+    let code = supervised(&request, &kernel, &interrupt);
+    let said = "deadline: the start of sh passed its 300ms; stopping it";
+    assert_eq!((code, lines.into_inner()), (UNREAD, vec![said.to_owned()]));
+    assert_eq!(interrupt.recorded(), Some(libc::SIGTERM));
+}
+
+#[test]
 fn a_starter_thread_that_ends_with_no_answer_gives_the_code_of_an_unread_exit() {
     if !alone("a_starter_thread_that_ends_with_no_answer_gives_the_code_of_an_unread_exit") {
         return;
@@ -2138,35 +2332,125 @@ fn a_starter_thread_that_ends_with_no_answer_gives_the_code_of_an_unread_exit() 
     }
 }
 
-#[test]
-fn a_starter_thread_that_ends_behind_its_fork_leaves_the_command_to_the_tool_s_kill() {
-    if !alone("a_starter_thread_that_ends_behind_its_fork_leaves_the_command_to_the_tool_s_kill") {
-        return;
-    }
+struct Lost {
+    code: u8,
+    lines: Vec<String>,
+    state: Held,
+    member_runs: bool,
+}
+
+fn lost(cut: bool) -> Lost {
+    use crate::process_support::{Pinned, answering, continued, failure};
+    RELEASED.store(false, Ordering::SeqCst);
+    STARTED_BY_THE_LOST_THREAD.store(0, Ordering::SeqCst);
+    LOST_THREAD.store(0, Ordering::SeqCst);
+    let interrupt = Interrupt::new();
     let lines = RefCell::new(Vec::new());
+    let (membership, member) = (OnceCell::new(), OnceCell::<Pinned>::new());
+    let marked = Cell::new(false);
+    let _answers = cut.then(|| {
+        answering(libc::SYS_waitid, |_| {
+            if WAITID_REFUSED.load(Ordering::SeqCst) {
+                failure(libc::EBADF)
+            } else {
+                continued()
+            }
+        })
+    });
+    let prepare = |command: &mut Command| {
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let read = membered(command).expect("the pipe of the member's report opens");
+        membership.set(read).expect("the tool prepares one command");
+        WAITID_REFUSED.store(cut, Ordering::SeqCst);
+    };
+    let pause = |time: Duration| {
+        if member.get().is_none()
+            && let Some(id) = membership.get().and_then(reported)
+        {
+            let id = libc::pid_t::try_from(id).expect("a process id fits pid_t");
+            let token = std::env::var_os(ALONE).expect("premise: the case runs alone");
+            let pinned = Pinned::carrying(id, ALONE, &token);
+            let pinned = pinned.expect("premise: the reported ID names this case's member");
+            assert!(member.set(pinned).is_ok(), "premise: one member");
+            if cut {
+                interrupt.record(libc::SIGTERM);
+            } else {
+                RELEASED.store(true, Ordering::SeqCst);
+            }
+        }
+        (Kernel::REAL.pause)(time)
+    };
+    let mark = |pipe: &File| {
+        if cut && !marked.replace(true) {
+            WAITID_REFUSED.store(false, Ordering::SeqCst);
+            RELEASED.store(true, Ordering::SeqCst);
+            let thread = LOST_THREAD.load(Ordering::SeqCst);
+            assert_ne!(thread, 0, "premise: the starter stored its thread ID");
+            let task = format!("/proc/self/task/{thread}");
+            let began = Instant::now();
+            while Path::new(&task).exists() && began.elapsed() < HANG {
+                thread::sleep(Duration::from_millis(1));
+            }
+            let gone = !Path::new(&task).exists();
+            assert!(gone, "premise: the starter's thread ended");
+        }
+        (Kernel::REAL.mark)(pipe)
+    };
     let kernel = Kernel {
+        pause: &pause,
+        prepare: &prepare,
         start: lost_behind_its_fork,
+        mark: &mark,
         say: &|line| lines.borrow_mut().push(line),
         ..Kernel::REAL
     };
     let command = words(&["sleep", "600"]);
     let request = requested(Duration::from_secs(600), "600", &command);
-    let code = supervised(&request, &kernel, &Interrupt::new());
+    let code = supervised(&request, &kernel, &interrupt);
     let child = STARTED_BY_THE_LOST_THREAD.load(Ordering::SeqCst);
     assert_ne!(child, 0, "premise: the starter forked the command");
-    let pinned = crate::process_support::Pinned::unreaped(child);
+    let pinned = Pinned::unreaped(child);
+    let member = member.get().expect("premise: a pause pinned the member");
     let began = Instant::now();
-    while !pinned.ended() && began.elapsed() < DIES {
+    while !(pinned.ended() && member.ended()) && began.elapsed() < DIES {
         thread::sleep(Duration::from_millis(5));
     }
     let state = process::held(child).expect("the command's state reads");
-    let said = "deadline: the thread that starts sleep ended with no answer; sleep may run";
-    assert_eq!((code, lines.into_inner()), (UNREAD, vec![said.to_owned()]));
-    assert_eq!(state, Held::Ended(-libc::SIGKILL), "the forked command");
     let id = libc::pid_t::try_from(child).expect("a process id fits pid_t");
     // SAFETY: a null status pointer makes `waitpid` store nothing, and `id` names the command,
     // which the lost starter left unreaped.
-    unsafe { libc::waitpid(id, std::ptr::null_mut(), 0) };
+    unsafe { libc::waitpid(id, std::ptr::null_mut(), libc::WNOHANG) };
+    Lost {
+        code,
+        lines: lines.into_inner(),
+        state,
+        member_runs: !member.ended(),
+    }
+}
+
+#[test]
+fn a_starter_thread_that_ends_behind_its_fork_leaves_the_command_to_the_tool_s_kill() {
+    if !alone("a_starter_thread_that_ends_behind_its_fork_leaves_the_command_to_the_tool_s_kill") {
+        return;
+    }
+    let grouped = kernel_takes_the_group_flag();
+    for cut in [false, true] {
+        let left = lost(cut);
+        let said = "deadline: the thread that starts sleep ended with no answer; sleep may run";
+        assert_eq!(
+            (left.code, left.lines),
+            (UNREAD, vec![said.to_owned()]),
+            "cut: {cut}"
+        );
+        let ended = Held::Ended(-libc::SIGKILL);
+        assert_eq!(left.state, ended, "the forked command, cut: {cut}");
+        if grouped {
+            assert!(!left.member_runs, "a member runs on, cut: {cut}");
+        }
+    }
 }
 
 #[test]
@@ -2176,13 +2460,14 @@ fn a_child_forked_behind_the_cut_and_stalled_ahead_of_its_exec_gets_its_kill_ins
     ) {
         return;
     }
-    let ((code, sends, lines, took, _, reaped, ran, stated), _, _) = cut(Cutting {
+    let ((code, sends, lines, _, behind, reaped, ran, stated), after, _) = cut(Cutting {
         stop: Some(Stop::AtThePreparationAheadOfTheFork),
         ..CUT
     });
     assert_eq!((code, lines), (143, Vec::new()));
     assert_eq!(sends, [libc::SIGTERM, libc::SIGKILL]);
-    assert!(took < REAP, "{took:?}");
+    let took = behind + after;
+    assert!(took < REAP, "{took:?} from the cut to the return");
     assert_eq!(reaped, Some(true), "the child stays unreaped");
     assert!(!ran, "the command's program ran");
     assert_eq!(stated, "signal 9\n");
@@ -2227,6 +2512,10 @@ fn a_member_that_outlives_a_child_killed_ahead_of_its_exec_gets_the_group_s_kill
     );
     let pauses = seen.pauses_between_the_term_and_the_kill;
     assert_eq!(pauses, 0, "pauses between the group's TERM and its KILL");
+    let readings = seen.state_readings_between_the_term_and_the_kill;
+    assert_eq!(readings, 1, "state readings between the TERM and the KILL");
+    let passes = seen.passes_between_the_term_and_the_kill;
+    assert_eq!(passes, 0, "passes between the TERM and the KILL");
     assert_eq!(seen.member_runs, Some(false), "the member runs on");
     assert_eq!(reaped, Some(true), "the child stays unreaped");
     assert!(!ran, "the command's program ran");
@@ -2314,6 +2603,34 @@ fn a_pipe_with_an_end_that_lacks_a_flag_is_refused_and_both_its_ends_are_closed(
         held,
         "the descriptors behind the unread pipe"
     );
+    for failing in 0..4_usize {
+        let filtered = thread::spawn(move || {
+            let armed = Arc::new(AtomicBool::new(false));
+            let (arming, mut seen) = (Arc::clone(&armed), 0);
+            let _answers = crate::process_support::answering(libc::SYS_fcntl, move |_| {
+                if !arming.load(Ordering::SeqCst) {
+                    return crate::process_support::continued();
+                }
+                seen += 1;
+                if seen == failing + 1 {
+                    crate::process_support::failure(libc::EPERM)
+                } else {
+                    crate::process_support::continued()
+                }
+            });
+            let (read, write) = piped().expect("premise: a pipe ahead of the failing query");
+            let ends = [read.as_raw_fd(), write.as_raw_fd()];
+            drop((read, write));
+            armed.store(true, Ordering::SeqCst);
+            let unread = piped().map(drop);
+            armed.store(false, Ordering::SeqCst);
+            (unread, ends.map(open))
+        });
+        let (unread, left) = filtered.join().expect("the filtered thread returns");
+        let unread = unread.expect_err("a pipe with a flag query that fails");
+        assert_eq!(unread.raw_os_error(), Some(libc::EPERM), "query {failing}");
+        assert_eq!(left, [false; 2], "query {failing}: an end stays open");
+    }
 }
 
 struct Graced {
@@ -3051,6 +3368,36 @@ fn a_create_of_the_end_file_that_outlasts_its_bound_starts_no_command() {
 }
 
 #[test]
+fn a_create_of_the_end_file_whose_thread_ends_with_no_answer_starts_no_command() {
+    let scratch = Scratch::new("lane-supervise");
+    let end = scratch.0.join("end");
+    let (lines, prepared) = (RefCell::new(Vec::new()), Cell::new(false));
+    let kernel = Kernel {
+        prepare: &|_| prepared.set(true),
+        create: |_| panic!("the case ends the creating thread ahead of its answer"),
+        say: &|line| lines.borrow_mut().push(line),
+        ..Kernel::REAL
+    };
+    let command = words(&["sh", "-c", "exit 0"]);
+    let request = Request {
+        end: Some(&end),
+        stated: BOUND,
+        ..requested(Duration::from_secs(30), "30", &command)
+    };
+    let began = Instant::now();
+    let code = supervised(&request, &kernel, &Interrupt::new());
+    let took = began.elapsed();
+    let said = format!(
+        "deadline: the end file {} of sh was not created: the thread that makes the call ended \
+         with no answer; sh is not started",
+        end.display()
+    );
+    assert_eq!((code, lines.into_inner()), (UNREAD, vec![said]));
+    assert!(took < BOUND, "{took:?}: the wait ran to its bound");
+    assert!(!prepared.get(), "the run prepared a launch");
+}
+
+#[test]
 fn an_end_file_holds_one_line_of_the_exit_code_or_of_the_signal() {
     let scratch = Scratch::new("lane-supervise");
     let rows = [
@@ -3107,9 +3454,15 @@ fn descriptors() -> usize {
 
 #[test]
 fn a_reported_id_of_a_process_that_is_no_child_is_refused_at_the_first_open_and_each_retry() {
+    if !alone(
+        "a_reported_id_of_a_process_that_is_no_child_is_refused_at_the_first_open_and_each_retry",
+    ) {
+        return;
+    }
     let parent = std::os::unix::process::parent_id();
     let report = report_of(parent);
     let mut kept = None;
+    let held = descriptors();
     for call in 0..3 {
         let descriptor = pinned(&report, &mut kept);
         assert!(
@@ -3117,7 +3470,43 @@ fn a_reported_id_of_a_process_that_is_no_child_is_refused_at_the_first_open_and_
             "call {call}: the parent {parent} is pinned"
         );
         assert_eq!(kept, Some(parent), "call {call}: the kept ID");
+        assert_eq!(descriptors(), held, "call {call}: the open descriptors");
     }
+}
+
+#[test]
+fn a_pidfd_open_result_past_the_range_of_a_descriptor_gives_no_pin() {
+    if !alone("a_pidfd_open_result_past_the_range_of_a_descriptor_gives_no_pin") {
+        return;
+    }
+    let mut child = leader("sleep", &["600"]);
+    let report = report_of(child.id());
+    let wide = i64::from(libc::c_int::MAX) + 1;
+    let answers = crate::process_support::answering(libc::SYS_pidfd_open, move |_| {
+        libc::seccomp_notif_resp {
+            id: 0,
+            val: wide,
+            error: 0,
+            flags: 0,
+        }
+    });
+    let mut kept = None;
+    for call in 0..2 {
+        let descriptor = pinned(&report, &mut kept);
+        let answered = answers.recv_timeout(HANG);
+        assert_eq!(
+            answered,
+            Ok(()),
+            "call {call}: premise: the listener answered"
+        );
+        assert!(
+            descriptor.is_none(),
+            "call {call}: the result {wide} is pinned"
+        );
+        assert_eq!(kept, Some(child.id()), "call {call}: the kept ID");
+    }
+    child.kill().expect("the child gets its KILL");
+    child.wait().expect("the child is reaped");
 }
 
 #[test]

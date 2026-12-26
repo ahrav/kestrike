@@ -303,7 +303,7 @@ fn mark_due() -> Marking {
         if let Some(made) = made {
             cell.fixture.world.volume(made, warning());
         }
-        let settled = kept.is_some_and(|first| cell.now_us >= first + SETTLE_US);
+        let settled = kept.is_some_and(|first| cell.now_us >= first + TICK_US + SETTLE_US);
         if let Some(spare) = made.filter(|_| settled) {
             assert_eq!(cell.shard(1).spare, None);
             assert!(cell.volume(1).live(owner).is_none(), "the owner's End");
@@ -438,6 +438,32 @@ fn a_hold_over_a_loss_fence_past_its_bound_with_no_detach_gives_the_owner_s_end_
     assert!(cell.volume(1).live(owner).is_none());
 }
 
+fn peer_mark_in_flight(cell: &Cell, (owner, standby): (Host, Host)) {
+    use crate::failover::reconcile::{Listing, ReconcileError, Settle, StandbyGate};
+    use crate::storage::store::StoreError;
+    use crate::storage::store::sim::Arm;
+    let gate = StandbyGate::qualified();
+    let target = crate::failover::retire::Target::of(&cell.shard(1));
+    let peers = cell.fixture.directory().peers();
+    let mut other = peer(cell);
+    let witness = other.deposition(&gate, shard(1), target, standby, owner, &peers);
+    let rows = cell.listed(1);
+    let listings = [1, 2].map(|at| Listing {
+        at,
+        instances: &rows,
+    });
+    let timing = Settle {
+        requested: 0,
+        settle: 1,
+    };
+    for arm in [Arm::Pass, Arm::Pass, Arm::Hold] {
+        cell.store().schedule(arm);
+    }
+    let newest = || Ok(rows.clone());
+    let sent = other.mark_deposed(&gate, &witness.unwrap(), &peers, &listings, timing, newest);
+    assert_eq!(sent, Err(ReconcileError::Store(StoreError::Unknown)));
+}
+
 #[test]
 fn a_mark_parked_ahead_of_the_naming_that_lands_behind_the_loss_barrier_stops_the_first_detach() {
     let receipt_key = Key::Replacement(shard(1));
@@ -448,10 +474,7 @@ fn a_mark_parked_ahead_of_the_naming_that_lands_behind_the_loss_barrier_stops_th
             spare,
         } = mark_due();
         let standby = lost.standby.unwrap();
-        let survey = nominated_survey(&mut cell, standby);
-        super::park(&cell, Key::Volume(lost.active));
-        cell.actuate(&survey);
-        cell.after_actuate();
+        peer_mark_in_flight(&cell, (lost.owner, standby));
         assert_eq!(cell.store().0.borrow().parked().len(), 1, "the mark");
         name_spare(&mut cell, spare, lost.owner);
         for _ in 0..8 {

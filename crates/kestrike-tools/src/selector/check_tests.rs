@@ -1349,7 +1349,23 @@ const KEPT: &str = "storage::gate::tests::a_case_no_record_names";
 fn a_name_that_reaches_a_test_of_storage_in_another_target_than_its_own_is_a_problem() {
     const INVENTORY: &str = "scripts/test-inventory.json";
     type Change = fn(&mut Value);
-    let rows: [(&str, Change, String); 7] = [
+    let rows: [(&str, Change, String); 9] = [
+        (
+            INVENTORY,
+            |inventory| {
+                let path = ["ordinary", "kestrike", "required", "kestrike", "tests"];
+                push_name(inventory, &path, "storage::gate::tests");
+            },
+            "the library's tests in scripts/test-inventory.json name storage::gate::tests, which storage_unit builds".to_owned(),
+        ),
+        (
+            INVENTORY,
+            |inventory| {
+                let path = ["asan", "required", "kestrike", "tests"];
+                push_name(inventory, &path, "storage::gate::tests");
+            },
+            "the library's asan tests in scripts/test-inventory.json name storage::gate::tests, which storage_unit builds".to_owned(),
+        ),
         (
             INVENTORY,
             |inventory| push_name(inventory, &["asan", "required", "kestrike", "tests"], MOVED),
@@ -2020,13 +2036,20 @@ fn a_linked_directory_is_no_failover_module() {
     let own = "macro_rules! unit_test { () => {}; }\n";
     fs::write(directory.join("mod.rs"), own).expect("written");
     fs::write(directory.join("sub/own.rs"), own).expect("written");
-    let files = || -> Vec<String> {
-        let own = super::own_unit_tests(&directory, |_| Ok(true)).expect("the walk reads");
-        own.into_iter().map(|(file, _)| file).collect()
+    let files = || -> (Vec<String>, Vec<(String, &'static str)>) {
+        let census = super::own_unit_tests(&directory, |_| Ok(true)).expect("the walk reads");
+        let own = census.own.into_iter().map(|(file, _)| file).collect();
+        (own, census.unread)
     };
-    assert_eq!(files(), ["sub/own.rs"]);
+    assert_eq!(files(), (vec!["sub/own.rs".to_owned()], Vec::new()));
     symlink(directory.join("sub"), directory.join("alias")).expect("the link is made");
-    assert_eq!(files(), ["sub/own.rs"]);
+    assert_eq!(
+        files(),
+        (
+            vec!["sub/own.rs".to_owned()],
+            vec![("alias".to_owned(), super::LINKED)]
+        )
+    );
 }
 
 /// `with_plants` replaces the scratch top's link to the plant store with a directory of copies of each
@@ -2779,8 +2802,8 @@ fn a_failover_keeper_below_a_link_the_check_refuses_is_a_problem() {
         ),
         (
             "reconcile_tests.rs",
-            "#[path = \"creation_replay_tests.rs\"]\n".to_owned(),
-            "#![cfg(any())]\n#[path = \"creation_replay_tests.rs\"]\n".to_owned(),
+            "use core::num::{NonZeroU16, NonZeroU32};\n".to_owned(),
+            "#![cfg(any())]\nuse core::num::{NonZeroU16, NonZeroU32};\n".to_owned(),
             below_reconcile(&|name| {
                 format!("reconcile_tests.rs declares the keeper {name}{UNREAD}")
             }),
@@ -2947,17 +2970,19 @@ fn a_failover_keeper_s_path_line_is_read_in_the_forms_that_mount_its_file() {
     fs::create_dir_all(elsewhere.join("inner")).expect("the directory is made");
     fs::write(elsewhere.join(CREATION), "").expect("the file is written");
     symlink(elsewhere.join("inner"), failover.join("linked")).expect("the link is made");
-    assert_eq!(rule(&scratch, super::failover_unit_cited), [""; 0]);
+    let linked = format!("crates/kestrike/src/failover/linked{}", super::LINKED);
+    assert_eq!(
+        rule(&scratch, super::failover_unit_cited),
+        std::slice::from_ref(&linked)
+    );
     let (mut found, mut expected) = (Vec::new(), Vec::new());
     for (to, links) in rows {
         found.push((
             to.clone(),
             failover_edit(&scratch, &failover, "reconcile_tests.rs", &line, &to),
         ));
-        let problems: Vec<String> = links
-            .iter()
-            .map(|(keeper, link)| unmounted(keeper, link))
-            .collect();
+        let keepers = links.iter().map(|(keeper, link)| unmounted(keeper, link));
+        let problems: Vec<String> = [linked.clone()].into_iter().chain(keepers).collect();
         expected.push((to, problems));
     }
     assert_eq!(found, expected);
@@ -3772,6 +3797,35 @@ fn a_keeper_file_mounted_through_path_that_does_not_read_is_the_fault_of_each_ru
         }
     }
     assert!(found.iter().all(|(_, refused, _)| *refused), "{found:#?}");
+}
+
+#[test]
+fn a_holder_whose_conditional_paths_give_more_scopes_than_the_walk_s_bound_is_the_rule_s_fault() {
+    let nested = |depth: usize| {
+        let open = "#[cfg_attr(loom, path = \"moved\")]\nmod inner {\n".repeat(depth);
+        format!("{open}{}", "}\n".repeat(depth))
+    };
+    let mut found = Vec::new();
+    for depth in [11, 12] {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        append_to(&net.join("mod.rs"), "#[cfg(test)]\nmod holder;\n");
+        let holder = net.join("holder.rs");
+        fs::write(&holder, nested(depth)).expect("the file is written");
+        let keeper = format!("#[cfg(test)]\n{KEEPER}");
+        fs::write(net.join("stale_tests.rs"), keeper).expect("the file is written");
+        let fault = super::net_unit_cited(&scratch.loaded())
+            .err()
+            .map(|error| shown(&[super::problem_of(&error)]).join(""));
+        let expected = (depth == 12).then(|| {
+            format!(
+                "unexpected {}: the path attributes of its inline modules give more than 4096 scopes to walk",
+                holder.display()
+            )
+        });
+        found.push((depth, fault == expected, fault));
+    }
+    assert!(found.iter().all(|(_, held, _)| *held), "{found:#?}");
 }
 
 #[test]
@@ -5107,6 +5161,15 @@ fn each_file_counted_for_the_loom_build_is_a_keeper() {
 }
 
 #[test]
+fn the_ordinary_forms_the_loom_build_leaves_out_are_the_ones_that_name_not_loom() {
+    let named: Vec<&str> = super::ORDINARY_LINES
+        .into_iter()
+        .filter(|line| line.contains("not(loom)"))
+        .collect();
+    assert_eq!(named, super::ORDINARY_ALONE_LINES);
+}
+
+#[test]
 fn a_module_witness_of_the_library_above_a_keeper_is_the_library_s() {
     const MODULES: [&str; 5] = ["ordinary", "kestrike", "required", "kestrike", "modules"];
     for witness in ["storage::device", "storage::gate", "storage::gate::tests"] {
@@ -5772,6 +5835,220 @@ fn a_keeper_another_mount_than_its_chain_loads_is_a_problem_and_keeps_no_test() 
 }
 
 #[test]
+fn an_inner_path_at_the_top_of_a_module_file_is_a_path_the_check_does_not_resolve() {
+    let rows = [
+        (
+            "client/holder.rs",
+            "#![path = \"moved\"]\nmod kept;\n",
+            "client/kept.rs",
+        ),
+        (
+            "client/holder.rs",
+            "#![cfg_attr(loom, path = \"deep/moved.rs\")]\nmod kept;\n",
+            "client/deep/kept.rs",
+        ),
+        (
+            "client/holder/mod.rs",
+            "#![path = \"moved\"]\nmod kept;\n",
+            "client/kept.rs",
+        ),
+        (
+            "client/holder/mod.rs",
+            "#![path = \"../outside/moved.rs\"]\nmod kept;\n",
+            "client/outside/kept.rs",
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (holder, text, keeper) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        append_to(&net.join("client.rs"), "#[cfg(test)]\nmod holder;\n");
+        let path = net.join(holder);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("the directory is made");
+        fs::write(&path, text).expect("the file is written");
+        let (missing, plant) = stale_keeper(&scratch, &net, keeper, "c-inner");
+        found.push((holder, text, net_rules(&scratch.loaded())));
+        let problem = format!(
+            "crates/kestrike/src/net/{holder} holds a #[path] attribute this check cannot resolve, so it reads no mount of the keeper kept"
+        );
+        expected.push((holder, text, ([vec![problem], missing].concat(), plant)));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn the_readers_of_one_reading_stay_at_or_under_their_ceiling() {
+    assert_eq!(
+        [(32, 2000), (16, 2000), (4, 2000), (64, 3), (32, 0)]
+            .map(|(processors, files)| super::readers(processors, files)),
+        [16, 16, 4, 3, 0]
+    );
+}
+
+#[test]
+fn a_wide_scope_below_conditional_paths_is_the_rule_s_fault_at_the_walk_s_second_bound() {
+    let nested = |depth: usize, wide: usize| {
+        let open = "#[cfg_attr(loom, path = \"moved\")]\nmod inner {\n".repeat(depth);
+        let lines: String = (0..wide).map(|at| format!("mod leaf{at};\n")).collect();
+        format!("{open}{lines}{}", "}\n".repeat(depth))
+    };
+    let mut found = Vec::new();
+    for wide in [50, 63] {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        append_to(&net.join("mod.rs"), "#[cfg(test)]\nmod holder;\n");
+        let holder = net.join("holder.rs");
+        fs::write(&holder, nested(10, wide)).expect("the file is written");
+        let keeper = format!("#[cfg(test)]\n{KEEPER}");
+        fs::write(net.join("stale_tests.rs"), keeper).expect("the file is written");
+        let fault = super::net_unit_cited(&scratch.loaded())
+            .err()
+            .map(|error| shown(&[super::problem_of(&error)]).join(""));
+        let expected = (wide == 63).then(|| {
+            format!(
+                "unexpected {}: the scopes of its inline modules give more than 65536 mod items and paths to walk",
+                holder.display()
+            )
+        });
+        found.push((wide, fault == expected, fault));
+    }
+    assert!(found.iter().all(|(_, held, _)| *held), "{found:#?}");
+}
+
+#[test]
+fn a_long_name_below_conditional_paths_is_the_rule_s_fault_at_the_walk_s_byte_bound() {
+    let nested = |depth: usize, leaf: &str| {
+        let open = "#[cfg_attr(loom, path = \"moved\")]\nmod inner {\n".repeat(depth);
+        format!("{open}mod {leaf};\n{}", "}\n".repeat(depth))
+    };
+    let mut found = Vec::new();
+    for long in [200, 16_000] {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        append_to(&net.join("mod.rs"), "#[cfg(test)]\nmod holder;\n");
+        let holder = net.join("holder.rs");
+        fs::write(&holder, nested(10, &"a".repeat(long))).expect("the file is written");
+        let keeper = format!("#[cfg(test)]\n{KEEPER}");
+        fs::write(net.join("stale_tests.rs"), keeper).expect("the file is written");
+        let fault = super::net_unit_cited(&scratch.loaded())
+            .err()
+            .map(|error| shown(&[super::problem_of(&error)]).join(""));
+        let expected = (long == 16_000).then(|| {
+            format!(
+                "unexpected {}: the walk of its tree builds more than 67108864 bytes of module paths",
+                holder.display()
+            )
+        });
+        found.push((long, fault == expected, fault));
+    }
+    assert!(found.iter().all(|(_, held, _)| *held), "{found:#?}");
+}
+
+#[test]
+fn a_file_under_another_suffix_longer_than_the_read_s_bound_is_the_rule_s_fault() {
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    let sized = |name: &str, bytes: u64| {
+        let path = net.join(name);
+        let file = fs::File::create(&path).expect("the file is made");
+        file.set_len(bytes).expect("the length is set");
+        path
+    };
+    sized("bound.inc", 268_435_456);
+    assert_eq!(net_rules(&scratch.loaded()), (Vec::new(), Vec::new()));
+    let over = sized("over.inc", 268_435_457);
+    let fault = super::net_unit_cited(&scratch.loaded())
+        .err()
+        .map(|error| shown(&[super::problem_of(&error)]).join(""));
+    let expected = format!("unexpected {}: over 268435456 bytes", over.display());
+    assert_eq!(fault, Some(expected));
+}
+
+#[test]
+fn an_entry_under_another_suffix_that_is_gone_at_its_open_holds_no_definition() {
+    let scratch = Top::new();
+    let gone = with_net(&scratch).join("gone.inc");
+    fs::write(&gone, KEEPER).expect("the file is written");
+    assert!(matches!(super::marked(&gone), Ok(true)));
+    fs::remove_file(&gone).expect("the file is removed");
+    assert!(matches!(super::marked(&gone), Ok(false)));
+}
+
+#[test]
+fn a_keeper_outside_the_four_trees_is_a_problem_by_name() {
+    let scratch = Top::new();
+    assert_eq!(rule(&scratch, super::outside_keepers), [""; 0]);
+    let net = with_net(&scratch);
+    let elsewhere = net
+        .parent()
+        .expect("the source directory")
+        .join("elsewhere");
+    fs::create_dir(&elsewhere).expect("the directory is made");
+    let keeper = format!("#[cfg(test)]\n{KEEPER}#[test]\nfn a_case() {{}}\n");
+    fs::write(elsewhere.join("kept.rs"), keeper).expect("the file is written");
+    fs::write(elsewhere.join("plain.rs"), "fn a() {}\n").expect("the file is written");
+    append_to(
+        &net.join("fetch.rs"),
+        "#[cfg(test)]\n#[path = \"../elsewhere/kept.rs\"]\nmod kept;\n",
+    );
+    assert_eq!(net_rules(&scratch.loaded()), (Vec::new(), Vec::new()));
+    assert_eq!(
+        rule(&scratch, super::outside_keepers),
+        [format!(
+            "crates/kestrike/src/elsewhere/kept.rs{}",
+            super::OUTSIDE
+        )]
+    );
+}
+
+#[test]
+fn a_file_under_another_suffix_that_names_a_unit_test_and_a_link_below_a_tree_are_problems_by_name()
+{
+    let keeper = format!("#[cfg(test)]\n{KEEPER}#[test]\nfn a_case() {{}}\n");
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    append_to(
+        &net.join("fetch.rs"),
+        "#[cfg(test)]\n#[path = \"kept.inc\"]\nmod kept;\n",
+    );
+    fs::write(net.join("kept.inc"), &keeper).expect("the file is written");
+    fs::write(net.join("notes.inc"), "A unit_test! is a macro.\n").expect("the file is written");
+    fs::write(net.join("bytes.inc"), b"macro_rules! unit_test \xff").expect("the file is written");
+    let other = format!("crates/kestrike/src/net/kept.inc{}", super::OTHER_NAME);
+    assert_eq!(net_rules(&scratch.loaded()), (vec![other], Vec::new()));
+
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    let elsewhere = scratch.scratch.0.join("elsewhere");
+    fs::create_dir(&elsewhere).expect("the directory is made");
+    fs::write(elsewhere.join("mod.rs"), "mod kept;\n").expect("the file is written");
+    fs::write(elsewhere.join("kept.rs"), &keeper).expect("the file is written");
+    fs::create_dir(net.join("client")).expect("the directory is made");
+    symlink(&elsewhere, net.join("client/linked")).expect("the link is made");
+    append_to(&net.join("client.rs"), "#[cfg(test)]\nmod linked;\n");
+    let linked = format!("crates/kestrike/src/net/client/linked{}", super::LINKED);
+    assert_eq!(net_rules(&scratch.loaded()), (vec![linked], Vec::new()));
+
+    let scratch = Top::new();
+    let storage = with_storage(&scratch);
+    fs::write(storage.join("kept.inc"), &keeper).expect("the file is written");
+    symlink(&elsewhere, storage.join("linked")).expect("the link is made");
+    let cell = storage.join(CELL_TREES).join("cell/linked");
+    symlink(&elsewhere, cell).expect("the link is made");
+    let shown = |file: &str, words: &str| format!("crates/kestrike/src/storage/{file}{words}");
+    assert_eq!(
+        rule(&scratch, super::storage_unit_cited),
+        [
+            shown("kept.inc", super::OTHER_NAME),
+            shown("linked", super::LINKED)
+        ]
+    );
+    let below = shown(&format!("{CELL_TREES}/cell/linked"), super::LINKED);
+    let found = rule(&scratch, super::cell_unit_cited);
+    assert!(found.contains(&below), "{found:?}");
+}
+
+#[test]
 fn a_keeper_below_a_module_a_path_moves_or_a_file_that_does_not_exist_is_unreached() {
     let rows = [
         ("fetch.rs", "", "fetch/close_tests/stale.rs"),
@@ -5883,8 +6160,13 @@ fn an_item_macro_call_outside_the_list_beside_or_above_an_unreached_keeper_is_a_
     assert_eq!(found, expected);
 }
 
+fn cited_alone(source: &Path, name: &str) -> Result<bool, crate::selector::Error> {
+    Ok(super::exempt(source)?.contains(&name))
+}
+
 fn defines(path: &Path, name: &str) -> bool {
     let text = super::read(path).expect("the source reads");
+    assert!(text.len() <= super::CITED_BYTES, "{}", path.display());
     let tokens = super::tokens_of(path, &text).expect("the source tokenizes");
     let all = tokens.entries();
     (0..all.len()).any(|at| {
@@ -5897,9 +6179,10 @@ fn defines(path: &Path, name: &str) -> bool {
 #[test]
 fn each_listed_item_macro_of_the_cache_crate_is_defined_with_no_mod_token() {
     let source = top().join(super::SOURCE);
+    let exempt = super::exempt(&source).expect("the sources read");
     let (mut found, mut expected) = (Vec::new(), Vec::new());
     for (name, cited) in super::ITEM_MACROS {
-        let alone = super::cited_alone(&source, name).expect("the sources read");
+        let alone = exempt.contains(&name);
         let defining: Vec<&str> = cited
             .iter()
             .copied()
@@ -5938,7 +6221,7 @@ fn a_listed_item_macro_keeps_its_exemption_by_the_tokens_of_each_source_file() {
         Option<&'static str>,
         bool,
     );
-    let rows: [Row; 25] = [
+    let rows: [Row; 56] = [
         (
             "a definition with no mod in a cited file",
             &[(CITED, QUIET)],
@@ -5948,6 +6231,18 @@ fn a_listed_item_macro_keeps_its_exemption_by_the_tokens_of_each_source_file() {
         (
             "a definition with a mod in a cited file",
             &[(CITED, b"macro_rules! labels { () => { mod stale; }; }\n")],
+            None,
+            false,
+        ),
+        (
+            "a definition with a parenthesis for its body in a cited file",
+            &[(CITED, b"macro_rules! labels ( () => {}; );\n")],
+            None,
+            true,
+        ),
+        (
+            "a definition with a bracket for its body and a mod in it",
+            &[(CITED, b"macro_rules! labels [ () => { mod stale; }; ];\n")],
             None,
             false,
         ),
@@ -6114,6 +6409,252 @@ fn a_listed_item_macro_keeps_its_exemption_by_the_tokens_of_each_source_file() {
             "a link at a name that does not end in .rs",
             &[PLAIN],
             Some("sim/linked"),
+            false,
+        ),
+        (
+            "a path attribute that names a file under another suffix",
+            &[(
+                "sim/holder.rs",
+                b"#[path = \"held.inc\"]\nmod held;\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a conditional path attribute that names a file under another suffix",
+            &[(
+                "sim/holder.rs",
+                b"/// A holder.\n#[cfg_attr(test, path = \"held.inc\")]\n#[cfg(test)]\npub(crate) mod held;\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a path attribute that names the directory of an inline module",
+            &[(
+                "sim/holder.rs",
+                b"#[path = \"moved\"]\nmod held {\n    #![path = \"deeper\"]\n}\n",
+            )],
+            None,
+            true,
+        ),
+        (
+            "a path attribute that leaves the source directory",
+            &[(
+                "sim/holder.rs",
+                b"#[path = \"../../held.rs\"]\nmod held;\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a path attribute on an item that is no module",
+            &[(
+                "sim/holder.rs",
+                b"#[path = \"held.rs\"]\nmounts! {}\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a path attribute that names a file under the suffix .rs",
+            &[(
+                "sim/holder.rs",
+                b"#[path = \"held.rs\"]\nmod held;\nfn include() {}\n",
+            )],
+            None,
+            true,
+        ),
+        (
+            "an include of a file under another suffix",
+            &[("sim/holder.rs", b"include!(\"held.inc\");\n")],
+            None,
+            false,
+        ),
+        (
+            "an include of a file under the suffix .rs below the source directory",
+            &[("sim/holder.rs", b"::core::include!(\"../held.rs\");\n")],
+            None,
+            true,
+        ),
+        (
+            "an include of a file above the source directory",
+            &[("sim/holder.rs", b"include!(\"../../held.rs\");\n")],
+            None,
+            false,
+        ),
+        (
+            "an include whose argument is no plain string",
+            &[(
+                "sim/holder.rs",
+                b"include!(concat!(\"held\", \".rs\"));\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a whole definition of another name as the arguments of a macro that renames it",
+            &[(
+                "sim/rename.rs",
+                b"macro_rules! rename { ($m:ident $b:tt $n:ident $body:tt) => { $m $b labels $body }; }\nrename!(macro_rules! other { () => { mod stale; }; });\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a definition of another name as the arguments of a call inside a macro's body",
+            &[(
+                "sim/rename.rs",
+                b"macro_rules! twice { () => { rename!(macro_rules! other { () => {}; }); }; }\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a cited definition whose body calls a macro of the crate",
+            &[(
+                CITED,
+                b"macro_rules! labels { () => { helper! {} }; }\nmacro_rules! helper { () => { mod stale; }; }\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a cited definition whose body calls include",
+            &[(
+                CITED,
+                b"macro_rules! labels { () => { include!(\"stale.rs\"); }; }\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a cited definition whose body calls a macro a metavariable names",
+            &[(
+                CITED,
+                b"macro_rules! labels { ($m:ident) => { $m! {} }; }\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a cited definition whose body calls a listed name behind a path",
+            &[(
+                CITED,
+                b"macro_rules! labels { () => { const A: &str = $crate::stringify!(a); }; }\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a cited definition whose body calls assert through a metavariable of that name",
+            &[(
+                CITED,
+                b"macro_rules! labels { ($assert:ident) => { $assert! {} }; }\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a cited definition whose body calls stringify through a metavariable of that name",
+            &[(
+                CITED,
+                b"macro_rules! labels { ($stringify:ident) => { const A: &str = $stringify! {}; }; }\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a cited definition whose body gives a call its group through a metavariable",
+            &[(
+                CITED,
+                b"macro_rules! labels { ($body:tt) => { helper! $body }; }\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a cited definition whose body gives assert its group through a metavariable",
+            &[(
+                CITED,
+                b"macro_rules! labels { ($body:tt) => { const _: () = assert! $body; }; }\n",
+            )],
+            None,
+            true,
+        ),
+        (
+            "a rename of include",
+            &[(
+                "sim/holder.rs",
+                b"use core::include as pull;\npull!(\"held.inc\");\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a rename of include in a group of imports",
+            &[("sim/holder.rs", b"use core::{include as pull};\n")],
+            None,
+            false,
+        ),
+        (
+            "a directory path with a parent step above a file path",
+            &[(
+                "sim/holder.rs",
+                b"#[path = \"..\"]\nmod up {\n    #[path = \"../held.rs\"]\n    mod held;\n}\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "an inner path at the top level of a module file",
+            &[(
+                "sim/deep/mod.rs",
+                b"#![path = \"m.rs\"]\n#[path = \"../../held.rs\"]\nmod held;\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a cited definition whose body negates a group",
+            &[(
+                CITED,
+                b"macro_rules! labels { () => { const A: bool = !(true); }; }\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a cited definition whose body calls assert and stringify",
+            &[(
+                CITED,
+                b"macro_rules! labels { ($a:ident) => { const A: &str = stringify!($a); const _: () = assert!(A.len() != 0); }; }\n",
+            )],
+            None,
+            true,
+        ),
+        (
+            "a definition of a name the body of a cited definition may call",
+            &[(
+                "sim/shadow.rs",
+                b"macro_rules! stringify { () => { mod stale; }; }\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a rename to a name the body of a cited definition may call",
+            &[("sim/shadow.rs", b"use crate::mounts as assert;\n")],
+            None,
+            false,
+        ),
+        (
+            "a definition of another name whose body calls a macro of the crate",
+            &[(
+                "sim/other.rs",
+                b"macro_rules! other { () => { helper! {} }; }\n",
+            )],
+            None,
             true,
         ),
     ];
@@ -6166,7 +6707,7 @@ fn a_listed_item_macro_keeps_its_exemption_by_the_tokens_of_each_source_file() {
         if let Some(link) = link {
             symlink("plain.rs", scratch.0.join(link)).expect("the link is made");
         }
-        let read = super::cited_alone(&scratch.0, name).expect("the sources read");
+        let read = cited_alone(&scratch.0, name).expect("the sources read");
         found.push((form, name, read));
         expected.push((form, name, alone));
     }
@@ -6178,7 +6719,7 @@ fn a_source_file_longer_than_the_bound_ends_a_listed_item_macro_s_exemption() {
     let scratch = Scratch::new("selector-check");
     let read = |bytes: usize| {
         put(&scratch.0, "sim/long.rs", " ".repeat(bytes).as_bytes());
-        super::cited_alone(&scratch.0, "labels").expect("the sources read")
+        cited_alone(&scratch.0, "labels").expect("the sources read")
     };
     assert_eq!((read(8_388_608), read(8_388_609)), (true, false));
 }
@@ -6193,8 +6734,7 @@ fn a_source_entry_that_does_not_read_is_the_fault_of_a_listed_item_macro_s_readi
     put(&unread, "sim/latin.rs", b"fn caf\xe9() {}\n");
     put(&closed, "sim/plain.rs", b"fn a() {}\n");
     let read = |source: &Path| {
-        super::cited_alone(source, "labels")
-            .map_err(|error| shown(&[super::problem_of(&error)]).join(""))
+        cited_alone(source, "labels").map_err(|error| shown(&[super::problem_of(&error)]).join(""))
     };
     let sim = closed.join("sim");
     fs::set_permissions(&sim, fs::Permissions::from_mode(0o000)).expect("the mode is set");
@@ -6250,7 +6790,7 @@ fn a_file_named_rs_is_a_source_file_of_each_reader_that_lists_them() {
     let text = format!("{KEEPER}fn a_name_of_this_file_alone() {{}}\n");
     put(&source, ".rs", text.as_bytes());
     let census = super::own_unit_tests(&source, |_| Ok(true)).expect("the census reads");
-    let keepers: Vec<&str> = census.iter().map(|(file, _)| file.as_str()).collect();
+    let keepers: Vec<&str> = census.own.iter().map(|(file, _)| file.as_str()).collect();
     let names = super::names_of(&scratch.0, "kestrike").expect("the names read");
     assert_eq!(
         (
@@ -6443,11 +6983,19 @@ fn a_storage_keeper_is_read_through_every_link_of_its_chain() {
         ("statistics_model", "spdk"),
     ];
     let below_volume = ["helpers_model", "lifecycle_tests", "warm_model"];
+    const VOLUME: &str =
+        "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]\nmod volume;\n";
+    const FOR_ORDINARY: &str =
+        " for the ordinary build, and the Loom build alone compiles its tests";
+    let under_volume = |keeper: &str, words: &str| {
+        let words = format!("mod.rs declares the keeper volume{words}");
+        unmounted_in("storage", storage_file(keeper), &words)
+    };
     let refused = |parent: &str, keeper: &str, link: &str| {
         let words = format!("{parent} declares the keeper {link}{UNREAD}");
         unmounted_in("storage", storage_file(keeper), &words)
     };
-    let rows: [(&str, &str, String, Vec<String>); 6] = [
+    let rows: [(&str, &str, String, Vec<String>); 8] = [
         (
             "device/mod.rs",
             "",
@@ -6465,6 +7013,21 @@ fn a_storage_keeper_is_read_through_every_link_of_its_chain() {
                 .iter()
                 .map(|keeper| refused("mod.rs", keeper, "volume"))
                 .collect(),
+        ),
+        (
+            "mod.rs",
+            VOLUME,
+            "#[cfg(all(test, not(loom), target_os = \"linux\", target_pointer_width = \"64\"))]\nmod volume;\n".to_owned(),
+            vec![
+                under_volume("helpers_model", FOR_ORDINARY),
+                under_volume("warm_model", FOR_ORDINARY),
+            ],
+        ),
+        (
+            "mod.rs",
+            VOLUME,
+            "#[cfg(all(test, loom))]\nmod volume;\n".to_owned(),
+            vec![under_volume("lifecycle_tests", LOOM_ALONE_LINE)],
         ),
         (
             "device/spdk/mod.rs",
@@ -6630,6 +7193,53 @@ fn a_keeper_in_a_module_named_by_a_reserved_word_is_read_by_its_bare_name() {
     );
 }
 
+fn routed_keeper(loaded: &Loaded, file: &'static str, prefix: &'static str) -> Vec<String> {
+    let library: Vec<(&str, &str)> = super::FAILOVER_LIBRARY
+        .into_iter()
+        .chain([(file, prefix)])
+        .collect();
+    let split = super::Split {
+        library: library.leak(),
+        ..super::FAILOVER
+    };
+    let mut named = super::library_named(loaded);
+    named.insert(Text::from(format!("{prefix}a_case")));
+    let placed = super::Placed {
+        named,
+        loom: super::loom_named(loaded),
+        ..Default::default()
+    };
+    let routing = split
+        .routing(loaded, &placed)
+        .expect("the sources read")
+        .expect("the root holds its unit_test!");
+    shown(&routing.problems)
+}
+
+#[test]
+fn a_library_prefix_in_another_spelling_than_libtest_lists_is_a_problem() {
+    const FILE: &str = "type.rs";
+    let other = format!(
+        "the prefix failover::type:: of crates/kestrike/src/failover/{FILE}{}",
+        super::OTHER_SPELLING
+    );
+    let rows = [
+        ("#[cfg(test)]\nmod r#type;\n", "failover::r#type::", vec![]),
+        ("mod r#type;\n", "failover::type::", vec![other]),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (line, prefix, problems) in rows {
+        let scratch = Top::new();
+        let failover = with_module(&scratch, "failover");
+        append_to(&failover.join("mod.rs"), line);
+        let keeper = format!("{KEEPER}#[test]\nfn a_case() {{}}\n");
+        fs::write(failover.join(FILE), keeper).expect("the file is written");
+        found.push((prefix, routed_keeper(&scratch.loaded(), FILE, prefix)));
+        expected.push((prefix, problems));
+    }
+    assert_eq!(found, expected);
+}
+
 #[test]
 fn a_keeper_in_an_inline_module_of_a_file_named_by_a_reserved_word_stands_in_the_module_it_keeps() {
     const FILE: &str = "type.rs";
@@ -6639,28 +7249,7 @@ fn a_keeper_in_an_inline_module_of_a_file_named_by_a_reserved_word_stands_in_the
     let keeper = format!("#[cfg(test)]\nmod tests {{\n{KEEPER}}}\n");
     fs::write(failover.join(FILE), keeper).expect("the file is written");
     let loaded = scratch.loaded();
-    let read = |prefix: &'static str| {
-        let library: Vec<(&str, &str)> = super::FAILOVER_LIBRARY
-            .into_iter()
-            .chain([(FILE, prefix)])
-            .collect();
-        let split = super::Split {
-            library: library.leak(),
-            ..super::FAILOVER
-        };
-        let mut named = super::library_named(&loaded);
-        named.insert(Text::from(format!("{prefix}a_case")));
-        let placed = super::Placed {
-            named,
-            loom: super::loom_named(&loaded),
-            ..Default::default()
-        };
-        let routing = split
-            .routing(&loaded, &placed)
-            .expect("the sources read")
-            .expect("the root holds its unit_test!");
-        shown(&routing.problems)
-    };
+    let read = |prefix: &'static str| routed_keeper(&loaded, FILE, prefix);
     let other_place = format!(
         "the unit_test! of crates/kestrike/src/failover/{FILE}{}",
         super::OTHER_PLACE
@@ -7416,16 +8005,40 @@ fn a_mod_item_below_a_command_module_s_unit_test_is_a_problem() {
     );
 }
 
+const LISTED_CALLERS: [&str; 7] = [
+    "batch/judged.rs",
+    "batch/measure.rs",
+    "cell/commands.rs",
+    "cell/measure.rs",
+    "cell/merge.rs",
+    "gated/commands.rs",
+    "gated/crash.rs",
+];
+
 #[test]
 fn an_item_macro_call_below_a_command_module_s_unit_test_that_can_declare_a_module_is_a_problem() {
-    let rows = [
-        ("include!(\"stray_tests.rs\");\n", true),
-        ("stray_modules! { mod stray_tests; }\n", true),
-        ("crate::stray_modules!();\n", true),
-        ("thread_local! { mod stray_tests; }\n", true),
+    let rows: [(&str, &[&str]); 7] = [
+        ("include!(\"stray_tests.rs\");\n", &["cell/commands.rs"]),
+        (
+            "stray_modules! { mod stray_tests; }\n",
+            &["cell/commands.rs"],
+        ),
+        ("crate::stray_modules!();\n", &["cell/commands.rs"]),
+        (
+            "thread_local! { mod stray_tests; }\n",
+            &["cell/commands.rs"],
+        ),
         (
             "thread_local! { static STRAY: ::core::cell::Cell<u8> = const { ::core::cell::Cell::new(0) }; }\n",
-            false,
+            &[],
+        ),
+        (
+            "macro_rules! thread_local { () => { mod stray_tests; }; }\nthread_local! {}\n",
+            &LISTED_CALLERS,
+        ),
+        (
+            "use crate::stray_modules as thread_local;\nthread_local! {}\n",
+            &LISTED_CALLERS,
         ),
     ];
     for (planted, refused) in rows {
@@ -7436,12 +8049,12 @@ fn an_item_macro_call_below_a_command_module_s_unit_test_that_can_declare_a_modu
         let source = fs::read_to_string(&commands).expect("the source reads");
         fs::write(&commands, format!("{source}\n{planted}")).expect("the source is written");
         let expected: Vec<String> = refused
-            .then(|| {
+            .iter()
+            .map(|file| {
                 format!(
-                    "the unit_test! of {SHOWN_TREES}/cell/commands.rs stands above an item macro call whose expansion can declare a module, whose tests the library's target and cell_unit would both build"
+                    "the unit_test! of {SHOWN_TREES}/{file} stands above an item macro call whose expansion can declare a module, whose tests the library's target and cell_unit would both build"
                 )
             })
-            .into_iter()
             .collect();
         assert_eq!(
             rule(&scratch, super::cell_unit_cited),
@@ -7449,6 +8062,85 @@ fn an_item_macro_call_below_a_command_module_s_unit_test_that_can_declare_a_modu
             "{planted}"
         );
     }
+}
+
+#[test]
+fn a_command_module_below_three_links_of_its_tree_is_held_to_each_form_the_check_refuses() {
+    const COMPOSED: &str = "cell/plan_tests/composed";
+    let keeper = format!("{COMPOSED}/measure.rs");
+    let below = |words: &str| format!("the unit_test! of {SHOWN_TREES}/{keeper}{words}");
+    let unmounted = |holder: &str, name: &str| {
+        format!(
+            "the keeper {SHOWN_TREES}/{keeper} has no mount this check reads: {SHOWN_TREES}/{holder} declares the keeper {name}{}",
+            super::UNREAD_LINE
+        )
+    };
+    let callers = |own: String| {
+        let caller = |file: &&str| {
+            format!(
+                "the unit_test! of {SHOWN_TREES}/{file}{}",
+                super::CALL_BELOW
+            )
+        };
+        let (batch, later) = LISTED_CALLERS.split_at(2);
+        let mut expected: Vec<String> = batch.iter().map(caller).collect();
+        expected.push(own);
+        expected.extend(later.iter().map(caller));
+        expected
+    };
+    let inner = "#![path = \"moved\"]\n";
+    let appended = |planted: &'static str| (keeper.clone(), "", planted);
+    let rows = [
+        (
+            appended("mod stray_tests;\n"),
+            vec![below(super::MODULE_BELOW)],
+        ),
+        (
+            appended("thread_local! { mod stray_tests; }\n"),
+            vec![below(super::CALL_BELOW)],
+        ),
+        (
+            (format!("{COMPOSED}/mod.rs"), inner, ""),
+            callers(unmounted(&format!("{COMPOSED}/mod.rs"), "measure")),
+        ),
+        (
+            ("cell/plan_tests.rs".to_owned(), inner, ""),
+            callers(unmounted("cell/plan_tests.rs", "composed")),
+        ),
+    ];
+    for ((file, ahead, behind), expected) in rows {
+        let scratch = Top::new();
+        let trees = with_storage(&scratch).join(CELL_TREES);
+        assert_eq!(rule(&scratch, super::cell_unit_cited), [""; 0]);
+        let path = trees.join(&file);
+        let source = fs::read_to_string(&path).expect("the source reads");
+        fs::write(&path, format!("{ahead}{source}\n{behind}")).expect("the source is written");
+        assert_eq!(
+            rule(&scratch, super::cell_unit_cited),
+            expected,
+            "{file}: {ahead}{behind}"
+        );
+    }
+    let scratch = Top::new();
+    let trees = with_storage(&scratch).join(CELL_TREES);
+    let elsewhere = scratch.scratch.0.join("elsewhere");
+    fs::create_dir(&elsewhere).expect("the directory is made");
+    symlink(&elsewhere, trees.join(COMPOSED).join("linked")).expect("the link is made");
+    assert_eq!(
+        rule(&scratch, super::cell_unit_cited),
+        callers(format!("{SHOWN_TREES}/{COMPOSED}/linked{}", super::LINKED))
+    );
+    let scratch = Top::new();
+    let trees = with_storage(&scratch).join(CELL_TREES);
+    let marked = format!("#[cfg(test)]\n{KEEPER}#[test]\nfn a_case() {{}}\n");
+    fs::write(trees.join(COMPOSED).join("kept.inc"), marked).expect("the file is written");
+    assert_eq!(
+        rule(&scratch, super::cell_unit_cited),
+        [format!(
+            "{SHOWN_TREES}/{COMPOSED}/kept.inc{}",
+            super::OTHER_NAME
+        )]
+    );
 }
 
 #[test]
@@ -7512,6 +8204,27 @@ fn a_library_module_witness_at_or_below_a_tree_of_cell_unit_is_a_problem() {
         push_name(inventory, &path, "storage::device::spdk::hardware_tests");
     });
     assert_eq!(rule(&scratch, super::cell_unit_cited), [""; 0]);
+}
+
+#[test]
+fn a_command_the_library_keeps_stands_in_its_asan_tests_and_not_in_its_required_tests() {
+    let shared = format!(
+        "the library's tests in scripts/test-inventory.json name {KEPT_GATED}, which cell_unit builds"
+    );
+    let lists: [(&[&str], Vec<String>); 2] = [
+        (
+            &["ordinary", "kestrike", "required", "kestrike", "tests"],
+            vec![shared],
+        ),
+        (&["asan", "required", "kestrike", "tests"], Vec::new()),
+    ];
+    for (path, problems) in lists {
+        let scratch = Top::new();
+        scratch.edit("scripts/test-inventory.json", |inventory| {
+            push_name(inventory, path, KEPT_GATED);
+        });
+        assert_eq!(rule(&scratch, super::cell_unit_cited), problems, "{path:?}");
+    }
 }
 
 #[test]

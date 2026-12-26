@@ -25,9 +25,9 @@ use crate::paths;
 use crate::process::{self, Interrupt, Interrupted, Overlong};
 use crate::python;
 use crate::stream::Unbuffered;
-use crate::temp_dir::{TempDirError, make_temp_dir};
+use crate::temp_dir::TempDirError;
 use crate::text::{Text, newlines, text};
-use crate::tla_check::command::{Untaken, created, first_made, scratch_parents};
+use crate::tla_check::command::{Untaken, created, refused_parents, temporary};
 
 #[cfg(test)]
 #[path = "command_tests.rs"]
@@ -307,8 +307,7 @@ fn run(
     let made = match values.get("--output") {
         Some(given) => {
             let path = pure(given);
-            created(&path, &fs::DirBuilder::new())
-                .map_err(|error| failed(error.path(), error.error()))?;
+            created(&path, 0o777).map_err(|error| failed(error.path(), error.error()))?;
             path
         }
         None => scratch(setting.environ)?,
@@ -731,10 +730,7 @@ fn pure(given: &OsStr) -> PathBuf {
 }
 
 fn scratch(environ: &Environ) -> Result<PathBuf, Stop> {
-    first_made(scratch_parents(environ), |parent| {
-        make_temp_dir(PREFIX, parent)
-    })
-    .map_err(unmade)
+    temporary(PREFIX, environ).map_err(unmade)
 }
 
 fn unmade(untaken: Untaken) -> Stop {
@@ -743,14 +739,7 @@ fn unmade(untaken: Untaken) -> Stop {
         Untaken::Exhausted { parent } => {
             Stop::Failed(text!(parent, ": ", TempDirError::Exhausted.to_string()))
         }
-        Untaken::Refused(tried) => {
-            let tried = tried
-                .iter()
-                .map(|parent| Value::String(Text::from_os(parent.as_os_str())))
-                .collect();
-            let listed = python::repr_3_9(&Value::Array(tried));
-            Stop::Failed(text!("No usable temporary directory found in ", listed))
-        }
+        Untaken::Refused(tried) => Stop::Failed(Text::from(refused_parents(&tried))),
     }
 }
 

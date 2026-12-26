@@ -310,3 +310,126 @@ fn an_exhausted_generation_refuses_before_a_full_table_or_wire_slot() {
         assert_eq!(census(&requests), before);
     }
 }
+
+/// Refusal marks preserve admission capacity. Admissions take free slots below the cap in ascending order within each group: unmarked first, then marked. After exhaustion, `admit` reports `RequestPressure::Peer`.
+#[test]
+fn a_refusal_mark_orders_the_free_wire_slots_and_refuses_no_admission() {
+    let peer = PeerId(0);
+    for (held, marked, cap) in (0..16 * 16 * 6u32).map(|at| (at % 16, at / 16 % 16, at / 256)) {
+        let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+        let mut requests = namespace(&releases, RequestTable::new(4, 1, 4));
+        let all: Vec<_> = (0..4)
+            .map(|_| admit(&mut requests, Operation::Get, peer, 4).unwrap())
+            .collect();
+        for (slot, (id, wire)) in all.iter().enumerate() {
+            assert_eq!(usize::from(RequestId::from_wire(*wire).slot()), slot);
+            if marked & 1 << slot != 0 {
+                requests.mark_refused(peer, *wire);
+            }
+            if held & 1 << slot == 0 {
+                assert!(requests.release(*id));
+            }
+        }
+        let free = |with_mark: bool| {
+            (0..4u32.min(cap))
+                .filter(move |slot| held & 1 << slot == 0 && (marked & 1 << slot != 0) == with_mark)
+        };
+        let expected: Vec<u32> = free(false).chain(free(true)).collect();
+        let taken: Vec<u32> =
+            std::iter::from_fn(|| admit(&mut requests, Operation::Get, peer, cap).ok())
+                .map(|(_, wire)| u32::from(RequestId::from_wire(wire).slot()))
+                .collect();
+        assert_eq!(
+            taken, expected,
+            "held {held:#06b}, marked {marked:#06b}, cap {cap}"
+        );
+        assert_eq!(
+            admit(&mut requests, Operation::Get, peer, cap),
+            Err(IdentityPressure::Requests(RequestPressure::Peer))
+        );
+    }
+}
+
+/// A marked free slot in a peer's first word yields to an unmarked free slot in its second word. Below a cap that excludes the second word's slot, admission takes the marked slot.
+#[test]
+fn a_marked_wire_slot_yields_to_an_unmarked_slot_of_a_later_word() {
+    let releases = Releases::new(130, &mut EngineBudget::new(1 << 22)).unwrap();
+    let mut requests = namespace(&releases, RequestTable::new(130, 1, 130));
+    let peer = PeerId(0);
+    let ids: Vec<_> = (0..130)
+        .map(|_| admit(&mut requests, Operation::Get, peer, 130).unwrap())
+        .collect();
+    requests.mark_refused(peer, ids[3].1);
+    assert!(requests.release(ids[3].0) && requests.release(ids[70].0));
+    let (id, wire) = admit(&mut requests, Operation::Get, peer, 130).unwrap();
+    assert_eq!(RequestId::from_wire(wire).slot(), 70);
+    assert!(requests.release(id));
+    let (_, wire) = admit(&mut requests, Operation::Get, peer, 70).unwrap();
+    assert_eq!(RequestId::from_wire(wire).slot(), 3);
+}
+
+/// Taking a marked slot clears its mark, so after release it competes with other unmarked slots in slot order. `forget_refused` clears all refusal marks.
+#[test]
+fn a_taken_wire_slot_and_an_ended_session_clear_the_refusal_marks() {
+    let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut requests = namespace(&releases, RequestTable::new(2, 1, 2));
+    let peer = PeerId(0);
+    let next = |requests: &mut ClientNamespace<'_, Record>| {
+        let (id, wire) = admit(requests, Operation::Get, peer, 2).unwrap();
+        (id, wire, RequestId::from_wire(wire).slot())
+    };
+    let (first, wire, _) = next(&mut requests);
+    requests.mark_refused(peer, wire);
+    assert!(requests.release(first));
+    let (second, _, slot) = next(&mut requests);
+    assert_eq!(slot, 1, "the marked slot is passed over");
+    let (third, _, slot) = next(&mut requests);
+    assert_eq!(slot, 0, "the marked slot is taken when every other is held");
+    assert!(requests.release(second) && requests.release(third));
+    let (fourth, wire, slot) = next(&mut requests);
+    assert_eq!(slot, 0, "taking the slot cleared its mark");
+    requests.mark_refused(peer, wire);
+    assert!(requests.release(fourth));
+    requests.forget_refused();
+    assert_eq!(
+        next(&mut requests).2,
+        0,
+        "the ended session cleared the mark"
+    );
+}
+
+/// Taking a marked slot clears refusal marks across all words of that peer's row and preserves other peers' marks. Taking an unmarked slot preserves all refusal marks.
+#[test]
+fn a_taken_marked_wire_slot_clears_every_refusal_mark_of_its_peer_alone() {
+    let releases = Releases::new(260, &mut EngineBudget::new(1 << 22)).unwrap();
+    let mut requests = namespace(&releases, RequestTable::new(260, 2, 130));
+    let [swept, kept] = [PeerId(0), PeerId(1)];
+    let next = |requests: &mut ClientNamespace<'_, Record>, peer: PeerId| {
+        let (id, wire) = admit(requests, Operation::Get, peer, 130).unwrap();
+        (id, wire, RequestId::from_wire(wire).slot())
+    };
+    for (peer, marked) in [(swept, &[3, 70][..]), (kept, &[3][..])] {
+        let ids: Vec<_> = (0..130).map(|_| next(&mut requests, peer)).collect();
+        for slot in marked {
+            requests.mark_refused(peer, ids[*slot].1);
+        }
+        assert!(requests.release(ids[3].0) && requests.release(ids[70].0));
+    }
+    let (first, _, slot) = next(&mut requests, kept);
+    assert_eq!(slot, 70, "the unmarked slot is taken");
+    assert!(requests.release(first));
+    let (refused, wire, slot) = next(&mut requests, swept);
+    assert_eq!(slot, 3, "the lower of two marked slots is taken");
+    requests.mark_refused(swept, wire);
+    assert!(requests.release(refused));
+    assert_eq!(
+        next(&mut requests, swept).2,
+        70,
+        "taking slot 3 cleared the mark of slot 70 in the row's second word"
+    );
+    assert_eq!(
+        next(&mut requests, kept).2,
+        70,
+        "an unmarked slot taken by this peer and a marked slot taken by another left this peer's mark"
+    );
+}

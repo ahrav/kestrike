@@ -1305,8 +1305,13 @@ fn a_stream_of_signals_does_not_hold_a_tool_s_capture_past_its_limit() {
 
 /// The clock starts the silent child's 300-millisecond capture limit on the first clock read that observes `sent > 0`. The sender sleeps 200 microseconds between `SIGUSR1` attempts; repeated signals must preserve the capture deadline. The case unblocks `SIGUSR1` on the capturing thread itself, and the handler's count shows that signals reached that thread inside the capture.
 fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    struct Stopping<'a>(&'a AtomicBool);
+    impl Drop for Stopping<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
     let scratch = Quoted::new();
     let inputs = inputs(scratch.path());
     let held = sh();
@@ -1323,41 +1328,40 @@ fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
     assert!(!listed("SigBlk:", libc::SIGUSR1));
     // SAFETY: `pthread_self` reads the calling thread's own handle.
     let capturing = unsafe { libc::pthread_self() };
-    let (sent, done) = (
-        Arc::new(AtomicU64::new(0)),
-        Arc::new(AtomicBool::new(false)),
-    );
-    let (counted, stopped) = (sent.clone(), done.clone());
-    let sender = std::thread::spawn(move || {
-        let mut refused = 0u64;
-        while !stopped.load(Ordering::SeqCst) {
-            if pid.exists() {
-                // SAFETY: the capturing thread joins this one before it ends, so `capturing` names a live thread.
-                let code = unsafe { libc::pthread_kill(capturing, libc::SIGUSR1) };
-                refused += u64::from(code != 0);
-                counted.fetch_add(1, Ordering::SeqCst);
+    let (sent, done) = (AtomicU64::new(0), AtomicBool::new(false));
+    let (ended, during, taken, refused) = std::thread::scope(|scope| {
+        let sender = scope.spawn(|| {
+            let mut refused = 0u64;
+            while !done.load(Ordering::SeqCst) {
+                if pid.exists() {
+                    // SAFETY: the capturing thread joins this one before it ends, so `capturing` names a live thread.
+                    let code = unsafe { libc::pthread_kill(capturing, libc::SIGUSR1) };
+                    refused += u64::from(code != 0);
+                    sent.fetch_add(1, Ordering::SeqCst);
+                }
+                std::thread::sleep(Duration::from_micros(200));
             }
-            std::thread::sleep(Duration::from_micros(200));
-        }
-        refused
+            refused
+        });
+        let stopping = Stopping(&done);
+        let mut first = None;
+        let mut clock = || {
+            if first.is_none() && sent.load(Ordering::SeqCst) > 0 {
+                first = Some(Instant::now());
+            }
+            Some(first.map_or(0, |first| first.elapsed().as_micros() as u64))
+        };
+        let words: [&OsStr; 1] = ["word".as_ref()];
+        let ended = tool(
+            (&inputs, &held),
+            &words,
+            ("cell-out", 4096),
+            (&mut clock, 300_000),
+        );
+        let (during, taken) = (sent.load(Ordering::SeqCst), NOTED.load(Ordering::SeqCst));
+        drop(stopping);
+        (ended, during, taken, sender.join().unwrap())
     });
-    let mut first = None;
-    let mut clock = || {
-        if first.is_none() && sent.load(Ordering::SeqCst) > 0 {
-            first = Some(Instant::now());
-        }
-        Some(first.map_or(0, |first| first.elapsed().as_micros() as u64))
-    };
-    let words: [&OsStr; 1] = ["word".as_ref()];
-    let ended = tool(
-        (&inputs, &held),
-        &words,
-        ("cell-out", 4096),
-        (&mut clock, 300_000),
-    );
-    let (during, taken) = (sent.load(Ordering::SeqCst), NOTED.load(Ordering::SeqCst));
-    done.store(true, Ordering::SeqCst);
-    let refused = sender.join().unwrap();
     assert_eq!(ended, Err("cell-out: unfinished at the limit".to_owned()));
     assert!(during > 0, "the capture ended ahead of the first signal");
     assert!(

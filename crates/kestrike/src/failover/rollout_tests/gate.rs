@@ -119,8 +119,8 @@ fn a_wave_with_caps_of_one_admits_hosts_and_their_shards_one_at_a_time_and_color
 fn exclusion_failures() -> (Vec<&'static str>, Vec<(u64, u32)>) {
     let mut world = World::new();
     world.entry(3).exit = exit(operation(9), ExitStatus::Draining);
-    let mut gate = Gate::new(Bounds::new(2, 1, 10, 10_000, 5_000, 100, 0).unwrap());
-    gate.rebuild([], [], [], None, 0).unwrap();
+    let mut gate = Gate::new(Bounds::new(2, 1, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
+    gate.rebuild([], [], None, 0).unwrap();
     let mut failures = Vec::new();
     let mut order = Vec::new();
     for round in 0..4 {
@@ -331,6 +331,21 @@ fn the_build_check_answers_for_the_first_failing_host_under_every_assignment_of_
         let outcome = tick(&mut gate(), &mut world, vec![start(A, listed())]);
         let decision = declared.map_or(Decision::Accepted, Decision::Refused);
         assert_eq!(outcome.decisions, [decision], "{assigned:x?}");
+        let first = (1..)
+            .zip(assigned)
+            .find(|&(_, build)| refusal(build).is_some());
+        let detail = first.map(|(number, digest)| match digest {
+            AHEAD => Detail::Incompatible {
+                host: host(number),
+                digest,
+                refusal: FormatRefusal::TargetReads(Family::VolumeRecord),
+            },
+            _ => Detail::Digest {
+                host: Some(host(number)),
+                digest,
+            },
+        });
+        assert_eq!(outcome.details, [detail], "{assigned:x?}");
         let mut world = World::new();
         let mut gate = gate();
         let outcome = tick(&mut gate, &mut world, vec![start(A, listed())]);
@@ -1568,8 +1583,8 @@ fn an_expired_authorization_holds_and_a_hold_past_its_bound_raises_the_alarm() {
 #[test]
 fn the_spacing_bound_delays_a_host_s_next_shard() {
     let mut world = solo();
-    let mut gate = Gate::new(Bounds::new(1, 1, 10, 10_000, 5_000, 100, 1_000).unwrap());
-    gate.rebuild([], [], [], None, 0).unwrap();
+    let mut gate = Gate::new(Bounds::new(1, 1, 10, 10_000, 5_000, 100, 1_000, u64::MAX).unwrap());
+    gate.rebuild([], [], None, 0).unwrap();
     let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     world.later(20);
     world.complete(&first.admitted[0]);
@@ -1815,11 +1830,16 @@ fn a_restarted_gate_admits_nothing_before_its_rebuild_and_counts_the_same_flight
     );
     assert_eq!(waiting.admitted, []);
     restarted
-        .rebuild(log.clone(), [], [], None, world.now_us)
+        .rebuild(log.clone(), [], None, world.now_us)
         .unwrap();
     let observation = world.observation();
     assert_eq!(restarted.flight(&observation), first.flight(&observation));
-    assert_eq!(restarted.unreleased().copied().collect::<Vec<_>>(), log);
+    let restored = log.iter().map(|row| Action {
+        admitted_us: world.now_us,
+        ..*row
+    });
+    let unreleased: Vec<Action> = restarted.unreleased().copied().collect();
+    assert_eq!(unreleased, restored.collect::<Vec<_>>());
 }
 
 #[test]
@@ -1913,6 +1933,44 @@ fn a_restart_of_the_owner_of_an_omitted_shard_is_refused_inventory() {
         (restart.state, restart.reason, restart.admitted),
         (State::Held, Some(Reason::Inventory), Vec::new())
     );
+}
+
+/// The final entry of a hold on a collided or metadata-failed load names its pair under a shard the view omits,
+/// as every entry that may hold a role does. Host 1's report holds the one entry of shard 6, which the view omits
+/// and whose record names no standby: the agent seals one entry a volume, so the hold's final entry stands in the
+/// place of the entry its process reported before. A serving entry, an unloadable hold's final entry and the
+/// hold's entry with no refusal each hold the host's restart `Inventory`, where a report with no entry of the
+/// shard lets the gate admit it.
+#[test]
+fn a_held_load_s_entry_with_no_refusal_names_its_pair_under_an_omitted_shard() {
+    use crate::failover::report::Metadata;
+    use crate::failover::report::tests::{held_unloadable, held_unrefused};
+    let restarted = |change: &dyn Fn(&mut World)| {
+        let mut world = solo();
+        world.put(shard_record(6, 1, None));
+        world.inputs.inventory = false;
+        world.omitted.push(shard(6));
+        change(&mut world);
+        let mut gate = gate_with(2, 2);
+        let restart = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        (restart.state, restart.reason, admitted_pairs(&restart))
+    };
+    let held = (State::Held, Some(Reason::Inventory), Vec::new());
+    assert_eq!(restarted(&|_| {}), held, "a serving entry");
+    let unloadable = |world: &mut World| {
+        let serving = *world.entry(6);
+        *world.entry(6) = held_unloadable(&serving);
+    };
+    assert_eq!(restarted(&unloadable), held, "an unloadable hold's entry");
+    let absent = restarted(&|world| world.unreported.push(shard(6)));
+    assert_eq!(absent.2, [(1, 1)], "no entry of the shard");
+    for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+        let unrefused = |world: &mut World| {
+            let serving = *world.entry(6);
+            *world.entry(6) = held_unrefused(&serving, ending);
+        };
+        assert_eq!(restarted(&unrefused), held, "{ending:?}");
+    }
 }
 
 #[test]
@@ -2068,6 +2126,60 @@ fn assert_refused_inventory((restart, transfer): &(TickOutcome, TickOutcome), ca
 fn assert_admitted((restart, transfer): &(TickOutcome, TickOutcome), case: &str) {
     assert_eq!(admitted_pairs(restart), [(1, 1)], "{case}");
     assert_eq!(admitted_pairs(transfer), [(3, 3)], "{case}");
+}
+
+/// Each of the gate's two inventory reads counts the final entry of a hold on a collided or metadata-failed load,
+/// in a scene the other read does not decide.
+///
+/// - The names (`omitted`): host 2's report holds the final entry in the place of its entry of shard 6, host 1's
+///   own report holds no entry of the shard, and the listing shows host 1 attached to the volume. The entry names
+///   the volume, so host 1's restart and the transfer onto it are refused `Inventory`; with the listing showing
+///   host 1 detached both are admitted. A `Removed` command of shard 6 is refused `Inventory` by the same name,
+///   and accepted where no report holds an entry of the shard.
+/// - The admission's read of the acting host's own report: host 1's report holds the final entry of the shard's
+///   volume and the listing shows host 1 detached, so no name refuses. The report's own entry does.
+#[test]
+fn each_inventory_read_counts_a_held_load_s_entry_with_no_refusal() {
+    use crate::failover::report::Metadata::{Collided, MetadataFailed};
+    use crate::failover::report::tests::held_unrefused;
+    let named: [Spoil; 2] = [
+        |world| *world.entry(6) = held_unrefused(world.entry(6), Collided),
+        |world| *world.entry(6) = held_unrefused(world.entry(6), MetadataFailed),
+    ];
+    for spoil in named {
+        let removal = |spoil: Spoil| {
+            let (mut gate, mut world) = owner_in_flight(false);
+            world.unlisted.push(shard(6));
+            spoil(&mut world);
+            tick(&mut gate, &mut world, Vec::new());
+            world.later(20);
+            let command = Command::Removed {
+                shard: shard(6),
+                directory: world.directory,
+            };
+            tick(&mut gate, &mut world, vec![command]).decisions
+        };
+        assert_eq!(removal(spoil), [Decision::Refused(Reason::Inventory)]);
+        let unreported: Spoil = |world| world.unreported.push(shard(6));
+        assert_eq!(removal(unreported), [Decision::Accepted], "no entry");
+        let attached = standby_outcomes(None, Some, spoil);
+        assert_refused_inventory(&attached, "named by another host's report");
+        assert_admitted(&standby_outcomes(None, owner_alone, spoil), "detached");
+    }
+    let own: [Spoil; 2] = [
+        |world| {
+            let held = held_unrefused(world.entry(6), Collided);
+            world.departed.push((host(1), held));
+        },
+        |world| {
+            let held = held_unrefused(world.entry(6), MetadataFailed);
+            world.departed.push((host(1), held));
+        },
+    ];
+    for spoil in own {
+        let detached = standby_outcomes(None, owner_alone, spoil);
+        assert_refused_inventory(&detached, "listed by the host's own report");
+    }
 }
 
 /// Host 1's report holds no entry of shard 6's volume, and the listing shows that volume attached to host 1.
@@ -2759,15 +2871,15 @@ fn a_rebuild_refuses_a_retry_row_on_another_volume_than_its_action_of_an_omitted
         ..retry
     };
     for log in [[canary, restart, rebound], [canary, rebound, restart]] {
-        let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
-        let refused = gate.rebuild(log, [], [], None, world.now_us);
+        let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
+        let refused = gate.rebuild(log, [], None, world.now_us);
         assert_eq!(refused, Err(RebuildError::Volume(rebound.id)));
         let command = handoff(&world, 5, 2);
         let closed = tick(&mut gate, &mut world, vec![command]);
         assert_eq!(closed.decisions, [Decision::Refused(Reason::Rebuilding)]);
         assert_eq!(closed.admitted, []);
     }
-    let mut gate = rebuilt(vec![canary, restart, retry], world.now_us);
+    let mut gate = rebuilt(vec![canary, restart, retry], world.now_us - 20);
     let unreleased: Vec<_> = gate.unreleased().map(|action| action.id).collect();
     assert_eq!(unreleased, [canary.id, retry.id]);
     let mut spare = standby_entry(&world.records[&shard(6)]);
@@ -2783,8 +2895,8 @@ fn a_rebuild_refuses_a_retry_row_on_another_volume_than_its_action_of_an_omitted
 }
 
 fn rebuilt(log: Vec<Action>, now_us: u64) -> Gate {
-    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0).unwrap());
-    gate.rebuild(log, [], [], None, now_us).unwrap();
+    let mut gate = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
+    gate.rebuild(log, [], None, now_us).unwrap();
     gate
 }
 
@@ -2796,7 +2908,7 @@ fn rebuilt(log: Vec<Action>, now_us: u64) -> Gate {
 fn a_rebuilt_gate_refuses_a_restart_beside_a_restored_action_on_an_omitted_shard_until_a_report_names_its_volume()
  {
     let (mut world, log) = sixth_restart_logged();
-    let mut gate = rebuilt(log, world.now_us);
+    let mut gate = rebuilt(log, world.now_us - 20);
     let command = handoff(&world, 3, 2);
     let transfer = tick(&mut gate, &mut world, vec![command]);
     assert_eq!(transfer.decisions, [Decision::Refused(Reason::Inventory)]);
@@ -2842,7 +2954,7 @@ fn a_name_of_another_volume_of_the_shard_lifts_no_refusal_beside_a_restored_acti
     let refused = [Decision::Refused(Reason::Inventory)];
     let (mut world, log) = sixth_restart_logged();
     assert_eq!(log[1].volume, volume(SIXTH));
-    let mut gate = rebuilt(log.clone(), world.now_us);
+    let mut gate = rebuilt(log.clone(), world.now_us - 20);
     let command = handoff(&world, 5, 2);
     let unnamed = tick(&mut gate, &mut world, vec![command]);
     assert_eq!(unnamed.decisions, refused);
@@ -2859,7 +2971,7 @@ fn a_name_of_another_volume_of_the_shard_lifts_no_refusal_beside_a_restored_acti
     let mut failures = Vec::new();
     judged(&gate, &mut world, 2, &mut failures);
     assert_eq!(failures, [""; 0]);
-    let mut unbound = rebuilt(log[..1].to_vec(), world.now_us);
+    let mut unbound = rebuilt(log[..1].to_vec(), world.now_us - 20);
     let command = handoff(&world, 5, 3);
     let alone = tick(&mut unbound, &mut world, vec![command]);
     assert_eq!(admitted_pairs(&alone), [(1, 5)], "no action on shard 6");
@@ -2894,7 +3006,7 @@ fn sixth_available(rows: Vec<ListedVolume>) -> Option<Vec<ListedVolume>> {
 fn an_in_use_row_with_no_attachment_record_counts_as_the_bound_volume_s_attachment() {
     let named = |relist: Relist| {
         let (mut world, log) = sixth_restart_logged();
-        let gate = rebuilt(log, world.now_us);
+        let gate = rebuilt(log, world.now_us - 20);
         world.unreported.clear();
         world.relist = relist;
         world.later(1);
@@ -2960,17 +3072,17 @@ fn an_action_carries_the_active_volume_of_its_shard_s_record_at_admission() {
 fn a_rebuilt_gate_refuses_nothing_for_an_omitted_shard_it_holds_no_unreleased_action_on() {
     let first = || vec![start(A, release(1, NEW))];
     let (mut world, log) = sixth_restart_logged();
-    let mut gate = rebuilt(log[..1].to_vec(), world.now_us);
+    let mut gate = rebuilt(log[..1].to_vec(), world.now_us - 20);
     let unknown = tick(&mut gate, &mut world, first());
     assert_eq!(admitted_pairs(&unknown), [(1, 5)], "no action on shard 6");
     let (mut world, log) = sixth_restart_logged();
     world.omitted.clear();
-    let mut gate = rebuilt(log, world.now_us);
+    let mut gate = rebuilt(log, world.now_us - 20);
     let listed = tick(&mut gate, &mut world, first());
     assert_eq!(admitted_pairs(&listed), [(1, 5)], "shard 6 listed");
     let (mut world, log) = sixth_restart_logged();
     let abandon = Command::Abandon { id: log[1].id };
-    let mut gate = rebuilt(log, world.now_us);
+    let mut gate = rebuilt(log, world.now_us - 20);
     let ended = tick(&mut gate, &mut world, vec![abandon, first().remove(0)]);
     assert_eq!(admitted_pairs(&ended), [(1, 5)], "the action abandoned");
 }
@@ -2980,7 +3092,7 @@ fn a_rebuilt_gate_refuses_nothing_for_an_omitted_shard_it_holds_no_unreleased_ac
 #[test]
 fn a_restored_action_on_an_omitted_shard_halts_past_the_progress_bound() {
     let (mut world, log) = sixth_restart_logged();
-    let mut gate = rebuilt(log, world.now_us);
+    let mut gate = rebuilt(log, world.now_us - 20);
     let held = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     assert_eq!(
         (held.state, held.reason),
@@ -3207,16 +3319,33 @@ fn an_abandoned_action_frees_its_slot() {
 
 #[test]
 fn the_bounds_refuse_a_zero_cap_or_time_and_a_progress_bound_within_the_window() {
-    assert_eq!(Bounds::new(0, 1, 1, 2, 1, 1, 0), Err(BoundsError::Hosts));
-    assert_eq!(Bounds::new(1, 0, 1, 2, 1, 1, 0), Err(BoundsError::Handoffs));
-    assert_eq!(Bounds::new(1, 1, 0, 2, 1, 1, 0), Err(BoundsError::Window));
-    assert_eq!(Bounds::new(1, 1, 2, 2, 1, 1, 0), Err(BoundsError::Progress));
     assert_eq!(
-        Bounds::new(1, 1, 1, 2, 0, 1, 0),
+        Bounds::new(0, 1, 1, 2, 1, 1, 0, u64::MAX),
+        Err(BoundsError::Hosts)
+    );
+    assert_eq!(
+        Bounds::new(1, 0, 1, 2, 1, 1, 0, u64::MAX),
+        Err(BoundsError::Handoffs)
+    );
+    assert_eq!(
+        Bounds::new(1, 1, 0, 2, 1, 1, 0, u64::MAX),
+        Err(BoundsError::Window)
+    );
+    assert_eq!(
+        Bounds::new(1, 1, 2, 2, 1, 1, 0, u64::MAX),
+        Err(BoundsError::Progress)
+    );
+    assert_eq!(
+        Bounds::new(1, 1, 1, 2, 0, 1, 0, u64::MAX),
         Err(BoundsError::HoldAlarm)
     );
-    assert_eq!(Bounds::new(1, 1, 1, 2, 1, 0, 0), Err(BoundsError::Retry));
-    assert!(Bounds::new(1, 1, 1, 2, 1, 1, 0).is_ok());
+    assert_eq!(Bounds::new(1, 1, 1, 2, 1, 0, 0, 0), Err(BoundsError::Retry));
+    assert_eq!(
+        Bounds::new(1, 1, 1, 2, 1, 1, 0, 0),
+        Err(BoundsError::Authorization)
+    );
+    assert!(Bounds::new(1, 1, 1, 2, 1, 1, 0, 1).is_ok());
+    assert!(Bounds::new(1, 1, 1, 2, 1, 1, 0, u64::MAX).is_ok());
 }
 
 #[test]

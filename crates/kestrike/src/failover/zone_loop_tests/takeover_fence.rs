@@ -3133,12 +3133,16 @@ fn an_abandoned_spare_gives_the_owner_s_end_back_to_the_takeover_fence() {
 
 /// The helper writes the modified shard 1 record directly to the store.
 pub(super) fn plant_shard(cell: &Cell, change: impl FnOnce(&mut ShardRecord)) {
-    use crate::storage::store::{Outcome as Written, Store, Tracked, Write};
-    let key = Key::Shard(super::actuate::shard(1));
-    let mut store = cell.store().clone();
-    let item = store.0.borrow().current(&key).cloned().unwrap();
     let mut planted = cell.shard(1);
     change(&mut planted);
+    plant_shard_of(cell.store(), planted);
+}
+
+pub(super) fn plant_shard_of(store: &crate::storage::store::sim::Shared, planted: ShardRecord) {
+    use crate::storage::store::{Outcome as Written, Store, Tracked, Write};
+    let key = Key::Shard(super::actuate::shard(1));
+    let mut store = store.clone();
+    let item = store.0.borrow().current(&key).cloned().unwrap();
     let write = Write::Exact {
         expect: item.version,
         value: planted.encoded(&key).unwrap(),

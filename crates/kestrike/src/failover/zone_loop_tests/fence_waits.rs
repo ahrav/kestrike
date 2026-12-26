@@ -16,7 +16,7 @@ use super::takeover_fence::{
     nominated_tick, owner_step, run,
 };
 use super::takeover_set::{attach, marked_owner};
-use super::world::DetachFault;
+use super::world::{AttachFault, DetachFault};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Wait {
@@ -129,7 +129,14 @@ impl Case {
             Wait::ListingUnread => world.faults.volumes = held,
             Wait::ListingLate => world.faults.late.1 = held,
             Wait::InstancesUnread => world.faults.instances = held,
-            Wait::StandbyUnlisted => list(&mut self.cell, row(standby), !held),
+            Wait::StandbyUnlisted => {
+                list(&mut self.cell, row(standby), !held);
+                let requests = &mut self.cell.fixture.world.faults.attach;
+                requests.clear();
+                if held {
+                    requests.extend(vec![AttachFault::Unlanded; 4 * TICKS]);
+                }
+            }
             Wait::NoRoom => plant_volume(&self.cell, 1, |record| {
                 record.events.retain(|entry| entry.host != planted(77));
                 while held && record.events.len() < MAX_EVENTS {
@@ -326,10 +333,19 @@ fn past_the_bound(case: &mut Case, nominated: bool) -> (u64, Vec<(u64, Vec<Outco
 
 #[test]
 fn a_displaced_host_with_no_pair_whose_detach_lingers_alarms_fence_and_goes_gone_behind_it() {
+    a_late_write_of_the_fence_ends_the_alarm_on_its_tick(false, EventKind::Gone);
+}
+
+#[test]
+fn a_mark_that_lands_past_the_bound_alarms_no_fence_on_its_tick() {
+    a_late_write_of_the_fence_ends_the_alarm_on_its_tick(true, EventKind::Detach);
+}
+
+fn a_late_write_of_the_fence_ends_the_alarm_on_its_tick(paired: bool, closes: EventKind) {
     let mut case = Case::new(true, false);
     let host = case.host;
     plant_volume(&case.cell, 1, |held| {
-        held.pairs.retain(|pair| pair.host != host);
+        held.pairs.retain(|pair| paired || pair.host != host);
         let entry = held.events.iter_mut().rfind(|entry| entry.host == host);
         entry.unwrap().kind = EventKind::Ended;
     });
@@ -343,11 +359,18 @@ fn a_displaced_host_with_no_pair_whose_detach_lingers_alarms_fence_and_goes_gone
     let (written, before) = seen.split_last().expect("a tick");
     let fence =
         |(_, outcomes): &(u64, Vec<Outcome>)| outcomes.iter().any(alarmed(host, Reason::Fence));
+    let waits = |(_, outcomes): &(u64, Vec<Outcome>)| {
+        let release =
+            |of: &&Outcome| matches!(of.step, Step::ReleaseAttach { host: of, .. } if of == host);
+        let mut releases = outcomes.iter().filter(release);
+        releases.any(|of| of.verdict != Verdict::Alarm(Reason::Fence))
+    };
     assert!(before.iter().all(fence), "the wait alarms until the write");
-    assert!(!fence(written), "the tick that wrote the gone entry alarms");
+    assert!(!before.iter().any(waits), "a release waits past the bound");
+    assert!(!fence(written), "the tick of the write alarms");
     let held = case.cell.volume(1);
     let latest = held.latest(host).map(|(_, entry)| entry.kind);
-    assert_eq!(latest, Some(EventKind::Gone), "no mark, its own entry gone");
+    assert_eq!(latest, Some(closes));
     case.cell.clean();
 }
 
@@ -908,11 +931,14 @@ fn no_further_mark_lands_while_a_marked_host_of_the_set_lists_again() {
         assert!(case.cell.zone.clean.contains_key(&entry), "{row}");
         let settle = case.bounds.config().detach_settle_us;
         attachments(&mut case.cell).push(instance(marked.get()).as_str().to_owned());
+        let asked = detach_calls(&case.cell, marked);
         let until = case.cell.now_us + 2 * settle;
         let seen = run(&mut case.cell, Some(standby), TICKS, |cell| {
             cell.now_us > until
         });
         assert!(!case.cell.volume(1).fenced(due), "{row}: a mark");
+        let again = detach_calls(&case.cell, marked);
+        assert!(again > asked, "{row}: no detach of the relisted host");
         for (at, outcomes) in &seen {
             let relisted = outcomes.iter().any(alarmed(marked, Reason::Fence));
             assert!(relisted, "{row} at {at}: {outcomes:?}");
@@ -1343,4 +1369,168 @@ fn an_end_waits_where_a_listing_of_the_same_tick_holds_an_identifier_that_is_no_
     let (_, outcomes) = nominated_tick(&mut case.cell, standby, FRESH_US);
     assert!(case.cell.volume(1).ended(third), "{outcomes:?}");
     assert_eq!(detach_calls(&case.cell, owner), 1);
+}
+
+#[test]
+fn an_owner_with_no_entry_alarms_fence_by_the_owner_and_the_fleet_s_judge_derives_the_same_line() {
+    for (enrolled, gone) in [(true, false), (false, false), (true, true), (false, true)] {
+        let mut case = Case::new(false, false);
+        let (owner, standby) = (case.host, case.standby);
+        plant_volume(&case.cell, 1, |held| {
+            held.events.retain(|entry| entry.host != owner);
+            held.pairs.retain(|pair| pair.host != owner);
+            if gone {
+                held.push(EventKind::Gone, owner, ERA).unwrap();
+                held.events.last_mut().unwrap().instance = Some(instance(owner.get()));
+            }
+            if !enrolled {
+                held.pairs.clear();
+            }
+        });
+        case.cell.unenrolled.extend((1..=6).filter(|_| !enrolled));
+        if !enrolled {
+            for host in (1..=6).filter_map(Host::new) {
+                case.cell.drain(host);
+            }
+        }
+        let before = case.cell.volume(1);
+        assert_eq!(before.latest(owner).is_some(), gone);
+        let own = instance(owner.get()).as_str().to_owned();
+        attachments(&mut case.cell).retain(|id| *id != own);
+        case.cell.restart();
+        let mut judge = Deadlines::default();
+        let config = case.bounds.config();
+        let (tick_us, fence_us) = (config.tick_us, case.bounds.fence_us());
+        let periods = (tick_us, fence_us, case.bounds.silent_us());
+        let from = case.cell.now_us;
+        let (mut seen, mut added) = (Vec::new(), 0);
+        while case.cell.now_us <= from + fence_us + 4 * tick_us {
+            let at = case.cell.now_us;
+            let (survey, outcomes) = nominated_tick(&mut case.cell, standby, FRESH_US);
+            let rows = outcomes.iter().map(|of| Stepped {
+                round: 0,
+                actor: 0,
+                step: of.step,
+                verdict: of.verdict,
+                sent: sent(of),
+            });
+            let rows: Vec<Stepped> = rows.collect();
+            let planned = survey.plan().steps.len() + survey.plan().unrun().count();
+            let lines: Vec<Step> = outcomes[planned..].iter().map(|of| of.step).collect();
+            let due = judge.overdue(&survey, &rows[..planned], at, periods);
+            assert_eq!(due, lines, "enrolled {enrolled}, at {at}");
+            let awaited = Step::ReleaseAttach {
+                shard: shard(1),
+                host: owner,
+            };
+            assert!(
+                survey.plan().awaited.contains(&awaited),
+                "enrolled {enrolled}"
+            );
+            added += lines.len();
+            seen.push((at, outcomes));
+        }
+        let alarm = first_at(&seen, alarmed(owner, Reason::Fence)).expect("an alarm of the owner");
+        assert!(
+            alarm <= from + fence_us + 2 * tick_us,
+            "enrolled {enrolled}: {alarm}"
+        );
+        assert_eq!(
+            added > 0,
+            !enrolled,
+            "enrolled {enrolled}: {added} added lines"
+        );
+        assert_eq!(case.cell.volume(1), before, "enrolled {enrolled}: a write");
+    }
+}
+
+fn two_shards_on_one_volume(
+    apart: bool,
+) -> (Cell, Host, [crate::failover::records::ShardRecord; 2]) {
+    use crate::failover::records::ShardRecord;
+    use crate::storage::store::{Outcome as Written, Store, Tracked, Write};
+    let mut cell = Cell::new(6, 2);
+    cell.run_until(80, |cell| {
+        let named = cell.shard(1).standby;
+        named.is_some_and(|host| cell.volume(1).enrolled(host).is_some())
+    });
+    cell.fixture.owners_serve = false;
+    cell.drops = false;
+    let record = cell.shard(1);
+    let (owner, third) = (record.owner, free_host(&cell, &[]));
+    attach(&mut cell, third);
+    plant_volume(&cell, 1, |held| {
+        held.shard = None;
+        for host in [owner, third] {
+            let entry = held.events.iter_mut().rfind(|entry| entry.host == host);
+            let entry = entry.unwrap();
+            entry.instance = Some(instance(host.get()));
+            if host == owner {
+                entry.kind = EventKind::Ended;
+            }
+        }
+    });
+    let key = Key::Shard(shard(2));
+    let mut store = cell.store().clone();
+    let expect = store.0.borrow().current(&key).unwrap().version;
+    let second = ShardRecord {
+        shard: shard(2),
+        standby: if apart { Some(third) } else { record.standby },
+        ..record
+    };
+    let value = second.encoded(&key).unwrap();
+    let written = store.write(&key, &Write::Exact { expect, value });
+    assert!(matches!(written, Written::Committed(_)), "{written:?}");
+    (cell, owner, [record, second])
+}
+
+fn nominated_for(cell: &mut Cell, records: &[crate::failover::records::ShardRecord]) {
+    use super::takeover_fence::nominating;
+    let survey = cell.survey_of(|number| {
+        let own = records
+            .iter()
+            .filter(|record| (record.standby).is_some_and(|standby| standby.get() == number));
+        own.map(|record| nominating(record, FRESH_US)).collect()
+    });
+    cell.actuate(&survey);
+    cell.after_actuate();
+}
+
+#[test]
+fn two_shards_that_name_one_volume_each_keep_their_own_first_listing_and_the_mark_lands() {
+    let (mut cell, owner, records) = two_shards_on_one_volume(true);
+    let gone = instance(owner.get()).as_str().to_owned();
+    attachments(&mut cell).retain(|id| *id != gone);
+    let until = cell.now_us + 6 * cell.bounds.config().detach_settle_us;
+    while cell.now_us < until && cell.volume(1).deposed(owner).is_none() {
+        nominated_for(&mut cell, &records);
+    }
+    assert!(
+        cell.volume(1).deposed(owner).is_some(),
+        "no mark within six settle times"
+    );
+}
+
+#[test]
+fn a_shard_s_detach_writes_its_own_record_back_where_another_shard_confirmed_the_end() {
+    let (mut cell, owner, [first, _]) = two_shards_on_one_volume(false);
+    let lingers = vec![DetachFault::Lingers; TICKS];
+    cell.fixture.world.faults.detach.extend(lingers);
+    let commits = |cell: &Cell| {
+        let store = cell.store().0.borrow();
+        [1, 2].map(|number| store.commit_count(&Key::Shard(shard(number))))
+    };
+    let before = commits(&cell);
+    nominated_for(&mut cell, &[first]);
+    let confirmed = commits(&cell);
+    assert_eq!(detach_calls(&cell, owner), 1, "the first shard's request");
+    assert!(confirmed[0] > before[0] && confirmed[1] == before[1]);
+    super::takeover_fence::plant_shard(&cell, |record| record.standby = None);
+    let planted = commits(&cell);
+    let until = cell.now_us + 2 * cell.bounds.config().detach_settle_us;
+    while cell.now_us < until && detach_calls(&cell, owner) == 1 {
+        nominated_for(&mut cell, &[]);
+    }
+    assert_eq!(detach_calls(&cell, owner), 2, "the second shard's request");
+    assert_eq!(commits(&cell)[1], planted[1] + 1, "its own write-back");
 }

@@ -291,11 +291,12 @@ fn fields(part: &mut ZonePart, f: &mut impl Fields) -> Result<(), ReportError> {
 /// alone and `Idle` with it alone, a reason beside `Held` and `Halted`, and none beside `Admitting` and `Done`.
 /// `Verifying` reads with or without a reason. `HostMove` and `Owns` are command-only reasons. `Inventory` reads
 /// beside `Held` alone, where `Gate::advance` holds on a candidate or a retry that the check refused `Inventory`.
+/// `paired` admits `OperatorHold` beside `Held`, the state `Gate::advance` returns with a zone hold's reason.
 fn paired(state: Option<State>, reason: Option<Reason>) -> bool {
     match (state, reason) {
         (None, reason) => reason.is_none(),
         (Some(State::Idle), reason) => reason == Some(Reason::NoWave),
-        (Some(state), Some(Reason::Inventory)) => state == State::Held,
+        (Some(state), Some(Reason::Inventory | Reason::OperatorHold)) => state == State::Held,
         (Some(_), Some(Reason::NoWave | Reason::HostMove | Reason::Owns)) => false,
         (Some(State::Held | State::Halted), reason) => reason.is_some(),
         (Some(State::Admitting | State::Done), reason) => reason.is_none(),

@@ -6,8 +6,8 @@ use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::loss::{CreateError, ListedLayout, Provider, SettleError};
 use crate::failover::planned::REQUEST_LEN;
 use crate::failover::records::{
-    AttachmentEvent, EventKind, Host, Layout, LayoutRefusal, Namespace, Record, VolumeId,
-    VolumeRecord, VolumeState,
+    AttachmentEvent, EventKind, Host, Layout, LayoutRefusal, Namespace, Record, ShardRecord,
+    VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::MAX_LEN;
 use crate::failover::standbys::Zone;
@@ -387,13 +387,18 @@ impl ControlPlane for World {
 }
 
 impl World {
-    /// Records a break when `volume`'s stored record holds no live, unenrolled attach entry bound to `instance`, the
-    /// entry an attach request for that pair follows, and the volume is no fresh replacement whose one entry is an
-    /// attach.
     pub(crate) fn check_entered(&mut self, volume: VolumeId, instance: InstanceId) {
         if let Some(store) = &self.store {
             let item = store.0.borrow().current(&Key::Volume(volume)).cloned();
             let held = item.and_then(|item| VolumeRecord::decode(&item.value).ok());
+            let standbys: Vec<Host> = {
+                let held = store.0.borrow();
+                let shards = held.keys().filter(|key| matches!(key, Key::Shard(_)));
+                let records =
+                    shards.filter_map(|key| ShardRecord::decode(&held.current(key)?.value).ok());
+                let naming = records.filter(|record| record.active == volume);
+                naming.filter_map(|record| record.standby).collect()
+            };
             let recorded = held.is_some_and(|held| {
                 let replacement = held.pairs.is_empty()
                     && matches!(held.events.as_slice(), [event] if event.kind == EventKind::Attach
@@ -405,7 +410,7 @@ impl World {
                         entry.is_some_and(|entry| {
                             entry.kind == EventKind::Attach
                                 && entry.instance == Some(instance)
-                                && held.enrolled(host).is_none()
+                                && (held.enrolled(host).is_none() || standbys.contains(&host))
                         })
                     })
             });

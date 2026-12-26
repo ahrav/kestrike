@@ -314,12 +314,20 @@ fn run(top: &Path, record: &Object, row: &Object, selected: &[&str]) -> Outcome 
     observed(bounded(cmd, WITHIN), root)
 }
 
-fn logged_endpoint(contents: &str, expected: Option<u16>) -> Result<String, &'static str> {
+fn logged(
+    contents: &str,
+    frozen: Option<&str>,
+    expected: Option<u16>,
+    cargo: bool,
+) -> Result<bool, &'static str> {
+    let relayed = cargo && frozen.is_some_and(|frozen| frozen.starts_with("arg=test\n"));
+    let locked = contents.starts_with("arg=test\narg=--locked\n");
+    let mut wanted = frozen.unwrap_or_default().split_inclusive('\n');
+    let mut same = frozen.is_some();
     let mut endpoint = false;
     let mut observed = None;
-    let mut normalized = String::new();
-    for line in contents.split_inclusive('\n') {
-        if endpoint {
+    for (at, line) in contents.split_inclusive('\n').enumerate() {
+        let read = if endpoint {
             let port: u16 = line
                 .strip_prefix("arg=127.0.0.1:")
                 .and_then(|line| line.strip_suffix('\n'))
@@ -329,11 +337,14 @@ fn logged_endpoint(contents: &str, expected: Option<u16>) -> Result<String, &'st
             if observed.replace(port).is_some() {
                 return Err("duplicate logged TLC endpoint");
             }
-            normalized.push_str("arg=127.0.0.1:{port}\n");
+            "arg=127.0.0.1:{port}\n"
         } else {
-            normalized.push_str(line);
-        }
+            line
+        };
         endpoint = line == "arg=--server-endpoint\n";
+        if !(relayed && locked && at == 1) {
+            same &= wanted.next() == Some(read);
+        }
     }
     if endpoint {
         return Err("missing logged TLC endpoint argument");
@@ -341,7 +352,10 @@ fn logged_endpoint(contents: &str, expected: Option<u16>) -> Result<String, &'st
     if expected.is_some() && expected != observed {
         return Err("logged TLC endpoint differs from result port");
     }
-    Ok(normalized)
+    if relayed && !locked {
+        return Err("Cargo --locked immediately after test");
+    }
+    Ok(same && wanted.next().is_none())
 }
 
 pub(super) fn comparison(row: &Object, found: &Outcome, cargo: bool) -> Result<(), &'static str> {
@@ -367,9 +381,9 @@ pub(super) fn comparison(row: &Object, found: &Outcome, cargo: bool) -> Result<(
     }
     let recorded: BTreeMap<_, _> = object(member(row, "files"))
         .iter()
-        .map(|(name, data)| (name.to_str().unwrap(), text(data).to_owned()))
+        .map(|(name, data)| (name.to_str().unwrap(), text(data)))
         .collect();
-    let mut actual = BTreeMap::new();
+    let (mut compared, mut same) = (0, true);
     for (name, contents) in &found.files {
         let tail = name
             .strip_prefix("out/")
@@ -377,31 +391,20 @@ pub(super) fn comparison(row: &Object, found: &Outcome, cargo: bool) -> Result<(
         if tail.is_empty() || tail == "results.json" {
             continue;
         }
-        let contents = if tail.ends_with(".qnt") {
-            hexdigest(contents.as_bytes())
+        let frozen = recorded.get(tail).copied();
+        same &= if tail.ends_with(".qnt") {
+            frozen == Some(hexdigest(contents.as_bytes()).as_str())
         } else if let Some(case) = tail.strip_suffix("/quint.log") {
-            let log = logged_endpoint(contents, ports.remove(case))?;
-            if cargo
-                && recorded
-                    .get(tail)
-                    .is_some_and(|frozen| frozen.starts_with("arg=test\n"))
-            {
-                let rest = log
-                    .strip_prefix("arg=test\narg=--locked\n")
-                    .ok_or("Cargo --locked immediately after test")?;
-                format!("arg=test\n{rest}")
-            } else {
-                log
-            }
+            logged(contents, frozen, ports.remove(case), cargo)?
         } else {
-            contents.to_owned()
+            frozen == Some(contents.as_str())
         };
-        actual.insert(tail, contents);
+        compared += 1;
     }
     if !ports.is_empty() {
         return Err("missing TLC log for recorded result port");
     }
-    if actual != recorded {
+    if !same || compared != recorded.len() {
         return Err("output entries or bytes");
     }
     Ok(())
@@ -1111,6 +1114,7 @@ fn cargo_replay_requires_the_locked_insertion_and_preserves_declared_argv() {
     for changed in [
         "arg=test\narg=--locked\narg=--locked\narg=-p\narg=keyops\nreport\n",
         "arg=test\narg=--locked\narg=-p\narg=keyops\na different report\n",
+        "arg=test\narg=--locked\narg=-p\narg=keyops\n",
     ] {
         found.files.insert(log_path.into(), changed.into());
         assert_eq!(
