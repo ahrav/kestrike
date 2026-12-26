@@ -1059,7 +1059,7 @@ mod install {
     use std::os::unix::process::ExitStatusExt;
 
     use kestrike_reconciler::check::Words;
-    use kestrike_reconciler::install::{Disk, Name, Order, Real, Step, install};
+    use kestrike_reconciler::install::{Name, Order, Placing, Real, Step, install};
 
     use super::*;
 
@@ -1084,7 +1084,7 @@ mod install {
         }
     }
 
-    impl Disk for Staged {
+    impl Placing for Staged {
         fn sync(&mut self, file: &fs::File, step: Step) -> std::io::Result<()> {
             if (self.scenario.as_str(), step) == ("pause", Step::New) {
                 fs::write(self.scratch.join("paused"), "").unwrap();
@@ -1144,8 +1144,8 @@ mod install {
             directory: &scratch.join("directory.json"),
             words: &Words::default(),
         };
-        let mut disk = Staged { scenario, scratch };
-        let code = match install(&order, &mut disk) {
+        let mut placing = Staged { scenario, scratch };
+        let code = match install(&order, &mut placing) {
             Ok(_) => 0,
             Err(stopped) => i32::from(stopped.code()),
         };
