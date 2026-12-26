@@ -573,7 +573,8 @@ sh {bind_checkout}/scripts/bind-holders.sh "$ctrl"
   stream. Where `mktemp` printed an error, or the file's last line is no `exit` line, the capture is not whole:
   route nothing from the file, and run the commands once more. Where the second capture ends the same way, make no
   third: keep the bind blocked and escalate to `{escalation_owner}` with this step's output. Once a capture's
-  content is kept in `{evidence_store}`, remove its file: `rm -f -- "$out"`. This step stops no
+  content is kept in `{evidence_store}`, remove its file: `rm -f -- "$out"`, and for a capture that is not
+  whole do both ahead of the second capture's `mktemp`, which gives `out` another name. This step stops no
   process. A line that starts `device confirmed: ` shows a process that holds a device of the namespace, by its
   device number: the entry condition that every service that opens the namespace is stopped does not hold. Keep the
   bind blocked, stop nothing and escalate to `{escalation_owner}` with the line and the output of
@@ -1082,7 +1083,7 @@ What the read does not see:
        release or a soak run; go on at 5.
     5. Read: `ps -o pid,user,lstart,comm -p <pid>` and Read: `readlink /proc/<pid>/exe`. Stop nothing, and
        escalate with the lock's line and their output.
-    6. Read: `systemctl status <pid>`. It names the unit a client runs under.
+    6. Read: `ps -o unit= -p <pid>`. It prints the unit a client runs under.
     7. Read: `journalctl -b --no-pager -u {client_unit}`. Whatever it prints, the client's stop is unresolved:
        leave the process as it is, stop no unit, run no bind and no release, and escalate for the host's
        containment with the journal's line and the reads above.
@@ -1125,7 +1126,7 @@ What the read does not see:
     that directory's lock from its start to its exit.
     The listing names its process by the lock file's own mount and inode, so that process counts as a holder of
     this directory's lock whatever its options or its environment print.
-    Read: `systemctl status <pid>` names the unit a client runs under; a `start-fail` run in the foreground has
+    Read: `ps -o unit= -p <pid>` prints the unit a client runs under; a `start-fail` run in the foreground has
     no unit of its own and no unit journal. The lock has other holders than a bind, a release, a soak run and a
     `kestrike-client`: a service that hosts the client through the library holds the lock of its mappings'
     directory, and an owner's process holds the lock of its state directory. A holder that is
@@ -1267,7 +1268,10 @@ What the read does not see:
     `exit 0` alone, or such error lines and `exit 1` alone, shows no descriptor in the tables it read at its
     instant and clears no client. Any other error line, another status than those two or no `exit` line leaves
     the read unmade: run it once more, and where it ends so
-    again, escalate to `{escalation_owner}` with the output. The printed status is the scan's own, and the scan
+    again, escalate to `{escalation_owner}` with the output. The scan reads the status of each file that a task
+    holds open, so one file on a mount that does not answer holds it: a read that has not returned within
+    `{bind_wait}` is a read that cannot be made, and it is run no second time; escalate to
+    `{escalation_owner}` with what it printed. The printed status is the scan's own, and the scan
     covers the task directories that the shell could list: one that the shell cannot list drops out of the
     pattern with no word. So make the read behind Read: `ls /proc/[0-9]*/task > /dev/null; echo "exit $?"`, which
     lists each process's task directory and prints an error for one it cannot list. An error line or another
@@ -1886,7 +1890,7 @@ What the read does not see:
   Make that move with each of those processes stopped and each unit of `{lock_units}`, the units of `{bind_host}` that start one, masked, so that neither a boot nor another unit's dependency starts one, under the guard and by the sequence of step 3's item on a kept staging entry: a mask is set only where every unit's recorded `ActiveState` reads `inactive`, or `failed` beside `MainPID=0`, and where a unit reads any other state no mask is set, nothing moves and that item's escalation holds; `systemctl mask <unit>`, with no `--runtime`, sets a mask that outlasts a boot, Read: `systemctl is-enabled <unit>` prints `masked`, and behind the read-back of each unit and ahead of the first listing `sync -f -- /etc/systemd/system` exits 0, so that the masks stand across a power cut.
   The order is fixed: the upgraded binaries are installed only behind the masks' sync, which exits 0, and behind the move, whose sync of the directory has returned 0, and the masks stay until that return.
   An upgraded binary that is installed ahead of the masks' sync can start at a boot behind a power cut that took a mask away, and its first acquire removes the record with the move never made.
-  Run that item's listing, Read: `find "$dir/."` with `wait $!` behind it, once for each of `pattern='mappings.tmp'`, `pattern='authority.tmp'`, `pattern='authority-refused-*.tmp'` and `pattern='authority-unconfirmed-*.tmp'`, and, where each listing's status reads `0`, take each entry a listing names, typing no name, with `name=${found[n]##*/}` for the entry at place `n` of the listing, counted from 0, and `kept="$dir/$name.legacy"`: Read: `LC_ALL=C stat -c '%F %u %h %s %d %i' -- "$dir/$name"` and Read: `sha256sum < "$dir/$name"` print the file's line and its digest; Read: `LC_ALL=C stat -- "$kept"` prints an error that ends `No such file or directory`, and where it prints an entry's status that item names the next name to take; `mv -nT -- "$dir/$name" "$kept"` makes the move; Read: `LC_ALL=C stat -- "$dir/$name"` then prints that error, and the first two reads, made on `"$kept"`, print the line and the digest they printed ahead of the move; and `sync -- "$dir"` exits 0.
+  Run that item's listing, Read: `mapfile -d '' -t found < <(LC_ALL=C find "$dir/." -mindepth 1 -maxdepth 1 -name "$pattern" ! -name '*.legacy' -print0) && wait $!; listed=$?`, once for each of `pattern='mappings.tmp'`, `pattern='authority.tmp'`, `pattern='authority-refused-*.tmp'` and `pattern='authority-unconfirmed-*.tmp'`, and, where each listing's status reads `0`, take each entry a listing names, typing no name, with `name=${found[n]##*/}` for the entry at place `n` of the listing, counted from 0, and `kept="$dir/$name.legacy"`: Read: `LC_ALL=C stat -c '%F %u %h %s %d %i' -- "$dir/$name"` prints the entry's line, and only where its type reads `regular file`, Read: `sha256sum < "$dir/$name"` prints the file's digest, since that read of a FIFO waits for a writer; Read: `LC_ALL=C stat -- "$kept"` prints an error that ends `No such file or directory`, and where it prints an entry's status that item names the next name to take; `mv -nT -- "$dir/$name" "$kept"` makes the move; Read: `LC_ALL=C stat -- "$dir/$name"` then prints that error, and the reads made ahead of the move, made on `"$kept"`, print what they printed then; and `sync -- "$dir"` exits 0.
 - **Expected invariant:** The move stands across a power cut only behind that sync of the directory: until it has returned 0, a power cut can put the record back under its staging name, where the first upgraded acquire removes it.
   No mask is lifted ahead of that return: the item states the guard's reads, their evidence and the hand-back of the units.
 - **Timeout:** `{bind_wait}` for each read, for the `mv` and for each `sync`, as the Deviation states.
@@ -2764,8 +2768,9 @@ statements, and what does not:
   behind `--` to end in `--` and left the others as they were, and behind the read of the
   processes, with no client on the host, it printed the heading alone.
   `readlink` of a process's `exe` link ran 4 times and printed
-  a program's path. `systemctl status` of a process ran
-  0 times, and each of these reads ran 0 times as root.
+  a program's path. `ps -o unit= -p` of a process ran 9 times there (procps-ng 3.3.17): for process 1 it
+  printed `init.scope`, for a shell that a service started that service's unit, and for a number with no
+  process nothing, with exit status 1. Each of these reads ran 0 times as root.
 - The reads of a name match (step 2's Deviation): `stat -c '%F %t:%T'` ran 8 times on one aarch64
   host (Linux 6.12), as an unprivileged user. On the node of that host's own NVMe namespace, whose `dev` in
   sysfs reads `259:0`, it printed `block special file 103:0`, the entry the script's second heading holds for
