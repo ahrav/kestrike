@@ -303,9 +303,10 @@ fn a_restart_holds_the_admitted_record_s_pair_over_a_local_record_file_of_anothe
 }
 
 #[test]
-fn each_shared_entry_over_a_mapping_at_a_reserved_namespace_id_refuses_behind_its_connect_with_no_namespace_lookup()
+fn each_shared_entry_over_a_mapping_at_a_reserved_namespace_id_refuses_before_the_device_lock_and_the_connect()
  {
     use super::checks::IdentityPart;
+    use super::connect_tests::lock_entry_stands;
     let rows = [(u32::MAX, true), (u32::MAX - 1, false), (0, true)];
     for (at, entry) in ["restart", "fresh", "inspection"].into_iter().enumerate() {
         for (index, (nsid, refused)) in rows.into_iter().enumerate() {
@@ -350,34 +351,21 @@ fn each_shared_entry_over_a_mapping_at_a_reserved_namespace_id_refuses_behind_it
             };
             let log = calls()[before..].to_vec();
             let looked_up = log.contains(&Call::Namespace);
-            let connected = log.iter().position(|call| *call == Call::Connect);
-            let connected = connected.unwrap_or_else(|| {
-                panic!("{entry} {nsid:#x}: the shared attach connects first: {log:?}")
-            });
+            let connected = log.contains(&Call::Connect);
             let unnamed = SpdkAttachError::Identity(IdentityPart::Namespace);
             let error = result.as_ref().err().cloned();
             if let Ok(disk) = result {
                 finish(disk, registration);
             }
             if refused {
+                assert!(
+                    !connected && !looked_up && !log.contains(&Call::Detach),
+                    "{entry} {nsid:#x}: no connect, no namespace lookup and no detach: {log:?}"
+                );
                 assert_eq!(error, Some(unnamed), "{entry} {nsid:#x}");
                 assert!(
-                    !looked_up,
-                    "{entry} {nsid:#x}: no namespace lookup: {log:?}"
-                );
-                let early = [Call::GetFeature, Call::AllocQpair];
-                assert!(
-                    !log.iter().any(|call| early.contains(call)),
-                    "{entry} {nsid:#x}: no host-identifier command and no queue pair: {log:?}"
-                );
-                let detaches = log
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, call)| **call == Call::Detach);
-                let detaches: Vec<usize> = detaches.map(|(at, _)| at).collect();
-                assert!(
-                    matches!(detaches[..], [detach] if connected < detach),
-                    "{entry} {nsid:#x}: the rollback detaches once behind the connect: {log:?}"
+                    !lock_entry_stands(&setup, &bdf),
+                    "{entry} {nsid:#x}: no device lock was taken"
                 );
                 assert!(
                     !attached().contains(&bdf),
@@ -385,8 +373,12 @@ fn each_shared_entry_over_a_mapping_at_a_reserved_namespace_id_refuses_behind_it
                 );
             } else {
                 assert!(
-                    looked_up && error != Some(unnamed),
-                    "{entry} {nsid:#x}: control: the listed individual ID is looked up: {error:?} {log:?}"
+                    connected && looked_up && error != Some(unnamed),
+                    "{entry} {nsid:#x}: control: the listed individual ID connects and is looked up: {error:?} {log:?}"
+                );
+                assert!(
+                    lock_entry_stands(&setup, &bdf),
+                    "{entry} {nsid:#x}: control: a connect makes the lock entry the case looks for"
                 );
             }
         }
@@ -2193,7 +2185,11 @@ fn a_fresh_sequence_over_a_function_its_connect_refuses_ends_at_its_admission_wi
                     !matches!(released, Release::Driver(_)),
                     "{case}: no driver was attached"
                 );
-                attached().remove(&bdf);
+                assert_eq!(
+                    attached().remove(&bdf),
+                    held,
+                    "{case}: the refused admission left the registry's entry for the address as it stood"
+                );
             }
             None => {
                 let (bumped, attempts) = stored();
@@ -3002,6 +2998,77 @@ fn the_fresh_admission_refuses_a_mapping_its_connect_refuses_on_the_build_or_the
     );
 }
 
+#[test]
+fn the_fresh_admission_refuses_a_recorded_geometry_that_no_attach_accepts_ahead_of_its_token() {
+    use super::connect::admit_fresh;
+    use crate::bind::authority_tests::{Placement, owner_setup};
+    use crate::failover::admission::AdmissionError;
+    use crate::failover::records::Reach;
+    let bdf = "0000:5e:1f.0";
+    let setup = owner_setup();
+    let remap = |geometry: Option<(u32, u64)>| {
+        let mut mappings = setup.lock.mappings().unwrap();
+        let nvme = mappings.nvme.as_mut().unwrap();
+        (nvme.kind, nvme.pci, nvme.bdf) = (DeviceKind::Hdd, (0x1d0f, 0x8061), bdf.into());
+        if let Some((sector_size, capacity)) = geometry {
+            (nvme.sector_size, nvme.capacity) = (sector_size, capacity);
+        }
+        mappings.write(&setup.state.join("mappings")).unwrap();
+    };
+    remap(None);
+    bind_driver(setup.host(), bdf, crate::bind::VFIO);
+    let _assumed = assume_supplies(DeviceKind::Hdd);
+    let admit = || {
+        admit_fresh(
+            setup.host(),
+            &setup.lock,
+            &Placement,
+            CONFIG,
+            Reach::Attached,
+        )
+        .map(drop)
+    };
+    assert_eq!(
+        admit(),
+        Ok(()),
+        "control: the mapping's own geometry is admitted"
+    );
+    let own = setup.lock.mappings().unwrap().nvme.unwrap();
+    let (sector, capacity) = (own.sector_size, own.capacity);
+    let refused = [
+        ("a sector below 512 bytes", (256, capacity)),
+        (
+            "a sector that does not divide the I/O unit",
+            (1536, 1536 * 4096),
+        ),
+        ("a capacity below one I/O unit", (512, 2048)),
+        (
+            "a capacity that is no multiple of the sector",
+            (sector, capacity + 1),
+        ),
+    ];
+    for (case, geometry) in refused {
+        remap(Some(geometry));
+        let entry = setup.lock.mappings().unwrap().nvme.unwrap();
+        assert!(
+            !super::checks::recorded_geometry(&entry),
+            "premise: {case} is a geometry no attach accepts: {geometry:?}"
+        );
+        assert_eq!(
+            super::checks::recorded_identity(&entry).map(drop),
+            Ok(()),
+            "premise: {case}: the entry passes the admission's other checks"
+        );
+        assert_eq!(
+            admit(),
+            Err(SpdkAttachError::Authority(AdmissionError::Unattached)),
+            "{case}: the admission refuses as the persist's check does and issues no token"
+        );
+    }
+    remap(Some((sector, capacity)));
+    assert_eq!(admit(), Ok(()), "the own geometry is admitted again");
+}
+
 fn restart_crosses(
     row: usize,
     kind: DeviceKind,
@@ -3402,6 +3469,8 @@ struct Ticked {
     delivered: usize,
     stale: usize,
     flag: bool,
+    /// For the pick after an overdue reading, `again` records the native (limit, return) pair, the number of completions pushed, and the driver word read after the pick.
+    again: Option<((u32, i32), usize, bool)>,
 }
 
 fn ticked(volume: &mut NativeVolume<'_, '_, '_>) -> Ticked {
@@ -3413,17 +3482,34 @@ fn ticked(volume: &mut NativeVolume<'_, '_, '_>) -> Ticked {
     let mut out = Vec::with_capacity(16);
     let _ = volume.poll_storage(0, &mut out);
     drop(out);
+    let native = |at: usize| {
+        SCRIPT.with_borrow(|script| {
+            (
+                script.poll_limits[limits + at],
+                script.poll_returns[returns + at],
+            )
+        })
+    };
+    let recorded = RECORDED.with_borrow_mut(std::mem::take);
+    let (pick, word, again) = match &recorded[..] {
+        [Recorded::Pick(pick), Recorded::Word(word)] => (pick, word, None),
+        [
+            Recorded::Pick(pick),
+            Recorded::Word(word),
+            Recorded::Pick(behind),
+            Recorded::Word(proved),
+        ] => (pick, word, Some((native(1), behind.tokens.len(), *proved))),
+        _ => panic!(
+            "the tick makes one pick and reads the driver's word once behind it, and once more behind an overdue reading: {recorded:?}"
+        ),
+    };
+    let picks = 1 + usize::from(again.is_some());
     assert_eq!(
         polls(),
-        (limits + 1, returns + 1),
-        "the tick adds exactly one native limit and one native return to the trace"
+        (limits + picks, returns + picks),
+        "each pick of the tick adds exactly one native limit and one native return to the trace"
     );
-    let native =
-        SCRIPT.with_borrow(|script| (script.poll_limits[limits], script.poll_returns[returns]));
-    let recorded = RECORDED.with_borrow_mut(std::mem::take);
-    let [Recorded::Pick(pick), Recorded::Word(word)] = &recorded[..] else {
-        panic!("the tick makes one pick and reads the driver's word once behind it: {recorded:?}");
-    };
+    let native = native(0);
     let stale = usize::try_from(volume.report().stale - stale).unwrap();
     let delivered = (pick.tokens.len())
         .checked_sub(stale)
@@ -3434,6 +3520,10 @@ fn ticked(volume: &mut NativeVolume<'_, '_, '_>) -> Ticked {
         pick.limit > 0 && delivered + stale == 0 && *word,
         "the tick's flag is the conjunction over the report it consumed: {pick:?}, {delivered} delivered, {stale} stale, word {word}"
     );
+    assert!(
+        again.is_none() || flag,
+        "a tick picks once more only behind an empty, drained pick: {recorded:?}"
+    );
     Ticked {
         native,
         pick: pick.clone(),
@@ -3441,6 +3531,7 @@ fn ticked(volume: &mut NativeVolume<'_, '_, '_>) -> Ticked {
         delivered,
         stale,
         flag,
+        again,
     }
 }
 
@@ -3706,6 +3797,13 @@ fn warm_overdue(
         let (token, _) = held.unwrap_or_else(|| {
             panic!("{entries} entries: premise: the warm attempt submits its slot read")
         });
+        SCRIPT.with_borrow_mut(|script| script.poll.push_back((0, false)));
+        let _ = volume.poll_storage(0, &mut out);
+        out.clear();
+        assert!(
+            crate::storage::gate_fixture::pick_drained(&volume),
+            "{entries} entries: premise: the first tick behind the slot read's submit made an empty, drained pick at T0"
+        );
         assert_eq!(
             root_reads(),
             [0, IO_UNIT as u64],
@@ -3965,11 +4063,15 @@ fn ends_held_behind_a_proved_empty_poll(bdf: &str, qpair: Qpair) {
             before,
             "{entries} entries: premise: the control's deferral leaves the warm report, the failed count and the warm decision as they stood"
         );
-        SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
+        SCRIPT.with_borrow_mut(|script| script.finished.extend([0, 0]));
         let proved = ticked(volume);
         assert!(
             proved.native.0 > 0 && proved.native.1 == 0,
             "{entries} entries: premise: the native poll ran with a positive limit and returned nothing: {proved:?}"
+        );
+        assert!(
+            matches!(proved.again, Some(((limit, 0), 0, true)) if limit > 0),
+            "{entries} entries: behind the overdue reading the tick makes one more native poll, which returns nothing below its budget and reads the word true: {proved:?}"
         );
         assert_eq!(
             (
@@ -4087,13 +4189,17 @@ fn an_overdue_bootstrap_read_the_native_layer_never_completes_ends_the_open_held
             before,
             "premise: the deferral leaves the warm report, the failed count and the warm decision as they stood"
         );
-        SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
+        SCRIPT.with_borrow_mut(|script| script.finished.extend([0, 0]));
         let proved = ticked(volume);
         let (native, returned) = proved.native;
         assert!(
             native > 0 && returned == 0 && native.min(probe.cap) > 0,
             "premise: the native poll ran with a positive limit {native} and returned nothing, below its effective budget min({native}, {})",
             probe.cap
+        );
+        assert!(
+            matches!(proved.again, Some(((limit, 0), 0, true)) if limit > 0),
+            "behind the overdue reading the tick makes one more native poll, which returns nothing below its budget and reads the word true: {proved:?}"
         );
         assert_eq!(
             SCRIPT.with_borrow(|script| script.queued.len()),

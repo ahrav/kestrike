@@ -43,7 +43,8 @@ mod refusal {
 
     /// A default build asked to serve, to initialize or for nothing exits 2 with the refusal alone on standard
     /// error and nothing on standard output, and the empty state directory it was started in, and named, stays
-    /// empty. The two command lines a lab build answers, `init --config FILE` and `reset --config FILE`, are
+    /// empty. The three command lines a lab build answers, `init --config FILE`, `reset --config FILE` and
+    /// `run --config FILE --incarnation N --ended LABEL`, are
     /// among the invocations. The case observes the process's exit, its two streams and that directory; it
     /// reads no open the process makes. A process still running at [`DEADLINE`] is killed and fails the case.
     #[test]
@@ -51,11 +52,21 @@ mod refusal {
      {
         let state = state_directory();
         let named = state.to_str().unwrap();
-        let invocations: [&[&str]; 9] = [
+        let serving = [
+            "run",
+            "--config",
+            named,
+            "--incarnation",
+            "1",
+            "--ended",
+            "none",
+        ];
+        let invocations: [&[&str]; 10] = [
             &["owner", "run", named],
             &["owner", "init", named],
             &["init", "--config", named],
             &["reset", "--config", named],
+            &serving,
             &["run"],
             &["--version"],
             &["-V"],

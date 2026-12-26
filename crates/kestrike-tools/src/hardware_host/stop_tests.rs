@@ -1261,6 +1261,42 @@ fn a_zombie_member_beside_an_exited_leader_is_held_with_no_member() {
     assert_eq!(exit, exited, "hold leaves the exited leader unreaped");
 }
 
+/// A group held for an entry that carries the member `device_stop` has that sentence behind its
+/// custody text, in the entry, in the held row and in the group's marker alike. An entry without
+/// the member keeps the custody text as it is.
+///
+/// The case rejects a hold that drops the sentence of an entry that carries it, so that the
+/// marker and the role's custody line name no device function, and a hold that writes a sentence
+/// for an entry that carries none.
+#[test]
+fn a_held_group_s_custody_ends_with_its_entry_s_device_stop() {
+    let unproven = "the stop of the case's device functions is unproven: the ready case outlived \
+                    its grace behind SIGTERM; port 10.0.1.5, PCI functions ['0000:00:06.0', \
+                    '0000:00:1f.0']";
+    for carried in [None, Some(unproven)] {
+        let scratch = Scratch::new("stop-device-stop");
+        let child = started("/bin/sleep", &["600"], 0);
+        let pid = child.id();
+        let proc = scratch.0.join("proc");
+        full(&proc, pid, "T", pid, START);
+        let mut case = case(None);
+        if let Some(sentence) = carried {
+            case.insert("device_stop", Value::String(Text::from(sentence)));
+        }
+        let held = held_over(&scratch, &child, &proc, &boot(&scratch), &mut case);
+        let custody = match carried {
+            None => held_text(pid),
+            Some(sentence) => Text::from(format!(
+                "held: process group {pid} stopped until an operator contains it; {sentence}"
+            )),
+        };
+        assert_eq!(held, [(pid, custody.clone())], "{carried:?}");
+        let custody = Value::String(custody);
+        assert_eq!(case.get("custody"), Some(&custody), "{carried:?}");
+        assert_eq!(marker(&scratch, pid).get("custody"), Some(&custody));
+    }
+}
+
 #[test]
 fn a_marker_that_cannot_be_written_is_named_in_the_held_row() {
     let scratch = Scratch::new("stop-unwritten");

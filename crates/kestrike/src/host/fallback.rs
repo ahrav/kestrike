@@ -10,6 +10,7 @@ use crate::failover::report::RecoveryStatus;
 use crate::failover::retire::Stale;
 use crate::failover::serving::State;
 use crate::net::{Datagrams, Owner};
+use crate::storage::checkpoint::suffix_spent;
 use crate::storage::store::{Client, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{Disk, FormatId, LoadCause, MetadataOutcome, Platform};
 
@@ -23,6 +24,7 @@ pub struct Account {
     pub identity: bool,
     pub covered: bool,
     pub cold_root: bool,
+    pub spent: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +36,7 @@ pub enum Held {
     Identity,
     Coverage,
     Root,
+    Spent,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +69,7 @@ pub fn decide(account: &Account) -> Verdict {
         (!account.identity, Held::Identity),
         (!account.covered, Held::Coverage),
         (!root, Held::Root),
+        (account.spent, Held::Spent),
     ];
     match held.iter().find(|(failed, _)| *failed) {
         Some((_, held)) => Verdict::Hold(*held),
@@ -113,9 +117,8 @@ impl Fallback {
     fn uncommitted(&self) -> bool {
         match self {
             Self::Held(_) | Self::Kept => true,
-            Self::Refused(StoreError::Unknown | StoreError::Log | StoreError::Regression(_))
-            | Self::Dropped(_) => false,
-            Self::Refused(_) => true,
+            Self::Dropped(_) => false,
+            Self::Refused(error) => !error.may_commit(),
         }
     }
 }
@@ -172,6 +175,8 @@ where
     fallen
 }
 
+/// `verdict` returns `Some(Decided)` exactly when custody holds an owner, the exit is [`Exit::Held`] with `recovery`
+/// equal to `owner.tenure().target()`, and the owner's stored read names that tenure and contains a checkpoint.
 pub(crate) fn verdict<'a, P, D, T>(
     unbrought: &mut Unbrought<'_, 'a, '_, P, D, T>,
 ) -> Option<Decided>
@@ -270,6 +275,7 @@ where
         identity: identity(record, owner.volume_format_id()),
         covered: owner.covered(),
         cold_root: warm.cold_root,
+        spent: suffix_spent(record, owner.tenure().get()),
     }
 }
 

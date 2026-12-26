@@ -787,6 +787,7 @@ struct Base {
     later: Vec<u64>,
     last: u64,
     unwritten: u64,
+    tail: Vec<u64>,
     slot: Vec<u64>,
     closed: Option<u8>,
 }
@@ -851,6 +852,7 @@ fn built(seed: u64, plan: Plan) -> Base {
         later: (suffix.certified..head - 1).map(journal_unit).collect(),
         last: journal_unit(head - 1),
         unwritten: journal_unit(head),
+        tail: (head..suffix.end).map(journal_unit).collect(),
         slot,
         closed,
     }

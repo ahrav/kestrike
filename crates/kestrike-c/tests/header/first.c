@@ -17,10 +17,13 @@
  * returned and the number the header states for that refusal. A record
  * that names the mappings' file of a bound device goes on to the start's
  * native stages, each of which can still refuse with its
- * KESTRIKE_START_STAGE_* number. Behind the four of those numbers that the
- * header's table reads "stays alive" the program keeps itself alive, with
- * no line written; behind every other it ends. Behind KESTRIKE_OK it goes
- * on through the calls below.
+ * KESTRIKE_START_STAGE_* number. Behind each of those numbers the program
+ * ends, as behind every other refusal that the start returns: the header's
+ * table reads "may end" behind each. The table reads "stays alive" behind
+ * a start or a stop that panicked, and there the program keeps itself
+ * alive, with no line written, as it does behind a stop that the library
+ * refused, which stopped nothing. Behind KESTRIKE_OK it goes on through
+ * the calls below.
  */
 
 #include <kestrike.h>
@@ -225,23 +228,12 @@ int main(void)
 	/* A panicked start: the process stays alive, with no line written. */
 	if (answer == KESTRIKE_PANICKED)
 		stay_alive();
-	/*
-	 * A stage refused from the environment's to the port's attach: the
-	 * environment's probe may have reached the device, and the number
-	 * shows no proven stop of it. The start returned, so this program
-	 * keeps the process alive itself, with no line written.
-	 */
-	if (answer == KESTRIKE_START_STAGE_ENVIRONMENT ||
-	    answer == KESTRIKE_START_STAGE_REGISTRATION ||
-	    answer == KESTRIKE_START_STAGE_CALLER_ATTACH ||
-	    answer == KESTRIKE_START_STAGE_PORT_ATTACH)
-		stay_alive();
 	printf("start %" PRId32 " %d\n", answer, KESTRIKE_START_CONFIG_MAPPINGS);
 	/*
-	 * Every other refusal of a first start lets the process end: one
-	 * ahead of any native step, a stage ahead of the environment's probe,
-	 * and a stage whose number is returned only behind the port's proven
-	 * stop.
+	 * Every refusal that a first start returns lets the process end: one
+	 * ahead of any native step, and a stage's number, which the start
+	 * returns only where its call did not enter the environment's native
+	 * initialization or the network function's bus mastering read off.
 	 */
 	if (answer != KESTRIKE_OK)
 		return 0;
@@ -260,15 +252,13 @@ int main(void)
 	 * stop's answer ahead of its exit. A stop that did not return
 	 * KESTRIKE_OK wrote no report: a panicked one may have left the
 	 * polling thread ended with no release run, and a refused one stopped
-	 * nothing. A report with a stage held and no outcome leaves memory the
-	 * device may still reach. The process stays alive behind each, with no
-	 * line written ahead of the hold.
+	 * nothing. The process stays alive behind each, with no line written
+	 * ahead of the hold. A stop that returned KESTRIKE_OK left the network
+	 * function stopped, whatever its report holds, and the process may
+	 * end.
 	 */
 	answer = kestrike_stop(result.runtime, &report);
 	if (answer != KESTRIKE_OK)
-		stay_alive();
-	if (report.held_present == KESTRIKE_PRESENT &&
-	    report.outcome_present == KESTRIKE_ABSENT)
 		stay_alive();
 	printf("stop-outcome-present %" PRIu32 "\n", report.outcome_present);
 	return failed;

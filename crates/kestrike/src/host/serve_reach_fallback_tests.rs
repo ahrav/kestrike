@@ -416,12 +416,21 @@ fn a_single_reach_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnat
 }
 
 #[test]
-fn a_single_reach_restart_holds_on_an_unreadable_replacement_that_a_later_suffix_follows_and_loads_once_it_reads()
+fn a_single_reach_restart_behind_a_later_suffix_opens_warm_without_the_replacement_at_the_closed_end()
  {
-    let (store, media, replaced) = warm_volume_holding((0, 1), false, |replace, _| vec![replace]);
+    let mut first = None;
+    let (store, media, replaced) = warm_volume_holding((0, 1), false, |replace, entries| {
+        let captured = entries.iter().find(|entry| entry.key == object_key(2));
+        first = captured.map(crate::storage::warm_sim::payload_unit);
+        vec![replace]
+    });
+    let first = first.expect("premise: the checkpoint holds object 2");
+    assert_ne!(
+        first, replaced,
+        "premise: the replacement took another unit"
+    );
     let world = World::over(store);
     assert_eq!(shard_now(&world.store).1.reach, Reach::Instance);
-    let gate = HostGate::qualified();
     let (twin, twin_media, _) = warm_volume_with(true);
     let id = format_id(&World::over(twin), &twin_media);
     labeled(&world, committed(id));
@@ -444,41 +453,24 @@ fn a_single_reach_restart_holds_on_an_unreadable_replacement_that_a_later_suffix
     });
     let before = shard_now(&world.store).1;
     let block = block_unit(written.start);
-    for start in 1..=2 {
-        let held = incarnation_failing(
-            (&world, &media),
-            Some(block),
-            |owner, exit, _, writes, given| {
-                assert_eq!(
-                    owner.volume_metadata_outcome(),
-                    MetadataOutcome::Unloadable(LoadRefusal::Unreadable),
-                    "start {start}"
-                );
-                let warm = owner.recovery_report().warm;
-                assert_eq!(
-                    (
-                        warm.disputed_blocks,
-                        warm.suffix_unread,
-                        warm.suffix_missed,
-                        warm.cause
-                    ),
-                    (0, 1, 1, None),
-                    "start {start}"
-                );
-                assert_eq!(writes, 0, "start {start}: the refused load wrote nothing");
-                let at = requests(&world.store);
-                let fallen =
-                    decided_fall_back(&gate, owner, exit, &mut client(&world.store), given);
-                assert_eq!(
-                    requests(&world.store),
-                    at,
-                    "start {start}: a hold issues no shard request"
-                );
-                fallen
-            },
-        )
-        .expect_err("the load over the unreadable block ends short of Live");
-        assert_eq!(held, Fallback::Held(fallback::Held::Cause), "start {start}");
+    for (start, failing) in [(1, Some(block)), (2, Some(block)), (3, None)] {
+        let opened = incarnation_failing((&world, &media), failing, |owner, exit, _, _, _| {
+            panic!(
+                "start {start}: the restart behind the later suffix ended {exit:?} at {:?}",
+                owner.volume_metadata_outcome()
+            )
+        });
+        let Ok((readiness, residents, writes, bound)) = opened;
+        assert_eq!(
+            (readiness, residents, bound),
+            (Readiness::Live, 4, Some(u64::from(first))),
+            "start {start}, the block failing {}: the load opens warm and object 2 answers its first publication",
+            failing.is_some()
+        );
+        assert_eq!(
+            writes, 0,
+            "start {start}: the warm open wrote no device unit"
+        );
         let after = shard_now(&world.store).1;
         assert_eq!(
             after,
@@ -487,21 +479,9 @@ fn a_single_reach_restart_holds_on_an_unreadable_replacement_that_a_later_suffix
                 binding: after.binding,
                 ..before
             },
-            "start {start}: the held restart keeps the checkpoint, the cut and both suffixes"
+            "start {start}: the restart keeps the checkpoint, the cut and both suffixes with their ends"
         );
     }
-    let read = incarnation((&world, &media), |owner, exit, _, _, _| {
-        panic!(
-            "the restart over a device that reads ended {exit:?} at {:?}",
-            owner.volume_metadata_outcome()
-        )
-    });
-    let Ok((readiness, residents, _, bound)) = read;
-    assert_eq!(
-        (readiness, residents, bound),
-        (Readiness::Live, 4, Some(u64::from(replaced))),
-        "the load that reads the block opens warm with its REPLACE applied"
-    );
 }
 
 #[test]

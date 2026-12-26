@@ -452,6 +452,9 @@ pub(crate) struct Registry {
     pub(crate) lost_queries: usize,
     pub(crate) lost_unwinds_at: Option<usize>,
     pub(crate) held: usize,
+    /// When `unrung` is set, `Reserving` holds each medium command it accepts in the simulated device and releases it
+    /// after its next pick's reap, which models a completion poll that rings the submission doorbell.
+    pub(crate) unrung: Option<(super::super::device::sim::SimControl, Vec<CommandToken>)>,
 }
 
 /// The test's handle on a [`Reserving`] driver's registry.
@@ -553,6 +556,7 @@ impl Default for Registry {
             lost_queries: 0,
             lost_unwinds_at: None,
             held: 0,
+            unrung: None,
         }
     }
 }
@@ -724,6 +728,13 @@ impl Registry {
 
 #[cfg(test)]
 impl Reserving {
+    fn hold_unrung(&mut self, token: CommandToken) {
+        if let Some((control, unrung)) = self.registry.borrow_mut().unrung.as_mut() {
+            control.hold(token);
+            unrung.push(token);
+        }
+    }
+
     fn pick_into(&mut self, sink: &mut CompletionSink<'_>) {
         self.drained = false;
         let spent = SPENT_PICKS.with(|picks| picks.replace(picks.get().saturating_sub(1)));
@@ -805,7 +816,11 @@ unsafe impl Disk for Reserving {
     ) -> Result<(), SubmitRefusal> {
         self.registry.borrow_mut().medium += 1;
         // SAFETY: the caller's contract passes through.
-        unsafe { self.inner.submit_read(token, device, memory) }
+        let accepted = unsafe { self.inner.submit_read(token, device, memory) };
+        if accepted.is_ok() {
+            self.hold_unrung(token);
+        }
+        accepted
     }
 
     unsafe fn submit_write(
@@ -816,7 +831,11 @@ unsafe impl Disk for Reserving {
     ) -> Result<(), SubmitRefusal> {
         self.registry.borrow_mut().medium += 1;
         // SAFETY: the caller's contract passes through.
-        unsafe { self.inner.submit_write(token, device, memory) }
+        let accepted = unsafe { self.inner.submit_write(token, device, memory) };
+        if accepted.is_ok() {
+            self.hold_unrung(token);
+        }
+        accepted
     }
 
     fn admit_medium(&mut self, _gate: &super::Fenced) {
@@ -940,6 +959,11 @@ unsafe impl Disk for Reserving {
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         let limit = sink.remaining();
         self.pick_into(sink);
+        if let Some((control, unrung)) = self.registry.borrow_mut().unrung.as_mut() {
+            for token in unrung.drain(..) {
+                control.release(token);
+            }
+        }
         let pushed = limit - sink.remaining();
         crate::instrument::unmeasured(|| {
             PICK_EVENTS

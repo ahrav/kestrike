@@ -133,6 +133,37 @@ pub fn read_plain(path: &Path, bound: u64) -> io::Result<Option<Vec<u8>>> {
     read_opened(open_plain(path)?, path, bound)
 }
 
+/// Like [`read`], `read_sole` returns the file contents, but returns
+/// `PermissionDenied` when [`shared`] gives a refusal reason for the
+/// opened file.
+pub fn read_sole(path: &Path, bound: u64) -> io::Result<Option<Vec<u8>>> {
+    let file = open_plain(path)?;
+    if let Some(file) = &file
+        && let Some(refusal) = shared(&file.metadata()?)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} {refusal}", path.display()),
+        ));
+    }
+    read_opened(file, path, bound)
+}
+
+/// `shared` returns a refusal reason if the entry's owner UID differs
+/// from the process's effective UID or its mode grants group or other
+/// write access.
+pub fn shared(meta: &fs::Metadata) -> Option<&'static str> {
+    // SAFETY: `geteuid` reads this process's effective user id.
+    let euid = unsafe { libc::geteuid() };
+    if meta.uid() != euid {
+        Some("belongs to another user")
+    } else if meta.mode() & 0o022 != 0 {
+        Some("is writable by its group or other users")
+    } else {
+        None
+    }
+}
+
 fn read_opened(file: Option<File>, path: &Path, bound: u64) -> io::Result<Option<Vec<u8>>> {
     let Some(file) = file else {
         return Ok(None);
@@ -198,6 +229,14 @@ fn make_dir_at(parent: &File, name: &OsStr) -> io::Result<()> {
 /// only when sticky, so a component another user plants during the call is
 /// refused by its handle's owner or type.
 pub fn private_dir(path: &Path) -> io::Result<()> {
+    private(path, true)
+}
+
+pub fn existing_private_dir(path: &Path) -> io::Result<()> {
+    private(path, false)
+}
+
+fn private(path: &Path, create: bool) -> io::Result<()> {
     let absolute = if path.is_absolute() {
         path.to_owned()
     } else {
@@ -234,7 +273,7 @@ pub fn private_dir(path: &Path) -> io::Result<()> {
         }
         walked.push(name);
         let opened = match open_dir_at(&dir, name) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
                 match make_dir_at(&dir, name) {
                     Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
                         return Err(error);
@@ -261,14 +300,7 @@ pub fn private_dir(path: &Path) -> io::Result<()> {
         };
     }
     let meta = dir.metadata()?;
-    let refusal = if meta.uid() != euid {
-        Some("belongs to another user")
-    } else if meta.mode() & 0o022 != 0 {
-        Some("is writable by its group or other users")
-    } else {
-        None
-    };
-    match refusal {
+    match shared(&meta) {
         Some(refusal) => Err(refused(format!("{} {refusal}", path.display()))),
         None => Ok(()),
     }
@@ -334,19 +366,54 @@ pub fn remove_entry(path: &Path) -> io::Result<()> {
 }
 
 fn open_dirs(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-    let mut pending = vec![dir.to_owned()];
-    while let Some(next) = pending.pop() {
-        let mode = fs::symlink_metadata(&next)?.permissions().mode();
-        fs::set_permissions(&next, fs::Permissions::from_mode(mode | 0o700))?;
-        for entry in fs::read_dir(&next)? {
-            let entry = entry?;
-            if entry.file_type()?.is_dir() {
-                pending.push(entry.path());
-            }
+    let Some(name) = dir.file_name() else {
+        return Err(io::Error::other(format!(
+            "{} names no entry in a directory",
+            dir.display()
+        )));
+    };
+    let parent = File::open(parent_dir(dir))?;
+    let mut walk = vec![owned_dir(&parent, name)?];
+    while let Some((held, children)) = walk.last_mut() {
+        let Some(child) = children.pop() else {
+            walk.pop();
+            continue;
+        };
+        match owned_dir(held, &child) {
+            Ok(frame) => walk.push(frame),
+            // A listed directory can disappear or change type before
+            // `owned_dir` opens it; the walk skips it.
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(libc::ENOTDIR | libc::ENOENT | libc::ELOOP)
+                ) => {}
+            Err(error) => return Err(error),
         }
     }
     Ok(())
+}
+
+fn owned_dir(parent: &File, name: &OsStr) -> io::Result<(File, Vec<std::ffi::OsString>)> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = open_dir_at(parent, name)?;
+    // `fchmod` refuses a descriptor opened with `O_PATH`, so the mode
+    // change and the listing address the open directory via
+    // `/proc/self/fd/<descriptor>`.
+    let held = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+    // `through` maps `NotFound` from a missing `/proc` to
+    // `ErrorKind::Other`.
+    let through = |error: io::Error| io::Error::other(format!("{}: {error}", held.display()));
+    let mode = dir.metadata()?.permissions().mode();
+    fs::set_permissions(&held, fs::Permissions::from_mode(mode | 0o700)).map_err(through)?;
+    let mut children = Vec::new();
+    for entry in fs::read_dir(&held).map_err(through)? {
+        let entry = entry.map_err(through)?;
+        if entry.file_type().map_err(through)?.is_dir() {
+            children.push(entry.file_name());
+        }
+    }
+    Ok((dir, children))
 }
 
 /// `lock_dir` attempts an exclusive lock on the directory `path` and
@@ -453,10 +520,15 @@ pub fn fresh_dir(parent: &Path, prefix: &str) -> io::Result<std::path::PathBuf> 
 /// The SHA-256 of the regular file at `path`, read in chunks; `Ok(None)`
 /// when nothing is there.
 pub fn sha256_file(path: &Path) -> io::Result<Option<String>> {
+    open_regular(path)?
+        .map(|mut file| sha256_open(&mut file))
+        .transpose()
+}
+
+/// `sha256_open` returns the hex SHA-256 digest of the bytes from
+/// `file`'s current position to EOF.
+pub fn sha256_open(file: &mut impl Read) -> io::Result<String> {
     use sha2::Digest as _;
-    let Some(mut file) = open_regular(path)? else {
-        return Ok(None);
-    };
     let mut hasher = sha2::Sha256::new();
     let mut chunk = vec![0u8; 1 << 20];
     loop {
@@ -467,7 +539,7 @@ pub fn sha256_file(path: &Path) -> io::Result<Option<String>> {
         hasher.update(&chunk[..read]);
     }
     let digest: [u8; 32] = hasher.finalize().into();
-    Ok(Some(hex(&digest)))
+    Ok(hex(&digest))
 }
 
 /// The bytes an unprivileged writer may still allocate on the filesystem
@@ -535,6 +607,28 @@ pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
     let _ = fs::remove_dir_all(&dir);
     private_dir(&dir).expect("the directory is created");
     dir
+}
+
+/// A shell opens `path` for writing, so only its process tree holds the
+/// writable descriptor. If a child forked by another thread of this
+/// process inherited that descriptor, an exec of `path` while the child
+/// held it would fail with `ETXTBSY`.
+#[cfg(test)]
+pub(crate) fn script(path: &Path, text: &str) {
+    use std::io::Write as _;
+    let mut shell = std::process::Command::new("sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("a shell starts");
+    let written = shell
+        .stdin
+        .take()
+        .expect("the shell's input")
+        .write_all(text.as_bytes());
+    let ended = shell.wait().expect("the shell ends");
+    assert!(written.is_ok() && ended.success(), "{}", path.display());
 }
 
 #[cfg(test)]
@@ -727,6 +821,41 @@ mod tests {
         }
         remove_entry(&tree).expect("the tree is removed");
         assert!(!exists(&tree).expect("the tree is read"));
+        fs::remove_dir_all(&dir).expect("the directory is removed");
+    }
+
+    #[test]
+    fn the_removal_repair_changes_no_mode_through_a_link() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = scratch("repair-link");
+        let outside = dir.join("outside");
+        fs::create_dir(&outside).expect("a directory outside the tree");
+        fs::create_dir(outside.join("inner")).expect("a directory under it");
+        let modes = || {
+            [&outside, &outside.join("inner")].map(|path| {
+                fs::symlink_metadata(path)
+                    .expect("its status")
+                    .permissions()
+                    .mode()
+                    & 0o7777
+            })
+        };
+        fs::set_permissions(outside.join("inner"), fs::Permissions::from_mode(0o500))
+            .expect("its mode");
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o500)).expect("its mode");
+        let tree = dir.join("tree");
+        fs::create_dir(&tree).expect("the tree");
+        // The symlink models a directory replaced between removal and repair.
+        let swapped = tree.join("swapped");
+        std::os::unix::fs::symlink(&outside, &swapped).expect("a link");
+        let repaired = open_dirs(&swapped).expect_err("the repair walks through a link");
+        assert_eq!(repaired.raw_os_error(), Some(libc::ENOTDIR));
+        assert_eq!(
+            modes(),
+            [0o500, 0o500],
+            "the repair changed a mode outside the tree"
+        );
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o700)).expect("its mode");
         fs::remove_dir_all(&dir).expect("the directory is removed");
     }
 

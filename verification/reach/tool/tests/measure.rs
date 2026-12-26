@@ -2659,6 +2659,30 @@ fn a_function_named_kill_leaves_the_stop_of_a_start_whole() {
     stopped_behind("kill() { :; }", "kill-function");
 }
 
+/// The startup file defines functions named `set` and `unset` that record each call. The
+/// script names both commands through `builtin`, so a whole run calls neither function.
+#[test]
+fn a_function_named_set_or_unset_runs_at_no_line_of_the_script() {
+    const LINES: &str = ": > \"$REACH_FIXTURE/entered\"\n\
+        set() { echo set >> \"$REACH_FIXTURE/called\"; builtin set \"$@\"; }\n\
+        unset() { echo unset >> \"$REACH_FIXTURE/called\"; builtin unset \"$@\"; }";
+    let mut host = Host::new("set-function");
+    let mut command = host.measure_behind(LINES);
+    command.env("LD_REACH_FIXTURE", "1");
+    let (code, stdout, stderr) = within(&mut host, &mut command, 120);
+    assert!(
+        host.root.join("entered").exists(),
+        "premise: the script's shell read the startup file: {stderr}"
+    );
+    let called = std::fs::read_to_string(host.root.join("called")).unwrap_or_default();
+    assert_eq!(
+        called, "",
+        "the script ran a function of the startup file: {stderr}"
+    );
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains("upload: 50 of 50 roots pass"), "{stderr}");
+}
+
 /// `set -T` makes Bash functions inherit the `DEBUG` trap so it can match `IFS= builtin read`
 /// before the command runs.
 const AT_THE_POOL: &str = "set -T\n\

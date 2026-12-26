@@ -114,7 +114,7 @@ mod mount_tests;
 #[cfg(test)]
 mod open_tests;
 #[cfg(test)]
-mod publish_tests;
+pub(crate) mod publish_tests;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]
@@ -137,7 +137,7 @@ pub use self::host::{
 };
 pub(crate) use self::host::{
     absolute_host, cgroup_present, create_dir_beneath, hardware_markers, launch_paths,
-    open_evidence, opened_host, vacant_evidence,
+    open_evidence, vacant_evidence,
 };
 pub use self::host::{
     append_host, canonical_host, create_dir, create_dirs, create_host, directory_host, lexical,

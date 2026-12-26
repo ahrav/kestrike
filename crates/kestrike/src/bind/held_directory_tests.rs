@@ -99,6 +99,97 @@ fn a_no_replace_rename_moves_an_entry_to_a_free_name_and_refuses_a_taken_name_or
     assert_eq!(from_absent, Err(ErrorKind::NotFound));
 }
 
+/// An exchange swaps two entries in one call: each name then links the other's file, by inode and by bytes,
+/// and the directory holds the same two entries. An exchange with a name that links nothing is refused
+/// `NotFound`, whichever side is absent, and a name that is no single component `InvalidInput`; behind each
+/// refusal both entries stand under their own names and the absent name stays absent. The exchange acts in
+/// the held directory behind a re-pointed path, and leaves the stand-in at that path as it stood.
+#[test]
+fn an_exchange_swaps_two_entries_by_inode_and_refuses_an_absent_name_with_both_as_they_stood() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = scratch("exchange");
+    let (held_at, aside) = (dir.join("state"), dir.join("aside"));
+    fs::create_dir(&held_at).unwrap();
+    fs::write(held_at.join("one"), b"the first entry").unwrap();
+    fs::write(held_at.join("other"), b"the second entry").unwrap();
+    let held = HeldDirectory::open(&held_at).unwrap();
+    fs::rename(&held_at, &aside).unwrap();
+    fs::create_dir(&held_at).unwrap();
+    fs::write(held_at.join("one"), b"the stand-in's entry").unwrap();
+    // The inode and the bytes a name of the held directory links, or `None` twice for an absent name.
+    let seen = |name: &str| {
+        let path = aside.join(name);
+        let inode = fs::metadata(&path).ok().map(|meta| meta.ino());
+        (inode, fs::read(&path).ok())
+    };
+    let exchange = |one: &str, other: &str| {
+        let exchanged = held.exchange(OsStr::new(one), OsStr::new(other));
+        exchanged.map_err(|error| error.kind())
+    };
+
+    let (first, second) = (seen("one"), seen("other"));
+    let refused = [
+        exchange("one", "absent"),
+        exchange("absent", "one"),
+        exchange("one", "../one"),
+        exchange("", "other"),
+    ];
+    let stood = (seen("one"), seen("other"), seen("absent"));
+    let exchanged = exchange("one", "other");
+    let swapped = (seen("one"), seen("other"));
+    let entries = fs::read_dir(&aside).unwrap().count();
+    let stand_in = fs::read(held_at.join("one")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert_ne!(first.0, second.0, "premise: two files");
+    assert_eq!(
+        (first.1.as_deref(), second.1.as_deref()),
+        (
+            Some(&b"the first entry"[..]),
+            Some(&b"the second entry"[..])
+        )
+    );
+    let (absent, component) = (Err(ErrorKind::NotFound), Err(ErrorKind::InvalidInput));
+    assert_eq!(refused, [absent, absent, component, component]);
+    assert_eq!(stood, (first.clone(), second.clone(), (None, None)));
+    assert_eq!(exchanged, Ok(()));
+    assert_eq!(swapped, (second, first), "each name links the other's file");
+    assert_eq!(entries, 2, "the exchange removes no entry and makes none");
+    assert_eq!(stand_in, b"the stand-in's entry");
+}
+
+/// The exchange's seam fails the calling thread's next exchange with the scripted errno ahead of the call, as
+/// a file system without `RENAME_EXCHANGE` answers `EINVAL`: both names keep their entries, that one call
+/// takes the seam, and the exchange behind it swaps them.
+#[test]
+fn a_scripted_refusal_of_the_exchange_leaves_both_names_and_the_next_exchange_swaps_them() {
+    use super::held_directory::EXCHANGE_ERRNO;
+    let dir = scratch("exchange-refused");
+    fs::write(dir.join("one"), b"the first entry").unwrap();
+    fs::write(dir.join("other"), b"the second entry").unwrap();
+    let held = HeldDirectory::open(&dir).unwrap();
+    let read = || (fs::read(dir.join("one")), fs::read(dir.join("other")));
+    let bytes = |(one, other): (std::io::Result<Vec<u8>>, std::io::Result<Vec<u8>>)| {
+        (one.unwrap(), other.unwrap())
+    };
+
+    EXCHANGE_ERRNO.set(Some(libc::EINVAL));
+    let refused = held.exchange(OsStr::new("one"), OsStr::new("other"));
+    let taken = EXCHANGE_ERRNO.take().is_none();
+    let stood = bytes(read());
+    let exchanged = held.exchange(OsStr::new("one"), OsStr::new("other"));
+    let swapped = bytes(read());
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(
+        refused.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::EINVAL))
+    );
+    assert!(taken, "the refused exchange took the seam");
+    let (first, second) = (b"the first entry".to_vec(), b"the second entry".to_vec());
+    assert_eq!(stood, (first.clone(), second.clone()));
+    assert_eq!(exchanged.map_err(|error| error.kind()), Ok(()));
+    assert_eq!(swapped, (second, first));
+}
+
 #[test]
 fn every_operation_stays_in_the_held_directory_behind_a_re_pointed_path() {
     let dir = scratch("re-pointed");
@@ -109,6 +200,7 @@ fn every_operation_stays_in_the_held_directory_behind_a_re_pointed_path() {
     fs::rename(&held_at, &aside).unwrap();
     fs::create_dir(&held_at).unwrap();
     fs::write(held_at.join("record"), b"the stand-in's record").unwrap();
+    fs::write(held_at.join("stand-in-only"), b"").unwrap();
 
     let names = held.names().unwrap();
     let length = held.link_metadata(OsStr::new("record")).unwrap().len();
@@ -130,6 +222,52 @@ fn every_operation_stays_in_the_held_directory_behind_a_re_pointed_path() {
     assert_eq!(moved, b"the held directory's record");
     assert_eq!((is_aside, is_named, left), (true, false, 0));
     assert_eq!(stand_in, b"the stand-in's record");
+}
+
+#[test]
+fn a_bounded_listing_returns_the_names_at_its_limit_and_refuses_one_name_past_it() {
+    let dir = scratch("bounded-listing");
+    for name in ["kept-1", "kept-2", "dropped"] {
+        fs::write(dir.join(name), b"").unwrap();
+    }
+    let held = HeldDirectory::open(&dir).unwrap();
+    let listed = |limit: usize| {
+        let mut calls = 0;
+        let names = held.names_within(limit, |name| {
+            calls += 1;
+            name.starts_with(b"kept")
+        });
+        let names = names.map(|mut names| {
+            names.sort();
+            names
+        });
+        (
+            names.map_err(|error| (error.kind(), error.to_string())),
+            calls,
+        )
+    };
+    let seen = [4, 3, 2, 0].map(listed);
+    fs::remove_dir_all(dir).unwrap();
+    let names = vec![
+        std::ffi::OsString::from("kept-1"),
+        std::ffi::OsString::from("kept-2"),
+    ];
+    let past = |limit: usize| {
+        Err((
+            ErrorKind::Other,
+            format!("the listing holds more than {limit} entries"),
+        ))
+    };
+    assert_eq!(
+        seen,
+        [
+            (Ok(names.clone()), 3),
+            (Ok(names), 3),
+            (past(2), 2),
+            (past(0), 0)
+        ],
+        "(the listing of three entries, the calls of its filter) under a limit of four, three, two and no names"
+    );
 }
 
 #[test]
@@ -754,6 +892,13 @@ fn a_name_replaced_between_the_pin_and_the_placed_reopen_is_read_as_the_pinned_e
     a_replaced_name_reads_as_the_pin(HeldDirectory::regular_placed);
 }
 
+#[test]
+fn a_path_replaced_between_the_pin_and_the_reopen_is_read_as_the_pinned_entry_alone() {
+    a_replaced_name_reads_as_the_pin(|held, name, write| {
+        HeldDirectory::regular_at(&held.anchored().join(name), write)
+    });
+}
+
 fn a_replaced_name_reads_as_the_pin(open: Open) {
     use std::io::Read;
 
@@ -774,6 +919,7 @@ fn a_replaced_name_reads_as_the_pin(open: Open) {
         let new_opened = super::fixture::data_opened(&other, || {
             opened = Some(open(&held, OsStr::new("record"), false));
         });
+        let renamed = PINNED.take().is_none();
         let read = opened
             .unwrap()
             .map_err(|error| error.kind())
@@ -782,9 +928,9 @@ fn a_replaced_name_reads_as_the_pin(open: Open) {
                 file.read_to_end(&mut bytes).unwrap();
                 bytes
             });
-        let named = fs::read(&record).unwrap();
+        let named = super::host::Host::bytes_of(&record, 64);
         fs::remove_dir_all(&dir).unwrap();
-        seen.push((pinned_fifo, read, new_opened, named));
+        seen.push((pinned_fifo, read, new_opened, renamed, named));
     }
     assert_eq!(
         seen,
@@ -793,16 +939,19 @@ fn a_replaced_name_reads_as_the_pin(open: Open) {
                 true,
                 Err(ErrorKind::InvalidData),
                 false,
-                b"the new file".to_vec()
+                true,
+                Some(b"the new file".to_vec())
             ),
             (
                 false,
                 Ok(b"the pinned file".to_vec()),
                 false,
-                b"the new file".to_vec()
+                true,
+                Some(b"the new file".to_vec())
             ),
         ],
-        "(a FIFO was pinned, the read, a data open of the new file, the bytes under the name behind the read)"
+        "(a FIFO was pinned, the read, a data open of the new file, the rename ran behind the pin, the bytes of a \
+         regular file under the name behind the read)"
     );
 }
 
@@ -948,5 +1097,31 @@ fn a_record_read_opens_only_a_regular_file_for_data_and_keeps_each_reader_s_erro
             ("socket", false, false, all(Err("InvalidData"), false)),
         ],
         "(the entry, a write open, a data open of the entry, each reader's answer)"
+    );
+}
+
+#[test]
+fn a_path_descriptor_holds_o_path_and_the_final_link_itself_under_o_nofollow() {
+    use std::os::fd::AsRawFd;
+
+    use super::held_directory::path_descriptor;
+    let dir = scratch("path-descriptor");
+    std::os::unix::fs::symlink(&dir, dir.join("link")).unwrap();
+    let held = |opened: std::io::Result<fs::File>| {
+        opened.map_err(|error| error.raw_os_error()).map(|file| {
+            // SAFETY: `F_GETFL` takes no argument and reads the status flags of a descriptor this test owns.
+            let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+            let link = file.metadata().unwrap().file_type().is_symlink();
+            (flags & libc::O_PATH != 0, link)
+        })
+    };
+    let directory = held(path_descriptor(&dir, libc::O_DIRECTORY));
+    let link = held(path_descriptor(&dir.join("link"), libc::O_NOFOLLOW));
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        (directory, link),
+        (Ok((true, false)), Ok((true, true))),
+        "(the descriptor's status flags hold `O_PATH`, it holds a symbolic link) for [a directory under \
+         `O_DIRECTORY`, a link to it under `O_NOFOLLOW`]: an open that lost `O_PATH` fails on the link with `ELOOP`"
     );
 }

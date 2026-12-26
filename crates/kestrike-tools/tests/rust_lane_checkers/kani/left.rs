@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::thread;
@@ -18,7 +19,7 @@ use crate::restart::executable;
 use crate::rust_lane::Lane;
 
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Left {
+pub(in crate::rust_lane_checkers) enum Left {
     Symbolic,
     Hard,
     Dangling,
@@ -26,9 +27,10 @@ pub(super) enum Left {
 }
 
 impl Left {
-    pub(super) const ALL: [Left; 4] = [Left::Symbolic, Left::Hard, Left::Dangling, Left::Fifo];
+    pub(in crate::rust_lane_checkers) const ALL: [Left; 4] =
+        [Left::Symbolic, Left::Hard, Left::Dangling, Left::Fifo];
 
-    pub(super) fn plant(self, kept: &Path, planted: &Path, text: &str) {
+    pub(in crate::rust_lane_checkers) fn plant(self, kept: &Path, planted: &Path, text: &str) {
         match self {
             Left::Symbolic | Left::Hard => written(kept, text),
             Left::Dangling | Left::Fifo => {}
@@ -44,7 +46,7 @@ impl Left {
         .unwrap_or_else(|error| panic!("{}: {error}", planted.display()));
     }
 
-    pub(super) fn intact(self, kept: &Path, text: &str) -> bool {
+    pub(in crate::rust_lane_checkers) fn intact(self, kept: &Path, text: &str) -> bool {
         match self {
             Left::Symbolic | Left::Hard => read_file(kept) == text,
             Left::Dangling | Left::Fifo => absent(kept),
@@ -52,7 +54,7 @@ impl Left {
     }
 }
 
-pub(super) fn fifo(path: &Path) {
+pub(in crate::rust_lane_checkers) fn fifo(path: &Path) {
     let planted = Command::new("mkfifo")
         .arg(path)
         .status()
@@ -75,7 +77,7 @@ pub(super) const SUMMARY: &str = "summary.md";
 
 pub(super) const EARLIER_LINE: &str = "- an earlier line\n";
 
-pub(super) fn assert_own_summary_replaced(
+pub(in crate::rust_lane_checkers) fn assert_own_summary_replaced(
     lane: &Lane,
     evidence: &Path,
     kind: Left,
@@ -151,7 +153,7 @@ PATH=${PATH#*:} exec sha256sum "$@"
 "#;
 
 /// The digest stand-in holds the lane's first lock digest until the case has sent `SIGTERM`.
-pub(super) fn stopped_in_the_lock_digest(
+pub(in crate::rust_lane_checkers) fn stopped_in_the_lock_digest(
     lane: &Lane,
     mut command: Command,
     row: &str,
@@ -228,7 +230,7 @@ pub(super) fn assert_evidence_unlinked_by_the_standard_rm(lane: &Lane, evidence:
 
 /// On `SIGTERM` during the lock digest, the lane must replace the planted `exit.txt` entry and
 /// preserve the contents or absence of `kept`.
-pub(super) fn assert_stopped_in_the_lock_digest(
+pub(in crate::rust_lane_checkers) fn assert_stopped_in_the_lock_digest(
     lane: &Lane,
     evidence: &Path,
     command: Command,
@@ -250,10 +252,10 @@ pub(super) fn assert_stopped_in_the_lock_digest(
 
 /// A directory of mode 0500 refuses the unlink of its entries. The drop restores mode 0700, so
 /// a case that panics leaves a directory its `Lane` can remove.
-pub(super) struct Unwritable<'a>(&'a Path);
+pub(in crate::rust_lane_checkers) struct Unwritable<'a>(&'a Path);
 
 impl<'a> Unwritable<'a> {
-    pub(super) fn new(directory: &'a Path) -> Self {
+    pub(in crate::rust_lane_checkers) fn new(directory: &'a Path) -> Self {
         fs::set_permissions(directory, fs::Permissions::from_mode(0o500))
             .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
         Self(directory)
@@ -266,6 +268,30 @@ impl Drop for Unwritable<'_> {
             self.0,
             fs::Permissions::from_mode(0o700),
         ));
+    }
+}
+
+const CAP_DAC_OVERRIDE: libc::c_ulong = 1;
+
+/// A process with effective `CAP_DAC_OVERRIDE` can bypass mode 0500 to unlink directory entries.
+/// When the effective UID is 0, the child drops `CAP_DAC_OVERRIDE` from its bounding set before
+/// `exec`.
+pub(in crate::rust_lane_checkers) fn bound_by_the_mode(command: &mut Command) {
+    // SAFETY: `geteuid` takes no argument and cannot fail.
+    if unsafe { libc::geteuid() } != 0 {
+        return;
+    }
+    // SAFETY: between fork and `execve`, the closure makes one raw system call, which takes no
+    // lock and allocates nothing, and reads errno through `last_os_error` on its failure.
+    unsafe {
+        command.pre_exec(|| {
+            let drop = libc::c_ulong::try_from(libc::PR_CAPBSET_DROP).unwrap_or_default();
+            let none: libc::c_ulong = 0;
+            if libc::syscall(libc::SYS_prctl, drop, CAP_DAC_OVERRIDE, none, none, none) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
     }
 }
 
@@ -289,7 +315,7 @@ const NOT_UNLINKED: &str =
 pub(super) fn assert_stop_keeps_an_entry_it_cannot_unlink(
     lane: &Lane,
     evidence: &Path,
-    command: Command,
+    mut command: Command,
     kind: Left,
 ) {
     let row = format!("{kind:?}");
@@ -297,6 +323,7 @@ pub(super) fn assert_stop_keeps_an_entry_it_cannot_unlink(
     made(evidence);
     kind.plant(&kept, &exit, "0\n");
     let planted = shape(&exit);
+    bound_by_the_mode(&mut command);
     let (status, stdout, stderr) = {
         let _held = Unwritable::new(evidence);
         stopped_in_the_lock_digest(lane, command, &row)
@@ -320,11 +347,12 @@ pub(super) fn assert_stop_keeps_an_entry_it_cannot_unlink(
 pub(super) fn assert_stop_sends_no_byte_to_a_fifo_it_cannot_unlink(
     lane: &Lane,
     evidence: &Path,
-    command: Command,
+    mut command: Command,
 ) {
     let exit = evidence.join("exit.txt");
     made(evidence);
     fifo(&exit);
+    bound_by_the_mode(&mut command);
     let mut reader = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)

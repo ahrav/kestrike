@@ -462,7 +462,12 @@ impl Machine {
     }
 
     pub(crate) fn can_renew(&self, now: u64) -> bool {
-        now < u64::MAX && self.expired_at.is_none_or(|closed| closed < u64::MAX - 1)
+        match self.state {
+            State::PreBoundary | State::Recovering | State::Serving => {
+                now < u64::MAX && self.expired_at.is_none_or(|closed| closed < u64::MAX - 1)
+            }
+            State::Withdrawn | State::Closed => false,
+        }
     }
 
     /// The withdrawing cause, which a later retirement trigger replaces while [`Self::flip_open`] holds.

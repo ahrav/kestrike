@@ -37,7 +37,24 @@ fn quiet(launch: &mut Launch) -> io::Result<Launched> {
 ///
 /// As [`child::run`].
 pub(crate) fn run(id: &str, deadline: Duration, body: impl FnOnce()) {
-    child::run_through(quiet, id, deadline, body);
+    child::run_through(quiet, id, deadline, || {
+        body();
+        let _ = crate::soak::writers_joined(Duration::from_secs(2));
+    });
+}
+
+/// Panics unless the calling process has the marker of a case's child. A process it forks, a
+/// thread that unshares its descriptor table and a command it spawns outside [`spawn_quiet`]
+/// each inherit descriptors from the one-case child. A test helper that makes such a start calls
+/// `child_only` first.
+#[track_caller]
+pub(crate) fn child_only() {
+    let marked = child::marked();
+    assert!(
+        marked,
+        "this start belongs in a one-case child: reach it through `exact_child::run` or \
+         `ExactChild::spawn`, or start under `spawn_quiet`"
+    );
 }
 
 /// One supervised child of this crate running one test ID: a

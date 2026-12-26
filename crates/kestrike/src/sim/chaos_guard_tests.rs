@@ -6,25 +6,76 @@
 //! the module by glob. The two reversed copies of the catalog's mark, which
 //! the binary scans search with, reverse to the mark.
 //!
-//! The attempt guard reads the crate's non-test source, the files a build
-//! without `test` compiles less the items such a build leaves out, for
-//! nonblocking attempts: mentions of `try_lock`, `compare_exchange`,
-//! `compare_exchange_weak` and `try_recv`, whether a call, a path or name
+//! The attempt guard reads the crate's product source for nonblocking
+//! attempts. The product source holds the files that a build with `test`
+//! off and the `measure` feature off compiles, restricted to the items
+//! that build keeps. The walk starts at the library and at every binary
+//! root, including the measure binary's root, regardless of each binary's
+//! `required-features`. An attempt is a mention of `try_lock`,
+//! `compare_exchange`, `compare_exchange_weak` or `try_recv`, whether a
+//! call, a path or name
 //! passed as a value, or a name handed to a macro. Each function that
 //! holds one is named by a catalog row or by a row of the declined table,
 //! each row of that table names a function that holds an attempt of its
 //! kind and states the outcome, a declined row states its reason, and at
 //! most the table's bound of rows are admitted for a point. Each rule of
 //! both guards has a fixture that fails it alone.
+//!
+//! A build compiles a file outside `src` where a `path` attribute names
+//! one. The attempt guard follows such a path in the one form that the
+//! closed-clients guard's walk follows (`clients_closed_tests`), to a file
+//! of the map that guard reads, and reads the file as it reads the
+//! crate's own. Every other path of the product source that leaves `src`
+//! is a finding: one in another form or place, one that names a file
+//! outside that map, an absolute one, and each `include!`. So is a path
+//! that names again a directory it has left, one that leaves `src` and
+//! returns or that leaves the crate and names it again, though the
+//! closed-clients walk reaches its file: the attempt guard holds a file
+//! under the one key with the fewest `..`. A literal that
+//! holds a backslash and an inner attribute that names `path` are findings
+//! wherever they lead: the walk decodes no escape and applies no inner
+//! attribute, so it would take the path's text for a file under `src`. An
+//! import that renames `include` is a finding wherever it stands: the walk
+//! reads no call under the new name. A
+//! file whose first line opens with `#!` and opens no inner attribute is a
+//! finding, as in that guard's walk: the compiler drops the line, and the
+//! tokens can read it as the opening of a comment over the file's code. A
+//! declaration that a build with `test` off and the `measure` feature off
+//! leaves out is not walked for
+//! attempts, outside `src` as inside it. In a file outside `src` the file
+//! that such a declaration names is held as each file reached outside `src`
+//! is, to no mention of `chaos`, with no attempt counted in it and with its
+//! own declarations followed the same way, and a declaration there whose
+//! file the guard cannot name is a finding. In a file under `src` such a declaration is
+//! a finding where its `path` leaves `src` or is one the walk does not
+//! read, and so is an `include!` that such a build leaves out and that
+//! leaves `src`, whether the walk reads the file or that build leaves out
+//! the whole of it: the macro fires in
+//! test builds, and the
+//! catalog guard reads `src` alone. For the same reason the attempt guard
+//! holds each file it reaches outside `src` to no mention of `chaos`. A
+//! file it reaches under the `benches` of a crate whose `benches` the
+//! closed-gates rule does not read is a finding, as it is for a binary's
+//! sources in the closed-clients guard. So is a file it reaches under
+//! another member's `src/bin`, which it still walks: the closed-gates rule
+//! knows one binary's own sources by that place and admits a lab item's
+//! name there, and a module of the library that took such a file by a
+//! followed path would compile it as library code. A path that stays under
+//! this crate's `src` is read as before. The
+//! library does not export the macro: a module of the library could expand
+//! it from such a file, and a source of a binary cannot. The scan of the
+//! built binaries searches each for the marks.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::Path;
 
 use super::chaos::{ADMITTED_MAX, Attempt, CATALOG, Candidate, DECLINED, Disposition, Point, Row};
-use crate::clients_closed_tests::string_fields;
+use crate::clients_closed_tests::{
+    BENCHED, DROPPED_LINE, dropped_line, follows, string_fields, walk_files,
+};
 use crate::oracle::guard_tests::{
-    UNTERMINATED, attribute_names_path, sources, string_value, tokens,
+    UNTERMINATED, attribute_names_path, raw_identifier, sources, string_value, tokens,
 };
 
 /// The chaos module's file, exempt from the import rules because it
@@ -428,15 +479,56 @@ fn home_violations(tokens: &[&str], functions: &[Function<'_>]) -> Vec<String> {
 /// `source`. A `true` result means the predicate is false when the build
 /// disables both `test` and the `measure` feature.
 pub(crate) fn excludes_non_test(source: &str, predicate: &[&str]) -> bool {
-    let each = |piece: &[&str]| excludes_non_test(source, piece);
+    weighed(source, whole(predicate), Some(false)) == Some(false)
+}
+
+/// `predicate` must contain the tokens inside `cfg(..)` as slices of
+/// `source`. A `true` result means the predicate is false in every build
+/// that disables `test`, with the `measure` feature on or off.
+pub(crate) fn excludes_without_test(source: &str, predicate: &[&str]) -> bool {
+    weighed(source, whole(predicate), None) == Some(false)
+}
+
+fn whole<'t, 'a>(predicate: &'t [&'a str]) -> &'t [&'a str] {
     match predicate {
-        ["test"] => true,
-        [feature, "=", "\"\""] if *feature == "feature" => {
-            string_value(source, feature).as_deref() == Some("measure")
+        [rest @ .., ","] => rest,
+        _ => predicate,
+    }
+}
+
+/// `weighed` evaluates `predicate` with `test` disabled. `measure` supplies the `measure`
+/// feature's truth value; `None` leaves that value unknown.
+fn weighed(source: &str, predicate: &[&str], measure: Option<bool>) -> Option<bool> {
+    let parts = |inner| -> Vec<Option<bool>> {
+        let each = |piece| weighed(source, piece, measure);
+        arguments(inner).into_iter().map(each).collect()
+    };
+    match predicate {
+        ["test"] => Some(false),
+        [literal @ ("true" | "false")] if !raw_identifier(source, literal) => {
+            Some(*literal == "true")
         }
-        ["all", "(", inner @ .., ")"] => arguments(inner).into_iter().any(each),
-        ["any", "(", inner @ .., ")"] => arguments(inner).into_iter().all(each),
-        _ => false,
+        [feature, "=", "\"\""]
+            if *feature == "feature"
+                && string_value(source, feature).as_deref() == Some("measure") =>
+        {
+            measure
+        }
+        ["all", "(", inner @ .., ")"] => match parts(inner) {
+            values if values.contains(&Some(false)) => Some(false),
+            values if values.iter().all(|value| *value == Some(true)) => Some(true),
+            _ => None,
+        },
+        ["any", "(", inner @ .., ")"] => match parts(inner) {
+            values if values.contains(&Some(true)) => Some(true),
+            values if values.iter().all(|value| *value == Some(false)) => Some(false),
+            _ => None,
+        },
+        ["not", "(", inner @ .., ")"] => match parts(inner).as_slice() {
+            [value] => value.map(|value| !value),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -546,12 +638,20 @@ pub(crate) fn item_end(source: &str, tokens: &[&str], from: usize) -> (usize, bo
     (tokens.len(), angle > 0)
 }
 
-/// The token ranges of `tokens`, slices of `source`, that a build without
-/// `test` leaves out: each item or statement under an outer `cfg`
+/// The token ranges of `tokens`, slices of `source`, that a build with
+/// `test` off and the `measure` feature off treats as inactive: each item or statement under an outer `cfg`
 /// attribute whose predicate [`excludes_non_test`], from its first
 /// attribute to its end; and the count of those ranges that [`item_end`]
 /// flags.
 pub(crate) fn test_only(source: &str, tokens: &[&str]) -> (Vec<Range<usize>>, usize) {
+    left_out(source, tokens, excludes_non_test)
+}
+
+pub(crate) fn left_out(
+    source: &str,
+    tokens: &[&str],
+    excludes: fn(&str, &[&str]) -> bool,
+) -> (Vec<Range<usize>>, usize) {
     let attribute = |i: usize| tokens.get(i) == Some(&"#") && tokens.get(i + 1) == Some(&"[");
     let (mut out, mut open) = (Vec::new(), 0);
     let mut i = 0;
@@ -567,7 +667,7 @@ pub(crate) fn test_only(source: &str, tokens: &[&str]) -> (Vec<Range<usize>>, us
             // an attribute the file leaves unclosed.
             let close = closing(tokens, i + 1);
             if let ["cfg", "(", predicate @ .., ")"] = &tokens[i + 2..close] {
-                excluded |= excludes_non_test(source, predicate);
+                excluded |= excludes(source, predicate);
             }
             i = close + 1;
         }
@@ -599,7 +699,9 @@ enum ModulePath<'a> {
     /// A `path = "..."` attribute names this file.
     Literal(&'a str),
     /// An attribute names `path` in a form the walk leaves unread: a raw
-    /// or computed value, or a `cfg_attr`.
+    /// or computed value, a literal that holds a backslash, whose escapes
+    /// the walk does not decode, or a control character, since the compiler
+    /// reads a line break written as CR LF as LF alone, or a `cfg_attr`.
     Unread,
 }
 
@@ -642,6 +744,7 @@ fn path_attribute<'a>(source: &'a str, tokens: &[&'a str], at: usize) -> ModuleP
             found = plain
                 .then(|| literal_after(source, tokens[open + 1]))
                 .flatten()
+                .filter(|path| !path.contains(|c: char| c == '\\' || c.is_control()))
                 .map_or(ModulePath::Unread, ModulePath::Literal);
         }
         i = open - 1;
@@ -650,8 +753,10 @@ fn path_attribute<'a>(source: &'a str, tokens: &[&'a str], at: usize) -> ModuleP
 }
 
 /// `relative` resolved against `dir`, both `/`-separated paths relative
-/// to the crate's `src`, with `.` and `..` segments applied; `None` for an
-/// absolute path or one whose `..` leaves `src`.
+/// to the crate's `src`, with `.` and `..` segments applied. A `..` with
+/// no directory left to leave is kept, so a path that leaves `src`
+/// resolves to its file's place against `src`, written with leading `..`
+/// segments ([`outside`]); `None` for an absolute path.
 fn resolved(dir: &str, relative: &str) -> Option<String> {
     if relative.starts_with('/') {
         return None;
@@ -660,13 +765,36 @@ fn resolved(dir: &str, relative: &str) -> Option<String> {
     for part in relative.split('/') {
         match part {
             "" | "." => {}
-            ".." => {
-                parts.pop()?;
+            ".." if parts.last().is_some_and(|&last| last != "..") => {
+                parts.pop();
             }
             part => parts.push(part),
         }
     }
     Some(parts.join("/"))
+}
+
+/// Whether `file`, a path relative to the crate's `src`, stands outside
+/// it. No reader gives a key that names again a directory the path has
+/// left, so a path that leaves `src` and returns, or that leaves the crate
+/// and names it again, names no file of the walk.
+fn outside(file: &str) -> bool {
+    file.split('/').next() == Some("..")
+}
+
+/// Whether `file`, a key outside `src`, stands under the `benches` of a
+/// crate other than the packages whose `benches` the closed-gates rule
+/// reads (`clients_closed_tests::BENCHED`), of which this crate is one.
+/// Another crate's `benches` is `../../NAME/benches` against this crate's
+/// `src`. The closed-gates rule reads no file there, so a module of the
+/// library that took one by a followed path would be compiled with that
+/// file unread by that rule.
+fn unread_benches(file: &str) -> bool {
+    let mut parts = file.split('/').skip_while(|part| *part == "..");
+    let (name, tree) = (parts.next(), parts.next());
+    file.starts_with("../../")
+        && tree == Some("benches")
+        && name.is_some_and(|name| !BENCHED.contains(&format!("crates/{name}").as_str()))
 }
 
 /// The directory `name` inside `dir`, both relative to the crate's `src`.
@@ -682,8 +810,10 @@ fn parent(file: &str) -> &str {
     file.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
-/// One file of the crate's non-test source and the token ranges of it
-/// that a build without `test` leaves out.
+/// One file of the crate's product source and its token ranges
+/// that a build with `test` off and the `measure` feature off treats as inactive;
+/// or a file outside `src` that a declaration inside such a range names,
+/// with the whole of it as one such range.
 struct Compiled<'a> {
     file: &'a str,
     source: &'a str,
@@ -696,37 +826,72 @@ struct Compiled<'a> {
 /// walk cannot resolve.
 type Declaration = Result<(String, String, Vec<String>), String>;
 
-/// The module declarations and `include!` calls of `unit` outside its
-/// skipped ranges, in file order, with `owned` the directory the file
+/// The module declarations and `include!` calls of `unit` that the walk
+/// follows or records a finding for, in file order, each with whether it
+/// stands inside a skipped range; `owned` is the directory the file
 /// owns. A `path` attribute resolves against the file's directory at its
 /// top level, and against the owned directory below the enclosing inline
 /// modules inside one. Any other declaration resolves to `NAME.rs` or
 /// `NAME/mod.rs` in the owned directory below the enclosing inline modules.
 /// An `include!` names a file relative to the file's directory, and the
 /// included file owns its own directory.
-fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<Declaration> {
+///
+/// A `path` attribute that leaves `src` resolves to a file where the
+/// closed-clients guard's reader of declarations
+/// (`clients_closed_tests::follows`) gives the declaration as one it
+/// follows, so the one form that leaves a `src` tree is stated there
+/// alone. That reader judges a source whole: where the source holds a
+/// `path` attribute in another form, in a skipped range too, or an
+/// `include!` call, none of its paths out of `src` is followed. Any other
+/// `path` attribute that leaves `src`, and each `include!` that does, is a
+/// finding. So are an inner attribute that names `path` and an `include!`
+/// whose literal holds a backslash or a control character: the walk applies
+/// no inner attribute, decodes no escape and reads the literal's text as
+/// written. So is an import that renames `include`: the walk reads no call
+/// under the new name.
+///
+/// A declaration inside a skipped range, which a build with `test` off and
+/// the `measure` feature off leaves out,
+/// is not walked for attempts. In a file under `src` it is not handed over:
+/// the walk still reads such a range
+/// for its paths, since the macro `chaos` fires in test builds and the
+/// catalog guard reads `src` alone: a `path` or an `include!` there that
+/// leaves `src` is a finding, in the followed form too, and so is each
+/// `path` the walk does not read and an `include!` with no string literal.
+/// In a file outside `src` such a declaration is resolved as any other of
+/// that file and handed over as one that such a build leaves out, for
+/// [`compiled`] to read the file it names; where the walk cannot name that
+/// file, by a `path` it does not read or does not follow or an `include!`
+/// with no string literal, the declaration is a finding as under `src`.
+fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<(bool, Declaration)> {
     let (file, tokens) = (unit.file, &unit.tokens);
     let mut out = Vec::new();
     let mut inline: Vec<(&str, usize)> = Vec::new();
     let mut depth = 0_usize;
     // `test_only` returns disjoint ranges in ascending order.
     let mut skipped = unit.skipped.iter().peekable();
+    // The end of the skipped range the walk stands in.
+    let mut gated_until = 0;
     let mut i = 0;
     while i < tokens.len() {
         if let Some(range) = skipped.next_if(|range| range.start == i) {
-            i = range.end;
-            continue;
+            gated_until = range.end;
         }
+        let gated = i < gated_until;
+        // Inside a skipped range of a file under `src` no declaration is
+        // walked, and each finding for a `path` stands, with no path out of
+        // `src` followed.
+        let held = gated && !outside(file);
         let below = || {
             inline
                 .iter()
                 .fold(owned.to_owned(), |dir, (name, _)| child(&dir, name))
         };
         let (next, after) = (tokens.get(i + 1).copied(), tokens.get(i + 2).copied());
-        match (tokens[i], next, after) {
+        let declared = match (tokens[i], next, after) {
             ("mod", Some(name), Some(";")) => {
                 let label = format!("module `{name}`");
-                out.push(match path_attribute(unit.source, tokens, i) {
+                Some(match path_attribute(unit.source, tokens, i) {
                     ModulePath::Default => {
                         let dir = child(&below(), name);
                         let candidates = vec![format!("{dir}.rs"), format!("{dir}/mod.rs")];
@@ -738,7 +903,10 @@ fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<Declaration> {
                         } else {
                             below()
                         };
-                        match resolved(&base, path) {
+                        let followed = |target: &str| {
+                            !outside(target) || (!held && follows(unit.source, name, path))
+                        };
+                        match resolved(&base, path).filter(|target| followed(target)) {
                             Some(target) => Ok((label, parent(&target).to_owned(), vec![target])),
                             None => Err(format!("{file}: {label} names a path outside `src`")),
                         }
@@ -746,36 +914,62 @@ fn declarations(unit: &Compiled<'_>, owned: &str) -> Vec<Declaration> {
                     ModulePath::Unread => Err(format!(
                         "{file}: {label} names a `path` the walk does not read"
                     )),
-                });
+                })
             }
             ("mod", Some(name), Some("{")) => {
-                if path_attribute(unit.source, tokens, i) != ModulePath::Default {
-                    out.push(Err(format!(
-                        "{file}: inline module `{name}` names a `path` the walk does not read"
-                    )));
-                }
                 inline.push((name, depth));
+                (path_attribute(unit.source, tokens, i) != ModulePath::Default).then(|| {
+                    Err(format!(
+                        "{file}: inline module `{name}` names a `path` the walk does not read"
+                    ))
+                })
             }
             ("include", Some("!"), _) => {
-                let included = literal_after(unit.source, tokens[i]).unwrap_or("");
-                out.push(match resolved(parent(file), included) {
+                let literal = literal_after(unit.source, tokens[i]);
+                let included = literal.unwrap_or("");
+                let target = resolved(parent(file), included).filter(|target| !outside(target));
+                Some(match target {
+                    // Outside a skipped range such a call resolves to no file.
+                    _ if gated && literal.is_none() => Err(format!(
+                        "{file}: `include!` names no string literal, which the walk does not read"
+                    )),
+                    _ if included.contains('\\') => Err(format!(
+                        "{file}: `include!` names a file with a backslash, which the walk does not read"
+                    )),
+                    _ if included.contains(char::is_control) => Err(format!(
+                        "{file}: `include!` names a file with a control character, which the walk does not read"
+                    )),
                     Some(target) => Ok((
                         "`include!`".to_owned(),
                         parent(&target).to_owned(),
                         vec![target],
                     )),
                     None => Err(format!("{file}: `include!` names a path outside `src`")),
-                });
+                })
             }
-            ("{", _, _) => depth += 1,
+            // An import can give the macro another name, and the walk reads no
+            // call under that name.
+            ("include", Some("as"), _) => Some(Err(format!(
+                "{file}: an import renames `include`, which the walk does not read"
+            ))),
+            ("#", Some("!"), _) if attribute_names_path(&tokens[i + 1..]) => Some(Err(format!(
+                "{file}: an inner attribute names a `path` the walk does not read"
+            ))),
+            ("{", _, _) => {
+                depth += 1;
+                None
+            }
             ("}", _, _) => {
                 depth = depth.saturating_sub(1);
                 if inline.last().is_some_and(|&(_, at)| at == depth) {
                     inline.pop();
                 }
+                None
             }
-            _ => {}
-        }
+            _ => None,
+        };
+        let kept = declared.filter(|declared| !held || declared.is_err());
+        out.extend(kept.map(|declared| (gated, declared)));
         i += 1;
     }
     out
@@ -812,7 +1006,9 @@ fn target_paths(manifest: &str) -> usize {
 /// The root files of the crate's targets in `sources`: the `[lib]` table's
 /// `path` or `lib.rs`, `main.rs`, each `bin/NAME.rs` and `bin/NAME/main.rs`,
 /// and each `[[bin]]` table's `path` in `manifest`, the crate's
-/// `Cargo.toml`; a finding for each target path outside `sources`; and a
+/// `Cargo.toml`; a finding for each target path that names no file of
+/// `sources` under `src`, one that leaves `src` through a `..` to a file
+/// that `sources` holds among them; and a
 /// finding for the assignments [`target_paths`] counts beyond those
 /// `string_fields` reads.
 fn roots<'a>(sources: &BTreeMap<&'a str, &str>, manifest: &str) -> (Vec<&'a str>, Vec<String>) {
@@ -844,7 +1040,10 @@ fn roots<'a>(sources: &BTreeMap<&'a str, &str>, manifest: &str) -> (Vec<&'a str>
     }
     named.extend(binaries);
     for path in named {
+        // A target path that leaves `src` through `..` names no root: the walk reads a file
+        // outside `src` only where a followed attribute names it.
         let file = path.trim_start_matches("./").strip_prefix("src/");
+        let file = file.filter(|file| !outside(file));
         match file.and_then(|file| sources.get_key_value(file)) {
             Some((&file, _)) => out.push(file),
             None => found.push(format!(
@@ -855,18 +1054,36 @@ fn roots<'a>(sources: &BTreeMap<&'a str, &str>, manifest: &str) -> (Vec<&'a str>
     (out, found)
 }
 
-/// The files of `files` that a build without `test` compiles, walked from
+/// The files of `files` that a build with `test` off and the `measure`
+/// feature off compiles, walked from
 /// the roots that `manifest`, the crate's `Cargo.toml`, gives
 /// ([`roots`]), and the walk's findings: a name two files share, a target
-/// path outside `files`, a declaration that resolves to no file or that
-/// the walk does not read, and a file whose skipped ranges reach their
-/// block's end past an open `<`.
+/// path that names no file of `files` under `src`, a declaration that
+/// resolves to no file or that the walk does not read, a file whose first
+/// line the compiler drops (`clients_closed_tests::dropped_line`), a
+/// followed path out of `src` to a file outside `files`, a declaration
+/// inside a skipped range whose `path` leaves `src`, in a file the walk
+/// reads or in a
+/// file under `src` that it does not reach, and a file whose skipped
+/// ranges reach their block's end past an open `<`. Beside those files it
+/// gives each file outside `src` that a declaration inside a skipped
+/// range of a file outside `src`
+/// names, and each file that a declaration of such a file names in turn.
+/// Such a file is read whole as a skipped range is, so no attempt is
+/// counted in it, and it is held as each reached file outside `src` is; a
+/// file that a build with `test` off and the `measure` feature off compiles
+/// as well is given once, by that build's reading.
 ///
 /// The walk follows each declaration outside the skipped ranges as Cargo
 /// does ([`declarations`]), once for each pair of a file and the directory
 /// it owns, so a file reached as two modules resolves the children of
-/// each. `clients_closed_tests::binary_sources` walks the same
-/// declarations for the binaries and refuses `path` and `include!`.
+/// each. `clients_closed_tests::binary_sources` walks the binaries'
+/// declarations by the same resolution, and differs in three things: it
+/// also walks the declarations in the ranges this walk skips; it follows
+/// one form of `path`, out of `src` or not, and refuses every other form
+/// and `include!`; and it records a declaration with two files and walks
+/// both, where this walk takes the first. Both refuse an import that
+/// renames `include`.
 fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<'a>>, Vec<String>) {
     let mut sources: BTreeMap<&str, &str> = BTreeMap::new();
     let mut found = Vec::new();
@@ -877,20 +1094,31 @@ fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<
     }
     let (roots, refused) = roots(&sources, manifest);
     found.extend(refused);
-    let mut pending: Vec<(&str, String)> = roots
+    let mut pending: Vec<(&str, String, bool)> = roots
         .into_iter()
-        .map(|file| (file, parent(file).to_owned()))
+        .map(|file| (file, parent(file).to_owned(), false))
         .collect();
     let mut units: BTreeMap<&str, Compiled<'a>> = BTreeMap::new();
+    // The files outside `src` that a declaration inside a skipped range
+    // names, each read whole as a skipped range is.
+    let mut tests: BTreeMap<&str, Compiled<'a>> = BTreeMap::new();
     let mut walked = BTreeSet::new();
-    while let Some((file, owned)) = pending.pop() {
-        if !walked.insert((file, owned.clone())) {
+    while let Some((file, owned, gated)) = pending.pop() {
+        if !walked.insert((file, owned.clone(), gated)) {
             continue;
         }
-        let unit = units.entry(file).or_insert_with(|| {
+        let read = if gated { &mut tests } else { &mut units };
+        let unit = read.entry(file).or_insert_with(|| {
             let source = sources[file];
             let tokens = tokens(source);
-            let (skipped, open) = test_only(source, &tokens);
+            if dropped_line(source) {
+                found.push(format!("{file}: {DROPPED_LINE}"));
+            }
+            let (skipped, open) = if gated {
+                (std::iter::once(0..tokens.len()).collect(), 0)
+            } else {
+                test_only(source, &tokens)
+            };
             if open > 0 {
                 found.push(format!(
                     "{file}: {open} skipped ranges reach their block's end past an open `<`"
@@ -903,15 +1131,18 @@ fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<
                 skipped,
             }
         });
-        for declared in declarations(unit, &owned) {
+        for (below, declared) in declarations(unit, &owned) {
             let finding = match declared {
                 Ok((label, owns, candidates)) => match candidates
                     .iter()
                     .find_map(|target| sources.get_key_value(target.as_str()))
                 {
                     Some((&target, _)) => {
-                        pending.push((target, owns));
+                        pending.push((target, owns, below));
                         continue;
+                    }
+                    None if matches!(candidates.as_slice(), [target] if outside(target)) => {
+                        format!("{file}: {label} names a path outside `src`")
                     }
                     None => format!("{file}: {label} resolves to no file"),
                 },
@@ -922,7 +1153,44 @@ fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<
             }
         }
     }
-    (units.into_values().collect(), found)
+    // A file under `src` that the walk does not reach is left out of a build
+    // with `test` off and the `measure` feature off, so the whole of it is read
+    // as a skipped range is. It is taken as one that owns its directory,
+    // the shallowest directory its declarations can resolve against. Its
+    // first line is asked of every such file, since behind a dropped line
+    // the tokens can read the file's code as a comment; its declarations are
+    // read where its text holds the letters `path` or `include`.
+    for (&file, &source) in &sources {
+        if outside(file) || units.contains_key(file) {
+            continue;
+        }
+        if dropped_line(source) {
+            found.push(format!("{file}: {DROPPED_LINE}"));
+        }
+        if !source.contains("path") && !source.contains("include") {
+            continue;
+        }
+        let tokens = tokens(source);
+        let unit = Compiled {
+            file,
+            source,
+            skipped: std::iter::once(0..tokens.len()).collect(),
+            tokens,
+        };
+        for finding in declarations(&unit, parent(file))
+            .into_iter()
+            .filter_map(|(_, declared)| declared.err())
+        {
+            if !found.contains(&finding) {
+                found.push(finding);
+            }
+        }
+    }
+    // A file that a build with `test` off and the `measure` feature off
+    // compiles is judged by that reading.
+    tests.retain(|file, _| !units.contains_key(file));
+    let units = units.into_values().chain(tests.into_values());
+    (units.collect(), found)
 }
 
 /// The findings over the nonblocking attempts of `files`, the crate's
@@ -934,7 +1202,13 @@ fn compiled<'a>(files: &'a [(String, String)], manifest: &str) -> (Vec<Compiled<
 /// that names a cataloged attempt; a row with an empty outcome; a declined
 /// row with an empty reason; an admitted row whose point has no row of
 /// `catalog` in its file, or that names the point of an earlier admitted
-/// row; and more than [`ADMITTED_MAX`] admitted rows.
+/// row; more than [`ADMITTED_MAX`] admitted rows; a file outside `src`
+/// that names `chaos`, since the catalog guard reads `src` alone; a
+/// file reached under the `benches` of a crate whose `benches` the
+/// closed-gates rule does not read ([`unread_benches`]); and a file reached
+/// under another member's `src/bin`, the place by which the closed-gates
+/// rule knows one binary's own sources and admits names there that it
+/// admits in no library source.
 /// A call is any mention of a kind's method name: a method or path call,
 /// a path or a bare name passed as a value, a closure called by that name,
 /// or a name a macro receives and may write a call from. Three mentions
@@ -951,6 +1225,26 @@ fn attempt_violations(
     let mut held: Vec<(&str, String, Attempt)> = Vec::new();
     let mut defined: Vec<(&str, String)> = Vec::new();
     for file in &compiled {
+        if outside(file.file) && file.tokens.contains(&"chaos") {
+            found.push(format!(
+                "{}: names `chaos` outside `src`, where the catalog guard does not read",
+                file.file
+            ));
+        }
+        if unread_benches(file.file) {
+            found.push(format!(
+                "{}: a file under a `benches` that the closed-gates rule does not read",
+                file.file
+            ));
+        }
+        let member = file.file.strip_prefix("../../");
+        let member = member.and_then(|rest| rest.split_once('/'));
+        if member.is_some_and(|(_, tree)| tree.starts_with("src/bin/")) {
+            found.push(format!(
+                "{}: a file under another member's `src/bin`, which the closed-gates rule reads as a binary's own source",
+                file.file
+            ));
+        }
         let skipped = |i: usize| file.skipped.iter().any(|range| range.contains(&i));
         let functions = functions(file.source, &file.tokens);
         defined.extend(
@@ -1107,6 +1401,28 @@ fn crate_sources() -> Vec<(String, String)> {
     files
 }
 
+/// The files the attempt guard reads: [`crate_sources`], and each Rust
+/// file outside this crate's `src` in the map the closed-clients guard's
+/// walk reads, keyed by its place against this crate's `src`, so with
+/// leading `..` segments ([`outside`]). That guard's map is read first: its
+/// readers refuse a link at this crate's directory and at its `src`, which
+/// `crate_sources` then reads.
+fn attempt_sources() -> Vec<(String, String)> {
+    let name = Path::new(env!("CARGO_MANIFEST_DIR")).file_name().unwrap();
+    let src = ["crates", name.to_str().unwrap(), "src"];
+    let walked = walk_files();
+    let mut files = crate_sources();
+    for (path, text) in walked {
+        let parts: Vec<&str> = path.split('/').collect();
+        let shared = src.iter().zip(&parts).take_while(|(a, b)| a == b).count();
+        if shared < src.len() && path.ends_with(".rs") {
+            let above = "../".repeat(src.len() - shared);
+            files.push((format!("{above}{}", parts[shared..].join("/")), text));
+        }
+    }
+    files
+}
+
 /// `files` with `file`'s contents replaced through `edit`, which must
 /// change them, so a fixture whose anchor text is gone fails here.
 fn edited(
@@ -1149,6 +1465,7 @@ fn only_the_measure_feature_joins_test_in_leaving_an_item_out() {
         assert_eq!(open, 0, "{predicate}");
         ranges.len()
     };
+    let marked = |marks: usize| format!("feature = r{0}\"measure\"{0}", "#".repeat(marks));
     for predicate in [
         "test",
         "feature = \"measure\"",
@@ -1162,6 +1479,20 @@ fn only_the_measure_feature_joins_test_in_leaving_an_item_out() {
         "any(test, feature = r\"measure\")",
         "any(test, feature = \"meas\\x75re\")",
         "any(test, feature /* a */ = \"measure\")",
+        "feature = \"meas\\\n    ure\"",
+        "any(test, feature = \"meas\\\r\nure\")",
+        "test,",
+        "feature = \"measure\",",
+        "any(test, feature = \"measure\",),",
+        "not(not(feature = \"measure\"))",
+        "not(not(test))",
+        "not(any(unix, not(test)))",
+        "all(unix, not(not(test)))",
+        "false",
+        "any()",
+        "feature = \"\\u{6_d}easure\"",
+        "feature = \"\\u{6d_}easure\"",
+        marked(255).as_str(),
     ] {
         assert_eq!(skipped(predicate), 1, "{predicate}");
     }
@@ -1171,8 +1502,24 @@ fn only_the_measure_feature_joins_test_in_leaving_an_item_out() {
         "any(test, feature = \"measured\")",
         "feature = r\"measured\"",
         "feature = \"\\u{000006d}easure\"",
+        "feature = \"meas\\\rure\"",
         "not(feature = \"measure\")",
         "unix",
+        "not(test)",
+        "not(any(test, feature = \"measure\"))",
+        "not(unix)",
+        "any(unix, test)",
+        "true",
+        "all()",
+        "r#true",
+        "not(r#true)",
+        "not(r#false)",
+        "r#false",
+        "test,,",
+        "feature = \"\\u{_6d}easure\"",
+        "feature = \"\\u{+6d}easure\"",
+        "feature = \"\\u{6d\"",
+        marked(256).as_str(),
     ] {
         assert_eq!(skipped(predicate), 0, "{predicate}");
     }
@@ -1498,73 +1845,243 @@ fn measure_table(scan: &str) -> String {
     literal.replace("\\n", "\n").replace("\\\"", "\"")
 }
 
-fn kestrike_measure_table() -> String {
-    let manifest =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
+fn measure_table_of(manifest: &str) -> String {
     let head = "[[bin]]\nname = \"kestrike-measure\"\n";
     assert_eq!(manifest.matches(head).count(), 1);
     let at = manifest.find(head).expect("the measure binary's table");
-    let end = manifest[at..]
-        .find("\n\n")
-        .map_or(manifest.len(), |end| at + end + 1);
-    manifest[at..end].to_owned()
+    let mut lines: Vec<&str> = manifest[at..].split_inclusive('\n').take(1).collect();
+    let behind = manifest[at..].split_inclusive('\n').skip(1);
+    lines.extend(behind.take_while(|line| !line.trim_start().starts_with('[')));
+    let closes = |line: &str| line.trim().is_empty() || line.trim_start().starts_with('#');
+    while lines.last().is_some_and(|line| closes(line)) {
+        lines.pop();
+    }
+    lines.concat()
 }
 
 #[test]
-fn the_measure_table_of_the_scan_is_the_manifest_s_table_and_a_change_of_it_is_refused() {
-    let scan =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/soak_cli.rs"))
-            .unwrap();
-    let table = kestrike_measure_table();
+fn the_measure_table_of_the_manifest_is_read_up_to_the_next_header() {
+    let manifest =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
+    let table = measure_table_of(&manifest);
     assert!(
         table.starts_with("[[bin]]\n") && table.ends_with("test = false\n"),
         "{table}"
     );
-    assert_eq!(measure_table(&scan), table);
-    let weakened = scan.replacen(
-        "const MEASURE_TABLE: &str = \"[[bin]]\\n",
-        "const MEASURE_TABLE: &str = \"",
-        1,
-    );
-    assert_ne!(weakened, scan);
-    assert_ne!(measure_table(&weakened), table);
+    let adjacent = "[[bin]]\nname = \"kestrike-second\"\npath = \"src/second.rs\"\ntest = false\n";
+    for behind in [
+        adjacent.to_owned(),
+        format!("# A second binary.\n{adjacent}"),
+        format!("\n\n# A second binary.\n{adjacent}"),
+        "[features]\nsecond = []\n".to_owned(),
+    ] {
+        let joined = manifest.replacen(&format!("{table}\n"), &format!("{table}{behind}\n"), 1);
+        assert_ne!(joined, manifest, "{behind}");
+        assert_eq!(measure_table_of(&joined), table, "{behind}");
+    }
+    let ended = &manifest[..manifest.find(&table).expect("the table") + table.len()];
+    assert_eq!(measure_table_of(ended), table);
+}
+
+const REPOSITORY: &str = "repository = \"https://github.com/ahrav/kestrike\"";
+
+/// `names_the_crate` matches `kestrike` as a whole token. ASCII letters, ASCII digits, `-`, and
+/// `_` form tokens; all other bytes and line ends delimit them.
+fn names_the_crate(line: &str) -> bool {
+    let joins = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
+    line.match_indices("kestrike").any(|(at, found)| {
+        let ahead = at.checked_sub(1).and_then(|at| line.as_bytes().get(at));
+        let behind = line.as_bytes().get(at + found.len());
+        !ahead.is_some_and(joins) && !behind.is_some_and(joins)
+    })
+}
+
+/// `measure_gaps` reports one table diagnostic unless `own` has exactly one `[features]` header
+/// whose sole nonblank, noncomment entry is `measure = ["dep:serde", "dep:serde_json"]`. It reads
+/// the noncomment lines of each manifest. Of `own` it flags a line that names the crate or holds
+/// a backslash, and accepts exact matches for `name = "kestrike"` and [`REPOSITORY`]. Of a
+/// dependent it flags a line that names the crate, holds `measure` or holds a backslash, and
+/// accepts exact matches for `kestrike = { path = "../kestrike" }` and [`REPOSITORY`].
+fn measure_gaps(own: &str, dependents: &[(&str, &str)]) -> Vec<String> {
+    let mut gaps = Vec::new();
+    let headed = |line: &&str| line.trim() == "[features]";
+    if own.lines().filter(headed).count() == 1 {
+        let table: Vec<&str> = (own.lines().skip_while(|line| !headed(line)).skip(1))
+            .take_while(|line| !line.trim_start().starts_with('['))
+            .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+            .collect();
+        if table != ["measure = [\"dep:serde\", \"dep:serde_json\"]"] {
+            gaps.push(format!("the crate's features table holds {table:?}"));
+        }
+    } else {
+        gaps.push("the crate's manifest holds no one features table".to_owned());
+    }
+    let stated = |text: &'_ str| {
+        let lines = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'));
+        lines.map(str::to_owned).collect::<Vec<String>>()
+    };
+    for line in stated(own) {
+        let admitted = ["name = \"kestrike\"", REPOSITORY].contains(&line.as_str());
+        if (names_the_crate(&line) || line.contains('\\')) && !admitted {
+            gaps.push(format!("the crate's manifest: {line}"));
+        }
+    }
+    for (name, text) in dependents {
+        for line in stated(text) {
+            let admitted =
+                ["kestrike = { path = \"../kestrike\" }", REPOSITORY].contains(&line.as_str());
+            let asks = names_the_crate(&line) || line.contains("measure") || line.contains('\\');
+            if asks && !admitted {
+                gaps.push(format!("{name}: {line}"));
+            }
+        }
+    }
+    gaps
 }
 
 #[test]
 fn the_feature_measure_is_the_manifest_s_one_feature_and_no_default_or_dependent_enables_it() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let manifest = std::fs::read_to_string(crates.join("kestrike/Cargo.toml")).unwrap();
-    let head = "\n[features]\n";
-    assert_eq!(manifest.matches(head).count(), 1);
-    let table = manifest.split_once(head).expect("the features table").1;
-    let table = table.split_once("\n\n").map_or(table, |(table, _)| table);
-    assert_eq!(
-        table, "measure = [\"dep:serde\", \"dep:serde_json\"]",
-        "a default feature or a second feature that names measure builds the product binaries with it"
-    );
     let mut dependents = Vec::new();
     for entry in std::fs::read_dir(&crates).unwrap() {
-        let path = entry.unwrap().path().join("Cargo.toml");
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        for line in text.lines() {
-            let named = line.trim_start();
-            if named.starts_with("kestrike =") || named.contains("dependencies.kestrike]") {
-                dependents.push(line.to_owned());
-            }
+        let entry = entry.unwrap();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Ok(text) = std::fs::read_to_string(entry.path().join("Cargo.toml"))
+            && name != "kestrike"
+        {
+            dependents.push((name, text));
         }
     }
-    assert!(
-        !dependents.is_empty(),
-        "no manifest under crates/ takes the crate"
+    let taking = dependents
+        .iter()
+        .filter(|(_, text)| text.lines().any(|line| line.starts_with("kestrike =")))
+        .count();
+    assert!(taking > 0, "no manifest under crates/ takes the crate");
+    let root = std::fs::read_to_string(crates.join("../Cargo.toml")).unwrap();
+    dependents.push(("the workspace root".to_owned(), root));
+    let read: Vec<(&str, &str)> = dependents
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    assert_eq!(
+        measure_gaps(&manifest, &read),
+        Vec::<String>::new(),
+        "a default feature, a second feature that names measure or a dependent that asks for \
+         it builds the product binaries with it"
     );
-    for line in &dependents {
-        assert_eq!(
-            line, "kestrike = { path = \"../kestrike\" }",
-            "each dependent takes the crate with no feature"
-        );
+}
+
+#[test]
+fn each_manifest_form_that_enables_measure_is_a_gap_of_its_own() {
+    const OWN: &str = "[package]\nname = \"kestrike\"\n\n[features]\nmeasure = [\"dep:serde\", \"dep:serde_json\"]\n\n[dependencies]\nlibc = \"0.2\"\n";
+    const TAKES: &str = "[dependencies]\nkestrike = { path = \"../kestrike\" }\n";
+    assert_eq!(measure_gaps(OWN, &[("taker", TAKES)]), Vec::<String>::new());
+    let own = |from: &str, to: &str| {
+        assert_eq!(OWN.matches(from).count(), 1, "{from}");
+        OWN.replace(from, to)
+    };
+    let entry = "measure = [\"dep:serde\", \"dep:serde_json\"]\n";
+    for manifest in [
+        own(entry, &format!("{entry}\ndefault = [\"measure\"]\n")),
+        own(
+            entry,
+            &format!("{entry}\n# the build's own\nwide = [\"measure\"]\n"),
+        ),
+        own(entry, &format!("default = [\"measure\"]\n{entry}")),
+        own(entry, "measure = [\"dep:serde\"]\n"),
+        own("[features]\n", "[lints]\n"),
+        own("[dependencies]\n", "[features]\n"),
+    ] {
+        let gaps = measure_gaps(&manifest, &[("taker", TAKES)]);
+        assert_eq!(gaps.len(), 1, "{manifest}: {gaps:?}");
+        assert!(gaps[0].starts_with("the crate's "), "{gaps:?}");
     }
+    let asking: [(String, &[&str]); 11] = [
+        (
+            format!("{TAKES}\n[features]\nmeasure = [\"kestrike/measure\"]\n"),
+            &["measure = [\"kestrike/measure\"]"],
+        ),
+        (
+            format!("{TAKES}\n[features]\n\nwide = [\n    \"kestrike?/measure\",\n]\n"),
+            &["    \"kestrike?/measure\","],
+        ),
+        (
+            "[dependencies]\nkestrike = { path = \"../kestrike\", features = [\"measure\"] }\n"
+                .to_owned(),
+            &["kestrike = { path = \"../kestrike\", features = [\"measure\"] }"],
+        ),
+        (
+            "[dependencies.kestrike]\npath = \"../kestrike\"\nfeatures = [\"measure\"]\n"
+                .to_owned(),
+            &[
+                "[dependencies.kestrike]",
+                "path = \"../kestrike\"",
+                "features = [\"measure\"]",
+            ],
+        ),
+        (
+            "[dependencies]\n\"kestrike\" = { path = \"../kestrike\" }\n".to_owned(),
+            &["\"kestrike\" = { path = \"../kestrike\" }"],
+        ),
+        (
+            "[dependencies]\nkestrike={path=\"../kestrike\",features=[\"measure\"]}\n".to_owned(),
+            &["kestrike={path=\"../kestrike\",features=[\"measure\"]}"],
+        ),
+        (
+            "[dependencies]\nkestrike.path = \"../kestrike\"\nkestrike.features = [\"measure\"]\n"
+                .to_owned(),
+            &[
+                "kestrike.path = \"../kestrike\"",
+                "kestrike.features = [\"measure\"]",
+            ],
+        ),
+        (
+            "[dependencies]\ncore = { package = \"kestrike\", path = \"../kestrike\" }\n"
+                .to_owned(),
+            &["core = { package = \"kestrike\", path = \"../kestrike\" }"],
+        ),
+        (
+            format!("{TAKES}\n[features]\nwide = [\"k\\u0065strike/m\\u0065asure\"]\n"),
+            &["wide = [\"k\\u0065strike/m\\u0065asure\"]"],
+        ),
+        (
+            "[dependencies]\nkestrike = { path = \"../kestrike\" } # as it stands\n".to_owned(),
+            &["kestrike = { path = \"../kestrike\" } # as it stands"],
+        ),
+        (
+            "[dependencies]\n  kestrike = { path = \"../kestrike\" }\n".to_owned(),
+            &["  kestrike = { path = \"../kestrike\" }"],
+        ),
+    ];
+    for (dependent, lines) in &asking {
+        let found = measure_gaps(OWN, &[("taker", TAKES), ("other", dependent)]);
+        let gaps: Vec<String> = lines.iter().map(|line| format!("other: {line}")).collect();
+        assert_eq!(found, gaps, "{dependent}");
+    }
+    let apart = "[package]\nname = \"kestrike-tools\"\nrepository = \"https://github.com/ahrav/kestrike\"\n# kestrike/measure\n\n[dependencies]\nkestrike = { path = \"../kestrike\" }\nkestrike_sys = \"1\"\n";
+    assert_eq!(measure_gaps(OWN, &[("apart", apart)]), Vec::<String>::new());
+    let aliased = "[workspace.dependencies]\ncache = { package = \"kestrike\", path = \"crates/kestrike\", features = [\"measure\"] }\n";
+    let inheriting = "[dependencies]\ncache = { workspace = true }\n";
+    let members = [("taker", TAKES), ("member", inheriting)];
+    assert_eq!(measure_gaps(OWN, &members), Vec::<String>::new());
+    let rooted = [members[0], members[1], ("the workspace root", aliased)];
+    assert_eq!(
+        measure_gaps(OWN, &rooted),
+        [
+            "the workspace root: cache = { package = \"kestrike\", path = \"crates/kestrike\", \
+             features = [\"measure\"] }"
+        ]
+    );
+    let own = format!(
+        "{OWN}\n[dev-dependencies]\nkestrike = {{ path = \".\", features = [\"measure\"] }}\n"
+    );
+    assert_eq!(
+        measure_gaps(&own, &[("taker", TAKES)]),
+        ["the crate's manifest: kestrike = { path = \".\", features = [\"measure\"] }"]
+    );
 }
 
 /// Reversing the scan needle in `tests/soak_cli.rs` yields the catalog's
@@ -1584,7 +2101,9 @@ fn the_scans_search_for_the_mark() {
     let start = scan.find(prefix).expect("the scan's needle") + prefix.len();
     let text = &scan[start..start + scan[start..].find('"').unwrap()];
     assert_eq!(text, super::chaos::tests::REVERSED_MARK);
-    assert_eq!(measure_table(&scan), kestrike_measure_table());
+    let manifest =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
+    assert_eq!(measure_table(&scan), measure_table_of(&manifest));
     assert!(searches_for_the_mark(&scan));
     let refusal = "            assert!(\n                memchr::memmem::find(&bytes, needle.as_bytes()).is_none(),\n";
     let control = "            assert!(\n                memchr::memmem::find(&bytes, control.as_bytes()).is_none(),\n";
@@ -1685,7 +2204,15 @@ fn the_declined_table_admits_the_credit_exchange_alone() {
 fn every_attempt_is_cataloged_or_declined() {
     let manifest =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
-    let found = attempt_violations(&crate_sources(), &manifest, &CATALOG, &DECLINED);
+    let files = attempt_sources();
+    // A file of another crate stands under the key that `resolved` gives a
+    // path to it.
+    assert!(
+        files
+            .iter()
+            .any(|(file, _)| file == "../../kestrike-aws/src/lib.rs")
+    );
+    let found = attempt_violations(&files, &manifest, &CATALOG, &DECLINED);
     assert!(found.is_empty(), "{found:#?}");
 }
 
@@ -1713,9 +2240,15 @@ fn attempt_crate(declared: &str, extra: &[(&str, &str)]) -> Vec<(String, String)
         .fold(files, |files, (file, source)| added(files, file, source))
 }
 
+/// A row of the fixtures of a test-only declaration: the declaration planted
+/// in `storage/mod.rs` or the text of the followed file, further files of
+/// the crate, and the findings.
+type Gated<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [&'a str]);
+
 /// Each fixture breaks one rule of the attempt guard over a small crate,
 /// and the guard reports that rule's finding alone. A call under a `cfg`
-/// that no build without `test` compiles, or in a file only such a
+/// that a build with `test` off and the `measure` feature off does not
+/// compile, or in a file only such a
 /// declaration reaches, lies outside the guarded source, and the skipped
 /// range ends where its item, statement, arm, field, argument or parameter
 /// ends; a target root and a declaration resolve as Cargo resolves them.
@@ -1935,6 +2468,406 @@ fn each_attempt_fixture_fails_its_own_rule() {
             "{declared}"
         );
     }
+    // A path that leaves `src` in the closed-clients walk's one form is
+    // followed to a file of the map, which is read for attempts and owns
+    // its directory: its own module stands beside it.
+    let entry = "../benches/probe/entry.rs";
+    let leaves = "#[path = \"../../benches/probe/entry.rs\"]\nmod probe;";
+    let beside = [
+        ("storage/probe.rs", ""),
+        ("../benches/probe/entry/inner.rs", ""),
+    ];
+    let leaving = |declared: &str, extra: &[(&str, &str)]| {
+        guarded(&attempt_crate(declared, &[extra, &beside[..]].concat()))
+    };
+    assert_eq!(leaving(leaves, &[(entry, PROBE)]), [unnamed(entry)]);
+    assert_eq!(
+        leaving(
+            leaves,
+            &[(entry, "mod inner;"), ("../benches/probe/inner.rs", PROBE)]
+        ),
+        [unnamed("../benches/probe/inner.rs")]
+    );
+    // A followed file's own path resolves against its directory, past the
+    // crate, and the file holds no mention of `chaos`.
+    assert_eq!(
+        leaving(
+            leaves,
+            &[
+                (entry, "#[path = \"../../../other/src/far.rs\"]\nmod far;"),
+                ("../../other/src/far.rs", PROBE)
+            ]
+        ),
+        [unnamed("../../other/src/far.rs")]
+    );
+    // A mention under `cfg(test)` and a renaming import are mentions: the
+    // macro fires in a test build alone, and a rename hides the call.
+    for mention in [
+        "#[cfg(test)]\nfn act() -> bool { chaos!(GateBusy) }",
+        "use crate::sim::chaos::chaos as fault;",
+    ] {
+        assert_eq!(
+            leaving(leaves, &[(entry, mention)]),
+            [
+                "../benches/probe/entry.rs: names `chaos` outside `src`, where the catalog guard does not read"
+            ],
+            "{mention}"
+        );
+    }
+    // Every other path that leaves `src` keeps its finding, though the
+    // map holds the file the compiler would read.
+    for (declared, finding) in [
+        (
+            "mod inner {\n    #[path = \"../../../benches/probe/entry.rs\"]\n    mod probe;\n}",
+            "module `probe` names a path outside `src`",
+        ),
+        (
+            "#[path = \"../../benches/probe/entry.rs\"]\npub mod probe;",
+            "module `probe` names a path outside `src`",
+        ),
+        (
+            "#[path = \"../../benches/probe/entry.rs\"]\n#[path = \"x.rs\"]\nmod probe;",
+            "module `probe` names a path outside `src`",
+        ),
+        (
+            "#[path = \"../../benches/probe\\x2Fentry.rs\"]\nmod probe;",
+            "module `probe` names a `path` the walk does not read",
+        ),
+        (
+            "include!(\"../../benches/probe/entry.rs\");",
+            "`include!` names a path outside `src`",
+        ),
+        // An import can give `include` another name, and the walk reads no
+        // call under that name, so the import is the finding. A walk that
+        // matched the macro's own name alone would pass this tree.
+        (
+            "use core::include as inc;\ninc!(\"../../benches/probe/entry.rs\");",
+            "an import renames `include`, which the walk does not read",
+        ),
+        // The shared reader judges a source whole: an `include!` anywhere in
+        // it, here in a function that only a test build compiles, can bring
+        // in a declaration the reader does not see, so no path of that
+        // source out of `src` is followed. A reader that asked of the one
+        // declaration would follow this one.
+        (
+            "#[path = \"../../benches/probe/entry.rs\"]\nmod probe;\n#[cfg(test)]\nfn t() { include!(\"x.rs\"); }",
+            "module `probe` names a path outside `src`",
+        ),
+    ] {
+        assert_eq!(
+            leaving(
+                declared,
+                &[
+                    (entry, PROBE),
+                    ("../benches/probe\\x2Fentry.rs", PROBE),
+                    ("storage/x.rs", "")
+                ]
+            ),
+            [format!("storage/mod.rs: {finding}")],
+            "{declared}"
+        );
+    }
+    // A literal that holds a backslash and an inner attribute that names
+    // `path` are findings, though a file stands under `src` where the
+    // undecoded text or the default lookup leads. The compiler decodes the
+    // escapes and applies the inner attribute, so it reads the file outside
+    // `src`; a walk that took the file under `src` would pass the tree.
+    let escaped = "\\x2E\\x2E/\\x2E\\x2E/benches/probe/entry.rs";
+    let unread = [
+        (
+            format!("#[path = \"{escaped}\"]\nmod probe;"),
+            format!("storage/{escaped}"),
+            "module `probe` names a `path` the walk does not read",
+        ),
+        (
+            format!("include!(\"{escaped}\");"),
+            format!("storage/{escaped}"),
+            "`include!` names a file with a backslash, which the walk does not read",
+        ),
+        (
+            "mod probe {\n    #![path = \"../../benches/probe\"]\n    mod entry;\n}".to_owned(),
+            "storage/probe/entry.rs".to_owned(),
+            "an inner attribute names a `path` the walk does not read",
+        ),
+        // The compiler reads a line break written as CR LF as LF alone, so
+        // the literal's text names another file than the build reads.
+        (
+            "#[path = \"probe\r\nx.rs\"]\nmod probe;".to_owned(),
+            "storage/probe\r\nx.rs".to_owned(),
+            "module `probe` names a `path` the walk does not read",
+        ),
+        (
+            "include!(\"probe\r\nx.rs\");".to_owned(),
+            "storage/probe\r\nx.rs".to_owned(),
+            "`include!` names a file with a control character, which the walk does not read",
+        ),
+    ];
+    assert_eq!(
+        unread
+            .each_ref()
+            .map(|(declared, decoy, _)| leaving(declared, &[(entry, PROBE), (decoy.as_str(), "")])),
+        unread
+            .each_ref()
+            .map(|(_, _, finding)| vec![format!("storage/mod.rs: {finding}")])
+    );
+    // A declaration that a build with `test` off and the `measure` feature
+    // off leaves out is not walked, and the
+    // macro fires in test builds alone. In a file under `src` a test-only
+    // `path` or `include!` that leaves `src` is a finding: in a file the
+    // walk reads, in a file under `src` that only a test-only declaration
+    // loads, in a form the walk does not read, and on an inline module,
+    // whose `path` moves the directory its own declarations resolve
+    // against. A test-only `path` that stays under `src` is none, also where
+    // it would leave `src` from the file's directory and stays under it from
+    // the inline module that holds it. An `include!` there with no string
+    // literal is a finding, and so is a first line that the compiler drops
+    // in a file under `src` that the walk does not reach, whether or not that file's text
+    // holds the letters `path` or `include`: behind such a line the tokens
+    // read a qualified call of the macro as part of a comment, and a walk
+    // that asked the line of the files it reads for their paths alone
+    // passes the last tree. An import there that renames `include` is a
+    // finding: a call under the new name takes in a file the walk does not
+    // read. A file under `src` that the walk does not reach
+    // is read where it holds an `include!` and no `path`, and it
+    // owns its directory: a `path` below its inline module leaves `src`
+    // from there, where it would stay under `src` from a directory of the
+    // file's name. A walk that passed such a
+    // declaration by would leave the file it names to no guard.
+    let tests_file = "#[path = \"../../benches/probe/entry.rs\"]\nmod probe;";
+    let dropped = format!("#!/*\n{tests_file}");
+    let below_inline =
+        "mod inner {\n    #[path = \"../../benches/probe/entry.rs\"]\n    mod probe;\n}";
+    let gated: [Gated<'_>; 12] = [
+        (
+            "#[cfg(test)]\n#[path = \"../../benches/probe/entry.rs\"]\nmod probe;",
+            &[],
+            &["storage/mod.rs: module `probe` names a path outside `src`"],
+        ),
+        (
+            "#[cfg(test)]\nmod tests;",
+            &[("storage/tests.rs", tests_file)],
+            &["storage/tests.rs: module `probe` names a path outside `src`"],
+        ),
+        (
+            "#[cfg(test)]\n#[cfg_attr(unix, path = \"../../benches/probe/entry.rs\")]\nmod probe;",
+            &[],
+            &["storage/mod.rs: module `probe` names a `path` the walk does not read"],
+        ),
+        (
+            "#[cfg(test)]\n#[path = \"../gate_tests.rs\"]\nmod tests;",
+            &[("gate_tests.rs", tests_file)],
+            &["gate_tests.rs: module `probe` names a path outside `src`"],
+        ),
+        (
+            "#[cfg(test)]\n#[path = \"..\"]\nmod f {\n    #[path = \"../x.rs\"]\n    mod b;\n}",
+            &[],
+            &["storage/mod.rs: inline module `f` names a `path` the walk does not read"],
+        ),
+        (
+            "#[cfg(test)]\nfn t() { include!(\"../../benches/probe/entry.rs\"); }",
+            &[],
+            &["storage/mod.rs: `include!` names a path outside `src`"],
+        ),
+        (
+            "#[cfg(test)]\nfn t() { include!(concat!(\"../../benches/probe/\", \"entry.rs\")); }",
+            &[],
+            &["storage/mod.rs: `include!` names no string literal, which the walk does not read"],
+        ),
+        (
+            "#[cfg(test)]\nmod tests;",
+            &[("storage/tests.rs", dropped.as_str())],
+            &[
+                "storage/tests.rs: a first line `#!` that opens no inner attribute, which the compiler drops",
+            ],
+        ),
+        (
+            "#[cfg(test)]\nmod tests;",
+            &[(
+                "storage/tests.rs",
+                "include!(\"../../benches/probe/entry.rs\");",
+            )],
+            &["storage/tests.rs: `include!` names a path outside `src`"],
+        ),
+        (
+            "#[cfg(test)]\nmod tests;",
+            &[(
+                "storage/tests.rs",
+                "use core::include as inc;\ninc!(\"../../benches/probe/entry.rs\");",
+            )],
+            &["storage/tests.rs: an import renames `include`, which the walk does not read"],
+        ),
+        (
+            "#[cfg(test)]\n#[path = \"../gate_tests.rs\"]\nmod tests;",
+            &[("gate_tests.rs", below_inline)],
+            &["gate_tests.rs: module `probe` names a path outside `src`"],
+        ),
+        (
+            "#[cfg(test)]\nmod tests;",
+            &[(
+                "storage/tests.rs",
+                "#!/*\nfn act() -> bool { crate::sim::chaos::chaos!(GateBusy) }",
+            )],
+            &[
+                "storage/tests.rs: a first line `#!` that opens no inner attribute, which the compiler drops",
+            ],
+        ),
+    ];
+    assert_eq!(
+        gated.map(|(declared, extra, _)| leaving(
+            declared,
+            &[extra, &[(entry, PROBE)][..]].concat()
+        )),
+        gated.map(|(_, _, findings)| findings.to_vec())
+    );
+    let inside = "#[cfg(test)]\n#[path = \"../gate_tests.rs\"]\nmod tests;";
+    assert_eq!(leaving(inside, &[("gate_tests.rs", "")]), [""; 0]);
+    let nested = "#[cfg(test)]\nmod tests {\n    #[path = \"../../x.rs\"]\n    mod x;\n}";
+    assert_eq!(leaving(nested, &[("x.rs", "")]), [""; 0]);
+    // A test-only declaration of a followed file names a file that a test
+    // build compiles, where the macro fires, and the catalog guard reads
+    // `src` alone. The file it names is held as each reached file outside
+    // `src` is, to no mention of `chaos`: by a followed `path` and by its
+    // name, and so is the file that a declaration of that file names in
+    // turn. No attempt is counted there: the child of the first two trees
+    // holds an unnamed one and no `chaos`, and records no finding. Where the
+    // guard cannot name the file, the declaration is a finding: a `path` in a
+    // form the walk does not read, a `path` it does not follow, an `include!`
+    // with no string literal, and a name with no file. A walk that passed
+    // such a declaration by passes each tree from the third on; one that
+    // walked the child as a build with `test` off and the `measure` feature
+    // off compiles it fails the
+    // first two; and one that held the first child alone passes the fifth.
+    // In the last tree a plain declaration names the child as well, so a
+    // build with `test` off and the `measure` feature off compiles it: its
+    // attempt is counted and its
+    // mention of `chaos` is one finding. A walk that let the test-only
+    // reading stand for the file counts no attempt there, and one that
+    // judged the file by both readings records the mention twice.
+    let cases = "../benches/probe/cases.rs";
+    let by_path = "#[cfg(test)]\n#[path = \"cases.rs\"]\nmod cases;";
+    let by_name = "#[cfg(test)]\nmod cases;";
+    let fires = "fn act() -> bool { crate::sim::chaos::chaos!(GateBusy) }";
+    let both = format!("{fires}\n{PROBE}");
+    let both = both.as_str();
+    let tested: [Gated<'_>; 10] = [
+        (by_path, &[(cases, PROBE)], &[]),
+        (by_name, &[(cases, PROBE)], &[]),
+        (
+            by_path,
+            &[(cases, fires)],
+            &[
+                "../benches/probe/cases.rs: names `chaos` outside `src`, where the catalog guard does not read",
+            ],
+        ),
+        (
+            by_name,
+            &[(cases, fires)],
+            &[
+                "../benches/probe/cases.rs: names `chaos` outside `src`, where the catalog guard does not read",
+            ],
+        ),
+        (
+            by_name,
+            &[
+                (cases, "mod deeper;"),
+                ("../benches/probe/cases/deeper.rs", fires),
+            ],
+            &[
+                "../benches/probe/cases/deeper.rs: names `chaos` outside `src`, where the catalog guard does not read",
+            ],
+        ),
+        (
+            "#[cfg(test)]\n#[cfg_attr(unix, path = \"cases.rs\")]\nmod cases;",
+            &[(cases, fires)],
+            &["../benches/probe/entry.rs: module `cases` names a `path` the walk does not read"],
+        ),
+        (
+            "#[cfg(test)]\n#[path = \"cases.rs\"]\npub mod cases;",
+            &[(cases, fires)],
+            &["../benches/probe/entry.rs: module `cases` names a path outside `src`"],
+        ),
+        (
+            "#[cfg(test)]\nfn t() { include!(concat!(\"cases\", \".rs\")); }",
+            &[(cases, fires)],
+            &[
+                "../benches/probe/entry.rs: `include!` names no string literal, which the walk does not read",
+            ],
+        ),
+        (
+            by_name,
+            &[],
+            &["../benches/probe/entry.rs: module `cases` resolves to no file"],
+        ),
+        (
+            "mod cases;\n#[cfg(test)]\n#[path = \"cases.rs\"]\nmod again;",
+            &[(cases, both)],
+            &[
+                "../benches/probe/cases.rs: names `chaos` outside `src`, where the catalog guard does not read",
+                "../benches/probe/cases.rs probe: `compare_exchange` is named by neither the catalog nor the declined table",
+            ],
+        ),
+    ];
+    assert_eq!(
+        tested.map(|(text, extra, _)| leaving(leaves, &[&[(entry, text)][..], extra].concat())),
+        tested.map(|(_, _, findings)| findings.to_vec())
+    );
+    // A file outside `src` that the walk does not reach is not read at all,
+    // since no build of the crate compiles it. A walk that read it as it
+    // reads an unreached file under `src` would report its first line.
+    let apart = "#!/*\n#[path = \"x.rs\"]\nmod x;";
+    assert_eq!(
+        leaving("", &[("../benches/probe/apart.rs", apart)]),
+        [""; 0]
+    );
+    // The closed-gates rule reads the `benches` of this crate and of one
+    // other package. A file reached under a third crate's `benches` is a
+    // finding: a walk that followed the path in silence would leave a file
+    // that the library compiles to no read of that rule.
+    let third = "../../other/benches/far.rs";
+    assert_eq!(
+        leaving(
+            "#[path = \"../../../other/benches/far.rs\"]\nmod far;",
+            &[(third, "")]
+        ),
+        [format!(
+            "{third}: a file under a `benches` that the closed-gates rule does not read"
+        )]
+    );
+    // The closed-gates rule admits a lab item's name in a file under the
+    // owner binary's directory of `src/bin`, by the file's place. A module of
+    // the library that takes a file under another member's `src/bin` by the
+    // followed form compiles it as library code, so the file is a finding: a
+    // walk that followed the path in silence passes the first tree. A file of
+    // another member's `src` outside `bin`, reached the same way, is none.
+    let owned = "../../other/src/bin/tool/shared.rs";
+    assert_eq!(
+        leaving(
+            "#[path = \"../../../other/src/bin/tool/shared.rs\"]\nmod shared;",
+            &[(owned, "")]
+        ),
+        [format!(
+            "{owned}: a file under another member's `src/bin`, which the closed-gates rule reads as a binary's own source"
+        )]
+    );
+    assert_eq!(
+        leaving(
+            "#[path = \"../../../other/src/far.rs\"]\nmod far;",
+            &[("../../other/src/far.rs", "")]
+        ),
+        [""; 0]
+    );
+    // The compiler drops a first line `#!` that opens no inner attribute and
+    // reads the function behind it; the tokens read the line as the opening
+    // of a comment over the function, so a walk of them would pass its
+    // attempt unread.
+    let hidden = format!("#!/*\n{PROBE}");
+    assert_eq!(
+        guarded(&attempt_crate(
+            "mod probe;",
+            &[("storage/probe.rs", &hidden)]
+        )),
+        [format!("storage/probe.rs: {DROPPED_LINE}")]
+    );
     let nested = edited(
         attempt_crate("", &[("storage/gate/probe.rs", PROBE)]),
         "storage/gate.rs",
@@ -2157,6 +3090,16 @@ fn each_attempt_fixture_fails_its_own_rule() {
             &tool
         ),
         ["Cargo.toml: target path ./tools/tool.rs, which the walk does not read"]
+    );
+    // A target path that leaves `src` through `..` keeps its finding, also where the map
+    // holds the file it names, as it does for a file that a followed attribute could name.
+    let away = added(small(), "../benches/tool.rs", PROBE);
+    assert_eq!(
+        built(
+            "[[bin]]\nname = \"tool\"\npath = \"src/../benches/tool.rs\"\n",
+            &away
+        ),
+        ["Cargo.toml: target path src/../benches/tool.rs, which the walk does not read"]
     );
     // The redirected library root leaves the gate file unreached, so the
     // fixture's tables are empty.

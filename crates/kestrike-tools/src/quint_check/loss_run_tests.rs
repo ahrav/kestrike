@@ -184,13 +184,14 @@ fn replay_at(
         let label = text(row.get("label").unwrap());
         let recorded = Case::try_from(fields(row.get("case").unwrap()))
             .map_err(|error| format!("{label}: {error}"))?;
-        let follows =
-            |case: &Case| recorded_tests::departs(case.fields(), recorded.fields()).is_ok();
         let case = match lineup.get(index) {
-            Some(case) if !follows(case) || case.fields().name != label => {
-                return Err(format!("{label}: differs from the loss roster at {index}"));
+            Some(case) => {
+                recorded_tests::departs(case.fields(), recorded.fields())?;
+                if case.fields().name != label {
+                    return Err(format!("{label}: differs from the loss roster at {index}"));
+                }
+                case
             }
-            Some(case) => case,
             None if recorded.fields().family == "loss" => &recorded,
             None => return Err(format!("{label}: refused a case outside the loss family")),
         };
@@ -307,9 +308,31 @@ fn loss_replay_rejects_a_missing_row_wrong_provenance_and_zero_calls() {
         };
         case.insert("name", Value::String("not\0a-case-leaf".into()));
     });
+    let other_case = changed(DOCUMENT, |_, rows| {
+        let Value::Object(row) = &mut rows[0] else {
+            panic!("expected a case")
+        };
+        let Some(Value::Object(case)) = row.get_mut("case") else {
+            panic!("expected a case");
+        };
+        case.insert("extra", Value::String("changed".into()));
+    });
+    let relabelled = changed(DOCUMENT, |_, rows| {
+        let Value::Object(row) = &mut rows[0] else {
+            panic!("expected a case")
+        };
+        row.insert("label", Value::String("different-case".into()));
+    });
     fn unstarted(_: &Case, _: &mut dyn FnMut() -> (End, Evidence)) -> Option<(End, Evidence)> {
         panic!("invalid corpus started a case");
     }
+    let refused = replay(&other_case, unstarted).unwrap_err();
+    let named = format!("loss-typecheck{}", recorded_tests::DIFFERS);
+    assert!(refused.starts_with(&named), "{refused}");
+    assert_eq!(
+        replay(&relabelled, unstarted),
+        Err("different-case: differs from the loss roster at 0".into())
+    );
     assert_eq!(
         replay(&omitted, unstarted),
         Err("expected 196 rows, got 195".into())

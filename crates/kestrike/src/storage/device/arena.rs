@@ -150,33 +150,42 @@ impl ArenaFailure {
                 "{pages} free {size} {page} on {nodes} beyond the native environment's draw from the same pool"
             ),
         );
-        let line = match self.error {
+        let (failed, act) = match self.error {
             InitError::Os {
                 phase: InitPhase::Map,
                 code: code @ OsCode(libc::ENOMEM),
                 ..
-            } => format!(
-                "the Map of {asked} failed: {}; reserve {free}, and run again",
-                words(code)
+            } => (
+                format!("the Map of {asked} failed: {}", words(code)),
+                Some(format!("reserve {free}, and run again")),
             ),
             InitError::Os {
                 phase: InitPhase::Populate,
                 code: code @ OsCode(libc::EFAULT),
                 ..
-            } => format!(
-                "the Populate of {asked} failed: {}, as it does where the pages run short there or this process's hugetlb control group is at its limit; reserve {free}, or raise that limit, and run again",
-                words(code)
+            } => (
+                format!(
+                    "the Populate of {asked} failed: {}, as it does where the pages run short there or this process's hugetlb control group is at its limit",
+                    words(code)
+                ),
+                Some(format!(
+                    "reserve {free}, or raise that limit, and run again"
+                )),
             ),
             InitError::Os {
                 phase,
                 region,
                 code,
-            } => format!("the {phase:?} of {region:?} failed: {}", words(code)),
-            error => format!("{error:?}"),
+            } => (
+                format!("the {phase:?} of {region:?} failed: {}", words(code)),
+                None,
+            ),
+            error => (format!("{error:?}"), None),
         };
-        match self.retained {
-            Some(mapping) => format!("{line}; arena rollback retained {mapping:?}"),
-            None => line,
+        match (self.retained, act) {
+            (Some(mapping), _) => format!("{failed}; arena rollback retained {mapping:?}"),
+            (None, Some(act)) => format!("{failed}; {act}"),
+            (None, None) => failed,
         }
     }
 }

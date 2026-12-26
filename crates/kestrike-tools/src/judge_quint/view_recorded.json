@@ -228,7 +228,7 @@
       "inputs": [
         [
           "standbys.qnt",
-          "c925481a4ac32dd755e50bf0aa6e7c6094a8871fe8fd0d24c9ec246025ac3935"
+          "bb7fb76e01334d705c29705d07f37186b468ea6a47f8dd05afa09811517a86df"
         ],
         [
           "case.qnt",
@@ -268,7 +268,7 @@
       "inputs": [
         [
           "tenure.qnt",
-          "991ce7b02881ed635fc7288f13dd70edd9a5179cd82fa78121c16dbb5a731591"
+          "188b9fa2aa22ea2eb49f9e6af0404f8e21d17cac76e8d0f8fbfa12690db8fdf0"
         ],
         [
           "case.qnt",
@@ -458,7 +458,7 @@
     },
     "endbind.qnt": {
       "properties": [],
-      "sha256": "7515270e226d60cb60c9794b583b58dbe4be08a257bac097bb747ce8b00af1d3"
+      "sha256": "105db07d140b1697fd2a3a1885f9829157e72cdc283e8a33ee2671eacfa0c8a0"
     },
     "episode.qnt": {
       "properties": [
@@ -814,7 +814,7 @@
     },
     "standbys.qnt": {
       "properties": [],
-      "sha256": "c925481a4ac32dd755e50bf0aa6e7c6094a8871fe8fd0d24c9ec246025ac3935"
+      "sha256": "bb7fb76e01334d705c29705d07f37186b468ea6a47f8dd05afa09811517a86df"
     },
     "suffix.qnt": {
       "properties": [
@@ -840,7 +840,7 @@
     },
     "tenure.qnt": {
       "properties": [],
-      "sha256": "991ce7b02881ed635fc7288f13dd70edd9a5179cd82fa78121c16dbb5a731591"
+      "sha256": "188b9fa2aa22ea2eb49f9e6af0404f8e21d17cac76e8d0f8fbfa12690db8fdf0"
     },
     "visit.qnt": {
       "properties": [
@@ -861,7 +861,7 @@
         "WorkerOutlivesDisarm",
         "safety"
       ],
-      "sha256": "36ad87613d0a7e9ab59d69144598737f692fff1c9fb6e01efec7ac4d3c20b7c8"
+      "sha256": "6f05d0e7fe0a68bc35d91ea7af23610037cb65d6a266f8b04f78345a6ebc88e4"
     },
     "watermark.qnt": {
       "properties": [
@@ -892,28 +892,43 @@
     }
   },
   "recorded": {
-    "again": {
-      "blobs": {
-        "quint/tenure.qnt": "7339332bab7c50bf4b069e2927175453fed0197a"
+    "again": [
+      {
+        "blobs": {
+          "quint/tenure.qnt": "156bbca6eff8d7cedf521074eda7944e7e3c55e9"
+        },
+        "changed": [],
+        "command": "the digests of the input texts that the tool's `quint-check cases` lists for tenure-replay at commit, and the SHA-256 of quint/tenure.qnt at commit beside the properties that the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for it Taken again over commit, where the model also holds a host's ready step and its Registers behind its decided ended-key preempt: each row holds the digests and blobs that follow from the text of the model and of the family's tables and from the 21 traces written again for that text, set from the tool's listing, the writer's replay and the files of commit, and every other part of each row stands as it was recorded over 1fb2a94f27125c41d79a75892418531df90b9741.",
+        "commit": "9671f133a47067208f6a1879ca34694a5e5331bc",
+        "paths": [
+          "crates/kestrike/src/failover/tenure_replay_fixtures",
+          "quint/tenure.qnt"
+        ],
+        "rows": [
+          "the inputs of the case tenure-replay",
+          "the properties of tenure.qnt"
+        ]
       },
-      "changed": [
-        "quint/tenure_fixtures.py"
-      ],
-      "command": "the frozen runner and verifier of the head's commit over quint/tenure.qnt and the 23 traces of commit, with quint/tenure_fixtures.py written from the lines of crates/kestrike-tools/tests/tenure_fixtures_program_recorded.json: the runner's input texts of tenure-replay and the verifier's properties of tenure.qnt",
-      "commit": "238fcde27c5899b05b180f89d83d75b48062ef71",
-      "paths": [
-        "crates/kestrike/src/failover/tenure_replay_fixtures",
-        "quint/tenure.qnt",
-        "quint/tenure_fixtures.py"
-      ],
-      "rows": [
-        "the inputs of the case tenure-replay",
-        "the properties of tenure.qnt"
-      ]
-    },
+      {
+        "blobs": {
+          "quint/standbys.qnt": "16063ac3d8ff1daa81f2ab6072fab0c02e29d501"
+        },
+        "changed": [],
+        "command": "the frozen runner and verifier of the head's commit over quint/standbys.qnt and the 97 traces of commit: the runner's input texts of standbys-replay and the verifier's properties of standbys.qnt",
+        "commit": "adf1d3f59a897969daa8a6bac12b4e9b50b29685",
+        "paths": [
+          "crates/kestrike/src/failover/standbys_replay_fixtures",
+          "quint/standbys.qnt"
+        ],
+        "rows": [
+          "the inputs of the case standbys-replay",
+          "the properties of standbys.qnt"
+        ]
+      }
+    ],
     "command": "python3 -I -B $VIEW $RUNNER",
     "commit": "89124748728a9a149164b043544583082d89f2f3",
-    "note": "The rows are the record of this commit, or of the overlay for the models over.properties names. The model of the loss family changed once since: quint/loss.qnt stands at blob 5f3e877efa59bdb0665177218468ee5906710bfe. Its row holds the SHA-256 of that file, taken at the merge of f19551dc1f21f01738683026905e0693253f25dc into 24adaa552169760ebffdb1fc588f206ff592b971, and its properties as this commit recorded them, which the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for the new model as well. The model of the watchdog family changed once since as well: quint/watchdog.qnt stands at blob 76873b88e32a582ee74a9b265feea7cbe1fb9e0c. Its row holds the SHA-256 of that file and its properties as this commit recorded them, which the same reader gives for the new model as well.",
+    "note": "The rows are the record of this commit, or of the overlay for the models over.properties names. The model of the loss family changed once since: quint/loss.qnt stands at blob 5f3e877efa59bdb0665177218468ee5906710bfe. Its row holds the SHA-256 of that file, taken at the merge of f19551dc1f21f01738683026905e0693253f25dc into 24adaa552169760ebffdb1fc588f206ff592b971, and its properties as this commit recorded them, which the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for the new model as well. The model of the watchdog family changed twice since as well: quint/watchdog.qnt stands at blob f37f1bb62e01a939a4a500fe212829c9b12ec727. Its row holds the SHA-256 of that file and its properties as this commit recorded them, which the same reader gives for the new model as well.",
     "over": {
       "changed": [
         "quint/watermark.qnt"

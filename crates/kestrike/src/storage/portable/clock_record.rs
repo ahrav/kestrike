@@ -1,0 +1,233 @@
+//! `inspect_writer` produces the [`WriterRecord`] of one running clock daemon for `kestrike-inspect clock-writer`.
+//!
+//! `inspect_writer` reads `maps`, `fdinfo`, `stat`, `status` and `exe` through one process directory descriptor, keeping those reads bound to the original process across PID reuse. A record requires both a shared writable mapping of the segment file and an exclusive `flock` lock on the same device and inode through one of the process's descriptors.
+//!
+//! The kernel reports locks for each open file description in the corresponding descriptor's `fdinfo`. `inspect_writer` checks those entries for an exclusive lock on the mapped segment.
+//!
+//! `inspect_writer` waits up to [`MAPPING_WAIT`] for the mapping and the lock. After reading the effective user and executable digest, it rejects the record if the start time differs from the initial reading or the mapping is missing.
+
+use std::fmt::Write;
+use std::fs::File;
+use std::io::{self, Read};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use sha2::{Digest, Sha256};
+
+use super::clock_writer::{WriterRecord, living_start, open_input};
+
+pub const MAPPING_WAIT: Duration = Duration::from_secs(10);
+const PAUSE: Duration = Duration::from_millis(100);
+
+fn fields(line: &[u8]) -> impl Iterator<Item = &[u8]> {
+    line.split(u8::is_ascii_whitespace)
+        .filter(|field| !field.is_empty())
+}
+
+fn number(field: &[u8], radix: u32) -> Option<u64> {
+    u64::from_str_radix(std::str::from_utf8(field).ok()?, radix).ok()
+}
+
+/// `maps` and a lock line print a device as its major and minor numbers in hexadecimal.
+fn device(dev: u64) -> (u64, u64) {
+    let major = ((dev >> 32) & 0xffff_f000) | ((dev >> 8) & 0xfff);
+    let minor = ((dev >> 12) & 0xffff_ff00) | (dev & 0xff);
+    (major, minor)
+}
+
+pub(crate) fn maps_writable(maps: &[u8], dev: u64, ino: u64) -> bool {
+    let (major, minor) = device(dev);
+    maps.split(|byte| *byte == b'\n').any(|line| {
+        let mut fields = fields(line);
+        let (Some(perms), Some(device), Some(inode)) =
+            (fields.nth(1), fields.nth(1), fields.next())
+        else {
+            return false;
+        };
+        let mut numbers = device.split(|byte| *byte == b':');
+        let device = (
+            numbers.next().and_then(|major| number(major, 16)),
+            numbers.next().and_then(|minor| number(minor, 16)),
+            numbers.next(),
+        );
+        perms.get(1) == Some(&b'w')
+            && perms.get(3) == Some(&b's')
+            && device == (Some(major), Some(minor), None)
+            && number(inode, 10) == Some(ino)
+    })
+}
+
+fn gone(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
+}
+
+/// A `FLOCK` entry marked `WRITE` identifies an exclusive `flock`; its device and inode identify the locked file.
+pub(crate) fn holds_lock(fdinfo: &[u8], dev: u64, ino: u64) -> bool {
+    let (major, minor) = device(dev);
+    fdinfo
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| line.strip_prefix(b"lock:\t"))
+        .any(|lock| {
+            let stated: Vec<&[u8]> = fields(lock).collect();
+            let [_, b"FLOCK", _, b"WRITE", _, file, _, _] = stated[..] else {
+                return false;
+            };
+            let mut numbers = file.split(|byte| *byte == b':');
+            let file = (
+                numbers.next().and_then(|major| number(major, 16)),
+                numbers.next().and_then(|minor| number(minor, 16)),
+                numbers.next().and_then(|inode| number(inode, 10)),
+                numbers.next(),
+            );
+            file == (Some(major), Some(minor), Some(ino), None)
+        })
+}
+
+/// `locked` skips `fdinfo` entries that disappear between listing and reading. A matching lock yields `Ok(true)` even after an earlier entry read fails. If the scan finishes without a match, `locked` reports the path and I/O error from the first read failure other than disappearance, or returns `Ok(false)` if none occurred.
+fn locked(process: &File, dev: u64, ino: u64) -> Result<bool, String> {
+    let unread = |what: &Path, error: io::Error| format!("{} is not read: {error}", what.display());
+    let descriptors = within(process, "fdinfo");
+    let listed = std::fs::read_dir(&descriptors).map_err(|error| unread(&descriptors, error))?;
+    let mut failed = None;
+    for descriptor in listed {
+        let descriptor = descriptor.map_err(|error| unread(&descriptors, error))?;
+        let fdinfo = descriptor.path();
+        match std::fs::read(&fdinfo) {
+            Ok(text) if holds_lock(&text, dev, ino) => return Ok(true),
+            Ok(_) => {}
+            Err(error) if gone(&error) => {}
+            Err(error) => failed = failed.or(Some(unread(&fdinfo, error))),
+        }
+    }
+    failed.map_or(Ok(false), Err)
+}
+
+fn within(process: &File, name: &str) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}/{name}", process.as_raw_fd()))
+}
+
+fn effective_user(status: &[u8]) -> Option<u32> {
+    let mut stated = status
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| line.strip_prefix(b"Uid:"));
+    let ids: Vec<&[u8]> = fields(stated.next()?).collect();
+    if stated.next().is_some() || ids.len() != 4 {
+        return None;
+    }
+    u32::try_from(number(ids[1], 10)?).ok()
+}
+
+fn digest_of(executable: &Path) -> io::Result<[u8; 64]> {
+    let mut file = File::open(executable)?;
+    let mut digest = Sha256::new();
+    let mut block = [0; 1 << 16];
+    loop {
+        match file.read(&mut block) {
+            Ok(0) => break,
+            Ok(read) => digest.update(&block[..read]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let mut text = [0; 64];
+    for (pair, byte) in text
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(digest.finalize())
+    {
+        pair[0] = b"0123456789abcdef"[usize::from(byte >> 4)];
+        pair[1] = b"0123456789abcdef"[usize::from(byte & 0xf)];
+    }
+    Ok(text)
+}
+
+enum Unmet {
+    Ended(String),
+    Retry(String),
+}
+
+fn look(proc: &Path, process: &File, pid: u32, segment: &Path) -> Result<WriterRecord, Unmet> {
+    let retry = |sentence: String| Unmet::Retry(sentence);
+    let start_of = |process: &File| {
+        let line = std::fs::read(within(process, "stat"))
+            .map_err(|error| Unmet::Ended(format!("the process's stat is not read: {error}")))?;
+        living_start(&line).ok_or_else(|| Unmet::Ended("the process has ended".to_owned()))
+    };
+    let mapped = |process: &File| -> Result<(u64, u64), Unmet> {
+        let maps = std::fs::read(within(process, "maps"))
+            .map_err(|error| retry(format!("the process's mappings are not read: {error}")))?;
+        match open_input(segment, 0, false).and_then(|file| file.metadata()) {
+            Ok(meta) if maps_writable(&maps, meta.dev(), meta.ino()) => {
+                Ok((meta.dev(), meta.ino()))
+            }
+            Ok(_) => Err(retry(format!(
+                "process {pid} maps no shared writable mapping of the segment {segment:?}"
+            ))),
+            Err(error) => Err(retry(format!(
+                "the segment {segment:?} is not read: {error}"
+            ))),
+        }
+    };
+    let start = start_of(process)?;
+    let (dev, ino) = mapped(process)?;
+    if !locked(process, dev, ino).map_err(retry)? {
+        return Err(retry(format!(
+            "process {pid} holds no exclusive lock on the segment file it maps"
+        )));
+    }
+    let status = std::fs::read(within(process, "status"))
+        .map_err(|error| retry(format!("the process's status is not read: {error}")))?;
+    let euid = effective_user(&status)
+        .ok_or_else(|| retry("the process's status states no effective user".to_owned()))?;
+    let sha256 = digest_of(&within(process, "exe"))
+        .map_err(|error| retry(format!("the process's executable is not read: {error}")))?;
+    if start_of(process)? != start || mapped(process)? != (dev, ino) {
+        return Err(retry(
+            "the process or the segment changed while the executable was read".to_owned(),
+        ));
+    }
+    let boot = std::fs::read(proc.join("sys/kernel/random/boot_id"))
+        .map_err(|error| retry(format!("the boot id is not read: {error}")))?;
+    let boot = boot
+        .strip_suffix(b"\n")
+        .and_then(|boot| boot.try_into().ok())
+        .ok_or_else(|| {
+            retry("the boot id has another form than 36 bytes and a line feed".to_owned())
+        })?;
+    let record = WriterRecord {
+        boot,
+        pid,
+        euid,
+        start,
+        dev,
+        ino,
+        sha256,
+    };
+    let mut line = String::new();
+    if writeln!(line, "{record}").is_err() || WriterRecord::parse(line.as_bytes()) != Some(record) {
+        return Err(retry("the record does not read back as written".to_owned()));
+    }
+    Ok(record)
+}
+
+pub fn inspect_writer(
+    proc: &Path,
+    pid: u32,
+    segment: &Path,
+    mut elapsed: impl FnMut() -> Duration,
+    mut pause: impl FnMut(Duration),
+) -> Result<WriterRecord, String> {
+    let process = File::open(proc.join(pid.to_string()))
+        .map_err(|error| format!("process {pid} is not opened: {error}"))?;
+    loop {
+        match look(proc, &process, pid, segment) {
+            Ok(record) => return Ok(record),
+            Err(Unmet::Ended(sentence)) => return Err(sentence),
+            Err(Unmet::Retry(sentence)) if elapsed() >= MAPPING_WAIT => return Err(sentence),
+            Err(Unmet::Retry(_)) => pause(PAUSE),
+        }
+    }
+}

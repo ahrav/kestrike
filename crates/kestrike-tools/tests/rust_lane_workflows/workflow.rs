@@ -261,15 +261,28 @@ const UNKEYED: &str = "a line of a form the reader cannot place";
 
 const BEHIND_COMMENT: &str = "the run value continues behind a comment line";
 
+const OPEN_VALUE: &str = "a value that leaves a quote or a flow collection open at its line's end";
+
+const NAMED: &str = "a step name of another form than a plain or a quoted value on one line";
+
+const SHELL: &str = "a step that names its shell";
+
+const DEFAULT_SHELL: &str =
+    "a defaults key that names the run shell or that the reader cannot read";
+
 /// [`lane_commands`] rejects the entire text for any `UNPLACED` reason, regardless of lane,
 /// because the set of `run` keys is uncertain.
-const UNPLACED: [&str; 6] = [
+const UNPLACED: [&str; 10] = [
     FLOW_STEP,
     OTHER_STEPS,
     STEPS_BELOW,
     OTHER_JOBS,
     UNKEYED,
     BEHIND_COMMENT,
+    OPEN_VALUE,
+    NAMED,
+    SHELL,
+    DEFAULT_SHELL,
 ];
 
 const CONTINUED: &str = "the run value continues on a deeper line";
@@ -339,6 +352,125 @@ fn key(rest: &str) -> Option<(&str, &str)> {
     (tail.len() < behind.len() || behind.is_empty()).then_some((name, tail))
 }
 
+fn closed(node: &str) -> bool {
+    if !node.starts_with(['"', '\'', '{', '[']) {
+        return true;
+    }
+    let (mut depth, mut quote) = (0_usize, None);
+    let (mut plain, mut before) = (false, ' ');
+    let mut rest = node.chars().peekable();
+    while let Some(c) = rest.next() {
+        match (quote, c) {
+            (Some('"'), '\\') => drop(rest.next()),
+            (Some('\''), '\'') if rest.peek() == Some(&'\'') => drop(rest.next()),
+            (Some(open), _) if c == open => quote = None,
+            (Some(_), _) => {}
+            (None, '#') if !plain || matches!(before, ' ' | '\t') => return false,
+            (None, '"' | '\'') if !plain => quote = Some(c),
+            (None, '!' | '&') if !plain => {
+                while rest.next_if(|&c| !" \t,[]{}".contains(c)).is_some() {}
+            }
+            (None, '{' | '[') => (depth, plain) = (depth + 1, false),
+            (None, '}' | ']') => (depth, plain) = (depth.saturating_sub(1), false),
+            (None, ',') => plain = false,
+            (None, ':') if !plain || rest.peek().is_none_or(|&c| " \t,[]{}".contains(c)) => {
+                plain = false;
+            }
+            (None, ' ' | '\t') => {}
+            (None, _) => plain = true,
+        }
+        before = c;
+        if quote.is_none() && depth == 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn value(node: &str) -> Option<&str> {
+    let node = unpropertied(node);
+    let from = match node.chars().next()? {
+        '{' | '[' => return None,
+        '"' | '\'' => {
+            (1..=node.len()).find(|&end| node.is_char_boundary(end) && closed(&node[..end]))?
+        }
+        _ => 0,
+    };
+    let rest = &node[from..];
+    let blank = |tail: &str| tail.is_empty() || tail.starts_with([' ', '\t']);
+    let (at, _) = rest
+        .match_indices(':')
+        .find(|(at, _)| blank(&rest[at + 1..]))?;
+    (uncommented(&rest[..at]).len() == at).then(|| rest[at + 1..].trim_start_matches([' ', '\t']))
+}
+
+fn unclosed<'a>(lines: &[&'a str]) -> Option<&'a str> {
+    let mut block: Option<usize> = None;
+    for line in lines {
+        let (indent, rest) = split(line);
+        if block.is_some_and(|parent| rest.is_empty() || indent > parent) {
+            continue;
+        }
+        block = None;
+        if bare(rest) {
+            continue;
+        }
+        let mut node = rest;
+        let mut parent = indent;
+        let marked = |node: &'a str| {
+            let behind = node.strip_prefix(['-', '?', ':'])?;
+            (behind.is_empty() || behind.starts_with(' ')).then(|| behind.trim_start_matches(' '))
+        };
+        while let Some(behind) = marked(node) {
+            parent = indent + rest.len() - node.len();
+            node = behind;
+        }
+        if let Some(tail) = value(node) {
+            parent = indent + rest.len() - node.len();
+            node = tail;
+        }
+        let node = unpropertied(node);
+        let scalar = node.strip_prefix(['|', '>']).is_some_and(|header| {
+            let header =
+                header.trim_start_matches(|c: char| c.is_ascii_digit() || "+-".contains(c));
+            open(header.trim_start_matches([' ', '\t']))
+        });
+        if scalar {
+            block = Some(parent);
+        } else if !closed(node) {
+            return Some(rest);
+        }
+    }
+    None
+}
+
+fn named(tail: &str) -> Option<String> {
+    let behind = |rest: &str| open(rest.trim_start_matches([' ', '\t']));
+    match tail.chars().next() {
+        Some('"') => {
+            let (name, rest) = tail[1..].split_once('"')?;
+            (!name.contains('\\') && behind(rest)).then(|| name.to_owned())
+        }
+        Some('\'') => {
+            let mut name = String::new();
+            let mut rest = tail[1..].chars();
+            loop {
+                match rest.next()? {
+                    '\'' if rest.clone().next() == Some('\'') => {
+                        rest.next();
+                        name.push('\'');
+                    }
+                    '\'' => break,
+                    c => name.push(c),
+                }
+            }
+            behind(rest.as_str()).then_some(name)
+        }
+        Some(mark) if INDICATORS.contains(&mark) || "|>".contains(mark) => None,
+        _ => Some(uncommented(tail).trim_end_matches([' ', '\t']).to_owned()),
+    }
+}
+
 fn first(lines: &[&str], from: usize, end: usize) -> Option<(usize, usize)> {
     (from..end).find_map(|index| {
         let (indent, rest) = split(lines[index]);
@@ -363,7 +495,11 @@ struct Walk {
 fn walked(text: &str) -> Walk {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut walk = Walk::default();
-    if let Err((text, refusal)) = workflow(&lines, &mut walk) {
+    let read = match unclosed(&lines) {
+        Some(line) => Err((line.to_owned(), OPEN_VALUE)),
+        None => workflow(&lines, &mut walk),
+    };
+    if let Err((text, refusal)) = read {
         walk.values.push(RunValue {
             job: String::new(),
             step: String::new(),
@@ -442,6 +578,25 @@ fn mapping_below<'a>(
     Ok(Some(found))
 }
 
+fn default_shell(lines: &[&str], keys: &[Entry<'_>]) -> Result<(), Unplaced> {
+    for defaults in keys.iter().filter(|entry| entry.name == "defaults") {
+        if !open(defaults.tail) {
+            return Err((defaults.tail.to_owned(), DEFAULT_SHELL));
+        }
+        let below = mapping_below(lines, defaults)?.unwrap_or_default();
+        for run in below.iter().filter(|entry| entry.name == "run") {
+            if !open(run.tail) {
+                return Err((run.tail.to_owned(), DEFAULT_SHELL));
+            }
+            let below = mapping_below(lines, run)?.unwrap_or_default();
+            if let Some(shell) = below.iter().find(|entry| entry.name == "shell") {
+                return Err((format!("shell: {}", shell.tail), DEFAULT_SHELL));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn workflow(lines: &[&str], walk: &mut Walk) -> Result<(), Unplaced> {
     let start = first(lines, 0, lines.len()).map_or(0, |(index, _)| {
         let marker = lines[index].strip_prefix("---").filter(|tail| {
@@ -451,6 +606,7 @@ fn workflow(lines: &[&str], walk: &mut Walk) -> Result<(), Unplaced> {
         index + usize::from(marker.is_some())
     });
     let (top, _) = entries(lines, start, 0, None)?;
+    default_shell(lines, &top)?;
     for jobs in top.iter().filter(|entry| entry.name == "jobs") {
         if !open(jobs.tail) {
             return Err((jobs.tail.to_owned(), OTHER_JOBS));
@@ -465,6 +621,7 @@ fn workflow(lines: &[&str], walk: &mut Walk) -> Result<(), Unplaced> {
             let Some(keys) = mapping_below(lines, job)? else {
                 continue;
             };
+            default_shell(lines, &keys)?;
             for steps in keys.iter().filter(|entry| entry.name == "steps") {
                 if !open(steps.tail) {
                     return Err((steps.tail.to_owned(), OTHER_STEPS));
@@ -526,12 +683,16 @@ fn step(
     if stop < end {
         return Err((split(lines[stop]).1.to_owned(), UNKEYED));
     }
-    let name = keys
-        .iter()
-        .find(|entry| entry.name == "name")
-        .map_or("", |entry| {
-            uncommented(entry.tail).trim_end_matches([' ', '\t'])
-        });
+    if let Some(shell) = keys.iter().find(|entry| entry.name == "shell") {
+        return Err((format!("shell: {}", shell.tail), SHELL));
+    }
+    let name = match keys.iter().find(|entry| entry.name == "name") {
+        None => String::new(),
+        Some(entry) => named(entry.tail)
+            .filter(|_| first(lines, entry.line + 1, entry.end).is_none())
+            .ok_or_else(|| (format!("name: {}", entry.tail), NAMED))?,
+    };
+    let name = name.as_str();
     walk.steps.push((job.to_owned(), name.to_owned()));
     for run in keys.iter().filter(|entry| entry.name == "run") {
         walk.values.push(run_value(
@@ -669,6 +830,20 @@ pub(crate) fn credit(text: &str, job: &str) -> String {
         .filter(|(stands, name)| stands == job && name == CREDIT)
         .count();
     assert_eq!(named, 1, "{job} has one credit step");
+    let other = |value: &&RunValue| value.job == job && value.step != CREDIT;
+    if let Some(unread) = walk.values.iter().filter(other).find(|value| value.hides()) {
+        panic!(
+            "{job} holds a run value the reader cannot read in the step {:?}: {}",
+            unread.step, unread.text
+        );
+    }
+    let verifier = |value: &&RunValue| value.text.contains("verify-receipts");
+    if let Some(beside) = walk.values.iter().filter(other).find(verifier) {
+        panic!(
+            "{job} names the verifier in the step {:?}, which is no credit step",
+            beside.step
+        );
+    }
     let [value]: [&RunValue; 1] = walk
         .values
         .iter()
@@ -690,23 +865,52 @@ pub fn lane_calls(text: &str) -> impl Iterator<Item = &str> {
         .map(|found| found.get(1).expect("the pattern has one group").as_str())
 }
 
+fn unread_mention(text: &str) -> Option<&str> {
+    const FILE: &str = "rust-lane.sh";
+    let ends = |c: char| c.is_ascii_whitespace() || ";&|()<>".contains(c);
+    let plain = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    text.match_indices(FILE).find_map(|(at, _)| {
+        let behind = &text[at + FILE.len()..];
+        let word = behind.trim_start_matches([' ', '\t']);
+        let word = &word[..word.find(ends).unwrap_or(word.len())];
+        let ahead = text[..at].strip_suffix("scripts/");
+        let called = behind.is_empty() || behind.starts_with(ends);
+        if ahead.is_some() && called && word.chars().all(plain) {
+            return None;
+        }
+        let line = &text[ahead.map_or(at, str::len)..];
+        Some(&line[..line.find('\n').unwrap_or(line.len())])
+    })
+}
+
+#[derive(Clone, Copy)]
+enum Place<'a> {
+    Any,
+    Job(&'a str),
+    Own,
+}
+
 pub fn lane_commands(text: &str) -> Result<Keyed, String> {
-    commands(&[text], None)
+    commands(&[text], Place::Any)
 }
 
 pub fn job_lane_commands(text: &str, job: &str) -> Result<Keyed, String> {
-    commands(&[text], Some(job))
+    commands(&[text], Place::Job(job))
+}
+
+pub fn own_lane_commands(texts: &[&str]) -> Result<Keyed, String> {
+    commands(texts, Place::Own)
 }
 
 #[track_caller]
 pub fn checkout_lane_commands() -> Keyed {
-    match commands(&[&read(WORKFLOW), &read(HARDWARE_WORKFLOW)], None) {
+    match own_lane_commands(&[&read(WORKFLOW), &read(HARDWARE_WORKFLOW)]) {
         Ok(commands) => commands,
         Err(refusal) => panic!("the workflows' lane steps: {refusal}"),
     }
 }
 
-fn commands(texts: &[&str], job: Option<&str>) -> Result<Keyed, String> {
+fn commands(texts: &[&str], place: Place<'_>) -> Result<Keyed, String> {
     let mut commands = Keyed::default();
     for value in texts.iter().flat_map(|text| run_values(text)) {
         if let Some(refusal) = value.refusal.filter(|refusal| UNPLACED.contains(refusal)) {
@@ -715,7 +919,7 @@ fn commands(texts: &[&str], job: Option<&str>) -> Result<Keyed, String> {
                 value.text
             ));
         }
-        if job.is_some_and(|job| job != value.job) {
+        if matches!(place, Place::Job(job) if job != value.job) {
             continue;
         }
         let mut calls = lane_calls(&value.text);
@@ -734,9 +938,22 @@ fn commands(texts: &[&str], job: Option<&str>) -> Result<Keyed, String> {
                 "a run value calls the lane {behind} behind its first call"
             ));
         }
+        let unread = unread_mention(&value.text);
+        if let Some(mention) = unread.filter(|_| lane.is_none() || value.refusal.is_none()) {
+            return Err(format!(
+                "a run value names the lane script in a form the reader cannot read: {mention}"
+            ));
+        }
         let Some(lane) = lane else {
             continue;
         };
+        if matches!(place, Place::Own) && value.job != runner(lane) {
+            return Err(format!(
+                "the lane {lane} starts in the job {}, where the job {} runs it",
+                value.job,
+                runner(lane)
+            ));
+        }
         let command = value
             .command()
             .map_err(|refusal| format!("the step of the lane {lane}: {refusal}"))?;

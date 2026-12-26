@@ -1,9 +1,14 @@
 //! A launch's identity: the checkout's revision and the facts of the mappings file a case binds.
+//!
+//! The reader of the mappings file owns the hardware lane's bound on that file: it gives facts of
+//! at most the format's byte limit, and of exactly the count of bytes its opened descriptor
+//! reported. The limit, `MAPPINGS_BYTES`, and the bounded `fill` it reads through are the fault
+//! controller's, which holds its own reader of the same file.
 
 use std::convert::Infallible;
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
@@ -12,6 +17,7 @@ use std::process::{Child, Stdio};
 use std::thread::{self, JoinHandle};
 
 use crate::environ::{self, Environ};
+use crate::fis_controller::{MAPPINGS_BYTES, fields, fill};
 use crate::fixtures::close;
 use crate::json::{Object, Value};
 use crate::paths;
@@ -45,6 +51,29 @@ impl fmt::Display for RevisionError {
 }
 
 impl std::error::Error for RevisionError {}
+
+/// Why [`mappings_read`] refuses a mappings file it opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MappingsRefusal {
+    /// The descriptor reports, or the read returns, more than [`MAPPINGS_BYTES`] bytes.
+    TooLong,
+    /// The read returns at most [`MAPPINGS_BYTES`] bytes, and another count of bytes than the
+    /// descriptor reported ahead of it: a read above the limit is [`MappingsRefusal::TooLong`],
+    /// whatever the descriptor reported. A regular file whose descriptor reports a size that is
+    /// not its byte count, as a file of `/proc` does, is refused here too, though no writer
+    /// changed it.
+    Changed,
+}
+
+/// The refusal as the words that follow the file's name in a sentence.
+impl fmt::Display for MappingsRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooLong => write!(f, "is longer than {MAPPINGS_BYTES} bytes"),
+            Self::Changed => f.write_str("changed while it was read"),
+        }
+    }
+}
 
 type Reader = JoinHandle<io::Result<Vec<u8>>>;
 
@@ -198,69 +227,135 @@ fn stopped(child: &mut Child, kill: impl FnOnce(&mut Child) -> io::Result<()>) -
 
 /// The facts of the mappings file at `path` from one read of its bytes: `path`, the `sha256` of the
 /// bytes, the `format` after the first line that starts with `format=`, the sorted `functions` of
-/// the lines keyed `nvme.bdf` or `eni.bdf`, and the first `volume` keyed `nvme.volume` and `address`
-/// keyed `eni.ipv4`, each null when no line names it. The bytes decode with each undecodable sequence
-/// replaced and split at Python's line boundaries, and a line's key is the text before its first `=`.
+/// the fields keyed `nvme.bdf` or `eni.bdf`, and the first `volume` keyed `nvme.volume` and `address`
+/// keyed `eni.ipv4`, each null when no field names it. The bytes decode with each undecodable sequence
+/// replaced. The fault controller's `fields` splits them into keys and values at the binder's
+/// boundaries: a line ends at LF or CRLF alone, a line's key is the text before its first `=`, and
+/// a line with no `=` is a key with an empty value. The `format` is read over the same lines by its
+/// prefix, so a line `format` with no `=` gives none.
 /// The recorded `path` is the caller's spelling, each byte outside UTF-8 held as the surrogate U+DC00
 /// plus the byte, the text Python reads under a UTF-8 filesystem encoding.
 ///
-/// The metadata lookup follows symbolic links. Only regular-file targets proceed to `regular_bytes`.
-/// Another process's write lease causes the open to fail, so `mappings_facts` returns `None`.
-/// If the path changes after lookup, `regular_bytes` opens the replacement with
-/// `O_NONBLOCK | O_NOCTTY`. `mappings_facts` returns `None` if the opened descriptor refers to a
-/// non-regular file.
+/// `mappings_facts` returns `None` for an empty path, for a path or an opened descriptor that
+/// refers to no regular file, where the lookup, the open, the metadata read, a read or the close
+/// fails, for a file longer than [`MAPPINGS_BYTES`] bytes, and for a read that returns another
+/// count of bytes than the opened descriptor reported. The hardware lane's reader of the file,
+/// `mappings_read`, tells the last two, its refusals, from the rest.
 pub fn mappings_facts(path: &OsStr) -> Option<Object> {
+    mappings_read(path).unwrap_or(None)
+}
+
+/// `mappings_read` is the hardware lane's one reader of the mappings file, and [`mappings_facts`]
+/// states the facts it returns.
+///
+/// The metadata lookup follows symbolic links. Only regular-file targets proceed to `regular_bytes`:
+/// `mappings_read` returns `Ok(None)` for an empty path, for a lookup that fails and for a path
+/// that names no regular file. Another process's write lease causes the open to fail, and
+/// `mappings_read` returns `Ok(None)` for an open that fails.
+/// If the path changes after lookup, `regular_bytes` opens the replacement with
+/// `O_NONBLOCK | O_NOCTTY`. `mappings_read` returns `Ok(None)` if the opened descriptor refers to a
+/// non-regular file, where the metadata read or a read fails, and where the close fails behind a
+/// read the bound admits.
+///
+/// The reader opens the path once and judges the descriptor it opened: the read goes through the
+/// fault controller's [`fill`], which stops one byte past [`MAPPINGS_BYTES`], and the count of
+/// bytes read is held to the size the descriptor reported ahead of the read.
+/// The reader keeps no descriptor between two calls: two calls on one path can read two files,
+/// and a caller that needs the same bytes at both compares the two digests.
+///
+/// # Errors
+///
+/// `mappings_read` returns [`MappingsRefusal::TooLong`] where the opened regular file reports, or
+/// the read returns, more than [`MAPPINGS_BYTES`] bytes, and [`MappingsRefusal::Changed`] where
+/// the read returns, within that limit, another count of bytes than the descriptor reported.
+pub(crate) fn mappings_read(path: &OsStr) -> Result<Option<Object>, MappingsRefusal> {
     if path.is_empty() {
-        return None;
+        return Ok(None);
     }
     let pure = paths::pure_bytes(path.as_bytes());
     let pure = OsStr::from_bytes(&pure);
-    if !fs::metadata(pure).ok()?.is_file() {
-        return None;
+    if !fs::metadata(pure).is_ok_and(|named| named.is_file()) {
+        return Ok(None);
     }
-    Some(facts(path, &regular_bytes(pure)?))
+    Ok(regular_bytes(pure)?.map(|data| facts(path, &data)))
 }
 
-fn regular_bytes(path: &OsStr) -> Option<Vec<u8>> {
+fn regular_bytes(path: &OsStr) -> Result<Option<Vec<u8>>, MappingsRefusal> {
     // The path can name a different object between `fs::metadata` and the open. With
     // `O_NONBLOCK`, a read-only open of a FIFO succeeds even when the FIFO has no writer, and the
     // open of a file under another process's write lease fails with `EWOULDBLOCK`. A blocking
     // read-only open waits until the lease holder or the kernel downgrades or removes the write
     // lease. The file's owner, or a process with `CAP_LEASE`, can hold a lease.
-    let file = OpenOptions::new()
+    let Ok(file) = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)
-        .ok()?;
+    else {
+        return Ok(None);
+    };
     opened_bytes(file)
 }
 
-fn opened_bytes(mut file: File) -> Option<Vec<u8>> {
-    if !file.metadata().ok()?.is_file() {
-        return None;
+fn opened_bytes(mut file: File) -> Result<Option<Vec<u8>>, MappingsRefusal> {
+    let Some(data) = source_bytes(&mut file, File::metadata)? else {
+        return Ok(None);
+    };
+    let Ok(()) = close(file) else {
+        return Ok(None);
+    };
+    Ok(Some(data))
+}
+
+/// `source_bytes` returns the bytes of `source` where `metadata` reports a regular file of at
+/// most [`MAPPINGS_BYTES`] bytes and the read returns exactly the reported count, and `Ok(None)`
+/// where `metadata` reports another object than a regular file or the metadata read or a read
+/// fails. The read goes through [`fill`], and the count that decides is the count of bytes read:
+/// a read that ends with another count than the metadata read reported is refused. A change that
+/// leaves the count equal, such as a rewrite of the same length or a truncation behind the bytes
+/// already read, is not detected here.
+/// The reader and the metadata read are arguments, so a case hands in a reader whose bytes differ
+/// from the file its metadata describes.
+///
+/// # Errors
+///
+/// `source_bytes` returns [`MappingsRefusal::TooLong`] where the reported size or the count of
+/// bytes read passes [`MAPPINGS_BYTES`], and [`MappingsRefusal::Changed`] where both stand within
+/// the limit and differ.
+fn source_bytes<S: Read>(
+    source: &mut S,
+    metadata: impl FnOnce(&S) -> io::Result<Metadata>,
+) -> Result<Option<Vec<u8>>, MappingsRefusal> {
+    let Ok(described) = metadata(source) else {
+        return Ok(None);
+    };
+    if !described.is_file() {
+        return Ok(None);
     }
-    let mut data = Vec::new();
-    file.read_to_end(&mut data).ok()?;
-    close(file).ok()?;
-    Some(data)
+    let reported = usize::try_from(described.len()).unwrap_or(usize::MAX);
+    if reported > MAPPINGS_BYTES {
+        return Err(MappingsRefusal::TooLong);
+    }
+    let Ok(data) = fill(source) else {
+        return Ok(None);
+    };
+    if data.len() > MAPPINGS_BYTES {
+        return Err(MappingsRefusal::TooLong);
+    }
+    if data.len() != reported {
+        return Err(MappingsRefusal::Changed);
+    }
+    Ok(Some(data))
 }
 
 /// The facts of a mappings file whose bytes are `data`, recorded under `path`, as [`mappings_facts`]
 /// states them.
-fn facts(path: &OsStr, data: &[u8]) -> Object {
-    let lines = Text::from(String::from_utf8_lossy(data).into_owned()).splitlines();
-    let lines: Vec<&str> = lines
-        .iter()
-        .map(|line| line.to_str().expect("a lossy decoding holds no surrogate"))
-        .collect();
-    let version = lines
-        .iter()
+pub(crate) fn facts(path: &OsStr, data: &[u8]) -> Object {
+    let text = String::from_utf8_lossy(data);
+    let version = text
+        .lines()
         .find_map(|line| line.strip_prefix("format="))
         .map(Text::from);
-    let pairs: Vec<(&str, &str)> = lines
-        .iter()
-        .map(|line| line.split_once('=').unwrap_or((line, "")))
-        .collect();
+    let pairs: Vec<(&str, &str)> = fields(&text).collect();
     let mut functions: Vec<Text> = pairs
         .iter()
         .filter(|(key, _)| ["nvme.bdf", "eni.bdf"].contains(key))

@@ -157,6 +157,7 @@
 //! the kernel's defaults for it. A nexthop group that spans devices keeps
 //! its other members and loses the one on this device.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read as _};
@@ -333,9 +334,11 @@ pub struct Eni {
 /// The kernel network state of the ENI's device, which release restores:
 /// its MTU, its administrative link state, its IPv4 addresses and its
 /// main-table IPv4 routes. The capture admits only the module's restoration
-/// domain. A bind compares two captures with `same_configuration`, which
+/// domain. A bind compares two captures with `same_configuration`, which holds each prefix to its primary and otherwise
 /// ignores the order of addresses and routes. Release replays a record as it
-/// stands, whatever the admission rule a later binder applies.
+/// stands, whatever the admission rule a later binder applies: that holds for
+/// the captured addresses and routes, and not for a record that the mappings
+/// read refuses, which no release replays.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetState {
     /// The device's MTU, as the kernel reports it.
@@ -376,7 +379,7 @@ pub(crate) struct Listings {
     output6: Option<String>,
     netdev: String,
     link_local: Option<Ipv6Addr>,
-    addressed6: bool,
+    listed6: bool,
 }
 
 impl Listings {
@@ -413,24 +416,29 @@ impl Listings {
             }
         }
         let (mut link, mut rules6, mut routes6) = (None, Vec::new(), Vec::new());
+        let mut links = 0usize;
         let mut shown = self.output6.is_some();
         let text6 = self.output6.as_deref().unwrap_or_default();
         let plain6 = text6.is_ascii() && !text6.as_bytes().contains(&0x0b);
         for line in text6.lines().filter(|line| !line.trim().is_empty()) {
             let indexed = line.split_whitespace().next().is_some_and(priority);
             match (indexed, link_line(line, netdev)) {
-                (true, true) => shown &= link.replace(line).is_none(),
+                (true, true) => {
+                    links += 1;
+                    link.get_or_insert(line);
+                }
                 (true, false) if link.is_some() => shown = false,
                 (true, false) => rules6.push(line),
                 (false, _) if link.is_some() || !rules6.is_empty() => shown = false,
                 (false, _) => routes6.push(line),
             }
         }
-        let witness6 = self.addressed6 || !routes6.is_empty();
+        let witness6 = self.listed6 || !routes6.is_empty();
         let routes6 = routes6.into_iter();
         whole &= self.routes(&mut classes, routes6, plain6, None, witness6);
         whole &= self.output6.is_some();
-        let link: Vec<&str> = link.unwrap_or_default().split_whitespace().collect();
+        let link = link.filter(|_| links == 1).unwrap_or_default();
+        let link: Vec<&str> = link.split_ascii_whitespace().collect();
         shown &= !link.is_empty();
         let mut names = vec![netdev];
         names.extend(altnames(&link));
@@ -449,7 +457,7 @@ impl Listings {
                 .filter(|rule| names_device(rule, &names, local)),
         );
         classes.rules.listed = naming
-            .map(|rule| rule.split_whitespace().collect::<Vec<_>>().join(" "))
+            .map(|rule| rule.split_ascii_whitespace().collect::<Vec<_>>().join(" "))
             .collect();
         classes.rules.whole = led && shown;
         (classes.defaults.whole, classes.tables.whole) = (whole, whole);
@@ -478,8 +486,21 @@ impl Listings {
                 .flatten();
             let Some(route) = route.filter(|route| !route.annotated) else {
                 whole = false;
-                continue;
+                break;
             };
+            let destined = match (route.destination, assigned) {
+                ("default", _) => true,
+                (prefix, Some(_)) => network(prefix).is_some(),
+                (prefix, None) => {
+                    let (address, length) = prefix.split_once('/').unwrap_or((prefix, "128"));
+                    address.parse::<Ipv6Addr>().is_ok()
+                        && length.parse::<u8>().is_ok_and(|length| length <= 128)
+                }
+            };
+            if !destined {
+                whole = false;
+                continue;
+            }
             witnessed |= route.witnesses();
             if assigned.is_some() && DEVICE_LESS.contains(&listed[0]) {
                 whole &= !(route.object && route.device.is_none_or(|device| device == netdev));
@@ -492,11 +513,8 @@ impl Listings {
                     && (route.device.is_some() || !route.hops.is_empty());
                 continue;
             }
-            if let Some(at) = (listed.windows(2))
-                .position(|pair| pair == ["dev", netdev])
-                .filter(|_| copy)
-            {
-                listed.drain(at..at + 2);
+            if copy {
+                listed.drain(route.dev_word_at..route.dev_word_at + 2);
             }
             let derived = |listed: &[&str]| match assigned {
                 Some(assigned) => RouteWords::read(listed, true)
@@ -543,13 +561,13 @@ fn cut(output: &str) -> (bool, Vec<&str>, usize) {
 }
 
 fn altnames<'l>(link: &[&'l str]) -> impl Iterator<Item = &'l str> {
-    (link.windows(2).enumerate())
-        .filter(|(_, pair)| pair[0] == "altname")
-        .map(|(at, pair)| altname(pair[1], at + 2 < link.len()))
+    (link.windows(3).enumerate())
+        .filter(|(_, words)| words[0].ends_with('\\') && words[1] == "altname")
+        .map(|(at, words)| altname(words[2], at + 3 < link.len()))
 }
 
 fn names_device(rule: &str, names: &[&str], holds: impl Fn(&str) -> bool) -> bool {
-    (rule.split_whitespace().skip(1))
+    (rule.split_ascii_whitespace().skip(1))
         .any(|word| names.contains(&word) || word.split('/').next().is_some_and(&holds))
 }
 
@@ -565,7 +583,9 @@ pub enum EniError {
     Duplicate,
     /// The ENI is the instance's primary interface.
     Primary,
-    /// A metadata or device attribute is missing or malformed, or the MAC is not permanent.
+    /// A metadata or device attribute is missing or malformed, the MAC is not permanent, or the listed
+    /// address lies outside the listed subnet or names no one station: the unspecified address, a loopback
+    /// or a multicast address, or the limited broadcast address.
     Attribute(&'static str),
     /// The device is not on `ena`, or its PCI ID is not one the pinned driver supports.
     NotEna,
@@ -688,6 +708,20 @@ fn in_subnet(cidr: (Ipv4Addr, u8), ip: Ipv4Addr) -> bool {
     u32::from(ip) & mask == u32::from(cidr.0)
 }
 
+/// Whether `ip` is an address the dedicated ENI can hold in subnet `cidr`: one inside the subnet that names
+/// one station. It is not the unspecified address or a loopback one, which name no host on the network, nor a
+/// multicast one or the limited broadcast address `255.255.255.255`, which name a group of them.
+/// The ENI resolver and the mappings reader both hold the ENI's address to this function. It does not refuse
+/// an address for being its subnet's network or broadcast address: the limited broadcast address is refused
+/// as itself and not as a subnet's last address. It compares `ip` with no address the
+/// ENI's device carries. `cidr` is a subnet [`parse_cidr`] admits, whose prefix keeps the subnet test's shift
+/// below 32: both callers pass that function's result.
+pub(super) fn valid_eni_ipv4(cidr: (Ipv4Addr, u8), ip: Ipv4Addr) -> bool {
+    let one_station =
+        !(ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() || ip.is_broadcast());
+    in_subnet(cidr, ip) && one_station
+}
+
 /// The address `ip` is reached through from subnet `cidr`: itself inside the subnet, the subnet's router outside it.
 pub(crate) fn next_hop(cidr: (Ipv4Addr, u8), ip: Ipv4Addr) -> Ipv4Addr {
     if in_subnet(cidr, ip) {
@@ -699,12 +733,23 @@ pub(crate) fn next_hop(cidr: (Ipv4Addr, u8), ip: Ipv4Addr) -> Ipv4Addr {
 
 impl NetState {
     /// Whether `other` records the same configuration: the MTU, the link
-    /// state, and the same addresses and routes in any order.
+    /// state, the same addresses with the same primary for each prefix, and
+    /// the same routes. A prefix's primary is the first address listed with
+    /// that network and prefix length. The secondaries and the routes
+    /// compare as multisets.
     pub(crate) fn same_configuration(&self, other: &Self) -> bool {
         fn sorted(items: &[String]) -> Vec<&str> {
             let mut items: Vec<&str> = items.iter().map(String::as_str).collect();
             items.sort_unstable();
             items
+        }
+        fn primaries(addresses: &[String]) -> BTreeMap<Option<(u32, u32)>, &str> {
+            let mut first = BTreeMap::new();
+            for address in addresses {
+                let prefix = address.split_whitespace().next().and_then(network);
+                first.entry(prefix).or_insert(address.as_str());
+            }
+            first
         }
         let Self {
             mtu,
@@ -717,6 +762,7 @@ impl NetState {
         };
         (*mtu, *up) == (other.mtu, other.up)
             && same(addresses, &other.addresses)
+            && primaries(addresses) == primaries(&other.addresses)
             && same(routes, &other.routes)
     }
 
@@ -851,7 +897,7 @@ impl Host {
         metadata: &dyn Metadata,
         eni: &str,
         seen: Option<&Sighting>,
-        during: impl Fn(&str) -> R,
+        during: impl Fn((&str, [u8; 6])) -> R,
     ) -> Result<(Eni, R, Sighting), EniError> {
         if !is_eni_id(eni) {
             return Err(EniError::Id);
@@ -891,7 +937,7 @@ impl Host {
         // when the device then under that name carries the MAC the listing
         // matched and sits on that function.
         let on_device = |mac: [u8; 6], netdev: &String| {
-            let ran = during(netdev);
+            let ran = during((netdev, mac));
             let bdf = self.ena_function(netdev).and_then(|bdf| {
                 if self.netdev_carries_on(netdev, mac, &bdf) {
                     Ok(bdf)
@@ -967,7 +1013,7 @@ impl Host {
         if device_number == 0 && network_card == 0 {
             return Err(EniError::Primary);
         }
-        // The dedicated ENI carries exactly one address, in its own subnet.
+        // The dedicated ENI carries exactly one address, one it can hold in its own subnet.
         let addresses = field(2)?;
         let mut addresses = addresses
             .lines()
@@ -980,7 +1026,7 @@ impl Host {
         .ok_or(EniError::Attribute("local-ipv4s"))?;
         let subnet = field(3)?;
         let cidr = parse_cidr(&field(4)?).ok_or(EniError::Attribute("subnet-ipv4-cidr-block"))?;
-        if !in_subnet(cidr, ipv4) {
+        if !valid_eni_ipv4(cidr, ipv4) {
             return Err(EniError::Attribute("local-ipv4s"));
         }
         let (netdev, ran, bdf) = match (devices, located) {
@@ -1193,7 +1239,7 @@ impl Host {
     /// counter is unreadable, is not a number or moved while the state was
     /// read (`"name"`).
     pub fn net_state(&self, kernel: &dyn Kernel, netdev: &str) -> Result<NetState, EniError> {
-        self.net_state_listed(kernel, None, netdev).0
+        self.net_state_listed(kernel, None, netdev, None).0
     }
 
     pub(crate) fn net_state_listed<'k>(
@@ -1201,13 +1247,14 @@ impl Host {
         kernel: &'k dyn Kernel,
         shows: Option<IpShows<'k>>,
         netdev: &str,
+        carried: Option<[u8; 6]>,
     ) -> (Result<NetState, EniError>, Listings) {
         let mut kept = Listings::default();
         let shows = match shows {
             Some(shows) => Ok(shows),
             None => IpShows::start(kernel).map_err(|_| EniError::Unverifiable("ip")),
         };
-        let state = shows.and_then(|shows| self.net_state_from(shows, netdev, &mut kept));
+        let state = shows.and_then(|shows| self.net_state_from(shows, netdev, carried, &mut kept));
         (state, kept)
     }
 
@@ -1231,6 +1278,7 @@ impl Host {
         &self,
         shows: IpShows<'_>,
         netdev: &str,
+        carried: Option<[u8; 6]>,
         kept: &mut Listings,
     ) -> Result<NetState, EniError> {
         let counter = self.sys.join("kernel/uevent_seqnum");
@@ -1239,20 +1287,27 @@ impl Host {
                 .and_then(|text| text.parse::<u64>().ok())
                 .ok_or(EniError::Unverifiable("name"))
         };
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("captureRead");
         let before = sequence()?;
         self.leader_network("addresses")?;
         let state = self.net_state_pass(shows, netdev, kept);
         if state.is_err() && kept.output.is_none() && kept.output6.is_none() {
             return state;
         }
+        let address = self.sys.join("class/net").join(netdev).join("address");
+        let held = carried.is_none_or(|mac| {
+            self.kernel_text(&address).and_then(|text| parse_mac(&text)) == Some(mac)
+        });
         let still = sequence().ok() == Some(before);
-        if !still {
+        if !(still && held) {
             *kept = Listings::default();
         }
         let state = state?;
-        match still {
-            true => Ok(state),
-            false => Err(EniError::Unverifiable("name")),
+        match (still, held) {
+            (false, _) => Err(EniError::Unverifiable("name")),
+            (true, false) => Err(EniError::Unverifiable("class/net")),
+            (true, true) => Ok(state),
         }
     }
 
@@ -1389,7 +1444,7 @@ impl Host {
             output6: output6.ok(),
             netdev: netdev.to_owned(),
             link_local,
-            addressed6,
+            listed6: ipv6,
         };
         let output = (kept.output.as_deref()).ok_or(EniError::Unverifiable("ip"))?;
         let (mut addresses, mut rules) = (Vec::new(), Vec::new());
@@ -1403,6 +1458,7 @@ impl Host {
         // The listing by device prints no route's device, and the complete listing prints the device of
         // each route that has one.
         let mut complete = false;
+        let mut named: Vec<Vec<&str>> = Vec::new();
         // The words of the route line being read. One buffer serves every line.
         let mut listed: Vec<&str> = Vec::new();
         // `ip` ends a word at ASCII whitespace alone, and this read ends one at any whitespace. The vertical
@@ -1505,7 +1561,10 @@ impl Host {
                     Some(device) if device == netdev && route.encap => {
                         return Err(EniError::Unverifiable("routes"));
                     }
-                    Some(device) if device == netdev => {}
+                    Some(device) if device == netdev => {
+                        let at = route.dev_word_at;
+                        named.push([&listed[..at], &listed[at + 2..]].concat());
+                    }
                     _ => host_routes.push(route),
                 }
                 continue;
@@ -1576,7 +1635,7 @@ impl Host {
         }
         let routes: Vec<String> = admitted.iter().map(|route| route.words.join(" ")).collect();
         let output6 = (kept.output6.as_deref()).ok_or(EniError::Unverifiable("ip"))?;
-        let (names, witnessed6) = ipv6_state(output6, netdev, link_local)?;
+        let (names, witnessed6, alone6) = ipv6_state(output6, netdev, link_local)?;
         // Release replays the main table alone, so a rule naming the device
         // by any of its names, or one of its addresses, refuses.
         let mut selected: Vec<&str> = addresses
@@ -1594,6 +1653,18 @@ impl Host {
             return Err(EniError::Unverifiable("addresses"));
         }
         if batch(admitted.iter().map(|route| route.words.iter().copied())).is_none() {
+            return Err(EniError::Unverifiable("routes"));
+        }
+        let mut unclaimed: Vec<&[&str]> = admitted.iter().map(|route| &route.words[..]).collect();
+        for words in &named {
+            let copy = RouteWords::read(words, true).ok_or(EniError::Unverifiable("routes"))?;
+            if derived_entry(&assigned, &copy.words) {
+                continue;
+            }
+            let own = (unclaimed.iter()).position(|own| *own == copy.words);
+            unclaimed.swap_remove(own.ok_or(EniError::Unverifiable("routes"))?);
+        }
+        if alone6 {
             return Err(EniError::Unverifiable("routes"));
         }
         // `ip` looks the word `all` up among the host's table names ahead of reading it as every table, and
@@ -2029,7 +2100,7 @@ fn ipv6_state<'o>(
     output: &'o str,
     netdev: &'o str,
     link_local: Option<Ipv6Addr>,
-) -> Result<(Vec<&'o str>, bool), EniError> {
+) -> Result<(Vec<&'o str>, bool, bool), EniError> {
     // Output with no link line of the device refuses ahead of every judgment of its routes.
     if !output.lines().any(|line| link_line(line, netdev)) {
         return Err(EniError::Unverifiable("ip"));
@@ -2045,6 +2116,7 @@ fn ipv6_state<'o>(
     // Whether a line an index leads has passed, which ends the route listings, and whether a route that
     // names its device has passed, which ends the listing by device.
     let (mut ended, mut complete) = (false, false);
+    let mut alone = false;
     for line in output.lines().filter(|line| !line.trim().is_empty()) {
         // Rules keep `dead` and `linkdown`, which can be device names; only
         // route lines print them as flags.
@@ -2065,7 +2137,7 @@ fn ipv6_state<'o>(
         if spaced(line) {
             return Err(EniError::Unverifiable("routes"));
         }
-        let listed: Vec<&str> = line.split_whitespace().collect();
+        let mut listed: Vec<&str> = line.split_whitespace().collect();
         // The listing by device leaves out, before `ip` 6.10, a route that names the device only in a next
         // hop or a nexthop object. The bind removes such a route, which the complete listing shows as a
         // multipath route with a next hop on the device or as a route that names no device.
@@ -2082,6 +2154,12 @@ fn ipv6_state<'o>(
             {
                 return Err(EniError::Unverifiable("routes"));
             }
+            // Removing `dev` and its value puts `listed` in per-device format for `derived_entry6`.
+            if route.device == Some(netdev) {
+                let at = route.dev_word_at;
+                listed.drain(at..at + 2);
+                alone |= !derived_entry6(&listed, link_local);
+            }
         } else {
             // A derived entry of the local table lists its table.
             witnessed |= listed.contains(&"table");
@@ -2090,7 +2168,7 @@ fn ipv6_state<'o>(
     // The link line reads `2: ens6: <...> ...\    altname eni0`. An altname ahead of another word ends in
     // the one backslash that ends its field, and the line's last word is a name as it stands.
     let link = link.ok_or(EniError::Unverifiable("ip"))?;
-    let link: Vec<&str> = link.split_whitespace().collect();
+    let link: Vec<&str> = link.split_ascii_whitespace().collect();
     let mut names = vec![netdev];
     names.extend(altnames(&link));
     let local = |address: &str| {
@@ -2099,7 +2177,7 @@ fn ipv6_state<'o>(
     if rules.iter().any(|rule| names_device(rule, &names, local)) {
         return Err(EniError::Unverifiable("rules"));
     }
-    Ok((names, witnessed))
+    Ok((names, witnessed, alone))
 }
 
 /// Whether `listed`, the words of a line of the IPv6 listing by device,
@@ -2233,6 +2311,12 @@ fn address(line: &str, netdev: &str) -> Result<Option<String>, EniError> {
     if !global {
         return Err(EniError::Unverifiable("scope"));
     }
+    let whole = address.split_once('/').is_some_and(|(local, length)| {
+        local.parse::<Ipv4Addr>().is_ok() && prefix_length(length).is_some()
+    });
+    if !whole {
+        return Err(malformed());
+    }
     if let Some(broadcast) = broadcast {
         let _ = write!(address, " brd {broadcast}");
     }
@@ -2296,6 +2380,7 @@ struct RouteWords<'r> {
     /// device a listing that is not by device names with `dev`.
     object: bool,
     device: Option<&'r str>,
+    dev_word_at: usize,
     /// How many next hops a multipath route lists, each behind a `nexthop`
     /// word that is no other word's value, and the device each names.
     nexthops: usize,
@@ -2338,6 +2423,11 @@ fn network(prefix: &str) -> Option<(u32, u32)> {
     let address = address.parse::<Ipv4Addr>().ok()?;
     let length = length.parse::<u32>().ok().filter(|length| *length <= 32)?;
     Some((u32::from(address) & mask(length), length))
+}
+
+fn prefix_length(text: &str) -> Option<u8> {
+    let length = text.parse::<u8>().ok().filter(|length| *length <= 32)?;
+    (length.to_string() == text).then_some(length)
 }
 
 /// The bits of an address that a prefix of `length` bits holds, for a
@@ -2416,7 +2506,7 @@ impl<'r> RouteWords<'r> {
         if strict && destination != "default" {
             let (address, prefix) = destination.split_once('/').unwrap_or((destination, "32"));
             address.parse::<Ipv4Addr>().ok()?;
-            prefix.parse::<u8>().ok().filter(|prefix| *prefix <= 32)?;
+            prefix_length(prefix)?;
         }
         // A strict read keeps the route's words, at most the listed ones, in one allocation.
         let mut kept = Vec::new();
@@ -2439,6 +2529,7 @@ impl<'r> RouteWords<'r> {
             source: None,
             object: false,
             device: None,
+            dev_word_at: 0,
             nexthops: 0,
             hops: Vec::new(),
             words: kept,
@@ -2492,7 +2583,10 @@ impl<'r> RouteWords<'r> {
                     route.object = true;
                 }
                 "dev" if !strict && multipath => route.hops.push(*words.next()?),
-                "dev" if !strict => route.device = Some(*words.next()?),
+                "dev" if !strict => {
+                    route.device = Some(*words.next()?);
+                    route.dev_word_at = listed.len() - from.len();
+                }
                 "nexthop" if !strict => {
                     multipath = true;
                     route.nexthops += 1;
@@ -3177,10 +3271,22 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 /// restores otherwise than a host with no such route:
 ///
 /// - A route another device gains between this read and a route's command:
-///   the command can still fail on it, or write over it. Two releases at
-///   once of two devices that record one route with no address behind it,
-///   such as one gateway route, can each read before the other writes, and
-///   the later replace then writes over the earlier one's route.
+///   the command can still fail on it, or write over it. A release or a
+///   rollback of another owner makes no route read and runs no route
+///   command in that gap:
+///   each replay holds the host's route-step lock
+///   from ahead of this read to behind its last route command, and each
+///   `ip` that writes its routes holds the lock's open file to its exit
+///   (`RouteStepLock` in `lock.rs`). Its address batch runs ahead of that
+///   lock, so a prefix route the kernel derives from one of its addresses
+///   can be such a gained route. Where a replace writes over it and that
+///   owner's record holds the route, that owner's own route step, which
+///   follows this one, reads its recorded route as missing beside another
+///   device's and appends it. Where its record holds no such route, as a
+///   capture admits, no command of that owner puts the route back: a
+///   recorded route through a gateway that only the derived route reached
+///   then fails at its command, with the record kept, and where no
+///   recorded route needs it the derived route stays off the host.
 /// - A route that stood through the whole read and that its listing left
 ///   out. The kernel answers a listing in several replies once the routes
 ///   pass one reply's size, holds no lock between two replies and marks no

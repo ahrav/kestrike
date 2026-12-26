@@ -219,7 +219,8 @@ pub fn derive_checker_receipt(
     })
 }
 
-/// `listed_paths` starts `<tool> <command>` under `limit` and reads its output as UTF-8 and as
+/// `listed_paths` starts `<tool> <command>` under `limit`, with `--evidence=<evidence>` for a
+/// given `evidence`, and parses its UTF-8 output as
 /// strict JSON: one array of nonempty strings. Each string is a path, joined to the top level of
 /// `starts`, so an absolute path stands as the judge printed it.
 ///
@@ -232,8 +233,12 @@ fn listed_paths(
     limit: Limit,
     tool: &str,
     command: &str,
+    evidence: Option<&Path>,
 ) -> Result<Vec<PathBuf>, Fault> {
-    let printed = starts.json(tool, &[OsString::from(command)], limit, &[])?;
+    let words: Vec<OsString> = std::iter::once(OsString::from(command))
+        .chain(evidence.map(|evidence| option("--evidence", evidence.as_os_str())))
+        .collect();
+    let printed = starts.json(tool, &words, limit, &[])?;
     let refused = |reason: &str| {
         let sentence = text!(*tool, " ", *command, " printed no list of paths: ", *reason);
         Fault::from(Crash::new(sentence))
@@ -399,13 +404,16 @@ pub fn checker_inputs(
     starts: &Starts,
     limit: Limit,
     checker: &Checker,
+    evidence: &Path,
 ) -> Result<Vec<PathBuf>, Fault> {
     let top = starts.top();
     let declaration = top.join(checker.declaration);
-    let listed = |command: &str| listed_paths(starts, limit, checker.tool, command);
+    let listed =
+        |command: &str, evidence| listed_paths(starts, limit, checker.tool, command, evidence);
     let mut inputs = vec![declaration.clone()];
     match checker.job {
-        "verus" | "kani" => return listed("committed"),
+        "verus" => return listed("committed", None),
+        "kani" => return listed("committed", Some(evidence)),
         "tlc" => inputs.extend(judge_tlc::model_files(top).map_err(judge_fault)?),
         QUINT => inputs.extend(repository_paths(
             starts,
@@ -423,7 +431,7 @@ pub fn checker_inputs(
                 let litmus = declaration.with_file_name("litmus");
                 inputs.extend(litmus_tests(&litmus, tests)?);
             } else {
-                let sources = listed("declared-sources")?;
+                let sources = listed("declared-sources", None)?;
                 inputs.push(top.join(CHECKERS[0].declaration));
                 inputs.push(declaration.with_file_name("provision.sh"));
                 inputs.extend(patches(&declaration.with_file_name("patches"))?);

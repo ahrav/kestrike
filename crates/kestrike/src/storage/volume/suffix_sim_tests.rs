@@ -12,9 +12,9 @@
 //! checks follows it. That load restores the entry, and a read of the entry's key delivers nothing that is not the
 //! entry's own published bytes, also where a fill of another key took its unit.
 
+use super::super::super::checkpoint::tests::{open_suffix, suffix_step};
 use super::super::super::checkpoint::{
-    PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixDue, SuffixLimits, open_suffix,
-    suffix_step,
+    LostTries, PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixDue, SuffixLimits,
 };
 use super::super::super::claim_exit_tests::{FREE, RETIRED, conserved_after_service, conserved_at};
 use super::super::super::device::sim::{Fault, SimControl};
@@ -2807,8 +2807,9 @@ fn settle_poisoned(storage: &Storage<TestPlatform>, dev: &mut Device<'_, '_>) {
 /// The storage's suffix backlog reads the tenure's log under one try of the capture mutex. A log that never opened
 /// reads none; an open idle log reads its queue bound and an age of 0 with no clock sample; an open block ages from
 /// its first record to a sample taken under the guard, which a try of the mutex inside that sample finds held; a
-/// held mutex reads none with no clock sample and a poisoned one reads none; closing the storage's admission leaves
-/// an open log reporting, and closing the log's own admission reads none.
+/// held mutex reads none with no clock sample and raises nothing of the pool's count of lost tries, and a poisoned
+/// one reads none; closing the storage's admission leaves an open log reporting, and closing the log's own
+/// admission reads none.
 #[test]
 fn the_storage_suffix_backlog_reads_an_open_log_under_one_try_of_the_capture_mutex() {
     use std::cell::Cell;
@@ -2869,6 +2870,11 @@ fn the_storage_suffix_backlog_reads_an_open_log_under_one_try_of_the_capture_mut
     let guard = storage.pool().capture_lock().unwrap();
     assert_eq!(storage.suffix_backlog(), None, "a held mutex");
     drop(guard);
+    assert_eq!(
+        storage.capture_lost(),
+        0,
+        "the read is the host report's own: its lost try raises nothing of the pool's count"
+    );
     assert_eq!(
         storage.platform.samples_taken(),
         taken,
@@ -3202,6 +3208,191 @@ fn a_headroom_eviction_the_suffix_refuses_ends_the_stage_with_no_more_work() {
     );
 }
 
+/// After warm takeover, reads miss for every evicted key and return the published bytes for the surviving key.
+#[test]
+fn a_crash_behind_a_call_that_evicted_five_members_revives_none_of_them() {
+    use super::super::super::recovery::delta::Identity;
+    let marks = super::super::config::VolumeWatermarks {
+        low_units: 4,
+        min_free_slots: 63,
+        retired_units: u64::MAX,
+    };
+    let storage = super::sim_tests::storage_with(1, Some(marks));
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    let media = dev.control.shared_media();
+    let session = predecessor_session().get();
+    let suffix = Suffix {
+        session,
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let records = shard_store_with(named(), false, 4, (0, &[suffix]));
+    let published: Vec<(u8, AllocationId)> = (1..=6)
+        .map(|n| {
+            let lease = publish(&storage, &mut dev, &key(n), &[n; 40]).unwrap();
+            (n, lease.id())
+        })
+        .collect();
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    settle(&storage, &mut dev.volume, &dev.control);
+    let mut host = client(&records);
+    let read = host
+        .read::<ShardRecord>(super::super::super::store::Key::Shard(shard()))
+        .unwrap();
+    let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
+    entry_cap::publish_pass(
+        &storage,
+        &mut dev,
+        (&mut host, &mut possible),
+        (&read, Own::of(read.value()), Some(named())),
+        (session, counter),
+    );
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+
+    let head = log(&storage).1;
+    let mut removed = Vec::new();
+    let mut report = super::super::super::MaintainReport::default();
+    let maintained = storage.maintain_into(&mut WorkBudget::new(1 << 20), &mut report, |member| {
+        removed.push(member);
+    });
+    assert_eq!(maintained, Ok(None));
+    assert_eq!(
+        (report.evicted, removed.len(), report.suffix_refused),
+        (5, 5, 0),
+        "premise: six members leave the slot watermark five short, and one call takes the five: {report:?}"
+    );
+    settle(&storage, &mut dev.volume, &dev.control);
+    let name_of = |allocation: AllocationId| {
+        (published.iter())
+            .find(|(_, id)| *id == allocation)
+            .map(|(n, _)| *n)
+            .expect("a victim is a published member")
+    };
+    let victims: Vec<u8> = removed
+        .iter()
+        .map(|member| name_of(member.allocation))
+        .collect();
+    assert_eq!(
+        victims,
+        [1, 2, 3, 4, 5],
+        "the call takes the five oldest publications, oldest first"
+    );
+    let expected: Vec<Identity> = (removed.iter().zip(&victims))
+        .map(|(member, n)| Identity {
+            key: key(*n),
+            allocation: member.allocation.record_tag(),
+            session,
+            version: 0,
+        })
+        .collect();
+    let recorded: Vec<Identity> = (head..log(&storage).1)
+        .flat_map(|lsn| block_records(&dev.control, lsn))
+        .filter_map(|record| match record {
+            Record::Remove { identity, .. } => Some(identity),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        recorded, expected,
+        "the medium holds one removal record for each victim, in the order the call reported them"
+    );
+    for n in 1..=6u8 {
+        let expected = (n == 6).then(|| bytes(&key(n), &[n; 40]));
+        assert_eq!(
+            served(&storage, &mut dev.volume, &dev.control, &key(n)),
+            expected,
+            "the tenure serves key {n} behind the call as its eviction says"
+        );
+    }
+    assert!(
+        dev.control.held().is_empty(),
+        "premise: the device holds no command of the tenure at the crash"
+    );
+    drop(dev);
+
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let seen = takeover(
+        &records,
+        &media,
+        (c_host(), &mut card, &stored_c()),
+        |storage, volume, control| {
+            load(volume, control);
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            live(storage, volume);
+            let mut reader = storage.register().unwrap();
+            (1..=6u8)
+                .map(|n| {
+                    let found = lookup(&mut reader, &key(n), 4)
+                        .map(|lease| read_back(volume, control, &lease).bytes);
+                    (n, found)
+                })
+                .collect::<Vec<_>>()
+        },
+    );
+    for (n, found) in seen {
+        if victims.contains(&n) {
+            assert!(
+                matches!(found, Err(LookupError::Missing)),
+                "the restart revived victim {n}: {found:?}"
+            );
+        } else {
+            assert_eq!(
+                found.ok(),
+                Some(bytes(&key(n), &[n; 40])),
+                "the member the call kept serves behind the restart"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_suffix_that_closes_behind_the_second_victim_ends_the_stage_and_keeps_the_third() {
+    let marks = super::super::config::VolumeWatermarks {
+        low_units: 4,
+        min_free_slots: 63,
+        retired_units: u64::MAX,
+    };
+    let storage = super::sim_tests::storage_with(1, Some(marks));
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    for n in 1..=6 {
+        drop(publish(&storage, &mut dev, &key(n), &[n; 40]).unwrap());
+    }
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    let mut removals = 0;
+    let mut report = super::super::super::MaintainReport::default();
+    let maintained = storage.maintain_into(&mut WorkBudget::new(1 << 20), &mut report, |_| {
+        removals += 1;
+        if removals == 2 {
+            storage.with_suffix(SuffixLog::close).unwrap();
+        }
+    });
+    assert_eq!(maintained, Ok(None));
+    assert_eq!(
+        (
+            report.evicted,
+            removals,
+            report.suffix_refused,
+            report.headroom.done,
+            report.more_work
+        ),
+        (2, 2, 1, true, true),
+        "{report:?}"
+    );
+    for n in 1..=6u8 {
+        let expected = (n > 2).then(|| bytes(&key(n), &[n; 40]));
+        assert_eq!(
+            served(&storage, &mut dev.volume, &dev.control, &key(n)),
+            expected,
+            "key {n}"
+        );
+    }
+}
+
 /// A block write's terminal that arrives while a membership change holds the capture mutex stays parked, with the
 /// durable prefix and the published prefix word unchanged, and the next stage after the mutex is free gives the same
 /// result to the log.
@@ -3251,6 +3442,49 @@ fn a_delta_terminal_parked_behind_a_held_capture_mutex_is_applied_once_the_mutex
     settle(&storage, &mut dev.volume, &dev.control);
     assert_eq!(storage.with_suffix(|log| log.durable()), Ok(lsn + 1));
     assert_eq!(prefix(), lsn + 1);
+}
+
+/// A stage of the delta writer that finds the capture mutex held raises the pool's count by one. With a block's
+/// terminal parked behind a held mutex, one tick's stage is one lost try, and the stages behind the mutex's release
+/// add nothing.
+#[test]
+fn a_delta_stage_on_a_held_capture_mutex_raises_the_pool_s_count_by_one() {
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
+    let lsn = storage.with_suffix(|log| log.head()).unwrap();
+    storage.with_suffix(SuffixLog::seal_cut).unwrap();
+    let staged = |dev: &Device<'_, '_>| {
+        (dev.volume.metadata.commands[JOURNAL].as_ref()).map(|command| command.target)
+    };
+    for _ in 0..8 {
+        if staged(&dev) == Some(Target::Delta(lsn)) {
+            break;
+        }
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(staged(&dev), Some(Target::Delta(lsn)));
+    let lost = || storage.pool_report().expect("a live pool").capture_lost;
+    let held = storage.pool().capture_lock().unwrap();
+    for _ in 0..4 {
+        if dev.volume.metadata.delta.is_some() {
+            break;
+        }
+        tick(&mut dev.volume, &dev.control);
+    }
+    let parked = (dev.volume.metadata.delta, lost());
+    tick(&mut dev.volume, &dev.control);
+    let behind = lost();
+    drop(held);
+    settle(&storage, &mut dev.volume, &dev.control);
+    assert_eq!(
+        parked.0,
+        Some((lsn, true)),
+        "premise: the terminal is parked"
+    );
+    assert_eq!(behind, parked.1 + 1, "the stage's one try");
+    assert_eq!(lost(), behind, "a stage over a free mutex adds nothing");
 }
 
 /// What a delta terminal lands on once its block is outstanding.
@@ -3847,10 +4081,6 @@ fn a_store_step_and_an_opening_over_a_log_with_a_record_and_no_pair_leave_the_lo
     let (source, committed, derived) = committed_arms(session)[1];
     assert!(derived, "premise: a record of {source} is inherited");
     let earlier = committed_arms(session)[2].1.1.unwrap();
-    let predecessor = Suffix {
-        certified: earlier.start,
-        ..earlier
-    };
     for (paired, opening, certify) in [
         (false, false, false),
         (false, true, false),
@@ -3866,7 +4096,7 @@ fn a_store_step_and_an_opening_over_a_log_with_a_record_and_no_pair_leave_the_lo
             tenure
         };
         let committed = if certify {
-            (named(), Some(predecessor))
+            (named(), Some(earlier))
         } else {
             committed
         };
@@ -4758,8 +4988,8 @@ fn a_store_step_refused_for_its_pair_leaves_an_unused_logs_packer_as_it_found_it
 }
 
 /// A store step that finds the capture mutex held samples nothing: it returns its read with no store write and no
-/// signal, where the next step over the same log samples it and returns the due handoff. A log that never opened is
-/// sampled, and its step returns the clear signal.
+/// signal and counts the one lost sample, where the next step over the same log samples it and returns the due
+/// handoff. A log that never opened is sampled, and its step returns the clear signal.
 #[test]
 fn a_store_step_that_finds_the_capture_mutex_held_returns_no_signal() {
     let storage = atomic(storage(1));
@@ -4806,11 +5036,29 @@ fn a_store_step_that_finds_the_capture_mutex_held_returns_no_signal() {
     let commits = || records.0.borrow().commit_count(&record);
     let (version, before) = (read.version(), commits());
     let held = storage.pool().capture_lock().unwrap();
-    let (stepped, due) = suffix_step(&mut host, &mut possible, (read, own), &storage, bounds);
+    let mut lost = LostTries::default();
+    let (stepped, due) = super::super::super::checkpoint::suffix_step(
+        &mut host,
+        &mut possible,
+        (read, own),
+        &storage,
+        bounds,
+        &mut lost,
+    );
     drop(held);
     let read = stepped.expect("a step that samples nothing refuses nothing");
     assert_eq!((read.version(), commits()), (version, before));
     assert_eq!(due, None, "a step that sampled nothing returns no signal");
+    let sample = LostTries {
+        sample: 1,
+        ..LostTries::default()
+    };
+    assert_eq!(lost, sample, "the step counts its lost sample alone");
+    assert_eq!(
+        storage.capture_lost(),
+        0,
+        "the lane's lost sample raises nothing of the pool's count"
+    );
     let (_, due) = suffix_step(&mut host, &mut possible, (read, own), &storage, bounds);
     assert_eq!(
         due,
@@ -5494,3 +5742,6 @@ mod entry_cap;
 
 #[path = "admitted_layout_tests.rs"]
 mod admitted_layout;
+
+#[path = "suffix_lost_try_tests.rs"]
+mod lost_tries;

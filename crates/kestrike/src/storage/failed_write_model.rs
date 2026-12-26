@@ -6,10 +6,13 @@
 //! - The writer is a model-local thread whose one step is the production body, called with the command failed and last.
 //! - Service is the model's main thread. It visits the slot once beside the writer and, when that visit held the slot, once more behind the writer's join, as a later service call does. A visit is the production decision reduced to one slot: the acquire load, [`reusable`] over the sighted count with no journal position to wait for, and the return's one read-modify-write over the bits `return_extent` clears, whose replaced word decides where the extent goes. No other participant takes the pool gate, so the kernel leaves it out.
 //! - The hold set has room, so the return hands the extent of a marked word to it and the extent of every other word to the free set. Where the extent went is a value only service writes.
+//! - The `Dropped` writer sets [`WRITE_MARKS`] to represent a failed command whose range was dropped. When the replaced word contains both bits, the return sends the extent to the hold set.
 //!
 //! At the end of every execution the slot returned once, its word is the `Free` value of incarnation one, which holds no mark, and its extent is in the hold set. The kernel counts, outside the model, the executions in which the visit beside the writer returned the slot, and asserts the count is nonzero.
 //!
 //! Negative control: a writer that releases the right ahead of the mark lets that visit read the zero count and return an unmarked word, so the extent rejoins the free set and the mark lands on the `Free` word.
+//!
+//! Negative control for the dropped-range bit: a writer that sets [`RANGE_DROPPED`] after the release lets that visit return a word with the mark alone, so the extent rejoins the free set and the bit lands on the `Free` word.
 //!
 //! Run with
 //! `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release failed_write_model`.
@@ -27,14 +30,15 @@ use loom::thread;
 use super::lease::write_ended;
 use super::recovery::{NO_RECORD, reusable};
 use super::word::{
-    self, ABANDONED, FLAGS, MARKER, POLICY, REF, STATE, SlotState, VISITED, WRITE_FAILED,
+    self, ABANDONED, FLAGS, MARKER, POLICY, RANGE_DROPPED, REF, STATE, SlotState, VISITED,
+    WRITE_FAILED, WRITE_MARKS,
 };
 
 /// The incarnation of the fill whose write the device failed.
 const INCARNATION: u64 = 1;
 
 /// The bits the return's read-modify-write clears, as `return_extent` does.
-const RETURNED: u64 = FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_FAILED;
+const RETURNED: u64 = FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_MARKS;
 
 /// The order of the writer's two writes.
 #[derive(Clone, Copy)]
@@ -43,6 +47,19 @@ enum Writer {
     Production,
     /// The release, then the mark.
     ReleaseFirst,
+    /// `WRITE_FAILED` and `RANGE_DROPPED` together represent a failed command whose range was dropped.
+    Dropped,
+    /// A visitor between the release and `RANGE_DROPPED` can free the extent, leaving the writer to mark a free word.
+    DropBehindRelease,
+}
+
+impl Writer {
+    fn holds(self) -> u64 {
+        match self {
+            Self::Production | Self::ReleaseFirst => WRITE_FAILED,
+            Self::Dropped | Self::DropBehindRelease => WRITE_MARKS,
+        }
+    }
 }
 
 /// Where a returned extent went.
@@ -55,7 +72,7 @@ enum Fate {
 }
 
 /// One service visit of the slot: the acquire sighting, the production reuse decision over the sighted count and, where it admits, the return's read-modify-write, whose replaced word decides the extent's fate. `None` leaves the slot for a later visit.
-fn visit(slot_word: &AtomicU64) -> Option<Fate> {
+fn visit(slot_word: &AtomicU64, holds: u64) -> Option<Fate> {
     let sighted = slot_word.load(Ordering::Acquire);
     if !reusable(word::refs(sighted) as u64, NO_RECORD, 0, false) {
         return None;
@@ -65,7 +82,7 @@ fn visit(slot_word: &AtomicU64) -> Option<Fate> {
         word::refs(previous) == 0 && word::well_formed(previous),
         "an extent returned while a right is outstanding, or with a malformed word"
     );
-    Some(if previous & WRITE_FAILED != 0 {
+    Some(if previous & holds == holds {
         Fate::Held
     } else {
         Fate::Freed
@@ -85,24 +102,35 @@ fn mark_model(writer: Writer) {
         let ending = {
             let slot_word = Arc::clone(&slot_word);
             thread::spawn(move || match writer {
-                Writer::Production => write_ended(&*slot_word, true, true),
+                Writer::Production => write_ended(&*slot_word, WRITE_FAILED, true),
                 Writer::ReleaseFirst => {
                     slot_word.fetch_sub(REF, Ordering::Release);
                     slot_word.fetch_or(WRITE_FAILED, Ordering::Relaxed);
                 }
+                Writer::Dropped => write_ended(&*slot_word, WRITE_MARKS, true),
+                Writer::DropBehindRelease => {
+                    slot_word.fetch_or(WRITE_FAILED, Ordering::Relaxed);
+                    slot_word.fetch_sub(REF, Ordering::Release);
+                    slot_word.fetch_or(RANGE_DROPPED, Ordering::Relaxed);
+                }
             })
         };
-        let beside = visit(&slot_word);
+        let beside = visit(&slot_word, writer.holds());
         ending.join().unwrap();
         if beside.is_some() {
             raced.fetch_add(1, StdOrdering::Relaxed);
         }
-        let fate = beside.or_else(|| visit(&slot_word));
+        let fate = beside.or_else(|| visit(&slot_word, writer.holds()));
         let free = slot_word.load(Ordering::Relaxed);
         assert_eq!(
             free & WRITE_FAILED,
             0,
             "a free word holds the failed-write mark"
+        );
+        assert_eq!(
+            free & RANGE_DROPPED,
+            0,
+            "a free word holds the dropped-range bit"
         );
         assert_eq!(
             free, INCARNATION,
@@ -130,4 +158,17 @@ fn a_service_return_at_a_zero_count_reads_the_failed_write_mark_and_holds_the_ex
 #[should_panic(expected = "a free word holds the failed-write mark")]
 fn negative_control_a_release_ahead_of_the_mark_frees_the_extent_and_marks_a_free_word() {
     mark_model(Writer::ReleaseFirst);
+}
+
+#[test]
+fn a_service_return_at_a_zero_count_reads_the_dropped_range_bit_with_the_mark_and_holds_the_extent()
+{
+    mark_model(Writer::Dropped);
+}
+
+#[test]
+#[should_panic(expected = "a free word holds the dropped-range bit")]
+fn negative_control_a_dropped_range_bit_behind_the_release_frees_the_extent_and_lands_on_a_free_word()
+ {
+    mark_model(Writer::DropBehindRelease);
 }

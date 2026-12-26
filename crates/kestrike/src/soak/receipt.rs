@@ -1,7 +1,8 @@
 //! A receipt file is distinct from every state record before the soak truncates or writes it.
 //!
 //! - RECEIPT-NOT-A-RECORD: the soak refuses a receipt that aliases the mappings, an authority file, a retained
-//!   refusal record, a single-reach hold file, their staging files or a soak-store entry before it truncates or
+//!   refusal record, a single-reach hold file, their staging files, the mark of the boot, an entry that a removal
+//!   of the mark set aside or a soak-store entry before it truncates or
 //!   writes the receipt.
 //!   `open_receipt` preserves the contents of an existing regular file.
 //!   A run refused before its first receipt write therefore keeps the receipt of an earlier run.
@@ -30,9 +31,9 @@ use super::inputs::InForce;
 use super::output::{Descriptor, Threaded};
 use super::store::{Hold, Locked, PRIVATE_STORE, RESTORE, STORE_DIR};
 use crate::bind::{
-    ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME, OPEN_RETRIES,
-    OwnerLock, OwnerLockShare, Place, REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX,
-    kept_record, kept_stage, staged_record,
+    ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME,
+    OPEN_RETRIES, OwnerLock, OwnerLockShare, Place, REFUSAL_PREFIX, STAGING_SUFFIX,
+    UNCONFIRMED_PREFIX, kept_record, kept_stage, staged_record,
 };
 
 impl Locked<'_> {
@@ -51,11 +52,15 @@ impl Locked<'_> {
     /// - `receipt: the soak-store name resolves otherwise at the alias scan than at this run's first open of it`
     ///   when the scanned and held store directories differ in device, inode, or mount, or only one exists.
     /// - `receipt: the soak-store directory: <error>` when the run's first open of [`STORE_DIR`] failed.
+    /// - `receipt: the state directory: the listing holds more than <limit> entries` when the state directory
+    ///   lists more than [`LISTED`] names. If a scanned store directory exceeds [`LISTED`] names, its name
+    ///   replaces `state` in the error.
     /// - `KESTRIKE_SOAK_RECEIPT names no path` when `path` is empty.
     /// - `receipt: the path holds <n> bytes, and a path holds at most <limit> bytes` when `path` is at least
     ///   `PATH_MAX` bytes long; `<limit>` is `PATH_MAX - 1`.
     /// - `<path> cannot be created: <cause>` when [`Entry::of`] fails, when creating the unnamed file fails with
     ///   an error other than `EOPNOTSUPP` or `EISDIR`, or when the link at the receipt name fails with `EEXIST`.
+    /// - `<path> cannot be created: <cause>` with `EEXIST` when the receipt path names a dangling symbolic link.
     /// - `KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket: <path> is <kind>` when the first open of an
     ///   existing entry fails with `ENXIO` at a FIFO or a socket; `<kind>` is `a FIFO with no reader` or `a socket`.
     /// - `receipt: <path>: <error>` when the first open of an existing entry fails with any other error, as with
@@ -67,6 +72,7 @@ impl Locked<'_> {
     /// - `receipt: <path>: a receipt that does not exist yet needs a directory whose file system makes a file with
     ///   no name (O_TMPFILE): <error>; create the file first, which the run then opens and empties, or name a
     ///   directory of another file system` when creating the unnamed file fails with `EOPNOTSUPP` or `EISDIR`.
+    /// - `<path> has no room for a first line: <error>` when [`room`] returns an error for a regular file.
     /// - `receipt: publishing <path>: <error>` when the link at the receipt name fails with an error other than
     ///   `EEXIST`.
     pub fn open_receipt(&self, path: &Path, inputs: &InForce) -> Result<Receipt, String> {
@@ -221,6 +227,7 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
             }
             still_named(state)?;
             entry.still_parent()?;
+            entry.vacant().map_err(|held| cannot(&held))?;
             let mask = umask().map_err(|error| format!("receipt: {UMASK_SOURCE}: {error}"))?;
             #[cfg(test)]
             if let Some(change) = BEHIND_UMASK.take() {
@@ -281,6 +288,15 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
             };
             format!("receipt: {}: {why}", path.display())
         })?;
+        if !staged && let Some(record) = resolved(path, &own, state, store, scanned.as_ref())? {
+            return Err(named(path, &record));
+        }
+        room(&file, staged).map_err(|error| {
+            format!(
+                "{} has no room for a first line: {error}",
+                path.to_string_lossy()
+            )
+        })?;
     }
     if staged {
         entry.still_parent()?;
@@ -308,10 +324,6 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
                 Err(look) => return Err(may_stand(&look)),
             }
         }
-    } else if own.is_file()
-        && let Some(record) = resolved(path, &own, state, store, scanned.as_ref())?
-    {
-        return Err(named(path, &record));
     }
     Ok(file)
 }
@@ -346,6 +358,15 @@ impl<'p> Entry<'p> {
 
     fn open(&self, flags: libc::c_int) -> io::Result<File> {
         self.directory.entry(self.name, flags, 0o666)
+    }
+
+    /// `vacant` returns `EEXIST` even when a dangling symbolic link occupies the receipt name.
+    fn vacant(&self) -> io::Result<()> {
+        match self.directory.link_metadata(self.name) {
+            Ok(_) => Err(io::Error::from_raw_os_error(libc::EEXIST)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
     /// `stream` follows a final symbolic link and names the kind of stream there, [`FIFO`] or [`SOCKET`], and
@@ -458,6 +479,70 @@ fn unstaged(path: &Path, error: &io::Error) -> String {
             path.display()
         ),
         _ => format!("{} cannot be created: {error}", path.to_string_lossy()),
+    }
+}
+
+const ROOM: u64 = 4096;
+
+/// For a staged file, `room` attempts to write [`ROOM`] zero bytes at offset 0, then attempts to truncate the file
+/// to length 0, whether or not the write succeeded. For a standing file, `room` requests a reservation of
+/// [`ROOM`] bytes starting at the file's end with `FALLOC_FL_KEEP_SIZE`, which preserves the file's contents and
+/// length. After every reservation attempt, `room` tries to restore the file's saved access and modification
+/// times.
+///
+/// # Errors
+///
+/// For a staged file, `room` returns the write's error, or the truncation's error when the write succeeded. For
+/// a standing file, `room` returns `EFBIG` when the file's end plus [`ROOM`] exceeds the soft file size limit,
+/// the error of reading the file's times, and the reservation's error except `EOPNOTSUPP`, which it reports as
+/// success.
+fn room(file: &File, staged: bool) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    if staged {
+        use std::os::unix::fs::FileExt;
+        let written = file.write_all_at(&[0; ROOM as usize], 0);
+        let reset = file.set_len(0);
+        return written.and(reset);
+    }
+    let end = file.metadata()?.len();
+    #[cfg(test)]
+    if let Some(pause) = BEHIND_END.take() {
+        pause();
+    }
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is an initialized `rlimit` that `getrlimit` writes during the call.
+    if unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let past = io::Error::from_raw_os_error(libc::EFBIG);
+    if end.saturating_add(ROOM) > limit.rlim_cur {
+        return Err(past);
+    }
+    let Ok(offset) = libc::off_t::try_from(end) else {
+        return Err(past);
+    };
+    let keep = libc::FALLOC_FL_KEEP_SIZE;
+    let stood = file.metadata()?;
+    let times = std::fs::FileTimes::new()
+        .set_accessed(stood.accessed()?)
+        .set_modified(stood.modified()?);
+    // SAFETY: `file` keeps its descriptor open throughout the `fallocate` call.
+    let reserved = unsafe { libc::fallocate(file.as_raw_fd(), keep, offset, ROOM.cast_signed()) };
+    let error = io::Error::last_os_error();
+    #[cfg(test)]
+    let (reserved, error) = match BEHIND_RESERVATION.take() {
+        Some(refused) => (-1, refused(file)),
+        None => (reserved, error),
+    };
+    // A file system can set the modification time before its allocation fails. `futimens` requires file
+    // ownership or appropriate privilege to set explicit timestamps.
+    let _ = file.set_times(times);
+    match (reserved, error.raw_os_error()) {
+        (0, _) | (_, Some(libc::EOPNOTSUPP)) => Ok(()),
+        _ => Err(error),
     }
 }
 
@@ -631,7 +716,11 @@ fn spelled(
     shown: &str,
     beside: bool,
 ) -> Result<Option<String>, String> {
-    let names = state.names().map_err(state_lookup)?;
+    let names = state
+        .names_within(LISTED, |name| {
+            name.eq_ignore_ascii_case(STORE_DIR.as_bytes())
+        })
+        .map_err(state_lookup)?;
     for opened in spellings(state, &names, beside) {
         let (spelling, directory) = opened?;
         if directory
@@ -722,8 +811,8 @@ enum Listed {
     Spelled(Vec<(OsString, HeldDirectory)>),
 }
 
-/// `listed` contains the names from the `state` listing that match [`STORE_DIR`] under ASCII case folding. Where
-/// [`STORE_DIR`] names no entry, `listed_store` opens each listed name as a directory without following a link. A
+/// `listed` is the `state` listing. Where [`STORE_DIR`] names no entry, `listed_store` opens each listed name that
+/// matches [`STORE_DIR`] under ASCII case folding as a directory without following a link. A
 /// case-folding directory resolves each such spelling to the store, so the alias scan checks each directory opened.
 ///
 /// # Errors
@@ -755,7 +844,8 @@ fn listed_store(state: &HeldDirectory, listed: &[OsString]) -> Result<Listed, St
 }
 
 /// `alias` rejects receipts that alias records in the locked state directory `state`: the mappings, an authority
-/// file, a retained refusal record, the atomic writer's staging file for any such record, or an entry of a scanned
+/// file, a retained refusal record, the atomic writer's staging file for any such record, the mark of the boot,
+/// an entry that a removal of the mark set aside, or an entry of a scanned
 /// directory, matched by device and inode through any link. The scanned directories are the store, or, where
 /// [`STORE_DIR`] names no entry, the directories that [`listed_store`] returns for other spellings of
 /// [`STORE_DIR`]. `alias` returns the store directory it scanned, or `None` where [`STORE_DIR`] names no entry.
@@ -772,19 +862,16 @@ fn alias(
     receipt: &Path,
 ) -> Result<Option<HeldDirectory>, String> {
     let shown = state.state_dir();
-    let same =
-        |directory: &HeldDirectory, shown: &Path, name: &OsStr, scan: Scan| match scanned_entry(
-            directory,
-            scan.mount,
-            name,
-            scan.followed,
-        ) {
+    let state = state.directory();
+    let above = state.place().map_err(state_lookup)?.mount;
+    let same = |directory: &HeldDirectory, shown: &Path, name: &OsStr, scan: Scan| {
+        let scanned = scanned_entry(directory, scan.mount, name, scan.followed);
+        match scanned {
             Ok(record) => Ok((record.dev(), record.ino()) == (own.dev(), own.ino())),
             Err(error) if !scan.listed && error.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(error) => Err(format!("receipt: {}: {error}", shown.join(name).display())),
-        };
-    let state = state.directory();
-    let above = state.place().map_err(state_lookup)?.mount;
+        }
+    };
     for name in FIXED {
         for staged in [name.to_owned(), format!("{name}{STAGING_SUFFIX}")] {
             if same(state, shown, OsStr::new(&staged), Scan::fixed(above))? {
@@ -792,26 +879,22 @@ fn alias(
             }
         }
     }
-    // A retained refusal record, a hold file and their staging files carry a digest in their names, so a prefix
+    // A retained refusal record, a hold file and their staging files carry a digest in their names, and the mark
+    // of the boot and an entry that a removal of it set aside open with the mark's name, so a prefix
     // finds them. The scan compares each listed record and staging file, the fixed ones included, by device and
     // inode.
     #[cfg(test)]
     if let Some(pause) = BEHIND_FIXED.take() {
         pause();
     }
-    let names = state.names().map_err(state_lookup)?;
+    let names = state.names_within(LISTED, reserved).map_err(state_lookup)?;
     #[cfg(test)]
     if let Some(pause) = BEHIND_STATE_LISTING.take() {
         pause();
     }
-    let listed: Vec<OsString> = names
-        .iter()
-        .filter(|name| name.as_bytes().eq_ignore_ascii_case(STORE_DIR.as_bytes()))
-        .cloned()
-        .collect();
-    for name in names {
+    for name in &names {
         let scan = Scan::listed(above, name.as_bytes());
-        if listed_record(name.as_bytes()) && same(state, shown, &name, scan)? {
+        if listed_record(name.as_bytes()) && same(state, shown, name, scan)? {
             return Err(named(receipt, &name.to_string_lossy()));
         }
     }
@@ -825,7 +908,8 @@ fn alias(
                 shown.join(spelling).display()
             ));
         }
-        let names = (directory.names()).map_err(|error| unlisted(directory, spelling, error))?;
+        let names = (directory.names_within(LISTED, |_| true))
+            .map_err(|error| unlisted(directory, spelling, error))?;
         #[cfg(test)]
         if let Some(pause) = BEHIND_STORE_LISTING.take() {
             pause();
@@ -838,7 +922,7 @@ fn alias(
         }
         Ok(())
     };
-    let store = match listed_store(state, &listed)? {
+    let store = match listed_store(state, &names)? {
         Listed::Store(store) => store,
         Listed::Spelled(spelled) => {
             for (spelling, directory) in &spelled {
@@ -852,6 +936,10 @@ fn alias(
 }
 
 const MOUNTED: &str = "a mount point stands at this entry";
+
+/// The receipt's open refuses a state directory or a scanned store directory whose listing holds more than
+/// `LISTED` names.
+const LISTED: usize = 1 << 14;
 
 /// `scanned_entry` opens the directory entry `name` itself and returns the metadata the alias scan compares: the
 /// entry's own, or its target's when `followed` is true and the entry is a symbolic link. `mount` is the mount ID
@@ -1030,7 +1118,9 @@ const FIXED: [&str; 4] = [
     ASSIGNMENT_NAME,
     AUTHORITY_NAME,
 ];
-const DIGESTED: [&str; 2] = [REFUSAL_PREFIX, UNCONFIRMED_PREFIX];
+/// The names told by how they open: a retained record's two prefixes, and the name of the mark of the boot, which
+/// the entry that a removal of the mark sets aside opens with as well.
+const DIGESTED: [&str; 3] = [REFUSAL_PREFIX, UNCONFIRMED_PREFIX, BOOT_MARK_NAME];
 
 pub(crate) fn digested(name: &[u8]) -> bool {
     DIGESTED.iter().any(|prefix| {
@@ -1059,7 +1149,7 @@ fn reserved(name: &[u8]) -> bool {
 }
 
 /// `listed_record` selects the listed state names that the alias scan compares by device and inode: the fixed
-/// records, their staging files and the digested names. The scan lists the entries inside [`STORE_DIR`] separately.
+/// records, their staging files and the names told by how they open. The scan lists the entries inside [`STORE_DIR`] separately.
 fn listed_record(name: &[u8]) -> bool {
     reserved(name) && !name.eq_ignore_ascii_case(STORE_DIR.as_bytes())
 }
@@ -1088,7 +1178,14 @@ thread_local! {
     static BEHIND_STORE_LISTING: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_ALIAS: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_STILL_STORE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    static BEHIND_END: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    /// After the calling thread's next `fallocate`, `room` uses the stored callback's error as the reservation
+    /// failure and treats `EOPNOTSUPP` as success.
+    static BEHIND_RESERVATION: std::cell::Cell<Option<Refused>> = const { std::cell::Cell::new(None) };
 }
+
+#[cfg(test)]
+type Refused = Box<dyn FnOnce(&File) -> io::Error>;
 
 #[cfg(test)]
 type Linked = Box<dyn FnOnce(io::Result<()>) -> io::Result<()>>;

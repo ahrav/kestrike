@@ -131,9 +131,7 @@ fn lane(plan: &Plan<'_>) -> Lane {
     let scratch = made();
     let at = |name: &str| scratch.0.join(name);
     fs::create_dir(at("bin")).expect("the stand-ins' directory is made");
-    fs::write(at("bin/cargo"), STAND_IN_CARGO).expect("the stand-in cargo is written");
-    fs::set_permissions(at("bin/cargo"), fs::Permissions::from_mode(0o755))
-        .expect("the stand-in cargo is made executable");
+    stand_in(&scratch.0, "cargo", STAND_IN_CARGO);
     fs::create_dir(at("evidence")).expect("the evidence directory is made");
     for listing in LISTINGS {
         fs::write(

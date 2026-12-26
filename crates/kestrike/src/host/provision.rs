@@ -129,9 +129,10 @@ use sha2::{Digest, Sha256};
 use super::config::{Config, user};
 use super::keys::{KeysError, PrincipalKeys};
 use crate::bind::{
-    ASSIGNMENT_NAME, AUTHORITY_NAME, Family, HOST_KEY_NAME, HeldDirectory, Host, LOCK_NAME,
-    MAPPINGS_NAME, Mappings, MappingsError, OwnerLock, REFUSAL_PREFIX, STAGING_SUFFIX, Taken,
-    UNCONFIRMED_PREFIX, check_record_name, identity_reach, private_canonical_outside_proc, sweep,
+    ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, Family, HOST_KEY_NAME, HeldDirectory, Host,
+    KeptStaging, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, OwnerLock, REFUSAL_PREFIX,
+    STAGING_SUFFIX, Taken, UNCONFIRMED_PREFIX, check_record_name, identity_reach,
+    private_canonical_outside_proc, sweep,
 };
 use crate::entropy::EntropyError;
 use crate::failover::admission::{AdmissionError, admit};
@@ -269,8 +270,9 @@ impl fmt::Display for Unplaced {
 }
 
 /// Whether `name` is an entry the owner uses in its state directory, in any ASCII case: the owner lock's file,
-/// the host key, the assignment, the authority record, the mappings, the store directory, or a retained record
-/// by its prefix. A record's staging name is refused ahead of this, wherever its file stands.
+/// the host key, the assignment, the authority record, the mappings, the store directory, or by its prefix a
+/// retained record, the mark of the boot or an entry that a removal of the mark set aside. A record's staging
+/// name is refused ahead of this, wherever its file stands.
 fn entry(name: &OsStr) -> bool {
     let name = name.as_bytes();
     let own = [
@@ -286,7 +288,9 @@ fn entry(name: &OsStr) -> bool {
     };
     own.iter()
         .any(|entry| name.eq_ignore_ascii_case(entry.as_bytes()))
-        || [REFUSAL_PREFIX, UNCONFIRMED_PREFIX].iter().any(opens)
+        || [REFUSAL_PREFIX, UNCONFIRMED_PREFIX, BOOT_MARK_NAME]
+            .iter()
+            .any(opens)
 }
 
 /// A directory's or a file's identity: its device and its inode, whatever spelling reached it.
@@ -922,6 +926,16 @@ impl Provision {
         ended
     }
 
+    #[cfg(test)]
+    fn written(
+        &self,
+        lock: &OwnerLock,
+        signs: Signs<'_>,
+        entropy: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
+    ) -> Result<[bool; 3], Unprovisioned> {
+        self.written_swept(lock, signs, entropy, &mut Vec::new())
+    }
+
     /// ONLY-WHEN-ABSENT, ONE-WRITER and WHAT-STANDS under `lock`, the owner lock of the configuration's state
     /// directory, with `entropy` as the source of a new host key's 32 bytes, two draws of 16. Returns whether
     /// it wrote each of [`FILES`], in their order. The assignment names the instance and the zone of `signs`,
@@ -937,11 +951,16 @@ impl Provision {
     /// `HostKey` for one to read; `Assignment`. Then, for each file in the order written, `Taken` for a name
     /// that an entry took behind the look, or `Unwritten`, `Unconfirmed`, `Unsynced` for a kept file, or
     /// `Unread`.
-    fn written(
+    /// `Unremoved` for a host key or an assignment to write whose staging sweep failed at its listing, a
+    /// user's read, an entry's open, read or unlink, or the directory's sync. It is returned in `Staged`'s
+    /// place in the order above. A staging file that the sweep unlinked ahead of the failure stays unlinked,
+    /// a kept entry stands, and the provision writes nothing.
+    fn written_swept(
         &self,
         lock: &OwnerLock,
         signs: Signs<'_>,
         mut entropy: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
+        removed: &mut Vec<KeptStaging>,
     ) -> Result<[bool; 3], Unprovisioned> {
         let instance = signs.instance;
         self.locked(lock)?;
@@ -1036,7 +1055,8 @@ impl Provision {
             if !absent {
                 continue;
             }
-            let kept = sweep(directory, &[family]);
+            let (swept, kept) = KeptStaging::parted(sweep(directory, &[family]));
+            removed.extend(swept);
             if let Some(failed) = kept.iter().find(|kept| kept.failed()) {
                 return Err(Unprovisioned::Unremoved(file, failed.to_string()));
             }
@@ -1213,10 +1233,12 @@ impl LabProvision {
         lock: &OwnerLock,
         (instance, boot): (&str, &str),
         az: &str,
-    ) -> Result<String, String> {
+    ) -> (Result<String, String>, Vec<KeptStaging>) {
         let signs = Signs { instance, boot, az };
-        let ended = self.0.written(lock, signs, crate::entropy::os_entropy);
-        line(ended, || self.0.stand(lock))
+        let mut removed = Vec::new();
+        let entropy = crate::entropy::os_entropy;
+        let ended = self.0.written_swept(lock, signs, entropy, &mut removed);
+        (line(ended, || self.0.stand(lock)), removed)
     }
 
     /// A lab cycle's reset under `lock`, the owner lock of the state directory whose places were admitted:

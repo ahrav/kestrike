@@ -14,7 +14,7 @@ use std::process::ExitCode;
 
 use kestrike::failover::evidence::Pair;
 use kestrike::failover::identity::Key as ReservationKey;
-use kestrike::failover::loss::{Phase, Receipt, Request};
+use kestrike::failover::loss::{FenceMark, Phase, Receipt, Request};
 use kestrike::failover::records::{
     AttachmentEvent, CodecError, CoveragePage, CreationSource, EventKind, Label, LabelState,
     Layout, Lineage, Modification, NamedCheckpoint, Record, RecordedPair, ShardRecord, Suffix,
@@ -456,6 +456,7 @@ fn receipt_lines(out: &mut String, receipt: &Receipt) {
         phase,
         held,
         released,
+        fence,
     } = receipt;
     let Request {
         namespace,
@@ -475,6 +476,18 @@ fn receipt_lines(out: &mut String, receipt: &Receipt) {
     line(out, "phase", phase);
     line(out, "held", held);
     line(out, "released", released);
+    let fence = or_none(*fence, |mark| {
+        let FenceMark {
+            volume,
+            streak,
+            origin_us,
+        } = mark;
+        format!(
+            "volume {} streak {streak} origin_us {origin_us}",
+            volume.as_str()
+        )
+    });
+    line(out, "fence", fence);
     line(out, "token", receipt.token());
 }
 
@@ -832,8 +845,18 @@ mod tests {
                 phase,
                 held,
                 released,
+                fence: held.then(|| FenceMark {
+                    volume: VolumeId::new("vol-0a").unwrap(),
+                    streak: 3,
+                    origin_us: 41,
+                }),
             };
             let out = printed(|out| receipt_lines(out, &receipt));
+            let fence = match held {
+                true => "fence: volume vol-0a streak 3 origin_us 41",
+                false => "fence: none",
+            };
+            assert_line(&out, fence);
             assert_line(&out, wanted);
             assert_line(&out, &format!("held: {held}"));
             assert_line(&out, &format!("released: {released}"));

@@ -1203,7 +1203,10 @@ fn a_gate_or_a_publication_behind_a_latched_loss_is_refused() {
                 false => Gate {
                     admissions: 1,
                     outcome: MetadataOutcome::Unformatted,
-                    readiness: State::Loading,
+                    readiness: match healthy {
+                        serving::State::Withdrawn => State::Withheld,
+                        _ => State::Loading,
+                    },
                     machine: healthy,
                     basis: Some(Basis::Report),
                     latched: false,

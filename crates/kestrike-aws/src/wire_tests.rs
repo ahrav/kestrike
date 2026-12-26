@@ -2,19 +2,24 @@ use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
 use ureq::Agent;
+use ureq::tls::{Certificate, RootCerts};
 use ureq::unversioned::transport::{ConnectionDetails, Connector, NextTimeout, Transport, time};
 
-use super::{Https, IDLE_AGE, Lost, LostAt, Reply, Request, Wire, lost};
+use super::{Https, IDLE_AGE, Lost, LostAt, Reply, Request, Step, Wire, lost};
 use crate::config::MAX_DEADLINE;
-use crate::dial::{Dial, LOOKUPS, Lookup};
-use crate::loopback::{Answer, CAP, Resend, accept_one, refused, reply, reset, serve, silent};
+use crate::dial::{Dial, KEPT, LOOKUPS, Lookup, RENEW};
+use crate::loopback::{
+    Answer, CAP, Hand, Resend, accept_one, refused, reply, reset, serve, silent,
+};
 use kept_threads::detaches::detaches;
+use kept_threads::wait::eventually;
 
 fn send_with(
     wire: &impl Wire,
@@ -102,6 +107,7 @@ fn a_silent_server_ends_the_send_at_its_deadline_with_one_request_read() {
         outcome,
         Err(Lost {
             at: LostAt::Exchange,
+            step: None,
             kind: std::io::ErrorKind::TimedOut
         })
     );
@@ -151,6 +157,7 @@ fn a_send_whose_deadline_has_passed_writes_nothing() {
         outcome,
         Err(Lost {
             at: LostAt::Connect,
+            step: None,
             kind: std::io::ErrorKind::TimedOut
         })
     );
@@ -177,6 +184,7 @@ fn a_request_carrying_a_framing_header_is_refused_before_connecting() {
             outcome,
             Err(Lost {
                 at: LostAt::Connect,
+                step: None,
                 kind: std::io::ErrorKind::InvalidInput
             }),
             "{name}"
@@ -259,6 +267,44 @@ fn an_idle_connection_older_than_the_idle_age_is_replaced() {
     );
 }
 
+#[test]
+fn a_reply_written_behind_another_is_never_the_next_sends_reply() {
+    let framed = |body: &str| {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    };
+    let chunked =
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n".to_vec();
+    let long = "x".repeat(1000);
+    let firsts = [
+        ("a short reply", framed("{}"), b"{}".to_vec()),
+        ("a chunked reply", chunked, b"{}".to_vec()),
+        ("a long body", framed(&long), long.into_bytes()),
+    ];
+    for (name, first, body) in firsts {
+        let unasked = framed("{\"unasked\":1}");
+        let own = framed("{\"own\":2}");
+        let count = AtomicUsize::new(0);
+        let server = serve(move |_| match count.fetch_add(1, Ordering::SeqCst) {
+            0 => Answer::Keep([first.clone(), unasked.clone()].concat()),
+            _ => Answer::Keep(own.clone()),
+        });
+        let wire = Https::plain();
+        let (outcome, _) = send_to(&wire, &server.host(), Duration::from_secs(1));
+        assert_eq!(outcome.unwrap().body, body, "{name}");
+        let (outcome, _) = send_to(&wire, &server.host(), Duration::from_secs(1));
+        assert_eq!(outcome.unwrap().body, b"{\"own\":2}", "{name}");
+        assert_eq!(
+            (server.served.connections(), server.served.requests()),
+            (2, 2),
+            "{name}"
+        );
+    }
+}
+
 const PROXY: &str = "KESTRIKE_AWS_PROXY";
 
 const PROXY_VARIABLES: [&str; 6] = [
@@ -331,6 +377,7 @@ fn a_request_debug_shows_header_names_and_lengths_only() {
 fn a_lost_send_displays_its_stage_and_kind() {
     let lost: Box<dyn std::error::Error> = Box::new(Lost {
         at: LostAt::Exchange,
+        step: None,
         kind: std::io::ErrorKind::TimedOut,
     });
     assert_eq!(lost.to_string(), "send lost at Exchange: timed out");
@@ -348,6 +395,7 @@ fn a_deadline_past_the_bound_is_refused_before_connecting() {
         outcome,
         Err(Lost {
             at: LostAt::Connect,
+            step: None,
             kind: std::io::ErrorKind::InvalidInput
         })
     );
@@ -371,6 +419,7 @@ fn a_host_that_is_not_one_authority_is_refused_before_connecting() {
             outcome,
             Err(Lost {
                 at: LostAt::Connect,
+                step: None,
                 kind: std::io::ErrorKind::InvalidInput
             }),
             "{host:?}"
@@ -410,6 +459,7 @@ fn stalled_lookups_keep_a_bounded_number_of_helpers() {
             send(),
             Err(Lost {
                 at: LostAt::Connect,
+                step: Some(Step::Lookup),
                 kind: std::io::ErrorKind::TimedOut
             })
         );
@@ -422,6 +472,7 @@ fn stalled_lookups_keep_a_bounded_number_of_helpers() {
                 refused,
                 Err(Lost {
                     at: LostAt::Connect,
+                    step: Some(Step::Lookup),
                     kind: std::io::ErrorKind::WouldBlock
                 })
             );
@@ -475,56 +526,137 @@ const UNTRUSTED_KEY: [u8; 48] = [
     0x7e, 0x67, 0x58, 0xe4, 0xbd, 0x41, 0x6f, 0x49, 0x1d, 0x6e, 0x81, 0x23, 0x1c, 0x94, 0xa2, 0xfe,
 ];
 
-/// `untrusted_tls` serves one TLS connection with `UNTRUSTED_CERTIFICATE`
-/// and returns the error that ended the handshake, which for a client
-/// that never connects is a `General` error. When the handshake completes
-/// it reads one request head, answers 200 and returns `None`.
-fn untrusted_tls() -> (SocketAddr, thread::JoinHandle<Option<rustls::Error>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    #[allow(
-        deprecated,
-        reason = "every rustls release from the manifest's minimum builds the ring provider through this function, and 0.23.48 marks it deprecated"
-    )]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let config = rustls::ServerConfig::builder_with_provider(provider)
+const EXPIRED_CERTIFICATE: [u8; 404] = [
+    0x30, 0x82, 0x01, 0x90, 0x30, 0x82, 0x01, 0x42, 0xa0, 0x03, 0x02, 0x01, 0x02, 0x02, 0x14, 0x5e,
+    0x66, 0xf7, 0x4b, 0x62, 0x40, 0x44, 0xb5, 0x5c, 0x9a, 0x82, 0xfd, 0x82, 0xfd, 0xe0, 0x91, 0xc8,
+    0xd7, 0xfd, 0x2c, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x30, 0x23, 0x31, 0x21, 0x30, 0x1f,
+    0x06, 0x03, 0x55, 0x04, 0x03, 0x0c, 0x18, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x69, 0x6b, 0x65, 0x2d,
+    0x61, 0x77, 0x73, 0x20, 0x74, 0x65, 0x73, 0x74, 0x20, 0x73, 0x65, 0x72, 0x76, 0x65, 0x72, 0x30,
+    0x1e, 0x17, 0x0d, 0x30, 0x30, 0x30, 0x31, 0x30, 0x31, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x5a,
+    0x17, 0x0d, 0x30, 0x31, 0x30, 0x31, 0x30, 0x31, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x5a, 0x30,
+    0x23, 0x31, 0x21, 0x30, 0x1f, 0x06, 0x03, 0x55, 0x04, 0x03, 0x0c, 0x18, 0x6b, 0x65, 0x73, 0x74,
+    0x72, 0x69, 0x6b, 0x65, 0x2d, 0x61, 0x77, 0x73, 0x20, 0x74, 0x65, 0x73, 0x74, 0x20, 0x73, 0x65,
+    0x72, 0x76, 0x65, 0x72, 0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+    0x6c, 0x47, 0xea, 0x1c, 0xc7, 0x80, 0xde, 0xb5, 0xb5, 0x31, 0x72, 0x9d, 0x57, 0xc7, 0x2d, 0x3d,
+    0x56, 0x55, 0xa6, 0x5c, 0x4e, 0x42, 0x04, 0xbf, 0x3c, 0xe1, 0x2d, 0x07, 0xd1, 0x5d, 0x24, 0x8f,
+    0xa3, 0x81, 0x87, 0x30, 0x81, 0x84, 0x30, 0x1d, 0x06, 0x03, 0x55, 0x1d, 0x0e, 0x04, 0x16, 0x04,
+    0x14, 0xf0, 0x85, 0x34, 0x80, 0x08, 0x58, 0xe9, 0x99, 0x64, 0x64, 0xe1, 0x95, 0xae, 0x30, 0xda,
+    0x14, 0x9a, 0x65, 0x6b, 0xbe, 0x30, 0x1f, 0x06, 0x03, 0x55, 0x1d, 0x23, 0x04, 0x18, 0x30, 0x16,
+    0x80, 0x14, 0xf0, 0x85, 0x34, 0x80, 0x08, 0x58, 0xe9, 0x99, 0x64, 0x64, 0xe1, 0x95, 0xae, 0x30,
+    0xda, 0x14, 0x9a, 0x65, 0x6b, 0xbe, 0x30, 0x0c, 0x06, 0x03, 0x55, 0x1d, 0x13, 0x01, 0x01, 0xff,
+    0x04, 0x02, 0x30, 0x00, 0x30, 0x0f, 0x06, 0x03, 0x55, 0x1d, 0x11, 0x04, 0x08, 0x30, 0x06, 0x87,
+    0x04, 0x7f, 0x00, 0x00, 0x01, 0x30, 0x0e, 0x06, 0x03, 0x55, 0x1d, 0x0f, 0x01, 0x01, 0xff, 0x04,
+    0x04, 0x03, 0x02, 0x07, 0x80, 0x30, 0x13, 0x06, 0x03, 0x55, 0x1d, 0x25, 0x04, 0x0c, 0x30, 0x0a,
+    0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65,
+    0x70, 0x03, 0x41, 0x00, 0xb2, 0xdf, 0xba, 0xd4, 0x68, 0x6d, 0x5c, 0x33, 0x5f, 0x8c, 0x42, 0x51,
+    0x26, 0xc8, 0x5b, 0xa7, 0xaa, 0x43, 0xbc, 0x8f, 0xfe, 0xe0, 0x9f, 0x77, 0x96, 0x98, 0x10, 0xb1,
+    0xcc, 0xf0, 0x2d, 0x07, 0xeb, 0x8c, 0x0b, 0xdc, 0x29, 0xdb, 0xf3, 0xfa, 0x9b, 0xeb, 0x13, 0xe3,
+    0x06, 0x76, 0x82, 0x42, 0x66, 0xab, 0xd4, 0xf5, 0xb9, 0x26, 0xf0, 0x59, 0x9a, 0xa6, 0xf0, 0xd7,
+    0xd8, 0x25, 0xfa, 0x03,
+];
+const EARLY_CERTIFICATE: [u8; 408] = [
+    0x30, 0x82, 0x01, 0x94, 0x30, 0x82, 0x01, 0x46, 0xa0, 0x03, 0x02, 0x01, 0x02, 0x02, 0x14, 0x61,
+    0xc8, 0x3f, 0xd2, 0x62, 0xd8, 0x26, 0x9d, 0x0c, 0xa4, 0xdb, 0xcf, 0x7e, 0xfc, 0x81, 0xb4, 0x1d,
+    0x1e, 0x1b, 0xce, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x30, 0x23, 0x31, 0x21, 0x30, 0x1f,
+    0x06, 0x03, 0x55, 0x04, 0x03, 0x0c, 0x18, 0x6b, 0x65, 0x73, 0x74, 0x72, 0x69, 0x6b, 0x65, 0x2d,
+    0x61, 0x77, 0x73, 0x20, 0x74, 0x65, 0x73, 0x74, 0x20, 0x73, 0x65, 0x72, 0x76, 0x65, 0x72, 0x30,
+    0x22, 0x18, 0x0f, 0x32, 0x32, 0x30, 0x30, 0x30, 0x31, 0x30, 0x31, 0x30, 0x30, 0x30, 0x30, 0x30,
+    0x30, 0x5a, 0x18, 0x0f, 0x32, 0x33, 0x30, 0x30, 0x30, 0x31, 0x30, 0x31, 0x30, 0x30, 0x30, 0x30,
+    0x30, 0x30, 0x5a, 0x30, 0x23, 0x31, 0x21, 0x30, 0x1f, 0x06, 0x03, 0x55, 0x04, 0x03, 0x0c, 0x18,
+    0x6b, 0x65, 0x73, 0x74, 0x72, 0x69, 0x6b, 0x65, 0x2d, 0x61, 0x77, 0x73, 0x20, 0x74, 0x65, 0x73,
+    0x74, 0x20, 0x73, 0x65, 0x72, 0x76, 0x65, 0x72, 0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65,
+    0x70, 0x03, 0x21, 0x00, 0x6c, 0x47, 0xea, 0x1c, 0xc7, 0x80, 0xde, 0xb5, 0xb5, 0x31, 0x72, 0x9d,
+    0x57, 0xc7, 0x2d, 0x3d, 0x56, 0x55, 0xa6, 0x5c, 0x4e, 0x42, 0x04, 0xbf, 0x3c, 0xe1, 0x2d, 0x07,
+    0xd1, 0x5d, 0x24, 0x8f, 0xa3, 0x81, 0x87, 0x30, 0x81, 0x84, 0x30, 0x1d, 0x06, 0x03, 0x55, 0x1d,
+    0x0e, 0x04, 0x16, 0x04, 0x14, 0xf0, 0x85, 0x34, 0x80, 0x08, 0x58, 0xe9, 0x99, 0x64, 0x64, 0xe1,
+    0x95, 0xae, 0x30, 0xda, 0x14, 0x9a, 0x65, 0x6b, 0xbe, 0x30, 0x1f, 0x06, 0x03, 0x55, 0x1d, 0x23,
+    0x04, 0x18, 0x30, 0x16, 0x80, 0x14, 0xf0, 0x85, 0x34, 0x80, 0x08, 0x58, 0xe9, 0x99, 0x64, 0x64,
+    0xe1, 0x95, 0xae, 0x30, 0xda, 0x14, 0x9a, 0x65, 0x6b, 0xbe, 0x30, 0x0c, 0x06, 0x03, 0x55, 0x1d,
+    0x13, 0x01, 0x01, 0xff, 0x04, 0x02, 0x30, 0x00, 0x30, 0x0f, 0x06, 0x03, 0x55, 0x1d, 0x11, 0x04,
+    0x08, 0x30, 0x06, 0x87, 0x04, 0x7f, 0x00, 0x00, 0x01, 0x30, 0x0e, 0x06, 0x03, 0x55, 0x1d, 0x0f,
+    0x01, 0x01, 0xff, 0x04, 0x04, 0x03, 0x02, 0x07, 0x80, 0x30, 0x13, 0x06, 0x03, 0x55, 0x1d, 0x25,
+    0x04, 0x0c, 0x30, 0x0a, 0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01, 0x30, 0x05,
+    0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x41, 0x00, 0xde, 0xf0, 0xa7, 0x28, 0x26, 0x95, 0xc6, 0x89,
+    0x0d, 0x50, 0xf9, 0xe1, 0xce, 0x37, 0x78, 0xb6, 0x62, 0x49, 0xff, 0x5d, 0x2f, 0xd4, 0x6f, 0x2b,
+    0x3a, 0x15, 0x95, 0xf0, 0xb3, 0x59, 0x45, 0x8e, 0x78, 0x99, 0x5b, 0xf7, 0xf8, 0x7f, 0x6b, 0xb2,
+    0xed, 0x96, 0x7f, 0x80, 0xeb, 0xc3, 0x9c, 0xa6, 0xb7, 0x1c, 0x40, 0xf7, 0x4d, 0x78, 0x56, 0xb1,
+    0xa7, 0xc4, 0x97, 0x4c, 0x4d, 0x9a, 0xb3, 0x06,
+];
+
+type Handshake = (Option<String>, Option<rustls::Error>);
+
+#[allow(
+    deprecated,
+    reason = "every rustls release from the manifest's minimum builds the ring provider through this function, and 0.23.48 marks it deprecated"
+)]
+fn ring() -> CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
+fn untrusted_config() -> Arc<rustls::ServerConfig> {
+    tls_config(&UNTRUSTED_CERTIFICATE, ring())
+}
+
+fn tls_config(certificate: &[u8], provider: CryptoProvider) -> Arc<rustls::ServerConfig> {
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(
-            vec![CertificateDer::from(UNTRUSTED_CERTIFICATE.to_vec())],
+            vec![CertificateDer::from(certificate.to_vec())],
             PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(UNTRUSTED_KEY.to_vec())),
         )
         .unwrap();
-    let handshake = thread::spawn(move || {
+    Arc::new(config)
+}
+
+/// The server thread makes `connections` sequential accept attempts and
+/// uses `UNTRUSTED_CERTIFICATE` for each TLS handshake. Each TLS attempt
+/// records the name available from `session.server_name()` and any
+/// handshake error. An empty accept records a `General` error.
+fn untrusted_tls(connections: usize) -> (SocketAddr, thread::JoinHandle<Vec<Handshake>>) {
+    tls_peer(untrusted_config(), connections)
+}
+
+fn tls_peer(
+    config: Arc<rustls::ServerConfig>,
+    connections: usize,
+) -> (SocketAddr, thread::JoinHandle<Vec<Handshake>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let handshake = move || {
         let Some(mut stream) = accept_one(&listener) else {
-            return Some(rustls::Error::General("no connection".to_owned()));
+            return (
+                None,
+                Some(rustls::Error::General("no connection".to_owned())),
+            );
         };
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
-        let mut session = rustls::ServerConnection::new(Arc::new(config)).unwrap();
+        let mut session = rustls::ServerConnection::new(Arc::clone(&config)).unwrap();
         while session.is_handshaking() {
             if let Err(error) = session.complete_io(&mut stream) {
                 let cause = error
                     .get_ref()
                     .and_then(|inner| inner.downcast_ref::<rustls::Error>());
-                return Some(
-                    cause
-                        .cloned()
-                        .unwrap_or(rustls::Error::General(error.to_string())),
-                );
+                let cause = cause
+                    .cloned()
+                    .unwrap_or(rustls::Error::General(error.to_string()));
+                return (session.server_name().map(str::to_owned), Some(cause));
             }
         }
+        let name = session.server_name().map(str::to_owned);
         let mut tls = rustls::Stream::new(&mut session, &mut stream);
         let (mut head, mut byte) = (Vec::new(), [0]);
         while !head.ends_with(b"\r\n\r\n") && matches!(tls.read(&mut byte), Ok(1)) {
             head.push(byte[0]);
         }
         let _ = tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-        None
-    });
-    (address, handshake)
+        (name, None)
+    };
+    let served = thread::spawn(move || (0..connections).map(|_| handshake()).collect());
+    (address, served)
 }
 
 /// `trusting` completes a TLS handshake with the server at `address` as a
@@ -564,21 +696,127 @@ fn trusting(address: SocketAddr) -> Vec<u8> {
 /// whose certificate chains to a trust anchor.
 #[test]
 fn a_certificate_from_no_trusted_root_is_refused_before_the_request() {
-    let (address, handshake) = untrusted_tls();
+    let (address, handshake) = untrusted_tls(1);
     let reply = trusting(address);
     assert!(reply.starts_with(b"HTTP/1.1 200 OK\r\n"), "{reply:?}");
-    assert_eq!(handshake.join().unwrap(), None);
+    assert_eq!(handshake.join().unwrap(), [(None, None)]);
 
-    let (address, handshake) = untrusted_tls();
+    let (address, handshake) = untrusted_tls(1);
     let (outcome, _) = send_to(&Https::new(), &address.to_string(), Duration::from_secs(2));
     assert_eq!(
         outcome,
         Err(Lost {
             at: LostAt::Connect,
+            step: Some(Step::UnknownIssuer),
             kind: io::ErrorKind::InvalidData
         })
     );
-    assert!(handshake.join().unwrap().is_some());
+    assert!(handshake.join().unwrap()[0].1.is_some());
+}
+
+#[test]
+fn a_certificate_outside_its_validity_names_the_check_it_fails() {
+    let faults = [
+        (&EXPIRED_CERTIFICATE[..], Step::Expired),
+        (&EARLY_CERTIFICATE[..], Step::NotValidYet),
+    ];
+    for (certificate, step) in faults {
+        let (address, handshake) = tls_peer(tls_config(certificate, ring()), 1);
+        let (outcome, _) = send_to(&Https::new(), &address.to_string(), Duration::from_secs(2));
+        assert_eq!(
+            outcome,
+            Err(Lost {
+                at: LostAt::Connect,
+                step: Some(step),
+                kind: io::ErrorKind::InvalidData
+            })
+        );
+        assert!(handshake.join().unwrap()[0].1.is_some());
+    }
+}
+
+/// When cipher-suite negotiation finds no common suite, the peer sends
+/// `handshake_failure` (alert 40).
+#[test]
+fn a_peer_that_shares_no_cipher_suite_ends_the_handshake_with_its_alerts_code() {
+    let rsa_only = CryptoProvider {
+        cipher_suites: vec![
+            rustls::crypto::ring::cipher_suite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+        ],
+        ..ring()
+    };
+    let (address, handshake) = tls_peer(tls_config(&UNTRUSTED_CERTIFICATE, rsa_only), 1);
+    let (outcome, _) = send_to(&Https::new(), &address.to_string(), Duration::from_secs(2));
+    assert_eq!(
+        outcome,
+        Err(Lost {
+            at: LostAt::Connect,
+            step: Some(Step::Alert(40)),
+            kind: io::ErrorKind::InvalidData
+        })
+    );
+    let incompatible = rustls::PeerIncompatible::NoCipherSuitesInCommon;
+    assert_eq!(
+        handshake.join().unwrap()[0].1,
+        Some(rustls::Error::PeerIncompatible(incompatible))
+    );
+}
+
+/// The peer waits for client bytes before closing its sending side, so
+/// the client reads the end of the stream.
+#[test]
+fn a_peer_that_closes_during_the_handshake_reports_the_handshakes_io_kind() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let peer = thread::spawn(move || {
+        let mut stream = accept_one(&listener).unwrap();
+        let read = stream.read(&mut [0; 4096]).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let _ = stream.read(&mut [0; 4096]);
+        read
+    });
+    let (outcome, _) = send_to(&Https::new(), &address.to_string(), Duration::from_secs(2));
+    assert_eq!(
+        outcome,
+        Err(Lost {
+            at: LostAt::Connect,
+            step: Some(Step::Handshake),
+            kind: io::ErrorKind::UnexpectedEof
+        })
+    );
+    assert!(peer.join().unwrap() > 0);
+}
+
+#[test]
+fn a_trusted_peer_that_closes_behind_the_whole_request_reports_exchange_with_no_step() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let peer = thread::spawn(move || {
+        let mut stream = accept_one(&listener).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut session = rustls::ServerConnection::new(untrusted_config()).unwrap();
+        let mut tls = rustls::Stream::new(&mut session, &mut stream);
+        let (mut request, mut byte) = (Vec::new(), [0]);
+        while !request.ends_with(b"\r\n\r\n{}") && matches!(tls.read(&mut byte), Ok(1)) {
+            request.push(byte[0]);
+        }
+        request
+    });
+    let anchor = RootCerts::from([Certificate::from_der(&UNTRUSTED_CERTIFICATE)]);
+    let wire = Https::build(true, Lookup::default(), anchor);
+    let (outcome, _) = send_to(&wire, &address.to_string(), Duration::from_secs(2));
+    assert_eq!(
+        outcome,
+        Err(Lost {
+            at: LostAt::Exchange,
+            step: None,
+            kind: io::ErrorKind::UnexpectedEof
+        })
+    );
+    let request = peer.join().unwrap();
+    assert!(request.ends_with(b"\r\n\r\n{}"), "{request:?}");
 }
 
 static REFUSED_LOOKUPS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -592,16 +830,30 @@ fn refused_lookup(target: &str) -> io::Result<Vec<SocketAddr>> {
 /// its port, so the lookups are the attempts the send made.
 #[test]
 fn a_refused_connect_is_tried_once() {
-    let wire = Https::resolving(refused_lookup);
-    let (outcome, _) = send_to(&wire, "refused.invalid:1", Duration::from_secs(1));
+    static CLOCK: Hand = Hand::new();
+    static READINGS: AtomicUsize = AtomicUsize::new(0);
+    fn stepping() -> Instant {
+        let reading = READINGS.fetch_add(1, Ordering::SeqCst);
+        CLOCK.set(KEPT * u32::try_from(reading).unwrap());
+        CLOCK.now()
+    }
+    let wire = || {
+        let lookup = Lookup::timed(refused_lookup, stepping);
+        Https::build(false, lookup, RootCerts::WebPki)
+    };
+    let (outcome, _) = send_to(&wire(), "refused.invalid:1", Duration::from_secs(1));
     assert_eq!(
         outcome,
         Err(Lost {
             at: LostAt::Connect,
+            step: Some(Step::Connect),
             kind: io::ErrorKind::ConnectionRefused
         })
     );
     assert_eq!(*REFUSED_LOOKUPS.lock().unwrap(), ["refused.invalid:1"]);
+    let (twice, _) = send_to(&Resend(wire()), "refused.invalid:1", Duration::from_secs(1));
+    assert!(twice.is_err(), "{twice:?}");
+    assert_eq!(REFUSED_LOOKUPS.lock().unwrap().len(), 3);
 }
 
 /// `Https::plain` resolves `localhost` with the resolver `Https::new`
@@ -613,6 +865,78 @@ fn a_named_host_resolves_through_the_system_resolver() {
     let (outcome, _) = send_to(&Https::plain(), &host, Duration::from_secs(2));
     assert_eq!(outcome.unwrap().status, 200);
     assert_eq!(server.served.requests(), 1);
+}
+
+fn loopback_at(target: &str) -> io::Result<Vec<SocketAddr>> {
+    let port = target
+        .rsplit_once(':')
+        .and_then(|(_, port)| port.parse::<u16>().ok())
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))])
+}
+
+fn kept_open() -> crate::loopback::Server {
+    serve(|_| Answer::Keep(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".to_vec()))
+}
+
+const TICK_READS: usize = 129;
+
+#[test]
+fn the_reads_of_a_tick_make_one_lookup_and_the_reads_from_the_renewing_age_one_more() {
+    static CLOCK: Hand = Hand::new();
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+    fn resolve(target: &str) -> io::Result<Vec<SocketAddr>> {
+        RAN.fetch_add(1, Ordering::SeqCst);
+        loopback_at(target)
+    }
+    let server = kept_open();
+    let host = format!("store.invalid:{}", server.address.port());
+    let lookup = Lookup::timed(resolve, || CLOCK.now());
+    let wire = Https::build(false, lookup, RootCerts::WebPki);
+    let tick = || {
+        for _ in 0..TICK_READS {
+            let (outcome, _) = send_to(&wire, &host, Duration::from_secs(1));
+            assert_eq!(outcome.unwrap().status, 200);
+        }
+    };
+    tick();
+    assert_eq!(RAN.load(Ordering::SeqCst), 1);
+    CLOCK.set(RENEW);
+    tick();
+    assert!(eventually(|| RAN.load(Ordering::SeqCst) == 2));
+    tick();
+    assert_eq!(RAN.load(Ordering::SeqCst), 2);
+    assert_eq!(server.served.requests(), 3 * TICK_READS);
+}
+
+static NAMED_LOOKUPS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn named_lookup(target: &str) -> io::Result<Vec<SocketAddr>> {
+    NAMED_LOOKUPS.lock().unwrap().push(target.to_owned());
+    loopback_at(target)
+}
+
+#[test]
+fn a_kept_answer_serves_the_host_and_port_it_was_resolved_for() {
+    let (first, second) = (kept_open(), kept_open());
+    let target = |host: &str, server: &crate::loopback::Server| {
+        format!("{host}.invalid:{}", server.address.port())
+    };
+    let targets = [
+        target("first", &first),
+        target("second", &first),
+        target("second", &second),
+    ];
+    let wire = Https::resolving(named_lookup);
+    for host in &targets {
+        for _ in 0..2 {
+            let (outcome, _) = send_to(&wire, host, Duration::from_secs(1));
+            assert_eq!(outcome.unwrap().status, 200);
+        }
+    }
+    assert_eq!(*NAMED_LOOKUPS.lock().unwrap(), targets);
+    assert_eq!(first.served.requests(), 4);
+    assert_eq!(second.served.requests(), 2);
 }
 
 fn failed_lookup(_: &str) -> io::Result<Vec<SocketAddr>> {
@@ -639,6 +963,7 @@ fn a_lookup_that_fails_or_finds_no_address_reports_connect() {
         send(Https::resolving(failed_lookup)),
         Err(Lost {
             at: LostAt::Connect,
+            step: Some(Step::Lookup),
             kind: io::ErrorKind::HostUnreachable
         })
     );
@@ -646,6 +971,7 @@ fn a_lookup_that_fails_or_finds_no_address_reports_connect() {
         send(Https::resolving(empty_lookup)),
         Err(Lost {
             at: LostAt::Connect,
+            step: Some(Step::Lookup),
             kind: io::ErrorKind::NotFound
         })
     );
@@ -653,6 +979,7 @@ fn a_lookup_that_fails_or_finds_no_address_reports_connect() {
         send(Https::resolving(dying_lookup)),
         Err(Lost {
             at: LostAt::Connect,
+            step: Some(Step::Lookup),
             kind: io::ErrorKind::Other
         })
     );
@@ -718,6 +1045,7 @@ fn a_lookup_whose_helper_cannot_start_takes_no_helper_place() {
         refused,
         Err(Lost {
             at: LostAt::Connect,
+            step: Some(Step::Lookup),
             kind: io::ErrorKind::WouldBlock
         })
     );
@@ -736,8 +1064,9 @@ fn pinning_lookup(target: &str) -> io::Result<Vec<SocketAddr>> {
 }
 
 /// Three lookups that do not return for two seconds pin three of the four
-/// helpers. The fourth helper still serves: each of twenty later sends
-/// gets its lookup's answer and reaches the connect, which is refused. A
+/// helpers. The fourth helper still serves: each of twenty later sends, to
+/// a target of its own, takes a lookup,
+/// gets its answer and reaches the connect, which is refused. A
 /// helper reads busy until its lookup has returned, a few instructions
 /// after the answer is out, so a send made within them is refused with
 /// `WouldBlock` and made again, for up to a second.
@@ -748,10 +1077,14 @@ fn a_lookup_with_all_but_one_helper_pinned_still_resolves() {
         let (pinned, _) = send_to(&wire, "pinned.invalid:80", Duration::from_millis(20));
         assert_eq!(pinned.unwrap_err().kind, io::ErrorKind::TimedOut);
     }
-    for _ in 0..20 {
+    for n in 0..20 {
         let until = Instant::now() + Duration::from_secs(1);
         let served = loop {
-            let (served, _) = send_to(&wire, "served.invalid:80", Duration::from_secs(1));
+            let (served, _) = send_to(
+                &wire,
+                &format!("served-{n}.invalid:80"),
+                Duration::from_secs(1),
+            );
             let refused = served
                 .as_ref()
                 .is_err_and(|lost| lost.kind == io::ErrorKind::WouldBlock);
@@ -764,6 +1097,7 @@ fn a_lookup_with_all_but_one_helper_pinned_still_resolves() {
             served,
             Err(Lost {
                 at: LostAt::Connect,
+                step: Some(Step::Connect),
                 kind: io::ErrorKind::ConnectionRefused
             })
         );
@@ -825,6 +1159,7 @@ fn a_connect_with_no_time_left_opens_no_connection() {
         lost(error),
         Lost {
             at: LostAt::Connect,
+            step: Some(Step::Connect),
             kind: io::ErrorKind::TimedOut
         }
     );
@@ -839,13 +1174,24 @@ fn only_an_unsent_error_reports_connect() {
         lost(ureq::Error::Io(Error::from(ErrorKind::ConnectionRefused))),
         Lost {
             at: LostAt::Exchange,
+            step: None,
             kind: ErrorKind::ConnectionRefused
+        }
+    );
+    let alert = rustls::Error::AlertReceived(rustls::AlertDescription::BadRecordMac);
+    assert_eq!(
+        lost(ureq::Error::Io(Error::new(ErrorKind::InvalidData, alert))),
+        Lost {
+            at: LostAt::Exchange,
+            step: None,
+            kind: ErrorKind::InvalidData
         }
     );
     assert_eq!(
         lost(ureq::Error::Timeout(ureq::Timeout::Global)),
         Lost {
             at: LostAt::Exchange,
+            step: None,
             kind: ErrorKind::TimedOut
         }
     );
@@ -853,6 +1199,7 @@ fn only_an_unsent_error_reports_connect() {
         lost(ureq::Error::HostNotFound),
         Lost {
             at: LostAt::Connect,
+            step: Some(Step::Lookup),
             kind: ErrorKind::NotFound
         }
     );
@@ -868,6 +1215,7 @@ fn only_an_unsent_error_reports_connect() {
             lost(error),
             Lost {
                 at: LostAt::Connect,
+                step: None,
                 kind: ErrorKind::Other
             },
             "{text}"
@@ -885,9 +1233,279 @@ fn only_an_unsent_error_reports_connect() {
             lost(error),
             Lost {
                 at: LostAt::Exchange,
+                step: None,
                 kind: ErrorKind::Other
             },
             "{text}"
         );
+    }
+}
+
+/// The send at 10 seconds takes the kept address, whose listener has
+/// closed, and reports `ConnectionRefused` at the connect step. A later
+/// send succeeds after the address refresh.
+#[test]
+fn an_address_change_whose_earlier_address_refuses_loses_one_tick() {
+    static CLOCK: Hand = Hand::new();
+    static ADDRESSES: Mutex<Vec<SocketAddr>> = Mutex::new(Vec::new());
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+    fn resolve(_: &str) -> io::Result<Vec<SocketAddr>> {
+        let nth = RAN.fetch_add(1, Ordering::SeqCst).min(1);
+        Ok(vec![ADDRESSES.lock().unwrap()[nth]])
+    }
+    let earlier = TcpListener::bind("127.0.0.2:0").unwrap();
+    let later = serve(|_| Answer::Reply(reply("200 OK", b"later")));
+    *ADDRESSES.lock().unwrap() = vec![earlier.local_addr().unwrap(), later.address];
+    let once = thread::spawn(move || {
+        let mut stream = accept_one(&earlier).unwrap();
+        let (mut request, mut byte) = (Vec::new(), [0]);
+        while !request.ends_with(b"\r\n\r\n{}") && matches!(stream.read(&mut byte), Ok(1)) {
+            request.push(byte[0]);
+        }
+        stream.write_all(&reply("200 OK", b"earlier")).unwrap();
+    });
+    let lookup = Lookup::timed(resolve, || CLOCK.now());
+    let wire = Https::build(false, lookup, RootCerts::WebPki);
+    let send = || send_to(&wire, "moved.invalid:80", Duration::from_secs(1)).0;
+    assert_eq!(send().unwrap().body, b"earlier");
+    once.join().unwrap();
+    CLOCK.set(Duration::from_secs(10));
+    assert_eq!(
+        send(),
+        Err(Lost {
+            at: LostAt::Connect,
+            step: Some(Step::Connect),
+            kind: io::ErrorKind::ConnectionRefused
+        })
+    );
+    assert!(eventually(|| send().is_ok()));
+    CLOCK.set(Duration::from_secs(20));
+    assert_eq!(send().unwrap().body, b"later");
+    assert_eq!(later.served.connections(), later.served.requests());
+}
+
+/// `UNTRUSTED_CERTIFICATE` matches `127.0.0.1`. The second send to
+/// `named.invalid` reuses the kept address. Certificate verification
+/// fails because the certificate does not match `named.invalid`.
+#[test]
+fn a_send_to_a_kept_address_verifies_the_certificate_for_the_requests_host() {
+    static ADDRESS: OnceLock<SocketAddr> = OnceLock::new();
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+    fn resolve(_: &str) -> io::Result<Vec<SocketAddr>> {
+        RAN.fetch_add(1, Ordering::SeqCst);
+        Ok(vec![*ADDRESS.get().unwrap()])
+    }
+    let (address, served) = untrusted_tls(3);
+    ADDRESS.set(address).unwrap();
+    let anchor = RootCerts::from([Certificate::from_der(&UNTRUSTED_CERTIFICATE)]);
+    let wire = Https::build(true, Lookup::new(resolve), anchor);
+    let send = |host: &str| send_to(&wire, host, Duration::from_secs(2)).0;
+    assert_eq!(send(&address.to_string()).unwrap().status, 200);
+    let named = format!("named.invalid:{}", address.port());
+    for _ in 0..2 {
+        assert_eq!(
+            send(&named),
+            Err(Lost {
+                at: LostAt::Connect,
+                step: Some(Step::NotValidForName),
+                kind: io::ErrorKind::InvalidData
+            })
+        );
+    }
+    assert_eq!(RAN.load(Ordering::SeqCst), 1);
+    let served = served.join().unwrap();
+    assert_eq!(served[0], (None, None));
+    for (name, ended) in &served[1..] {
+        assert_eq!(name.as_deref(), Some("named.invalid"));
+        assert!(ended.is_some(), "{ended:?}");
+    }
+}
+
+type Script = dyn Fn(usize) -> Vec<Vec<u8>> + Send + Sync;
+
+fn kept_tls(
+    gap: Duration,
+    script: impl Fn(usize) -> Vec<Vec<u8>> + Send + Sync + 'static,
+) -> KeptTls {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let counts = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+    let (config, script, served) = (untrusted_config(), Arc::new(script), Arc::clone(&counts));
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            served[0].fetch_add(1, Ordering::SeqCst);
+            let (config, script, served) = (config.clone(), script.clone(), served.clone());
+            thread::spawn(move || keep_tls(stream, config, gap, &*script, &served[1]));
+        }
+    });
+    KeptTls { address, counts }
+}
+
+fn keep_tls(
+    mut stream: TcpStream,
+    config: Arc<rustls::ServerConfig>,
+    gap: Duration,
+    script: &Script,
+    requests: &AtomicUsize,
+) {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut session = rustls::ServerConnection::new(config).unwrap();
+    loop {
+        let (mut request, mut byte) = (Vec::new(), [0]);
+        while !request.ends_with(b"\r\n\r\n{}") {
+            let mut tls = rustls::Stream::new(&mut session, &mut stream);
+            if !matches!(tls.read(&mut byte), Ok(1)) {
+                return;
+            }
+            request.push(byte[0]);
+        }
+        let mut records = Vec::new();
+        for (nth, message) in script(requests.fetch_add(1, Ordering::SeqCst))
+            .iter()
+            .enumerate()
+        {
+            if nth > 0 && !gap.is_zero() {
+                if stream.write_all(&records).is_err() {
+                    return;
+                }
+                records.clear();
+                thread::sleep(gap);
+            }
+            session.writer().write_all(message).unwrap();
+            while session.wants_write() {
+                session.write_tls(&mut records).unwrap();
+            }
+        }
+        if stream.write_all(&records).is_err() {
+            return;
+        }
+    }
+}
+
+struct KeptTls {
+    address: SocketAddr,
+    counts: Arc<[AtomicUsize; 2]>,
+}
+
+impl KeptTls {
+    fn send(&self, wire: &Https) -> Vec<u8> {
+        self.try_send(wire).unwrap().body
+    }
+
+    fn try_send(&self, wire: &Https) -> Result<Reply, Lost> {
+        let host = self.address.to_string();
+        let request = Request {
+            host: &host,
+            headers: &[],
+            body: b"{}",
+            body_cap: 16 * 1024,
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        wire.send(&request, deadline)
+    }
+
+    fn counts(&self) -> (usize, usize) {
+        let [connections, requests] = &*self.counts;
+        (
+            connections.load(Ordering::SeqCst),
+            requests.load(Ordering::SeqCst),
+        )
+    }
+}
+
+#[test]
+fn a_reply_written_behind_another_over_tls_is_never_the_next_sends_reply() {
+    let framed = |body: &[u8]| {
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+        [head.as_bytes(), body].concat()
+    };
+    let trusting = || {
+        let anchor = RootCerts::from([Certificate::from_der(&UNTRUSTED_CERTIFICATE)]);
+        Https::build(true, Lookup::default(), anchor)
+    };
+    let clean = kept_tls(Duration::ZERO, move |_| vec![framed(b"{}")]);
+    let wire = trusting();
+    for _ in 0..2 {
+        assert_eq!(clean.send(&wire), b"{}");
+    }
+    assert_eq!(clean.counts(), (1, 2));
+    for length in (2048..=2048 + 4096).step_by(128) {
+        let server = kept_tls(Duration::ZERO, move |nth| match nth {
+            0 => vec![framed(&vec![b'x'; length]), framed(&[b'u'; 3000])],
+            _ => vec![framed(b"{\"own\":2}")],
+        });
+        let wire = trusting();
+        assert_eq!(server.send(&wire), vec![b'x'; length], "{length}");
+        let second = String::from_utf8(server.send(&wire)).unwrap();
+        assert_eq!(second, "{\"own\":2}", "{length}");
+        assert_eq!(server.counts(), (2, 2), "{length}");
+    }
+}
+
+const INTERIMS: [&str; 3] = [
+    "HTTP/1.1 100 Continue\r\n\r\n",
+    "HTTP/1.1 103 Early Hints\r\nLink: </a>; rel=preload\r\n\r\n",
+    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: h2c\r\nConnection: Upgrade\r\n\r\n",
+];
+
+fn behind_an_interim(interim: &'static str, nth: usize) -> Vec<Vec<u8>> {
+    let body = if nth == 0 {
+        "{\"own\":1}"
+    } else {
+        "{\"own\":2}"
+    };
+    let own = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    match nth {
+        0 => vec![interim.as_bytes().to_vec(), own.into_bytes()],
+        _ => vec![own.into_bytes()],
+    }
+}
+
+fn reads_its_own(interim: &str, sends: [Result<Reply, Lost>; 2], connections: usize) {
+    let [first, second] = sends;
+    let own = |body: &[u8]| Reply {
+        status: 200,
+        body: body.to_vec(),
+    };
+    let switched = Reply {
+        status: 101,
+        body: Vec::new(),
+    };
+    match &first {
+        Ok(reply) if *reply == own(b"{\"own\":1}") => {}
+        Ok(reply) if interim.starts_with("HTTP/1.1 101") => {
+            assert_eq!((reply, connections), (&switched, 2), "{interim}");
+        }
+        Ok(reply) => panic!("{interim}: the first send read {reply:?}"),
+        Err(lost) => assert_eq!((lost.at, connections), (LostAt::Exchange, 2), "{interim}"),
+    }
+    assert_eq!(second, Ok(own(b"{\"own\":2}")), "{interim}");
+}
+
+#[test]
+fn a_status_below_200_ahead_of_a_reply_leaves_each_send_its_own_reply() {
+    const GAP: Duration = Duration::from_millis(50);
+    for interim in INTERIMS {
+        let count = AtomicUsize::new(0);
+        let server = serve(move |_| {
+            let nth = count.fetch_add(1, Ordering::SeqCst);
+            Answer::Apart(behind_an_interim(interim, nth), GAP)
+        });
+        let wire = Https::plain();
+        let send = || send_to(&wire, &server.host(), Duration::from_secs(1)).0;
+        let sends = [send(), send()];
+        reads_its_own(interim, sends, server.served.connections());
+
+        let server = kept_tls(GAP, move |nth| behind_an_interim(interim, nth));
+        let anchor = RootCerts::from([Certificate::from_der(&UNTRUSTED_CERTIFICATE)]);
+        let wire = Https::build(true, Lookup::default(), anchor);
+        let sends = [server.try_send(&wire), server.try_send(&wire)];
+        reads_its_own(interim, sends, server.counts().0);
     }
 }
