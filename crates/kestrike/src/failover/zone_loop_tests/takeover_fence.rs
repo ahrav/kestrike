@@ -2272,7 +2272,7 @@ fn a_kept_listing_that_shows_an_instance_inside_the_leading_run_keeps_the_run_s_
         (EventKind::Gone, third.get(), true),
     ];
     plant_front(&mut cell, &front, &[]);
-    plant_volume(&cell, 1, |held| drop(held.events.pop()));
+    plant_volume(&cell, 1, |held| held.events.truncate(MAX_EVENTS - 1));
     cell.drops = false;
     cell.lose(owner.get());
     let detached = |cell: &Cell| detach_calls(cell, owner) > 0 && !listed(cell, owner);
