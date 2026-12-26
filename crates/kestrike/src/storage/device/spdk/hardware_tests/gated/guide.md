@@ -5,6 +5,11 @@ of the network-disk kind (`ebs` in the code), or the gate file of an exercise th
 text, which a gated case prints with each exit of 2, states the cell's own variables and records; this guide
 states what the gated module adds. `prepare` prints its own inputs between its reason and that text.
 
+Each exit of 2 that a gated case words, in this module or through the cell's commands, writes its reason as
+the first line of the error stream, `cell: ` and the reason, ahead of the usage text, and ends the stream
+with one line more, `cell: refused with 2: ` and the reason's first line. A reader of the stream's last line
+meets the reason there.
+
 ## What the cell must supply
 
 A cell starts the gated cases `wipe`, `prepare`, `start` and `check` with `env`, one `NAME=VALUE` word for each input,

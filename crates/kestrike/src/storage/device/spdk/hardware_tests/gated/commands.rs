@@ -49,7 +49,7 @@ const BYTES: &str = "BYTES";
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::gated::commands::owner";
 
 pub(super) fn usage(why: &str) -> i32 {
-    told(format_args!("{why}\n{USAGE}"));
+    told(format_args!("{}", commands::closed(why, USAGE)));
     2
 }
 

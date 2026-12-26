@@ -125,8 +125,13 @@ pub(crate) fn put(dir: &Path, name: &str, bytes: &[u8], form: Put) -> std::io::R
     }
 }
 
+pub(crate) fn closed(why: &str, usage: &str) -> String {
+    let reason = why.lines().next().unwrap_or_default();
+    format!("{why}\n{usage}\ncell: refused with 2: {reason}")
+}
+
 fn usage(why: &str) -> i32 {
-    told(format_args!("{why}\n{USAGE}"));
+    told(format_args!("{}", closed(why, USAGE)));
     2
 }
 

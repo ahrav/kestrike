@@ -6259,6 +6259,30 @@ fn stop_over_a_record_name_the_other_commands_refuse_ends_the_unit_releases_and_
 }
 
 #[test]
+fn a_refusal_s_text_ends_with_the_first_line_of_its_reason() {
+    use super::commands::closed;
+    use super::exercise::USAGE;
+    let rows = [
+        ("KESTRIKE_CELL_STATE", "KESTRIKE_CELL_STATE"),
+        (
+            "KESTRIKE_CELL_KEYS: its rule\nand a second line",
+            "KESTRIKE_CELL_KEYS: its rule",
+        ),
+        ("", ""),
+    ];
+    for (why, reason) in rows {
+        let text = closed(why, USAGE);
+        let last = format!("cell: refused with 2: {reason}");
+        assert_eq!(text, format!("{why}\n{USAGE}\n{last}"), "{why:?}");
+        assert_eq!(text.lines().last(), Some(last.as_str()), "{why:?}");
+        assert_eq!(text.lines().next(), Some(reason), "{why:?}");
+    }
+    let source = include_str!("commands.rs");
+    let sent = "fn usage(why: &str) -> i32 {\n    told(format_args!(\"{}\", closed(why, USAGE)));\n    2\n}\n";
+    assert_eq!(source.matches(sent).count(), 1);
+}
+
+#[test]
 fn one_start_of_a_state_directory_holds_its_start_lock() {
     use std::os::unix::fs::MetadataExt;
     let _quiet = super::binding::spawn_quiet();
@@ -8851,7 +8875,8 @@ fn a_start_refused_for_its_reserve_frees_the_lifecycle_lock_ahead_of_a_stalled_d
     let reason = format!(
         "the state directory: QuotaExceeded; start reserves {START_RESERVE} of the scan's {SCAN_ENTRIES} entries"
     );
-    assert_eq!(text, format!("cell: {reason}\n{USAGE}\n"));
+    let closing = format!("cell: refused with 2: {reason}");
+    assert_eq!(text, format!("cell: {reason}\n{USAGE}\n{closing}\n"));
     let exit = std::fs::read_to_string(root.join("ended"));
     assert_eq!(exit.as_deref().ok(), Some("2"), "the child's end: {ended}");
     assert!(ended.success(), "{ended}");
@@ -8985,10 +9010,16 @@ fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
                 let text = std::fs::read_to_string(&written).unwrap();
                 let usage = super::exercise::USAGE;
                 assert!(text.starts_with("cell: "), "{case}: {text}");
-                assert!(text.ends_with(&format!("\n{usage}\n")), "{case}: {text}");
+                let reason = text
+                    .lines()
+                    .next()
+                    .and_then(|line| line.strip_prefix("cell: "));
+                let closing = format!("cell: refused with 2: {}", reason.unwrap_or_default());
+                let ending = format!("\n{usage}\n{closing}\n");
+                assert!(text.ends_with(&ending), "{case}: {text}");
                 assert_eq!(
                     text.lines().count(),
-                    usage.lines().count() + 1,
+                    usage.lines().count() + 2,
                     "{case}: {text}"
                 );
             }
@@ -17745,7 +17776,9 @@ fn a_start_refused_under_the_lifecycle_lock_frees_it_ahead_of_a_stalled_diagnost
     let rows = [
         (
             "unit",
-            format!("cell: the unit {active} is still active\n{USAGE}\n"),
+            format!(
+                "cell: the unit {active} is still active\n{USAGE}\ncell: refused with 2: the unit {active} is still active\n"
+            ),
             "2",
         ),
         (
