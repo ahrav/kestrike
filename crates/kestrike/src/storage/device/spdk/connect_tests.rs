@@ -934,7 +934,7 @@ fn an_attach_refusal_that_keeps_its_controller_parks_the_connect() {
     );
 }
 
-/// The three signals a parking thread blocks on itself ahead of its notice.
+/// The three signals a parked thread holds blocked.
 const WRITE_SIGNALS: [libc::c_int; 3] = [libc::SIGXFSZ, libc::SIGPIPE, libc::SIGTTOU];
 
 /// Which of [`WRITE_SIGNALS`] the thread `task` of this process blocks, as the kernel records it: the `SigBlk`
@@ -947,15 +947,17 @@ fn blocked(task: &std::ffi::OsStr) -> [bool; 3] {
     WRITE_SIGNALS.map(|signal| set & (1 << (signal - 1)) != 0)
 }
 
-/// A parking thread blocks `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` on itself ahead of its notice. A thread that opens
-/// the three on itself parks through [`hold`], whose hook answers on that thread behind the notice's attempt, and
-/// the supervising thread then reads the parked thread's mask from the kernel's record of it: the three are
-/// blocked. A park that blocks `SIGXFSZ` and `SIGPIPE` alone reads `SIGTTOU` open there: its notice, written from
-/// the background of a terminal that has `TOSTOP` set, would stop the process with the custody held.
+/// A parked thread holds `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` blocked. A thread that opens the three on itself parks
+/// through [`hold`], whose hook answers on that thread behind the notice's attempt, and the supervising thread
+/// then reads the parked thread's mask from the kernel's record of it: the three are blocked. The read comes
+/// behind the notice, so the case shows the mask the park leaves; that the block stands ahead of the notice rests
+/// on the one mask call of [`hold`], which stands ahead of its write. A park that blocks `SIGXFSZ` and `SIGPIPE`
+/// alone reads `SIGTTOU` open there: its notice, written from the background of a terminal that has `TOSTOP` set,
+/// would stop the process with the custody held.
 #[test]
-fn a_parking_thread_blocks_the_three_write_signals_ahead_of_its_notice() {
+fn a_parked_thread_holds_the_three_write_signals_blocked() {
     in_child(
-        "a_parking_thread_blocks_the_three_write_signals_ahead_of_its_notice",
+        "a_parked_thread_holds_the_three_write_signals_blocked",
         || {
             const WHY: &str = "a case parked its thread";
             let (parking, parked) = std::sync::mpsc::channel();
