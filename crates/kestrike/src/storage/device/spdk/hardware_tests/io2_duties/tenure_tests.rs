@@ -3,10 +3,11 @@
 
 use std::cell::Cell;
 use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::LocalKey;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use super::super::cell::cap::Capped;
 use super::super::cell::owner::{CellRig, Cut, MARKED, Refused, Shape};
@@ -498,7 +499,9 @@ fn the_open_s_bound_counts_from_behind_the_seed_and_holds_at_each_reading() {
 /// claim behind it does not use. A directory that comes to the name behind that look refuses the tenure at its claim of
 /// the name and keeps the record that it holds.
 ///
-/// A marker that names no directory is no refusal: the tenure removes it and serves.
+/// A marker that names no directory is no refusal: the tenure removes it and serves. One that names the standing store,
+/// by its inode number and its birth in nanoseconds, refuses the tenure in the cell's word for a marked store, and the
+/// store and the marker stay as they were.
 #[test]
 fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
     let setup = owner_setup();
@@ -679,6 +682,13 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
     assert!(!stood.is_empty(), "the store's open leaves a log");
     refused(doubled(), &arena, |_| {}, &look);
     assert_eq!(bytes(), stood, "a refused tenure wrote to the store");
+    let root = std::fs::metadata(&store).unwrap();
+    let born = root.created().unwrap().duration_since(UNIX_EPOCH).unwrap();
+    let names = format!("{} {}\n", root.ino(), born.as_nanos());
+    std::fs::write(&marker, &names).unwrap();
+    refused(doubled(), &arena, |_| {}, MARKED);
+    assert_eq!(bytes(), stood, "a refused tenure wrote to the store");
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), names);
 
     let setup = owner_setup();
     let marker = setup.state.join(format!("{STORE_DIR}.retiring"));
