@@ -1503,10 +1503,6 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             "lab-test",
             "lab-doc",
             "lab-owner",
-            "lab-line",
-            "lab-refused-flags",
-            "lab-refused-encoded",
-            "lab-refused-empty",
         ]
     );
     let recorded = |name| {
@@ -1567,13 +1563,30 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
         ]
     );
     assert!(lane.contains("\n  listings --cfg ordinary\n  unheld_case\n  suite_hold\n"));
-    assert!(bounded(&compiled(r"deadline \d+s "), lane).is_empty());
+    // The lane's function sets a deadline in seconds for the four probes of the lane case of the lab guard and
+    // for no other command.
+    let probes: Vec<_> = compiled(&format!(r"\n  step ({NONSPACE}+) deadline (\d+)s "))
+        .captures_iter(lane)
+        .map(|row| (row[1].to_owned(), int(&row[2])))
+        .collect();
+    assert_eq!(
+        probes
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        LANE_CASE_PROBES
+    );
+    assert_eq!(
+        bounded(&compiled(r"deadline \d+s "), lane).len(),
+        probes.len(),
+        "workspace second deadlines belong to the lane case's four probes"
+    );
     assert_eq!(
         bounded(&compiled(r"deadline \d+m "), lane).len(),
         named.len() + 2,
         "workspace minute deadlines belong to a named step, the listing template or the census tool's build"
     );
-    let mut seconds = Vec::new();
+    let mut seconds: Vec<_> = probes.iter().map(|(_, seconds)| *seconds).collect();
     for name in ["unheld_case", "suite_hold"] {
         let helper = function(&script, name);
         let found = bounded(&compiled(r"deadline (\d+)s "), helper);
@@ -1735,6 +1748,40 @@ fn the_suite_s_watchdog_holds_the_multiple_it_reaches_and_the_owner_binary_s_lab
         let limit = times(minutes, 60);
         assert!(
             times(took, hundredths) <= times(limit, 100) && limit <= times(took, 3),
+            "{name} has {limit} s for a run of {took} s"
+        );
+    }
+}
+
+/// The four probes of the lane case of the lab guard, in the lane's order: the start of the owner binary and
+/// the three builds the guard refuses.
+const LANE_CASE_PROBES: [&str; 4] = [
+    "lab-line",
+    "lab-refused-flags",
+    "lab-refused-encoded",
+    "lab-refused-empty",
+];
+
+/// Each probe of the lane case of the lab guard has a deadline in seconds that holds five times the run the
+/// lane's comment records for it, or more. The comment records one run of a whole second or more for each
+/// probe, in one sentence, so a probe whose recorded run grows meets this case ahead of its deadline.
+#[test]
+fn each_probe_of_the_lane_case_has_five_times_its_recorded_run_or_more() {
+    let script = read(LANE_SCRIPT);
+    let lane = function(&script, "workspace");
+    let comment = lane.replace("\n  # ", " ");
+    let pattern = r"`lab-line` took (\d+) s, `lab-refused-flags` (\d+) s, `lab-refused-encoded` (\d+) s and `lab-refused-empty` (\d+) s";
+    assert_eq!(
+        compiled(pattern).find_iter(&comment).count(),
+        1,
+        "the lane's comment holds one record of the four probes' runs"
+    );
+    let record = matched(pattern, &comment);
+    for (index, name) in LANE_CASE_PROBES.into_iter().enumerate() {
+        let took = int(&record[index + 1]);
+        let limit = int(&matched(&format!(r"\n  step {name} deadline (\d+)s "), lane)[1]);
+        assert!(
+            took >= 1 && limit >= times(took, 5),
             "{name} has {limit} s for a run of {took} s"
         );
     }
@@ -1946,13 +1993,13 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "  lab_encoded=${lab_flags// /$'\\037'}\n",
         "  set -o noclobber\n",
         "  rm -f -- \"$EVIDENCE/lab-line.txt\" 2> /dev/null || true\n",
-        "  step lab-line deadline Nm bash scripts/tool.sh lane-probe pair 2 '' \"$lab_line\" env \"$RUNNER=env -i nice -n 0\" \"${lab[@]}\" run --quiet --locked -p kestrike-aws --bin kestrike-owner\n",
+        "  step lab-line deadline 15s bash scripts/tool.sh lane-probe pair 2 '' \"$lab_line\" env \"$RUNNER=env -i nice -n 0\" \"${lab[@]}\" run --quiet --locked -p kestrike-aws --bin kestrike-owner\n",
         "  rm -f -- \"$EVIDENCE/lab-refused-flags.txt\" 2> /dev/null || true\n",
-        "  step lab-refused-flags deadline Nm bash scripts/tool.sh lane-probe 101 error \"error: $lab_guard\" env -u \"${lab_marker%%=*}\" -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\" build --locked -p kestrike-aws\n",
+        "  step lab-refused-flags deadline 15s bash scripts/tool.sh lane-probe 101 error \"error: $lab_guard\" env -u \"${lab_marker%%=*}\" -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\" build --locked -p kestrike-aws\n",
         "  rm -f -- \"$EVIDENCE/lab-refused-encoded.txt\" 2> /dev/null || true\n",
-        "  step lab-refused-encoded deadline Nm bash scripts/tool.sh lane-probe 101 error \"error: $lab_guard\" env -u \"${lab_marker%%=*}\" -u RUSTFLAGS CARGO_ENCODED_RUSTFLAGS=\"$lab_encoded\" \"${lab_cargo[@]}\" build --locked -p kestrike-aws\n",
+        "  step lab-refused-encoded deadline 15s bash scripts/tool.sh lane-probe 101 error \"error: $lab_guard\" env -u \"${lab_marker%%=*}\" -u RUSTFLAGS CARGO_ENCODED_RUSTFLAGS=\"$lab_encoded\" \"${lab_cargo[@]}\" build --locked -p kestrike-aws\n",
         "  rm -f -- \"$EVIDENCE/lab-refused-empty.txt\" 2> /dev/null || true\n",
-        "  step lab-refused-empty deadline Nm bash scripts/tool.sh lane-probe 101 error \"error[E0080]: evaluation panicked: $lab_guard\" env -u CARGO_ENCODED_RUSTFLAGS \"${lab_marker%%=*}=\" RUSTFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\" build --locked -p kestrike-aws\n",
+        "  step lab-refused-empty deadline 15s bash scripts/tool.sh lane-probe 101 error \"error[E0080]: evaluation panicked: $lab_guard\" env -u CARGO_ENCODED_RUSTFLAGS \"${lab_marker%%=*}=\" RUSTFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\" build --locked -p kestrike-aws\n",
         "  set +o noclobber\n",
         "  unheld_kept",
     );

@@ -1702,7 +1702,7 @@ fn the_lane_starts_the_owner_binary_that_cargo_built_and_no_file_left_at_the_hos
     };
     let script = lane_script();
     let start = first(
-        r#"\n  (step lab-line deadline 1m bash scripts/tool\.sh lane-probe pair 2 '' "\$lab_line" env "\$RUNNER=env -i nice -n 0" "\$\{lab\[@\]\}" run [^\n]+)\n"#,
+        r#"\n  (step lab-line deadline 15s bash scripts/tool\.sh lane-probe pair 2 '' "\$lab_line" env "\$RUNNER=env -i nice -n 0" "\$\{lab\[@\]\}" run [^\n]+)\n"#,
         body(&script, "workspace"),
     )[1]
     .to_owned();

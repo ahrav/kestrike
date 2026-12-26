@@ -1664,7 +1664,7 @@ fn the_lane_case_s_probes_pass_the_lab_line_and_the_guard_s_refusals_and_fail_ev
         "lab-refused-empty",
     ];
     let took = |line: &str, name: &str| {
-        line.starts_with(&format!("{name} took ")) && line.ends_with(" s of its 1m deadline")
+        line.starts_with(&format!("{name} took ")) && line.ends_with(" s of its 15s deadline")
     };
     let (ran, lane, _) = probes(RUNS, "", OWNER, BUILD, "");
     assert_eq!(ran.code, Some(0), "{}{}", ran.stdout, ran.stderr);
