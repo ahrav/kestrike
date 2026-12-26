@@ -857,7 +857,10 @@ from the tables it is given, and `family_cases` appends the prefix roots' cases.
 check names lies inside the run's recipe; a check on another turn is a `Refusal`. `cases` of
 `crates/kestrike-tools/src/quint_check/tenure/cases.rs` builds the tenure family's cases from the checked
 runs, the runs' model edits and the model mutants it is given, and places the arm root's, the reclaim and
-the handoff cases among them. A row or an action that a case reads by name and its table or recipe lacks
+the handoff cases among them. `family_cases` of that file places the cases that `ready_cases` of
+`crates/kestrike-tools/src/quint_check/tenure/reclaim_cases.rs` builds from the recipes and model edits of
+`crates/kestrike-tools/src/quint_check/tenure/ready.rs` behind the last reclaim case and returns a `Refusal`
+where the listing lacks that case. A row or an action that a case reads by name and its table or recipe lacks
 is a `Refusal` that names the case. In both files a `Refusal` discards all cases accumulated by the
 builder. Where a root's prefix length plus its turns overflows `usize`, `handoff_cases` of
 `crates/kestrike-tools/src/quint_check/tenure/handoff.rs` returns a `Refusal` naming the case; a sum of
