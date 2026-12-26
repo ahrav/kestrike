@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 12 |
+| Revision | 13 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
 | Entry conditions | A zone event in which new attaches or replacements would add risk, or its end. |
 | Global abort | The directory file holds other edits than the flag and the version. |
-| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}`; `{evidence_store}` to write this run's claim when it relies on an inherited hold, with a search by `zone` and directory `version` to read that claim back under the lock and to read other runs' Evidence ahead of a clear (step 1); `{state_dir}`; `{store_read_role}` for step 2's record reads; `{report_viewer}` for step 2's read of an owner's last host report (the tool is `TBD - BLOCKS EXECUTION`). |
+| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}`; `{evidence_store}` to write this run's claim when it relies on an inherited hold, with a search by `zone` and directory `version` to read that claim back under the lock and to read other runs' Evidence ahead of a clear (step 1); `{state_dir}`; `{store_read_role}` for step 2's record reads; `{report_viewer}` for step 2's read of an owner's last host report (the tool is `TBD - BLOCKS EXECUTION`); the hand-over of step 1's `check` line to the controller of an installed wave (`TBD - BLOCKS EXECUTION`). |
 | Decision authority | `{oncall}` and `{approver}` |
 | Highest effect and overlays | REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED |
 | Execution ownership | `{oncall}` executes; `{approver}` observes. |
@@ -47,27 +47,32 @@ The deploy gate reads the hold of the directory its tick admitted. While it is s
 handoff or host move and sends no copy of a request it admitted. `holds.operator` in `status.json`, beside a
 `directory_version` that is not null, shows the flag, and `gate` shows what a deploy phase read. `gate` reads null
 while the loop holds no deploy phase, and the reconciler service of this tree opens none: a null `gate` shows
-neither a hold that failed nor a clear. With a phase open, `gate` is the outcome of the last deploy phase, so the
-first document that shows the flag set can still carry the pair of the phase before it. A later one reads `Held`
+neither a hold that failed nor a clear. With a phase open, `gate` is the loop's cached outcome: that of the
+last deploy phase that ran, the hold or the latched halt that a survey which was not whole puts in its place, or
+`Held` with `Rebuilding` while the open phase has run none. So a document that shows the flag set can still
+carry an earlier pair, for as long as no deploy phase runs, and so can a document behind a clear. A document
+behind a deploy phase that read the hold reads `Held`
 with `OperatorHold`, the label `operator-hold` of [RB-wave](RB-wave.md) step 4, unless a halt, the rebuild wait,
 a tick refused whole at the bound of the kept owners (`Inventory`) or an earlier hold (warm-up, store, listings)
-stands in front, and the first document behind a clear can still read `Held` with `OperatorHold`. The hold
-changes no decision of a `Rollback`: one
+stands in front. The decision
+of a `Rollback` reads no hold: one
 that the gate installs under the hold restarts nothing until a tick reads the hold clear, so a rollback's restarts
 wait for the clear, which follows step 1's rules: a hold whose reason is unresolved, or on which another run relies,
 stays set. A hold set
 while the gate holds an unreleased action withholds each copy that the gate has yet to send. Such an action that
-stays unverified, and that the gate has not read resumed in place, halts the gate once a tick grades it past the
-gate's progress bound from its admission; an action of which no copy left is one, and [RB-wave](RB-wave.md) step 4
+stays unverified, and that the gate has not read resumed in place, halts the gate once a tick reads its age past
+the gate's progress bound from its admission, which a tick refused whole does not read; an action of which no copy left is one, and [RB-wave](RB-wave.md) step 4
 states which proof can end it while its owner's host runs. A first attempt that the gate read resumed in place
 stands outside that bound: it waits for its one retry, which the gate judges anew once a tick reads the hold
 clear. A hold is best set while the gate holds no unreleased action. A clear
 ends no latched halt and renews no authorization. An installed wave or rollback goes on with no further command
 where the authorization the gate holds still stands and no other check of the gate holds it; where that
-authorization lapsed under the hold (its `until_us` passed, or a successor gate took the wave), the gate reads
-`Held` with `Authorization` until a `Start` or a `Rollback` of that release installs a new one
+authorization lapsed under the hold (its `until_us` passed, or a successor gate took the wave), the wave admits
+no further restart until a `Start` or a `Rollback` of that release installs a new one, and a tick that reaches
+that check reads `Held` with `Authorization`
 ([RB-wave](RB-wave.md) step 4). A set and a clear each raise the `directory_version` that the reads of an
-installed wave or rollback are bound to: [RB-rollback](RB-rollback.md) step 2 states the one edit across which
+installed wave or rollback, of a `Start` or a `Rollback` with no decision read and of a host's standing move
+are bound to: [RB-rollback](RB-rollback.md) step 2 states the one edit across which
 such a read carries on. The hold
 takes back
 no copy that left before it: a shard that such a handoff leaves with an owner and no standby waits for its
@@ -80,10 +85,15 @@ entry, and a row that leaves `Recorded` shows no clear.
 
 - **Effect:** REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
 - **Precondition:** `{approver}` agrees, with `gate` in the zone's document read ahead of a set and ahead of a
-  clear, for what each does to the gate (What the code does). Where a wave or a rollback is installed, or a
-  host's move outside the gate stands, its controller takes this edit's `check` line by
-  [RB-rollback](RB-rollback.md) step 2's rule ahead of the rename: without it the edit ends the reads bound to
-  the `directory_version`.
+  clear, for what each does to the gate (What the code does). A null `gate` shows that the loop holds no deploy
+  phase: no wave, no queued command and no move stands, and the edit goes on. Any other pair shows a state and
+  a reason of the loop's cached outcome alone, and neither an unreleased action nor a copy on its way: ask the
+  wave's owner. Where a wave or a rollback is installed, a `Start` or a `Rollback` that was sent has no
+  decision read, or a host's move outside the gate stands, its controller takes, behind this edit's rename and
+  ahead of the lock's release, the `check` line and the document that [RB-rollback](RB-rollback.md) step 2's
+  rule asks: without them the edit ends the reads bound to the `directory_version`. The hand-over of that line
+  to the controller: `TBD - BLOCKS EXECUTION`; until it exists a set that cannot wait goes on and ends those
+  reads, and a clear waits for the owner's word.
 - **Target proof:** the directory file's `zone` is `{zone_name}`'s number, and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks.
 - **Action:** under the directory lock that the edit holds, and ahead of the write, read `zone_hold` in the
@@ -310,7 +320,8 @@ entry, and a row that leaves `Recorded` shows no clear.
   - `OwnerUnknown` rows hold a standby need whose owner does not read live.
 - **Expected invariant:** no new attach starts. A shard with a standby need has an owner the loop's evidence does
   not show lost, with one exception: a row in phase `Recorded` whose host is the standby the shard record names,
-  and whose instance a whole listing of the active volume omits, reads need `Standby` whatever the owner reads
+  which reads live with its pair enrolled and whose instance a whole listing of the active volume omits, reads
+  need `Standby` whatever the owner reads
   (the `enrolling-past-stuck-bound` row of [RB-route-standby-capacity](RB-route-standby-capacity.md)), so read
   that row's owner apart, from the shard record and the owner's last host report. A shard with a fresh need has
   an owner the loop counts as lost: the owner reads lost, or it holds
@@ -324,7 +335,9 @@ entry, and a row that leaves `Recorded` shows no clear.
 - **Timeout:** `{zone_hold_review}` between reviews of the hold.
 - **Deviation:** a shard with a fresh need waits on a step the hold stops, as the action lists them: weigh clearing
   the hold. Weigh it as well for a row in phase `Recorded` under the standby its record names where the owner
-  reads lost (Expected invariant): the hold withholds the attach that standby needs before it can take over. A
+  reads lost (Expected invariant): the hold withholds the attach that standby needs before it can take over,
+  unless the row's blocker reads `ControlPlaneUnavailable`, where the volume's health is unread and
+  [RB-control-plane](RB-control-plane.md) comes first. A
   row the hold does not stop gains nothing from a cleared hold. Planned work can wait as well: with a deploy
   phase open `gate` reads `Held` with `OperatorHold` with or without a wave, a rollback or a handoff behind it,
   and with none open it reads null (What the code does), so learn from the wave's owner whether one waits
