@@ -4874,6 +4874,7 @@ struct Placed {
 /// and the trees' lists would read it by its module's prefix.
 fn place(script: ScriptName, outside: &mut BTreeSet<Text>, shapes: &mut Vec<Text>) {
     let searched = matches!(script.reach, Reach::Searched);
+    let ran = matches!(script.reach, Reach::Kernel { library: true, .. });
     let (selected, tests, every, read) = match script.reach {
         Reach::Elsewhere => return,
         Reach::Kernel {
@@ -4904,6 +4905,21 @@ fn place(script: ScriptName, outside: &mut BTreeSet<Text>, shapes: &mut Vec<Text
         || tests
             .iter()
             .any(|test| held.targets.contains(&test.as_str()));
+    let own = |inner: &&&Split| {
+        let prefixes = inner.prefixes();
+        prefixes.names_tree(&name) || name == prefixes.module
+    };
+    if let Some(inner) = tree.inner.iter().find(own).filter(|_| ran && !dedicated) {
+        shapes.push(text!(
+            "the test ",
+            name,
+            " of ",
+            inner.module,
+            " that a lane runs in the library's target by name builds in ",
+            inner.target
+        ));
+        return;
+    }
     if selected && held.library {
         if !read {
             shapes.push(text!(

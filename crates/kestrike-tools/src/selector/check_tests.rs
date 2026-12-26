@@ -8447,6 +8447,9 @@ fn a_name_on_a_command_of_several_targets_is_held_to_the_ones_that_build_it() {
     let command = format!(
         "the test {COMMAND} of {CELL_MODULE} that a lane runs in storage_unit by name builds in the library's target and cell_unit"
     );
+    let tree = format!(
+        "the test {CELL_MODULE} of {CELL_MODULE} that a lane runs in the library's target by name builds in cell_unit"
+    );
     let rows = [
         (
             format!("-p kestrike --lib --test storage_unit -- --exact {MOVED_CASE}"),
@@ -8502,6 +8505,24 @@ fn a_name_on_a_command_of_several_targets_is_held_to_the_ones_that_build_it() {
         (
             format!("-p kestrike --test storage_unit -- --ignored --exact {COMMAND}"),
             vec![command],
+        ),
+        (
+            format!("-p kestrike --lib -- {CELL_MODULE}"),
+            vec![tree.clone()],
+        ),
+        (
+            format!("-p kestrike --lib -- --exact {CELL_MODULE}"),
+            vec![tree],
+        ),
+        (
+            format!("-p kestrike --lib -- {CELL_MODULE}::"),
+            vec![format!(
+                "the test {CELL_MODULE}:: of {CELL_MODULE} that a lane runs in the library's target by name builds in cell_unit"
+            )],
+        ),
+        (
+            format!("-p kestrike --test cell_unit -- {CELL_MODULE}"),
+            vec![],
         ),
     ];
     let found: Vec<_> = rows
