@@ -1606,6 +1606,9 @@ pub(super) fn seal_data(
     frames: &mut [[u8; HEADER_LEN]],
     (staged, slots): (&[Staged], &[SourceSlot<'_>]),
 ) -> usize {
+    if frames.is_empty() {
+        return 0;
+    }
     let mut digests = [[0; DATA_DIGEST_LEN]; GROUP];
     seal_tagged(ring, endpoint, frames, &mut digests, |at| {
         staged[at]
