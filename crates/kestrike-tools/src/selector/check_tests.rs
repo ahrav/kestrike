@@ -1645,6 +1645,7 @@ fn a_clearer_that_names_the_measure_tick_variable_off_its_clearing_lines_sets_it
         ),
         (format!("{converted}\r\nexport {name}=shipped\r\n"), true),
         (format!("export \\\r\n{converted}\r\n"), true),
+        (format!("{}\r", kept[0]), true),
     ];
     let mut read = Vec::new();
     for (text, _) in &rows {
