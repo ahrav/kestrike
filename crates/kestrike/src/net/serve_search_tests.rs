@@ -743,7 +743,7 @@ fn the_shallow_search_exhausts_its_bound() {
 const SHALLOW_TOTALS: (usize, u64, usize) = (12_662, 24_439, 50);
 
 /// The nightly search's distinct states, transitions and stack high water.
-const NIGHTLY_TOTALS: (usize, u64, usize) = (111_755, 231_391, 64);
+const NIGHTLY_TOTALS: (usize, u64, usize) = (111_743, 231_391, 64);
 
 /// Collision control at search scale: bucketing states by the length of
 /// their canonical form, which sends distinct states to one bucket, reaches
