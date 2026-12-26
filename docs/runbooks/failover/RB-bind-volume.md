@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 62 |
+| Revision | 63 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -622,7 +622,9 @@ is stopped stays down.
    drop-in. The unit's `TimeoutStartSec=1800` is a chosen value, with no timed bind behind it: where
    `{bind_wait}` of `{bind_host}` is above 1,800 seconds, set `TimeoutStartSec=` to `{bind_wait}` or more
    under `[Service]` in the same drop-in, since a run that is killed behind its record leaves a record of this
-   boot, which each later start refuses. The start limit needs no change with it: its interval has no end.
+   boot, which each later start refuses, as does a run that passes the bound and exits 0 inside the 90 seconds
+   of `TimeoutStopSec=`: the unit then reads `Result=timeout` and starts again over the record of that bind
+   (What has been run). The start limit needs no change with it: its interval has no end.
    Where the record names an ENI, install the unit only on a host whose configuration, at each boot and ahead
    of this unit, gives the ENI its address and writes no main-table default route, no route of another table
    and no rule that names it: a bind takes the ENI only while none of the three classes holds an entry
@@ -634,7 +636,12 @@ is stopped stays down.
    `WantedBy=kestrike-bind.service` under `[Install]`, and enable that unit, where it was enabled ahead of the
    change. It then starts only behind a run of this unit that exited 0, and each start of this unit queues its
    start again. A unit that was not enabled takes the two `[Unit]` lines alone and stays disabled: they order
-   and gate its start, and no line of the install starts it at a boot. A unit that names this one in
+   and gate its start, and no line of the install starts it at a boot. Where another unit's dependency starts
+   such a unit at a boot, as a target that pulls in a `static` unit, that start fails at a first run of this
+   unit that refuses, no later start of this unit queues it again, and the unit stays `inactive` behind a run
+   that binds, with no report of item 6 (What has been run). For such a unit write `Wants=<unit>` under
+   `[Unit]` in the drop-in of item 3, which queues its start at each start of this unit as the `WantedBy=`
+   line does. A unit that names this one in
    `Requires=` beside that `WantedBy=` takes two of this unit's four starts at each of them on systemd 252 (What
    has been run), so write `Requisite=`. Keep the list, its count, each unit file as changed and each unit's
    enablement ahead of the change in `{evidence_store}`; a unit that later comes to open the namespace joins
@@ -654,7 +661,8 @@ is stopped stays down.
 **The read-back.** `systemctl is-enabled kestrike-bind.service` prints `enabled`. For each unit of
 `{namespace_units}`, `systemctl show <unit> -p Requisite -p After -p UnitFileState` names
 `kestrike-bind.service` in the first two values. For a unit that item 4 enabled it prints
-`UnitFileState=enabled`, and `systemctl show kestrike-bind.service -p Wants` names that unit.
+`UnitFileState=enabled`, and `systemctl show kestrike-bind.service -p Wants` names that unit, as it names
+each unit of a `Wants=` line of the drop-in.
 `systemctl show kestrike-bind.service -p LoadState -p ActiveState -p SubState -p Result -p ExecMainCode -p ExecMainStatus -p NRestarts`
 prints the unit's state, and `journalctl -b --no-pager -u kestrike-bind.service` prints the lines of each run of
 this boot. In the boot of the install the state reads `LoadState=loaded`, `ActiveState=inactive` and
@@ -674,7 +682,10 @@ kinds of run rule over every later run of the boot, whatever that one printed. A
 ended with no line of the tool, and a run whose refusal reads `Unrestored` or holds `; device now`: start the
 unit in no way and escalate to `{escalation_owner}` with the journal. A run whose refusal reads
 `Identity(OpenFile(..))`: step 3's item on that line holds, with its escalation and its request for a check of
-the holder's data, also where a later run exited 0. Otherwise the unit's state and the last run's refusal line
+the holder's data, also where a later run exited 0, with two differences. Where that item says that the tool's
+record is removed, a run of this unit left a record of the earlier boot, as this section's opening states. And
+where that item runs step 2 and step 3 again, the act here is step 2's read and a start of the unit by hand,
+where the unit reads `failed`. Otherwise the unit's state and the last run's refusal line
 route:
 
 - `ActiveState=active`, `SubState=exited` and `Result=success`: a run of this boot exited 0. Its last two lines
@@ -744,7 +755,8 @@ route:
   - `EarlierRecord(Devices)`: the record of the earlier boot names other devices than `/etc/kestrike/bind.env`:
     another volume or kind, another serial than the one the bind looks up, which is the file's `--serial` or,
     with none, the volume ID without its hyphen, a controller whose serial comes from the other of those two
-    sources, as a directly attached `hdd` disk beside a file with no `--serial`, another ENI, or a volume or an
+    sources, as a directly attached `hdd` disk beside a file with no `--serial` or an EBS volume beside a file
+    that gives one, another ENI, or a volume or an
     ENI on one side alone.
     Where the file is wrong, correct it and start the unit by hand as below; otherwise escalate to
     `{escalation_owner}` with the journal.
@@ -795,8 +807,13 @@ moment ahead of the first run alone, and each later run that reaches the count s
 **Taking the unit off.** Only where `systemctl show kestrike-bind.service -p ActiveState` prints `active`,
 `failed` or `inactive`: `activating` is a run in progress or a start that is pending, and the removal waits
 for its end. A unit reads `inactive` as well while its start job waits behind the network or a mount, so
-`systemctl list-jobs kestrike-bind.service` prints `No jobs running.` too, ahead of the first line taken out
-of a unit. `systemctl disable kestrike-bind.service`. Take the `Requisite=`, `After=` and `WantedBy=` lines
+`systemctl list-jobs kestrike-bind.service` prints `No jobs running.` or `No jobs listed.` too, ahead of the
+first line taken out of a unit: the second is its line while another unit of the host has a job. Ahead of the
+first act, name each start that a unit of `{namespace_units}` takes at a boot from elsewhere than its own
+`[Install]` lines, as another unit's dependency, a timer, a socket or a job of the deployment:
+`systemctl disable` takes away the start that the unit's own `[Install]` lines give at a boot and no other.
+Where one of those starts cannot be taken away in the same act, leave this unit installed and make none of
+the acts below. `systemctl disable kestrike-bind.service`. Take the `Requisite=`, `After=` and `WantedBy=` lines
 of the install's item 4 out of each unit of `{namespace_units}`, disable each such unit, and read back that
 `systemctl show <unit> -p Requisite -p After` names `kestrike-bind.service` in neither value. Remove
 `/usr/local/lib/systemd/system/kestrike-bind.service`, its drop-in directory
@@ -804,10 +821,8 @@ of the install's item 4 out of each unit of `{namespace_units}`, disable each su
 `/etc/kestrike/bind.env`, take the unit out of `{lock_units}`, and run `systemctl daemon-reload`. Make no stop
 of the unit. The devices stay bound and the record stays. At the next boot nothing binds them, and a bind by
 hand then meets `AlreadyBound`, whose item in step 3's Deviation states the release of a record of another
-boot. Keep each unit of the list from every start until then: `systemctl disable` takes away the start that
-the unit's own `[Install]` lines give at a boot and no other, so where another unit's dependency, a timer, a
-socket or a job of the deployment starts one, take that start away in the same act, and where that cannot be
-done, leave this unit installed. A unit of the list that starts ahead of the operator's bind meets the
+boot. Keep each unit of the list from every start until then, and take each start named above away in the
+same act. A unit of the list that starts ahead of the operator's bind meets the
 devices on their kernel drivers, and a hosted client that starts there bars the bind and the release for that
 boot (Entry conditions). Start each of them by hand behind a bind whose read-back has passed, and return a
 unit to the enablement the install recorded only where the deployment holds it behind that bind by other means.
@@ -1325,10 +1340,11 @@ statements, and what does not:
   step 3. A returned entry, an unread class or a failed act leaves the escalation open.
 - The bind at boot: the unit `kestrike-bind.service` and the tool of the commit `7e83afccb7` ran under the
   system's service manager on one AArch64 host with one io2 volume bound under kind `ebs`, through each of these
-  once: a kernel reset; the provider's stop and start of the instance; a start that refused with
-  `identity: not-found`, and the next start, 33 seconds later, which bound; a usage word, behind which the unit
-  made no restart; and a bind that was killed behind its record. That list is of one host, one volume and
-  kind `ebs` alone, with no ENI. The binder's fixture cases
+  once: a kernel reset, behind which the unit bound at its first start, 9.6 seconds into the boot; the
+  provider's stop and start of the instance; a volume that was attached 33 seconds behind the unit's first
+  start, where that start refused with `identity: not-found` and the second start bound; a usage word, behind
+  which the unit made no restart; and a bind that was killed behind its record. That list is of one host, one
+  volume and kind `ebs` alone, with no ENI. The binder's fixture cases
   hold the bind over a record of an earlier boot for each kind, the refusals of a record of this boot, of a
   record of other devices and of an absent record, and the record that a refused or a cut run leaves. On
   2026-12-26, on one Amazon Linux 2023 host with systemd 252, a copy of the unit ran under a user's service
@@ -1375,7 +1391,13 @@ statements, and what does not:
   exited 126 made 1 start and read `Result=exit-code` beside `ExecMainStatus=126`, as one that exited 2 did with
   its status, and one that exited 1 made 4 starts, in 3 runs each. A unit whose start job waited behind
   another unit's start read `inactive` while `systemctl list-jobs <unit>` printed that job as `start waiting`,
-  and `No jobs running.` behind it, in 3 runs. No run stands behind the install's statement on a unit
+  and `No jobs running.` behind it, in 3 runs. While another unit alone had a job, `systemctl list-jobs <unit>`
+  printed `No jobs listed.`, in 3 runs. A unit with no `[Install]` section that a target pulled in and that
+  named the copy in `Requisite=` and `After=` stayed `inactive` where the copy's runs exited 1 and 0, and
+  `systemctl --failed` listed no unit; with `Wants=<unit>` in a drop-in of the copy it started behind the
+  second run; in 3 runs each. A run that ignored `SIGTERM` past `TimeoutStartSec=` and exited 0 inside
+  `TimeoutStopSec=` read `Result=timeout` beside `ExecMainStatus=0`, and three more starts followed it, in 3
+  runs. No run stands behind the install's statement on a unit
   directory that the boot mounts. The walk of the install's second condition ran once,
   over four paths of that host, one through a link. The runs under the user's service manager show nothing of
   the system's service manager at a boot, and no run shows the order against a host's mounts, modules and
@@ -2442,8 +2464,11 @@ What the read does not see:
     way, and for this step's bind a release is the one way
     on: over such a record the Rollback's command restores no device and writes no driver, override or network
     state. Where the unit `kestrike-bind.service` is installed, run that command only while
-    `systemctl show kestrike-bind.service -p ActiveState` prints `failed` or `inactive`: under `activating` a
-    run of it is in progress or pending.
+    `systemctl show kestrike-bind.service -p ActiveState` prints `failed` or `inactive` and
+    `systemctl list-jobs kestrike-bind.service` prints `No jobs running.` or `No jobs listed.`: under
+    `activating` a run of it is in progress or pending, and a unit whose start job waits reads `inactive` as
+    well (The bind at boot). A run that binds in between writes a record of this boot, whose devices that
+    command would return to their kernel drivers.
     Keep every other bind, release and client start off `{bind_state_dir}` from the read until that command
     has returned, and run it under the conditions the Rollback sets ahead of every release, as the next command of
     that shell:

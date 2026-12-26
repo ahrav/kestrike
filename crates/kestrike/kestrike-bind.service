@@ -20,7 +20,9 @@
 # each start of this unit, a start behind a refusal among them, queues its start again. In a boot whose bind
 # an operator made, this unit made no run that exited 0, and such a unit takes no start. On systemd 252 one job
 # passes that order: a restart of such a unit that is active and still stopping when a run of this unit ends
-# with exit 2 starts it again.
+# with exit 2 starts it again. A static unit that a target pulls in takes the two [Unit] lines alone: its start
+# fails at a first run of this unit that refuses, and a later start of this unit queues it again only where a
+# drop-in of this unit names it in Wants=.
 #
 # No run of this unit reads the processes that hold the volume's namespace. Enable it only on a host where, from
 # the boot until this unit reads active, only the units that name it in Requisite= open that namespace and no

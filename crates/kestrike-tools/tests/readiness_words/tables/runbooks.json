@@ -2364,7 +2364,7 @@
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"row": "Revision"}],
-   "equals": "62"},
+   "equals": "63"},
   {"case": "a_committed_bind_runbook_keeps_a_kept_stage_in_place_beside_a_watermark_the_run_did_not_read",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"step": "3", "field": "Deviation"}],

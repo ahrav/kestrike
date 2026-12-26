@@ -25,6 +25,7 @@
     "a value that\n# needs either is no value for this file",
     "or whose KESTRIKE_BIND_OPTIONS names another owner's state\n# directory under another mount, adds that directory in a drop-in",
     "a restart of such a unit that is active and still stopping when a run of this unit ends\n# with exit 2 starts it again",
+    "a later start of this unit queues it again only where a\n# drop-in of this unit names it in Wants=.",
     "only the units that name it in Requisite= open that namespace and no\n# hosted client starts.",
     "\n# The deployment holds the volume's type and its Multi-Attach setting fixed while this unit is enabled.\n",
     "Exit 126 is the CPU check's refusal of this build on this host's processor."
@@ -52,6 +53,10 @@
     "on a host of 4,096-byte pages the kernel takes no such string above 131,072 bytes with its end byte",
     "`--eni <id>` and 5,696 peers at the longest spelling of an address",
     "A unit that was not enabled takes the two `[Unit]` lines alone and stays disabled",
+    "For such a unit write `Wants=<unit>` under `[Unit]` in the drop-in of item 3, which queues its start at each start of this unit as the `WantedBy=` line does.",
+    "as does a run that passes the bound and exits 0 inside the 90 seconds of `TimeoutStopSec=`: the unit then reads `Result=timeout` and starts again over the record of that bind",
+    "Where that item says that the tool's record is removed, a run of this unit left a record of the earlier boot, as this section's opening states.",
+    "the act here is step 2's read and a start of the unit by hand, where the unit reads `failed`",
     "each boot in which a run of this unit was killed, ended with no line of the tool, or printed a refusal that reads `Unrestored` or `Identity(OpenFile(..))` or holds `; device now`, whatever the unit's state reads then",
     "the run refuses on the cause `rings-listing` of step 3's Deviation, and the unit's next start makes the check again",
     "`Result=exit-code` beside `ExecMainStatus=126`: the CPU check of the tool's native layer refused this build on the host's processor",
@@ -59,7 +64,7 @@
     "First `systemctl show kestrike-bind.service -p NeedDaemonReload` prints `NeedDaemonReload=no`",
     "`systemctl disable` takes away the start that the unit's own `[Install]` lines give at a boot and no other",
     "That directory stands on the root file system: `findmnt -no TARGET --target /usr/local/lib/systemd/system` prints `/`.",
-    "`systemctl list-jobs kestrike-bind.service` prints `No jobs running.` too, ahead of the first line taken out of a unit",
+    "`systemctl list-jobs kestrike-bind.service` prints `No jobs running.` or `No jobs listed.` too, ahead of the first line taken out of a unit",
     "Write `/etc/kestrike/bind.env`",
     "The unit starts behind the mounts of `/var/lib/kestrike` and `/etc/kestrike` (`RequiresMountsFor=`), behind `systemd-modules-load.service` and behind `network-online.target`.",
     "write `Requisite=kestrike-bind.service` and `After=kestrike-bind.service` under `[Unit]` and `WantedBy=kestrike-bind.service` under `[Install]`",
@@ -89,6 +94,29 @@
   },
   {
    "case": "the_bind_unit_s_lines_stand_beside_the_sentences_that_quote_them",
+   "document": "docs/runbooks/failover/RB-bind-volume.md",
+   "region": [{"section": "## The bind at boot"}],
+   "order": [
+    "Where one of those starts cannot be taken away in the same act, leave this unit installed and make none of the acts below.",
+    "`systemctl disable kestrike-bind.service`. Take the `Requisite=`, `After=` and `WantedBy=` lines of the install's item 4 out of each unit of `{namespace_units}`"
+   ]
+  },
+  {
+   "case": "the_bind_unit_s_lines_stand_beside_the_sentences_that_quote_them",
+   "document": "docs/runbooks/failover/RB-bind-volume.md",
+   "region": [{"step": "3", "field": "Deviation"}],
+   "in": ["run that command only while `systemctl show kestrike-bind.service -p ActiveState` prints `failed` or `inactive` and `systemctl list-jobs kestrike-bind.service` prints `No jobs running.` or `No jobs listed.`"]
+  },
+  {
+   "case": "the_bind_unit_s_lines_stand_beside_the_sentences_that_quote_them",
+   "document": "docs/runbooks/failover/RB-bind-volume.md",
+   "region": [{"section": "## What has been run"}],
+   "in": ["a kernel reset, behind which the unit bound at its first start, 9.6 seconds into the boot",
+          "a volume that was attached 33 seconds behind the unit's first start, where that start refused with `identity: not-found` and the second start bound"],
+   "out": ["33 seconds later"]
+  },
+  {
+   "case": "the_bind_unit_s_lines_stand_beside_the_sentences_that_quote_them",
    "document": "docs/DECISIONS.md",
    "region": [],
    "in": [
@@ -97,8 +125,11 @@
     "a run that passes its 1,800 seconds (`TimeoutStartSec=1800`)",
     "take no restart (`RestartPreventExitStatus=2 126`)",
     "The unit refuses a stop and a restart by hand (`RefuseManualStop=yes`)",
-    "names it in `Requisite=` and `After=` and holds `WantedBy=kestrike-bind.service`"
-   ]
+    "names it in `Requisite=` and `After=` and holds `WantedBy=kestrike-bind.service`",
+    "the unit under the system's service manager bound at its first start, 9.6 seconds into the boot",
+    "so the operator names it in `Wants=` in a drop-in of the bind unit"
+   ],
+   "out": ["A reboot of a cache host with the unit under the system's service manager, with the time"]
   },
   {
    "case": "the_bind_unit_s_lines_stand_beside_the_sentences_that_quote_them",
