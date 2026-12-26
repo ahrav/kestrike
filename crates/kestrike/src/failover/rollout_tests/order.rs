@@ -293,6 +293,35 @@ fn a_gate_opened_unread_refuses_each_command_at_or_below_the_floor_of_its_open()
 }
 
 #[test]
+fn a_floor_set_with_no_halt_refuses_each_old_command_and_keeps_a_halt_that_latched_since() {
+    let (mut earlier, mut world) = (gate(), solo());
+    let sent = command(Sent::Start, 1);
+    let first = tick(&mut earlier, &mut world, vec![sent.clone()]);
+    assert_eq!(first.decisions, [Decision::Accepted]);
+    let log = first.admitted.clone();
+    assert_eq!(log.len(), 1);
+    let old = [sent, command(Sent::Rollback, 1), command(Sent::Resume, 1)];
+    let mut gate = Gate::new(bounds());
+    gate.rebuild(log, [], None, world.now_us).unwrap();
+    gate.floor(Order::of(RUN_S + 1, 0));
+    assert_eq!(left(&gate), (None, None));
+    world.later(10_001);
+    let late = tick(&mut gate, &mut world, Vec::new());
+    let stands = (None, Some(Reason::ProgressUnverified));
+    assert_eq!((late.reason, left(&gate)), (stands.1, stands));
+    for command in old {
+        let read = decided(&mut gate, &mut world, command.clone());
+        assert_eq!(
+            (read, left(&gate)),
+            (vec![OVERTAKEN], stands),
+            "{command:?}"
+        );
+    }
+    let resume = at(Order::of(RUN_S + 1, 1), command(Sent::Resume, 1));
+    assert_eq!(decided(&mut gate, &mut world, resume), [Decision::Accepted]);
+}
+
+#[test]
 fn a_stale_record_behind_an_unread_open_holds_the_higher_of_its_order_and_the_floor() {
     let (mut earlier, mut world) = (gate(), held());
     let held = at(Order::of(100, 5), command(Sent::Start, 1));
@@ -414,6 +443,27 @@ fn a_resume_refused_ahead_of_an_unread_gate_s_first_rebuild_clears_the_halt_behi
         (behind, left(&gate)),
         (vec![Decision::Accepted], (Some(1), None))
     );
+}
+
+#[test]
+fn a_resume_ahead_of_the_first_rebuild_of_a_gate_with_no_halt_is_refused_and_decided_behind_it() {
+    let (mut earlier, mut world, _) = first(Sent::Start);
+    alarm(&mut earlier, &mut world);
+    let resume = command(Sent::Resume, 1);
+    let mut gate = Gate::new(bounds());
+    let ahead = decided(&mut gate, &mut world, resume.clone());
+    let refused = vec![Decision::Refused(Reason::Rebuilding)];
+    assert_eq!((ahead, left(&gate)), (refused, (None, None)));
+    let log = earlier.unreleased().copied();
+    gate.rebuild(log, [], earlier.handover(), world.now_us)
+        .unwrap();
+    assert_eq!(left(&gate), (Some(1), HALTED));
+    let accepted = vec![Decision::Accepted];
+    let behind = decided(&mut gate, &mut world, resume.clone());
+    assert_eq!((behind, left(&gate)), (accepted.clone(), (Some(1), None)));
+    alarm(&mut gate, &mut world);
+    let copy = decided(&mut gate, &mut world, resume);
+    assert_eq!((copy, left(&gate)), (accepted, (Some(1), HALTED)));
 }
 
 #[test]

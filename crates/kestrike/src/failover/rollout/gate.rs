@@ -2508,8 +2508,6 @@ impl Gate {
 
     /// At the gate's highest decided order, `ordered` replays the recorded answer for a matching command.
     /// `ordered` returns `Overtaken` for every other command at or below the gate's highest decided order.
-    /// While `seeded` is `None`, `ordered` returns the decision of a command above the held order and leaves
-    /// `decided` unchanged, so the first rebuild can adopt a handover record at the command's order.
     fn ordered(
         &mut self,
         command: Command,
@@ -2525,7 +2523,7 @@ impl Gate {
                 Some((first, answer)) if *first == command => *answer,
                 _ => overtaken,
             },
-            _ if self.seeded.is_none() => decide(self, command),
+            _ if self.seeded.is_none() => (Decision::Refused(Reason::Rebuilding), None),
             _ => {
                 let answer = decide(self, command.clone());
                 self.decided = Some(Decided {

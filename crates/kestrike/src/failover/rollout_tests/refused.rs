@@ -563,7 +563,7 @@ fn a_refused_tick_ahead_of_the_first_rebuild_decides_no_order() {
     let refused = (State::Held, Some(Reason::Rebuilding));
     assert_eq!(
         (read(&over), over.decisions),
-        (refused, vec![Decision::Refused(Reason::Inventory)])
+        (refused, vec![Decision::Refused(Reason::Rebuilding)])
     );
     world.omitted.clear();
     let log = earlier.unreleased().copied();
