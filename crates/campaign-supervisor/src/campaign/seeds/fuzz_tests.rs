@@ -856,7 +856,7 @@ fn a_corpus_past_its_bound_is_held_before_any_worker() {
 fn the_last_sixteen_run_directories_stay() {
     let case = Case::new();
     let runs = case.root.join("runs");
-    for number in 1..=20 {
+    for number in 1..=22 {
         std::fs::create_dir_all(runs.join(number.to_string()).join("w0")).unwrap();
     }
     std::fs::create_dir(runs.join("notes")).unwrap();
@@ -864,8 +864,8 @@ fn the_last_sixteen_run_directories_stay() {
     std::fs::write(runs.join("30"), "file").unwrap();
     std::os::unix::fs::symlink(runs.join("notes"), runs.join("31")).unwrap();
     let above = pruned(&HeldDir::open(&runs).unwrap(), 20).unwrap();
-    assert!(above.is_empty(), "{above:?}");
-    let mut kept: Vec<String> = (5..=20).map(|number: u64| number.to_string()).collect();
+    assert_eq!(above, [21, 22]);
+    let mut kept: Vec<String> = (5..=22).map(|number: u64| number.to_string()).collect();
     kept.extend(["07", "30", "31", "notes"].map(str::to_owned));
     kept.sort();
     assert_eq!(names(&runs), kept);
@@ -1129,9 +1129,6 @@ fn the_new_run_is_among_the_sixteen_kept() {
     assert_eq!(names(&plan.root.join("runs")), kept);
 }
 
-/// A start whose seed writer fails still keeps 16 run directories, the
-/// failed run's among them: two failed starts on runs 0 to 15 leave runs
-/// 2 to 17.
 #[test]
 fn a_start_prunes_no_run_directory_numbered_past_its_own() {
     for (next, stands, stays) in [
@@ -1175,6 +1172,9 @@ fn a_start_prunes_no_run_directory_numbered_past_its_own() {
     assert_eq!(held(&above), Some(row.to_string()));
 }
 
+/// A start whose seed writer fails still keeps 16 run directories, the
+/// failed run's among them: two failed starts on runs 0 to 15 leave runs
+/// 2 to 17.
 #[test]
 fn a_start_whose_seeds_fail_keeps_sixteen_run_directories() {
     let _processes = processes();
@@ -1509,7 +1509,7 @@ fn recorded(case: &Case, record: &Record) -> PathBuf {
 #[test]
 fn the_status_lists_each_kept_run_by_its_record() {
     let case = Case::new();
-    let root = recorded(&case, &Record::default());
+    let root = recorded(&case, &numbered_from(13));
     let runs = root.join("runs");
     let write = |number: &str, text: &str| {
         std::fs::create_dir(runs.join(number)).unwrap();
@@ -1588,7 +1588,7 @@ fn the_status_lists_each_kept_run_by_its_record() {
 #[test]
 fn a_run_record_that_lacks_a_member_reads_unread() {
     let case = Case::new();
-    let root = recorded(&case, &Record::default());
+    let root = recorded(&case, &numbered_from(4));
     let runs = root.join("runs");
     let whole = json!({"ended": 10, "ending": "deadline", "failed": 1, "merge": null,
                        "workers": [{"key": "a", "rerun": null}]});
@@ -1630,23 +1630,30 @@ fn a_run_record_that_lacks_a_member_reads_unread() {
 /// Status lists runs in ascending numeric order.
 #[test]
 fn the_status_lists_the_runs_a_root_keeps() {
-    let case = Case::new();
-    let root = recorded(&case, &Record::default());
-    let made = u64::try_from(RUNS_KEPT).unwrap() + 2;
-    for number in 0..made {
-        std::fs::create_dir(root.join("runs").join(number.to_string())).unwrap();
+    for (next, stands, runs, from_next) in [
+        (18, 0..18, 2..18, None),
+        (21, 0..37, 5..21, Some((16, 21, 36))),
+        (0, 1..18, 0..0, Some((17, 1, 17))),
+    ] {
+        let case = Case::new();
+        let root = recorded(&case, &numbered_from(next));
+        for number in stands {
+            std::fs::create_dir(root.join("runs").join(number.to_string())).unwrap();
+        }
+        let status = status(&root).unwrap().unwrap();
+        let absent = runs.map(|run: u64| json!({"run": run, "record": "absent"}));
+        assert_eq!(status["runs"], Value::from_iter(absent), "{next}");
+        let from_next = from_next
+            .map(|(count, first, last)| json!({"count": count, "first": first, "last": last}));
+        assert_eq!(status.get("runs_from_next"), from_next.as_ref(), "{next}");
     }
-    let status = status(&root).unwrap().unwrap();
-    let listed: Vec<u64> = status["runs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|entry| {
-            assert_eq!(entry["record"], "absent");
-            entry["run"].as_u64().unwrap()
-        })
-        .collect();
-    assert_eq!(listed, (2..made).collect::<Vec<u64>>());
+}
+
+fn numbered_from(next: u64) -> Record {
+    Record {
+        next,
+        ..Record::default()
+    }
 }
 
 #[test]
@@ -2733,7 +2740,13 @@ fn a_start_that_fails_between_its_two_looks_refuses_a_directory_that_took_its_ru
     use crate::step::{Outcome, Script, Step};
     let _processes = processes();
     let mut listings = None;
-    for failing in [None, Some(Step::List), Some(Step::Mkdir)] {
+    for (failing, exchanged) in [
+        (None, false),
+        (Some(Step::List), true),
+        (Some(Step::List), false),
+        (Some(Step::Mkdir), true),
+        (Some(Step::Mkdir), false),
+    ] {
         let case = Case::new();
         let plan = plan(&case, 1);
         let worker = worker(&case, "worker.sh", PASSING, COPYING);
@@ -2757,7 +2770,7 @@ fn a_start_that_fails_between_its_two_looks_refuses_a_directory_that_took_its_ru
         crate::step::install(Some(Script {
             nth: Some((kind, nth, Outcome::Errno(libc::EIO))),
             observe: Some(Box::new(move |step| {
-                if step == kind && reached == nth {
+                if step == kind && reached == nth && exchanged {
                     std::fs::rename(&onto, &aside).unwrap();
                     std::fs::create_dir_all(onto.join("w0")).unwrap();
                     std::fs::write(onto.join("w0/first-failure.claim"), "a claim\n").unwrap();
@@ -2768,9 +2781,18 @@ fn a_start_that_fails_between_its_two_looks_refuses_a_directory_that_took_its_ru
         }));
         let held = session.advance(None);
         crate::step::install(None);
-        assert!(matches!(&held, Err(Error::Held(_))), "{kind:?}: {held:?}");
-        assert!(run.join("w0").is_dir(), "premise: {kind:?} was reached");
+        let Err(Error::Held(text)) = &held else {
+            panic!("{kind:?} {exchanged}: {held:?}");
+        };
+        let refused = text.contains("; ") && text.contains("the directory this run made");
+        assert!(text.contains("Input/output error"), "{kind:?}: {text}");
+        assert_eq!(refused, exchanged, "{kind:?}: {text}");
         let last = read(&plan.root).unwrap().unwrap().last.unwrap();
+        if !exchanged {
+            assert_eq!((last.run, last.refused), (0, Vec::new()), "{kind:?}");
+            assert!(!run.join("seeds").exists(), "{kind:?}");
+            continue;
+        }
         assert_eq!(
             (last.run, last.refused),
             (0, vec!["0".to_owned()]),

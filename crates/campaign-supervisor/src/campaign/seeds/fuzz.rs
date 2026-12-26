@@ -1060,13 +1060,13 @@ fn pruned(runs: &HeldDir, number: u64) -> io::Result<Vec<u64>> {
         runs.found(&name).map(|found| (name, found))
     };
     let mut directories = Vec::new();
-    for number in numbered(runs.names_within(crate::scan_bound())?) {
-        if let (_, Found::Directory(_)) = found(number)? {
-            directories.push(number);
+    for listed in numbered(runs.names_within(crate::scan_bound())?) {
+        let directory = matches!(found(listed)?, (_, Found::Directory(_)));
+        if directory && listed != number {
+            directories.push(listed);
         }
     }
-    let mut above = directories.split_off(directories.partition_point(|run| *run < number));
-    above.retain(|run| *run != number);
+    let above = directories.split_off(directories.partition_point(|run| *run < number));
     let kept = directories.len().saturating_sub(RUNS_KEPT - 1);
     for number in &directories[..kept] {
         if let (name, Found::Directory(run)) = found(*number)? {
@@ -1474,7 +1474,8 @@ impl Session<'_> {
     /// # Errors
     ///
     /// `advance` checks `runs/` before storing the number and checks
-    /// `runs/N` before pruning and again after creating `seeds`. It
+    /// `runs/N` before pruning and again after creating
+    /// `seeds`, even if pruning or seed creation fails. `advance`
     /// records the run number as refused if either checked path resolves
     /// to a directory different from the corresponding held directory.
     fn advance(&self, pen: Option<(&Arc<Pen>, &Slot)>) -> Result<(), Error> {
@@ -1522,10 +1523,16 @@ impl Session<'_> {
                 .map_err(refusing)
         };
         standing()?;
-        let seeded = pruned(&runs, self.number).map_err(held);
-        let seeded = seeded.and_then(|above| self.made("seeds").map(|_| above));
-        standing()?;
-        if let Some(line) = unpruned(self.number, &seeded?) {
+        let above = pruned(&runs, self.number).map_err(held);
+        let seeded = above.and_then(|above| self.made("seeds").map(|_| above));
+        let above = match (seeded, standing()) {
+            (seeded, Ok(())) => seeded?,
+            (Ok(_), Err(refusal)) => return Err(refusal),
+            (Err(failed), Err(refusal)) => {
+                return Err(Error::Held(format!("{failed}; {refusal}")));
+            }
+        };
+        if let Some(line) = unpruned(self.number, &above) {
             crate::output::line(line);
         }
         let seeds = self.directory.join("seeds");
@@ -2257,11 +2264,12 @@ pub(in crate::campaign) fn status(root: &Path) -> Result<Option<Value>, Error> {
         return Ok(None);
     };
     let runs = root.join("runs");
-    let numbers = match crate::store::subdirectories(&runs) {
+    let mut numbers = match crate::store::subdirectories(&runs) {
         Ok(names) => numbered(names),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(held(error)),
     };
+    let above = numbers.split_off(numbers.partition_point(|number| *number < record.next));
     let from = numbers.len().saturating_sub(RUNS_KEPT);
     let kept: Vec<Value> = numbers[from..]
         .iter()
@@ -2269,6 +2277,9 @@ pub(in crate::campaign) fn status(root: &Path) -> Result<Option<Value>, Error> {
         .collect();
     let mut value = serde_json::to_value(record).expect("the record encodes");
     value["runs"] = kept.into();
+    if let (Some(first), Some(last)) = (above.first(), above.last()) {
+        value["runs_from_next"] = json!({"count": above.len(), "first": first, "last": last});
+    }
     Ok(Some(value))
 }
 
