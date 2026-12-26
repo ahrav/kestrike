@@ -1926,6 +1926,11 @@ pub(crate) fn reconciler_client(
     }
     let (dir, owner) = held_dir(lock, held)?;
     let shown = dir.shown();
+    let record = record_name(&Key::Shard(Shard::new(SHARD).expect("nonzero shard")));
+    let looked = (dir.held()).and_then(|held| held.link_metadata(&record));
+    if looked.is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+        return Err("the store holds no shard record".to_owned());
+    }
     let (store, _) = Shared::over(dir, owner).map_err(Unopened::text)?;
     let store = crate::storage::store::sim::AsReconciler(store);
     let log = crate::storage::store::sim::MemLog::default();
