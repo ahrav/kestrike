@@ -1072,9 +1072,10 @@ fn a_walk_whose_splices_pass_the_source_limit_together_is_a_fault_that_names_the
     let nested = format!("mod outer {{{outer}}}\n");
     let own = outer.len() + inner.len();
     assert_eq!(own % 2, 0);
-    // One repeat counts both module texts and two splices: a quarter of the limit.
+    // One repeat counts both module texts and two splices: a quarter of the limit. The
+    // sibling ends an item, so the module behind its include starts where an item may.
     let sibling = eighth + call.len() - own / 2;
-    fs::write(&part, "a".repeat(sibling)).unwrap();
+    fs::write(&part, format!("{};", "a".repeat(sibling - 1))).unwrap();
     let way = ["outer", "named"];
     let selected = inner.len() + sibling - call.len();
     assert_eq!(lengths(nested.repeat(4), &way).unwrap(), [selected; 4]);

@@ -829,8 +829,8 @@ fn walked(
                 Child::Unowned if listing => {
                     let words = format!(
                         "the module {name} on the way to the test is declared behind an \
-                         attribute outside the run its header owns, a form the reader does \
-                         not read"
+                         attribute outside the run its header owns or behind a qualifier, \
+                         where no item may start, a form the reader does not read"
                     );
                     return Err(unread(file, words));
                 }

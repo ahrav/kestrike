@@ -9,7 +9,7 @@ use regex::Regex;
 use crate::classes::{SPACE, WORD, compiled, word_edges};
 use crate::{rust_text, text};
 
-use super::generated::attributed;
+use super::generated::item_starts_at;
 use super::items::{identifier, lists};
 use super::walk::Walk;
 
@@ -32,8 +32,11 @@ pub(super) fn visibility() -> String {
 /// `ATTRIBUTE` matches an attribute with up to two nested bracket levels inside `#[...]`.
 pub(crate) const ATTRIBUTE: &str = r"#\[(?:[^\[\]]|\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\]";
 
+/// The head of a module's header through its keyword. The blanks between a visibility and
+/// the keyword are the lexer's, so the header starts at its visibility in each spelling the
+/// build reads as one and owns the run of attributes above it.
 fn header_prefix() -> String {
-    format!(r"(?:{}{SPACE}+)?mod{SPACE}", visibility())
+    format!(r"(?:{}{}+)?mod{SPACE}", visibility(), blank())
 }
 static INLINE: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
@@ -99,7 +102,8 @@ pub(super) enum Declaration<'a> {
     /// An unrecognized path override supplies an empty scope even with components left. It takes
     /// precedence over an unclosed block and gives the empty scope.
     Unknown,
-    /// An attribute stands ahead of the header, outside the run of attributes the header owns.
+    /// The header starts where no item may: an attribute stands ahead of it, outside the
+    /// run of attributes the header owns, or a qualifier that the header's item starts at.
     Unowned,
     File(Option<&'a str>),
     Inline(&'a str, Option<&'a str>),
@@ -529,11 +533,13 @@ enum Override<'a> {
 /// one literal that runs to the attribute's own closing bracket in masked code. A raw literal
 /// names its file byte for byte and closes with the marks it opens with; a cooked literal
 /// that holds a backslash is not read, since Rust decodes its escapes. Everything else that
-/// names `path` is [`Override::Unread`]: a run whose head stands ahead of `start`, the word
+/// names `path` is [`Override::Unread`]: the word
 /// inside another attribute's arguments, a second `path` attribute, and a literal the pattern
-/// does not read to the closing bracket.
+/// does not read to the closing bracket. So is a header that starts where no item may
+/// ([`item_starts_at`]): behind an attribute ahead of `start`, which heads the run, or behind
+/// a qualifier, which carries the run above it to the header and leaves this one with none.
 fn owned_path<'a>(source: &'a str, code: &str, run: Range<usize>, start: usize) -> Override<'a> {
-    if attributed(&code[..start]) {
+    if !item_starts_at(code, start) {
         return Override::Unread;
     }
     let mut found = Override::Default;
@@ -630,11 +636,10 @@ pub(super) fn declarations<'a>(
                 Override::Default => None,
                 Override::File(path) => Some(path),
                 Override::Unread => {
-                    let ahead = attributed(&code[..header.start()]);
-                    let unread = if ahead {
-                        Declaration::Unowned
-                    } else {
+                    let unread = if item_starts_at(code, header.start()) {
                         Declaration::Unknown
+                    } else {
+                        Declaration::Unowned
                     };
                     result.push((run, header.start(), unread));
                     continue;

@@ -1036,7 +1036,7 @@ fn a_declaration_the_walk_cannot_read_is_a_fault_beside_one_the_build_leaves_out
     );
     let root = LaneRoot::new(&text, &scratch.0, &source);
     let unread = "the module cooked on the way to the test is declared with a path attribute the reader does not read: #[path = \"off\\x2ers\"]";
-    let unowned = "the module ahead on the way to the test is declared behind an attribute outside the run its header owns, a form the reader does not read";
+    let unowned = "the module ahead on the way to the test is declared behind an attribute outside the run its header owns or behind a qualifier, where no item may start, a form the reader does not read";
     let absent = "a module on the way to the test is declared with no file at ";
     for arch in Arch::LANE {
         for (module, words, named) in [

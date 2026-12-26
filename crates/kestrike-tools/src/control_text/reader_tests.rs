@@ -830,6 +830,135 @@ fn a_read_from_one_root_gives_a_module_the_run_ahead_of_its_visibility_in_any_sp
     }
 }
 
+const MARKED_VISIBILITIES: &str = concat!(
+    "#[cfg(any())]\npub(crate)\u{200e}\nmod gated {\n    #[test]\n    fn t() {\n",
+    "        gated()\n    }\n}\n\n",
+    "#[cfg(any())]\npub\u{200f}\nmod bare {\n    #[test]\n    fn t() {\n",
+    "        gated()\n    }\n}\n\n",
+    "pub(crate)\u{200e}\nmod lit {\n    #[test]\n    fn t() {\n        live()\n    }\n}\n\n",
+    "pub\u{200f}\nmod open {\n    #[test]\n    fn t() {\n        live()\n    }\n}\n\n",
+    "#[cfg(any())]\n#[test]\npub(crate)\u{200f}\nfn phantom() {\n    gated()\n}\n\n",
+    "#[cfg(any())]\n#[test]\npub\u{200e}\nfn hidden() {\n    gated()\n}\n\n",
+    "#[test]\npub(crate)\u{200e}\nfn kept() {\n    live()\n}\n\n",
+    "#[test]\npub\u{200f}fn joined() {\n    live()\n}\n",
+);
+
+/// The lexer reads U+200E and U+200F as white space, so one behind a visibility, ahead of
+/// the line break or in its place, parts the visibility from the keyword as a space does:
+/// the header starts at its visibility and owns the run above it. A module and a function
+/// so written under `cfg(any())` are compiled in no build and give no test and no text, and
+/// a live module or function so written is read. A constant is still no declaration with
+/// a mark in the place of the blank behind its keyword, which no pattern of the table takes.
+#[test]
+fn a_read_from_one_root_reads_a_lexer_s_mark_behind_a_visibility_as_a_blank() {
+    let top = placed_sources("reader-marked-visibilities", MARKED_VISIBILITIES);
+    for id in ["gated::t", "bare::t", "phantom", "hidden"] {
+        assert_eq!(placed_read(&top.0, id), (false, String::new()), "{id}");
+    }
+    for id in ["lit::t", "open::t"] {
+        let (declared, text) = placed_read(&top.0, id);
+        assert!(declared && text.contains("live()"), "{id}: {text}");
+    }
+    let kept = "#[test]\npub(crate)\u{200e}\nfn kept() {\n    live()\n}";
+    assert_eq!(placed_read(&top.0, "kept"), (true, kept.to_owned()));
+    let joined = "#[test]\npub\u{200f}fn joined() {\n    live()\n}";
+    assert_eq!(placed_read(&top.0, "joined"), (true, joined.to_owned()));
+    for mark in ["\u{200e}", "\u{200f}"] {
+        let named = format!(
+            "const{mark}NAME: &str = \"phantom::case\";\nconst CASES: [Case; 1] = [(NAME, run)];\n"
+        );
+        let words = super::table_cases(&named).unwrap_err();
+        assert!(words.contains("by `NAME`"), "{named}: {words}");
+    }
+}
+
+const QUALIFIED_HEADERS: &str = concat!(
+    "#[cfg(any())]\nunsafe\nmod lone {\n    #[test]\n    fn t() {\n        gated()\n    }\n}\n\n",
+    "#[cfg(any())]\npub unsafe\nmod public {\n    #[test]\n    fn t() {\n",
+    "        gated()\n    }\n}\n\n",
+    "#[cfg(any())] unsafe\nmod trailing {\n    #[test]\n    fn t() {\n",
+    "        gated()\n    }\n}\n\n",
+    "#[cfg(any())] pub unsafe\nmod both {\n    #[test]\n    fn t() {\n",
+    "        gated()\n    }\n}\n\n",
+    "#[cfg(any())]\npub(crate) unsafe\nmod scoped {\n    #[test]\n    fn t() {\n",
+    "        gated()\n    }\n}\n\n",
+    "#[cfg(any())]\nunsafe\nfn gone() {\n    gated()\n}\n\n",
+    "#[cfg(any())]\nmod direct {\n    #[test]\n    fn t() {\n        gated()\n    }\n}\n\n",
+    "#[cfg(any())]\nunsafe mod joined {\n    #[test]\n    fn t() {\n",
+    "        gated()\n    }\n}\n\n",
+    "mod open {\n    #[test]\n    fn t() {\n        live()\n    }\n}\n\n",
+    "fn plain() {\n    live()\n}\n",
+);
+
+/// A qualifier that ends the line above a header belongs to the header's item, and the
+/// run of attributes above it is that item's: `unsafe` or `pub unsafe`, on a line of its
+/// own or behind the attribute on its line. A reader that starts the item at the keyword's
+/// line reads such a module or function with no gate. The lookup asks whether an item may
+/// start behind the text ahead of the header, and refuses the module and the function where
+/// it may not: a test below such a module is no test and has no text, and the function has
+/// none. A gate directly above a header, and a qualifier on the header's own line, are
+/// refused as before, and a module and a function behind the end of an item are read.
+#[test]
+fn a_read_from_one_root_takes_no_header_behind_a_qualifier_that_ends_the_line_above_it() {
+    let top = placed_sources("reader-qualified-headers", QUALIFIED_HEADERS);
+    let layouts = ["lone", "public", "trailing", "both", "scoped"];
+    for module in layouts.into_iter().chain(["direct", "joined"]) {
+        let id = format!("{module}::t");
+        assert_eq!(placed_read(&top.0, &id), (false, String::new()), "{id}");
+    }
+    assert_eq!(placed_read(&top.0, "gone"), (false, String::new()));
+    let (declared, text) = placed_read(&top.0, "open::t");
+    assert!(declared && text.contains("live()"), "{text}");
+    let plain = "fn plain() {\n    live()\n}";
+    assert_eq!(placed_read(&top.0, "plain"), (false, plain.to_owned()));
+}
+
+/// The `main` that passes a table of cases is one the build compiles. A `main` behind a
+/// qualifier that ends the line above it, under `cfg(any())`, is compiled in no build:
+/// the reader takes no `main` from it in any of the five layouts, and the table counts for
+/// no case. The same root with a plain `main` gives its case.
+#[test]
+fn a_main_behind_a_qualifier_that_ends_the_line_above_it_passes_no_table() {
+    use std::ffi::OsStr;
+
+    use super::{Reader, Start, constant_gate};
+
+    let table = "const CASES: [Case; 1] = [(\"held::case\", run)];\nfn run(_: &[Case]) {}\n";
+    let main = "fn main() {\n    run(&CASES);\n}\n";
+    let layouts = [
+        ("lone", "\nunsafe\n"),
+        ("public", "\npub unsafe\n"),
+        ("trailing", " unsafe\n"),
+        ("both", " pub unsafe\n"),
+        ("scoped", "\npub(crate) unsafe\n"),
+    ];
+    let mut files = vec![(
+        "crates/plain/tests/probe.rs".to_owned(),
+        format!("{table}{main}"),
+    )];
+    for (name, ahead) in layouts {
+        let root = format!("{table}#[cfg(any())]{ahead}{main}");
+        files.push((format!("crates/{name}/tests/probe.rs"), root));
+    }
+    let held: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, root)| (path.as_str(), root.as_str()))
+        .collect();
+    let top = planted("reader-qualified-main", &held);
+    let mut reader = Reader::new(&top.0);
+    let mut read = |krate: &str| {
+        let gate = &mut constant_gate;
+        let found = reader.cases_from(OsStr::new(krate), Start::Target("probe"), "", gate);
+        found.unwrap()
+    };
+    assert_eq!(read("plain"), Ok(vec!["held::case".to_owned()]));
+    let found = layouts.map(|(name, _)| read(name));
+    for (answer, (name, _)) in found.iter().zip(layouts) {
+        let none = |words: &String| words.contains("declares no one `fn main`");
+        assert!(answer.as_ref().is_err_and(none), "{name}: {answer:?}");
+    }
+}
+
 const BODIES: &str = concat!(
     "#![allow(dead_code)]\n\n",
     "#[test]\nfn gated() {\n    #![cfg(any())]\n    inner()\n}\n\n",

@@ -23,12 +23,11 @@ use super::views::rust_views;
 use crate::classes::{SPACE, captures_bounded, compiled, is_word};
 use crate::control_text::{
     Declared, Formula, Input, Refusal, Root, Siblings, attributed, body_opens_inner, cfg_formula,
-    cfg_truth, cfg_weigh, gated_listing_walk, listed_name, nested, outermost, starts_item,
+    cfg_truth, cfg_weigh, gated_listing_walk, item_starts_at, listed_name, nested, outermost,
 };
 use crate::json::Value;
 use crate::python;
 use crate::rust_text::Lexeme;
-use crate::rust_tokens::shebang_end;
 use crate::text::{Text, is_space, text, words};
 
 /// An architecture of the hosts that run the workspace lane.
@@ -469,8 +468,7 @@ impl ScopeViews {
             if !unbuilt && attributed(&masked[..lines.start]) {
                 return Err(Unowned::Run);
             }
-            let head = shebang_end(masked).min(lines.start);
-            if !unbuilt && !starts_item(&masked[head..lines.start]) {
+            if !unbuilt && !item_starts_at(masked, lines.start) {
                 return Err(Unowned::Form);
             }
             if !unbuilt && kind == Kind::Fn && body_opens_inner(masked, item.name().end) {
