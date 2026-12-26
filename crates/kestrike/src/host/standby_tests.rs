@@ -3725,7 +3725,7 @@ fn a_standing_nomination_s_refusal_stays_within_the_silent_window_under_slow_loc
                 ..witness
             })
         };
-        let sealed = |bound: u64| {
+        let published = |bound: u64| {
             held.set(link.status.take().or(held.get()));
             let at = now.get() + bound;
             let age = held.get().and_then(|status: super::Status| {
@@ -3737,7 +3737,7 @@ fn a_standing_nomination_s_refusal_stays_within_the_silent_window_under_slow_loc
         };
         let slow = || {
             for _ in 0..10 * windows {
-                sealed(0);
+                published(0);
                 now.set(now.get() + WINDOW_US / 10);
             }
         };
@@ -3747,7 +3747,7 @@ fn a_standing_nomination_s_refusal_stays_within_the_silent_window_under_slow_loc
                 link: Some(&link),
                 slices: 5,
                 window_us: WINDOW_US,
-                on_wait: Some(&sealed),
+                on_wait: Some(&published),
                 on_local: Some(&slow),
                 sends: Some(&sends),
                 ..standby(c_host(), c_record(), &registry, &now)
@@ -3760,9 +3760,12 @@ fn a_standing_nomination_s_refusal_stays_within_the_silent_window_under_slow_loc
         );
         assert_eq!(stood.exit, Some(Exit::Stopped), "reads of {windows}");
         let ages = ages.into_inner();
-        oldest.push(ages.into_iter().max().expect("a sealed refusal"));
+        oldest.push(ages.into_iter().max().expect("a published refusal"));
     }
     let expected: Vec<u64> = (1..=6).map(|reads| (2 * reads + 1) * WINDOW_US).collect();
-    assert_eq!(oldest, expected, "the oldest age by the length of a read");
+    assert_eq!(
+        oldest, expected,
+        "the oldest age of a published status by the length of a read"
+    );
     assert!(oldest.iter().all(|&age| age < silent_us));
 }

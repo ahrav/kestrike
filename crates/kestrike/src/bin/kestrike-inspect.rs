@@ -135,7 +135,7 @@ mod clock_probe {
     use std::ffi::{OsStr, OsString};
     use std::fs::{File, OpenOptions};
     use std::io::{self, Write};
-    use std::os::fd::{AsFd, AsRawFd};
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
     use std::path::{Path, PathBuf};
     use std::process::ExitCode;
@@ -583,8 +583,8 @@ mod clock_probe {
         // The report goes out through a duplicate of standard output. The process's own handle reports a write that
         // fails with a bad descriptor as done, as on a descriptor open for reading alone; a write through the
         // duplicate returns its error.
-        let mut out = match io::stdout().as_fd().try_clone_to_owned() {
-            Ok(out) => File::from(out),
+        let mut out = match super::standard_output() {
+            Ok(out) => out,
             Err(error) => return refused(format!("standard output: {error}")),
         };
         let standing = Standing {
@@ -670,9 +670,7 @@ mod clock_probe {
 
 mod clock_writer {
     use std::ffi::OsString;
-    use std::fs::File;
     use std::io::{self, Write};
-    use std::os::fd::AsFd;
     use std::path::{Path, PathBuf};
     use std::process::ExitCode;
     use std::time::Instant;
@@ -745,14 +743,10 @@ mod clock_writer {
             Ok(record) => record,
             Err(sentence) => return said(1, sentence),
         };
-        let written = io::stdout()
-            .as_fd()
-            .try_clone_to_owned()
-            .map(File::from)
-            .and_then(|mut out| {
-                out.write_all(format!("{record}\n").as_bytes())?;
-                out.flush()
-            });
+        let written = super::standard_output().and_then(|mut out| {
+            out.write_all(format!("{record}\n").as_bytes())?;
+            out.flush()
+        });
         match written {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => said(2, format!("writing the record: {error}")),
@@ -830,6 +824,9 @@ mod bind_words {
         reason = "the word reads the host's clock and pauses on its own thread"
     )]
     pub(super) fn starts(args: impl Iterator<Item = OsString>) -> ExitCode {
+        if kestrike::soak::limits_as_errors().is_err() {
+            return ExitCode::from(2);
+        }
         let refused = |sentence: String| refused("bind-starts", &sentence);
         let [ran, span] = match options(["--ran", "--span"], args) {
             Ok(values) => values,
@@ -874,17 +871,20 @@ mod bind_words {
                 ));
             }
         };
-        let mut out = io::stdout();
-        match out
-            .write_all(found.report(ran).as_bytes())
-            .and_then(|()| out.flush())
-        {
+        let written = super::standard_output().and_then(|mut out| {
+            out.write_all(found.report(ran).as_bytes())?;
+            out.flush()
+        });
+        match written {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => refused(format!("writing the report: {error}")),
         }
     }
 
     pub(super) fn record(args: impl Iterator<Item = OsString>) -> ExitCode {
+        if kestrike::soak::limits_as_errors().is_err() {
+            return ExitCode::from(2);
+        }
         let refused = |sentence: String| refused("bind-record", &sentence);
         let names = ["--state-dir", "--volume", "--address", "--eni"];
         let [dir, volume, address, eni] = match options(names, args) {
@@ -908,13 +908,14 @@ mod bind_words {
             Ok(asked) => asked,
             Err(message) => return refused(format!("{message}; {RECORD}")),
         };
-        let mut out = io::stdout();
-        let read = record_reads(
-            &Host::system(),
-            &asked,
-            |read| bounded(&SysfsKernel, read),
-            &mut out,
-        );
+        let read = super::standard_output().and_then(|mut out| {
+            record_reads(
+                &Host::system(),
+                &asked,
+                |read| bounded(&SysfsKernel, read),
+                &mut out,
+            )
+        });
         match read {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => refused(format!("writing the report: {error}")),
@@ -1037,6 +1038,10 @@ const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial 
 fn refused(sentence: std::fmt::Arguments<'_>) -> ExitCode {
     let _ = writeln!(io::stderr(), "kestrike-inspect: {sentence}");
     ExitCode::from(2)
+}
+
+fn standard_output() -> io::Result<File> {
+    io::stdout().as_fd().try_clone_to_owned().map(File::from)
 }
 
 fn usage(message: &str) -> ExitCode {
@@ -1242,8 +1247,8 @@ fn scan(args: impl Iterator<Item = OsString>, image: Option<(String, Read)>) -> 
             Err(error) => return refused(format_args!("reading {shown}: {error}")),
         },
     };
-    let out = match io::stdout().as_fd().try_clone_to_owned() {
-        Ok(out) => held(File::from(out)),
+    let out = match standard_output() {
+        Ok(out) => held(out),
         Err(error) => return refused(format_args!("standard output: {error}")),
     };
     let changed = RefCell::new(None);

@@ -1149,6 +1149,7 @@ fn a_mappings_file_remapped_to_another_reach_after_the_admission_refuses_binding
     in_child(
         "a_mappings_file_remapped_to_another_reach_after_the_admission_refuses_binding_before_the_connect",
         || {
+            let _selected = crate::storage::device::assume_label(crate::bind::DeviceKind::Nvme);
             let reaches: [Rewrite; 4] = [
                 ("ebs on 1d0f:8061", |nvme| {
                     (nvme.kind, nvme.pci) = (crate::bind::DeviceKind::Ebs, (0x1d0f, 0x8061));
@@ -1175,6 +1176,7 @@ fn a_mappings_file_remapped_to_another_device_of_the_same_reach_refuses_binding_
     in_child(
         "a_mappings_file_remapped_to_another_device_of_the_same_reach_refuses_binding_before_the_connect",
         || {
+            let _selected = crate::storage::device::assume_label(crate::bind::DeviceKind::Nvme);
             for rewrite in [VOLUME_ALONE, INSTANCE_PAIR].into_iter().chain(FIELDS) {
                 for locks in [Locks::Held, Locks::Free] {
                     let setup = instance_bound("0000:ab:10.1");
@@ -1192,6 +1194,7 @@ fn a_mappings_file_rewritten_after_the_restart_read_refuses_binding_before_the_c
     in_child(
         "a_mappings_file_rewritten_after_the_restart_read_refuses_binding_before_the_connect",
         || {
+            let _selected = crate::storage::device::assume_label(crate::bind::DeviceKind::Nvme);
             let entry: [Rewrite; 2] = [
                 VOLUME,
                 ("nvme on 1d0f:cd01", |nvme| {
