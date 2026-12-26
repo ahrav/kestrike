@@ -719,7 +719,9 @@ declares beyond the rows of the recorded documents: its family, its name, the ca
 lists directly ahead of it, the outcome the registry states for it and its shard. A change that
 declares a case adds its row there and leaves the recorded documents as they are. The name order
 of `crates/kestrike-tools/src/quint_check/names_tests.rs` holds each added case to that place.
-`compare` and the listing tests read the runner's listing with the added cases taken out, and the
+`compare` and the listing tests read the runner's listing with the added cases taken out, as
+`holds_recording` of `crates/kestrike-tools/src/quint_check/coverage_tests.rs` does for the
+recordings of join, prefix and preserve, and the
 registry case `each_cited_control_entry_is_its_control_text` holds each added case to its row's
 outcome and shard. The cases of `crates/kestrike-tools/tests/judge_quint_words/` judge evidence
 that holds a result of every case the runner lists, each added case among them, under the
@@ -727,7 +729,9 @@ checkout's registry; the step `trees` of the lane's install holds the installed 
 checkout's `quint.install`.
 The same change adds a case to the family's test file for the new case's
 fields, argv and input texts. The mint family's case takes them from the recorded rows of the two
-cases whose search and whose mutation the added case shares.
+cases whose search and whose mutation the added case shares. The join family's case takes its
+fields, argv and source digests from the recorded row of a mutant of the same projection, and
+the digest of its `case.qnt` from the frozen `quint/join_check.py` over the recorded `joins.qnt`.
 
 A recorded run keeps its outcome, since its row is recorded. Where a check asks more of such a
 run's last state, an added run of the same recipe carries it:

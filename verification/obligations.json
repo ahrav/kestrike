@@ -13550,6 +13550,10 @@
         {
           "test": "join-coverage-preserve-mutant-fallback-before-page-fence",
           "violation": "violation DropCovered"
+        },
+        {
+          "test": "join-coverage-preserve-mutant-acknowledged-entry-stays-live",
+          "violation": "violation InvalidationNotReinstated"
         }
       ],
       "reference": "quint/joins.qnt module coveragePreserve, instances of quint/coverage.qnt at TENURES 2 with FENCED_FIRST and quint/preserve.qnt, with the prefix crates/kestrike-tools/src/quint_check/join.rs declares and quint-check projection_cases expands; a passing case covers every joint schedule from the prefix up to the bound and is no inductive or refinement proof; preservation key k is coverage key k + 1 at version 1 on page k, only key 0 is invalidated, a second takeover, attempt landings, barriers, eviction, expiry, rollback, damage, size rejection and the saturated rewrite are outside the joint scheduler and stay with each model's own cases; an entry leaves preservation's live set at its acknowledgment while coverage evicts it at submission; retention of S rests on END and the lineage-fence premises provider-contract-handoff holds, so this record credits no unconditional P4 or R2 retention"
