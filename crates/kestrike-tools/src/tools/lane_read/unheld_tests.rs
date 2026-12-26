@@ -294,6 +294,10 @@ fn the_word_prints_nothing_for_a_shown_run_and_the_gap_with_exit_1_and_refuses_a
     };
     let listed = file("rust-lane.sh", &script(&CASES));
     let returns = file("returns.sh", &script(&CASES).replace('\n', "\r\n"));
+    let commented = file(
+        "commented.sh",
+        &format!("# a comment\rMOUNT_CASE=other::case\n{}", script(&CASES)),
+    );
     let eleven = file("eleven.sh", &script(&CASES[..11]));
     let shown = file("unheld.txt", &green(&CASES));
     let lacking = file("lacking.txt", &green(&CASES[1..]));
@@ -301,6 +305,7 @@ fn the_word_prints_nothing_for_a_shown_run_and_the_gap_with_exit_1_and_refuses_a
     let stop = |line: &str| Err(Stop::exit(1, "").after(format!("{line}\n")));
     assert_eq!(unheld(&listed, &shown), Ok(String::new()));
     assert_eq!(unheld(&returns, &shown), Ok(String::new()));
+    assert_eq!(unheld(&commented, &shown), Ok(String::new()));
     assert_eq!(
         unheld(&listed, &lacking),
         stop(&unrun(CASES[0]).expect("a gap"))

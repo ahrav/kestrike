@@ -69,8 +69,9 @@ Pull requests and pushes to `main` run, in dependency order:
    is a gap of a completed workspace receipt. Credit also holds the
    rows of the five patterns to the run by file name: a row whose
    executable no `Running` line of the bound `run.txt` names, an
-   executable of those lines that one of the patterns matches and no
-   row names, a name whose rows and `Running` lines differ in number,
+   executable of those lines that one of the patterns matches and
+   no row names, a name whose rows and `Running` lines differ in number,
+   a row whose process did not end at exit 0,
    and a receipt that binds no `run.txt` are each such a gap. A record
    of another run that holds the same names in the same numbers passes
    this rule. An empty `UNIT_TEST_PROCESSES` fails the lane and is a
@@ -79,7 +80,9 @@ Pull requests and pushes to `main` run, in dependency order:
    second assignment of one, in the forms that `assigned` of the
    verifier counts, is a fault of that job's credit. The script makes
    the four settings and `MOUNT_CASE` read-only behind their
-   declarations, so a later write of one in any form ends the lane.
+   declarations, so no later write changes the value of one. A refused
+   write in a subshell, or through `declare` or `unset`, leaves the lane
+   running where the script handles its failure.
    The two bounds sum to
    11264 MiB, 5120 MiB under the 16384 MiB at which the service of this
    lane's runner ends a step, so a full test process and the largest process
