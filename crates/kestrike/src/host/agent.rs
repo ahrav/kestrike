@@ -164,8 +164,8 @@ use crate::failover::detect::probe::{self, Keyed, Message, ProbeError, ProbeKey}
 use crate::failover::records::{self, Host, ShardRecord, VolumeId};
 use crate::failover::report::{
     BuildIdentity, ClockTrust, Detector, Ended, Gauge, Headroom, Health, HeldShape, HostState,
-    MAX_ENTRIES, Members, Phase, RecordedRole, RecoveryOutcome, SealError,
-    VolumeEntry, Writer, held_tenure, producer_missing,
+    MAX_ENTRIES, Members, Phase, RecordedRole, RecoveryOutcome, SealError, VolumeEntry, Writer,
+    held_tenure, producer_missing,
 };
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::directory::{Directory, HostEntry, HostProjection, Projection};
