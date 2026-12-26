@@ -162,6 +162,15 @@ const STEP: &str = "  action step = any {
     any { applyId(i), rejectId(i), replyId(i), timeoutId(i), saturateId(i) },
   }
 ";
+/// The model's definitions that [`Replay::tenured`] transcribes, since no variable of a state holds them: the pairs
+/// that a coverage covers, and the guard of a `fill`. No trace takes a `fill` that the guard disables, so a model
+/// with another guard gives these traces as well.
+const TRANSCRIBED: [&str; 4] = [
+    "  pure def covered(c: Cov, k: int, v: int): bool = c.entries.contains((k, v)) or c.sat.contains(pageOf(k))\n",
+    "  def live(t: int): bool = tenures.contains(t) and not(withdrawn.contains(t))\n",
+    "    val ready = fenced.get(t) == PAGES\n",
+    "      live(t), ready, not(resident.contains((t, k, v))), not(refused.contains((t, k, v))), tick,\n",
+];
 /// A trace, its states, the component of one difference between the model and the client that shows there, and the pair
 /// that the model's set holds beside the client's.
 type Ruled = (
@@ -1143,7 +1152,8 @@ fn replay(name: &str, json: &str, driver: Driver) -> Result<(usize, Vec<String>)
 
 /// Each committed trace agrees with the client and the store at its initial state and after each of its steps, 215
 /// together, but for the differences of [`RULED`], which show at each of their states. The traces take each action of
-/// the model as [`TAKEN`] counts them, each of the nine alternatives of its `step` among them.
+/// the model as [`TAKEN`] counts them, each of the nine alternatives of its `step` among them, and the model's text
+/// holds each definition of [`TRANSCRIBED`].
 #[test]
 fn committed_coverage_traces_replay() {
     let mut taken = BTreeMap::new();
@@ -1159,7 +1169,11 @@ fn committed_coverage_traces_replay() {
     assert_eq!(taken, TAKEN);
     let runs: BTreeSet<&str> = RUNS.iter().map(|(name, ..)| *name).collect();
     assert_eq!(runs.len(), RUNS.len(), "each run stands once");
-    assert!(std::str::from_utf8(MODEL).unwrap().contains(STEP));
+    let model = std::str::from_utf8(MODEL).unwrap();
+    assert!(model.contains(STEP));
+    for definition in TRANSCRIBED {
+        assert!(model.contains(definition), "{definition}");
+    }
 }
 
 /// The committed trace of run `name` with `edit` applied to it.
