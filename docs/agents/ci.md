@@ -2343,7 +2343,7 @@ reading.
 ### The writes that the pinned CBMC loses
 
 CBMC 6.11.0, which Kani 0.68.0 brings, drops three forms of write before its
-solver starts. The harness then reads the old value behind the write, so a
+solver starts. The array then holds its old value behind the write, so a
 false assertion passes, and an `assume` of the new value removes each execution
 that lost the write. In the table a free index or length is one that CBMC
 does not hold as a constant, such as a `kani::any()` value, and `a` is a local
@@ -2356,10 +2356,17 @@ array. A harness writes the form of the third column.
 | `copy_from_slice`, `copy_within` or a `fill` of bytes over a free length, `a[..n]` and `a[i..i + 2]` among them, where the elements of `a` are wider than a byte, as a row or a struct is | The write to the last element of `a` that it reaches: all of it where it reaches one | A fixed length: `a[i..][..2].copy_from_slice(&v)`. A loop over the elements. The array in a `Box`, a `Vec` or a field of a struct that is no array element | Repaired on the development branch by commit `d3af488efe80` of 2026-12-14, in no release |
 
 A change that puts a harness over a new write of one of these forms plants,
-once, directly behind the write, the false assertion that the last element
-written keeps its old value, at a free outer index above 0 where the write has
-one, and names the run that fails on it in its commit. Where the planted
-assertion passes, the write is lost and the harness is no proof. At commit
+once, directly behind the write, the false assertion that the written element
+keeps its old value, and names the run that fails on it in its commit. Where
+that assertion passes, the write is lost and the harness is no proof. The
+harness keeps a `kani::cover!` that the element holds a value other than its
+old one, and the lane's judge refuses a declared cover that is not satisfied.
+Both read the last element written, by its index in `a`, and at a free outer
+index above 0 where the write has one: a read through the borrowed slice can
+return any value, and the write at outer index 0 lands, so each can hide a
+lost write.
+
+At commit
 `ee71f3e827a326ee03dd28fe56799a175106bfc0` none of the 252 harnesses loses a
 write this way: a CBMC 6.11.0 built to report each arrival at the three faulty
 places read the goto binary of every harness from the lane's build, and 0
