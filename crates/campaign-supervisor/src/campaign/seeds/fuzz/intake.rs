@@ -957,14 +957,16 @@ impl Stored {
         if !regular()? {
             return Ok(false);
         }
+        let at_input = |error: Error| error.about(format_args!("failures/{}/input", id(&self.key)));
         let copy = match copied(&self.dir, name, None, staged) {
             Err(_) if !regular()? => return Ok(false),
-            copy => copy?,
+            copy => copy.map_err(at_input)?,
         };
         let Copied::Same(input) = copy else {
             return Ok(false);
         };
-        input.sync().and_then(|()| self.dir.sync()).map_err(held)?;
+        let synced = input.sync().and_then(|()| self.dir.sync());
+        synced.map_err(|error| at_input(held(error)))?;
         Ok(true)
     }
 }
@@ -1212,15 +1214,24 @@ impl<'a> Hold<'a> {
                     let names = slot.names_within(budget).map_err(held)?;
                     budget = budget.saturating_sub(names.len());
                     for name in names {
+                        let within = |error: Error| {
+                            let (entry, name) = (entry.to_string_lossy(), name.to_string_lossy());
+                            error.about(format_args!("{ASIDE}/{entry}/{name}"))
+                        };
                         let unlinked = match &mark {
-                            Mark::Filed(digest) => match copied(&slot, &name, None, *digest)? {
-                                Copied::Vacant => continue,
-                                copy => matches!(copy, Copied::Same(_)),
-                            },
-                            Mark::Plain | Mark::Merged => match slot.opened(&name)? {
-                                None => continue,
-                                Some(_) => matches!(mark, Mark::Merged),
-                            },
+                            Mark::Filed(digest) => {
+                                match copied(&slot, &name, None, *digest).map_err(within)? {
+                                    Copied::Vacant => continue,
+                                    copy => matches!(copy, Copied::Same(_)),
+                                }
+                            }
+                            Mark::Plain | Mark::Merged => {
+                                let opened = slot.opened(&name);
+                                match opened.map_err(|error| within(error.into()))? {
+                                    None => continue,
+                                    Some(_) => matches!(mark, Mark::Merged),
+                                }
+                            }
                         };
                         match unlinked {
                             true => slot.unlink(&name).map_err(held)?,

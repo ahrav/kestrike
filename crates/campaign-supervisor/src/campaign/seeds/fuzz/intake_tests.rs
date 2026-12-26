@@ -6230,7 +6230,11 @@ fn a_restore_holds_at_a_link_inside_a_slot_of_each_mark_with_the_link_in_place()
         let link = left_at(&held.join(slot), &[]).join("link");
         std::os::unix::fs::symlink(corpus.join("kept"), &link).unwrap();
         let special = restored(&held_at(&case.root));
-        assert!(special.is_err(), "{slot}: {special:?}");
+        let place = format!("{ASIDE}/{slot}/link: ");
+        assert!(
+            matches!(&special, Err(Error::Held(text)) if text.starts_with(&place)),
+            "{slot}: {special:?}"
+        );
         assert!(link.is_symlink(), "{slot}");
         assert_eq!(names(&corpus), ["kept"], "{slot}");
     }
@@ -7341,7 +7345,14 @@ const I_SHA256: &str = "de7d1b721a1e0632b7cf04edf5032c8ecffa9f9a08492152b926f1a5
 #[test]
 fn a_repeat_keeps_its_files_uncounted_where_the_stored_input_left_the_record_s_digest() {
     use crate::step::{Outcome, Script, Step};
-    for damage in ["other bytes", "absent", "a directory", "a link", "a fifo"] {
+    for damage in [
+        "other bytes",
+        "absent",
+        "a directory",
+        "a link",
+        "a fifo",
+        "a socket",
+    ] {
         session!(case, plan, worker, session);
         let files = [
             ("first-failure.claim", "a claim\n"),
@@ -7367,12 +7378,18 @@ fn a_repeat_keeps_its_files_uncounted_where_the_stored_input_left_the_record_s_d
                 let directory = std::fs::File::open(&stored).unwrap();
                 crate::sys::mkfifo(&directory, c"input").unwrap();
             }
+            "a socket" => {
+                use std::os::fd::AsRawFd;
+                let directory = std::fs::File::open(&stored).unwrap();
+                let short = format!("/proc/self/fd/{}/input", directory.as_raw_fd());
+                drop(std::os::unix::net::UnixListener::bind(short).unwrap());
+            }
             _ => {}
         }
         let corpus = plan.root.join("corpus");
         std::fs::write(corpus.join("copy"), "the input").unwrap();
         let artifacts = left(&session, "w1", &files);
-        let failing = |sync| {
+        let failing = |sync, place: &str| {
             crate::step::install(Some(Script {
                 nth: Some((Step::Sync, sync, Outcome::Errno(libc::EIO))),
                 ..Default::default()
@@ -7380,7 +7397,7 @@ fn a_repeat_keeps_its_files_uncounted_where_the_stored_input_left_the_record_s_d
             let unsynced = filed(&session, &artifacts);
             crate::step::install(None);
             assert!(
-                matches!(&unsynced, Err(Error::Held(_))),
+                matches!(&unsynced, Err(Error::Held(text)) if text.starts_with(place)),
                 "{damage} {sync}: {unsynced:?}"
             );
             assert_eq!(count(&plan.root, "a claim"), Some(1), "{damage} {sync}");
@@ -7390,7 +7407,7 @@ fn a_repeat_keeps_its_files_uncounted_where_the_stored_input_left_the_record_s_d
                 "{damage} {sync}"
             );
         };
-        failing(0);
+        failing(0, "");
         assert_eq!(names(&corpus), ["copy"], "{damage}");
         assert!(!plan.root.join(ASIDE).exists(), "{damage}");
         let single = filed(&session, &artifacts).unwrap();
@@ -7417,8 +7434,9 @@ fn a_repeat_keeps_its_files_uncounted_where_the_stored_input_left_the_record_s_d
         assert_eq!(super::withheld("a claim", &failure), format!("{row}\n"));
         let _ = std::fs::remove_dir(&input).or_else(|_| std::fs::remove_file(&input));
         std::fs::copy(artifacts.join("first-failure.input"), &input).unwrap();
-        failing(0);
-        failing(1);
+        let place = format!("failures/{name}/input: ");
+        failing(0, &place);
+        failing(1, &place);
         let file = || filed(&session, &artifacts);
         let (repeat, reached) = crate::store::fixture::traced(|_| {}, file);
         let repeat = repeat.unwrap();
@@ -8023,7 +8041,7 @@ fn a_repair_refuses_a_record_outside_the_stored_form_ahead_of_its_first_line() {
     assert!(keys.is_empty(), "{keys:?}");
     recorded_at(&plan.root, key);
     let mut revised = record("a revision", &build, "reproduced");
-    revised["revision"] = json!("r1");
+    revised["revision"] = json!("r".repeat(64));
     let stored = plan.root.join("failures").join(id("a revision"));
     std::fs::create_dir_all(&stored).unwrap();
     std::fs::write(stored.join("record.json"), revised.to_string()).unwrap();
