@@ -1,6 +1,6 @@
 //! The host starts again after the first process exits inside a fresh acquisition: in its activation write, behind
-//! which the restart completes and serves, and between its bump and its Acquire, behind which the restart refuses
-//! `unheld` and parks (NO-HOLDER-HOLD in `failover::restart`).
+//! which the restart completes its sequence, and between its bump and its Acquire, behind which the restart
+//! refuses `unheld` and parks (NO-HOLDER-HOLD in `failover::restart`).
 
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroU32;
@@ -555,7 +555,6 @@ fn a_late_landing_of_an_outstanding_activation_write_changes_nothing_the_restart
 const PARK_PERIODS: usize = 3;
 
 /// What one later start of the host left.
-#[derive(Debug)]
 struct Later {
     exit: Exit,
     /// How the park behind `exit` ended, and `None` where no park ran.
@@ -691,13 +690,12 @@ fn unheld_parked(holder: &Holder, run: Run) -> Status {
 #[test]
 fn a_start_behind_a_first_start_that_exited_between_its_bump_and_its_acquire_parks_unheld_and_sends_no_register_or_acquire()
  {
-    for exits in [Exits::AheadOfRegister, Exits::AheadOfAcquire] {
+    let (own, holder) = (fresh_tests::own(), fresh_tests::holder());
+    for (exits, registered) in [
+        (Exits::AheadOfRegister, Vec::new()),
+        (Exits::AheadOfAcquire, vec![registrant(own, 1, false)]),
+    ] {
         let volume = first_start(exits);
-        let (own, holder) = (fresh_tests::own(), fresh_tests::holder());
-        let registered = match exits {
-            Exits::AheadOfAcquire => vec![registrant(own, 1, false)],
-            Exits::AheadOfRegister | Exits::Writing(_) => Vec::new(),
-        };
         let reservation = || {
             let table = volume.registry.borrow();
             (table.rtype, table.entries.clone(), table.medium)
