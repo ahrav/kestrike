@@ -10349,8 +10349,8 @@ type Rooted = (
     &'static str,
 );
 
-/// Each row writes one root into the program's tree without its own, and the stop that names
-/// the root today stands: the same declaration outside `bin` or in a directory below it, a
+/// Each row writes one root into the program's tree without its own, and the stop names that
+/// root by the construct it holds: the same declaration outside `bin` or in a directory below it, a
 /// second declaration, a bare one, a gate or a second attribute on it, a visibility, a
 /// declaration inside an inline module or a body, and a root that holds more than its
 /// declaration and a `main` that forwards. A reader that lifts the stop wherever a path
