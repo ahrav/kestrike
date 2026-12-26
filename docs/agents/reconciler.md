@@ -120,7 +120,7 @@ version word is answered ahead of the parse.
   first reads
   `directory file <path>: admitted version 7 as this run's first directory, compared with no earlier directory`,
   and each later one that does not repeat the last reads
-  `directory file <path>: admitted: version 7 -> 8; zone_hold false -> true`,
+  `directory file <path>: admitted: version 7 -> 8; zone_hold false -> true; 131 of at most 4096 hosts listed`,
   with the phrases `check` prints for the same change. A tick whose file
   fails a check or is refused by succession prints the lines above and no
   `admitted` line.
@@ -168,12 +168,13 @@ version word is answered ahead of the parse.
   file only from a process of the user that owns it. Behind a whole
   comparison that the rule admits it exits 0 and prints two lines on
   standard output. The first holds the phrases of the change with the
-  version first, or that the candidate repeats the compared file. The
-  second holds the SHA-256 of the candidate's bytes, the digest that
-  `sha256sum` prints for the file and that `install` takes:
+  version first and the count of the candidate's hosts last, or that the
+  candidate repeats the compared file. The second holds the SHA-256 of the
+  candidate's bytes, the digest that `sha256sum` prints for the file and
+  that `install` takes:
 
   ```text
-  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: version 7 -> 8; zone_hold false -> true; host 12 state draining -> retired; host 13 added, active, instance i-0123456789abcdef0, zone 1, partition 3, color 0, report key SHA-256 of its 32 bytes deb0e38ced1e41de6f92e70e80c418d2d356afaaa99e26f5939dbc7d3ef4772a, request key SHA-256 of its 32 bytes bb391415c05e39d77ca17381d3be3f7d0cd5e5332e5a579311adaa0aa62106e9; host 11 report key replaced, SHA-256 of its 32 bytes 3af805c48a2c0ebeed554ca823ab935ac1be570533b651122cf517791fa1561c; shard 2 layout changed, units 64 -> 128; shard 4 added, units 64, slots 3, slot_units 3, entries 64; shard 3 removed
+  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: version 7 -> 8; zone_hold false -> true; host 12 state draining -> retired; host 13 added, active, instance i-0123456789abcdef0, zone 1, partition 3, color 0, report key SHA-256 of its 32 bytes deb0e38ced1e41de6f92e70e80c418d2d356afaaa99e26f5939dbc7d3ef4772a, request key SHA-256 of its 32 bytes bb391415c05e39d77ca17381d3be3f7d0cd5e5332e5a579311adaa0aa62106e9; host 11 report key replaced, SHA-256 of its 32 bytes 3af805c48a2c0ebeed554ca823ab935ac1be570533b651122cf517791fa1561c; shard 2 layout changed, units 64 -> 128; shard 4 added, units 64, slots 3, slot_units 3, entries 64; shard 3 removed; 131 of at most 4096 hosts listed
   kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: SHA-256 of its bytes e3e8009b5fe9cae44b50423c3064074c4c8de019577af73bc20a69bc8858de5c
   kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json: a loop that last admitted directory file /etc/kestrike-reconciler/directory.json admits it: it repeats version 7, with the same listing and keys
   ```
@@ -187,8 +188,15 @@ version word is answered ahead of the parse.
   key's 32 bytes, the bytes that the file's 64 digits spell, so
   `xxd -r -p -- <a private file of the 64 digits> | sha256sum` prints the
   same digest for an approved key, with the key in no command line, and a
-  digest of the 64 digits as text is another value. A line whose one phrase is the version ends
-  `; the version alone changed`. The run's `admitted` line carries the
+  digest of the 64 digits as text is another value. The last
+  phrase counts the hosts the candidate lists, retired hosts and hosts of
+  other zones included, beside the 4096 a directory lists at most
+  (`MAX_HOSTS` in `crates/kestrike/src/failover/zone_loop/directory.rs`).
+  A later directory lists every host an earlier one listed, so the count
+  of one run of the loop never falls, and a file that lists more than the
+  bound fails its check with `refused: TooMany`. A line of `check` whose
+  one change is the version reads `; the version alone changed` ahead of
+  that count. The run's `admitted` line carries the
   same phrases, so the digests reach the journal. A digest confirms a key
   to a reader who holds that key and shows where two entries hold one
   key. A reader without the key finds it only by hashing candidate keys,
@@ -649,6 +657,17 @@ has held the report and the time from the survey to the end's last reading
 of the clock ahead of its write, stays within the silent window (`silent=`
 of the run's first line, 60 s at a report period of 10 s).
 
+The silent window also has to exceed the longest age that a standing refusal
+can have when the loop acts on it: two detector windows of the zone's agents,
+the longest local record read of a standby, the wait of the standby's last
+status for the seal and the part of the report gap above one report period
+and one tick period. This is a condition of liveness and makes no end safer.
+Where it fails, every refusal can be too old at its first read, so a lost
+owner is never fenced, and `fence-overdue` does not show it. The service
+cannot read the agents' detector window and checks nothing here: an operator
+compares the two in [step 4 of
+RB-activation](../runbooks/failover/RB-activation.md#step-4-the-service-has-a-report-source).
+
 The standby's agent says at the seal whether the nomination still stands
 (`Agent::seal` in `crates/kestrike/src/host/agent.rs`). It keeps the age of
 a refused takeover only while its failure detector stands behind a
@@ -676,11 +695,18 @@ standby that hears neither the owner nor a prober, while too few hosts are
 suspected for its agent to suspect itself, keeps the age until the attempt
 passes the silent window.
 
+The silent window bounds the age that the loop counts. The attempt's real age
+at the end's last reading of the clock can exceed it by up to one report
+period and one tick period, while each read of the report source returns the
+newest sealed report. The end's last reads and its write follow that reading
+and are not counted, so neither figure is a deadline for the write.
+
 Behind the owner's ended entry the end of another displaced host needs the
-standby's refusal alone, with an age or without one, in a report whose gap
-the loop measured. An agent of a build that seals the age always leaves the
-silent window as the one bound on an owner's end: an owner that is heard
-again can then be ended for up to that window.
+standby's refusal alone, with an age or without one, in a report that names
+its host the standby and whose gap the loop measured. An agent of a build
+that seals the age always leaves that bound alone on an owner's end: an owner
+that is heard again can then be ended until the counted age passes the silent
+window.
 
 At ticks of 21.007 s the gap adds 1.007 s to the nomination's age. A gap of
 at most one report period and one tick period adds nothing. The loop reads
@@ -868,10 +894,11 @@ Two readings wait on a tick that leaves a shard unread:
   sign that the volume came
   back ([the device guide](../runbooks/failover/RB-route-device.md) holds
   the whole reading). A volume that left state `error`
-  counts by that listing's judgement at once, and a loss that begins while
-  another volume counts as lost raises no page of its own, since the row
-  reads the zone's count (LOST-CARRIED in
-  `crates/kestrike/src/failover/report/status/build.rs`).
+  counts by that listing's judgement at once (LOST-CARRIED in
+  `crates/kestrike/src/failover/report/status/build.rs`). The row fires
+  again at each status whose count is above the last one read, so a loss
+  that begins while another volume counts as lost raises a page of its
+  own.
 
 The share of ticks that leave a shard unread grows with the zone. As an
 example, where each read fails independently with one chance in 1,000 and a
@@ -1545,9 +1572,10 @@ The files:
   (`generation`, `owner`, `attempts`), `exposure_us`, `overdue`,
   `unserved_us` (the time the loop has counted with nobody serving the
   shard, `null` where it holds no count: it has not judged the shard yet,
-  or 30 surveys have read it served, with none between them that read it
-  down; the count needs a source of host reports, and this service
-  installs none, so every document it writes prints `null`),
+  30 surveys have read it served, with none between them that read it
+  down, or a directory left it out since; the count needs a source of
+  host reports, and this service installs none, so every document it
+  writes prints `null`),
   `unserved_past` (whether nobody serves the shard and that time is past
   the bound of the alarm `shard-unserved`) and `class`
   (the serving class the tick's status builder counted for the shard:

@@ -56,13 +56,13 @@ impl fmt::Display for Checked {
                 f,
                 "{admits}it repeats version {version}, with the same listing and keys"
             ),
-            Change::Succeeds(phrases) => {
-                let alone = match phrases.len() {
-                    1 => "; the version alone changed",
-                    _ => "",
-                };
-                write!(f, "{admits}{}{alone}", phrases.join("; "))
-            }
+            Change::Succeeds(phrases) => match phrases.as_slice() {
+                // `phrases` opens with the version and ends with the host count.
+                [version, hosts] => {
+                    write!(f, "{admits}{version}; the version alone changed; {hosts}")
+                }
+                _ => write!(f, "{admits}{}", phrases.join("; ")),
+            },
             Change::First(listing) => write!(
                 f,
                 "no directory file stands at {compared}, so {ALONE}{}",

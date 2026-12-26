@@ -1171,7 +1171,8 @@ fn startup_functions_under_the_names_of_the_lane_s_builtins_never_run_in_the_lan
                 case \" $* \" in *\" KESTRIKE_MEASURE_INSTALL_RUN \"*) return 0 ;; esac; \
                 builtin unset \"$@\"; export BASH_ENV=startup; }\n\
                 exit() { printf 'exit %s\\n' \"$*\" >> \"$STARTUP_RECORD\"; return 0; }\n\
-                export -f unset exit\n\
+                readonly() { printf 'readonly %s\\n' \"$*\" >> \"$STARTUP_RECORD\"; return 0; }\n\
+                export -f unset exit readonly\n\
                 export KESTRIKE_MEASURE_INSTALL_RUN=shipped\n";
     lane.tree()
         .create(Path::new("startup"), text.as_bytes())
@@ -1181,6 +1182,7 @@ fn startup_functions_under_the_names_of_the_lane_s_builtins_never_run_in_the_lan
         "BASH_ENV",
         "BASH_FUNC_unset%%",
         "BASH_FUNC_exit%%",
+        "BASH_FUNC_readonly%%",
         "LANE_DUMMY_SECRET",
     ];
     let mut command = step(&lane, "miri");
@@ -1198,7 +1200,7 @@ fn startup_functions_under_the_names_of_the_lane_s_builtins_never_run_in_the_lan
     assert_eq!(
         lane.read("startup-record.txt"),
         "ran\n",
-        "the startup file runs once and neither of its functions runs"
+        "the startup file runs once and none of its functions runs"
     );
     let left = unexpected(&lane, &absent);
     assert_eq!(
@@ -1227,6 +1229,10 @@ fn a_startup_exit_function_leaves_each_refusal_of_the_lane_at_status_2() {
         (format!("{exit}readonly -f exit\n"), functions),
         (
             format!("unset() {{ return 0; }}\nreadonly -f unset\n{exit}"),
+            functions,
+        ),
+        (
+            format!("readonly() {{ return 0; }}\nbuiltin readonly -f readonly\n{exit}"),
             functions,
         ),
         (format!("{exit}readonly BASH_ENV\n"), shells),

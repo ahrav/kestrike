@@ -3,8 +3,9 @@ use std::fs;
 use serde_json::{Value, json};
 
 use super::{Keyed, listing, phrases, retired};
-use crate::directory::read_keyed;
+use crate::directory::{DirectoryError, read_keyed};
 use crate::fixture::{DIRECTORY, Scratch};
+use kestrike::failover::zone_loop::directory::DirectoryRefusal;
 
 /// The fixture directory after `edit`, read from a file of its own.
 fn keyed(scratch: &Scratch, name: &str, edit: impl FnOnce(&mut Value)) -> Keyed {
@@ -39,6 +40,7 @@ fn each_changed_field_gets_a_phrase_of_numbers_and_the_file_s_words() {
             "host 12 request key replaced, SHA-256 of its 32 bytes \
              3af805c48a2c0ebeed554ca823ab935ac1be570533b651122cf517791fa1561c",
             "shard 1 layout changed, units 64 -> 128",
+            "2 of at most 4096 hosts listed",
         ]
     );
     for phrase in &phrases {
@@ -47,14 +49,15 @@ fn each_changed_field_gets_a_phrase_of_numbers_and_the_file_s_words() {
 }
 
 #[test]
-fn a_listing_that_changes_nothing_but_the_version_has_the_version_s_phrase_alone() {
+fn a_listing_that_changes_nothing_but_the_version_has_the_version_s_phrase_and_the_host_count() {
     let scratch = Scratch::new("change-version");
     let prior = keyed(&scratch, "prior.json", |_| {});
     let next = keyed(&scratch, "next.json", |directory| {
         directory["version"] = json!(9)
     });
-    assert_eq!(phrases(&next, &prior), ["version 1 -> 9"]);
-    assert_eq!(phrases(&prior, &prior), ["version 1 -> 1"]);
+    let count = "2 of at most 4096 hosts listed";
+    assert_eq!(phrases(&next, &prior), ["version 1 -> 9", count]);
+    assert_eq!(phrases(&prior, &prior), ["version 1 -> 1", count]);
 }
 
 /// `Keys::replaced` compares the keys of the hosts both files list: a host that only one file lists is in neither
@@ -126,6 +129,54 @@ fn an_added_host_s_phrase_tells_its_instance_and_its_placement_apart() {
     );
     assert_ne!(added("zone.json", "i-0000000000000000d", 2, 3), first);
     assert_ne!(added("instance.json", "i-0000000000000000e", 1, 3), first);
+}
+
+fn list(directory: &mut Value, host: u64, zone: u16) {
+    directory["hosts"].as_array_mut().unwrap().push(json!({
+        "host": host, "instance": format!("i-{host:017x}"), "zone": zone, "partition": 3, "color": 0,
+        "state": "active"
+    }));
+    for (list, kind) in [("report_keys", 0), ("request_keys", 0x1_0000)] {
+        let key = json!({ "host": host, "key": format!("{:064x}", host + kind) });
+        directory[list].as_array_mut().unwrap().push(key);
+    }
+}
+
+#[test]
+fn the_last_phrase_counts_every_listed_host_against_the_bound_of_4096() {
+    let scratch = Scratch::new("change-count");
+    let prior = keyed(&scratch, "prior.json", |_| {});
+    let last = |next: &Keyed| phrases(next, &prior).pop().unwrap();
+    assert_eq!(last(&prior), "2 of at most 4096 hosts listed");
+    let small = keyed(&scratch, "small.json", |directory| {
+        directory["version"] = json!(2);
+        directory["hosts"][1]["state"] = json!("retired");
+        list(directory, 13, 2);
+    });
+    assert_eq!(last(&small), "3 of at most 4096 hosts listed");
+    let filled = |hosts: u64| {
+        move |directory: &mut Value| {
+            directory["version"] = json!(2);
+            (13..=hosts + 10).for_each(|host| list(directory, host, 1));
+        }
+    };
+    let full = keyed(&scratch, "full.json", filled(4096));
+    assert_eq!(
+        full.0.hosts().len(),
+        4096,
+        "premise: the file lists 4,096 hosts"
+    );
+    assert_eq!(last(&full), "4096 of at most 4096 hosts listed");
+    let mut past: Value = serde_json::from_str(DIRECTORY).unwrap();
+    filled(4097)(&mut past);
+    let refused = read_keyed(&scratch.write("past.json", &past.to_string()));
+    assert!(
+        matches!(
+            refused,
+            Err(DirectoryError::Refused(DirectoryRefusal::TooMany))
+        ),
+        "a file of 4,097 hosts is refused `TooMany`"
+    );
 }
 
 #[test]
