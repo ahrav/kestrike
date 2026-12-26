@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::{self, ErrorKind, PipeReader, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use std::thread;
 
 use kestrike::storage::store::{Watermark, WatermarkLog};
 
-use super::{State, StateError, WATERMARK};
+use super::{LockedState, State, StateError, WATERMARK};
 use crate::fixture::Scratch as Fixture;
 
 static SPAWNING: Mutex<()> = Mutex::new(());
@@ -716,7 +716,7 @@ pub(crate) fn not_run(reason: &str) {
 /// The namespace child returns `true` to run case `id`. If the probe exits with status 1, the parent returns
 /// `false`; if the probe succeeds, the parent starts the child under `unshare --user --map-root-user --mount`,
 /// requires its one case to pass and returns `false`.
-fn in_a_mount_namespace(id: &str) -> bool {
+pub(crate) fn in_a_mount_namespace(id: &str) -> bool {
     use std::process::{Command, Stdio};
     const MARK: &str = "KESTRIKE_RECONCILER_MOUNT_CASE";
     if std::env::var(MARK).ok().as_deref() == Some(id) {
@@ -776,8 +776,8 @@ fn in_a_mount_namespace(id: &str) -> bool {
     false
 }
 
-/// `Bound` holds the bind mount's target path and requests a lazy detach on drop.
-struct Bound(std::ffi::CString);
+/// `Bound` stores the mount target path.
+pub(crate) struct Bound(std::ffi::CString);
 
 impl Drop for Bound {
     fn drop(&mut self) {
@@ -787,7 +787,16 @@ impl Drop for Bound {
 }
 
 fn bound(source: &Path, over: &Path) -> Option<Bound> {
-    match bind(source, over) {
+    mounted(source, over, c"", libc::MS_BIND)
+}
+
+fn mounted(
+    source: &Path,
+    over: &Path,
+    kind: &std::ffi::CStr,
+    flags: libc::c_ulong,
+) -> Option<Bound> {
+    match mount(source, over, kind, flags) {
         Ok(bound) => Some(bound),
         Err(refused) if refused.kind() == std::io::ErrorKind::PermissionDenied => {
             not_run(&format!(
@@ -795,11 +804,16 @@ fn bound(source: &Path, over: &Path) -> Option<Bound> {
             ));
             None
         }
-        Err(failed) => panic!("premise: the source binds at the name: {failed}"),
+        Err(failed) => panic!("premise: the source mounts at the name: {failed}"),
     }
 }
 
-fn bind(source: &Path, over: &Path) -> std::io::Result<Bound> {
+fn mount(
+    source: &Path,
+    over: &Path,
+    kind: &std::ffi::CStr,
+    flags: libc::c_ulong,
+) -> std::io::Result<Bound> {
     use std::os::unix::ffi::OsStrExt;
     let [source, over] =
         [source, over].map(|path| std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap());
@@ -808,8 +822,8 @@ fn bind(source: &Path, over: &Path) -> std::io::Result<Bound> {
         libc::mount(
             source.as_ptr(),
             over.as_ptr(),
-            c"".as_ptr(),
-            libc::MS_BIND,
+            kind.as_ptr(),
+            flags,
             std::ptr::null(),
         )
     };
@@ -817,6 +831,107 @@ fn bind(source: &Path, over: &Path) -> std::io::Result<Bound> {
         0 => Ok(Bound(over)),
         _ => Err(std::io::Error::last_os_error()),
     }
+}
+
+/// `covered` redirects descriptor-path lookups for descriptors 0 through 255 to `decoy`; `held` still refers to
+/// the open file.
+pub(crate) fn covered(held: std::os::fd::BorrowedFd<'_>, decoy: &Path) -> Option<Bound> {
+    let descriptors = Path::new("/proc/thread-self/fd");
+    let cover = mounted(Path::new("none"), descriptors, c"tmpfs", 0)?;
+    for descriptor in 0..256 {
+        std::os::unix::fs::symlink(decoy, descriptors.join(descriptor.to_string())).unwrap();
+    }
+    let named = descriptors.join(held.as_raw_fd().to_string());
+    assert_eq!(
+        fs::canonicalize(named).unwrap(),
+        fs::canonicalize(decoy).unwrap(),
+        "premise: under the cover the held descriptor's path names the decoy"
+    );
+    Some(cover)
+}
+
+#[test]
+fn a_recorded_watermark_is_found_in_the_held_directory_under_a_covered_descriptor_directory() {
+    const ID: &str = "state::tests::a_recorded_watermark_is_found_in_the_held_directory_under_a_covered_descriptor_directory";
+    if !in_a_mount_namespace(ID) {
+        return;
+    }
+    let scratch = Counted::new("covered-entry");
+    let [state, decoy] = ["state", "decoy"].map(|name| scratch.path().join(name));
+    State::create(&state).unwrap().init().unwrap();
+    fs::create_dir_all(decoy.join("lost+found")).unwrap();
+    let held = State::open(&state).unwrap();
+    let Some(_cover) = covered(held.handle.as_fd(), &decoy) else {
+        return;
+    };
+    let seen = [
+        format!("{:?}", held.init()),
+        format!("{:?}", held.log().map(drop)),
+    ];
+    assert_eq!(
+        seen,
+        ["Err(Initialized)", "Ok(())"],
+        "(`init`, `log`) of a state whose held directory records a watermark and whose descriptor's path \
+         leads to a directory with another entry and none"
+    );
+    println!("body ran {ID}");
+}
+
+#[test]
+fn an_empty_state_directory_lists_no_entry_under_a_covered_descriptor_directory() {
+    const ID: &str = "state::tests::an_empty_state_directory_lists_no_entry_under_a_covered_descriptor_directory";
+    if !in_a_mount_namespace(ID) {
+        return;
+    }
+    let scratch = Counted::new("covered-listing");
+    let [state, decoy] = ["state", "decoy"].map(|name| scratch.path().join(name));
+    fs::create_dir_all(decoy.join("lost+found")).unwrap();
+    let held = State::create(&state).unwrap();
+    let Some(_cover) = covered(held.handle.as_fd(), &decoy) else {
+        return;
+    };
+    assert_eq!(
+        format!("{:?}", held.log().map(drop)),
+        "Err(Uninitialized)",
+        "`log` of a state whose held directory is empty and whose descriptor's path leads to a directory \
+         with an entry"
+    );
+    println!("body ran {ID}");
+}
+
+#[test]
+fn the_names_the_service_writes_are_compared_in_the_held_directory_under_a_covered_descriptor_directory()
+ {
+    use crate::status::{JSON, SEALED};
+    const ID: &str = "state::tests::the_names_the_service_writes_are_compared_in_the_held_directory_under_a_covered_descriptor_directory";
+    if !in_a_mount_namespace(ID) {
+        return;
+    }
+    let scratch = Counted::new("covered-writes");
+    let [state, decoy] = ["state", "decoy"].map(|name| scratch.path().join(name));
+    let locked = LockedState::create(&state).unwrap();
+    fs::create_dir(&decoy).unwrap();
+    let outside = scratch.0.write("outside", "");
+    let link = state.join(SEALED);
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    for file in [state.join(JSON), decoy.join(JSON)] {
+        fs::write(file, b"").unwrap();
+    }
+    let place = |path: &Path| {
+        let meta = fs::symlink_metadata(path).unwrap();
+        (meta.dev(), meta.ino())
+    };
+    let files = [&state.join(JSON), &link, &outside, &decoy.join(JSON)].map(|path| place(path));
+    let Some(_cover) = covered(locked.state.handle.as_fd(), &decoy) else {
+        return;
+    };
+    assert_eq!(
+        files.map(|file| locked.writes(file).map_err(|error| error.to_string())),
+        [Ok(true), Ok(true), Ok(true), Ok(false)],
+        "(the held directory's file, its link whose identity the lookup that follows no link gives, the \
+         link's target, the decoy's file) as a file the service writes"
+    );
+    println!("body ran {ID}");
 }
 
 /// Another state directory's watermark decodes and passes the log's owner, mode and link checks, so the mount ID
