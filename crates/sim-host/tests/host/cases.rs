@@ -4539,8 +4539,8 @@ fn a_build_directory_that_others_can_write_blocks_the_stint_by_its_path_and_is_f
         installed = mode_and_inode(&dir).1;
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o775)).expect("its mode");
         format!(
-            "{} is writable by its group or other users; chmod go-w cures a directory of this \
-             user; a link or another user's directory gives way to one",
+            "chmod 00700 cures this user's directory, another entry gives way to one: {} is \
+             writable by its group or other users",
             dir.display()
         )
     });
@@ -4559,8 +4559,8 @@ fn an_archive_directory_of_another_mode_blocks_the_stint_by_its_path_and_is_fetc
         installed = mode_and_inode(&archive).1;
         fs::set_permissions(&archive, fs::Permissions::from_mode(0o755)).expect("its mode");
         format!(
-            "{} has mode 755, and campaign takes an archive directory of mode 700 alone; chmod \
-             700 cures a directory of this user",
+            "chmod 00700 cures this user's directory, another entry gives way to one: {} has \
+             mode 755, and campaign takes an archive directory of mode 700 alone",
             archive.display()
         )
     });

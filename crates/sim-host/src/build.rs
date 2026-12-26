@@ -183,8 +183,8 @@ fn archive_mode(dir: &Path) -> Result<(), String> {
         & 0o7777;
     if mode != 0o700 {
         return Err(format!(
-            "{} has mode {mode:o}, and campaign takes an archive directory of mode 700 alone; \
-             chmod 700 cures a directory of this user",
+            "{CURE}: {} has mode {mode:o}, and campaign takes an archive directory of mode 700 \
+             alone",
             archive.display()
         ));
     }
@@ -207,8 +207,7 @@ fn binary_mode(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-const HELD_CURE: &str = "chmod go-w cures a directory of this user; a link or another user's \
-                                    directory gives way to one";
+const CURE: &str = "chmod 00700 cures this user's directory, another entry gives way to one";
 
 fn held(dir: &Path) -> Result<(), String> {
     for held in [dir.to_owned(), dir.join("archive")] {
@@ -216,7 +215,7 @@ fn held(dir: &Path) -> Result<(), String> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             // `existing_private_dir` names `held` in its refusal message.
             Err(error) if error.raw_os_error().is_none() => {
-                return Err(format!("{error}; {HELD_CURE}"));
+                return Err(format!("{CURE}: {error}"));
             }
             Err(error) => return Err(format!("{}: {error}", held.display())),
             Ok(()) => {}
@@ -983,8 +982,8 @@ mod tests {
         for shared in [&tree, &archive] {
             fs::set_permissions(shared, fs::Permissions::from_mode(0o775)).expect("the mode");
             let named = format!(
-                "{} is writable by its group or other users; chmod go-w cures a directory of \
-                 this user; a link or another user's directory gives way to one",
+                "chmod 00700 cures this user's directory, another entry gives way to one: {} is \
+                 writable by its group or other users",
                 shared.display()
             );
             assert_eq!(super::verify_recorded(&state, &build), Err(named));
@@ -997,18 +996,23 @@ mod tests {
         std::os::unix::fs::symlink(&moved, &archive).expect("a link at the archive");
         let refusal = super::verify_recorded(&state, &build)
             .expect_err("a linked archive with a matching build record is admitted");
-        assert!(
-            refusal.starts_with(&format!("{} is not a directory; ", archive.display())),
-            "{refusal}"
+        assert_eq!(
+            refusal,
+            format!(
+                "chmod 00700 cures this user's directory, another entry gives way to one: {} is \
+                 not a directory",
+                archive.display()
+            )
         );
         // `status` and `report` quote up to 256 bytes of each reason.
         let longest = format!(
-            "/data/sim-host/builds/{build}/archive is writable by its group or other users; {}",
-            super::HELD_CURE
+            "the fetch of builds/{build} waits for the sweep, a confirm, the profile probe, the \
+             store pass to end: {}",
+            super::CURE
         );
         assert!(
             longest.len() <= crate::status::CAUSE_MAX,
-            "the report cuts the cure from a refusal of {} bytes",
+            "the report cuts the cure from a fetch's wait of {} bytes",
             longest.len()
         );
         fs::remove_dir_all(&state).expect("cleanup");
@@ -1104,8 +1108,9 @@ mod tests {
             assert_eq!(
                 super::absent(&state, &commit),
                 Some(format!(
-                    "{} has mode {mode:o}, and campaign takes an archive directory of mode 700 \
-                     alone; chmod 700 cures a directory of this user",
+                    "chmod 00700 cures this user's directory, another entry gives way to one: \
+                     {} has mode {mode:o}, and campaign takes an archive directory of mode 700 \
+                     alone",
                     archive.display()
                 )),
                 "a tree that campaign refuses counts as installed, so no fetch replaces it"
@@ -1128,6 +1133,40 @@ mod tests {
         }
         fs::set_permissions(&archive, fs::Permissions::from_mode(0o700)).expect("the mode");
         assert_eq!(super::absent(&state, &commit), None);
+        fs::remove_dir_all(&state).expect("cleanup");
+    }
+
+    #[test]
+    fn the_cure_a_refusal_names_cures_a_directory_of_each_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let state = scratch("cure-modes");
+        let (build, commit) = build_on_disk(&state);
+        let archive = super::archive(&state, &build);
+        let command = super::CURE
+            .strip_suffix(" cures this user's directory, another entry gives way to one")
+            .expect("the cure opens with its command");
+        let (program, mode) = command.split_once(' ').expect("a program and a mode");
+        for refused in [0o2700, 0o4700, 0o1700, 0o6755, 0o2775, 0o755, 0o500] {
+            fs::set_permissions(&archive, fs::Permissions::from_mode(refused)).expect("the mode");
+            let held = fs::metadata(&archive).expect("the archive").permissions();
+            assert_eq!(held.mode() & 0o7777, refused, "the file system took the mode");
+            let reason = super::absent(&state, &commit).expect("a mode that campaign refuses");
+            assert!(
+                reason.starts_with(&format!("{}: ", super::CURE)),
+                "mode {refused:o}: {reason}"
+            );
+            let cured = std::process::Command::new(program)
+                .arg(mode)
+                .arg(&archive)
+                .status()
+                .expect("the cure's command starts");
+            assert!(cured.success(), "mode {refused:o}: {cured}");
+            assert_eq!(
+                super::absent(&state, &commit),
+                None,
+                "mode {refused:o}: the refusal names a command that leaves it standing"
+            );
+        }
         fs::remove_dir_all(&state).expect("cleanup");
     }
 

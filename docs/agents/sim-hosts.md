@@ -851,24 +851,26 @@ to the private-directory check of the state directory, each where it
 stands and ahead of every read of a file under it: a directory that
 another user can write, or a link in its place, is refused by its path,
 and a fetch of the build `current.json` names then replaces the entry
-itself and never writes through it. The refusal reads the path, the
-cause and
-`; chmod go-w cures a directory of this user; a link or another user's directory gives way to one`,
+itself and never writes through it. The refusal reads
+`chmod 00700 cures this user's directory, another entry gives way to one: `,
+the path and the cause,
 and a runner whose build in force fails this check names it as the
 reason of phase `blocked`. `status` and
-[`report`](#report) quote 256 bytes of a reason, which hold this line
-whole for the unit's state directory. For a build that `current.json` does
-not name, a person does what the line says: `chmod go-w` on a directory
+[`report`](#report) quote 256 bytes of a reason, and the cure stands
+at the front of the line, so those bytes hold it also behind the words
+of a fetch's wait or the root's name of an upload error. For a build that `current.json` does
+not name, a person does what the line says: `chmod 00700` on a directory
 of the runner's user, and in place of a link or of another user's
 directory a directory that the runner's user made, with the build's
-files in it. A directory takes a `chmod` in place, unlike a file: an
+files in it. GNU `chmod` clears the set-user-ID and set-group-ID bits
+of a directory for a mode of five digits and keeps them for `700`. A directory takes a `chmod` in place, unlike a file: an
 entry is made in it only by a call that its mode admits at that time,
 and the three files keep their own check. For the build that a stint
 sweeps or a fetch would reuse, `builds/<build>/archive/` also has mode
 0700, the mode a fetch leaves and the one `campaign` takes an archive
 directory with. Any other mode reads as a build that is not on disk,
-with
-`<path> has mode <mode>, and campaign takes an archive directory of mode 700 alone; chmod 700 cures a directory of this user`:
+with the same cure ahead of
+`<path> has mode <mode>, and campaign takes an archive directory of mode 700 alone`:
 the fetch of the build `current.json` names replaces the tree, and a
 fetch gives such a tree no `record.json` alone. For that build the
 binary's mode also gives its owner execute permission, as a fetch
