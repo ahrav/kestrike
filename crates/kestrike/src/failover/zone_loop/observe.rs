@@ -239,6 +239,8 @@ pub struct Observation {
     pub answered: bool,
     pub zone: Result<ZoneView, Source>,
     pub dropped: usize,
+    /// `refused` records the host and `ReportError` for each report `dropped` counts.
+    pub refused: Vec<(Host, ReportError)>,
 }
 
 impl Observation {
@@ -248,6 +250,71 @@ impl Observation {
             Err(source) => Some(*source),
             Ok(zone) => zone.census.as_ref().err().copied(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusedChange {
+    Refused(Host, ReportError),
+    Ended(Host),
+}
+
+impl std::fmt::Display for RefusedChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Self::Refused(host, error) => {
+                let verified = matches!(
+                    error,
+                    ReportError::Flag | ReportError::Field | ReportError::Duplicate
+                );
+                let host = host.get();
+                let key = match verified {
+                    true => "verified",
+                    false => "not verified",
+                };
+                write!(
+                    f,
+                    "report of host {host}: refused ({error:?}), {key} under the report key the directory holds \
+                     for that host; the loop keeps the last report it accepted from the host"
+                )
+            }
+            Self::Ended(host) => write!(
+                f,
+                "report of host {}: this tick's read of it refused none",
+                host.get()
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RefusedReports(BTreeMap<Host, ReportError>);
+
+impl RefusedReports {
+    pub fn changes(&mut self, observation: &Observation) -> Vec<RefusedChange> {
+        let Ok(zone) = &observation.zone else {
+            return Vec::new();
+        };
+        let mut refused = observation.refused.iter().peekable();
+        let (mut held, mut changes) = (BTreeMap::new(), Vec::new());
+        for view in &zone.hosts {
+            let host = view.entry.host;
+            let before = self.0.get(&host).copied();
+            let now = refused.next_if(|(named, _)| *named == host);
+            match (now, before) {
+                (Some(&(_, error)), _) => {
+                    if before != Some(error) {
+                        changes.push(RefusedChange::Refused(host, error));
+                    }
+                    held.insert(host, error);
+                }
+                (None, Some(_)) if view.answered => changes.push(RefusedChange::Ended(host)),
+                (None, Some(error)) => drop(held.insert(host, error)),
+                (None, None) => {}
+            }
+        }
+        self.0 = held;
+        changes
     }
 }
 
@@ -568,6 +635,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     answered: false,
                     zone: Err(source),
                     dropped: 0,
+                    refused: Vec::new(),
                 };
             }
         };
@@ -585,7 +653,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 false => self.reports.restart(entry.host, now_us),
             }
         }
-        let (unanswered, dropped) = self.intake(&directory, sources, now_us);
+        let (unanswered, refused) = self.intake(&directory, sources, now_us);
         let instances = sources.instances(zone);
         if InstanceSource::late(sources) {
             let cleared = (self.instances).observe(&directory, Err(Unlisted), tick, now_us);
@@ -694,7 +762,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             complete,
             answered: answered && looked_up,
             zone: Ok(zone),
-            dropped,
+            dropped: refused.len(),
+            refused,
         }
     }
 
@@ -737,11 +806,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         directory: &Directory<ReconcilerProjection>,
         sources: &mut impl ReportSource,
         now_us: u64,
-    ) -> (BTreeSet<Host>, usize) {
+    ) -> (BTreeSet<Host>, Vec<(Host, ReportError)>) {
         let keys = directory.keys();
         let zone: Vec<Host> = directory.zone_hosts().map(|entry| entry.host).collect();
         self.telemetry.track(&zone);
-        let (mut unanswered, mut dropped) = (BTreeSet::new(), 0);
+        let (mut unanswered, mut refused) = (BTreeSet::new(), Vec::new());
         for entry in directory.zone_hosts() {
             let host = entry.host;
             let standing = self.refused.remove(&host);
@@ -772,7 +841,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     self.reports.answered(host, now_us);
                 }
                 Err(ReportError::Duplicate) => {
-                    dropped += 1;
+                    refused.push((host, ReportError::Duplicate));
                     if tag.is_none() || standing != tag {
                         unanswered.insert(host);
                     }
@@ -782,15 +851,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
                 Err(error) => {
                     self.telemetry.refused(host, &bytes, error);
+                    refused.push((host, error));
                     self.reports.unmeasured(host);
-                    dropped += 1;
                 }
             }
         }
         for &host in &unanswered {
             self.reports.unanswered(host, now_us);
         }
-        (unanswered, dropped)
+        (unanswered, refused)
     }
 
     fn verdicts(
