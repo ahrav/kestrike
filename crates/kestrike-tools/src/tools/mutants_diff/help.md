@@ -27,7 +27,7 @@ The runner reads the repository Git finds from the invoking directory. From an
 invoking directory at or below the checkout's top, the top of the checkout
 whose launcher started the runner, Git's search ends at that top.
 
-The run judges the head commit and reads no file of the working tree. Where
+The run judges the head commit and reads no source of the working tree. Where
 the head is the commit of the checkout's `HEAD` and Git's status lists an
 entry under `crates/kestrike/src`, a changed, staged or untracked file, the
 runner says so on standard error ahead of step 2: `mutants: the working tree

@@ -609,6 +609,15 @@ fn a_run_of_the_checkout_s_head_says_that_it_judges_the_commit_where_the_working
     fx.write(&format!("{SOURCE}/new.rs"), "pub fn new() {}\n");
     let untracked = fx.start().run();
     assert!(said(&untracked), "{}", untracked.all());
+
+    let unread = format!(
+        "mutants: the working tree's state under {SOURCE} could not be read; the run judges the \
+         commit {}\n",
+        short(&fx.head)
+    );
+    let refused = fx.start().env(fx.git_wrapper("fail-status")).run();
+    assert!(refused.stderr.starts_with(&unread), "{}", refused.all());
+    assert_eq!((refused.code, &refused.stdout), (0, &committed.stdout));
 }
 
 #[test]
