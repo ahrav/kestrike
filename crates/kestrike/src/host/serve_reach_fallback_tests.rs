@@ -426,6 +426,180 @@ fn a_single_reach_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnat
     );
 }
 
+/// The restart uses the committed label read by its own bump. When that label matches the higher root and the record names a checkpoint, the restart reaches `Live` with the same resident count as a clean warm open and zero device writes, whichever slot holds the lower root. When the label matches the lower root, the restart ends held with zero device writes. When the record names no checkpoint, the restart reaches `Live` with zero residents and both slots hold the label's ID.
+#[test]
+fn a_single_reach_restart_over_a_lower_root_of_another_id_reaches_live_warm_and_cold_under_its_committed_label()
+ {
+    use crate::storage::Slot;
+    use crate::storage::volume_fixture::root_formats;
+    const LOWER: FormatId = FormatId([0x5c; 16]);
+    let warm_single_reach = || {
+        let (store, media, _) = warm_volume_with(false);
+        let world = World::over(store);
+        assert_eq!(shard_now(&world.store).1.reach, Reach::Instance);
+        let [Some(id), Some(in_b)] = root_formats(&media, 4096) else {
+            panic!("premise: both nominal slots hold a root");
+        };
+        assert_eq!(in_b, id, "premise: one format ID");
+        assert_ne!(id, LOWER, "premise: another format ID");
+        labeled(&world, committed(id));
+        (world, media, id)
+    };
+    let unheld = |owner: &mut Serving<'_, '_, '_>, exit: &Exit| -> ! {
+        panic!(
+            "the restart ended {exit:?} at {:?}",
+            owner.volume_metadata_outcome()
+        )
+    };
+    let (clean_world, clean_media, _) = warm_single_reach();
+    let clean = incarnation((&clean_world, &clean_media), |owner, exit, _, _, _| {
+        unheld(owner, exit)
+    });
+    let Ok((Readiness::Live, restored, 0, bound)) = clean else {
+        panic!("premise: the clean volume opens warm with no write: {clean:?}");
+    };
+    assert!(
+        restored > 0,
+        "premise: the clean warm open restores entries"
+    );
+    for stale in [Slot::A, Slot::B] {
+        let (world, media, id) = warm_single_reach();
+        crate::storage::place_lower_root(&media, LOWER, stale);
+        let mut formats = [Some(id); 2];
+        formats[stale.block() as usize] = Some(LOWER);
+        assert_eq!(
+            root_formats(&media, 4096),
+            formats,
+            "premise: {stale:?} holds the lower root of another ID"
+        );
+        let planted = media.borrow().clone();
+        let label = risen((&world, &media), None, |owner, rising, risen| {
+            let named = risen.named.expect("the restart's committed read");
+            let (version, stored) = shard_now(&world.store);
+            assert_eq!(
+                (named.version(), *named.value()),
+                (version, stored),
+                "{stale:?}: the restart's read is the record its own bump committed"
+            );
+            assert_eq!(
+                (rising, owner.readiness()),
+                (Rising::Live, Readiness::Live),
+                "{stale:?}: the warm restart ended at {:?}",
+                owner.volume_metadata_outcome()
+            );
+            assert_eq!(
+                (risen.residents, risen.writes, risen.bound),
+                (restored, 0, bound),
+                "{stale:?}: the entries of the clean warm open, and no device write"
+            );
+            assert_eq!(owner.volume_format_id(), Some(id), "{stale:?}");
+            (owner.volume_label(), stored.label)
+        });
+        assert_eq!(
+            label,
+            (Labeled::Committed(id), committed(id)),
+            "{stale:?}: the open's label is the read record's"
+        );
+        assert!(
+            *media.borrow() == planted,
+            "{stale:?}: a warm open leaves the media as it stood"
+        );
+
+        labeled(&world, committed(LOWER));
+        let before = shard_now(&world.store).1;
+        let held = incarnation((&world, &media), |owner, exit, _, writes, _| {
+            (exit.clone(), owner.volume_metadata_outcome(), writes)
+        });
+        let target = Target::of(&shard_now(&world.store).1);
+        assert_eq!(
+            held,
+            Err((
+                Exit::Held { recovery: target },
+                MetadataOutcome::OtherDevice,
+                0
+            )),
+            "{stale:?}: a committed label of the lower root's ID"
+        );
+        assert_eq!(
+            shard_now(&world.store).1,
+            ShardRecord {
+                attempts: before.attempts + 1,
+                binding: shard_now(&world.store).1.binding,
+                ..before
+            },
+            "{stale:?}: the held restart keeps the label and the checkpoint"
+        );
+        assert!(*media.borrow() == planted, "{stale:?}: the media unchanged");
+
+        labeled(&world, committed(id));
+        rewrite(&world.store, |record| {
+            (record.checkpoint, record.cut, record.ancestry) = (None, 0, Ancestry::default());
+        });
+        let cold = incarnation((&world, &media), |owner, exit, _, _, _| unheld(owner, exit));
+        let Ok((readiness, residents, writes, _)) = cold;
+        assert_eq!(
+            (readiness, residents),
+            (Readiness::Live, 0),
+            "{stale:?}: the cold restart"
+        );
+        assert!(writes >= 2, "{stale:?}: a cold open writes both roots");
+        assert_eq!(
+            root_formats(&media, 4096),
+            [Some(id); 2],
+            "{stale:?}: both slots hold the label's ID"
+        );
+    }
+}
+
+/// On a damaged suffix, the warm load reports the committed label's format ID on `StaleWrite`, even when either slot holds a root one generation older with a different format ID.
+#[test]
+fn a_refused_warm_load_over_a_lower_root_of_another_id_drops_once_and_the_next_incarnation_opens_cold()
+ {
+    use crate::storage::Slot;
+    use crate::storage::volume_fixture::root_formats;
+    const LOWER: FormatId = FormatId([0x5c; 16]);
+    let gate = HostGate::qualified();
+    for stale in [Slot::A, Slot::B] {
+        let (store, media, _) = warm_volume_with(true);
+        let world = World::over(store);
+        assert_eq!(shard_now(&world.store).1.reach, Reach::Instance);
+        let [Some(id), Some(in_b)] = root_formats(&media, 4096) else {
+            panic!("premise: both nominal slots hold a root");
+        };
+        assert_eq!(in_b, id, "premise: one format ID");
+        labeled(&world, committed(id));
+        crate::storage::place_lower_root(&media, LOWER, stale);
+        let fallen = incarnation((&world, &media), |owner, exit, _, writes, given| {
+            assert_eq!(
+                owner.volume_metadata_outcome(),
+                MetadataOutcome::Unloadable(LoadRefusal::StaleWrite),
+                "{stale:?}"
+            );
+            assert_eq!(writes, 0, "{stale:?}: the refused load wrote nothing");
+            assert_eq!(owner.volume_format_id(), Some(id), "{stale:?}");
+            decided_fall_back(&gate, owner, exit, &mut client(&world.store), given)
+        })
+        .expect_err("the damaged load ends short of Live");
+        assert!(
+            matches!(fallen, Fallback::Dropped(_)),
+            "{stale:?}: {fallen:?}"
+        );
+        let cold = incarnation((&world, &media), |owner, exit, _, _, _| {
+            panic!(
+                "{stale:?}: the cold incarnation ended {exit:?} at {:?}",
+                owner.volume_metadata_outcome()
+            )
+        });
+        let Ok((readiness, residents, _, _)) = cold;
+        assert_eq!((readiness, residents), (Readiness::Live, 0), "{stale:?}");
+        assert_eq!(
+            root_formats(&media, 4096),
+            [Some(id); 2],
+            "{stale:?}: both slots hold the label's ID"
+        );
+    }
+}
+
 #[test]
 fn a_single_reach_restart_behind_a_later_suffix_opens_warm_without_the_replacement_at_the_closed_end()
  {

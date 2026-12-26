@@ -284,7 +284,7 @@ status), in either case built from the same process's recovery status for this v
   by the withdrawal label whatever the hold reads. While
   `entries.recovery.outcome` reads `completed`: the sequence reached its fencing boundary and the bring-up after it
   ended short of `Live`; an entry that reads `entries.metadata` `foreign-format`, `unsupported`, `format-mismatch`,
-  `slot-unreadable`, `unloadable`, `other-device` or `blank-device`, or `entries.ended` `fault`, is routed by step 3 by that label. The warm load that ends
+  `stale-session`, `slot-unreadable`, `unloadable`, `other-device` or `blank-device`, or `entries.ended` `fault`, is routed by step 3 by that label. The warm load that ends
   `unloadable` is part of that bring-up: only the sequence's step 9 builds its source (`Restarted::complete` in
   `failover/restart.rs`). A refusal the cold fallback covers reopens cold at the next incarnation
   ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)); every other `unloadable` entry is held.
@@ -321,8 +321,9 @@ status), in either case built from the same process's recovery status for this v
   | none, with `entries.metadata` `foreign-format` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): on a shard of shared reach the bring-up requested the volume's retirement where `entries.serving` reads a state other than `withdrawn` or `closed`; on a shard of single reach a bring-up in that state ended as a fault with no request, and the volume is kept; step M1 tells a bring-up that held, on either reach, apart. |
   | none, with `entries.metadata` `unsupported` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses) |
   | none, with `entries.metadata` `other-device` or `blank-device` | | [A single-reach device that is not the recorded one](#a-single-reach-device-that-is-not-the-recorded-one) |
-  | none, with `entries.metadata` `format-mismatch` on a shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) | | [A single-reach device that is not the recorded one](#a-single-reach-device-that-is-not-the-recorded-one): that section lists the three causes, which read the same label: a root at another layout's position that carries the label's own ID, a nominal slot that records another layout than the area's, and two nominal slots that hold valid roots of two format IDs; retain the medium and the record and escalate with the device's persistence unit where read and the last serving build's `build.digest`. |
+  | none, with `entries.metadata` `format-mismatch` on a shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) | | [A single-reach device that is not the recorded one](#a-single-reach-device-that-is-not-the-recorded-one): that section lists the three causes, which read the same label: a root at another layout's position that carries the label's own ID, a nominal slot that records another layout than the area's, and two nominal slots that hold valid roots of two format IDs, apart from the pair a committed label opens over; retain the medium and the record and escalate with the device's persistence unit where read and the last serving build's `build.digest`. |
   | none, with `entries.metadata` `format-mismatch` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): a slot records another block length or prefix than this attach derived, or the slots hold roots of two format IDs; the bring-up holds with no retirement request, and step M1 ends it at an escalation. |
+  | none, with `entries.metadata` `stale-session` | | A cold open found a valid root whose generation stands at or above its session (`MetadataOutcome::StaleSession`) and wrote nothing; the bring-up holds with no retirement request. Under a committed single-reach label this is also the end of the pair of two format IDs that the label takes, where the root of the label's ID stands there ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). Retain the medium and the record and escalate to `{escalation_owner}` with the owner entry and the shard record item. |
   | none, with `entries.metadata` `slot-unreadable` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): the read of a root slot failed, the bring-up holds with no retirement request, and the next attach probes both slots again. |
   | none, with `entries.ended` `fault` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): step M1 tells a refused root area from the other setup faults. |
   | none, with `entries.metadata` `unloadable` and `entries.load_refusal` `stale-write` | | [Unsupported volume format](#a-volume-whose-stored-format-this-build-refuses): step M1 tells a warm load over a volume an earlier build formatted from a stale write on a slot of a volume this build formatted. A refusal the cold fallback covers reopens cold at the next incarnation ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)). An entry whose `entries.retention` counts `unread_units` above zero stays held with the checkpoint named, as [the section on a unit or block the device cannot read](#a-warm-load-held-on-a-unit-or-block-the-device-cannot-read) states for a refusal beside an unread unit: read that section first. |
@@ -1580,7 +1581,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   `storage/recovery/root.rs`): under no label or a pending label the warm attach ends with the pair's validation
   refusal, `unsupported` and `slot-unreadable` among them, or `other-device` where validation passes; under a
   committed label it goes on to its load only beside a valid root that carries the label's format ID, reads
-  `other-device` beside a valid root of another ID, and otherwise ends with the pair's validation refusal, or
+  `other-device` beside a valid root of another ID, unless that root stands strictly below a valid root of the
+  label's ID ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states that
+  pair), and otherwise ends with the pair's validation refusal, or
   `blank-device` over two invalid slots. Behind the gate and ahead of the load come the check of the other
   root positions, over an atomic metadata area, and the reads of the wider roots, over a sealed area whose two
   slots read invalid, as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) and
@@ -2147,6 +2150,9 @@ While the remedy is open, the operator does not:
   root whose layout field is damaged. On a sealed area the recorded layout counts only in a block whose crc
   checks, so the label shows a root of this encoding version under another recorded layout whose crc matched over
   the bytes the cold attach read, in a slot or at a longer layout's slot B position, or roots of two format IDs.
+  A root write of an earlier format that lands behind the next format leaves two format IDs on the volume it was
+  written to. A shard of shared reach gives its open no label, so there that pair stays a hold: a cold attach
+  reads `format-mismatch`, and a warm attach compares no IDs and goes on to its load.
   The bring-up held and raised no request, the attach wrote nothing, and no rerun
   changes a stored layout. Step M3 does not serve it and no step formats the volume: escalate to
   `{escalation_owner}` with the entry, the device's persistence unit where read, and the `build.digest` of the
@@ -2626,7 +2632,8 @@ On a shard whose record states single reach (`Reach::Instance` or `Reach::Attach
 the format ID of the device's roots, recorded pending ahead of the device's first format and committed behind its
 two RESET roots and ahead of `Live`. Every open compares the label with both root slots after the root
 validation of the sections above and ahead of any device write (`decide_under` and `warm_gate_under` in
-`storage/recovery/root.rs`). On an atomic metadata area, an open that would format or reset, a warm open over
+`storage/recovery/root.rs`); under a committed label the label reads one pair of two format IDs first, the
+pair that the third cause of `format-mismatch` below states. On an atomic metadata area, an open that would format or reset, a warm open over
 two invalid slots, and a warm open whose nominal pair the label admits, first checks the other root positions on
 the bytes of the two nominal probes and then reads the root area's other blocks (the root area is the device's
 first 32,768 bytes) one block at a time as needed, behind each read checking the positions newly covered. Each
@@ -2648,7 +2655,7 @@ Two outcomes end such an open, each with no write to the device and no retiremen
 request; the bring-up holds (`Exit::Held`, HOST-LOSS-KEEPS-VOLUME):
 
 - `entries.metadata` `other-device` (`MetadataOutcome::OtherDevice`): a valid root carries another format ID than
-  the label, or the record holds no label and a slot holds a valid root; on a warm open it is also every pair
+  the label, apart from the lower root of the pair that the third cause below states, or the record holds no label and a slot holds a valid root; on a warm open it is also every pair
   under no label or a pending one that root validation passes, two invalid slots included, since only a committed
   label admits a warm source; a validation refusal ends such an open with its own code first, and on a sealed area
   the wider reads behind two invalid nominal slots can end it with theirs. Under no label or a
@@ -2675,10 +2682,24 @@ request; the bring-up holds (`Exit::Held`, HOST-LOSS-KEEPS-VOLUME):
   the record are retained. `format-mismatch` on such a record also ends an open whose nominal slot records
   another layout than the area's, under any label or none, where no ID is compared. A third cause reads the
   same code: the two nominal slots hold valid roots of two format IDs (`validate` in
-  `storage/recovery/root.rs`). It ends a cold open under no label or any label, and a warm open under no label
-  or a pending one; a warm open under a committed label reads `other-device` over such a pair. The pair's
-  validation compares the two roots' IDs with each other ahead of the label's comparison, so under a label one
-  of the two roots can carry the label's ID, or neither. The entry reads the same for the three causes, so the
+  `storage/recovery/root.rs`). The recorded device can come to hold them where a root write of an earlier format
+  lands late: a tenure ends inside its format with its slot A write still with the device, the next tenure finds
+  two blank slots under the pending label, formats under an ID of its own and commits the label, and the earlier
+  write then lands over slot A. No measurement on a device shows such a landing. No step of an open volume reads a root slot, so that tenure serves on, and the
+  pair shows at the next open. Under a committed label the open takes the label's root where both nominal slots
+  hold valid roots, exactly one carries the label's format ID and its generation and root sequence are strictly
+  greater than the other's (STALE-LOWER-ROOT, `under` in `storage/recovery/root.rs`): a warm open goes on to its
+  load, and a cold open whose session stands above the generation of the label's root resets under the label's
+  ID, the lower root's slot first; neither holds the bring-up or asks for an operator. A cold open whose session
+  stands at or below that generation ends `stale-session` with no device write, as it does over two roots of one
+  format ID, and the bring-up holds; [step 3](#step-3-open-the-section-of-the-check) routes that label. Every other pair of two format IDs holds as before. It ends a cold open
+  `format-mismatch` under no label or any label, and a warm open `format-mismatch` under no label or a pending
+  one and `other-device` under a committed label. The holds that remain are a root of another ID whose
+  generation and root sequence tie the label's root or stand higher, a pair in which neither root carries the
+  label's ID, a pending label, whatever the order of the two roots, and a record with no label; an unreadable
+  slot or a slot with no valid root beside a root of another ID keeps the outcome the items above state. For
+  the pairs that hold, the validation compares the two roots' IDs with each other ahead of the label's
+  comparison, so under a label one of the two roots can carry the label's ID, or neither. The entry reads the same for the three causes, so the
   code alone proves neither the device's identity nor a change of unit: retain the medium and the record and
   escalate to `{escalation_owner}` with the owner entry, the shard record item, the device's persistence unit
   where read and the `build.digest` of the build that last served the volume, as
