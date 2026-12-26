@@ -1921,9 +1921,9 @@ pub(crate) fn gated_client(
 #[cfg(test)]
 pub(crate) fn planted(lock: &OwnerLock, key: Key, expect: Version, value: Vec<u8>) {
     let (dir, owner) = store_dir(lock).unwrap();
-    let (store, _) = Shared::over(dir, owner).map_err(Unopened::text).unwrap();
+    let (mut store, _) = Shared::over(dir, owner).map_err(Unopened::text).unwrap();
     let write = Write::Exact { expect, value };
-    let outcome = store.with(|store| store.write(&key, &write));
+    let outcome = store.write(&key, &write);
     assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
 }
 
