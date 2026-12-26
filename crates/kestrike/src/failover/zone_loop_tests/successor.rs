@@ -906,6 +906,33 @@ fn an_enrolled_successor_beside_an_unhealthy_owner_keeps_its_slot_and_is_designa
 }
 
 #[test]
+fn an_enrolled_successor_beside_an_unhealthy_owner_whose_report_shows_the_shard_serving_yields_its_slot()
+ {
+    for (age, yields) in [(60_000_000, Some(12)), (60_000_001, None)] {
+        let (mut cell, silent, successor) = succeeding(6);
+        let record = cell.shard(1);
+        cell.fixture.stopped.insert((successor.get(), 1));
+        cell.fixture.health.insert(record.owner.get(), UNHEALTHY);
+        let serving = VolumeEntry {
+            report_age_us: Some(age),
+            ..super::deposed::serving(&record)
+        };
+        let mut returned = None;
+        for at in 0..20 {
+            let survey = super::moves::round(&mut cell, record.owner, &[serving]);
+            let steps = kinds(&survey);
+            assert!(steps.iter().all(|step| step.0 != "designate"), "{steps:?}");
+            assert_eq!(cell.shard(1).standby, Some(silent), "tick {at}");
+            if slot_host(&cell, 1) != Some(successor) {
+                returned = Some(at);
+                break;
+            }
+        }
+        assert_eq!(returned, yields, "a Report of {age} us");
+    }
+}
+
+#[test]
 fn a_failed_instance_listing_keeps_the_bound_of_an_enrolled_successor_that_never_waits() {
     yields_at_the_bound(Beside::FailingListing);
 }

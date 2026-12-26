@@ -19,6 +19,7 @@ use crate::failover::report::{Health, Phase};
 use crate::failover::retire::Target;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{Reason, Verdict};
+use crate::failover::zone_loop::config::OWNER_REPORT_US;
 use crate::failover::zone_loop::evidence::{HostEvidence, waits_on};
 use crate::failover::zone_loop::observe::{HostView, Observation, ShardRecords, ZoneView};
 use crate::failover::zone_loop::plan::short_of_service;
@@ -401,8 +402,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 clock.since_us = now_us;
             }
             let short = clock.reached == Reached::Enrolled && record.standby.is_some();
-            let sick =
-                report(owner).and_then(|report| report.host.health) == Some(Health::Unhealthy);
+            let kept = records.entries.iter().any(|(host, entry)| {
+                *host == owner
+                    && entry.phase == Some(Phase::Serving)
+                    && (entry.report_age_us).is_some_and(|age| age <= OWNER_REPORT_US)
+            });
+            let sick = !kept
+                && report(owner).and_then(|report| report.host.health) == Some(Health::Unhealthy);
             let named = record.standby.and_then(report);
             let stands = match short {
                 true => sick && !waits_on(named, record.shard, record.active),
