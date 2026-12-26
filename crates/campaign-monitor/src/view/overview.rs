@@ -10,7 +10,7 @@ use super::layout::OverviewAreas;
 use super::panes::{fits, si, table_rows, title};
 use super::signals::signal_table;
 use crate::outcome::{Domain, Outcome};
-use crate::signals::{bytes, duration};
+use crate::signals::{bytes, duration, utc};
 use crate::snapshot::JobState;
 use crate::state::{App, Derived};
 use crate::tui::text::{clip_left, fit};
@@ -88,6 +88,20 @@ pub(super) fn overview(
         ],
         inner,
     );
+    // The hour is counted back from the snapshot's own time, which the line
+    // names where it fits: the header's age counts from the fetch, and a
+    // saved snapshot of any age is fetched now.
+    let (finished, hour) = (totals.attempts, totals.finished_last_hour);
+    let attempts = fit(
+        [
+            format!(
+                "attempts   {finished} finished · {hour} in the hour to {}",
+                utc(snapshot.observed_ms)
+            ),
+            format!("attempts   {finished} finished · {hour} in the last hour"),
+        ],
+        inner,
+    );
     let state_dir = format!(
         "state dir  {}",
         clip_left(&snapshot.state, inner.saturating_sub(11))
@@ -98,13 +112,7 @@ pub(super) fn overview(
     let mut facts_lines: Vec<(u8, Line)> = vec![
         (0, Line::from(state_dir)),
         (0, flagged(jobs, "held-record")),
-        (
-            0,
-            Line::from(format!(
-                "attempts   {} finished · {} in the last hour",
-                totals.attempts, totals.finished_last_hour
-            )),
-        ),
+        (0, Line::from(attempts)),
         (
             2,
             Line::from(format!(

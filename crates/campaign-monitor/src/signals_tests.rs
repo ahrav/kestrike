@@ -1224,6 +1224,25 @@ fn lists_name_six_items_then_print_the_total() {
     assert_eq!(list(1..=7), "1, 2, 3, 4, 5, 6, ... (7 total)");
 }
 
+/// The expected texts are what `date -u -d @<seconds> +%FT%TZ` prints: the
+/// epoch, a leap day and the day behind it, the last second of a year, and
+/// the two days around the February of 2100, which has no leap day.
+#[test]
+fn a_time_in_unix_milliseconds_prints_as_its_utc_date_and_time() {
+    for (seconds, text) in [
+        (0, "1970-01-01T00:00:00Z"),
+        (951_782_400, "2000-02-29T00:00:00Z"),
+        (1_709_251_199, "2024-02-29T23:59:59Z"),
+        (1_709_251_200, "2024-03-01T00:00:00Z"),
+        (1_798_275_600, "2026-12-26T09:00:00Z"),
+        (4_102_444_799, "2099-12-31T23:59:59Z"),
+        (4_107_542_399, "2100-02-28T23:59:59Z"),
+        (4_107_542_400, "2100-03-01T00:00:00Z"),
+    ] {
+        assert_eq!(utc(seconds * 1000 + 999), text, "{seconds}");
+    }
+}
+
 #[test]
 fn durations_and_sizes_print_in_the_largest_whole_unit() {
     assert_eq!(duration(5_150), "5.1s");

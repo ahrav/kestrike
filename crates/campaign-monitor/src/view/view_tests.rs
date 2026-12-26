@@ -949,6 +949,23 @@ fn a_signal_detail_longer_than_its_pane_stands_as_its_head_above_the_notice() {
     assert!(!whole.contains('…'), "{shown}");
 }
 
+/// The header's age counts from the fetch, so a saved snapshot of any age
+/// reads as seconds old. The Overview names the time the snapshot was
+/// taken at, the end of the hour its attempts line counts: 5,000,000 ms is
+/// 01:23:20 of the epoch's first day. At the minimum width the line keeps
+/// its counts and names no time.
+#[test]
+fn the_overview_names_the_snapshot_s_own_time_where_the_attempts_line_has_room() {
+    let app = app(vec![job(0, "get", "pass")], json!({}));
+    let shown = screen(&app, 80, 24);
+    assert!(
+        shown.contains("1 finished · 0 in the hour to 1970-01-01T01:23:20Z"),
+        "{shown}"
+    );
+    let shown = screen(&app, MIN_WIDTH, MIN_HEIGHT);
+    assert!(shown.contains("1 finished · 0 in the last hour"), "{shown}");
+}
+
 #[test]
 fn the_minimum_size_overview_keeps_whole_fact_counts() {
     let mut jobs: Vec<Value> = (0..12).map(|n| job(n, "get", "pass")).collect();
