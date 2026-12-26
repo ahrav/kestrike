@@ -19465,3 +19465,23 @@ fn a_stray_attachment_at_a_crashed_owner_s_loss_fires_fence_foreign_and_a_crash_
     let silent = super::alarms::rows(&fired_over(&clean));
     assert!(!silent.contains("fence-foreign"), "{silent:?}");
 }
+
+/// On `small` H0 owns shard 2 and H3 stands by for it. The stall of shard 2's volume lasts 400 rounds, and each
+/// process that holds on it starts again [`HELD_RERUN_ROUNDS`] rounds behind its hold. A stalled volume's shard
+/// changes hands at most once inside the stall (`hosts::MOVED_TWICE`), so H3 alone takes it.
+#[test]
+fn a_stalled_volume_s_shard_changes_hands_once_while_its_holders_start_again() {
+    let stall = Episode {
+        trigger: Trigger::AtTime(30),
+        scope: Vec::new(),
+        action: Action::Stall(1),
+        heal: Some(400),
+    };
+    let ran = played_rerunning(&Config::settle(1), vec![stall], Some(HELD_RERUN_ROUNDS));
+    let report = ran.expect("a run inside the limits");
+    let (shard, versions) = &report.evidence.histories[1];
+    let mut owners: Vec<u64> = versions.iter().map(|version| version.owner.get()).collect();
+    owners.dedup();
+    assert_eq!((shard.get(), owners), (2, vec![H0, H3]));
+    assert_eq!(report.credit(), Verdict::Pass);
+}
