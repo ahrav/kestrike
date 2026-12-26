@@ -121,16 +121,16 @@ fn sibling_descriptors_check_the_type_and_consume_at_most_one_excess_byte() {
     let path = scratch.0.join("regular");
     let file = File::create_new(&path).unwrap();
     assert_eq!(
-        sibling_text(File::open(&path).unwrap()).as_deref(),
+        sibling_text(File::open(&path).unwrap()).ok().as_deref(),
         Some("")
     );
     let (reader, writer) = UnixStream::pair().unwrap();
     drop(writer);
-    assert_eq!(sibling_text(File::from(OwnedFd::from(reader))), None);
+    assert_eq!(sibling_text(File::from(OwnedFd::from(reader))).ok(), None);
     let limit = 8 << 20;
     file.set_len(limit + 2).unwrap();
     let mut reader = File::open(&path).unwrap();
-    assert_eq!(sibling_text(reader.try_clone().unwrap()), None);
+    assert_eq!(sibling_text(reader.try_clone().unwrap()).ok(), None);
     assert_eq!(reader.stream_position().unwrap(), limit + 1);
 }
 
@@ -386,21 +386,21 @@ fn an_include_whose_held_name_is_removed_is_left_as_written_under_a_package_name
     let removed = || fs::remove_file(&outside).unwrap();
 
     fs::write(&outside, "body").unwrap();
-    assert_eq!(sibling_with(&part, &package, || {}), None);
-    assert_eq!(sibling_with(&part, &package, removed), None);
+    assert_eq!(sibling_with(&part, &package, || {}).ok(), None);
+    assert_eq!(sibling_with(&part, &package, removed).ok(), None);
 
     fs::write(&outside, "body").unwrap();
     fs::hard_link(&outside, scratch.0.join("second")).unwrap();
-    assert_eq!(sibling_with(&part, &package, removed), None);
+    assert_eq!(sibling_with(&part, &package, removed).ok(), None);
 
     let inside = source.join("inside");
     fs::write(&inside, "body").unwrap();
     assert_eq!(
-        sibling_with(&inside, &package, || {}).as_deref(),
+        sibling_with(&inside, &package, || {}).ok().as_deref(),
         Some("body")
     );
     assert_eq!(
-        sibling_with(&inside, &package, || fs::remove_file(&inside).unwrap()),
+        sibling_with(&inside, &package, || fs::remove_file(&inside).unwrap()).ok(),
         None
     );
 }
@@ -926,7 +926,7 @@ fn an_include_inside_a_package_the_kernel_spells_otherwise_than_the_caller_is_sp
             }
         };
         assert_eq!(
-            sibling_with(&inside, &package, respelled).as_deref(),
+            sibling_with(&inside, &package, respelled).ok().as_deref(),
             Some("body"),
             "a directory at the caller's spelling: {taken}"
         );
@@ -947,14 +947,16 @@ fn an_include_under_a_directory_that_takes_the_package_s_path_behind_its_hold_is
     fs::write(other.join("src/outside"), "body").unwrap();
     let part = source.join("part");
     symlink(other.join("src/outside"), &part).unwrap();
-    assert_eq!(sibling_with(&part, &package, || {}), None);
+    assert_eq!(sibling_with(&part, &package, || {}).ok(), None);
     let replaced = || {
         fs::rename(&package, scratch.0.join("kept")).unwrap();
         fs::rename(&other, &package).unwrap();
     };
-    assert_eq!(sibling_with(&part, &package, replaced), None);
+    assert_eq!(sibling_with(&part, &package, replaced).ok(), None);
     assert_eq!(
-        sibling_with(&package.join("src/outside"), &package, || {}).as_deref(),
+        sibling_with(&package.join("src/outside"), &package, || {})
+            .ok()
+            .as_deref(),
         Some("body")
     );
 }
@@ -978,9 +980,11 @@ fn an_include_under_a_directory_named_as_the_kernel_spells_a_removed_package_is_
         fs::remove_dir(&source).unwrap();
         fs::remove_dir(&package).unwrap();
     };
-    assert_eq!(sibling_with(&part, &package, removed), None);
+    assert_eq!(sibling_with(&part, &package, removed).ok(), None);
     assert_eq!(
-        sibling_with(&named.join("outside"), &named, || {}).as_deref(),
+        sibling_with(&named.join("outside"), &named, || {})
+            .ok()
+            .as_deref(),
         Some("body")
     );
 }
@@ -1035,9 +1039,101 @@ fn a_sibling_include_is_read_where_four_descriptor_slots_are_free() {
         .err()
         .and_then(std::io::Error::raw_os_error);
     drop(opened);
-    let read = sibling_with(&inside, &package, || {});
+    let read = sibling_with(&inside, &package, || {}).ok();
     soft_descriptor_limit(replaced);
     assert_eq!(fits, [true, true, true, true, false]);
     assert_eq!(fifth, Some(libc::EMFILE));
     assert_eq!(read.as_deref(), Some("body"));
+}
+
+/// A strict walk reads the sibling of each include it takes or refuses the root: an include
+/// that names a file it cannot read, at a scope the build compiles, stands for items the
+/// reader does not hold, so no test of that root is certified beside it. Each kind is
+/// refused with the sibling's path, the root that includes it and the kind's reason: a
+/// file that is absent, an entry that is no regular file, a link that resolves outside the
+/// package, a file this process may not open, one above the limit and one outside UTF-8.
+/// The readable sibling beside it is spliced as before, and the walk over a package's roots
+/// leaves the unreadable include as written. A process that passes permission checks reads
+/// a file of mode 0, so that kind is asked only where the open is refused.
+#[test]
+fn a_strict_splice_refuses_a_root_for_each_sibling_it_cannot_read() {
+    use std::ffi::OsStr;
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::{Reader, Start};
+
+    let limit: usize = 8 << 20;
+    let k = OsStr::new("k");
+    let root = "include!(\"gone.rs\");\ninclude!(\"body.rs\");\n#[test]\nfn t() {}\n";
+    let kinds = [
+        ("absent", "No such file or directory"),
+        ("directory", "is no regular file"),
+        ("outside", "resolves outside the package"),
+        ("denied", "Permission denied"),
+        ("large", "holds more than 8388608 bytes"),
+        ("encoded", "holds bytes outside UTF-8"),
+    ];
+    let mut found = Vec::new();
+    for (kind, _) in kinds {
+        let scratch = Scratch::new("sibling-unread");
+        let package = scratch.0.join("crates/k");
+        let source = package.join("src");
+        fs::create_dir_all(&source).unwrap();
+        let (lib, gone) = (source.join("lib.rs"), source.join("gone.rs"));
+        fs::write(&lib, root).unwrap();
+        fs::write(source.join("body.rs"), "#[test]\nfn kept() {}\n").unwrap();
+        match kind {
+            "absent" => {}
+            "directory" => fs::create_dir(&gone).unwrap(),
+            "outside" => {
+                fs::write(scratch.0.join("outside.rs"), "fn helper() {}\n").unwrap();
+                symlink(scratch.0.join("outside.rs"), &gone).unwrap();
+            }
+            "denied" => {
+                fs::write(&gone, "fn helper() {}\n").unwrap();
+                fs::set_permissions(&gone, fs::Permissions::from_mode(0o000)).unwrap();
+                if !denied(&gone) {
+                    eprintln!("this process reads a file of mode 0, so the kind is not asked");
+                    continue;
+                }
+            }
+            "large" => fs::write(&gone, vec![b'/'; limit + 1]).unwrap(),
+            _ => fs::write(&gone, [b'a', 0xff]).unwrap(),
+        }
+        let mut reader = Reader::new(&scratch.0);
+        let read = reader.declares_test_from("t", k, Start::Library);
+        let told = match read {
+            Ok(declared) => format!("read, and t is a test: {declared}"),
+            Err(refused) => {
+                assert_eq!(refused.path(), gone, "{kind}");
+                assert_eq!(refused.error().kind(), std::io::ErrorKind::InvalidData);
+                let words = refused.error().to_string();
+                assert!(
+                    words.contains(&lib.display().to_string()),
+                    "{kind}: {words}"
+                );
+                words
+            }
+        };
+        found.push((kind, told));
+        let lenient = crate_roots(&package).unwrap();
+        let written = "include!(\"gone.rs\");\n#[test]\nfn kept() {}\n\n#[test]\nfn t() {}\n";
+        assert_eq!(lenient, [("lib.rs", written.to_owned())], "{kind}");
+        if kind == "denied" {
+            fs::set_permissions(&gone, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        if kind != "absent" {
+            cleared(&gone);
+        }
+        fs::write(&gone, "fn helper() {}\n").unwrap();
+        let mut reader = Reader::new(&scratch.0);
+        for id in ["t", "kept"] {
+            let read = reader.declares_test_from(id, k, Start::Library);
+            assert!(read.unwrap(), "{kind}: {id}");
+        }
+    }
+    for (kind, told) in &found {
+        let (_, reason) = kinds.iter().find(|(name, _)| name == kind).unwrap();
+        assert!(told.contains(reason), "{kind}: {told}");
+    }
 }

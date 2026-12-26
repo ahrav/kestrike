@@ -80,67 +80,96 @@ fn spelled(held: &File, entry: &Metadata) -> Option<PathBuf> {
     ((named.dev(), named.ino()) == (entry.dev(), entry.ino())).then_some(spelled)
 }
 
+/// A reason in the reader's own words for a sibling file it does not read, where no system
+/// call gave one.
+fn worded(reason: &str) -> io::Error {
+    io::Error::other(reason)
+}
+
 /// The package's descriptor anchors the containment check to the directory opened at `under`, and
 /// the kernel spells both paths. A package the caller spells otherwise than the kernel does, as
 /// in a case-folding directory, therefore contains its includes. If another directory replaces
 /// the held package at `under`, `included` rejects includes from the replacement.
+///
+/// # Errors
+///
+/// The system's error for a file that is absent and for a hold, a status or an open that
+/// fails, and the reader's words for an entry that is no regular file, an entry with no
+/// link left, a resolved name that names another entry than the one held, a package whose
+/// held directory its name no longer names, and a file that resolves outside that package.
 #[cfg(target_os = "linux")]
-fn included(path: &Path, under: &Path, step: impl FnOnce()) -> Option<File> {
-    let package = held(under).ok()?;
-    let held = held(path).ok()?;
+fn included(path: &Path, under: &Path, step: impl FnOnce()) -> io::Result<File> {
+    let package = held(under)?;
+    let held = held(path)?;
     step();
-    let entry = held.metadata().ok()?;
-    if !entry.is_file() || entry.nlink() == 0 {
-        return None;
+    let entry = held.metadata()?;
+    if !entry.is_file() {
+        return Err(worded("the entry is no regular file"));
     }
-    let resolved = spelled(&held, &entry)?;
-    let spelling = spelled(&package, &package.metadata().ok()?)?;
+    if entry.nlink() == 0 {
+        return Err(worded("the entry has no link left"));
+    }
+    let resolved = spelled(&held, &entry)
+        .ok_or_else(|| worded("the resolved name names another entry than the one held"))?;
+    let spelling = spelled(&package, &package.metadata()?)
+        .ok_or_else(|| worded("the package's name no longer names the directory held for it"))?;
     if !resolved.starts_with(spelling) {
-        return None;
+        return Err(worded("the file resolves outside the package of its root"));
     }
     // Dropping `package` frees a descriptor slot for `readable`.
     drop(package);
-    readable(held, &entry).ok()
+    readable(held, &entry)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn included(path: &Path, under: &Path, step: impl FnOnce()) -> Option<File> {
-    let resolved = path.canonicalize().ok()?;
-    if !resolved.starts_with(under.canonicalize().ok()?) {
-        return None;
+fn included(path: &Path, under: &Path, step: impl FnOnce()) -> io::Result<File> {
+    let resolved = path.canonicalize()?;
+    if !resolved.starts_with(under.canonicalize()?) {
+        return Err(worded("the file resolves outside the package of its root"));
     }
     let file = File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(resolved)
-        .ok()?;
+        .open(resolved)?;
     step();
-    Some(file)
+    Ok(file)
 }
 
-fn sibling(path: &Path, under: &Path) -> Option<String> {
+fn sibling(path: &Path, under: &Path) -> io::Result<String> {
     sibling_with(path, under, || {})
 }
 
-pub(super) fn sibling_with(path: &Path, under: &Path, step: impl FnOnce()) -> Option<String> {
+/// The text of the sibling file at `path` of the package at `under`, as [`sibling_text`]
+/// reads the file that [`included`] opens, with `step` called between the hold and the
+/// status.
+///
+/// # Errors
+///
+/// The errors of [`included`] and of [`sibling_text`]: why the file is not read.
+pub(super) fn sibling_with(path: &Path, under: &Path, step: impl FnOnce()) -> io::Result<String> {
     sibling_text(included(path, under, step)?)
 }
 
 /// `sibling_text` returns the text of the regular file `file` with its own line ends and one
-/// leading U+FEFF dropped. It returns `None` for any other entry, a failed read or close, more
-/// than [`LIMIT`] bytes, and bytes outside UTF-8.
-pub(super) fn sibling_text(mut file: File) -> Option<String> {
-    if !file.metadata().ok()?.is_file() {
-        return None;
+/// leading U+FEFF dropped.
+///
+/// # Errors
+///
+/// The system's error for a failed status, read or close, and the reader's words for an
+/// entry that is no regular file, for more than [`LIMIT`] bytes and for bytes outside UTF-8.
+pub(super) fn sibling_text(mut file: File) -> io::Result<String> {
+    if !file.metadata()?.is_file() {
+        return Err(worded("the entry is no regular file"));
     }
     let mut bytes = Vec::new();
-    (&mut file).take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
-    close(file).ok()?;
+    let read = (&mut file).take(LIMIT + 1).read_to_end(&mut bytes);
+    close(file).and(read)?;
     if bytes.len() as u64 > LIMIT {
-        return None;
+        return Err(worded(&format!("the file holds more than {LIMIT} bytes")));
     }
-    let text = std::str::from_utf8(&bytes).ok()?;
-    Some(text.strip_prefix(MARK).unwrap_or(text).to_owned())
+    let text = std::str::from_utf8(&bytes);
+    let text = text.map_err(|_| worded("the file holds bytes outside UTF-8"))?;
+    Ok(text.strip_prefix(MARK).unwrap_or(text).to_owned())
 }
 
 /// `closed` replaces each `\r\n` with `\n` and returns the resulting text, or `None` if a block
@@ -385,9 +414,11 @@ pub(crate) fn source_root(package: &Path, name: &str) -> Result<Option<Root>, Pa
 /// brackets of a macro's input and the braces of a `macro_rules!` definition, stays as
 /// written.
 ///
-/// An include stays as written where its file is absent or no regular file, resolves outside
+/// An include stays as written, for the walk over a package's roots, where its file is absent
+/// or no regular file, resolves outside
 /// `package`, fails to open or to read, holds more than [`LIMIT`] bytes or bytes outside
-/// UTF-8, or leaves a block comment open at its end.
+/// UTF-8, and on every walk where it leaves a block comment open at its end. A strict walk
+/// refuses the root for each of the former: see the errors.
 ///
 /// # Errors
 ///
@@ -401,7 +432,12 @@ pub(crate) fn source_root(package: &Path, name: &str) -> Result<Option<Root>, Pa
 /// `InvalidData` with the sibling's path for an included file whose masked code fails the
 /// count of [`balanced`]: Rust reads an included file as token trees of its own, so a file
 /// that closes a scope it did not open, or leaves one open at its end, compiles in no build,
-/// and spliced as text it would move the items around it into another scope.
+/// and spliced as text it would move the items around it into another scope. A strict `walk`
+/// returns `InvalidData` with the sibling's path, naming the root and the reason, for an
+/// include it takes whose file it cannot read: one that is absent or no regular file,
+/// resolves outside `package`, fails to open or to read, holds more than [`LIMIT`] bytes or
+/// bytes outside UTF-8. An include inside a scope the splice does not take, a module the
+/// walk's build leaves out among them, is not opened and refuses nothing.
 ///
 /// The read is bound in its work as in its result. A sibling file is opened and read once,
 /// whatever the count of its includes and whether its text is spliced or left as written,
@@ -479,16 +515,20 @@ pub(crate) struct Siblings {
 }
 
 impl Siblings {
-    /// The sibling file an include names as `name`, or `None` for a file the splice leaves as
-    /// written: one that is absent or no regular file, resolves outside the package, fails to
-    /// open or to read, holds more than [`LIMIT`] bytes or bytes outside UTF-8. The first
+    /// The sibling file an include names as `name`, or `None` for a file that the walk over a
+    /// package's roots leaves as written: one that is absent or no regular file, resolves
+    /// outside the package, fails to open or to read, holds more than [`LIMIT`] bytes or
+    /// bytes outside UTF-8. The first
     /// call for a name opens the file, behind a call of `opened` with its path, and charges
     /// its bytes; every later call gives the same answer and opens nothing.
     ///
     /// # Errors
     ///
     /// `FileTooLarge` with the root's path where the bytes of the files read pass [`LIMIT`]
-    /// in all.
+    /// in all. For a strict splice, [`Self::unspliced`] for each such file: the splice asks
+    /// for the siblings of a scope it takes alone, where the build compiles the include, so
+    /// a file it cannot read stands for items no reader holds, and no test of the root is
+    /// certified beside them.
     fn sibling(
         &mut self,
         name: &str,
@@ -499,7 +539,11 @@ impl Siblings {
         }
         let file = self.source.join(name);
         opened(&file);
-        let found = sibling(&file, &self.package);
+        let found = match sibling(&file, &self.package) {
+            Ok(body) => Some(body),
+            Err(reason) if self.strict => return Err(self.unspliced(&file, &reason)),
+            Err(_) => None,
+        };
         if let Some(body) = &found {
             self.charged = self.charged.saturating_add(body.len() as u64);
             if self.charged > LIMIT {
@@ -631,5 +675,16 @@ impl Siblings {
     fn over_limit(&self) -> PathError {
         let words = format!("the root holds more than {LIMIT} bytes with its includes");
         generated::too_large(&self.root, words)
+    }
+
+    /// The refusal of a strict splice for the sibling at `file`, which the root includes at
+    /// a scope the splice takes and whose text it does not hold: `InvalidData` with the
+    /// sibling's path, and in its words the root and `reason`.
+    fn unspliced(&self, file: &Path, reason: &dyn std::fmt::Display) -> PathError {
+        let words = format!(
+            "{} includes this file, and a strict read takes no sibling it cannot read: {reason}",
+            self.root.display()
+        );
+        PathError::new(file, io::Error::new(io::ErrorKind::InvalidData, words))
     }
 }
