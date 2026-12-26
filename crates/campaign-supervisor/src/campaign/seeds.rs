@@ -3164,7 +3164,7 @@ pub(super) fn suspects(root: &Path, from: usize) -> Result<(Vec<Suspect>, usize)
         };
     };
     let end = file
-        .settled(crate::store::LIST_WAIT, &path, LINE_BOUND)
+        .settled(&held_root, crate::store::LIST_WAIT, &path, LINE_BOUND)
         .map_err(|error| Error::Held(format!("suspects.jsonl: {error}")))?;
     let mut file = BufReader::new(Read::take(file, end));
     let mut suspects = Vec::new();
