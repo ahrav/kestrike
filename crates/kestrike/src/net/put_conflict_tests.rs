@@ -218,7 +218,7 @@ fn a_changed_prepare_to_a_draining_failed_row_conflicts_and_keeps_the_binding() 
         scene.turns(4);
         scene.sent(1);
         let dropped = scene.owner.serve_report().dropped_replies;
-        let other = scene.frame(1, Kind::PutCancel, request(2, 1), NAME + 1, cancel(serial));
+        let other = scene.frame(1, Kind::PutCancel, request(0, 1), NAME + 1, cancel(serial));
         let stop = scene.frame(1, Kind::PutCancel, at, NAME, cancel(serial));
         scene.inject(1, &other);
         scene.inject(1, &stop);

@@ -6319,7 +6319,7 @@ fn a_replayed_put_error_frees_the_wire_slot_its_dropped_terminal_kept() {
             scene.turns(4);
             scene.sent(1);
             let dropped = scene.owner.serve_report().dropped_replies;
-            let other = scene.frame(1, Kind::PutCancel, request(2, 1), 6, cancel(serial));
+            let other = scene.frame(1, Kind::PutCancel, request(0, 1), 6, cancel(serial));
             let stop = scene.frame(1, Kind::PutCancel, at, 5, cancel(serial));
             scene.inject(1, &other);
             scene.inject(1, &stop);
@@ -6444,7 +6444,7 @@ fn batch_of_fragment_then(later: Later, distance: u64) -> Batch {
             }),
             Later::Get => Header {
                 sequence,
-                ..scene.get(1, request(2, 1), 9)
+                ..scene.get(1, request(0, 1), 9)
             },
         };
         scene.inject_edited(1, &zero, &body, |_| {});
