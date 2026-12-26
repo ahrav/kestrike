@@ -1450,6 +1450,7 @@ fn an_owner_stall_under_a_serving_window_that_ends_spends_none_of_the_bound_and_
 fn a_last_reset_write_taken_behind_a_stall_past_the_windows_end_opens_the_volume_with_its_window_closed_until_a_renewal()
  {
     use super::gate_fixture::{ZeroClock, bounds_with, limits, own};
+    use crate::failover::serving::{self, Denial, Operation};
     const START: u64 = 10;
     const WINDOW: u64 = 10_000;
     const {
@@ -1508,9 +1509,8 @@ fn a_last_reset_write_taken_behind_a_stall_past_the_windows_end_opens_the_volume
     let token = volume.serving_token();
     let asked = || registry.borrow().reports() - reports;
     let admits = |volume: &Successor<'_, '_>| {
-        use crate::failover::serving::Operation;
         [Operation::Get, Operation::Read, Operation::Fill]
-            .map(|operation| volume.admit_authority(operation, token).is_ok())
+            .map(|operation| volume.admit_authority(operation, token).map(|_| ()))
     };
     tick(&mut volume, &control);
     assert_eq!(
@@ -1523,16 +1523,22 @@ fn a_last_reset_write_taken_behind_a_stall_past_the_windows_end_opens_the_volume
         (MetadataOutcome::Open, false, false, false),
         "the next tick applies the write's terminal and the volume opens, while the window that ended across the stall admits no staging"
     );
+    let live = volume.begin_replay(storage.feed_contract(), 0);
+    assert!(
+        live == Ok(State::Live) && volume.authority.machine.state() == serving::State::Serving,
+        "premise: replay brings the open volume live and its tenure serving, so an admission reaches the window's check: {live:?}"
+    );
+    let expired = [Err(Denial::WindowExpired); 3];
     assert_eq!(
         (asked(), admits(&volume)),
-        (1, [false; 3]),
-        "WINDOW-IS-AVAILABILITY: the tick that finds the window closed asks its renewal, one Report, and the open volume admits no GET, no read and no fill"
+        (1, expired),
+        "WINDOW-IS-AVAILABILITY: the tick that finds the window closed asks its renewal, one Report, and the live volume refuses a GET, a read and a fill for its expired window"
     );
     let renewed = (0..ROUNDS).any(|_| {
         let closed = admits(&volume);
         tick(&mut volume, &control);
         assert_eq!(
-            closed, [false; 3],
+            closed, expired,
             "WINDOW-IS-AVAILABILITY: nothing is served between the open and the renewal"
         );
         volume.metadata_staging_admitted()
@@ -1543,6 +1549,11 @@ fn a_last_reset_write_taken_behind_a_stall_past_the_windows_end_opens_the_volume
             && volume.metadata_outcome() == MetadataOutcome::Open
             && !storage.is_closed(),
         "the Report asked in the closed window renews it, and the open volume admits staging again"
+    );
+    assert_eq!(
+        admits(&volume),
+        [Ok(()); 3],
+        "behind the renewal the live volume admits a GET, a read and a fill"
     );
 }
 
@@ -1829,9 +1840,9 @@ fn behind_the_reading(events: &[super::gate_fixture::PickEvent]) -> Option<(usiz
         [
             PickEvent::Pick { limit, raw: 0 },
             PickEvent::Drained(true),
-            PickEvent::Pick { raw, .. },
+            PickEvent::Pick { limit: behind, raw },
             PickEvent::Drained(word),
-        ] if limit > 0 => Some((limit, raw, word)),
+        ] if limit > 0 && behind > 0 => Some((limit, raw, word)),
         _ => None,
     }
 }
@@ -2823,7 +2834,7 @@ fn decisive(volume: &mut Successor<'_, '_>, out: usize) -> Pick {
                 picks: 2,
                 limit,
                 delivered: 0,
-                stale: 0,
+                stale,
                 drained: true,
                 eligible,
                 behind: Some((raw, word)),
@@ -2836,10 +2847,11 @@ fn decisive(volume: &mut Successor<'_, '_>, out: usize) -> Pick {
     if pick.picks == 0 {
         assert_eq!(pick, SKIPPED, "a tick that made no pick stays ineligible");
     }
+    let ahead = if pick.picks == 2 { 0 } else { pick.stale };
     assert_eq!(
         pick.eligible,
-        pick.limit > 0 && pick.delivered + pick.stale == 0 && pick.drained,
-        "the tick's eligibility is the conjunction over its poll report: {pick:?}"
+        pick.limit > 0 && pick.delivered + ahead == 0 && pick.drained,
+        "the tick's eligibility is the conjunction over the poll report of its pick ahead of the reading, which pushed nothing where a second pick followed: {pick:?}"
     );
     pick
 }
@@ -3643,27 +3655,27 @@ fn the_reserving_doubles_unrung_mode_rings_a_command_at_its_own_drivers_next_pic
     // SAFETY: `pages[2]` backs this read alone, no reference to `pages` is live, and the page outlives `driver`, whose last pick below delivers the read's completion.
     unsafe { driver.submit_read(tokens[2], device, memory[2]) }
         .expect("premise: the driver accepts a second read");
-    // SAFETY: `pages[3]` backs this read alone, no reference to `pages` is live, and the page outlives `driver`, whose last pick below delivers the read's completion.
-    unsafe { driver.submit_read(tokens[3], device, memory[3]) }
-        .expect("premise: the driver accepts a third read");
+    // SAFETY: `pages[3]` backs this write alone, no reference to `pages` is live, and the page outlives `driver`, whose last pick below delivers the write's completion.
+    unsafe { driver.submit_write(tokens[3], device, memory[3]) }
+        .expect("premise: the driver accepts a write");
     control.hold(tokens[2]);
     control.release(tokens[2]);
     control.hold(tokens[3]);
     assert_eq!(
         (control.unrung(), posted(&control)),
         (vec![tokens[2], tokens[3]], 0),
-        "a case's hold and its release of a read ahead of the pick ring nothing: both reads stay unrung and neither posts"
+        "a case's hold and its release of a command ahead of the pick ring nothing: the read and the write both stay unrung and neither posts"
     );
     shared.borrow_mut().unrung = false;
     assert_eq!(
         (picked(&mut driver), control.unrung(), posted(&control)),
         (Vec::new(), Vec::new(), 1),
-        "with the mode switched off behind their submits, one pick still rings both reads; the released one posts and the case's own hold keeps the other back"
+        "with the mode switched off behind their submits, one pick still rings the read and the write; the released read posts and the case's own hold keeps the write back"
     );
     control.release(tokens[3]);
     assert_eq!(
         (posted(&control), picked(&mut driver)),
         (2, vec![tokens[2], tokens[3]]),
-        "released by the case, the second rung read posts as well and the next pick delivers both"
+        "released by the case, the rung write posts as well and the next pick delivers both"
     );
 }
