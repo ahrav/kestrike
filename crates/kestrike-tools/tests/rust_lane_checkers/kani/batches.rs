@@ -261,7 +261,8 @@ fn a_name_cargo_s_record_cannot_state_fails_the_kani_lane_ahead_of_the_listing()
         fixture.lane.read("evidence/failure.txt"),
         format!(
             "the checkout holds the name {}, which Cargo's dependency record cannot state: it \
-             holds white space other than a space, or a step that ends in a backslash\n",
+             holds white space other than a space, ends in a space, or has a step that ends in a \
+             backslash; a line feed in the name shows here as \\t\n",
             fixture.lane.quoted(&named)
         )
     );
@@ -272,6 +273,18 @@ fn a_name_cargo_s_record_cannot_state_fails_the_kani_lane_ahead_of_the_listing()
             && fixture.ran().is_empty(),
         "the lane listed or ran a batch beside the name"
     );
+}
+
+#[test]
+fn a_name_below_the_checkout_s_target_or_git_directory_passes_the_kani_lane_s_name_check() {
+    let fixture = BatchLane::new();
+    for place in ["target/tmp/case", ".git"] {
+        let place = fixture.top.join(place);
+        made(&place);
+        written(&place.join("top\n"), "a file of another run\n");
+    }
+    let step = fixture.run("pr", &[]);
+    assert_eq!(step.code, Some(0), "{step:?}");
 }
 
 /// The Git index retains the tab-suffixed name after the test removes the file from the work
@@ -295,7 +308,8 @@ fn a_tracked_name_cargo_s_record_cannot_state_fails_the_judgment_of_a_kani_run()
     assert_eq!(
         string(member(&report, "reason")),
         "Git tracks 'scripts/tool.sh\\t', a name that Cargo's dependency record cannot state: \
-         it holds white space other than a space, or a step that ends in a backslash"
+         it holds white space other than a space, ends in a space, or has a step that ends in a \
+         backslash"
     );
 }
 

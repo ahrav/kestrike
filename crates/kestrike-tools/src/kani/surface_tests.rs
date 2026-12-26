@@ -589,13 +589,16 @@ fn a_listing_that_is_no_utf8_is_a_tool_failure() {
 }
 
 #[test]
-fn a_name_is_inexact_for_white_space_other_than_a_space_and_for_a_step_that_ends_in_a_backslash() {
+fn a_name_is_inexact_for_other_white_space_a_space_at_its_end_and_a_step_that_ends_in_a_backslash()
+{
     let rows = [
         ("crates/kestrike/src/lib.rs", false),
         ("a b/c d.rs", false),
         ("mid\\dle.rs", false),
         ("a\\ b.rs", false),
         ("zero\u{200b}width.rs", false),
+        ("dir /inner.rs", false),
+        ("limit.rs ", true),
         ("limit.rs\t", true),
         ("a\tb.rs", true),
         ("a\nb.rs", true),
@@ -617,7 +620,7 @@ fn a_name_is_inexact_for_white_space_other_than_a_space_and_for_a_step_that_ends
 #[test]
 fn a_tracked_name_that_is_inexact_fails_the_check_of_the_checkout_s_names() {
     let unstated = "a name that Cargo's dependency record cannot state: it holds white space \
-                    other than a space, or a step that ends in a backslash";
+                    other than a space, ends in a space, or has a step that ends in a backslash";
     let rows = [
         (
             r"Cargo.toml\0docs/a b.md\0crates/kestrike/src/mid\\dle.rs\0",

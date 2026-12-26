@@ -2237,7 +2237,7 @@ kani_setup() {
 
 kani_inexact() {
   LC_ALL=C tr '\n' '\t' \
-    | { LC_ALL=C grep -zaE $'[\t\v\f\r]|\xc2[\x85\xa0]|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80|\\\\(/|$)' || [ "$?" -eq 1 ]; } \
+    | { LC_ALL=C grep -zaE $'[\t\v\f\r]|\xc2[\x85\xa0]|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80|\\\\(/|$)| $' || [ "$?" -eq 1 ]; } \
     | LC_ALL=C tr '\0' '\n'
 }
 
@@ -2313,10 +2313,10 @@ kani() {
     --output "$EVIDENCE/cargo-config.json"
   # `cargo kani list` requires a configuration record that `judge-genmc config` accepts.
   bash scripts/tool.sh judge-genmc config --evidence "$EVIDENCE" > "$EVIDENCE/config.txt" 2>&1 || listed=0
-  inexact=$(find . -mindepth 1 -printf '%P\0' | kani_inexact) \
+  inexact=$(find . -mindepth 1 \( -path ./target -o -path ./.git \) -prune -o -printf '%P\0' | kani_inexact) \
     || fail "the lane could not list the entries of the checkout for the check of their names"
   if [ -n "$inexact" ]; then
-    printf -v inexact 'the checkout holds the name %q, which Cargo'\''s dependency record cannot state: it holds white space other than a space, or a step that ends in a backslash' "${inexact%%$'\n'*}"
+    printf -v inexact 'the checkout holds the name %q, which Cargo'\''s dependency record cannot state: it holds white space other than a space, ends in a space, or has a step that ends in a backslash; a line feed in the name shows here as \\t' "${inexact%%$'\n'*}"
     fail "$inexact"
   fi
   # `cargo kani list` builds the package under Kani and writes kani-list.json in its directory. The lane removes that

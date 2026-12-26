@@ -209,9 +209,10 @@ fn manifest_of(package: &str) -> String {
 }
 
 /// `inexact` flags a path name that Cargo's dependency record cannot represent exactly: one with
-/// white space other than a space, or with a step that ends in a backslash.
+/// white space other than a space, with a space at its end, or with a step that ends in a backslash.
 pub fn inexact(name: &str) -> bool {
     name.split('/').any(|step| step.ends_with('\\'))
+        || name.ends_with(' ')
         || name.chars().any(|held| held.is_whitespace() && held != ' ')
 }
 
@@ -234,7 +235,7 @@ pub fn check_names(top: &Path, environ: &Environ) -> Result<(), Error> {
         None => Ok(()),
         Some(name) => Err(tool_failure(format!(
             "Git tracks {}, a name that Cargo's dependency record cannot state: it holds white \
-             space other than a space, or a step that ends in a backslash",
+             space other than a space, ends in a space, or has a step that ends in a backslash",
             Text::from(&*name).repr()
         ))),
     }
