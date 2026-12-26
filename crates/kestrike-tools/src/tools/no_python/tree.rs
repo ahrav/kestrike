@@ -279,7 +279,7 @@ pub fn output(start: Start<'_>, args: &[&str]) -> Result<Vec<u8>, String> {
 /// exceeds `limit`. After Git starts, `Git::refused` attempts to stop the child and appends
 /// the reason of a failed attempt to the error.
 pub fn output_within(start: Start<'_>, args: &[&str], limit: Duration) -> Result<Vec<u8>, String> {
-    held_within(start, args, limit, None)
+    held_within(start, args, limit, Bound::Free)
 }
 
 /// `output_of` runs Git with `args` and returns at most `most` bytes of standard output on
@@ -289,7 +289,14 @@ pub fn output_within(start: Start<'_>, args: &[&str], limit: Duration) -> Result
 ///
 /// `output_of` returns an error if Git writes more than `most` bytes to standard output.
 pub fn output_of(start: Start<'_>, args: &[&str], most: u64) -> Result<Vec<u8>, String> {
-    held_within(start, args, STALL, Some(most))
+    held_within(start, args, STALL, Bound::Whole(most))
+}
+
+#[derive(Clone, Copy)]
+enum Bound {
+    Free,
+    Whole(u64),
+    Ceiling(u64),
 }
 
 /// When `most < u64::MAX`, `capped` reads up to one extra byte so `held_within` can detect
@@ -305,12 +312,33 @@ fn capped(stream: impl Read, most: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn ceiled(stream: impl Read, most: u64) -> io::Result<Vec<u8>> {
+    let mut stream = stream.take(most.saturating_add(1));
+    let (mut bytes, mut piece) = (Vec::new(), [0_u8; 1 << 16]);
+    loop {
+        let read = match stream.read(&mut piece) {
+            Ok(0) => return Ok(bytes),
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if bytes.try_reserve(read).is_err() {
+            return Err(io::ErrorKind::OutOfMemory.into());
+        }
+        bytes.extend_from_slice(&piece[..read]);
+    }
+}
+
 fn held_within(
     start: Start<'_>,
     args: &[&str],
     limit: Duration,
-    most: Option<u64>,
+    bound: Bound,
 ) -> Result<Vec<u8>, String> {
+    let most = match bound {
+        Bound::Free => None,
+        Bound::Whole(most) | Bound::Ceiling(most) => Some(most),
+    };
     let name = command(args);
     let failed = |error: io::Error| format!("{name}: {error}");
     let child = start(args, false).map_err(failed)?;
@@ -323,9 +351,10 @@ fn held_within(
         let (send, taken) = mpsc::channel::<Sign>();
         let listing = send.clone();
         threaded(move || {
-            let read = match most {
-                Some(most) => capped(listed, most),
-                None => {
+            let read = match bound {
+                Bound::Whole(most) => capped(listed, most),
+                Bound::Ceiling(most) => ceiled(listed, most),
+                Bound::Free => {
                     let mut bytes = Vec::new();
                     listed.read_to_end(&mut bytes).map(|_| bytes)
                 }
@@ -902,14 +931,32 @@ pub fn read(start: Start<'_>, tree: Tree<'_>) -> Result<Held, String> {
     read_within(start, tree, STALL)
 }
 
-fn entered_within(start: Start<'_>, tree: Tree<'_>, limit: Duration) -> Result<Vec<Entry>, String> {
+/// `LISTING` caps Git's listing output at 64 MiB for [`entered`].
+pub const LISTING: u64 = 64 << 20;
+
+fn entered_within(
+    start: Start<'_>,
+    tree: Tree<'_>,
+    limit: Duration,
+    most: u64,
+) -> Result<Vec<Entry>, String> {
     let args = listing(tree)?;
-    let records = output_within(start, &args, limit)?;
+    let records = held_within(start, &args, limit, Bound::Ceiling(most))?;
     entries(&records, tree).map_err(|sentence| format!("{}: {sentence}", command(&args)))
 }
 
+/// `entered` lists the entries of `tree` from at most [`LISTING`] bytes of Git's listing.
 pub fn entered(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<Entry>, String> {
-    entered_within(start, tree, STALL)
+    entered_of(start, tree, LISTING)
+}
+
+/// `entered_of` lists the entries of `tree` from at most `most` bytes of Git's listing.
+///
+/// # Errors
+///
+/// `entered_of` returns an error if Git's listing exceeds `most` bytes.
+pub fn entered_of(start: Start<'_>, tree: Tree<'_>, most: u64) -> Result<Vec<Entry>, String> {
+    entered_within(start, tree, STALL, most)
 }
 
 /// `read_within` lists the entries of `tree` and reads each regular file from one
@@ -945,7 +992,7 @@ pub fn entered(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<Entry>, String> {
 ///   of a blob is held to its id.
 /// - The batch writes a byte after its last reply.
 pub fn read_within(start: Start<'_>, tree: Tree<'_>, limit: Duration) -> Result<Held, String> {
-    let listed = entered_within(start, tree, limit)?;
+    let listed = entered_within(start, tree, limit, LISTING)?;
     batched(start, listed, limit, true)
 }
 
@@ -967,7 +1014,7 @@ pub fn compared(
     tree: Tree<'_>,
     shells: &BTreeSet<Vec<u8>>,
 ) -> Result<Held, String> {
-    let mut listed = entered_within(start, tree, STALL)?;
+    let mut listed = entered_within(start, tree, STALL, LISTING)?;
     listed.retain(|(path, _)| path == LEFT_PATH.as_bytes() || shells.contains(path));
     for (path, id) in &mut listed {
         if path.ends_with(b".sh") {
@@ -1312,6 +1359,73 @@ mod tests {
     }
 
     #[test]
+    fn a_commit_s_record_below_a_directory_follows_that_directory_s_record() {
+        for refused in [
+            &[("blob", "src"), ("blob", "src/a.rs")][..],
+            &[("blob", "src/a.rs")],
+            &[("tree", "a"), ("blob", "a/b/c")],
+            &[("tree", "a"), ("blob", "a/b"), ("blob", "c/d")],
+            &[
+                ("tree", "a"),
+                ("tree", "a/b"),
+                ("blob", "a/b/c"),
+                ("tree", "a/d/e"),
+            ],
+            &[("tree", "a"), ("blob", "ab/c")],
+            &[("blob", "a/x"), ("tree", "a")],
+        ] {
+            let sentence = committed(refused).expect_err("the record is refused");
+            assert!(
+                sentence.contains("repeats a path or breaks Git's order"),
+                "{refused:?}: {sentence}"
+            );
+        }
+        let nested = [
+            ("blob", "a-b"),
+            ("tree", "a"),
+            ("tree", "a/b"),
+            ("blob", "a/b/c"),
+            ("blob", "a/d"),
+            ("blob", "e"),
+        ];
+        assert_eq!(
+            committed(&nested),
+            Ok(["a-b", "a/b/c", "a/d", "e"].map(str::to_owned).to_vec())
+        );
+    }
+
+    #[test]
+    fn a_commit_s_directory_at_a_file_s_path_is_refused() {
+        for refused in [
+            &[("blob", "src"), ("tree", "src"), ("blob", "src/a.rs")][..],
+            &[
+                ("blob", "src"),
+                ("blob", "src-x"),
+                ("tree", "src-y"),
+                ("blob", "src-y/z"),
+                ("blob", "src.rs"),
+                ("tree", "src"),
+                ("blob", "src/a.rs"),
+            ],
+            &[("tree", "a"), ("blob", "a/b"), ("tree", "a/b")],
+        ] {
+            let sentence = committed(refused).expect_err("the directory is refused");
+            assert!(
+                sentence.contains("repeats a path or breaks Git's order"),
+                "{refused:?}: {sentence}"
+            );
+        }
+        let apart = [
+            ("blob", "src-x"),
+            ("blob", "src.rs"),
+            ("tree", "src"),
+            ("blob", "src/a.rs"),
+        ];
+        let files = ["src-x", "src.rs", "src/a.rs"].map(str::to_owned);
+        assert_eq!(committed(&apart), Ok(files.to_vec()));
+    }
+
+    #[test]
     fn a_commit_s_directories_ascend_with_a_slash_behind_them_and_are_left_out() {
         let ordered = [
             ("blob", "a-b"),
@@ -1334,7 +1448,6 @@ mod tests {
             ][..],
             &[("tree", "src"), ("tree", "src"), ("blob", "src/b.rs")],
             &[("tree", "b"), ("tree", "a")],
-            &[("blob", "a/x"), ("tree", "a")],
             &[("tree", "a"), ("blob", "a.b")],
         ] {
             let sentence = committed(refused).expect_err("the order is refused");
