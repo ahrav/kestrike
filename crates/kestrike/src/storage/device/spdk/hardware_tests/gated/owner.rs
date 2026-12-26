@@ -56,6 +56,7 @@ use super::endings;
 use super::ops::{Memory, Wire};
 use super::relay::Relayed;
 use super::sizing::{self, INTERVALS, Pattern, Sized, Wide};
+use super::successor::{Stated, Taking};
 use crate::bind::FreshRecords;
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::InstanceId;
@@ -310,6 +311,7 @@ pub(crate) struct Gated<'g> {
     /// The creator of the file of the tenure's endings record, where the start's words arm that record.
     /// `None` leaves it off: the serving turn then builds no line and creates no file.
     pub(crate) endings: Option<&'g endings::Create<'g>>,
+    pub(crate) successor: Option<&'g Taking>,
 }
 
 impl Gated<'_> {
@@ -557,6 +559,15 @@ impl Scope<'_> {
         format!("cell-open.{}", self.ordinal)
     }
 
+    fn succeeded(&self, line: Option<&str>) -> Result<(), String> {
+        let Some(line) = line else {
+            return Ok(());
+        };
+        let name = super::successor::record_name(self.ordinal);
+        (self.written(&name, line.as_bytes(), Put::Replacing))
+            .map_err(|error| format!("successor record {:?}", error.kind()))
+    }
+
     fn line(
         &self,
         open: Opened,
@@ -783,6 +794,8 @@ where
         offered: OnceLock::new(),
         read: OnceLock::new(),
     };
+    let taking = gated.successor;
+    let (instance, pair) = (gated.local.binding.instance.clone(), gated.pair);
     let mut tenured = match opened(rig, inside, gated, &scope) {
         Ok(mut tenured) => {
             if let Some((accepted, _)) = scope.offered.get() {
@@ -793,12 +806,25 @@ where
             tenured
         }
         Err(ending) => {
+            let line = taking.map(|taking| {
+                taking.line(&Stated {
+                    run: &scope.run,
+                    cycle: scope.cycle,
+                    ordinal: scope.ordinal,
+                    instance: &instance,
+                    pair,
+                    open: Opened::Refused.word(),
+                    code: &ending.code,
+                    session: None,
+                })
+            });
+            let lodged = scope.succeeded(line.as_deref()).err();
             let (record, written) = scope.refused(&ending.code, ending.fallback);
             Tenured {
                 open: Opened::Refused,
                 code: ending.code,
                 reason: ending.reason,
-                ended: joined(ending.record, written),
+                ended: joined(joined(ending.record, lodged), written),
                 stopped: ending.stopped,
                 installed: 0,
                 record,
@@ -1002,8 +1028,14 @@ fn prepared(
         Ok(true) => return Err(Ending::named("store")(MARKED.to_owned())),
         Err(cut) => return Err(Ending::named("store")(cut.what)),
     }
+    if let Some(taking) = gated.successor {
+        let start = (scope.run.as_str(), scope.cycle, scope.ordinal);
+        let admitted = taking.admitted(lock, &gated.local.binding, (&scope.dir, start));
+        admitted.map_err(Ending::named(super::successor::CARRIED))?;
+    }
     let (mut client, (shard, host, namespace)) =
         crate::soak::gated_client(lock).map_err(Ending::named("store"))?;
+    let host = gated.successor.map_or(host, |_| super::successor::host());
     let binding = &gated.local.binding;
     let volume = VolumeId::new(&binding.volume).ok_or_else(|| Ending::clean("binding"))?;
     let instance = InstanceId::new(&binding.instance).ok_or_else(|| Ending::clean("binding"))?;
@@ -1048,6 +1080,7 @@ fn prepared(
         .map_err(|error| Ending::clean(store_code(&error)))?;
     scope.noted(&record);
     let ours = matches!(role, Role::Fresh | Role::Restart);
+    let ours = ours || gated.successor.is_some();
     if ours && record.reach != Reach::Shared {
         let check = SingleReachCheck::Reach(record.reach);
         let refused = Exit::Refused(Refusal::SingleReach(check));
@@ -1392,6 +1425,7 @@ where
             None => Ok(()),
         }
     };
+    let tap = gated.successor.map(Taking::tap);
     let connect = || {
         let issued = inside.borrow().issued(&**rig.borrow(), pair);
         let barring = match LocalSource::local(lock).map(|record| record.pair()) {
@@ -1408,7 +1442,7 @@ where
         match started {
             Ok(capped) => {
                 let capped = inside.borrow_mut().wrap(capped, pair);
-                Ok((Relayed::over(capped), pair))
+                Ok((Relayed::tapped(capped, tap), pair))
             }
             Err(refused) => {
                 let stop = match (refused.unproven, refused.stop) {
@@ -1430,6 +1464,12 @@ where
         listed: BTreeMap::from([(holder.volume, vec![holder.instance.as_str().to_owned()])]),
         down: 0,
     };
+    let mut client = client;
+    if let Some(taking) = gated.successor {
+        let held = (&mut client, &gated.local);
+        let waited = taking.enrolled((lock, pair), &inputs, held, (arena, &turns));
+        waited.map_err(|(code, why)| clocked(Ending::named(code)(why)))?;
+    }
     let mut status = RecoveryStatus::NO_ATTEMPT;
     let Some(started) = turns.read() else {
         return Err(Ending::clean("clock"));
@@ -1472,6 +1512,9 @@ where
         receive: &receive,
     };
     let link = Rc::new(crate::host::link::Link::default());
+    if let Some(taking) = gated.successor {
+        taking.planted(&link, shard);
+    }
     let (mut discarded, mut recovery, mut unprinted) =
         (std::io::sink(), std::io::sink(), std::io::sink());
     let mut budget = EngineBudget::new(planner.budget);
@@ -1678,17 +1721,19 @@ where
         }
     };
     let (incarnated, write) = std::thread::scope(|threads| {
-        let (submit, submitted) = mpsc::channel::<(u64, Accepted)>();
+        let waiting = Cell::new(gated.successor.is_some_and(Taking::waits));
+        let (submit, submitted) = mpsc::channel::<(u64, Accepted, Option<String>)>();
         let (report, reported) = mpsc::channel::<Result<(), String>>();
         let seeded_here = &seeded;
         let writer = move || {
-            let Ok((turn_us, (open, fresh, session))) = submitted.recv() else {
+            let Ok((turn_us, (open, fresh, session), succeeded)) = submitted.recv() else {
                 return;
             };
             let first = json!({"cause": "time-ceiling", "turn_us": turn_us});
             let code = open_code(open, fresh);
             let written = crate::storage::contain(|| {
                 (scope.start(named, seeded_here, first))
+                    .and_then(|()| scope.succeeded(succeeded.as_deref()))
                     .and_then(|()| scope.accepted(open, &code, session))
             });
             let panicked = || "open record writer panicked".to_owned();
@@ -1809,7 +1854,20 @@ where
                             let named = checkpoint.is_some_and(|named| named.session == session.1);
                             if named && !turns.failed() && serving.wire.ready() {
                                 observed.set(Some(now));
-                                *write = match submit.send((now, (open, fresh, session))) {
+                                let line = gated.successor.map(|taking| {
+                                    taking.line(&Stated {
+                                        run: &scope.run,
+                                        cycle: scope.cycle,
+                                        ordinal: scope.ordinal,
+                                        instance: &gated.local.binding.instance,
+                                        pair,
+                                        open: open.word(),
+                                        code: &open_code(open, fresh),
+                                        session: Some(session),
+                                    })
+                                });
+                                let accepted = (now, (open, fresh, session), line);
+                                *write = match submit.send(accepted) {
                                     Ok(()) => Write::Running,
                                     Err(_) => Write::Done(Err("open record writer".to_owned())),
                                 };
@@ -1847,7 +1905,9 @@ where
                         hook();
                     }
                 });
-                halt.store(true, Ordering::Release);
+                if !waiting.replace(false) {
+                    halt.store(true, Ordering::Release);
+                }
                 true
             },
         );
@@ -1888,6 +1948,11 @@ where
             (barred.borrow_mut().take(), released),
             (fallback, unpublished, handed.get()),
         );
+        let taken = || gated.successor?.refusal(&status, turns.now());
+        let ending = Ending {
+            reason: ending.reason.or_else(taken),
+            ..ending
+        };
         let Write::Done(Err(why)) = write else {
             return Err(clocked(ending));
         };

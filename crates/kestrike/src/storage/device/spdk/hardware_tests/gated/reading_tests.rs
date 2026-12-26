@@ -8765,6 +8765,7 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
             let records = Records {
                 host: stood.host,
                 metadata: stood.metadata,
+                successor: None,
             };
             assert_eq!(
                 LocalSource::local(&local_records(&setup.lock, &records)),

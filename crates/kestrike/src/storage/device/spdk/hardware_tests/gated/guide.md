@@ -1344,3 +1344,135 @@ acknowledgment's instant to the second listing's. For a former judged by its end
 instant to lie at or behind the last acknowledgment's and the detach's ask, and ahead of the second
 listing's. The last acknowledgment's instant and the end's are the former host's clock, and the ask's and the
 listings' are the caller's. The other instants stand in the record for a reader. The check does not tell by which sequence the successor's open took the volume.
+
+## The successor's cases
+
+A takeover exercise runs two hosts, A and B, over one shared volume. A runs the gated cases above. Five cases
+of `storage::device::spdk::hardware_tests::gated::commands` run on B, each started as the gated cases are:
+`successor_prepare`, `successor_start`, which runs `successor_owner` as its unit, and `successor_restart`,
+which runs `successor_restart_owner` as its unit. `fill`, `check` and `stop` serve B as they serve A.
+
+B's state directory is the cell's own for B, wiped as the step `wipe` states. Behind the provider's detach of
+the volume from A and behind the second attachment listing, the caller copies A's `soak-store` directory
+into it whole: the directory at mode 0700, each file at mode 0600, owned by the cell's user. The caller takes
+the copy while no owner of A writes the store, or copies twice and keeps the copy only where both hold the
+same names and bytes.
+
+- **`successor_prepare`** is `prepare` under the successor's pair: host identifier `02` sixteen times and the
+  key of the volume record's second attach entry. Its inputs, its line `AUTHORITY` and its exit statuses are
+  `prepare`'s, with B's instance and B's attachment. The product enrolls a standby only under the key of its
+  own attach entry and a host identifier that no recorded pair holds, so a state directory that plain
+  `prepare` laid ends `successor_owner` with a refused open of the code `pair`.
+- **`successor_start`** reads the cell's variables of A's run, cycle, workload, seed and key count, and five
+  of its own:
+
+  | Variable | Value |
+  | --- | --- |
+  | `KESTRIKE_CELL_FORMER_INSTANCE` | A's instance ID |
+  | `KESTRIKE_CELL_FORMER_SESSION` | the `session` of A's last open record |
+  | `KESTRIKE_CELL_DETACHED_US` | the reading at which the provider's detach of A returned |
+  | `KESTRIKE_CELL_LISTING_FIRST`, `KESTRIKE_CELL_LISTING_SECOND` | `<reading>:<volume>:<row>,<row>`: the reading taken ahead of an attachment listing, the ID of the volume that was listed, and the instance ID of each attachment record the provider returned, each 1 to 63 bytes of `!` to `~` with no comma |
+
+  The three readings are microseconds of Unix time on one clock. The mark's settle time is the zone loop's
+  default, 300 seconds: the first listing's reading stands at least that far behind the detach's, and the
+  second's at least that far behind the first's. Each listing names the bound volume and holds B's instance,
+  since the caller attaches B at the cycle's begin: the owner refuses another volume and a listing with no
+  row of B, an empty one among them, with the code `carried`. It refuses with the code `mark`, ahead of the
+  end of A's attach, a second listing whose reading lies ahead of B's own reading of Unix time or more than
+  900 seconds behind it. Beyond those checks the case hands the readings and the rows to the product
+  unjudged. It exits 2 ahead of its launch for a word it cannot take, and for `KESTRIKE_CELL_EVENT`, as the
+  gated `start` does. It reads the state directory's last start ahead of its launch and judges the start
+  with the next ordinal, the one its launch made: behind a launch that opened, it exits 1 where the
+  directory's last start is another ordinal. It then reads `cell-successor.<ordinal>` beside the open
+  record and exits 1 where the record does not read, is a restart's, states another tenure or open than the
+  open record, or the open is not `warm`. The unit stays active behind that exit until `stop` ends it.
+- **`successor_owner`** admits the carried store, plays the zone loop's acts and takes the volume over.
+  Ahead of its first store call it reads every entry of the carried `soak-store` and keeps each file's name
+  and SHA-256, which the record states as `carried`: no store call of B stands ahead of the read, so the
+  digests are those of the files as the caller copied them, and the caller compares them with the digests
+  it took on A. A directory with more than 4,096 entries, an entry that is no regular file and a file above
+  1 MiB are refused there.
+  Ahead of every store write and device step it refuses, with the code `carried`, a state directory with no
+  `soak-store`, a store with no shard record, no record of the bound volume or a missing coverage page, a
+  shard record of another owner or tenure than `KESTRIKE_CELL_FORMER_SESSION` or with no checkpoint of that
+  tenure, a coverage page whose fence is another session than that tenure's, an owner's entry bound to
+  another instance than `KESTRIKE_CELL_FORMER_INSTANCE`, and a volume record that holds an entry of B. It
+  then calls the product's wait twice. In the first call, B is named in no role. The first view period
+  records B's attach (`attach`), the wait's own role read enrolls B's pair, which the harness reads back as
+  B's own pair behind the enrollment's write of the shard record (`enroll`, outcome `seen`), and the second view
+  period reserves B's slot (`reserve`), designates B (`designate`), ends A's attach (`end`) and writes the
+  takeover fence's mark over the two listings (`mark`). Each act runs once through the product's reconciler,
+  and a refused act ends the case with a refused open whose code is the act's name and whose reason is the
+  product's error. The second call is the incarnation's: its role read names B standby, the wait finds the
+  mark and runs the takeover through B's driver, and the tenure goes on as a gated tenure does. A takeover
+  the product refuses ends the case with a refused open whose reason names the takeover's check.
+- **`successor_restart`** and **`successor_restart_owner`** start B again in its own state directory, behind
+  its takeover, with no carried store, no act and no wait: the product's same-host restart under B's pair.
+  The owner refuses, with the code `carried` and ahead of every device step, a store whose shard record
+  names no tenure of B on the bound volume, and a state directory with no store. It refuses the same way a
+  restart that follows no accepted takeover. The takeover's start is the last start ahead of the restart
+  that entered a tenure, the one whose `cell-tenure.<n>` stands: its `cell-successor.<n>` and
+  `cell-open.<n>` must read as a takeover of this run and cycle that its reader accepts beside an accepted
+  open, and the shard record must still name that takeover's tenure. Each start between the two must be a
+  try that a refused bind left: its `cell-start.<n>` stands for this run and cycle, with no
+  `cell-tenure.<n>` and no `cell-open.<n>`. So a caller may ask a start whose bind was refused again, and a
+  restart behind a start that entered a tenure and left no accepted takeover, another restart among them,
+  is refused. `successor_start` reads no record of the starts ahead of it beyond what every gated start
+  reads, so it may be asked again behind a
+  refused bind of its own as well.
+  `successor_restart` judges the start its launch made as `successor_start` does, and exits 1 as well where
+  the record's `behind`, `boot_id` and `tries` differ from what the state directory's records hold.
+
+Both owners publish `cell-successor.<ordinal>` ahead of the open record of a start that reached the gated
+tenure, accepted or refused.
+It is one line of JSON with `form` 1, `run`, `cycle`, `ordinal`, `start` (`takeover` or `restart`), `store`
+(`carried` or `own`), `open` and `reason_code` as the open record states them, `successor` and `reports`.
+`successor` holds B's `instance`, `host`, `pair` (`host_id` as 32 hexadecimal digits, and `key`), and the
+tenure's `generation`, `attempts` and `session`, each null where no tenure came. `reports` holds the first
+two Reports the start's driver read, the sequence's own: `at_us`, `bytes` (the Report as lowercase
+hexadecimal) and `rows` (each registrant's `cntlid`, `holder`, `key` and `host_id`). A takeover's record
+also holds `former` (A's side in the same members, as the carried records state it), `detached_us`,
+`settle_us`, `listings`, `acts` (each act that ran, in order, with `at_us` and `outcome`: `ok` or the
+product's error), `carried` and three sentences: `zone_loop`, `waits` and `writers`. `carried` is an array
+with one object for each file of the carried store, `{"name": <file name>, "sha256": <64 lowercase
+hexadecimal digits>}`, in the byte order of the names, or null where the store directory was not read
+whole. A restart's record also holds `behind`, `{"boot_id", "ordinal", "session"}` of the takeover's start
+as its start record and its `cell-successor` state them, `boot_id`, the boot its own start record
+states, and `tries`, the count of start records with no tenure that stand between the two; the three are
+null where the restart was refused ahead of them. Each `at_us` is a reading of the
+host's Unix time in microseconds. The three sentences are fixed text that every takeover's record holds, a
+refused one among them. The record's reader refuses a member that is missing or unknown in the record, in
+`successor`, `former` and `behind`, and in each Report, listing, act and carried file; it reads no member
+of a `pair` beyond `host_id` and `key` and no member of a row beyond what the Report's bytes give. It
+refuses an act out of order, a reading of an act or a Report that is no number or that stands below the
+reading before it, and a refused takeover's record that holds a Report with one of the six acts not
+played. Beside an accepted open it also refuses a missing act, no Report, another session than the open
+record's, a takeover's record whose detach and two listings stand nearer than the settle time or that
+holds no digest of a carried file, and a restart's record whose takeover's ordinal and `tries` do not
+lead to the ordinal before its own.
+
+A pass of the two starts on a device shows that B's driver read A's registration holding, registered B's
+pair, preempted A's key and read B's pair as the one holder, that the product's takeover and warm load
+opened over the copied records, and that B's restart found its own registration. It rests on the caller for
+the readings, the listings and the copy, and it shows nothing of A's writes behind the preempt.
+
+The takeover starts from a mark that the harness established. The zone loop records a standby's attach ahead
+of the attach request, ends the owner's attach ahead of its detach, acts on a live nomination, takes a
+fresh listing of its own and reads its own host report. The harness writes the same records behind the
+provider's detach from the caller's two listings and does none of those. The last listing that the product
+takes behind its read of the volume record is the second listing given again here, so the exercise shows
+nothing of an attach between the two: the caller holds every attachment of the volume and lists them once
+more behind this act. A pass therefore shows the
+product's takeover from a standing mark, and leaves the zone loop's own ordering to its own cases.
+
+A start that is refused ahead of the gated tenure publishes the open record alone and leaves no
+`cell-successor`: a refusal at the owner's entry, its bind, its custody or its arena. A refusal inside the
+tenure, the codes `carried`, `pair`, `local`, `store`, an act's name and a refused takeover among them,
+publishes the record ahead of the refused open. A store read that fails ahead of an act is recorded as
+`read`, the record's last entry, and ends the case under that code. A restart's record is accepted where
+its first Report shows B's pair holding; a takeover's where its first Report shows A's pair holding and its
+second B's pair alone, where each Report's rows are what its bytes hold, and where the mark's reading
+stands at or behind the second listing's by 900 seconds at most and at or ahead of the first Report's.
+
+A cycle on a volume begins with no registration of an earlier cycle on it. On B the first `check` runs
+ahead of any `fill` of B: it is the one that shows what A had acknowledged.

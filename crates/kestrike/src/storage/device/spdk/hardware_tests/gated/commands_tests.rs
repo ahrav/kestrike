@@ -2340,6 +2340,7 @@ pub(super) mod custody {
             Records {
                 host,
                 metadata: &crate::bind::authority_tests::Placement,
+                successor: None,
             }
         }
     }

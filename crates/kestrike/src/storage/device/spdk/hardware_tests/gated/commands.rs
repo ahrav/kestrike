@@ -464,6 +464,13 @@ impl Owner for Worded {
 pub(crate) struct Records<'r> {
     pub(crate) host: &'r crate::bind::Host,
     pub(crate) metadata: &'r dyn crate::bind::Metadata,
+    pub(crate) successor: Option<&'r super::successor::Taking>,
+}
+
+impl Records<'_> {
+    pub(crate) fn pair(&self) -> Pair {
+        (self.successor).map_or_else(demanded, |_| super::successor::pair())
+    }
 }
 
 struct Unanswered;
@@ -486,7 +493,7 @@ pub(crate) fn local_records<'r>(
         host: records.host,
         metadata: records.metadata,
         binding: local_binding(lock),
-        key: demanded().key,
+        key: records.pair().key,
     }
 }
 
@@ -590,6 +597,25 @@ fn owner_command(var: Var<'_>) -> i32 {
 }
 
 pub(crate) fn owner_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
+    owner_taking(var, kind, None)
+}
+
+pub(crate) fn owner_taking(
+    var: Var<'_>,
+    kind: Kind<'_>,
+    successor: Option<&super::successor::Taking>,
+) -> i32 {
+    recorded_by(successor, |records| {
+        let caller = (0, (own_euid(), &Host::system()));
+        owner_under(var, caller, kind, records)
+    })
+}
+
+/// If `Imds::connect` fails, `recorded_by` still calls `run` with `Unanswered` as the metadata provider.
+pub(super) fn recorded_by(
+    successor: Option<&super::successor::Taking>,
+    run: impl FnOnce(&Records<'_>) -> i32,
+) -> i32 {
     let host = crate::bind::Host::system();
     let imds = crate::bind::Imds::connect(60);
     let metadata: &dyn crate::bind::Metadata = match &imds {
@@ -602,9 +628,9 @@ pub(crate) fn owner_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
     let records = Records {
         host: &host,
         metadata,
+        successor,
     };
-    let caller = (0, (own_euid(), &Host::system()));
-    owner_under(var, caller, kind, &records)
+    run(&records)
 }
 
 pub(crate) fn owner_under(
@@ -1125,7 +1151,7 @@ fn tenure(
         arena: &arena,
         registration: None,
         authorities: std::collections::VecDeque::new(),
-        pair: demanded(),
+        pair: records.pair(),
         records: None,
         failed: None,
         closed: 0,
@@ -1141,7 +1167,7 @@ fn tenure(
     };
     let gated = Gated {
         ordinal,
-        pair: demanded(),
+        pair: records.pair(),
         local: local_records(&lock.0, records),
         shape,
         pattern,
@@ -1159,6 +1185,7 @@ fn tenure(
         timed: &timed,
         publish: &commands::put,
         launch: base.launch.as_ref().map(|launch| launch.id.clone()),
+        successor: records.successor,
         endings: (crash.endings).then_some(&endings::filed as &endings::Create<'_>),
     };
     let direct = road.adapter(direct, &rig, &gated.local);
@@ -1201,6 +1228,17 @@ fn tenure(
         ));
     }
     parted && served && !latched
+}
+
+/// `launched_start` returns the ordinal behind `before` where that start stands last in `state`.
+pub(super) fn launched_start(state: &Path, before: u64) -> Result<u64, String> {
+    let ordinal = before.saturating_add(1);
+    let last = last_start(state);
+    let last = last.map_err(|error| format!("the start history: {:?}", error.kind()))?;
+    match last == ordinal {
+        true => Ok(ordinal),
+        false => Err(format!("the launch left no start {ordinal}")),
+    }
 }
 
 /// `tenure_stopped_by` passes the pair to [`commands::tenure_stopped_by`] as idle only where `idle` is true and `ended` is `Clean` or `Unfinished`. Clean teardown preserves `ended`. If both teardown and `ended` report `Unproven`, the reason from `ended` takes precedence.
@@ -1574,6 +1612,36 @@ fn prepare() {
 #[ignore = "needs a cell: root, a disposable EBS volume that gated start bound, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text with the two words of the gated guide; the exercise's step check runs it behind the cycle's second gated start"]
 fn check() {
     commands::run(super::check::check_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a state directory that holds no host-local record, and the variables KESTRIKE_CELL_STATE, KESTRIKE_CELL_INSTANCE, KESTRIKE_CELL_VOLUME and KESTRIKE_CELL_ATTACHMENT of the gated guide; a takeover's second host runs it once, ahead of its successor_start"]
+fn successor_prepare() {
+    commands::run(super::successor::prepare_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable, a state directory that holds the record successor_prepare laid and the former owner's copied store, and the KESTRIKE_CELL_* variables of the usage text with the takeover's five of the gated guide"]
+fn successor_start() {
+    commands::run(super::successor::start_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a disposable EBS volume that successor_start bound, its state directory and its KESTRIKE_CELL_* variables; successor_start runs it as a unit"]
+fn successor_owner() {
+    commands::run(super::successor::owner_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable, the state directory of a host whose successor_start opened, and the KESTRIKE_CELL_* variables of the usage text"]
+fn successor_restart() {
+    commands::run(super::successor::restart_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a disposable EBS volume that successor_restart bound, its state directory and its KESTRIKE_CELL_* variables; successor_restart runs it as a unit"]
+fn successor_restart_owner() {
+    commands::run(super::successor::restart_owner_command);
 }
 
 #[test]
