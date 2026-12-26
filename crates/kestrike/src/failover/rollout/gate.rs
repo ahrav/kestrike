@@ -2550,6 +2550,15 @@ impl Gate {
         }
     }
 
+    pub fn unsent(&mut self, id: ExitOperation, now_us: u64) {
+        let unreleased = |admitted: &&mut Admitted| {
+            admitted.action.id == id && admitted.progress == Progress::Unverified
+        };
+        if let Some(admitted) = self.actions.iter_mut().find(unreleased) {
+            admitted.action.admitted_us = now_us;
+        }
+    }
+
     /// `resumed` reports whether an unverified row for `id` has a recorded resume ([`Reading::resumed`]).
     pub fn resumed(&self, id: ExitOperation) -> bool {
         (self.actions.iter()).any(|admitted| {
