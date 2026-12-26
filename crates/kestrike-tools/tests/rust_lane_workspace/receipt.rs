@@ -150,10 +150,8 @@ fn the_peak_bound_fails_on_an_empty_list_of_processes_where_the_script_s_list_pa
     }
 }
 
-/// A later write to a read-only name ends the lane, so the value a reader of the script's text
-/// takes from a declaration is the value the lane ran with.
 #[test]
-fn each_setting_that_credit_reads_is_read_only_behind_its_declaration_and_a_later_write_ends_the_script()
+fn each_setting_that_credit_reads_is_read_only_behind_its_declaration_and_each_listed_write_ends_the_script()
  {
     let script = lane_script();
     let group = [
@@ -180,9 +178,10 @@ fn each_setting_that_credit_reads_is_read_only_behind_its_declaration_and_a_late
             let other = group
                 .iter()
                 .any(|other| line.starts_with(&format!("{other}=")));
-            open = (open || line.ends_with('(')) && *line != ")";
-            let kept = block.lines().count() == 1 || open || *line == ")";
-            !(kept || other || line.starts_with('#') || line.starts_with("  "))
+            let first = block.lines().count() == 1;
+            open = (open || ((first || other) && line.ends_with('('))) && *line != ")";
+            let kept = first || open || *line == ")";
+            !(kept || other || line.starts_with('#'))
         });
         let locked = locked.unwrap_or_else(|| panic!("{name}: no line behind the declaration"));
         let words: Vec<&str> = locked.split(' ').collect();
@@ -192,7 +191,7 @@ fn each_setting_that_credit_reads_is_read_only_behind_its_declaration_and_a_late
         );
         let lane = Lane::new();
         let mut bash = lane.command("bash");
-        bash.args([
+        bash.env("LC_ALL", "C").args([
             "-c",
             &format!("set -Eeuo pipefail\n{block}{write}\necho survived\n"),
         ]);
