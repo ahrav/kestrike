@@ -27,6 +27,7 @@ use super::joined_threads::joined;
 use super::kind::{DeviceKind, DeviceRequest};
 use super::reading_label_tests::printed;
 use super::rings::Kernel;
+use super::tool::{Word, raw};
 use super::walk::{Directory, Node, Unanswered};
 use crate::exact_child;
 
@@ -9679,6 +9680,76 @@ fn the_walk_of_a_base_s_names_gives_nothing_where_it_does_not_reach_the_base_s_e
     );
     assert_eq!(kept(&link(1)), own, "a base behind 40 links");
     assert_eq!(kept(&link(0)), None, "a base behind 41 links");
+}
+
+/// The kernel's answers that the probe of a passed entry rests on, read on the running host's `proc` and printed
+/// with the kernel's release. An `openat2` that follows no magic link, for a path descriptor and with a last link
+/// followed, answers `ELOOP` where the path passes a descriptor link, as its last name or on its way, and where
+/// it passes a process's `cwd`, `root` or `exe` or a namespace file. It gives a descriptor for a file, for a
+/// directory and through the text links `self` and `thread-self`, and it answers `ENOENT` for an absent name and
+/// `ENOTDIR` for a name below a file. The call is the case's own, apart from the rule's.
+#[test]
+fn an_open_that_follows_no_magic_link_answers_eloop_through_a_link_to_a_held_place() {
+    #[repr(C)]
+    struct How {
+        flags: u64,
+        mode: u64,
+        resolve: u64,
+    }
+    let answer = |path: &str| -> Result<(), Option<i32>> {
+        let path = std::ffi::CString::new(path).unwrap();
+        let how = How {
+            flags: u64::try_from(libc::O_PATH | libc::O_CLOEXEC).unwrap(),
+            mode: 0,
+            resolve: libc::RESOLVE_NO_MAGICLINKS,
+        };
+        let words = [
+            Word::from(libc::AT_FDCWD),
+            path.as_ptr().expose_provenance() as Word,
+            (&raw const how).expose_provenance() as Word,
+            size_of::<How>() as Word,
+            0,
+            0,
+        ];
+        // SAFETY: `openat2` reads the NUL-terminated path and one `open_how` record of the size given, both
+        // alive and unchanged across the call, and writes through neither.
+        let opened = unsafe { raw(libc::SYS_openat2, words) };
+        if opened < 0 {
+            return Err(io::Error::last_os_error().raw_os_error());
+        }
+        // SAFETY: a non-negative result is a descriptor the kernel opened for this call alone.
+        drop(unsafe { File::from_raw_fd(i32::try_from(opened).unwrap()) });
+        Ok(())
+    };
+    let boot = File::open("/proc/sys/kernel/random/boot_id").unwrap();
+    let random = File::open("/proc/sys/kernel/random").unwrap();
+    let (file, directory) = (boot.as_raw_fd(), random.as_raw_fd());
+    let held = Err(Some(libc::ELOOP));
+    let release = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap();
+    println!("kernel release: {}", release.trim_end());
+    for (path, expected) in [
+        ("/proc/sys/kernel/random/boot_id".to_owned(), Ok(())),
+        ("/proc/sys/kernel/random".to_owned(), Ok(())),
+        (format!("/proc/thread-self/fd/{file}"), held),
+        (format!("/proc/self/fd/{file}"), held),
+        (format!("/proc/thread-self/fd/{directory}/boot_id"), held),
+        ("/proc/self/cwd".to_owned(), held),
+        ("/proc/self/root".to_owned(), held),
+        ("/proc/self/exe".to_owned(), held),
+        ("/proc/thread-self/ns/user".to_owned(), held),
+        ("/proc/thread-self/ns".to_owned(), Ok(())),
+        ("/proc/thread-self/net/dev".to_owned(), Ok(())),
+        ("/proc/self/net/dev".to_owned(), Ok(())),
+        (
+            "/proc/thread-self/no-such-name".to_owned(),
+            Err(Some(libc::ENOENT)),
+        ),
+        ("/proc/uptime/name".to_owned(), Err(Some(libc::ENOTDIR))),
+    ] {
+        let answered = answer(&path);
+        println!("{path}: {answered:?}");
+        assert_eq!(answered, expected, "{path}");
+    }
 }
 
 /// The root file system, the first record of the tables of [`respelled`].
