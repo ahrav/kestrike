@@ -1821,6 +1821,27 @@ fn overwrites_of_the_largest_object_are_published_in_a_block_each() {
     assert!((16..=24).contains(&head), "{head} blocks hold the 24 PUTs");
 }
 
+/// A sizing of eight keys publishes every PUT of one flush interval. The plan holds sixteen object slots for
+/// the eight keys, two a key, and a free-slot floor of ten. One client PUTs eight keys over and over, 40 times,
+/// each PUT behind the outcome of the one before, more than ten to an interval. Each PUT's fill takes a free
+/// slot, while the slot of the object it replaces, and the slot of each victim the floor has evicted, wait
+/// for their block's write. A retirement that leaves as many slots retired as free has the open block sealed
+/// at the writer's next stage (SEAL-FOR-ROOM), so the slots return ahead of a claim that would find none, and
+/// every PUT is published. A block that waited its interval would leave a PUT of that interval no free slot.
+#[test]
+fn a_sizing_of_eight_keys_publishes_every_put_of_one_flush_interval() {
+    const PUTS: u64 = 40;
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: 8,
+        ..configured()
+    };
+    let plan = planned(&config).expect("a sizing of eight keys plans");
+    let (outcomes, _, head) = overwrites(&plan, &config, (PUTS, 1024));
+    assert_eq!(outcomes, vec![true; PUTS as usize]);
+    assert!(head.is_some(), "the log came to rest behind the PUTs");
+}
+
 /// A plan of fewer keys starts warm over a volume that a plan of the equal layout and more keys filled. Twelve
 /// keys of 16 KiB objects take two entries a key and eight keys of 300 KiB objects, which span two extents, take
 /// three: both lay out 24 entries on 4 MiB, and both ask fewer delta blocks than the region's floor, so the

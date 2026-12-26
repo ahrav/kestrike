@@ -120,13 +120,15 @@
 //! rounds the prefix up. A tenure's suffix holds at most the region's blocks from its own start, whatever the
 //! tenure publishes. Under the plan's flush interval of ten milliseconds an open block is sealed at the first
 //! poll at which its first record is that old, and ahead of that when it is full, at a capture's cut, at a
-//! roll's snapshot and where a retirement asks for it: a slot that a recorded removal retired returns its units
-//! behind its block's write, so a retirement that leaves the retired allowance no room for a victim of the
-//! largest charge has the open block sealed at the writer's next stage (SEAL-FOR-ROOM in `storage::allocation`). The
-//! records of one interval, and those that wait behind a journal write in flight, therefore share a block:
-//! one client's changes, a round trip apart, share one, changes more than an interval apart take a block each,
-//! and so do overwrites of the largest object. The records of an open block are not on the device, so a power
-//! cut inside the interval loses them as it loses the records of a block whose write is in flight. A publication,
+//! roll's snapshot and where a retirement asks for it: a slot that a recorded removal retired returns, with its
+//! units, behind its block's write, so a retirement that leaves the retired allowance no room for a victim of
+//! the largest charge, or as many slots retired as stand free, has the open block sealed at the writer's next
+//! stage (SEAL-FOR-ROOM in `storage::allocation`). The records of one interval, and those that wait behind a
+//! journal write in flight, therefore share a block: one client's changes, a round trip apart, share one,
+//! changes more than an interval apart take a block each, and so do overwrites of the largest object; on a
+//! sizing of few slots a block holds the changes that half its free slots take. The records of an open block
+//! are not on the device, so a power cut inside the interval loses them as it loses the records of a block
+//! whose write is in flight. A publication,
 //! an invalidation, an eviction and an expiry are each a change, and each is recorded only behind the suffix's
 //! opening: the changes of a fresh tenure ahead of its first publication take no block. So the region bounds
 //! the blocks a tenure records and, for changes more than an interval apart behind the opening, their count. At
