@@ -10,13 +10,9 @@ The cited places were read at commit `5750d35ba9d156ae23346943d66796b238e972e6`,
 One change adds this record, `docs/storage-assumptions.md` and the section of decisions that names them, so a
 citation of one of the three resolves in the tree that holds the citing text. Four names of
 `crates/kestrike/src/failover/reconcile.rs` are later than the commit above and resolve in that tree as well:
-`Reconciler::barred_stands`, HOLD-BARRIER, `ReconcileError::HoldLost` and `reconcile::flip_pends`. Three places of
-the point on the pass at the open of a cold tenure, which this record names and does not quote, are later than
-the commit above and resolve in that tree as well: the sentence and the arm of `Duties::settle` in
-`crates/kestrike/src/host/duties.rs`, the paragraph of `Duties::capturing` on what makes a pass due in
-`crates/kestrike/src/host/duties_capture.rs`, and the case
-`a_cold_tenure_under_fills_starts_its_first_pass_when_its_open_settles` of
-`crates/kestrike/src/host/duties_capture_tests.rs`. Every other place
+`Reconciler::barred_stands`, HOLD-BARRIER, `ReconcileError::HoldLost` and `reconcile::flip_pends`. The places of
+the point on the pass at the open of a cold tenure that this record names and does not quote are later than the
+commit above and resolve in that tree as well. Every other place
 resolves at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
 `docs/storage-assumptions.md` to that rule, and `bash scripts/tool.sh record-places moved` reports each
 quotation that stands on no line of its path in the working tree.
