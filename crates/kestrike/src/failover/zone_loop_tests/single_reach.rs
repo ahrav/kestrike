@@ -420,6 +420,7 @@ fn seed_receipt(cell: &Cell, phase: Phase) -> crate::failover::loss::Receipt {
         held: false,
         released: false,
         fence: None,
+        judged: None,
     };
     let mut client = super::actuate::reconciler_client(cell.store());
     client
