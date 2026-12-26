@@ -1,0 +1,60 @@
+{
+ "rows": [
+  {
+   "case": "the_bind_unit_s_lines_stand_beside_the_sentences_that_quote_them",
+   "document": "crates/kestrike/kestrike-bind.service",
+   "region": [],
+   "in": [
+    "\nRequiresMountsFor=/var/lib/kestrike /etc/kestrike\n",
+    "\nAfter=network-online.target systemd-modules-load.service\n",
+    "\nStartLimitIntervalSec=7500\n",
+    "\nStartLimitBurst=4\n",
+    "\nRefuseManualStop=yes\n",
+    "\nType=oneshot\n",
+    "\nRemainAfterExit=yes\n",
+    "\nEnvironmentFile=/etc/kestrike/bind.env\n",
+    "\nExecStart=/usr/local/bin/kestrike-bind --earlier-boot ",
+    "\nRestart=on-failure\n",
+    "\nRestartPreventExitStatus=2\n",
+    "\nRestartSec=60\n",
+    "\nTimeoutStartSec=1800\n",
+    "names this unit in Requisite= and After=",
+    "WantedBy=kestrike-bind.service"
+   ]
+  },
+  {
+   "case": "the_bind_unit_s_lines_stand_beside_the_sentences_that_quote_them",
+   "document": "docs/runbooks/failover/RB-bind-volume.md",
+   "region": [{"section": "## The bind at boot"}],
+   "in": [
+    "by one run of `kestrike-bind --earlier-boot` with the options of the bind",
+    "`/etc/systemd/system/kestrike-bind.service`, and the tool to `/usr/local/bin/kestrike-bind`",
+    "Write `/etc/kestrike/bind.env`",
+    "The unit starts behind the mounts of `/var/lib/kestrike` and `/etc/kestrike` (`RequiresMountsFor=`), behind `systemd-modules-load.service` and behind `network-online.target`.",
+    "write `Requisite=kestrike-bind.service` and `After=kestrike-bind.service` under `[Unit]` and `WantedBy=kestrike-bind.service` under `[Install]`",
+    "the unit starts again 60 seconds behind it",
+    "four starts in all",
+    "`ExecMainStatus=2`: the tool refused its command line",
+    "a run passed the unit's 1,800 seconds",
+    "The unit refuses `systemctl stop` and `systemctl restart` (`RefuseManualStop=yes`)"
+   ]
+  },
+  {
+   "case": "the_bind_unit_s_lines_stand_beside_the_sentences_that_quote_them",
+   "document": "docs/DECISIONS.md",
+   "region": [],
+   "in": [
+    "(`Restart=on-failure`, `RestartSec=60`, and `StartLimitBurst=4` inside `StartLimitIntervalSec=7500`, which exceeds four runs of `TimeoutStartSec=1800` with their pauses)",
+    "takes no restart (`RestartPreventExitStatus=2`)",
+    "The unit refuses a stop and a restart by hand (`RefuseManualStop=yes`)",
+    "names it in `Requisite=` and `After=` and holds `WantedBy=kestrike-bind.service`"
+   ]
+  },
+  {
+   "case": "the_bind_unit_s_lines_stand_beside_the_sentences_that_quote_them",
+   "document": "docs/client-host.md",
+   "region": [{"flat": true}],
+   "in": ["The unit `crates/kestrike/kestrike-bind.service` binds an owner's volume, and its ENI with it, again at each boot"]
+  }
+ ]
+}
