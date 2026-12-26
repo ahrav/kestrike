@@ -2600,7 +2600,7 @@
              "if !manifest.modules.iter().any(|m| m.name == \"vfio_pci\") { return Err(WcError::Loaded(\"vfio_pci\".into())); }": 1,
              "if !manifest.modules.iter().any(|m| m.name == name) && loaded(name) { return Err(WcError::Loaded(name.into())); }": 1,
              "let differs = |m: &&WcModule| srcversion(&m.name).as_deref() != Some(m.srcversion.as_str());": 1,
-             "let release = (self.kernel_text(&printed)).ok_or_else(|| { WcError::Kernel(KernelFault::ReleaseUnread {": 1,
+             "let release = (self.evidence_text(&printed)).ok_or_else(|| { WcError::Kernel(KernelFault::ReleaseUnread {": 1,
              "None => return Err(WcError::Interface(\"iommu\")),": 1,
              "self.check_wc_kernel(manifest)?; self.check_wc_loaded(manifest)": 1}},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
