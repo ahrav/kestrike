@@ -97,8 +97,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -202,15 +202,18 @@ fn sessioned(reply: &Reply, session: u64) -> Result<(), String> {
 type At<'a> = (&'a Path, &'a Base, u64);
 
 /// A command's clock and its pause: the wait between two refills of its stream and between two reads or two
-/// asks for the owner's record. The watcher of a fill and the fill's wait for that watcher's relay sleep on
-/// the host's clock: the watcher runs on a thread of its own, which the command's pause does not cross. The
-/// command's clock does not cross it either, so the watcher reads the host's for the limit of that wait. `reuse`
-/// takes a clock and no pause: its limits are read from that clock, and its wait between two reads for the
-/// answer to an ask sleeps on the host's clock.
+/// asks for the owner's record. The watcher of a fill and the fill's wait for that watcher's relay take neither:
+/// the watcher runs on a thread of its own, which the command's clock and pause do not cross. The two sleep on the
+/// host's clock and read one [`Shared`] clock for the limit of that wait. `reuse` takes a clock and no pause: its
+/// limits are read from that clock, and its wait between two reads for the answer to an ask sleeps on the host's
+/// clock.
 pub(crate) type Timing<'t> = (
     &'t mut dyn FnMut() -> Option<u64>,
     &'t mut dyn FnMut(Duration),
 );
+
+/// The clock of a fill's wait for its relay, which the fill's thread and its watcher's both read.
+pub(super) type Shared<'t> = &'t (dyn Fn() -> Option<u64> + Sync);
 
 /// `answer` publishes an ask for the owner of the start `at` names and waits for the record that states it, one
 /// `pause` of `WATCH` between two reads. It reads the clock behind each read of the record, and takes a record
@@ -388,7 +391,9 @@ impl Drop for Ended<'_> {
 /// `watched` requires `sent` before reading a record, and takes `word`, the fill's [`Noted::word`], before writing
 /// either line. It takes `word` for a matching record alone. Once `limit` holds the end of the fill's wait for the
 /// relay, a reading of the clock `now`, it reads `now` behind each matching record and relays none that it read at
-/// or behind the limit; a clock that gives no reading reads as behind it. `filling` hands it the host's clock.
+/// or behind the limit; a clock that gives no reading reads as behind it. It looks at the limit and takes the word
+/// under the lock of `limit`, which the fill holds from its reading of the wait's start until the limit stands: a
+/// record that finds no limit there was read ahead of that wait.
 /// It returns `Ok(false)` with no line written when `done` is raised while `sent` is unset: the fill wrote no
 /// request of an act whole, whatever record stands for its start. It returns `Ok(false)` with no line written as
 /// well where it read a matching record behind the limit, and where that record finds `word` closed: by a call's
@@ -402,7 +407,7 @@ pub(super) fn watched(
     (instant, session): (Instant, Option<u64>),
     (asked, sent): (&AtomicU64, &AtomicBool),
     (done, word): (&AtomicBool, &OnceLock<Word>),
-    (limit, now): (&OnceLock<u64>, &mut dyn FnMut() -> Option<u64>),
+    (limit, now): (&Mutex<Option<u64>>, Shared<'_>),
     out: &mut impl Write,
 ) -> Result<bool, String> {
     loop {
@@ -420,10 +425,12 @@ pub(super) fn watched(
             false => None,
         };
         if let Some(record) = read {
-            let late = limit.get().is_some_and(|end| !inside(now(), *end));
+            let limit = limit.lock().unwrap();
+            let late = limit.is_some_and(|end| !inside(now(), end));
             if late || word.set(Word::Taken).is_err() {
                 return Ok(false);
             }
+            drop(limit);
             let written = tagged(out, "HELD", instants::line(&record).trim_end())
                 .and_then(|()| tagged(out, "INSTANT", instant.word()));
             return match written {
@@ -632,12 +639,17 @@ pub(crate) fn filling<C: Call>(
         connect,
         (clock, pause),
         out,
-        |scope, watcher| std::thread::Builder::new().spawn_scoped(scope, watcher),
+        (&clock_us, |scope, watcher| {
+            std::thread::Builder::new().spawn_scoped(scope, watcher)
+        }),
     )
 }
 
-/// `filling_with` is [`filling`] with the spawner handed in: it calls `spawn` once, where the watcher starts, to
-/// start it on a thread of the fill's scope or to return the system's refusal.
+/// `filling_with` is [`filling`] with what its watcher shares or starts by handed in. `now` is the clock of the
+/// fill's wait for the relay: the fill reads the start and the end of that wait from it, and the watcher reads it
+/// behind a record, so one limit on one clock binds both. [`filling`] hands the host's. `filling_with` calls
+/// `spawn` once, where the watcher starts, to start it on a thread of the fill's scope or to return the system's
+/// refusal.
 pub(super) fn filling_with<C: Call>(
     exercise: &Exercise,
     owner: u32,
@@ -645,12 +657,14 @@ pub(super) fn filling_with<C: Call>(
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
     (clock, pause): Timing<'_>,
     out: &mut (impl Write + Send),
-    spawn: impl for<'s> FnOnce(
-        &'s std::thread::Scope<'s, '_>,
-        Box<dyn FnOnce() -> Result<bool, String> + Send + 's>,
-    ) -> std::io::Result<
-        std::thread::ScopedJoinHandle<'s, Result<bool, String>>,
-    >,
+    (now, spawn): (
+        Shared<'_>,
+        impl for<'s> FnOnce(
+            &'s std::thread::Scope<'s, '_>,
+            Box<dyn FnOnce() -> Result<bool, String> + Send + 's>,
+        )
+            -> std::io::Result<std::thread::ScopedJoinHandle<'s, Result<bool, String>>>,
+    ),
 ) -> i32 {
     let hold = {
         let mut inputs = vec![("WORKLOAD", exercise.workload.as_path())];
@@ -709,7 +723,7 @@ pub(super) fn filling_with<C: Call>(
     let (asked, finished) = (AtomicU64::new(0), AtomicBool::new(false));
     let (asking, done) = (&asked, &finished);
     let (sent, word) = (&noted.sent, &noted.word);
-    let limit = &OnceLock::new();
+    let limit = &Mutex::new(None);
     let unrelayed = &noted.lost;
     let half = (exercise.keys / 2).max(1);
     let ask = (given.instant == Some(Instant::Streaming)).then_some((at, half, asking));
@@ -760,14 +774,7 @@ pub(super) fn filling_with<C: Call>(
         let watcher = (given.instant).map(|instant| {
             let (asks, ends) = ((asking, sent), (done, word));
             Box::new(move || {
-                let relayed = watched(
-                    at,
-                    (instant, session),
-                    asks,
-                    ends,
-                    (limit, &mut clock_us),
-                    out,
-                );
+                let relayed = watched(at, (instant, session), asks, ends, (limit, now), out);
                 unrelayed.store(relayed.is_err(), Ordering::Release);
                 relayed
             })
@@ -793,12 +800,12 @@ pub(super) fn filling_with<C: Call>(
             (0, Some(Instant::Streaming)) => streamed(exercise, given, &noted, pause),
             _ => Ok(()),
         };
-        let awaited =
-            given.instant.is_some_and(Instant::held) || asking.load(Ordering::Acquire) != 0;
-        if let (0, Ok(()), Some(watcher), true) = (standing, &behind, &watcher, awaited) {
-            let _ = limit.set(window(&mut clock_us, base.limit_s).unwrap_or(0));
-            let limit_us = window(clock, base.limit_s).unwrap_or(0);
-            while !watcher.is_finished() && inside(clock(), limit_us) {
+        if let (0, Ok(()), Some(watcher)) = (standing, &behind, &watcher) {
+            let end = {
+                let mut limit = limit.lock().unwrap();
+                *limit.insert(window(&mut || now(), base.limit_s).unwrap_or(0))
+            };
+            while !watcher.is_finished() && inside(now(), end) {
                 std::thread::sleep(WATCH);
             }
         }
