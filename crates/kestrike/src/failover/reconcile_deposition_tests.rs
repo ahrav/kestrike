@@ -2508,35 +2508,48 @@ fn a_fenced_end_takes_no_standby_row_that_the_standby_s_own_report_contradicts()
 /// where the plan, which asks the statement, plans the end again.
 #[test]
 fn a_fenced_end_takes_the_standby_s_stated_instance_where_its_row_names_an_unlisted_one() {
-    let owner = shard_record().owner;
-    let (own, stated, named) = (
-        instance_of(owner),
-        instance_of(c_host()),
-        instance_of(b_host()),
-    );
-    let (store, mut steps, read) = first_witness();
-    rewrite_volume(&store, |volume| {
-        let seq = volume.live(c_host()).unwrap();
-        let entry = volume.events.iter_mut().find(|entry| entry.seq == seq);
-        entry.unwrap().instance = None;
-        volume.push(EventKind::Ended, d_host(), ERA).unwrap();
-        volume.events.last_mut().unwrap().instance = Some(stated);
-    });
+    let (owner, c) = (shard_record().owner, c_host());
+    let (own, stated, named) = (instance_of(owner), instance_of(c), instance_of(b_host()));
     let gate = StandbyGate::qualified();
-    let rows = [row(owner, own), row(c_host(), named)];
+    let rows = [row(owner, own), row(c, named)];
     let listing = rows_of(&[own, stated]);
-    let report = [row(c_host(), stated)];
-    let written = commits(&store);
-    let held = volume_now(&store);
-    let proves = |report: &[Peer]| {
-        let (standby, own) = (c_host(), Some(own));
-        crate::failover::reconcile::standby_listed(&held, standby, own, &rows, &listing, report)
-    };
-    assert!(proves(&report) && !proves(&[]));
-    let ended = steps.end_deposed(&gate, &read, Some(own), &rows, &listing, (&report, &report));
-    assert_eq!(ended, Err(ReconcileError::Conflict));
-    assert_eq!(commits(&store), written);
-    assert!(volume_now(&store).live(owner).is_some());
+    let report = [row(c, stated)];
+    for (binder, commits_end) in [(c, true), (d_host(), false)] {
+        let (store, mut steps, read) = first_witness();
+        rewrite_volume(&store, |volume| {
+            let seq = volume.live(c).unwrap();
+            let entry = volume.events.iter_mut().find(|entry| entry.seq == seq);
+            let entry = entry.unwrap();
+            if binder == c {
+                (entry.kind, entry.instance) = (EventKind::Ended, Some(stated));
+                let live = volume.push(EventKind::Attach, c, ERA).unwrap();
+                let pair = volume.pairs.iter_mut().find(|pair| pair.host == c);
+                pair.unwrap().attach = live;
+            } else {
+                entry.instance = None;
+                volume.push(EventKind::Ended, binder, ERA).unwrap();
+                volume.events.last_mut().unwrap().instance = Some(stated);
+            }
+        });
+        let written = commits(&store);
+        let held = volume_now(&store);
+        let proves = |report: &[Peer]| {
+            let own = Some(own);
+            crate::failover::reconcile::standby_listed(&held, c, own, &rows, &listing, report)
+        };
+        assert!(proves(&report) && !proves(&[]), "{binder:?}");
+        let said = (&report[..], &report[..]);
+        let ended = steps.end_deposed(&gate, &read, Some(own), &rows, &listing, said);
+        let expected = commits_end.then_some(()).ok_or(ReconcileError::Conflict);
+        assert_eq!(ended, expected, "{binder:?}");
+        let after = written.map(|commits| commits + usize::from(commits_end));
+        assert_eq!(commits(&store), after, "{binder:?}");
+        assert_eq!(
+            volume_now(&store).live(owner).is_none(),
+            commits_end,
+            "{binder:?}"
+        );
+    }
 }
 
 /// BIND-STATED at the fenced end's proof of the standby, under another host's statement. The standby's entry

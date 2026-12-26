@@ -3945,13 +3945,33 @@ fn the_fence_counts_no_listed_instance_by_a_row_that_its_host_s_report_contradic
             let latest = held.latest_entry(owner);
             latest.is_some_and(|(_, entry)| entry.kind == EventKind::Ended)
         };
+        let owner_alone = |cell: &mut Cell| {
+            let entry = nomination(cell, FRESH_US);
+            let mut survey = cell.survey_of(|number| match number == standby.get() {
+                true => vec![entry],
+                false => Vec::new(),
+            });
+            let other = |step: &Step| matches!(step, Step::End { host, .. } if *host == older);
+            survey.edit().plan.steps.retain(|step| !other(step));
+            let outcomes = cell.actuate(&survey);
+            cell.after_actuate();
+            (survey, outcomes)
+        };
         let (mut seen, mut vetoes, mut surveys) = (Vec::new(), 0, 0);
         for _ in 0..100 {
             let at = cell.now_us;
             let live = !ended(&cell);
-            let (survey, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+            let (survey, outcomes) = match restated == Restated::BehindTheEnd && live {
+                true => owner_alone(&mut cell),
+                false => nominated_tick(&mut cell, standby, FRESH_US),
+            };
             surveys += usize::from(live);
             vetoes += usize::from(survey.plan().mismatched.contains(&end));
+            if outcomes.iter().any(release) {
+                let seq = cell.volume(1).latest_entry(owner).unwrap().0;
+                let kept = (Shard::new(1).unwrap(), active, seq);
+                assert!(!cell.zone.clean.contains_key(&kept), "{restated:?}");
+            }
             seen.push((at, outcomes));
             if restated == Restated::BehindTheEnd && ended(&cell) {
                 cell.fixture.stated.insert(older.get(), stray);
@@ -3962,7 +3982,7 @@ fn the_fence_counts_no_listed_instance_by_a_row_that_its_host_s_report_contradic
         }
         let listed = cell.listed(1);
         let stands = listed.contains(&instance(older.get()).as_str().to_owned());
-        assert_eq!(stands, restated == Restated::AheadOfTheEnd);
+        assert_eq!(stands, restated != Restated::Never);
         (
             ended(&cell),
             marked(&cell.volume(1), owner),
@@ -3981,7 +4001,7 @@ fn the_fence_counts_no_listed_instance_by_a_row_that_its_host_s_report_contradic
     let held: [Fenced; 3] = [
         (true, true, false, false, false, false),
         (false, false, true, false, true, true),
-        (true, true, false, false, false, false),
+        (true, false, false, true, false, false),
     ];
     assert_eq!(read, held);
 }
