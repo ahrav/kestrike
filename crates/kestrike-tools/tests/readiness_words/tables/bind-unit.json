@@ -92,7 +92,7 @@
     "where it prints a job of the unit, its start still waits behind the network or a mount, and this item holds only once that job has ended",
     "A run that exited 0 inside those 90 seconds was not killed",
     "the mount that holds `{bind_state_dir}` came behind the run, where no `RequiresMountsFor=` names it",
-    "No act of the operator ends those starts ahead of the fourth run",
+    "No act that this runbook gives ends those starts ahead of the unit's last run",
     "`systemctl cat kestrike-bind.service` prints the unit as installed and its drop-ins, with one `ExecStart=` and one `EnvironmentFile=`",
     "it is up to four binds",
     "Only where `systemctl show kestrike-bind.service -p ActiveState` prints `active`, `failed` or `inactive`",

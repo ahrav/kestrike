@@ -504,7 +504,8 @@ run): a restart of a unit
 of `{namespace_units}` that is active, queued while a run of this unit is in progress, starts that unit again
 where the run ends with exit 2 while the unit is still stopping. It needs a unit of the list that is active
 while this unit runs, as one that was started ahead of the install or with its dependencies ignored.
-Such a unit is also stopped by this unit's own restarts: the restart that the service manager makes behind a
+On systemd 252 such a unit is also stopped by this unit's own restarts: the restart that the service manager
+makes behind a
 run that exited 1 stops each unit that names this one in `Requisite=` and is active then, and that unit's
 start then fails until a run exits 0 (What has been run). So no start of this unit is made, by hand either,
 while a unit of the list runs that is to keep running.
@@ -786,10 +787,10 @@ route:
     `{bind_state_dir}`, `KESTRIKE_BIND_STATE_DIR` is wrong: correct the file and start the unit by hand as
     below. Otherwise read the record, by
     `kestrike-inspect bind-record --state-dir {bind_state_dir} --volume {volume_id} --address 0000:00:00.0`.
-    Where it prints `record: of another boot`, the record stands now and did not at the run: the mount that
-    holds `{bind_state_dir}` came behind the run, where no `RequiresMountsFor=` names it, or a directory that
-    `KESTRIKE_BIND_OPTIONS` names, or its mount, was absent at the run. Name the directory in the drop-in of
-    the install's item 3, or correct the file, and start the unit by
+    Where it prints `record: of another boot`, the record stands now. Either it did not at the run, since the
+    mount that holds `{bind_state_dir}` came behind the run, where no `RequiresMountsFor=` names it, or a
+    directory that `KESTRIKE_BIND_OPTIONS` names, or its mount, was absent at the run. Name the directory in
+    the drop-in of the install's item 3, or correct the file, and start the unit by
     hand as below. Where it prints `record: none:`, nothing licenses a bind at this boot: the directory was
     never bound, a release removed its record, or a reboot emptied the directory, as it empties each one
     under `/run` and `/var/run`. The bind is step 3, an operator's act. Any other line: escalate to
@@ -850,9 +851,10 @@ cannot be read, start nothing and correct it first, and change neither between t
 `systemctl start kestrike-bind.service`. It is a bind by an operator, and it is up to four binds: behind a run
 that exits 1 the unit starts again by itself 60 seconds later, up to three times, with no read of step 2
 ahead of those runs, and it refuses `systemctl stop` and `systemctl restart` (`RefuseManualStop=yes`), since a
-stop of it stops each unit that names it in `Requisite=`. No act of the operator ends those starts ahead of the
-fourth run: the unit refuses a stop, and a `systemctl daemon-reload` and a `systemctl reset-failed` return starts and end
-none. So start the unit only where the conditions below can be kept through four runs and their three pauses;
+stop of it stops each unit that names it in `Requisite=`. No act that this runbook gives ends those starts
+ahead of the unit's last run: the unit refuses a stop, and a `systemctl daemon-reload` and a
+`systemctl reset-failed` return starts and end none (What has been run). So start the unit only where the
+conditions below can be kept through four runs and their three pauses;
 where they cannot, leave the unit `failed` and bind by step 3, whose item on `AlreadyBound` states the
 release of the earlier boot's record. The return of `systemctl start` does not end the
 act. From step 2's read until `systemctl show kestrike-bind.service -p ActiveState` prints `active` or
@@ -1468,7 +1470,10 @@ statements, and what does not:
   `TimeoutStopSec=` read `Result=timeout` beside `ExecMainStatus=0`, and three more starts followed it, in 3
   runs. An active unit that named the copy in `Requisite=` and `After=`, started with its dependencies
   ignored, read `inactive` behind the copy's first restart by the service manager, which followed a run that
-  exited 1, and stayed so behind the copy's four runs, in 3 runs. A copy whose environment file lacked one
+  exited 1, and stayed so behind the copy's four runs, in 3 runs. While the copy waited for a restart behind
+  a run that exited 1, a stop was refused and the copy made its 4 runs, a `systemctl kill` left it to its 4
+  runs, and a `systemctl reset-failed`, a `systemctl daemon-reload` and a `systemctl mask --runtime` each
+  left it to 5 runs, in 3 runs each. A copy whose environment file lacked one
   name ran its command with the value that `systemctl set-environment` had given that name, and a file that
   held the name with an empty value gave the command no word of it, in 3 runs each. No run stands behind the
   install's statement on a unit
