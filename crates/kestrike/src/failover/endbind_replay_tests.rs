@@ -385,7 +385,10 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
                                     target,
                                     seq,
                                     &super::row(target, bound),
-                                    &[], crate::failover::reconcile::Judged::Exempt),
+                                    &[],
+                                    &[],
+                                    crate::failover::reconcile::Judged::Exempt,
+                                ),
                             };
                             let witnessed = seq + u32::from(driver == Driver::OtherWitness);
                             let named = format!(
@@ -408,7 +411,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
                             let witness = if driver == Driver::ForgedWitness {
                                 Detachable::forged(volume, target, latest, instance_of_host(target))
                             } else {
-                                match reconciler.detachable(&tenure, volume, target, &[]) {
+                                match reconciler.detachable(&tenure, volume, target, &[], &[]) {
                                     Ok(witness) => witness,
                                     Err(error) => return failure(error, "nowitness"),
                                 }

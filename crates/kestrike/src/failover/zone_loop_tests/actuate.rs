@@ -3418,6 +3418,7 @@ fn a_record_step_on_a_volume_that_filled_after_the_survey_waits_owner_not_ready(
             instance: instance(n),
             unbound: &peers,
             listing: None,
+            stated: &[],
         };
         let era = crate::failover::records::ERA;
         let bounds = *cell.bounds.bounds();
@@ -3539,6 +3540,7 @@ fn assert_a_release_keeps_a_slot_reserved_after_the_survey(recorded: bool) {
             instance: instance(kept),
             unbound: &[],
             listing: None,
+            stated: &[],
         };
         let era = crate::failover::records::ERA;
         let recorded = other.record_standby(

@@ -410,6 +410,14 @@ pub struct ReportMemory {
     hosts: BTreeMap<Host, Seen>,
     // [`ReportMemory::ran_over`] records the preceding tick's overrun here.
     over_us: u64,
+    carried: BTreeMap<Host, Carried>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Carried {
+    instance: InstanceId,
+    held_us: u64,
+    read_us: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -423,6 +431,7 @@ struct Seen {
     latest: Option<Arc<HostReport>>,
     // `unhealthy` counts consecutive promoted reports with unhealthy status from the same boot, ending at `latest`.
     unhealthy: u32,
+    held_us: Option<u64>,
     // WAITS-SEEN: per shard and volume, the loop time of the last report taken that holds their wait entry.
     waits: Vec<(Shard, VolumeId, u64)>,
     // WAITS-SEEN: the loop time of the last report recorded.
@@ -436,6 +445,8 @@ struct Seen {
     over_us: u64,
     // The loop time of the last answered read of the host's report source.
     read_us: Option<u64>,
+    // The loop time of the last read of the host's report source that returned bytes the reader refused.
+    refused_us: Option<u64>,
     // The value of `read_us` ahead of the last stamped advance.
     preceded_us: Option<u64>,
 }
@@ -448,6 +459,12 @@ struct Boot {
     /// The boot sent a higher sequence since the last stamp while another boot was current. Its next higher
     /// sequence makes it current and stamps.
     rose: bool,
+}
+
+impl Seen {
+    fn aged_us(&self) -> Option<u64> {
+        self.read_us.max(self.refused_us)
+    }
 }
 
 impl ReportMemory {
@@ -463,6 +480,7 @@ impl ReportMemory {
                 current: None,
                 latest: None,
                 unhealthy: 0,
+                held_us: None,
                 waits: Vec::new(),
                 taken_us: None,
                 advanced_us: None,
@@ -471,11 +489,14 @@ impl ReportMemory {
                 gap_us: None,
                 over_us: 0,
                 read_us: None,
+                refused_us: None,
                 preceded_us: None,
             };
             (entry.host, kept.unwrap_or_else(untracked))
         };
         self.hosts = directory.zone_hosts().map(&mut seen).collect();
+        let hosts = &self.hosts;
+        self.carried.retain(|host, _| hosts.contains_key(host));
     }
 
     /// Records `report`, which a `report::Reader` accepted with `admission`. The caller tracks the report's host
@@ -486,6 +507,7 @@ impl ReportMemory {
         let Some(seen) = self.hosts.get_mut(&report.writer.host) else {
             return;
         };
+        let host = report.writer.host;
         let boots = seen.boots;
         let promoted = Self::advance(seen, &report, admission, now_us);
         // WAITS-SEEN: `advance` records a report by its slot of `boots`, also where it promotes no boot.
@@ -506,6 +528,8 @@ impl ReportMemory {
             };
             seen.latest = Some(Arc::new(report));
             seen.over_us = over_us;
+            seen.held_us = Some(now_us);
+            self.carried.remove(&host);
         }
         seen.read_us = Some(now_us);
     }
@@ -514,6 +538,25 @@ impl ReportMemory {
     /// `health` reads unhealthy. The count starts at 0 with each boot, and an untracked host reads 0.
     pub(crate) fn unhealthy(&self, host: Host) -> u32 {
         self.hosts.get(&host).map_or(0, |seen| seen.unhealthy)
+    }
+
+    pub(crate) fn stated(&self, host: Host, now_us: u64, fresh_us: u64) -> Option<InstanceId> {
+        let within = |from: u64, to: u64| to.saturating_sub(from) <= fresh_us;
+        let seen = self.hosts.get(&host)?;
+        if let Some(held) = &seen.latest {
+            let (held_us, read_us) = seen.held_us.zip(seen.aged_us())?;
+            return held.host.instance.filter(|_| within(held_us, read_us));
+        }
+        let carried = self.carried.get(&host)?;
+        let stands = within(carried.held_us, carried.read_us) && within(carried.read_us, now_us);
+        stands.then_some(carried.instance)
+    }
+
+    pub(crate) fn last_stated(&self, host: Host) -> Option<InstanceId> {
+        match &self.hosts.get(&host)?.latest {
+            Some(held) => held.host.instance,
+            None => self.carried.get(&host).map(|carried| carried.instance),
+        }
     }
 
     /// WAITS-SEEN: stamps `now_us` for the shard and volume of each wait entry `report` holds.
@@ -596,12 +639,33 @@ impl ReportMemory {
         self.hosts.get(&host).map_or(0, |seen| seen.over_us)
     }
 
+    /// Records a read of `host`'s report source at `now_us` that returned bytes the reader refused. The read
+    /// ages the statement of the held report as an answered read does ([`ReportMemory::stated`]).
+    pub fn refused(&mut self, host: Host, now_us: u64) {
+        if let Some(seen) = self.hosts.get_mut(&host) {
+            seen.refused_us = Some(now_us);
+        }
+    }
+
     pub(crate) fn preceded_us(&self, host: Host) -> Option<u64> {
         self.hosts.get(&host)?.preceded_us
     }
 
+    /// On a report-key change, `forget` drops the record for `host` and carries the statement of its held
+    /// report for [`ReportMemory::stated`]. A host with no held report keeps the statement already carried for it.
     pub fn forget(&mut self, host: Host) {
-        self.hosts.remove(&host);
+        let carried = self.hosts.remove(&host).and_then(|seen| {
+            let instance = seen.latest.as_ref()?.host.instance?;
+            let (held_us, read_us) = seen.held_us.zip(seen.aged_us())?;
+            Some(Carried {
+                instance,
+                held_us,
+                read_us,
+            })
+        });
+        if let Some(carried) = carried {
+            self.carried.insert(host, carried);
+        }
     }
 
     /// The loop time from the host's previous advance, or its baseline before the first advance, to the held

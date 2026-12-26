@@ -58,7 +58,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::failover::attachments::Unlisted;
+use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::{Health, Phase, Receipt};
 use crate::failover::reconcile::unused;
 use crate::failover::records::{Host, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState};
@@ -66,7 +66,7 @@ use crate::failover::report::{HostReport, ReportError, TAG_LEN, VolumeEntry};
 use crate::failover::standbys::{ActiveVolume, Census};
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::directory::{
-    Directory, HostEntry, ReconcilerProjection, ShardEntry, SuccessionRefusal,
+    Directory, DirectoryState, HostEntry, ReconcilerProjection, ShardEntry, SuccessionRefusal,
 };
 use crate::failover::zone_loop::evidence::{
     HostEvidence, HostRule, LISTING_GAP_TICKS, ListedVolumeState, ViewRun, VolumeCondition,
@@ -135,6 +135,8 @@ pub struct HostView {
     pub gap_us: Option<u64>,
     /// `over_us` records the tick overrun from the advance that recorded `gap_us`.
     pub over_us: u64,
+    pub stated: Option<InstanceId>,
+    pub last_stated: Option<InstanceId>,
 }
 
 #[derive(Debug, Clone)]
@@ -786,6 +788,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
                 Err(ReportError::Duplicate) => {
                     dropped += 1;
+                    self.reports.refused(host, now_us);
                     if tag.is_none() || standing != tag {
                         unanswered.insert(host);
                     }
@@ -795,6 +798,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
                 Err(error) => {
                     self.telemetry.refused(host, &bytes, error);
+                    self.reports.refused(host, now_us);
                     dropped += 1;
                 }
             }
@@ -830,6 +834,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 held_us: silence.silent_us,
                 gap_us: self.reports.gap_us(host),
                 over_us: self.reports.over_us(host),
+                stated: (self.reports).stated(host, now_us, self.bounds.fresh_us()),
+                last_stated: (self.reports.last_stated(host))
+                    .filter(|_| entry.state != DirectoryState::Retired),
             }
         };
         directory.zone_hosts().map(view).collect()

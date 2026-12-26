@@ -3489,6 +3489,8 @@
    "order": ["One of these holds the end: the listing shows the host's instance and omits the standby's, which is also the reading where the standby's entry binds no instance and its directory row names another host's instance, listed or not",
              "the volume record holds its most entries and none that the fence's mark removes",
              "the volume record's next sequence number is spent (it reads 4294967295)",
+             "a report of another host that is live or paired in the record states the instance that the host's entry binds",
+             "the standby's entry binds no instance and the standby's own report states another instance than its row",
              "the host's entry binds no instance and the directory lists none for it that is free",
              "another entry of the record holds the host's instance",
              "the owner's live entry has no recorded pair of its own number",

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-bind-stated",
+  "kind": "contract-change",
+  "changed": "The passage FLIP-MARK of the invariant of the obligation record zone-loop-volume-replacement-actuation gains one half-clause, and no clause leaves it. Behind \"a live unbound attach whose looked-up instance another attach or ended entry binds refusing the flip with Conflict ahead of its first write,\" it reads \"a witness whose looked-up row a fresh report contradicts being refused RowMismatch ahead of every detach and every write of the fence (BIND-STATED, which the record standby-attach-binds-instance states with its cases),\". Before this change the loss flip's witness read no report: over a displaced record whose owner entry binds no instance, with the owner's row on one instance and its fresh report on another, the fence detached the row's instance and the flip's displaced write bound it to the owner's live entry. Now Reconciler::displacement refuses such a witness RowMismatch, the Replace step reads Alarm(RowMismatch), writes the barrier it owes and sends no detach, and the refusal stands until the report states the row's instance, the directory's row names the stated instance or the statement ages out of its fresh window.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "Its invariant states the half-clause, and the record standby-attach-binds-instance lists the two cases that witness it: failover::zone_loop::tests::replace::barrier::a_displacement_takes_no_looked_up_row_that_a_fresh_report_contradicts for the witness under five reports, and failover::zone_loop::tests::replace::barrier::the_loss_fence_takes_no_looked_up_instance_that_its_host_s_report_contradicts for the Replace step over forty ticks under the contradicting report and through the flip behind the agreeing one. The standing case failover::zone_loop::tests::replace::barrier::the_mark_binds_the_owner_s_looked_up_instance_and_the_retirement_ends_that_entry passes unchanged under no report."
+  }
+}

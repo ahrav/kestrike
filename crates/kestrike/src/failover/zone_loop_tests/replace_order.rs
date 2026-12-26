@@ -626,7 +626,7 @@ fn stored_mark(cell: &Cell, active: crate::failover::records::VolumeId) {
     let gate = StandbyGate::qualified();
     let mut other = peer(cell);
     let (target, spare) = (Target::of(&record), record.spare.unwrap());
-    let witness = other.displacement(&gate, record.shard, target, spare, &[]);
+    let witness = other.displacement(&gate, record.shard, target, spare, &[], &[]);
     let mark = FenceMark {
         volume: active,
         streak: 1,

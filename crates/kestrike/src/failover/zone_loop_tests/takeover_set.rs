@@ -1154,6 +1154,7 @@ fn an_attach_that_would_take_the_row_of_an_owed_mark_is_refused_until_every_disp
             instance: instance(fresh.get()),
             unbound: &peers,
             listing: Some(&listing),
+            stated: &[],
         };
         let gate = StandbyGate::qualified();
         let mut peer = Reconciler::new(reconciler_client(cell.store()));
@@ -1264,6 +1265,7 @@ fn a_new_attach_is_admitted_exactly_where_each_owed_mark_keeps_a_row_behind_it()
             instance: instance(fresh.get()),
             unbound: &peers,
             listing: Some(&[]),
+            stated: &[],
         };
         let gate = StandbyGate::qualified();
         let mut steps = Reconciler::new(reconciler_client(cell.store()));

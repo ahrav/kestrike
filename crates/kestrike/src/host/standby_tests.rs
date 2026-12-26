@@ -1356,6 +1356,7 @@ pub(super) fn record_d(store: &Shared) {
                 instance: instance_of(d_host()),
                 unbound: &peers,
                 listing: None,
+                stated: &[],
             },
         )
         .unwrap();

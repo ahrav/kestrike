@@ -27,11 +27,14 @@ use super::actuate::{
 use super::config::config_of;
 use super::directory::instance;
 use super::first_binding::{
-    bound, holder_poll, name, parked, records_of as recorded, run_stray, slot,
+    PARKED, bound, holder_poll, name, parked, parked_under, records_of as recorded, run_stray, slot,
 };
 use super::observe::{S, START, ZONE, volume};
 use super::slot_host::tight_tick;
 use super::world::{AttachFault, DetachFault, Event};
+
+#[path = "stated.rs"]
+mod stated;
 
 pub(super) fn gone(cell: &Cell, number: u32, host: Host) -> bool {
     let held = cell.volume(number);
@@ -119,6 +122,7 @@ pub(super) fn record_on(cell: &Cell, number: u32, third: Host) -> Host {
         instance: instance(third.get()),
         unbound: &peers,
         listing: None,
+        stated: &[],
     };
     let bounds = *cell.bounds.bounds();
     let era = crate::failover::records::ERA;
@@ -248,7 +252,7 @@ fn a_detach_before_the_owners_pair_drop_fails_the_order_check() {
     cell.drop_ended_pairs();
     let mut reader = Reconciler::new(reconciler_client(cell.store()));
     let witness = reader
-        .detachable(&cell.shard(1), volume(1), lost, &[])
+        .detachable(&cell.shard(1), volume(1), lost, &[], &[])
         .unwrap();
     plant_volume(&cell, 1, |held| *held = pinned);
     cell.fault_next(Arm::Timeout { commit: false });
@@ -678,6 +682,7 @@ fn a_detached_host_whose_gone_entry_a_full_record_shed_still_waits_for_the_detac
         instance: instance(other.get()),
         unbound: &peers,
         listing: Some(&listed),
+        stated: &[],
     };
     let bounds = *cell.bounds.bounds();
     peer.record_standby(&gate, shard(1), volume(1), other, ERA, &bounds, &binding)
@@ -798,7 +803,7 @@ fn a_release_needs_two_settled_clean_listings_and_a_new_loop_starts_the_clock_ag
     }];
     let mut planted = Reconciler::new(reconciler_client(cell.store()));
     let witness = planted
-        .detachable(&cell.shard(1), volume(1), lost, &[])
+        .detachable(&cell.shard(1), volume(1), lost, &[], &[])
         .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
@@ -2446,7 +2451,7 @@ fn reserve_beside(refused: Refused, writes: u32) {
             "{refused:?}: {:?}",
             survey.plan().shards
         );
-        assert_eq!(recorded(&outcomes, 1), [], "{refused:?}");
+        assert_eq!(recorded(&outcomes, 1), PARKED, "{refused:?}");
     }
     assert_eq!(cell.volume(1), before, "{refused:?}");
 }
@@ -2496,7 +2501,7 @@ fn one_survey_refuses_or_runs_an_end_and_a_first_record_of_one_volume() {
         let (survey, outcomes) = cell.tick();
         assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
         assert_eq!(survey.plan().refused, [end]);
-        assert_eq!(recorded(&outcomes, 1), []);
+        assert_eq!(recorded(&outcomes, 1), PARKED);
         let seen: Vec<(u64, Outcome)> = outcomes.into_iter().map(|outcome| (at, outcome)).collect();
         assert_eq!(named(&seen, at, end), REFUSED);
     }
@@ -2562,7 +2567,7 @@ fn a_stuck_peer_whose_row_names_the_owner_s_listed_instance_is_refused_its_end()
     for _ in 0..5 {
         let (survey, outcomes) = cell.tick();
         assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
-        assert_eq!(recorded(&outcomes, 1), []);
+        assert_eq!(recorded(&outcomes, 1), PARKED);
     }
     assert_eq!(
         (bound(&cell, 1, first), bound(&cell, 1, peer)),
@@ -2938,7 +2943,7 @@ fn a_first_record_that_no_directory_row_can_fill_parks_its_slot_with_no_unit_and
     for _ in 0..5 {
         let (survey, outcomes) = cell.tick();
         assert!(parked(&survey, 1), "{:?}", survey.plan().shards);
-        assert_eq!(recorded(&outcomes, 1), []);
+        assert_eq!(recorded(&outcomes, 1), [Verdict::Alarm(Reason::Binding)]);
         assert_eq!(cell.volume(1), before);
     }
 }
@@ -4370,7 +4375,7 @@ fn release_through_others(cell: &mut Cell, host: Host) {
     let gate = StandbyGate::qualified();
     let mut other = Reconciler::new(reconciler_client(cell.store()));
     let witness = other
-        .detachable(&cell.shard(1), volume(1), host, &[])
+        .detachable(&cell.shard(1), volume(1), host, &[], &[])
         .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
@@ -5271,7 +5276,7 @@ pub(super) fn release_named(cell: &mut Cell, number: u32, standby: Host) {
     let gate = StandbyGate::qualified();
     let mut other = Reconciler::new(reconciler_client(cell.store()));
     let witness = other
-        .detachable(&cell.shard(number), volume(number), standby, &[])
+        .detachable(&cell.shard(number), volume(number), standby, &[], &[])
         .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
@@ -6002,7 +6007,7 @@ fn a_named_standby_without_a_census_entry_is_reserved_after_a_refusal_that_outla
     let gate = StandbyGate::qualified();
     let mut other = Reconciler::new(reconciler_client(cell.store()));
     let witness = other
-        .detachable(&cell.shard(1), volume(1), standby, &[])
+        .detachable(&cell.shard(1), volume(1), standby, &[], &[])
         .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
@@ -6547,7 +6552,7 @@ fn a_named_standby_whose_last_attach_request_aged_takes_its_entry_back_after_an_
     let gate = StandbyGate::qualified();
     let mut other = Reconciler::new(reconciler_client(cell.store()));
     let witness = other
-        .detachable(&cell.shard(1), volume(1), standby, &[])
+        .detachable(&cell.shard(1), volume(1), standby, &[], &[])
         .unwrap();
     let timing = crate::failover::reconcile::Settle {
         requested: 0,
@@ -6695,6 +6700,7 @@ fn write_run(seed: u64, draws: u64, caps: Caps, seen: &mut Writes) {
                     instance: instance(n),
                     unbound: &peers,
                     listing: Some(&listed),
+                    stated: &[],
                 };
                 let live = held.live(drawn).is_some();
                 let at_cap = Closed::of(&held, drawn, &bounds) == Some(Closed::PairCap);
@@ -6736,7 +6742,9 @@ fn write_run(seed: u64, draws: u64, caps: Caps, seen: &mut Writes) {
             }
             16..=18 => {
                 let mut releaser = Reconciler::new(reconciler_client(cell.store()));
-                if let Ok(witness) = releaser.detachable(&cell.shard(1), volume(1), drawn, &peers) {
+                if let Ok(witness) =
+                    releaser.detachable(&cell.shard(1), volume(1), drawn, &peers, &[])
+                {
                     let reply = cell.fixture.world.detached(volume(1), instance(n));
                     assert_eq!(reply, DetachReply::Accepted);
                     let listed = cell.listed(1);
