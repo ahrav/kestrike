@@ -4,7 +4,7 @@
 //! Invariants owned by this module:
 //!
 //! - ALLOCATION-READY: fills and builders require `Live` or an unattached volume. Under the pool gate, the check precedes every slot, free-set, extent or ledger write: `Detached` after an attach set the authority field, `Loading`, `Loaded` and `Replaying` return `Bootstrapping`; `Withheld` and `Closed` permanently close admission and return `Closed`. Fills and builders admitted earlier keep the reservations, escrowed charge and placed extents they hold until they end, and claim nothing more under a hold whose read of the word refuses: each placement of a builder reads the word under the pool gate, and the shard hold of a placement completed in an earlier call reads it under the shard gate, so a closed or withheld attempt refuses both. A one-extent fill reads the word under the pool gate at its reservation, and its shard hold leaves the word unread. [`Storage::withdraw`](super::Storage::withdraw) passes the pool gate after its write, which orders the pool-gate reads alone: each pool-gate hold that read `Live` ended before `withdraw` returns, and each later one refuses. A shard hold that read `Live` before that write, and a one-extent fill past its pool-gate read, can complete, its place claim included, after the return.
-//! - Every write of the word is one compare-and-swap from the value the writer read, made by the attached volume's owner turn or by [`Storage::withdraw`](super::Storage::withdraw); [`next`] decides each transition from a closed table with no default branch, so a writer that lost a race to `Withheld` changes nothing.
+//! - The attached volume's owner turn or [`Storage::withdraw`](super::Storage::withdraw) updates readiness, authority, and lineage with one compare-and-swap against the value it read. [`next`] selects transitions from an exhaustive table. If `Withheld` wins the race, the losing writer leaves the word unchanged. [`Word::replace`] updates only bit 3 with one atomic OR or AND.
 //! - A storage attaches once, so the word describes that one attach for the storage's life.
 
 #[cfg(all(test, loom))]
@@ -196,23 +196,10 @@ impl Word {
     }
 
     pub(crate) fn replace(&self, replacing: bool) {
-        let mut current = self.0.load(Ordering::SeqCst);
-        loop {
-            let moved = match replacing {
-                true => current | REPLACING,
-                false => current & !REPLACING,
-            };
-            if current == moved {
-                return;
-            }
-            match self
-                .0
-                .compare_exchange(current, moved, Ordering::SeqCst, Ordering::SeqCst)
-            {
-                Ok(_) => return,
-                Err(seen) => current = seen,
-            }
-        }
+        match replacing {
+            true => self.0.fetch_or(REPLACING, Ordering::SeqCst),
+            false => self.0.fetch_and(!REPLACING, Ordering::SeqCst),
+        };
     }
 
     pub(crate) fn lineage(&self) -> u32 {
