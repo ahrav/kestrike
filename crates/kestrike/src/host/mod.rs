@@ -144,6 +144,7 @@ pub mod supervise;
 mod supervise_kani;
 #[cfg(any(test, kani))]
 mod supervise_rules;
+pub mod time_namespace;
 
 pub use agent::Agent;
 pub use duties::Duties;
@@ -168,11 +169,15 @@ pub use serve::{
 #[cfg(test)]
 mod agent_composed_tests;
 #[cfg(test)]
+mod agent_hosts_tests;
+#[cfg(test)]
 pub(crate) mod exit_tests;
 #[cfg(test)]
 pub(crate) mod fencer_tests;
 #[cfg(test)]
 mod first_end_tests;
+#[cfg(test)]
+mod held_shape_key_tests;
 #[cfg(test)]
 mod inputs_tests;
 #[cfg(test)]

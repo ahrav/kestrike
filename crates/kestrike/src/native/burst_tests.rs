@@ -16,7 +16,9 @@ use super::recovery::{RecoveryEpisode, RecoveryStage, RecoveryWatch};
 use super::registration::{ArenaRegistration, DeviceId, DeviceLease};
 use super::registration_tests::ready;
 use super::watchdog::{Rearmable, Shared, State, Supervisor, Timer};
+use super::watchdog_tests::Hold;
 use super::wire::{Refused, RxMeta, Station, Wire};
+use crate::net::link::rx_drawn_stands;
 use crate::net::{
     DatagramError, Datagrams, FRAGMENT_LEN, FRAME_OVERHEAD, HEADER_LEN, Header, INDEX_AT, KIND_AT,
     Kind, Outgoing, PacketLease, PacketPool, Payload, PeerId, Received, encode,
@@ -251,8 +253,21 @@ fn refuse<'a>(
     batch: usize,
     budget: &mut EngineBudget,
 ) -> BurstRefusal<'a, MockPort> {
-    let wire = Wire::new(LOCAL, &PEERS, &mut EngineBudget::unlimited()).unwrap();
     let watch = mock::watch();
+    refuse_watched(arena, port, pools, registration, watch, batch, budget)
+}
+
+/// [`refuse`] with `watch` as the recovery watch the construction is handed.
+fn refuse_watched<'a>(
+    arena: &BufferArena<TestPlatform>,
+    port: MockPort,
+    pools: [&'a PacketMempool<'static>; 3],
+    registration: &'a ArenaRegistration<'_>,
+    watch: RecoveryWatch,
+    batch: usize,
+    budget: &mut EngineBudget,
+) -> BurstRefusal<'a, MockPort> {
+    let wire = Wire::new(LOCAL, &PEERS, &mut EngineBudget::unlimited()).unwrap();
     let (before, unchanged) = (custody(arena), *budget);
     let allocations = crate::instrument::allocations();
     let outcome = Burst::over(port, wire, pools, registration, watch, batch, budget);
@@ -286,7 +301,7 @@ fn reclaim(mut port: MockPort, registration: &mut ArenaRegistration<'_>) {
     registration.device_stopped(lease.stopped()).unwrap();
 }
 
-/// A port leased for one device is refused over the pools of another, even when both leases are of the same registration, as is a port holding no lease; each refusal returns the port as it came, having allocated nothing and driven no device.
+/// A port leased for one device is refused over the pools of another, even when both leases are of the same registration, as is a port holding no lease; each refusal returns the port as it came, having allocated nothing and driven no device. A recovery watch whose worker did not start is refused the same way, ahead of the port's lease.
 #[test]
 fn burst_logic_refuses_a_port_leased_for_another_device() {
     let (env, arena) = (Environment::detached(), mock::arena());
@@ -328,6 +343,21 @@ fn burst_logic_refuses_a_port_leased_for_another_device() {
         refused.error,
         BurstError::Port,
         "a port with no lease is refused"
+    );
+    // The same unleased port with a watch whose worker did not start: the watch is read first, so its cause stands in place of the port's.
+    let refused = refuse_watched(
+        arena,
+        refused.port,
+        pools.each_ref(),
+        &registration,
+        mock::unarmed_watch(),
+        8,
+        &mut EngineBudget::unlimited(),
+    );
+    assert_eq!(
+        refused.error,
+        BurstError::Watch,
+        "a watch whose worker did not start is refused ahead of the port's lease"
     );
     drop(pools);
     registration.device_stopped(b.stopped()).unwrap();
@@ -560,7 +590,7 @@ fn a_registration_unverified_under_a_live_burst_ends_retained_sends() {
     );
 }
 
-/// A failed recheck leaves the registration unverified; a burst whose link is still up then refuses every receive with `ESTALE` before it asks the device for frames, so the driver refills its ring with no arena buffer and no frame the device wrote is leased. A receive over the verified registration leases its frame first.
+/// A failed recheck leaves the registration unverified; a burst whose link is still up then refuses every receive with `ESTALE` before it asks the device for frames, so the driver refills its ring with no arena buffer and no frame the device wrote is leased. A receive over the verified registration leases its frame first, and the count of drawn frames holds that one frame behind the refused receive.
 #[test]
 fn a_registration_unverified_under_a_live_burst_ends_receives() {
     let (env, arena) = (Environment::detached(), mock::arena());
@@ -625,6 +655,8 @@ fn a_registration_unverified_under_a_live_burst_ends_receives() {
         before,
         "the refusal asks the device for no frame"
     );
+    let drawn = burst.rx_drawn();
+    assert_eq!(drawn, 1, "a receive refused ahead of its draw counts none");
 }
 
 /// An accepted datagram is one header mbuf holding the wire headers, the frame header and its inline piece, chained to one payload descriptor per retained piece at its source's address and IOVA, each holding one device reference; once the device frees it, every header buffer, reference and descriptor is back.
@@ -1123,7 +1155,7 @@ fn cleanup_counts_are_inert_and_its_returns_release_their_chains() {
     );
 }
 
-/// On an idle device, `reclaim` only services the device. While the device holds any sent chain, `reclaim` requests cleanup every turn, including after a partial return, and stops once every chain is back.
+/// On an idle device, `reclaim` only services the device. While the device holds any sent chain, `reclaim` requests cleanup every turn, including after a partial return, and stops once every chain is back. The two accepted sends and the cleanups that return their chains draw no frame: the count of drawn frames stays zero.
 #[test]
 fn reclaim_asks_for_cleanup_only_while_the_device_holds_a_transmit() {
     let mut f = fixture();
@@ -1164,6 +1196,7 @@ fn reclaim_asks_for_cleanup_only_while_the_device_holds_a_transmit() {
         4,
         "once every chain is back, turns stop asking"
     );
+    assert_eq!(f.burst.rx_drawn(), 0, "sends and cleanups draw no frame");
 }
 
 /// Takes a receive buffer through the ops as the device's refill does and writes `frame` into it with the descriptor fields `meta`, at `headroom`.
@@ -1190,7 +1223,7 @@ fn arrive(f: &Fixture, frame: &[u8], meta: RxMeta, next: *mut sys::rte_mbuf) -> 
     arrive_at(f, frame, meta, next, sys::RTE_PKTMBUF_HEADROOM as u16)
 }
 
-/// A valid frame becomes a lease over exactly its UDP payload; a BAD checksum field, a frame spanning two buffers, a single segment with a chained next, a frame off the headroom and a buffer the pool never posted are dropped with their own reasons, and every other buffer this pool posted is back on its free stack by the end of the call, while the foreign buffer stays posted. A receive through another view fails with nothing taken.
+/// A valid frame becomes a lease over exactly its UDP payload; a BAD checksum field, a frame spanning two buffers, a single segment with a chained next, a frame off the headroom and a buffer the pool never posted are dropped with their own reasons, and every other buffer this pool posted is back on its free stack by the end of the call, while the foreign buffer stays posted. A receive through another view fails with nothing taken. The count of drawn frames holds the five heads the descriptor check refused with the one leased.
 #[test]
 fn receive_leases_validated_payloads_and_returns_every_other_buffer() {
     let mut f = fixture();
@@ -1264,9 +1297,11 @@ fn receive_leases_validated_payloads_and_returns_every_other_buffer() {
             code: Some(libc::EINVAL)
         })
     );
+    let drawn = f.burst.rx_drawn();
+    assert_eq!(drawn, 6, "each head the port returned, ahead of its check");
 }
 
-/// Frames whose bytes fail validation between accepted frames leave the accepted leases in the leading slots, in arrival order, with every refused buffer back on the free stack.
+/// Frames whose bytes fail validation between accepted frames leave the accepted leases in the leading slots, in arrival order, with every refused buffer back on the free stack. The count of drawn frames holds the three refused frames with the three handed over, and a receive into no slot, a reclaim and a send of no datagram leave it there.
 #[test]
 fn byte_refusals_between_accepted_frames_leave_the_leases_contiguous() {
     let mut f = fixture();
@@ -1327,6 +1362,8 @@ fn byte_refusals_between_accepted_frames_leave_the_leases_contiguous() {
     );
     drop(leases);
     assert_eq!(f.arena.report(PoolKind::PacketReceive).free, COUNT);
+    // The port returned six frames: the receive counted each ahead of its checks.
+    rx_drawn_stands(&mut f.burst, f.receive, 6);
 }
 
 /// A receive that is offered more slots than the burst's batch takes one batch and no more, and writes what it took into the leading slots. Over a burst whose batch is two, with three frames at the port and four slots offered, the first call leases the first two frames in arrival order into slots 0 and 1, each with the metadata of a whole frame of the peer, and leaves the third with the port; the next call leases the third into slot 0. On both calls each slot past the returned count stands as the case set it ahead of the call: no lease, and metadata no receive writes. Once the leases drop every receive buffer is back on its free stack. The burst's own receive array holds one batch, so a receive that asked the port for as many frames as its caller offered slots would index past that array; a receive that wrote its frames into other slots than the leading ones would hand a caller that reads the leading slots nothing.
@@ -1555,7 +1592,7 @@ fn an_uncertain_post_with_nothing_accepted_holds_only_its_chain() {
     }
 }
 
-/// A foreign head's chained segments this pool posted return to the free stack, and a frame longer than the data room is refused for its length with the buffer returned.
+/// A foreign head's chained segments this pool posted return to the free stack, and a frame longer than the data room is refused for its length with the buffer returned. The receive hands over none, and the count of drawn frames holds the two heads the port returned.
 #[test]
 fn a_foreign_head_returns_its_chain_and_an_overlong_frame_is_refused() {
     let mut f = fixture();
@@ -1584,6 +1621,7 @@ fn a_foreign_head_returns_its_chain_and_an_overlong_frame_is_refused() {
         f.burst.receive(f.receive, &mut leases, &mut meta_out),
         Ok(0)
     );
+    assert_eq!(f.burst.rx_drawn(), 2, "two heads drawn, none handed over");
     let dropped = f.burst.report().dropped;
     assert_eq!(
         (
@@ -2589,12 +2627,7 @@ struct StallState {
     armed: Mutex<Option<Shared>>,
     /// Watchdog workers the watch started.
     starts: Mutex<u32>,
-    /// The worker records each requested `timeout` before blocking on `wake`.
-    waits: Mutex<Vec<Duration>>,
-    waited: Condvar,
-    /// The worker counts each return from `wake.wait` while holding the watchdog's lock.
-    wakes: Mutex<u32>,
-    crossed: Mutex<bool>,
+    hold: Hold,
     /// `pending` stores the designated thread, its remaining `now` calls before the crossing, and the clock value to install at the crossing.
     pending: Mutex<Option<(std::thread::ThreadId, u32, Duration)>>,
 }
@@ -2606,7 +2639,7 @@ impl Timer for StallClock {
             && *reader == std::thread::current().id()
         {
             if *first == 0 {
-                *self.0.crossed.lock().unwrap() = true;
+                self.0.hold.set(true);
                 *self.0.reading.lock().unwrap() = Some(*reading);
                 *pending = None;
             } else {
@@ -2619,19 +2652,11 @@ impl Timer for StallClock {
 
     fn wait<'a>(
         &self,
-        mut state: MutexGuard<'a, State>,
+        state: MutexGuard<'a, State>,
         wake: &Condvar,
         timeout: Duration,
     ) -> MutexGuard<'a, State> {
-        self.0.waits.lock().unwrap().push(timeout);
-        self.0.waited.notify_all();
-        loop {
-            state = wake.wait(state).unwrap_or_else(PoisonError::into_inner);
-            *self.0.wakes.lock().unwrap() += 1;
-            if state.decided() || !*self.0.crossed.lock().unwrap() {
-                return state;
-            }
-        }
+        self.0.hold.wait(state, wake, timeout)
     }
 }
 
@@ -2641,13 +2666,13 @@ impl StallClock {
         let armed = self.0.armed.lock().unwrap().clone();
         let shared = armed.expect("the episode armed its watchdog");
         let guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
-        *self.0.crossed.lock().unwrap() = false;
+        self.0.hold.set(false);
         *self.0.reading.lock().unwrap() = Some(deadline + Duration::from_millis(1));
         shared.1.notify_all();
         drop(guard);
     }
 
-    /// Once the worker's latest recorded wait equals `deadline`, `cross` sets `crossed` to `true` and `reading`
+    /// Once the worker's latest recorded wait equals `deadline`, `cross` sets the hold and sets `reading`
     /// to `Some(reading)` under the watchdog's lock. A reader holding that lock observes the two changes
     /// together.
     pub(super) fn cross(&self, deadline: Duration, reading: Duration) {
@@ -2655,7 +2680,7 @@ impl StallClock {
         let armed = self.0.armed.lock().unwrap().clone();
         let shared = armed.expect("the watch started its watchdog");
         let guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
-        *self.0.crossed.lock().unwrap() = true;
+        self.0.hold.set(true);
         *self.0.reading.lock().unwrap() = Some(reading);
         drop(guard);
     }
@@ -2667,9 +2692,10 @@ impl StallClock {
     }
 
     fn timing(&self, deadline: Duration) {
-        let waits = self.0.waits.lock().unwrap();
+        let waits = self.0.hold.waits.lock().unwrap();
         let (waits, timeout) = self
             .0
+            .hold
             .waited
             .wait_timeout_while(waits, Duration::from_secs(20), |waits| {
                 waits.last() != Some(&deadline)
@@ -2684,18 +2710,7 @@ impl StallClock {
     pub(super) fn wake(&self) {
         let armed = self.0.armed.lock().unwrap().clone();
         let shared = armed.expect("the watch started its watchdog");
-        let guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = *self.0.wakes.lock().unwrap();
-        shared.1.notify_all();
-        drop(guard);
-        let notified = std::time::Instant::now();
-        while *self.0.wakes.lock().unwrap() == before {
-            assert!(
-                notified.elapsed() < Duration::from_secs(20),
-                "the worker returned from its wait"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        self.0.hold.wake(&shared, || {});
     }
 
     pub(super) fn published(&self) -> bool {

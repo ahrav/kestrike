@@ -3,19 +3,19 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 29 |
+| Revision | 36 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would write a store record, delete or reset a watermark, start the reconciler over a watermark older than its last raise, start a host owner's client over a watermark log that was deleted, reset or replaced by an older copy, or bind `{store_table}` to another table while a process that opened it runs. |
-| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; for the journal lines step 1 routes by, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it); a shell on `{reconciler_host}` (steps 1 and H1); `{store_read_role}`; control of the unit `kestrike-reconciler` on each `{reconciler_host}` whose configuration names the table, for the restore section, with a shell on that host for step R1's `sync`, which takes no further right, and with write access to `{hold_file}` there, the lock and the record of step R1's holds; for the running-file record that step R1's rollback takes behind a start, the access of the status reader entry of [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares), as that entry states; control of the owner and standby processes for step R2 (`TBD - BLOCKS EXECUTION`); access to the host's watermark log for step L2 (`TBD - BLOCKS EXECUTION`). |
+| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; for the journal lines step 1 routes by, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it); a shell on `{reconciler_host}` (steps 1 and H1); `{store_read_role}`; control of the unit `kestrike-reconciler` on each `{reconciler_host}` whose configuration names the table, for the restore section, with a shell on that host for step R1's `sync`, which takes no further right, and with write access to `{hold_file}` there, the lock and the record of step R1's holds; for the running-file record that step R1's rollback takes behind a start, the access of the status reader entry of [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares), as that entry states; control of the owner and standby processes for step R2 (`TBD - BLOCKS EXECUTION`); access to the host's watermark log for step L2 (`TBD - BLOCKS EXECUTION`). The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
 | Decision authority | `{oncall}` for the outage and for step H1; `{oncall}` and `{escalation_store}` for the restore; `{oncall}` and `{approver}` for steps R2 and W1; `{oncall}` for step L1, and `{oncall}` and `{escalation_store}` for step L2. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step R2, the stop of every owner and standby process that opened the table name, `TBD - BLOCKS EXECUTION`); IRREVERSIBLE, TWO-PERSON-REQUIRED (step W1, a watermark restore, `TBD - BLOCKS EXECUTION`); READ-ONLY for the outage; REVERSIBLE for the reconciler stop; the effect of step L2, the repair of a host's watermark log, reads `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes. |
 | Verification | Outage: `entries.invalidations` falls back below its limit, and `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` stop rising on every owner; `complete.store` reads true in `status.json`. The gauge counts the held INVALIDATEs and the acknowledged ones whose INVALIDATED waits for room in its asker's reply ring, so a gauge at its limit beside store counters that stand still can be answers that wait for ring space, and is then no store outage. Restore: every reconciler unit of step R1 stays stopped, or step R3's statement reads not shown closed and names the unit that could not be shown stopped; the escalation is acknowledged with step R3's statement, closed or not shown closed. An outage path that ends at an escalation or at an act marked `TBD - BLOCKS EXECUTION`: the documents and the unit's state read as before, and the escalation is acknowledged. A host owner's failed watermark log (steps L1 and L2): the entry reads `entries.watermark` `log`, and the shard record reads as step L1 read it, or, where step L1 could not read or decode it, the lines its read printed are recorded with the tenure marked not read; or the entry reads `clear` on a later report, and that entry's `entries.tenure` and the shard record's `ver` at that read, or the lines its read printed where the record is not read or decoded, are recorded with the escalation; or a later report holds no entry for the volume, and the last report that held it and the shard record's `ver` at that read, or the lines its read printed where the record is not read or decoded, are recorded with the escalation. A rerun's session comes from its own acknowledged write (`Rerun` in `host/exit.rs`), so under `clear` the record can read otherwise than step L1 first read it, and that is no failed verification. On each branch the escalation is acknowledged. |
-| Escalation | `{escalation_store}`; `{escalation_owner}` for an outage that outlasts `{store_wait}` (step 2), for a gauge that stays at its limit beside store counters that stand still (step 3), for a restore (steps R2 and R3), for a host clock that reads wrong (step H1), for a lookup that the unit's task limit or its busy helpers refused (step 1), and for a denial, an expired token or a failed credential read of the role the service signs as (step 1); `{escalation_network}` for a fault of the name service or the network path of `{reconciler_host}` (steps 1 and H1). |
-| Entry points | `store-unknown-rate`, `store-unknown-rate-reconciler`, `mutation-backlog-full` (ticket, this slug); `store-unread` for a failed read, `warm-up-unended` with the source `store` and `publication-stuck` with a rising store counter (ticket, each through its guide: the store guide `RB-route-store`, the control-plane guide `RB-route-control-plane` and the recovery guide `RB-route-recovery`); a store restore planned or detected (`store-instance-change`, `store-instance-change-reconciler`, `store-regression`, `store-regression-reconciler`, read in the store guide `RB-route-store`). A host owner's failed watermark log: `store-regression` with `entries.watermark` `log` (page, through the store guide). |
+| Escalation | `{escalation_store}`; `{escalation_owner}` for an outage that outlasts `{store_wait}` (step 2), for a gauge that stays at its limit beside store counters that stand still (step 3), for a restore (steps R2 and R3), for a host clock that reads wrong (step H1), for a lookup that the unit's task limit or its busy helpers refused (step 1), and for a denial, an expired token, a refused signature or a failed credential read of the role the service signs as (step 1); `{escalation_network}` for a fault of the name service or the network path of `{reconciler_host}` (steps 1 and H1). |
+| Entry points | `store-unknown-rate`, `store-unknown-rate-reconciler`, `mutation-backlog-full` (ticket, this slug); `store-unread` for a failed read, `warm-up-unended` with the source `store` and `publication-stuck` with a rising store counter (ticket, each through its guide: the store guide `RB-route-store`, the control-plane guide `RB-route-control-plane` and the recovery guide `RB-route-recovery`); `shard-unserved` for an owner whose entry reads `entries.withheld` true (page, through step 2 of [RB-shard-unserved](RB-shard-unserved.md#step-2-open-the-runbook-of-the-cause)); a store restore planned or detected (`store-instance-change`, `store-instance-change-reconciler`, `store-regression`, `store-regression-reconciler`, read in the store guide `RB-route-store`); the line of a failed open of the store table at a start of the reconciler, which step 3 of RB-control-plane sends to step 1 (behind `status-absent`). A host owner's failed watermark log: `store-regression` with `entries.watermark` `log` (page, through the store guide). `shard-recovering` for a serving entry refused `admission` whose `entries.store.unavailable` rose (ticket, through [RB-blocker](RB-blocker.md#a-shard-that-stays-recovering)). |
 | Evidence | Report entries and `status.json` documents across the outage, the unit's exit status, in `{evidence_store}`; for a host owner's failed watermark log, the entry's fields, the shard record's decode with its `ver`, or the lines its read printed where it could not be read or decoded (step L1), and the escalation record (step L2). |
 
 ## What the code does during an outage
@@ -35,14 +35,22 @@
   shard-record read is older than `W_US` (5 s) and an admitted peer of its zone reports a successful
   shard-record read more than `M_US` (1 s) after this tenure's first failed one (`failover/withhold.rs`): a
   host-local partition. The owner's entry reads `entries.withheld` true while it withholds.
-- INVALIDATEs stay held until their coverage page write is acknowledged. Behind the acknowledged write the owner
-  queues INVALIDATED in the peer's reply ring, whose capacity the owner's configuration sets. A full ring refuses
+- An INVALIDATE stays held until a coverage page write that carries its entry is acknowledged. Behind the
+  acknowledged write the owner queues INVALIDATED in the peer's reply ring, whose capacity the owner's
+  configuration sets. A wire INVALIDATE whose entry an acknowledged page write of the tenure already blocks, and
+  whose key and interval match no pair still held, is answered when the owner takes its frame, with no page write
+  and no held pair (`Owner::hold_invalidation` in `net/owner.rs`). The owner reads that from the page value of
+  its last acknowledged write, so it answers such a frame in a store outage as well, while a later write of the
+  page has no outcome. A full ring refuses
   the INVALIDATED and counts no drop (`queue_invalidated` in `net/serve.rs`), and the owner keeps the answer of an
   asker whose session is still its peer's active one: it offers the answer again on every turn, until the ring
   takes it or the asker's session ends (`Owner::cover_end` and `offer_kept` in `net/owner.rs`). The kept answers
   take the slots a send frees ahead of the next turn's replies: a ring's room for a client's other replies in a
   turn is its capacity less the answers kept for that client, and where none is left the ring drops and counts
-  them, the client's PUT replies among them (`ServeConfig::replies` in `net/serve.rs`). At
+  them, the client's PUT replies among them (`ServeConfig::replies` in `net/serve.rs`). The INVALIDATED of a
+  frame that the owner answers when it takes it enters the ring in that turn's receive step, so a client's
+  resends of committed pairs can fill its ring within one turn, and the ring then drops and counts that
+  client's later replies of the turn, its PUT replies among them. At
   `INVALIDATIONS` (64) held and kept pairs together an owner that otherwise admits a new pair refuses it
   `Contended` (`net/owner.rs`), which the wire path answers by dropping the frame as declined, with no typed
   reply; `mutation-backlog-full` reads that gauge, held plus kept. A spent tenure refuses each new pair
@@ -50,17 +58,17 @@
   its kept answers frees reopens nothing there. A full gauge beside quiet store counters can therefore be answers that wait
   for ring space, and no store outage. The bound is the owner's and no peer's: answers kept for one client whose
   replies leave slowly can hold every place, and the owner then refuses each new pair, a local one and every
-  other client's among them, until a ring takes an answer or that client's session ends. The client keeps 64
+  other client's among them, until a ring takes an answer or that client's session ends. Resends of one
+  committed pair suffice for that: each one that the owner answers behind a full ring takes a place of its own.
+  The client keeps 64
   untaken acknowledgments (`INVALIDATED_INBOX` in `net/client.rs`) and drops the next. So a wire caller cannot
   tell four cases apart: a hold refused at 64 pairs, a held pair waiting for its page write, a committed pair
   whose answer waits for room in the reply ring, and a committed pair whose acknowledgment was dropped.
 - Ownership writes wait: a restart bump that fails holds, a record read that fails ends the process
   `Rerun::Records`, and the next incarnation runs once the supervisor reruns it (`host/exit.rs`). A bump whose
-  reply is unknown pages `unknown-recovery-write`; a bump the store refused pages `hold-store` only where its
-  entry reaches a report: a hold that ended `Exit::Held` leaves the host's reports none
-  ([the store hold](RB-blocker.md#a-restart-held-on-a-store-error)). A bump that was not sent reads `refused`
-  (`Refusal::Unsent`); its hold hands over a final status, so its entry reaches the host's reports and
-  `hold-store` pages on it, and its rerun bumps from the same `E`.
+  reply is unknown pages `unknown-recovery-write`, and a bump that failed with another class pages `hold-store`
+  ([the store hold](RB-blocker.md#a-restart-held-on-a-store-error)): of the class `refused` only a bump that was
+  not sent does (`Refusal::Unsent`), and its rerun bumps from the same `E`.
 - The reconciler's survey reads only. A tick that reads a shard's records in part leaves that shard `Unobserved`
   with source `Store` and clears `complete.store`; reads never tally `Unknown`, so
   `store-unknown-rate-reconciler` watches a loop that writes, which the service does not run.
@@ -80,7 +88,8 @@
   ([the reconciler guide](../../agents/reconciler.md#failed-reads)); a row's `error` reads
   `Unavailable(<fault>)` where every failed read of its tick returned that fault. Tell the faults apart by
   the line. A code, such as `AccessDeniedException`, `ThrottlingException`,
-  `ProvisionedThroughputExceededException`, `ResourceNotFoundException` or `ExpiredTokenException`, is the
+  `ProvisionedThroughputExceededException`, `ResourceNotFoundException`, `ExpiredTokenException`,
+  `InvalidSignatureException` or `UnrecognizedClientException`, is the
   store's own answer. A code that is itself spelled `Transport` or `Unsent` prints with a `#` ahead of
   it, as `#Transport`, and is the store's own answer as well. `Unsent` is a call that ended before its first request byte, at the read of the
   instance role's credentials or at the connect. `Transport` is a call that may have reached the store, and
@@ -118,7 +127,9 @@
     escalate to `{escalation_store}` at once with the line and the provider's check of this step, go on to
     step 2, and enter [the restore section](#store-restore) only on its own entry conditions. A throttling
     code, and every code this list does not name: escalate to `{escalation_store}` with the line and its
-    count, and go on to step 2. `ExpiredTokenException`: the store read the service's credentials as expired;
+    count, and go on to step 2. `ExpiredTokenException`: the store read the service's credentials as expired.
+    `InvalidSignatureException` or `UnrecognizedClientException`: the store refused the request's signature,
+    its date or its key, which the host's clock or its credentials give. For each of the three
     escalate to `{escalation_owner}` with the line and the time `date -u` prints on `{reconciler_host}`
     beside a reference clock's. The line's lost call goes by its own rule, under `Unsent` and under a
     leading code alike: where it reads `stage: Credentials`
@@ -137,10 +148,12 @@
     reconciler's journal does not carry it: a `ClientWithdrawn` line there names the reconciler's own alarm.
     `regression`, `checkpoint` or `namespace`: go to [the restore section](#store-restore). `log`: follow
     [a host owner's failed watermark log](#a-host-owners-failed-watermark-log).
-  - No client withdrew and the unit does not run: it reads `failed` after exit 2 or 4, `inactive` after a
+  - No client withdrew and the unit does not run: it reads `failed` after exit 2, 4 or 126, `inactive` after a
     stop, or `activating (auto-restart)` between two runs, since it starts again every 75 s after exit 1,
     another exit status or a signal (`Restart=always`,
-    `RestartSec=75`, `RestartPreventExitStatus=2 3 4`). `status.json` is then the last run's document and shows
+    `RestartSec=75`, `RestartPreventExitStatus=2 3 4 126`). The unit sends both streams of a run to one journal
+    stream (`StandardOutput=journal`, `StandardError=inherit`), so its lines stand there in the order the run
+    wrote them. `status.json` is then the last run's document and shows
     nothing of this outage: read the outage from the hosts' entries and the provider's check. The unit's exit
     status and `InvocationID` stand in `systemctl status` and `systemctl show` while the service manager keeps
     the unit loaded: on a unit that ended `failed`, and on a stopped unit that another loaded unit refers to,
@@ -149,7 +162,7 @@
     empty `InvocationID`, read
     the journal's `Main process exited, code=exited, status=<n>/<NAME>` line of its last run, whose
     `INVALIDARGUMENT`, `NOTIMPLEMENTED` and `NOPERMISSION` are the service manager's names for exits 2, 3 and
-    4 and carry no cause. By the last
+    4 and carry no cause; an exit 126 reads `status=126/n/a` there. By the last
     run's exit status and journal line (`journalctl -u kestrike-reconciler -n 50`):
     - A unit that a hold of [step R1](#step-r1-stop-the-reconciler-before-the-restore) holds stays stopped,
       whatever its exit status reads. Read the unit's holds on its host under the unit's lock, by the rule
@@ -183,19 +196,33 @@
       and the two readings, and tell `{escalation_owner}`. In each case send `{escalation_store}` the
       provider's check alone: the store
       holds no act for it. Change no resolver file and no trust store under this runbook. Where the line names
-      neither step and both readings are clean, take the branch for every other stopped state.
+      neither step and both readings are clean, escalate to `{escalation_owner}` with the line, the provider's
+      check and both readings, and go on to step 2 only where the hosts' entries show an outage. In each case
+      of this branch issue no start and stop
+      nothing: the unit starts again by itself every 75 s and opens the table once the open's call answers.
     - Exit 1 with `store table ...: DescribeTable returned ...` or `DescribeTable reply is unusable`: the
       service answered with an error code, or with a table that fails the open checks. A code that ends in
       `AccessDeniedException` is a denial for the role the service signs as and goes to the role's owner:
       escalate to `{escalation_owner}` with the line, as RB-control-plane step 2 sends an EC2 denial. A code
-      that ends in `ExpiredTokenException` goes to `{escalation_owner}` as well, with the line and the time
+      that ends in `ExpiredTokenException`, `InvalidSignatureException` or `UnrecognizedClientException` goes
+      to `{escalation_owner}` as well, with the line and the time
       `date -u` prints on `{reconciler_host}` beside a reference clock's. For
       every other code escalate to
       `{escalation_store}` with the line and the provider's check of this step, and go on to step 2 for the
-      hosts.
-    - Every other stopped state has a cause of its own, exit 1 with `stage: Credentials` in a
-      `DescribeTable call failed` line among them: there the service's read of its instance role's credentials
-      failed before any request to the store, which no store outage gives. Follow
+      hosts. Issue no start and stop nothing for a unit that ended on such a line. A unit that reads `inactive`
+      behind a line of this branch, of the one above or of the one below has no restart of its own:
+      [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) states its start, once the
+      line's party reports the cause ended.
+    - Exit 1 with `stage: Credentials` in a `DescribeTable call failed` line: the service's read of its
+      instance role's credentials failed before any request to the store, which no store outage gives
+      ([the reconciler guide](../../agents/reconciler.md#credential-read)). Escalate to `{escalation_owner}`
+      with the line, issue no start and stop nothing: the unit starts again by itself every 75 s. Go on to
+      step 2 only where the hosts' entries or the provider's check show an outage.
+    - Every other stopped state has a cause of its own. Exit 126 with the line
+      `kestrike-reconciler: refused: this host's CPU lacks ...` is one: the executable was built for a CPU
+      with features that this host's CPU lacks, the run ended ahead of any request to the store, and the
+      remedy is the service on a host whose CPU has those features, or an executable built for this host's
+      CPU. Follow
       [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) by the exit status, and
       go on to step 2 only where the hosts' entries or the provider's check show an outage.
   - No client withdrew and the unit runs, while `complete.store` reads false tick after tick and the
@@ -207,9 +234,14 @@
     readings name no fault of the host's network path, and none of its name service where the host holds an
     IPv6 address beyond its loopback's: on a host with none, `getent` can answer at once while the run waits
     for an IPv6 query that the name server drops, and the line's `step` of `lookup` then names the fault.
+  - `shard-unserved` opened this step, `complete.store` reads true and the provider's check of this step passes: the
+    owner's host alone cannot read the store, since an owner withholds only beside a peer of its zone that could.
+    Escalate to `{escalation_owner}` with the shard, the owner's host and its `entries.store` counters over
+    several reports. The shard is served again once the entry reads `entries.withheld` false.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the unit's state, the documents and entries, and the two readings on `{reconciler_host}`.
+- **Evidence:** the unit's state, the documents and entries, the two readings on `{reconciler_host}`, and,
+  where the unit runs, a tick's line for the store's failed reads or the record that none was found.
 
 ### Step 2: Wait and observe
 
@@ -217,6 +249,10 @@
 - **Precondition:** step 1, and the provider's check or the hosts' entries show an outage.
 - **Target proof:** as step 1.
 - **Action:** escalate to `{escalation_store}`; take no write. Read the same fields every `{store_poll}`.
+  While a shard row reads `Unobserved`, the zone's count of lost volumes leaves that shard's volume out: a
+  volume that fails while its shard is unread raises `volume-lost` on the first status of a tick that reads
+  the shard, and none before it, and `store-unread` is the sign meanwhile
+  ([the reconciler guide](../../agents/reconciler.md#store-reads)).
 - **Expected invariant:** no shard record changes owner on store evidence; host loss during the outage still ends
   in a takeover only through a committed compare-and-swap.
 - **Timeout:** `{store_wait}`.
@@ -234,7 +270,8 @@
 - **Target proof:** as step 1.
 - **Action:** read `entries.invalidations` on each owner across consecutive reports: the INVALIDATEs held through
   the outage write their pages, and the gauge falls below its limit (`INVALIDATIONS`, 64) and stays below it.
-  INVALIDATEs that arrive after the store answers hold until their own page write, so a busy owner's gauge need
+  INVALIDATEs of new entries that arrive after the store answers hold until a page write carries them, so a busy
+  owner's gauge need
   not reach 0. The gauge also counts each acknowledged INVALIDATE whose INVALIDATED waits for room in its asker's
   reply ring. Such an answer leaves the gauge when the ring takes it or when its asker's session ends, ahead of
   any send, so a falling gauge shows no answer sent or received. A wire caller whose INVALIDATE is unacknowledged resends it,
@@ -259,6 +296,7 @@
   resend behind a pair that committed can end a version that was filled since, while one that matches a pair
   still held removes nothing anew
   ([what an invalidate removes and fences](../../agents/hosted-client.md#what-an-invalidate-removes-and-fences)).
+  A resend that the owner answers when it takes its frame, with no pair held, removes as a newly held one does.
   The caller therefore puts no newer version of that key that it wants kept until the last invalidate it sent
   for that key and interval ends acknowledged, and it bounds its resends: the acknowledgment of an earlier call
   shows the interval covered and settles no later call already sent, whose removal can still end the newer
@@ -269,8 +307,11 @@
   of its pair while the owner's coverage is open and the write is in flight when its reply is applied
   (`Owner::cover_end` in `net/owner.rs`). A withdrawal, a close or a spent tenure drops the held rows with no
   reply, and a spent tenure refuses each later INVALIDATE with no typed reply (`Owner::refuse_mutations`); the
-  caller's own wait and escalation then decide. A resend of a committed pair is held
-  as a new pair, under the same limit, which a page write of its own acknowledges. The resend's bound is this
+  caller's own wait and escalation then decide. A resend of a committed pair that matches no row still held is
+  answered when the owner takes its frame, with no page write, while the page value that the tenure's
+  acknowledged write committed still blocks its entry; behind a re-read of that page, and on a successor until
+  its own first acknowledged write of that page, the resend is held as a new pair, under the same limit, which
+  a page write acknowledges. The resend's bound is this
   step's `{store_wait}`: counted from the Precondition (the store answering again), on the operator's clock at
   each report read, and not restarted by a resend; behind it, the Deviation's escalation stands. An INVALIDATE
   succeeds only on an acknowledged coverage write. Read `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` across reports
@@ -299,9 +340,9 @@
   [RB-unknown-write](RB-unknown-write.md), which reads the shard record before any other act, since the write
   may have committed. A restart still holds on any other store class: open
   [RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error), whose section excludes `unknown`. A restart that
-  holds again on a bump that was not sent keeps its entry in the host's reports, where `entries.recovery.store`
-  reads `refused` beside check `bump` and next `hold`, and `hold-store` pages on it. A restart that holds again
-  on any other such class and ended `Exit::Held` leaves the host's reports no entry, so neither that field
+  holds again on such a class keeps its entry in the host's reports, where `entries.recovery.store`
+  reads the class, and `hold-store` pages on it. Three holds are apart: a bump that the store denied, rejected
+  or refused on its condition leaves the host's reports no entry, so neither that field
   nor this step's counters show it: its signals are `producer-missing` and `shard-silent` for its volume, or a
   denied write of its restart, as [the store hold](RB-blocker.md#a-restart-held-on-a-store-error) says. A gauge
   that stays at its limit while the store answers: escalate to `{escalation_store}`, and say where the owner's
@@ -374,8 +415,15 @@ this client's watermark and one record disagree, which a watermark file from ano
 is not shown closed.
 
 The reconciler exits 3 on a withdrawn client, and its unit does not restart on exit 3
-(`RestartPreventExitStatus=2 3 4`). No code reopens the fleet over a restored store: the reopen claim has
+(`RestartPreventExitStatus=2 3 4 126`). No code reopens the fleet over a restored store: the reopen claim has
 no case behind it (`verification/measurement/acceptance.json`, `reopen`).
+
+This runbook does not cover a reopening: a restored shard record stands at the generation and `E` of its
+backup, so a tenure on the restored table can activate a session number under which an earlier tenure wrote
+journal blocks, and a load then applies such a block where it stands behind the later tenure's own, the
+history that the premise RESTORE of `docs/storage-assumptions.md` rules out; a person asked to reopen first
+keeps the fleet closed, so that no host attaches a volume, and escalates to `{escalation_store}` for a raise
+of each shard's generation above every generation issued before the restore.
 
 ### Step R1: Stop the reconciler before the restore
 
@@ -649,7 +697,7 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   or a start the unit had pending
   (`Restart=always` leaves the unit `activating` between two runs, and the
   Action writes that word for a start that waited in the queue). If they show the unit's last run ended
-  with exit 1 (if that stop reached the run), 2, 3 or 4, leave the unit stopped (for 3 take this step's
+  with exit 1 (if that stop reached the run), 2, 3, 4 or 126, leave the unit stopped (for 3 take this step's
   Deviation): the line then calls for no start. If they cannot distinguish those outcomes, leave it stopped,
   record which outcome is unknown and escalate to `{escalation_store}` with the file and each record of step
   R1 that was read. Behind an issued start,
@@ -658,15 +706,15 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   `deactivating` gets no start, unless the line reads `deactivating` and the jobs that its run recorded ahead
   of the first stop showed a listed `start` or `restart` job for that unit. On that showing, use that run's
   state and jobs reads, the unit's status and its journal. If the run that was stopping at the listing
-  exited 3 or 4, or a run that started behind the listing ended by itself before the stop or exited 2, 3 or
-  4, record that run's exit and leave the unit stopped; for 3 take this step's Deviation. If the unit is not
+  exited 3 or 4, or a run that started behind the listing ended by itself before the stop or exited 2, 3, 4
+  or 126, record that run's exit and leave the unit stopped; for 3 take this step's Deviation. If the unit is not
   shown stopped, give no start and take the Deviation. If the reads cannot account for the listed job, the
   exit of the run that was stopping at the listing and every run started behind the listing, leave the unit
   stopped, record which outcome is unknown and escalate to `{escalation_store}` with the file and each
   record of step R1 that was read. Only where none of those refusals applies and the records show that of
   the stops behind that line, only the first ended a run started behind the listing, and that no such run
   ended by itself before the stop, return it as for a unit that line reads `activating`. For the unit's own
-  return, `Restart=always`, the 75-second wait and the exception for exits 2, 3 and 4 do not tell the
+  return, `Restart=always`, the 75-second wait and the exception for exits 2, 3, 4 and 126 do not tell the
   responder what jobs the list shows in the stop phase or during the wait. If the `deactivating` unit's list
   showed no such job or could not be read, a return is not shown; on that record, as on `inactive` or
   `failed`, the rollback gives no start even where a stop of this step
@@ -781,6 +829,10 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   R2's last stop, read each shard record's `ver` after that stop
   ([reading a store record](README.md#reading-a-store-record)) and send it with the escalation. Reopen the fleet on
   the restored table: `TBD - BLOCKS EXECUTION` (no reopen step is defined).
+  Whoever writes that step puts the raise of [Store restore](#store-restore) ahead of the first attach of
+  a volume and holds two things more in it. The restored table cannot show the highest generation that was ever
+  issued to a shard, so the step takes that number from another source or takes a jump that surely passes it. And
+  it shows that no volume was attached since the restore.
 - **Expected invariant:** by the statement. Under either closed statement, no reconciler runs on the table and no
   process that opened `{store_table}` before the restore runs on the restored table, so no host takes a tenure on
   it. Under "not shown closed", nothing is claimed of the fleet: the escalation names each reconciler and each
@@ -801,8 +853,10 @@ A `watermark` that the service refuses with exit 4 and
 is not shown lost or damaged by that line, which rests on the file's first 64 bytes alone, and it licenses no
 step W1: run the build that wrote the file, which reads it or names its damage, and restore nothing over it.
 A `watermark` that a mount covers is not shown lost by that alone: the service exits 4 with
-`the file watermark stands on another mount than its directory`, or 3 with `Log` where the cover lands during a
-run, and [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) holds both exits. A
+`the file watermark stands on another mount (mount ID <m>) than its directory (mount ID <n>)`, or 3 with `Log`
+where the cover lands during a
+run, and [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) holds both exits
+and the reading of the line's two numbers. A
 bind of the `watermark` at its own name keeps the file's device and inode, so it passes a raise that writes in
 place. A raise that writes the whole file is refused, since the rename of the new file over the bound name fails
 with `EBUSY` and the store client withdraws under `Log` (exit 3), and the next open of the file is refused with

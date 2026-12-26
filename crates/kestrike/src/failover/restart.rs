@@ -88,7 +88,14 @@
 //!   the read check turns such a landing into a miss; a warm rerun restores the checkpoint's entries of earlier
 //!   sessions, and a read of a restored entry checks its header identity (allocation, session, version, key) and its
 //!   chunk checksums before any byte is exposed, so a landing that changed the bytes misses; one that passes both
-//!   carries that entry's own identity and checksummed bytes.
+//!   carries that entry's own identity and checksummed bytes. A suffix block of an earlier incarnation that lands
+//!   behind the warm load that took its unit for the tail stands at or above the end that load's tenure certifies.
+//!   Once that tenure has recorded its own suffix behind it, no later warm load reads the block (CLOSED-TAIL in
+//!   `storage::recovery::delta_replay`). Until then that tenure publishes no fill and acknowledges no removal of a
+//!   resident entry, so a later load that reads the block, as a block of the record's last suffix, applies it over
+//!   no such change. The tenure can acknowledge an INVALIDATE of a key it does not hold, which consults no suffix;
+//!   a later load that reads the block omits each `(key, version)` that INVALIDATE covers, from the coverage it
+//!   fenced (RETAINED-OR-REFUSED in `storage::volume::warm`).
 //! - HOST-LOSS-KEEPS-VOLUME: a step-2 refusal other than a retained refusal, and the `Local::Unenrolled` or
 //!   `Local::Altered` refusal of the volume record reread at step 5 or 8, leave `flip` `None`, so a retained volume
 //!   stays active through host-local faults.
@@ -185,7 +192,6 @@ use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Holding, NotSole, Pair, Registrant, Report};
 use crate::failover::identity::Exhid;
 use crate::failover::poll::{Contradiction, Holder, contradiction, own_ended};
-use crate::failover::reconcile::foreign;
 use crate::failover::record::{LocalRecord, RecordError};
 use crate::failover::records::{
     ATTEMPTS_MAX, Layout, NamedCheckpoint, PastLimit, Reach, ShardRecord, VolumeRecord,
@@ -875,7 +881,7 @@ impl Restart<'_> {
         let volume = client
             .read::<VolumeRecord>(Key::Volume(self.holder.volume))
             .map_err(|error| Check::Lineage(Lineage::Reread(error)))?;
-        if foreign(volume.value(), self.shard) {
+        if volume.value().shard != Some(self.shard) {
             let named = Check::Volume(Trigger::VolumeState);
             return Err(Check::Lineage(Lineage::Confirm(Box::new(named))));
         }
@@ -944,6 +950,7 @@ impl Restart<'_> {
         ) {
             None => {}
             Some(Contradiction::Retire(trigger)) => return Err(Check::Volume(trigger)),
+            Some(Contradiction::Unnamed) => return Err(Check::Deposed),
             Some(Contradiction::Ended) => return Err(Check::Local(Local::Ended)),
         }
         // Suffixes with no checkpoint form a history the warm read replays only over a checkpoint.

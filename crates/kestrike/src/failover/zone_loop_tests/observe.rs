@@ -133,7 +133,6 @@ pub(crate) struct Fixture {
     /// the host's reports hold no wait entry for the shard.
     pub(crate) stopped: std::collections::BTreeSet<(u64, u32)>,
     pub(crate) refusing: std::collections::BTreeSet<(u64, u32)>,
-    pub(crate) unhealthy: std::collections::BTreeSet<u64>,
     pub(crate) owners_serve: bool,
     writers: BTreeMap<u64, Writer>,
     elapsed: u64,
@@ -154,8 +153,10 @@ impl Fixture {
                 spare: None,
                 ..record()
             };
-            provisioner.create_shard(created).unwrap();
-            reconciler.provision(volume(shard), layout()).unwrap();
+            provisioner.create_shard_witnessed(created).unwrap();
+            reconciler
+                .provision(id(shard), volume(shard), layout())
+                .unwrap();
             let attached = reconciler.record_attach(volume(shard), created.owner, ERA);
             attached.unwrap();
             let read = owner
@@ -202,7 +203,6 @@ impl Fixture {
             waiting: true,
             stopped: std::collections::BTreeSet::new(),
             refusing: std::collections::BTreeSet::new(),
-            unhealthy: std::collections::BTreeSet::new(),
             owners_serve: false,
             writers,
             elapsed: 0,
@@ -367,7 +367,7 @@ impl Fixture {
     pub(crate) fn spare(&mut self) -> VolumeId {
         let spare = VolumeId::new("vol-0f").unwrap();
         let mut reconciler = reconciler(&self.store);
-        reconciler.provision_for(id(2), spare, layout()).unwrap();
+        reconciler.provision(id(2), spare, layout()).unwrap();
         let attached = reconciler.record_attach(spare, host(1), ERA).unwrap();
         let held = owner(&self.store).read::<ShardRecord>(Key::Shard(id(2)));
         let target = Target::of(held.unwrap().value());
@@ -877,10 +877,10 @@ fn a_report_entry_counts_for_a_shard_only_at_the_shard_records_tenure() {
     };
     let open = Client::open(AsProvisioner(fixture.store.clone()), MemLog::default());
     Reconciler::new(open.unwrap())
-        .create_shard(unbumped)
+        .create_shard_witnessed(unbumped)
         .unwrap();
     reconciler(&fixture.store)
-        .provision(volume(4), layout())
+        .provision(id(4), volume(4), layout())
         .unwrap();
     fixture.shards = 4;
     let generation = record().generation.get();
@@ -1566,7 +1566,7 @@ fn an_absent_active_volume_record_fails_its_shard() {
         ..record()
     };
     Reconciler::new(open.unwrap())
-        .create_shard(created)
+        .create_shard_witnessed(created)
         .unwrap();
     fixture.shards = 3;
     let observation = fixture.observe(START);

@@ -702,3 +702,24 @@ fn a_request_key_change_alone_breaks_the_repeat_and_keeps_the_host_s_report_stat
     assert!(!reported.repeats(&held));
     assert_eq!(reported.rekeyed(&held), [host(1)]);
 }
+
+#[test]
+fn a_reread_directory_repeats_the_held_one_or_succeeds_it_or_is_refused() {
+    let base = listing(3, 2);
+    let held = build(base.clone()).unwrap();
+    assert_eq!(held.follows(&held), Ok(Follows::Repeats));
+    assert_eq!(
+        successor(&base, |_| {}).follows(&held),
+        Ok(Follows::Succeeds)
+    );
+    let held_at_version = |change: fn(&mut Listing)| {
+        let mut listing = base.clone();
+        change(&mut listing);
+        build(listing).unwrap().follows(&held)
+    };
+    let refused = Err(SuccessionRefusal::Version);
+    assert_eq!(held_at_version(|l| l.zone_hold = true), refused);
+    assert_eq!(held_at_version(|l| l.shards.truncate(1)), refused);
+    let departed = successor(&base, |l| l.hosts.truncate(2)).follows(&held);
+    assert_eq!(departed, Err(SuccessionRefusal::Departed(host(3))));
+}

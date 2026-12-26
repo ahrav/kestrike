@@ -222,7 +222,7 @@ pub(super) fn provisioning(volume: VolumeId, layout: Layout) -> VolumeRecord {
         fence: 0,
         pairs: Vec::new(),
         events: Vec::new(),
-        shard: None,
+        shard: Some(sid()),
     }
 }
 
@@ -422,11 +422,11 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String, String, Str
                     match op.as_str() {
                         "attach" if driver == Driver::EndsAtBegin => "recorded".into(),
                         "createShard" => {
-                            outcome(reconciler.create_shard(creation(arg)), "ok", |read| {
+                            outcome(reconciler.create_shard_witnessed(creation(arg)), "ok", |read| {
                                 *read.value() == creation(arg)
                             })
                         }
-                        "provision" => outcome(reconciler.provision(volume, asked), "ok", |read| {
+                        "provision" => outcome(reconciler.provision(sid(), volume, asked), "ok", |read| {
                             *read.value() == provisioning(volume, layout())
                         }),
                         "attach" => outcome(

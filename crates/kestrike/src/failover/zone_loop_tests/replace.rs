@@ -400,7 +400,7 @@ fn own_spare_on(cell: &Cell, host: Host) -> VolumeId {
     let spare = VolumeId::new("vol-0f").unwrap();
     let mut reconciler = Reconciler::new(reconciler_client(cell.store()));
     let layout = crate::failover::sim::layout();
-    reconciler.provision_for(shard(1), spare, layout).unwrap();
+    reconciler.provision(shard(1), spare, layout).unwrap();
     let attached = reconciler.record_attach(spare, host, crate::failover::records::ERA);
     let target = crate::failover::retire::Target::of(&cell.shard(1));
     reconciler
@@ -600,7 +600,7 @@ fn a_created_replacement_s_step_pairs_no_later_listing_s_health_with_its_survey_
         let staged = |status: VolumeStatus| {
             let (mut cell, lost) = lost_zone();
             let replacement = reach(&mut cell);
-            let held = cell.bounds.config().replacement;
+            let held = crate::failover::sim::layout();
             relist(&mut cell, replacement, status, Some(held));
             let survey = cell.survey();
             (cell, lost, replacement, survey)
@@ -637,7 +637,7 @@ fn a_created_replacement_s_step_pairs_no_later_listing_s_health_with_its_survey_
         assert_eq!(stands(&twin, replacement), before, "{stage}");
 
         let (mut cell, lost, replacement, survey) = staged(VolumeStatus::Warning);
-        let held = cell.bounds.config().replacement;
+        let held = crate::failover::sim::layout();
         let warning = (VolumeStatus::Warning, UNITS, Some(held));
         assert_eq!(
             listed(survey.observation(), replacement),
@@ -1195,6 +1195,7 @@ pub(super) fn open_at(
         held: false,
         released,
         fence: None,
+        judged: None,
     };
     reconciler_client(cell.store())
         .create(Key::Replacement(lost.shard), open.clone())
@@ -1211,7 +1212,7 @@ fn alarms(cell: &mut Cell, alarm: Verdict) -> bool {
 #[test]
 fn an_open_receipt_of_a_layout_the_created_rule_refuses_alarms_ahead_of_the_budget() {
     let (mut cell, lost) = lost_zone();
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let (slots, entries) = (u64::from(held.slots), u64::from(held.entries));
     let units = crate::failover::records::prefix_floor(slots, entries).unwrap();
     let refused = open_with(&mut cell, &lost, Layout { units, ..held }, false);
@@ -1231,7 +1232,7 @@ fn an_open_receipt_of_a_layout_the_created_rule_refuses_alarms_ahead_of_the_budg
 #[test]
 fn a_layout_the_provider_refuses_keeps_the_loop_s_receipt_open() {
     let (mut cell, lost) = lost_zone();
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let open = open_with(&mut cell, &lost, held, false);
     cell.fixture.world.provider.volume_units = Some(held.units + 1);
     let clause = crate::failover::records::LayoutRefusal::TooWide {
@@ -1292,7 +1293,7 @@ fn the_loop_settles_an_issued_receipt_of_a_refused_layout_by_its_read_and_keeps_
  {
     let (mut cell, lost) = lost_zone();
     cell.fixture.waiting = true;
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let wide = Layout {
         units: held.units + 1,
         ..held
@@ -1361,7 +1362,7 @@ fn the_loop_settles_an_issued_receipt_of_a_refused_layout_by_its_read_and_keeps_
 fn an_ambiguous_settling_read_alarms_at_each_read_and_keeps_the_receipt_issued() {
     use crate::failover::report::status::{STEP_ERRORS, StepError};
     let (mut cell, lost) = lost_zone();
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let issued = issued_with(&mut cell, &lost, held);
     let provider = &mut cell.fixture.world.provider;
     provider.volume_units = Some(held.units + 1);
@@ -1398,7 +1399,7 @@ fn an_ambiguous_settling_read_alarms_at_each_read_and_keeps_the_receipt_issued()
 #[test]
 fn two_empty_settling_reads_a_settle_time_apart_open_the_next_attempt_which_the_provider_refuses() {
     let (mut cell, lost) = lost_zone();
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let issued = issued_with(&mut cell, &lost, held);
     cell.fixture.world.provider.volume_units = Some(held.units + 1);
     let reopened = Receipt {
@@ -1448,7 +1449,7 @@ fn two_empty_settling_reads_a_settle_time_apart_open_the_next_attempt_which_the_
 #[test]
 fn a_volume_that_lists_after_an_empty_settling_read_is_recorded_at_the_issued_attempt() {
     let (mut cell, lost) = lost_zone();
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let wide = Layout {
         units: held.units + 1,
         ..held
@@ -1486,7 +1487,7 @@ fn a_volume_that_lists_after_an_empty_settling_read_is_recorded_at_the_issued_at
 #[test]
 fn an_unconfirmed_answer_of_the_provider_itself_alarms_at_each_read() {
     let (mut cell, lost) = lost_zone();
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let issued = issued_with(&mut cell, &lost, held);
     let provider = &mut cell.fixture.world.provider;
     provider.volume_units = Some(held.units + 1);
@@ -1510,7 +1511,7 @@ fn an_unconfirmed_answer_of_the_provider_itself_alarms_at_each_read() {
 #[test]
 fn the_confirming_read_waits_a_settle_time_from_the_survey_after_the_first_empty_read() {
     let (mut cell, lost) = lost_zone();
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     issued_with(&mut cell, &lost, held);
     cell.fixture.world.provider.volume_units = Some(held.units + 1);
     let mut reads = Vec::new();
@@ -1535,7 +1536,7 @@ fn the_confirming_read_waits_a_settle_time_from_the_survey_after_the_first_empty
 #[test]
 fn the_confirming_read_is_timed_by_surveys_and_not_by_actuations() {
     let (mut cell, lost) = lost_zone();
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let issued = issued_with(&mut cell, &lost, held);
     cell.fixture.world.provider.volume_units = Some(held.units + 1);
     let waits = (Verdict::Wait(Reason::Settling), Ok(None));
@@ -1585,7 +1586,7 @@ pub(super) fn next_settling_read(
 #[test]
 fn an_empty_read_of_one_attempt_confirms_no_read_of_the_next_attempt() {
     let (mut cell, lost) = lost_zone();
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let issued = issued_with(&mut cell, &lost, held);
     cell.fixture.world.provider.volume_units = Some(held.units + 1);
     let waits = (Verdict::Wait(Reason::Settling), Ok(None));
@@ -1618,7 +1619,7 @@ fn an_empty_read_of_one_attempt_confirms_no_read_of_the_next_attempt() {
 #[test]
 fn a_restarted_loop_confirms_an_empty_read_by_two_reads_of_its_own() {
     let (mut cell, lost) = lost_zone();
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let issued = issued_with(&mut cell, &lost, held);
     cell.fixture.world.provider.volume_units = Some(held.units + 1);
     let waits = (Verdict::Wait(Reason::Settling), Ok(None));
@@ -1641,7 +1642,7 @@ fn a_restarted_loop_confirms_an_empty_read_by_two_reads_of_its_own() {
 #[test]
 fn a_loop_rebuilt_after_each_empty_read_keeps_the_receipt_issued_and_counts_it_in_each_status() {
     let (mut cell, lost) = lost_zone();
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let issued = issued_with(&mut cell, &lost, held);
     cell.fixture.world.provider.volume_units = Some(held.units + 1);
     let waits = (Verdict::Wait(Reason::Settling), Ok(None));
@@ -1661,7 +1662,7 @@ fn a_loop_rebuilt_inside_each_settle_time_fires_replacement_issued_and_one_run_k
     let window = window_of("replacement-issued");
     let history = |rebuilt: bool| {
         let (mut cell, lost) = lost_zone();
-        let held = cell.bounds.config().replacement;
+        let held = crate::failover::sim::layout();
         let issued = issued_with(&mut cell, &lost, held);
         cell.fixture.world.provider.volume_units = Some(held.units + 1);
         let config = cell.bounds.config();
@@ -1734,7 +1735,7 @@ fn a_loop_rebuilt_inside_each_settle_time_fires_replacement_issued_and_one_run_k
 fn a_raise_whose_write_fails_counts_once_for_the_next_attempt_s_backoff() {
     let tick_us = 10 * S;
     let (mut cell, lost) = lost_zone();
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let issued = issued_with(&mut cell, &lost, held);
     cell.fixture.world.provider.volume_units = Some(held.units + 1);
     let waits = (Verdict::Wait(Reason::Settling), Ok(None));
@@ -1789,7 +1790,7 @@ fn a_refused_layout_stops_a_recorded_and_an_attached_replacement_ahead_of_the_re
             true => attached(&mut cell),
             false => recorded(&mut cell),
         };
-        let held = cell.bounds.config().replacement;
+        let held = crate::failover::sim::layout();
         (cell.fixture.world).shape(replacement, held.units + 1, Some(held));
         let clause = crate::failover::records::LayoutRefusal::TooWide {
             units: held.units,
@@ -1827,7 +1828,7 @@ fn a_refused_layout_stops_a_recorded_and_an_attached_replacement_ahead_of_the_re
 fn a_refused_layout_alarms_while_the_replacement_s_attachment_listing_fails() {
     let (mut cell, lost) = lost_zone();
     let replacement = named(&mut cell);
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     (cell.fixture.world).shape(replacement, held.units + 1, Some(held));
     cell.fixture.world.faults.attachments = true;
     let clause = crate::failover::records::LayoutRefusal::TooWide {
@@ -1851,7 +1852,7 @@ fn a_refused_layout_alarms_while_the_replacement_s_attachment_listing_fails() {
 fn a_named_spare_of_a_refused_layout_is_not_flipped_and_is_retired_on_a_foreign_attachment() {
     let (mut cell, lost) = lost_zone();
     let replacement = named(&mut cell);
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     (cell.fixture.world).shape(replacement, held.units + 1, Some(held));
     let clause = crate::failover::records::LayoutRefusal::TooWide {
         units: held.units,
@@ -1886,7 +1887,7 @@ fn a_named_spare_of_a_refused_layout_is_not_flipped_and_is_retired_on_a_foreign_
 fn a_replacement_listed_with_enough_capacity_is_attached_and_flipped_under_a_changed_spec() {
     let (mut cell, lost) = lost_zone();
     let replacement = created(&mut cell);
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let provider = &mut cell.fixture.world.provider;
     provider.volume_units = Some(held.units + 1);
     assert!(provider.admits(&held).is_err(), "the present spec refuses");
@@ -1926,7 +1927,7 @@ fn a_replacement_listed_with_enough_capacity_is_attached_and_flipped_under_a_cha
 #[test]
 fn a_replacement_listed_too_small_or_under_another_layout_tag_is_refused_with_its_alarm() {
     use crate::failover::records::LayoutRefusal;
-    let held = Cell::new(4, 2).bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let other = Layout {
         entries: held.entries + 1,
         ..held
@@ -1982,7 +1983,7 @@ fn a_created_receipt_its_listing_refuses_leaves_the_zone_s_one_unit_to_the_next_
     cell.run_until(80, Cell::designated);
     assert_eq!(cell.bounds.config().replacements_inflight_max, 1);
     let before = [cell.shard(1), cell.shard(2)];
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     open_with(&mut cell, &before[0], held, true);
     cell.fixture.world.volume(before[0].active, error());
     let stopped = created(&mut cell);
@@ -2042,7 +2043,7 @@ fn a_refused_listing_raises_its_alarm_on_a_tick_whose_budgets_are_spent() {
     cell.run_until(400, Cell::designated);
     assert!(cell.designated());
     let before = [cell.shard(1), cell.shard(2)];
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     open_with(&mut cell, &before[1], held, true);
     cell.fixture.world.volume(before[1].active, error());
     let made = |cell: &Cell| receipt(cell, 2).and_then(|held| held.phase.volume());
@@ -2083,7 +2084,7 @@ fn a_refused_listing_raises_its_alarm_on_a_tick_whose_budgets_are_spent() {
 fn a_refused_listing_alarms_on_each_tick_its_replacement_reads_no_status_value() {
     let (mut cell, lost) = lost_zone();
     let replacement = created(&mut cell);
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let unvalued = condition(ListedVolumeState::Available, VolumeStatus::InsufficientData);
     cell.fixture.world.volume(replacement, unvalued);
     for _ in 0..3 {
@@ -2123,7 +2124,7 @@ fn two_issued_receipts_of_a_refused_layout_each_settle_beside_the_other_s_unreco
     let mut cell = Cell::new(4, 2);
     cell.run_until(80, Cell::designated);
     let before = [cell.shard(1), cell.shard(2)];
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let wide = Layout {
         units: held.units + 1,
         ..held
@@ -2186,7 +2187,7 @@ fn two_issued_receipts_of_a_refused_layout_each_settle_beside_the_other_s_unreco
 #[test]
 fn a_step_admitted_for_its_settling_read_sends_no_create_without_the_loss() {
     let (mut cell, lost) = lost_zone();
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let issued = issued_with(&mut cell, &lost, held);
     cell.fixture.world.volume(lost.active, in_use());
     let mut waited = 0;
@@ -2212,7 +2213,7 @@ fn a_step_admitted_for_its_settling_read_sends_no_create_without_the_loss() {
 #[test]
 fn a_settling_read_over_a_recovered_volume_latches_no_hold_beside_an_impaired_peer() {
     let (mut cell, lost) = lost_zone();
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let wide = Layout {
         units: held.units + 1,
         ..held
@@ -2271,7 +2272,7 @@ fn a_settling_read_over_a_recovered_volume_latches_no_hold_beside_an_impaired_pe
 #[test]
 fn an_admitted_step_leaves_the_provider_s_refusal_to_the_create_step() {
     let (mut cell, lost) = lost_zone();
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let issued = issued_with(&mut cell, &lost, held);
     let needed = crate::failover::zone_loop::evidence::loss_run(cell.bounds.config().loss_ticks);
     let mut admitted = false;
@@ -2310,7 +2311,7 @@ fn an_issued_token_behind_two_ambiguous_ones_takes_its_turn_at_two_calls_a_tick(
     cell.run_until(400, Cell::designated);
     assert!(cell.designated());
     let before = [cell.shard(1), cell.shard(2), cell.shard(3)];
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let wide = Layout {
         units: held.units + 1,
         ..held
@@ -2378,7 +2379,7 @@ fn between_two_issued_tokens(unanswered: bool) -> ([usize; 3], usize) {
     cell.run_until(400, Cell::designated);
     assert!(cell.designated());
     let before = [cell.shard(1), cell.shard(2), cell.shard(3)];
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     open_with(&mut cell, &before[1], held, true);
     cell.fixture.world.volume(before[1].active, error());
     let recorded = |outcome: &Outcome| outcome.replaced == Some(Replaced::Recorded);
@@ -2453,7 +2454,7 @@ fn a_step_that_fails_ahead_of_the_provider_leaves_its_call_to_a_later_token() {
     cell.run_until(400, Cell::designated);
     assert!(cell.designated());
     let before = [cell.shard(1), cell.shard(2)];
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let wide = Layout {
         units: held.units + 1,
         ..held
@@ -2499,7 +2500,7 @@ fn a_failing_rejection_yields_its_write_while_its_listing_verdict_alternates() {
     cell.run_until(400, Cell::designated);
     assert!(cell.designated());
     let before = [cell.shard(1), cell.shard(2)];
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     open_with(&mut cell, &before[0], held, true);
     cell.fixture.world.volume(before[0].active, error());
     let replacement = attached(&mut cell);
@@ -2551,7 +2552,7 @@ fn a_refused_replacement_with_an_attach_event_names_no_host_and_designates_nothi
     assert!(cell.zone.designates(&survey));
     cell.actuate(&survey);
     cell.after_actuate();
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     (cell.fixture.world).shape(replacement, held.units + 1, Some(held));
     let clause = crate::failover::records::LayoutRefusal::TooWide {
         units: held.units,
@@ -2579,7 +2580,7 @@ fn a_receipt_behind_one_the_provider_refuses_gets_its_create() {
     cell.run_until(80, Cell::designated);
     assert_eq!(cell.bounds.config().replacements_inflight_max, 1);
     let before = [cell.shard(1), cell.shard(2)];
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let wide = Layout {
         units: held.units + 1,
         ..held
@@ -2625,7 +2626,7 @@ fn the_first_survey_over_a_receipt_the_loop_opened_under_a_refused_layout_gives_
     cell.run_until(80, Cell::designated);
     assert_eq!(cell.bounds.config().replacements_inflight_max, 1);
     let before = [cell.shard(1), cell.shard(2)];
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let narrow = Layout {
         units: held.units - 1,
         ..held
@@ -2716,7 +2717,7 @@ fn a_refused_layout_raises_its_alarm_on_a_tick_whose_budgets_are_spent() {
     cell.run_until(400, Cell::designated);
     assert!(cell.designated());
     let before = [cell.shard(1), cell.shard(2)];
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let (slots, entries) = (u64::from(held.slots), u64::from(held.entries));
     let units = crate::failover::records::prefix_floor(slots, entries).unwrap();
     let refused = open_with(&mut cell, &before[1], Layout { units, ..held }, true);
@@ -2765,7 +2766,7 @@ fn an_attempt_past_the_limit_raises_its_alarm_on_a_tick_whose_budgets_are_spent(
     cell.run_until(400, Cell::designated);
     assert!(cell.designated());
     let before = [cell.shard(1), cell.shard(2)];
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let limit = cell.bounds.config().create_attempts_max;
     let past = open_at(&mut cell, &before[1], (held, limit + 1), true);
     open_with(&mut cell, &before[0], held, true);
@@ -2803,7 +2804,7 @@ fn a_step_that_only_raises_an_alarm_is_no_tried_step() {
     cell.run_until(400, Cell::designated);
     assert!(cell.designated());
     let before = [cell.shard(1), cell.shard(2)];
-    let held = cell.bounds.config().replacement;
+    let held = crate::failover::sim::layout();
     let wide = Layout {
         units: held.units + 1,
         ..held
@@ -3323,12 +3324,13 @@ fn a_receipt_past_the_next_generation_takes_no_effect() {
             generation: crate::net::ownership::ShardGeneration::new(lost.generation.get() + 2)
                 .unwrap(),
         },
-        layout: cell.bounds.config().replacement,
+        layout: crate::failover::sim::layout(),
         attempt: 1,
         phase: Phase::Issued,
         held: false,
         released: false,
         fence: None,
+        judged: None,
     };
     let mut client = reconciler_client(cell.store());
     client
@@ -3366,12 +3368,13 @@ fn a_superseded_issued_receipt_alarms_on_the_next_loss() {
             shard: shard(1),
             generation: lost.generation,
         },
-        layout: cell.bounds.config().replacement,
+        layout: crate::failover::sim::layout(),
         attempt: 1,
         phase: Phase::Issued,
         held: false,
         released: false,
         fence: None,
+        judged: None,
     };
     let mut client = reconciler_client(cell.store());
     client
@@ -3907,7 +3910,7 @@ fn one_slot_under(superseded: bool, mut config: ZoneConfig) -> OneSlot {
     let before = [cell.shard(1), cell.shard(3)];
     let owner = before[0].owner;
     assert_eq!(before[1].owner, owner);
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     for lost in &before {
         open_with(&mut cell, lost, layout, true);
         cell.fixture.world.volume(lost.active, error());
@@ -4990,6 +4993,42 @@ fn a_debt_ends_on_the_second_report_of_one_boot_that_lists_its_volume_under_a_kn
     }
 }
 
+/// The final entry of a hold on a collided or metadata-failed load lists its volume as every entry of that volume
+/// does: beside a known attachment gauge, the second report of one boot that holds such an entry of the debt's
+/// volume ends the debt, and the first leaves it.
+#[test]
+fn a_debt_ends_on_the_second_report_of_one_boot_that_holds_a_held_load_s_entry_with_no_refusal() {
+    use crate::failover::report::Metadata;
+    use crate::failover::report::tests::held_unrefused;
+    for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+        let OneSlot {
+            mut cell,
+            owner,
+            first,
+            ..
+        } = one_slot_recorded();
+        requested(&mut cell);
+        let generation = cell.shard(1).generation.get();
+        let held = held_unrefused(&entry(first.as_str(), 1, generation, 1), ending);
+        let listing = |cell: &mut Cell| {
+            cell.survey_of(|at| match crate::failover::sim::host(at) == owner {
+                true => vec![held],
+                false => Vec::new(),
+            })
+        };
+        assert_eq!(
+            replace_hosts(&listing(&mut cell)),
+            [(1, Some(owner)), (3, None)],
+            "{ending:?}: the first report"
+        );
+        assert_eq!(
+            replace_hosts(&listing(&mut cell)),
+            [(1, Some(owner)), (3, Some(owner))],
+            "{ending:?}: the boot's second report"
+        );
+    }
+}
+
 #[test]
 fn a_named_spare_its_host_reports_owes_no_slot_on_the_surveys_behind_the_count() {
     use crate::failover::report::RecordedRole;
@@ -5335,7 +5374,7 @@ fn tagged_volume(cell: &mut Cell, name: &str, attached: Option<Host>) -> VolumeI
     let layout = crate::failover::sim::layout();
     if let Some(host) = attached {
         let mut reconciler = peer(cell);
-        reconciler.provision_for(shard(1), volume, layout).unwrap();
+        reconciler.provision(shard(1), volume, layout).unwrap();
         let era = crate::failover::records::ERA;
         reconciler.record_attach(volume, host, era).unwrap();
     }
@@ -5725,7 +5764,7 @@ fn a_replacement_whose_row_states_its_layout_on_a_later_listing_is_read_on_that_
     } = one_slot_recorded();
     let active = cell.shard(1).active;
     let unrecorded = tagged_volume(&mut cell, "vol-0e", None);
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     cell.fixture.world.shape(first, UNITS, None);
     list_shard_1(&mut cell, false);
     cell.restart();
@@ -6161,7 +6200,7 @@ fn a_debt_the_restart_read_starts_behind_a_listed_shard_s_read_charges_that_surv
     let mut issued: Receipt = stored(cell.store(), receipt);
     issued.phase = Phase::Issued;
     super::loss::overwrite(cell.store(), receipt, issued.encoded(&receipt).unwrap());
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     cell.fixture.world.shape(first, UNITS, None);
     cell.restart();
     cell.fixture.headroom.attachments = gauge(62);
@@ -6360,7 +6399,7 @@ fn a_replacement_on_its_shard_s_census_host_needs_a_slot_beside_that_reservation
         .filter(|&number| census.slot(shard(number)).map(|slot| slot.host) == Some(standby))
         .collect();
     assert_eq!(named, [1, 3], "the census names the standby for two shards");
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     open_with(&mut cell, &lost, layout, true);
     cell.fixture.world.volume(lost.active, error());
     cell.drain(lost.owner);
@@ -7202,6 +7241,7 @@ fn a_displaced_volume_is_retired_after_the_directory_omits_its_shard() {
 
 #[test]
 fn a_displaced_volume_s_retirement_stands_as_a_debt_while_its_shard_s_record_is_wide() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     for listed in [true, false] {
         let (mut cell, lost) = lost_zone();
         let first = lost.active;
@@ -8039,7 +8079,7 @@ fn the_loop_flips_only_to_the_spare_it_verified() {
         let other = VolumeId::new("vol-0f").unwrap();
         let mut second = peer(&cell);
         second
-            .provision(other, cell.bounds.config().replacement)
+            .provision(shard(1), other, crate::failover::sim::layout())
             .unwrap();
         second.record_attach(other, host, era).unwrap();
         let mut client = reconciler_client(cell.store());
@@ -8450,6 +8490,109 @@ fn without_the_request_the_impairment_latches_the_created_receipt_until_the_rele
     cell.clean();
 }
 
+#[test]
+fn a_lost_volume_s_replacement_takes_the_layout_its_shard_states_in_a_directory_of_two_layouts() {
+    let (mut cell, lost) = lost_zone();
+    let stated = record_of(&cell, lost.active).layout;
+    let listing = cell.fixture.listing.as_mut().unwrap();
+    listing.version += 1;
+    listing.shards[1].layout.units = 2 * stated.units;
+    assert_eq!(listing.shards[0].layout, stated);
+    cell.run_until(FLIP_TICKS, |cell| flipped(cell, &lost));
+    assert!(flipped(&cell, &lost));
+    let replaced = record_of(&cell, cell.shard(1).active).layout;
+    assert_eq!(replaced, stated);
+}
+
+fn stop_between_the_create_s_writes(cell: &mut Cell) -> VolumeId {
+    let key = Key::Replacement(shard(1));
+    let mut armed = false;
+    for _ in 0..FLIP_TICKS {
+        let open = receipt(cell, 1).is_some_and(|held| held.phase == Phase::Open);
+        if open && !armed {
+            fail_next_write_to(cell, key, Some(key));
+            armed = true;
+        }
+        cell.tick();
+        if receipt(cell, 1).is_some_and(|held| held.phase != Phase::Open) {
+            break;
+        }
+    }
+    let held = receipt(cell, 1).unwrap();
+    assert_eq!((held.phase, held.held), (Phase::Issued, false));
+    let made = made(cell);
+    assert_eq!(made.len(), 1);
+    let record = record_of(cell, made[0].1);
+    assert_eq!(
+        (record.shard, record.state),
+        (Some(shard(1)), VolumeState::Provisioning)
+    );
+    let row = condition(ListedVolumeState::Creating, VolumeStatus::Ok);
+    cell.fixture.world.volume(made[0].1, row);
+    made[0].1
+}
+
+#[test]
+fn a_create_stopped_between_its_volume_record_and_its_receipt_settles_on_the_retry_of_its_token() {
+    for restart in [false, true] {
+        let (mut cell, lost) = lost_zone();
+        let made = stop_between_the_create_s_writes(&mut cell);
+        if restart {
+            cell.restart();
+        }
+        let mut slow = 6;
+        for tick in 0..FLIP_TICKS {
+            cell.tick();
+            let held = receipt(&cell, 1);
+            assert!(
+                held.as_ref().is_none_or(|held| !held.held),
+                "restart {restart}, tick {tick}: {held:?}"
+            );
+            let created = held.is_some_and(|held| held.phase == Phase::Created(made));
+            slow -= usize::from(created && slow > 0);
+            if slow == 0 {
+                let row = condition(ListedVolumeState::Available, VolumeStatus::Ok);
+                cell.fixture.world.volume(made, row);
+            }
+            if flipped(&cell, &lost) {
+                break;
+            }
+        }
+        assert_eq!(cell.shard(1).active, made, "restart {restart}");
+        for _ in 0..4 {
+            cell.tick();
+        }
+        replaced_once(&cell, &lost, false).unwrap();
+    }
+}
+
+#[test]
+fn a_create_stopped_between_its_two_writes_still_holds_beside_another_shard_s_impaired_volume() {
+    let (mut cell, lost) = lost_zone();
+    let made = stop_between_the_create_s_writes(&mut cell);
+    let impaired = condition(ListedVolumeState::InUse, VolumeStatus::Impaired);
+    cell.fixture.world.volume(lost.other.active, impaired);
+    let calls = calls(&cell);
+    let (_, outcomes) = cell.tick();
+    assert_eq!(
+        replaced(&outcomes),
+        [Replaced::Latched],
+        "the step latches the hold"
+    );
+    for tick in 0..20 {
+        let held = receipt(&cell, 1).unwrap();
+        assert_eq!(
+            (held.phase, held.held),
+            (Phase::Issued, true),
+            "tick {tick}"
+        );
+        cell.tick();
+    }
+    assert!(!flipped(&cell, &lost));
+    assert_eq!(self::calls(&cell), calls, "the held create sends no token");
+    assert_eq!(record_of(&cell, made).state, VolumeState::Provisioning);
+}
+
 #[path = "replace_attach_host.rs"]
 mod attach_host;
 #[path = "replace_barrier.rs"]
@@ -8458,3 +8601,30 @@ mod barrier;
 pub(super) mod fence;
 #[path = "replace_stage.rs"]
 mod stage;
+
+/// The directory states for shard 1 a layout that passes `Layout::check_floor` and fails `Layout::check_created`.
+/// The zone starts and names a standby for each shard. Shard 1's active volume then reads lost: each tick's replace
+/// step raises `Reason::Step` with `ReconcileError::Layout`, and the shard keeps its volume with no receipt.
+#[test]
+fn a_shard_whose_stated_layout_passes_the_floor_alone_serves_and_its_lost_volume_alarms_layout() {
+    let mut cell = Cell::new(4, 2);
+    let held = crate::failover::sim::layout();
+    let (slots, entries) = (u64::from(held.slots), u64::from(held.entries));
+    let units = crate::failover::records::prefix_floor(slots, entries).unwrap();
+    let stated = Layout { units, ..held };
+    assert_eq!(stated.check_floor(), Ok(()));
+    let clause = stated.check_created().unwrap_err();
+    cell.fixture.listing.as_mut().unwrap().shards[0].layout = stated;
+    cell.run_until(80, Cell::designated);
+    assert!(cell.designated());
+    let lost = cell.shard(1);
+    cell.fixture.world.volume(volume(1), error());
+    let alarm = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
+    assert!(alarms(&mut cell, alarm));
+    for _ in 0..3 {
+        let (_, outcomes) = cell.tick();
+        assert_eq!(replace_verdict(&outcomes), Some(alarm));
+    }
+    assert!(!flipped(&cell, &lost));
+    assert_eq!(receipt(&cell, 1), None);
+}

@@ -44,12 +44,13 @@ use std::sync::OnceLock;
 use crate::sim::choice::{ChoiceError, Chooser};
 use crate::sim::fuzz::{Class, MAX_INPUT, Target};
 use crate::sim::manifest::Manifest;
-use crate::sim::trace::{Closed, Infrastructure, Outcome, Terminal, load};
+use crate::sim::trace::{Closed, Infrastructure, Loaded, Outcome, Terminal, load};
 use crate::sim::turn::End;
 
 use super::super::put_tests::spare_nonce;
 use super::branch::{hex, terminal_text};
-use super::bundle::{admit, breach, run_into};
+use super::bundle::{admit, breach, observed, run_into};
+use super::replay::FailureIdentity;
 use super::{setup_draws, sites};
 
 /// The input format this target reads.
@@ -193,10 +194,14 @@ fn class_of(
     };
     match (refused, closed.terminal) {
         (Some((_, ChoiceError::Short)), _) => cut_short(name, closed),
-        (Some((defect, _)), _) => Class::Failure {
-            claim: format!("{name}: the chooser refused a decision: {defect:?}"),
-            bundle: closed.sink,
-        },
+        (Some((defect, _)), _) => {
+            let loaded = load(&closed.sink, u64::MAX);
+            let identity = loaded.map(|loaded| identified(&loaded)).unwrap_or_default();
+            Class::Failure {
+                claim: format!("{name}: the chooser refused a decision: {defect:?}{identity}"),
+                bundle: closed.sink,
+            }
+        }
         (_, terminal) if terminal.counts() => credited(name, closed, finished),
         (
             _,
@@ -205,11 +210,35 @@ fn class_of(
                 ..
             }
             | Terminal::Infrastructure(Infrastructure::Defect),
-        ) => Class::Failure {
-            claim: claim(),
-            bundle: closed.sink,
-        },
+        ) => failed(name, closed),
         _ => Class::Unsuccessful(claim()),
+    }
+}
+
+fn identified(loaded: &Loaded) -> String {
+    let identity = loaded.events.iter().rev().find_map(FailureIdentity::of);
+    identity.map_or_else(String::new, |identity| {
+        format!(", identity {}", hex(identity.bytes()))
+    })
+}
+
+fn failed(name: &str, closed: Closed<Vec<u8>>) -> Class {
+    let claim = match load(&closed.sink, u64::MAX) {
+        Ok(loaded) => {
+            let stop = match closed.terminal {
+                Terminal::Complete { .. } => String::new(),
+                Terminal::Infrastructure(_) => {
+                    format!(", stop {}", observed(&loaded.events).stop_text())
+                }
+            };
+            let terminal = terminal_text(closed.terminal);
+            format!("{name}: {terminal}{stop}{}", identified(&loaded))
+        }
+        Err(error) => format!("{name}: the failed run's bundle did not load: {error:?}"),
+    };
+    Class::Failure {
+        claim,
+        bundle: closed.sink,
     }
 }
 
@@ -234,11 +263,8 @@ fn credited(name: &str, closed: Closed<Vec<u8>>, finished: Result<Vec<u8>, Choic
 }
 
 fn cut_short(name: &str, closed: Closed<Vec<u8>>) -> Class {
-    let breach = match load(&closed.sink, u64::MAX) {
-        Ok(loaded) => match loaded.violation {
-            Some(code) => breach(&code),
-            None => return Class::Incomplete,
-        },
+    let loaded = match load(&closed.sink, u64::MAX) {
+        Ok(loaded) => loaded,
         Err(error) => {
             return Class::Failure {
                 claim: format!("{name}: the cut run's bundle did not load: {error:?}"),
@@ -246,13 +272,17 @@ fn cut_short(name: &str, closed: Closed<Vec<u8>>) -> Class {
             };
         }
     };
-    let violating = breach.map_or("an unnamed record".to_owned(), |breach| {
+    let Some(code) = loaded.violation else {
+        return Class::Incomplete;
+    };
+    let violating = breach(&code).map_or("an unnamed record".to_owned(), |breach| {
         format!("{breach:?}")
     });
     Class::Failure {
         claim: format!(
-            "{name}: {} at the feed's end, violating {violating}",
-            terminal_text(closed.terminal)
+            "{name}: {} at the feed's end, violating {violating}{}",
+            terminal_text(closed.terminal),
+            identified(&loaded)
         ),
         bundle: closed.sink,
     }

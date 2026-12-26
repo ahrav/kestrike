@@ -55,6 +55,7 @@ use super::fencer::{Connect, Fencer, Release};
 use super::gate::HostGate;
 use super::inputs::{self, Inputs};
 use super::link::{Run, Status, StatusCell};
+use super::time_namespace;
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -64,6 +65,7 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::flip::{VolumeMismatch, volume_state};
+use crate::failover::fresh::resume::Hold;
 use crate::failover::fresh::{self, Refusals};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::poll::Holder;
@@ -74,7 +76,7 @@ use crate::failover::records::{
     Execution, Label, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
-    Barrier, Ended as Exited, Metadata, Phase, RecordedRole, Recovery as RecoveryPart,
+    Barrier, Ended as Exited, HeldShape, Metadata, Phase, RecordedRole, Recovery as RecoveryPart,
     RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, RecoveryRefusal, RecoveryStatus,
     RefusedLoad, StoreOutcomes, VolumeEntry, held_tenure,
 };
@@ -471,7 +473,7 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// [`Restart::run`]: crate::failover::restart::Restart::run
 /// [`Fresh::run`]: crate::failover::fresh::Fresh::run
 pub fn recover<'a, P, D, C, S, L, R, K>(
-    _gate: &HostGate,
+    (_gate, time): (&HostGate, &time_namespace::Source<'_>),
     (role, reached): (Role, Reached),
     (inputs, peers): (&Inputs, &[Peer]),
     sources: Sources<'_, S, L, R, K>,
@@ -488,6 +490,11 @@ where
     R: single_reach::HoldSource + single_reach::HoldRecords,
     K: ControlPlane,
 {
+    if let Err(refused) = time_namespace::check(time) {
+        let exit = Exit::Rerun(Rerun::TimeNamespace);
+        let cause = Cause::TimeNamespace(refused);
+        return Recovery::Ended(unsequenced(fencer, clock, exit, Some(cause)));
+    }
     let Sources {
         client,
         local,
@@ -549,39 +556,46 @@ where
                 })
         }),
         (Role::Restart, None) => contain(|| {
-            inputs::restart(inputs, peers)
-                .run(client, &*local, &mut fencer)
-                .map(|restarted| serving(inputs, serving_clock(), restarted))
-                .map_err(|refused| {
-                    let class = RecoveryRefusal::from(&refused);
-                    let cause = Cause::Restart(refused.check.clone());
-                    (restart_exit(&refused), Some((class, cause)))
-                })
+            let refused = match inputs::restart(inputs, peers).run(client, &*local, &mut fencer) {
+                Ok(restarted) => return Ok(serving(inputs, serving_clock(), restarted)),
+                Err(refused) => refused,
+            };
+            if refused.check == Check::Unheld && resumes() {
+                let fresh = inputs::fresh(inputs);
+                let (shard, volume) = (inputs.shard(), inputs.holder().volume);
+                match fresh.resume(client, plane, local, &mut fencer, refusals) {
+                    Ok(result) => {
+                        recovery.start(RecoveryKind::Fresh, now_us);
+                        return result
+                            .map(|activated| activated_by(inputs, serving_clock(), activated))
+                            .map_err(|refused| fresh_end(&refused, shard, volume));
+                    }
+                    Err(Hold::Records(error) | Hold::Page(error)) if client.withdrawn() => {
+                        let check = fresh::Check::Records(error);
+                        return Err(fresh_end(
+                            &fresh::Refused { check, flip: None },
+                            shard,
+                            volume,
+                        ));
+                    }
+                    Err(_) => {}
+                }
+            }
+            let class = RecoveryRefusal::from(&refused);
+            let cause = Cause::Restart(refused.check.clone());
+            Err((restart_exit(&refused), Some((class, cause))))
         }),
         (Role::Fresh, None) => contain(|| {
             inputs::fresh(inputs)
                 .run(client, plane, local, &mut fencer, refusals)
-                .map(|activated| {
-                    let (authority, fencing) =
-                        ServingAuthority::activated(inputs.bounds(), serving_clock(), activated);
-                    Taken {
-                        authority,
-                        fencing,
-                        lineage: false,
-                        enrolled: None,
-                        named: None,
-                    }
-                })
+                .map(|activated| activated_by(inputs, serving_clock(), activated))
                 .map_err(|refused| {
                     // A refusal with no flip target takes the bump's state from its check: the fence's
                     // refusals that park follow the acknowledged bump and carry no target, and the page cap
                     // that the record checks refuse parks ahead of the bump.
                     let restarts = refused.check.restarts();
                     bumped = refused.flip.map_or(restarts, |flip| flip.attempts > 0);
-                    let class = RecoveryRefusal::from(&refused);
-                    let cause = Cause::Fresh(refused.check.clone());
-                    let exit = fresh_exit(&refused, inputs.shard(), inputs.holder().volume);
-                    (exit, Some((class, cause)))
+                    fresh_end(&refused, inputs.shard(), inputs.holder().volume)
                 })
         }),
         (Role::Retired, _) => Ok(Err((Exit::Retired, None))),
@@ -819,13 +833,28 @@ where
     D: Disk,
     C: Connect<D>,
 {
+    let exit = Exit::Fault(format!("{taker} took a fencer that had connected"));
+    unsequenced(fencer, unused, exit, None)
+}
+
+fn unsequenced<'a, P, D, C, U>(
+    fencer: Fencer<'a, P, D, C>,
+    unused: U,
+    exit: Exit,
+    cause: Option<Cause>,
+) -> Box<Ended<'a, D>>
+where
+    P: Platform,
+    D: Disk,
+    C: Connect<D>,
+{
     let sour = soured(unused);
     let (device, burst) = released(fencer);
     let ended = Ended {
-        exit: Exit::Fault(format!("{taker} took a fencer that had connected")),
+        exit,
         device,
         refusal: None,
-        cause: None,
+        cause,
         bumped: false,
     };
     match sour || burst {
@@ -977,7 +1006,7 @@ pub struct Signals<'w, W, N, T> {
     reason = "the arms take both gates, the standby's inputs, its two record sources, the fencer and the signals"
 )]
 pub fn stand_by<'a, P, D, C, S, L, R, W, N, T>(
-    (host, standby): (&HostGate, &StandbyGate),
+    (host, standby, time): (&HostGate, &StandbyGate, &time_namespace::Source<'_>),
     (inputs, instance): (&Inputs, &dyn Fn(Host) -> Option<InstanceId>),
     client: &mut Client<S, L>,
     local: &R,
@@ -1000,6 +1029,11 @@ where
     N: FnMut() -> Option<Revalidated>,
     T: FnMut() -> u64,
 {
+    if let Err(refused) = time_namespace::check(time) {
+        let exit = Exit::Rerun(Rerun::TimeNamespace);
+        let cause = Cause::TimeNamespace(refused);
+        return Err(unsequenced(fencer, clock, exit, Some(cause)));
+    }
     // A waiting role takes no connected fencer. The fault's end holds the driver or the table the fencer
     // released, so the clock no wait will use drops inside an unwind boundary ahead of that release.
     if fencer.holds_device() {
@@ -1347,17 +1381,6 @@ pub(crate) fn standing(
     }
 }
 
-/// The final status of an incarnation whose restart held after a bump whose reply is unknown (HELD-RESTART), for the
-/// volume of `holder` and the run `run`, its process id and incarnation: phase `Held` with no tenure, `target` the
-/// `(g, owner, E)` the restart read, the exit label `held`, and the diagnostic entry [`VolumeEntry::held_restart`]
-/// names, whose tenure is `(g, 2E)` and whose recovery part is what `recovery` reads at `now_us`. `recovery` is the
-/// volume's recovery status as [`recover`] left it for the incarnation that ended with `exit`, its last attempt
-/// refused with the incarnation's refusal. The status carries no tenure, so no heartbeat entry, progress baseline or
-/// count derives from it. `None` for every other end: an exit other than [`Exit::Held`], a `recovery` whose last
-/// attempt is no restart held at an unknown bump (another refusal class, an attempt that still runs, as after a
-/// success whose fencer kept a command, a completed attempt, and no attempt), and a read at `E = 0`.
-/// A held restart reports `Status` for `Refusal::Unsent` when both `recovery.unsent()` and `entry.held_unsent()` are true.
-///
 /// The caller hands the status over with [`hand_over`] and finishes or abandons the hand-over before the volume's
 /// next incarnation starts (the STARTING-ORDER rule of [`super`]), so the hand-over never replaces a successor's
 /// untaken status in the cell; the status carries `run`'s incarnation, by which the agent drops it once it has taken
@@ -1379,8 +1402,11 @@ pub fn held_status(
         recovery: recovery.recovery(now_us),
         ..VolumeEntry::unobserved(holder.volume, shard)
     };
-    let unsent = recovery.unsent() && entry.held_unsent();
-    (entry.held_restart() || unsent).then(|| Status {
+    let built = match entry.held_shape()? {
+        HeldShape::BumpUnsent => recovery.unsent(),
+        _ => true,
+    };
+    built.then(|| Status {
         target: Some(target),
         entry: Some(entry),
         ended: Some(Exited::Held),
@@ -1388,14 +1414,18 @@ pub fn held_status(
     })
 }
 
-/// The final status of an incarnation whose bring-up held on a warm load that ended refused (HELD-LOAD), for the
-/// volume of `holder` and the run `run`: phase `Held` with no tenure, `target` the `(g, owner, E)` of the tenure the
-/// incarnation's own sequence acquired, the exit label `held`, and the entry [`VolumeEntry::held_load`] names. The
-/// entry's tenure is the `(g, 2E)` of that tenure's session, and it carries metadata `unloadable`, the refusal and
-/// the retention account of `load`, a served count of zero and the recovery part `recovery` reads at `now_us`.
+/// The final status of an incarnation whose bring-up held on a warm load that ended `unloadable`, `collided` or
+/// `metadata-failed` (HELD-LOAD), for the volume of `holder` and the run `run`: phase `Held` with no tenure,
+/// `target` the `(g, owner, E)` of the tenure the incarnation's own sequence acquired, the exit label `held`, and
+/// the entry [`VolumeEntry::held_load`] names. The entry's tenure is the `(g, 2E)` of that tenure's session, and it
+/// carries the ending's label, the refusal of an unloadable load with its cause where the warm report names one,
+/// neither for the other two, the retention account of `load`, a served count of zero and the recovery part
+/// `recovery` reads at `now_us`.
 /// `None` for every other end: an exit other than [`Exit::Held`], no refused load, a load whose tenure completed
-/// a read, a load whose cause and class do not pair ([`VolumeEntry::classed`]), a target at `E = 0`, and a
-/// `recovery` that reads the unknown-bump hold, whose final status [`held_status`] builds.
+/// a read, a `collided` or `metadata-failed` load with no account, beside a refusal or a cause, or beside a
+/// `recovery` that reads `refused` or `running` or names a check, a next step or a store class, an `unloadable`
+/// load with no refusal, any other label, a load whose cause and class do not pair ([`VolumeEntry::classed`]), a
+/// target at `E = 0`, and a `recovery` that reads the unknown-bump hold, whose final status [`held_status`] builds.
 ///
 /// The status carries no tenure, so no heartbeat entry, progress baseline or count derives from it
 /// (REPORTS-CONFER-NO-AUTHORITY). [`bring_up`](super::serve::bring_up) is the caller: it reads `load` from the
@@ -1420,8 +1450,8 @@ pub fn held_load_status(
         tenure: Some(held_tenure(target)?),
         phase: Some(Phase::Held),
         ended: Some(Exited::Held),
-        metadata: Some(Metadata::Unloadable),
-        load_refusal: Some(load.refusal),
+        metadata: Some(load.metadata),
+        load_refusal: load.refusal,
         load_cause: load.cause,
         clock_class: load.class,
         retention: load.retention,
@@ -1680,6 +1710,27 @@ fn serving(inputs: &Inputs, clock: Box<dyn ServingClock>, restarted: restart::Re
     }
 }
 
+fn activated_by(
+    inputs: &Inputs,
+    clock: Box<dyn ServingClock>,
+    activated: fresh::Activated,
+) -> Taken {
+    let (authority, fencing) = ServingAuthority::activated(inputs.bounds(), clock, activated);
+    Taken {
+        authority,
+        fencing,
+        lineage: false,
+        enrolled: None,
+        named: None,
+    }
+}
+
+fn fresh_end(refused: &fresh::Refused, shard: Shard, volume: VolumeId) -> Unacquired {
+    let class = RecoveryRefusal::from(refused);
+    let cause = Cause::Fresh(refused.check.clone());
+    (fresh_exit(refused, shard, volume), Some((class, cause)))
+}
+
 /// How a coverage refusal ends either sequence's incarnation.
 enum Coverage {
     /// A page holds a later tenure's fence: the tenure is deposed.
@@ -1871,6 +1922,36 @@ pub(crate) fn single_exit(
     };
     let refusal = RecoveryRefusal::of_single_reach(refused, next);
     (exit, Some(refusal))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static RESUMES: Cell<bool> = const { Cell::new(false) };
+}
+
+fn resumes() -> bool {
+    #[cfg(test)]
+    return RESUMES.with(Cell::get);
+    #[cfg(not(test))]
+    false
+}
+
+#[cfg(test)]
+pub(crate) struct Resuming;
+
+#[cfg(test)]
+impl Resuming {
+    pub(crate) fn set() -> Self {
+        RESUMES.with(|resumes| resumes.set(true));
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for Resuming {
+    fn drop(&mut self) {
+        RESUMES.with(|resumes| resumes.set(false));
+    }
 }
 
 #[cfg(test)]

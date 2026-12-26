@@ -3,6 +3,7 @@ use crate::failover::report::{Health, Phase, RecordedRole, VolumeEntry};
 use crate::failover::sim::host;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::failover::zone_loop::{Tick, ZoneLoop};
+use crate::net::ownership::ActivatedEpoch;
 use crate::storage::store::Client;
 use crate::storage::store::sim::{AsReconciler, MemLog};
 
@@ -603,6 +604,74 @@ fn an_owner_that_reads_unhealthy_on_one_survey_ends_the_run() {
 }
 
 #[test]
+fn an_unhealthy_owner_keeps_the_run_only_where_its_report_shows_the_shard_served_at_the_record_s_tenure()
+ {
+    const GRACE_US: u64 = 60 * S;
+    type Change = fn(&mut VolumeEntry);
+    let later = |e: &mut VolumeEntry| {
+        let (generation, epoch) = e.tenure.expect("the serving entry's tenure");
+        e.tenure = Some((generation, ActivatedEpoch::new(epoch.get() + 2).unwrap()));
+    };
+    let rows: [(&str, bool, Option<Change>, Option<u64>); 6] = [
+        ("a Report at the grace", true, Some(|_| {}), None),
+        (
+            "a Report one microsecond older than the grace",
+            false,
+            Some(|e| e.report_age_us = Some(GRACE_US + 1)),
+            None,
+        ),
+        (
+            "no Report age",
+            false,
+            Some(|e| e.report_age_us = None),
+            None,
+        ),
+        ("another tenure", false, Some(later), None),
+        ("no entry of the shard", false, None, None),
+        (
+            "a Report at the grace until the reports stop",
+            true,
+            Some(|_| {}),
+            Some(15),
+        ),
+    ];
+    for (row, kept, change, stops_at) in rows {
+        let mut fixture = zone(1);
+        designate_all(&mut fixture);
+        fixture.stopped.insert((3, 1));
+        assert!(fixture.health.insert(2, Health::Unhealthy).is_none());
+        let mut served = fixture.serves(2);
+        assert_eq!(served.len(), 1, "{row}: H2 owns shard 1");
+        served[0].report_age_us = Some(GRACE_US);
+        let entries: Vec<VolumeEntry> = match change {
+            Some(change) => {
+                change(&mut served[0]);
+                served
+            }
+            None => Vec::new(),
+        };
+        for at in 0..=25 {
+            let stopped = stops_at.is_some_and(|stops_at| at >= stops_at);
+            for number in (1..=fixture.hosts).filter(|&number| number != 2) {
+                fixture.publish(number, &[]);
+            }
+            if !stopped {
+                fixture.publish(2, &entries);
+            }
+            let directory = Ok(fixture.directory());
+            let now_us = NAMED + at * 10 * S;
+            let seen = fixture.zone.tick(directory, &mut fixture.world, now_us);
+            let fresh = stops_at.is_none_or(|stops_at| at < stops_at + 3);
+            let expected = match kept && at >= 10 && fresh {
+                true => SILENT,
+                false => PROTECTED,
+            };
+            assert_eq!(read(&seen, 1).0, expected, "{row}, at {at}0 s");
+        }
+    }
+}
+
+#[test]
 fn a_record_that_names_another_owner_starts_a_new_bound() {
     use crate::failover::records::ShardRecord;
     use crate::storage::store::{Key, Outcome as Written, Store, Tracked, Write};
@@ -734,4 +803,34 @@ fn the_loop_keeps_the_wait_stamps_of_each_shard_s_named_standby_alone() {
         reports.waited(host(number), sealed.shard, sealed.volume)
     };
     assert_eq!((stamp(3), stamp(4)), (Some(NAMED), None));
+}
+
+#[test]
+fn a_named_standby_whose_wait_entry_reads_its_volume_detached_reads_silent_past_the_bound() {
+    let mut fixture = zone(1);
+    designate_all(&mut fixture);
+    let [wait] = fixture.waits(3)[..] else {
+        panic!("one wait entry of host 3");
+    };
+    let blind = VolumeEntry {
+        readiness: Some(crate::storage::Readiness::Detached),
+        ..wait
+    };
+    fixture.stopped.insert((3, 1));
+    let mut read_at = |at: u64| {
+        for number in 1..=fixture.hosts {
+            let entries: &[VolumeEntry] = if number == 3 { &[blind] } else { &[] };
+            fixture.publish(number, entries);
+        }
+        let directory = Ok(fixture.directory());
+        let now_us = NAMED + at * 10 * S;
+        let tick = fixture.zone.tick(directory, &mut fixture.world, now_us);
+        read(&tick, 1)
+    };
+    for at in 0..=9 {
+        assert_eq!(read_at(at), (PROTECTED, 0, false), "{at}0 s");
+    }
+    for at in 10..=20 {
+        assert_eq!(read_at(at), (SILENT, 1, true), "{at}0 s");
+    }
 }

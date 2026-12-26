@@ -1958,12 +1958,13 @@ fn a_spare_the_receipt_records_as_created_holds_an_attach_request_of_the_active_
                     generation,
                     ..request
                 },
-                layout: cell.bounds.config().replacement,
+                layout: crate::failover::sim::layout(),
                 attempt: 1,
                 phase: Phase::Created(spare),
                 held: false,
                 released: true,
                 fence: None,
+                judged: None,
             };
             let key = Key::Replacement(shard(1));
             let stored = reconciler_client(cell.store()).create(key, receipt);
@@ -2516,7 +2517,7 @@ fn a_fence_s_two_detaches_each_find_a_call(recovers: bool) {
     use super::super::observe::error;
     use super::super::turns::two_attaches_requesting;
     let (mut cell, before, _) = two_attaches_requesting();
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     super::open_with(&mut cell, &before, layout, true);
     cell.fixture.world.volume(before.active, error());
     let others = [1, 2].map(|number| cell.shard(number).active);
@@ -2591,7 +2592,7 @@ fn a_named_spare_whose_record_names_no_shard_keeps_no_call_and_alarms_on_a_spent
     use super::super::observe::error;
     use super::super::turns::two_attaches_requesting;
     let (mut cell, before, _) = two_attaches_requesting();
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     super::open_with(&mut cell, &before, layout, true);
     cell.fixture.world.volume(before.active, error());
     let owner = instance(before.owner.get());
@@ -2650,7 +2651,7 @@ fn a_named_spare_whose_host_stands_under_a_move_leaves_both_calls_to_two_attach_
     use crate::failover::rollout::{Bounds, MoveId};
     let (mut cell, before, _) = two_attaches_requesting();
     let others = [1, 2].map(|number| cell.shard(number).active);
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     super::open_with(&mut cell, &before, layout, true);
     cell.fixture.world.volume(before.active, error());
     let owner = instance(before.owner.get());

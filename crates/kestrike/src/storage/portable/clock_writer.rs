@@ -11,7 +11,7 @@
 //!
 //! The digest is checked last, so [`ClockWriter::Unaudited`] names a living process whose record passes every other clause. Admission keeps the descriptor of the process's `stat` file open. The kernel binds that descriptor to the process: a read through it fails once the process is reaped, whichever process holds the number afterwards, and returns state `Z` or `X` between the process's exit and its reaping. Each later call of [`Writer::ordered`] reads the state and the start time through that descriptor and the segment file's owner and mode through the segment's descriptor, and compares the device and inode numbers of the file at the record's path with those of the record it admitted. A call whose check fails closes the `stat` descriptor. While no process is admitted, [`Writer::ordered`] reads the record at most once in [`RECORD_SPACING_NS`] of the monotonic clock and calls [`Facts::reopen`] before each such read.
 //!
-//! The kernel prints the start time of a `stat` line in the time namespace of the reading process. The start-time clause therefore requires the inspector that writes a record and the reader that checks it to run in the daemon's time namespace. A process that replaces its executable keeps its process id and its start time, so an import of a call that replaces the executable disqualifies it in the audit.
+//! The kernel prints the start time of a `stat` line in the time namespace of the reading process. The start-time clause therefore requires the inspector that writes a record and the reader that checks it to run in the daemon's time namespace. A process that replaces its executable keeps its process id and its start time, so a call site that replaces the executable disqualifies it in the audit.
 //!
 //! [`Writer`] requires the admitted process to be the segment's only writer. If two writers start from the same even generation, one can publish the next even generation while the other still updates the body. A reader can then observe equal even generations around a body containing parts of both updates.
 
@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::os::{clock_ticks, read_at};
 
-/// The audit verifies the writer's machine instructions in order: odd generation store, barrier ordering that store before every body store, body stores, then a release store of the even generation. A call or non-temporal store between the generation stores disqualifies the executable, as does an import that starts a thread or process or replaces the executable. The audit also verifies single-threaded writing, initialization of a fresh segment, restart with an existing segment, generation rollover that skips zero, and segment layout. An entry also requires that the writer takes an exclusive `flock` on the segment file before its first read or write of the segment and holds it until the process ends, and that the executable is statically linked with no interpreter and no dynamic section.
+/// The audit verifies the writer's machine instructions in order: odd generation store, barrier ordering that store before every body store, body stores, then a release store of the even generation. A call or non-temporal store between the generation stores disqualifies the executable, as does a call site that starts a thread or process or replaces the executable. The audit also verifies single-threaded writing, initialization of a fresh segment, restart with an existing segment, generation rollover that skips zero, and segment layout. An entry also requires that the writer takes an exclusive `flock` on the segment file before its first read or write of the segment and holds it until the process ends, and that the executable is statically linked with no interpreter and no dynamic section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuditedWriter {
     /// 64 lowercase hexadecimal digits; a constant assertion rejects an entry in another form.
@@ -151,20 +151,19 @@ impl WriterRecord {
     }
 }
 
-/// `fmt` writes the record through the final `sha256` byte. Callers must append `\n` for [`WriterRecord::parse`]. Invalid UTF-8 in `boot` or `sha256` causes `fmt::Error`.
+/// `fmt` writes the record's fields on one line and escapes each byte of `boot` and `sha256` outside printable ASCII.
 impl fmt::Display for WriterRecord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let text = |bytes| std::str::from_utf8(bytes).map_err(|_| fmt::Error);
         write!(
             f,
             "clock-writer boot={} pid={} euid={} start={} dev={} ino={} sha256={}",
-            text(&self.boot)?,
+            self.boot.escape_ascii(),
             self.pid,
             self.euid,
             self.start,
             self.dev,
             self.ino,
-            text(&self.sha256)?,
+            self.sha256.escape_ascii(),
         )
     }
 }
@@ -286,6 +285,8 @@ pub(crate) struct Writer {
     admitted: Option<Admitted>,
     standing: ClockWriter,
     read_at: Option<u64>,
+    /// `seen` holds `record.sha256` if the latest `admit` call parsed a writer record, and `None` otherwise.
+    seen: Option<[u8; DIGEST_LEN]>,
 }
 
 fn living(facts: &mut impl Facts) -> Option<u64> {
@@ -302,7 +303,13 @@ impl Writer {
             admitted: None,
             standing: ClockWriter::NoRecord,
             read_at: None,
+            seen: None,
         }
+    }
+
+    /// `seen()` returns the `sha256` value that `admit` stores as soon as parsing succeeds.
+    pub(crate) fn seen(&self) -> Option<[u8; DIGEST_LEN]> {
+        self.seen
     }
 
     pub(crate) fn production() -> Self {
@@ -327,6 +334,7 @@ impl Writer {
             };
             facts.close();
             self.admitted = None;
+            self.seen = None;
             self.standing = standing;
             self.read_at = facts.monotonic().or(self.read_at);
             return false;
@@ -369,17 +377,23 @@ impl Writer {
         }
     }
 
-    fn admit(&self, facts: &mut impl Facts) -> Result<Admitted, ClockWriter> {
+    fn admit(&mut self, facts: &mut impl Facts) -> Result<Admitted, ClockWriter> {
+        self.seen = None;
         let refused = ClockWriter::RecordRefused;
         let mut bytes = [0; RECORD_MAX];
-        let (owner, file, len) = facts.record(&mut bytes).ok_or(ClockWriter::NoRecord)?;
+        let Some((owner, file, len)) = facts.record(&mut bytes) else {
+            return Err(ClockWriter::NoRecord);
+        };
         if !owner.sole_writer(self.owner) {
             return Err(refused(RecordRefusal::Owner));
         }
-        let record = len
+        let Some(record) = len
             .filter(|len| *len < RECORD_MAX)
             .and_then(|len| WriterRecord::parse(&bytes[..len]))
-            .ok_or(refused(RecordRefusal::Malformed))?;
+        else {
+            return Err(refused(RecordRefusal::Malformed));
+        };
+        self.seen = Some(record.sha256);
         let mut boot = [0; BOOT_LEN + 1];
         if facts.boot(&mut boot) != Some(BOOT_LEN + 1)
             || boot[..BOOT_LEN] != record.boot
@@ -430,7 +444,7 @@ pub(crate) struct LinuxFacts<'h> {
     pub(crate) process: &'h mut Option<File>,
 }
 
-fn file_id(file: &File) -> Option<FileId> {
+pub(crate) fn file_id(file: &File) -> Option<FileId> {
     use std::os::unix::fs::MetadataExt;
     let meta = file.metadata().ok()?;
     Some(FileId {

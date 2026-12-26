@@ -124,7 +124,7 @@ fn run(store: &Shared, inputs: &Inputs, name: &str, stale_target: bool) -> Run {
             target,
             &roomy(host(SPARE)),
             |_| None,
-            |_, _| false,
+            |_, _, _| false,
         )),
         "designate" => step(steps.designate(&gate, &inputs.slot, active)),
         "add_spare" => step(steps.add_spare(sid(), target, &inputs.attached)),
@@ -322,6 +322,7 @@ fn each_guarded_entry_over_the_shared_fixture_reaches_past_the_guard() {
 
 #[test]
 fn each_guarded_entry_refuses_a_shared_shard_of_format_5_or_6_before_any_write() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     use crate::storage::store_tests::ending_at;
     const NARROW_END: u64 = 0xFFFF_FFFF;
     let stored_format = |store: &Shared| {
@@ -441,7 +442,10 @@ fn create_shard_refuses_a_label_or_a_binding_and_compares_the_reach_it_finds() {
             requests: requests.clone(),
         };
         let mut steps = Reconciler::new(Client::open(counted, MemLog::default()).unwrap());
-        assert_eq!(steps.create_shard(unclean), Err(ReconcileError::Unclean));
+        assert_eq!(
+            steps.create_shard_witnessed(unclean),
+            Err(ReconcileError::Unclean)
+        );
         assert_eq!(
             requests.seen(),
             (0, 0),
@@ -450,21 +454,21 @@ fn create_shard_refuses_a_label_or_a_binding_and_compares_the_reach_it_finds() {
         assert_eq!(all_commits(&store), 0);
     }
     let store = Shared::new();
-    provisioner(&store).create_shard(empty()).unwrap();
+    provisioner(&store).create_shard_witnessed(empty()).unwrap();
     rewrite(&store, |record| ShardRecord {
         reach: Reach::Instance,
         ..record
     });
     assert_eq!(
         provisioner(&store)
-            .create_shard(single)
+            .create_shard_witnessed(single)
             .map(|read| read.value().reach),
         Ok(Reach::Instance)
     );
     for other in [Reach::Shared, Reach::Attached] {
         let before = all_commits(&store);
         assert_eq!(
-            provisioner(&store).create_shard(ShardRecord {
+            provisioner(&store).create_shard_witnessed(ShardRecord {
                 reach: other,
                 ..single
             }),
@@ -482,7 +486,7 @@ fn create_shard_over_an_absent_record_writes_no_single_reach_record() {
         let recorder = Recorder::new(&store);
         let single = ShardRecord { reach, ..empty() };
         assert_eq!(
-            recorded(&recorder).create_shard(single).map(drop),
+            recorded(&recorder).create_shard_witnessed(single).map(drop),
             Err(ReconcileError::Store(StoreError::Codec(
                 CodecError::Version
             ))),
@@ -513,7 +517,7 @@ fn create_shard_writes_no_single_reach_record_at_a_generation_a_successor_names(
                 ..empty()
             };
             assert_eq!(
-                provisioner(&store).create_shard(single).map(drop),
+                provisioner(&store).create_shard_witnessed(single).map(drop),
                 Err(ReconcileError::Store(StoreError::Codec(
                     CodecError::Version
                 ))),
@@ -712,7 +716,7 @@ fn release_refuses_a_single_reach_shard_behind_its_shard_read_and_keeps_the_cens
         };
         let before = all_commits(&store);
         let recorder = Recorder::new(&store);
-        let answer = recorded(&recorder).release(&gate, ZONE, sid(), held, |_, _| true);
+        let answer = recorded(&recorder).release(&gate, ZONE, sid(), held, |_, _, _| true);
         let requests = recorder.take();
         if reach == Reach::Shared {
             assert_eq!(answer, Ok(false));
@@ -1096,6 +1100,7 @@ fn a_reach_that_changes_behind_the_standby_write_returns_no_witness_and_no_singl
 
 #[test]
 fn each_retirement_refuses_a_shard_record_of_format_5_or_6_before_its_volume_or_receipt_write() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
     use crate::storage::store_tests::ending_at;
     const NARROW_END: u64 = 0xFFFF_FFFF;
     for (end, named, format) in [

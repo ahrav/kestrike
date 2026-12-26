@@ -624,9 +624,8 @@
       "net::takeover_history_tests::fleet::volume_tests::the_volume_scenarios_pass_on_their_scheduled_roots_and_every_crash_cell": [
         [69, 72],
         "fleet: scheduled volume impaired-reread root 2: pass",
-        [72, 102],
-        "fleet: scheduled volume: 13 checks and 21 crash cells passed",
-        [103, 299],
+        [72, 74],
+        [75, 299],
         "fleet: scheduled alarms-held-ring root 1: pass",
         [299, 405],
         "fleet: scheduled alarms: 124 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule"

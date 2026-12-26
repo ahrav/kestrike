@@ -27,7 +27,7 @@ pub(super) fn printed(label: &'static str) -> String {
 }
 
 /// Each cause with the label of a walk and of a ring pass that gave it.
-const LABELS: [(Unanswered, &str, &str); 9] = [
+pub(super) const LABELS: [(Unanswered, &str, &str); 9] = [
     (Unanswered::Moving, "processes-moving", "rings-moving"),
     (Unanswered::Listing, "processes-listing", "rings-listing"),
     (Unanswered::Threads, "processes-threads", "rings-threads"),

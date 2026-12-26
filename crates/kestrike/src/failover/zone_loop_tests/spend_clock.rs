@@ -29,7 +29,7 @@ fn a_create_whose_clock_passes_the_tick_behind_its_issue_write_sends_no_request(
     for third in [Some(10 * S), None] {
         let (mut cell, lost) = lost_zone();
         assert_eq!(cell.bounds.config().tick_us, 10 * S);
-        let layout = cell.bounds.config().replacement;
+        let layout = crate::failover::sim::layout();
         let open = open_with(&mut cell, &lost, layout, true);
         let step = late_at_the_call(&mut cell, third);
         assert_eq!(
@@ -53,7 +53,7 @@ fn a_create_whose_clock_passes_the_tick_behind_its_issue_write_sends_no_request(
 #[test]
 fn a_settling_read_whose_clock_passes_the_tick_behind_its_store_reads_sends_no_request() {
     let (mut cell, lost) = lost_zone();
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     let issued = issued_at(&mut cell, &lost, layout, true);
     cell.fixture.world.provider.volume_units = Some(layout.units + 1);
     let step = late_at_the_call(&mut cell, Some(10 * S));

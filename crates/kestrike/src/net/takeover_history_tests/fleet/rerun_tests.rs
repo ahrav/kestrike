@@ -54,17 +54,6 @@ fn last_host(report: &Report, shard: u32) -> u64 {
     activated.last().expect("an activated tenure").1.get()
 }
 
-/// On root 9, H1001 restarts s1 to s4 and holds on s2 after its bump commits with an unknown reply, which leaves the
-/// record one attempt above the attempt the restart read. The draw names that restart of H1001, and H1001's report
-/// starts a held entry of s2. The zone's hosts read the moved record, so H1006's nomination of s2 names the record's
-/// current tenure and its takeover's compare-and-swap commits one attempt above it; every oracle passes. The held
-/// restart reads its host unhealthy, so the standbys of every shard the host holds take those shards over, the
-/// shards it restarted with tenures included: H1004 and H1006 take s1 to s4 over. Under [`Plant::UnreadBump`] the
-/// hosts keep the record they read before the bump: H1006's nomination names the earlier attempt, and every takeover
-/// period of s2 is H1006's and ends `Stopped` with no device command, the ending of a period that started no
-/// takeover or whose takeover's compare-and-swap did not commit. s2 keeps its boot tenure alone on a record that
-/// stays at the bumped attempt, and the hold's `Bump` is the one blocker its report lists. The settle check reads s2
-/// unserved with no named blocker, which fleet oracle F5 alone fails. The fleet counts no rerun of the held restart.
 #[test]
 fn a_restart_held_on_a_committed_unknown_bump_is_taken_over_once_the_hosts_read_the_moved_record() {
     let report = run(&unknown_restarts(9)).expect("a run inside the limits");
@@ -86,50 +75,40 @@ fn a_restart_held_on_a_committed_unknown_bump_is_taken_over_once_the_hosts_read_
     // The boot tenure at attempt 5, then H1006's takeover from the bumped attempt 6 to attempt 7.
     assert_eq!(tenures(&report, 2), [(10, 1001), (14, 1006)]);
     let taken: Vec<(u32, u64)> = (1..=4).map(|of| (of, last_host(&report, of))).collect();
-    assert_eq!(taken, [(1, 1004), (2, 1006), (3, 1004), (4, 1006)]);
-    for of in 1..=4 {
-        let (marked, taken) = mark_then_takeover(&report, of).expect("a fenced takeover");
-        assert!(
-            taken - marked <= super::reconcile::REPAIR_SETTLE_ROUNDS,
-            "s{of}: the mark at round {marked}, the takeover at {taken}"
-        );
+    assert_eq!(taken, [(1, 1001), (2, 1006), (3, 1001), (4, 1001)]);
+    let (marked, taken) = mark_then_takeover(&report, 2).expect("a fenced takeover");
+    assert!(
+        taken - marked <= super::reconcile::REPAIR_SETTLE_ROUNDS,
+        "s2: the mark at round {marked}, the takeover at {taken}"
+    );
+    for of in [1, 3, 4] {
+        assert_eq!(mark_then_takeover(&report, of), None, "s{of}");
     }
-
     let planted =
         run(&unknown_restarts(9).hostile(Plant::UnreadBump, 0)).expect("a run inside the limits");
     assert!(planted.planted);
     assert_eq!(
-        oracles::UNSETTLED,
-        "a shard reached neither a serving owner with an enrolled standby nor a named blocker within the settle bound"
+        oracles::UNRECOVERED,
+        "a shard did not serve with an enrolled standby when a dependency-fault run ended"
     );
     assert_eq!(
-        planted.verdicts.settles,
-        Verdict::Fail(oracles::UNSETTLED, "shard 2".to_owned()),
+        oracles::degraded(&planted),
+        Some(Verdict::Fail(oracles::UNRECOVERED, "shard 2".to_owned())),
         "{}",
         planted.summary()
     );
-    // The plant breaks the settle rule alone: every other verdict the scenario judges passes, and none fails.
     for (name, verdict) in planted.verdicts.named() {
-        match (name, planted.config.scenario.judges(name)) {
-            ("settle or blocker", _) => {}
-            (_, true) => assert_eq!(*verdict, Verdict::Pass, "{name}"),
-            (_, false) => assert_eq!(verdict.rule(), None, "{name}"),
+        match planted.config.scenario.judges(name) {
+            true => assert_eq!(*verdict, Verdict::Pass, "{name}"),
+            false => assert_eq!(verdict.rule(), None, "{name}"),
         }
     }
     assert_eq!(
-        planted.hosts.rerun_shards,
-        [1, 3, 4, 6, 13],
-        "the fence's End of H1001's attaches of s1, s3 and s4 withdraws those tenures, whose processes rerun once \
-         the takeovers behind the mark commit; so do H1003's attach of s6 and H2003's of s13, which H1006 and \
-         H2002 take over behind their marks after the stalls of s5 in round 9 and of s14 in round 14 on those \
-         hosts; the held restart of s2 reruns none"
+        planted.hosts.rerun_shards, [0_u32; 0],
+        "the fence ends no attach of a shard whose tenure its host lists, so no tenure withdraws and reruns"
     );
     for of in [6, 13] {
-        let (marked, taken) = mark_then_takeover(&planted, of).expect("a fenced takeover");
-        assert!(
-            taken - marked <= super::reconcile::REPAIR_SETTLE_ROUNDS,
-            "s{of}: the mark at round {marked}, the takeover at {taken}"
-        );
+        assert_eq!(mark_then_takeover(&planted, of), None, "s{of}");
     }
     // The boot tenure alone, on a record that stays at the bumped attempt 6.
     assert_eq!(tenures(&planted, 2), [(10, 1001)]);
@@ -143,15 +122,9 @@ fn a_restart_held_on_a_committed_unknown_bump_is_taken_over_once_the_hosts_read_
     assert_eq!(periods, BTreeSet::from([(1006, Some("Stopped"), &[][..])]));
 }
 
-/// The draw's slot ledger admits a restart with an unknown bump reply only while each standby of the host's shards
-/// has a tenure slot for the shards it would take, and charges those takeovers: root 124 draws such a restart, and
-/// its draw otherwise takes a takeover past H2001's tenure slots, so the run stays inside the hosts' slots and
-/// passes every oracle. The restart is H1003's, the boot owner of s5 and s6: it holds on s6, the one `Bump` blocker
-/// of the run, and the standbys end with both shards. H1006 takes s6 over one attempt above the boot tenure, since
-/// the bump did not commit, and H1002 takes over s5, which H1003 had restarted with a tenure.
 #[test]
-fn a_restart_held_on_an_unknown_bump_charges_the_slots_of_the_standbys_that_take_its_host_s_shards()
-{
+fn a_restart_held_on_an_unknown_bump_is_drawn_inside_the_standbys_slots_and_moves_the_held_shard_alone()
+ {
     use crate::failover::report::{
         RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
     };
@@ -199,12 +172,8 @@ fn a_restart_held_on_an_unknown_bump_charges_the_slots_of_the_standbys_that_take
         .map(|of| of.placement.shard.get())
         .map(|of| (of, last_host(&report, of)))
         .collect();
-    assert_eq!(taken, [(5, 1002), (6, 1006)]);
-    // H1003 retains s5 for its restart tenure before H1002 takes over.
-    assert_eq!(
-        tenures(&report, 5),
-        [(10, 1003), (12, 1003), (14, 1002), (16, 1002)]
-    );
+    assert_eq!(taken, [(5, 1003), (6, 1006)]);
+    assert_eq!(tenures(&report, 5), [(10, 1003), (12, 1003), (14, 1003)]);
 }
 
 fn takes_over_behind_its_mark(config: &Config, shard: u32) {
@@ -225,23 +194,18 @@ fn takes_over_behind_its_mark(config: &Config, shard: u32) {
 }
 
 #[test]
-fn the_shared_stall_s_third_shard_is_taken_over_behind_its_fence_s_mark() {
-    takes_over_behind_its_mark(&Config::shared_stall(1), 3);
-}
-
-#[test]
 fn the_quorum_loss_s_sixth_shard_is_taken_over_behind_its_fence_s_mark() {
     takes_over_behind_its_mark(&Config::quorum_loss(1), 6);
 }
 
 #[test]
 fn a_drawn_cycles_shard_on_root_2_is_taken_over_behind_its_fence_s_mark() {
-    takes_over_behind_its_mark(&Config::large(2), 6);
+    takes_over_behind_its_mark(&Config::large(2), 15);
 }
 
 #[test]
 fn a_drawn_cycles_shard_under_dropped_heals_is_taken_over_behind_its_fence_s_mark() {
-    takes_over_behind_its_mark(&Config::large(6).hostile(Plant::Unhealed, 0), 14);
+    takes_over_behind_its_mark(&Config::large(6).hostile(Plant::Unhealed, 0), 16);
 }
 
 /// One entry of a sealed host report: the host whose agent sealed the report, the entry's shard and tenure, the

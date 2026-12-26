@@ -324,10 +324,17 @@ fn a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies(
         b"fleet-v110-a-takeover-waits-for-the-fence-mark-and-a-successor-of-a-hold-carries-the-held-label",
         b"fleet-v110-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail",
         b"fleet-v111-a-takeover-waits-for-the-fence-mark-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail",
+        b"fleet-v111-no-nomination-of-a-silent-suspect-heard-again-and-a-returning-cell-s-witness-held-by-its-store-outage",
+        b"fleet-v112-a-takeover-waits-for-the-fence-mark-and-no-silent-suspect-heard-again-is-nominated-with-a-returning-cell-s-witness-held-by-its-store-outage",
         b"fleet-v112-a-tenure-s-suffix-step-of-six-blocks-and-a-recovery-read-of-four-blocks-where-the-host-share-admits-it",
+        b"fleet-v113-a-takeover-waits-for-the-fence-mark-no-silent-suspect-heard-again-is-nominated-a-returning-cell-s-witness-is-held-by-its-store-outage-and-a-tenure-s-suffix-step-is-six-blocks",
         b"fleet-v113-an-end-of-a-paired-attach-waits-for-the-owner-s-service-and-a-standby-takes-over-at-the-mark-with-no-attempt-of-its-own",
         b"fleet-v114-each-activation-names-how-its-bring-up-ended-and-the-shard-row-holds-the-history-s-judgment",
         b"fleet-v114-a-nomination-starts-the-fence-only-where-the-standby-s-detector-stands-behind-it-at-the-seal",
+        b"fleet-v115-a-nomination-starts-the-fence-only-where-the-standby-s-detector-stands-behind-it-at-the-seal-and-each-activation-names-how-its-bring-up-ended",
+        b"fleet-v116-each-hold-publishes-the-status-the-product-builds-and-a-held-restart-on-an-impaired-volume-runs-again-with-its-owner-in-place",
+        b"fleet-v116-a-nomination-starts-the-fence-only-where-the-standby-s-detector-stands-behind-it-at-the-seal-each-activation-names-how-its-bring-up-ended-no-silent-suspect-heard-again-is-nominated-and-a-returning-cell-s-witness-is-held-by-its-store-outage",
+        b"fleet-v117-each-hold-publishes-the-status-the-product-builds-a-held-restart-on-an-impaired-volume-runs-again-with-its-owner-in-place-and-no-silent-suspect-heard-again-is-nominated-while-a-returning-cell-s-witness-is-held-by-its-store-outage",
     ] {
         let fenceless = Recording {
             identity: config.identity_tagged(tag),
@@ -483,24 +490,24 @@ fn a_request_count_past_one_peers_allowance_is_refused_before_any_draw() {
 }
 
 #[test]
-fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_74_80_to_90_95_to_108_110_118_and_119()
-{
+fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_39_41_to_74_80_to_90_95_to_108_110_118_and_119()
+ {
     let codes: Vec<u8> = Plant::ALL.iter().map(|plant| plant.code()).collect();
     assert_eq!(
         codes,
         [
-            13, 14, 2, 15, 16, 17, 18, 19, 20, 21, 95, 22, 23, 24, 25, 26, 40, 45, 50, 68, 69, 70,
-            71, 72, 51, 52, 53, 54, 55, 56, 57, 58, 59, 41, 42, 43, 44, 96, 119, 118, 97, 98, 99,
-            100, 101, 102, 103, 104, 110, 105, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 46, 47, 48,
-            49, 60, 61, 62, 63, 64, 65, 66, 67, 73, 74, 27, 28, 29, 80, 81, 82, 83, 84, 85, 86, 87,
-            88, 89, 106, 90, 107, 108
+            13, 14, 2, 15, 16, 17, 18, 19, 20, 21, 95, 22, 23, 24, 25, 26, 45, 50, 68, 69, 70, 71,
+            72, 51, 52, 53, 54, 55, 56, 57, 58, 59, 41, 42, 43, 44, 96, 119, 118, 97, 98, 99, 100,
+            101, 102, 103, 104, 110, 105, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 46, 47, 48, 49,
+            60, 61, 62, 63, 64, 65, 66, 67, 73, 74, 27, 28, 29, 80, 81, 82, 83, 84, 85, 86, 87, 88,
+            89, 106, 90, 107, 108
         ]
     );
     let identities: BTreeSet<String> = (Plant::ALL.iter())
         .map(|plant| Config::six(1).hostile(*plant, 0).identity())
         .chain([Config::six(1).identity()])
         .collect();
-    assert_eq!(identities.len(), 92);
+    assert_eq!(identities.len(), 91);
 }
 
 #[test]
@@ -1188,6 +1195,34 @@ fn names(version: &ShardRecord, tenure: Tenure) -> bool {
     super::owners::tenure_at(crate::failover::retire::Target::of(version)) == tenure
 }
 
+fn looks_of(report: &Report, shard: u32, tenure: Tenure) -> Vec<u64> {
+    let looks = report.evidence.looks.iter();
+    let own = looks.filter(|(of, named, _)| (of.get(), *named) == (shard, tenure));
+    own.map(|&(.., version)| version).collect()
+}
+
+fn mark_of(report: &Report, volume: crate::failover::records::VolumeId, host: Host) -> u64 {
+    use crate::failover::records::EventKind;
+    let mut histories = report.evidence.volume_histories.iter();
+    let (_, versions) = histories
+        .find(|(of, _)| *of == volume)
+        .expect("the volume's history");
+    let mut ended = versions.iter().filter(|(_, held)| {
+        (held.latest_entry(host)).is_some_and(|(_, entry)| entry.kind == EventKind::Ended)
+    });
+    let first = ended
+        .next()
+        .expect("a version that holds the host's entry ended");
+    first.0
+}
+
+fn relook(report: &mut Report, shard: u32, tenure: Tenure, version: u64) {
+    let looks = report.evidence.looks.iter_mut();
+    for look in looks.filter(|(of, named, _)| (of.get(), *named) == (shard, tenure)) {
+        look.2 = version;
+    }
+}
+
 fn unname_the_loaded_checkpoint(report: &mut Report, at: usize, tenure: Tenure) {
     let (_, versions) = &mut report.evidence.histories[at];
     let first = versions.iter_mut().find(|version| names(version, tenure));
@@ -1717,6 +1752,13 @@ fn misread_of_a_host_loss() -> Vec<(String, Judgment)> {
     let entry = (hosted.evidence.activations.iter())
         .position(|(of, tenure, ..)| (of.get(), *tenure) == (1, boot));
     let entry = entry.expect("the boot tenure's activation");
+    let booted = hosted.shards[0].recoveries[0].host;
+    let mark = mark_of(&hosted, hosted.shards[0].placement.volume, booted);
+    let swept = looks_of(&hosted, 1, boot);
+    assert!(
+        matches!(swept[..], [look] if look < mark),
+        "{swept:?} ahead of {mark}"
+    );
     misread(
         &hosted,
         &[
@@ -1725,6 +1767,15 @@ fn misread_of_a_host_loss() -> Vec<(String, Judgment)> {
                 &|report| {
                     without_the_boot(report);
                     report.evidence.activations[entry].3 = BringUp::Fenced;
+                },
+                unborne(1, boot, BringUp::Fenced),
+            ),
+            (
+                "that report with the boot tenure's look moved to the version that ended its host's attach",
+                &|report| {
+                    without_the_boot(report);
+                    report.evidence.activations[entry].3 = BringUp::Fenced;
+                    relook(report, 1, boot, mark);
                 },
                 (Verdict::Pass, Verdict::Pass),
             ),
@@ -1789,6 +1840,15 @@ fn misread_of_a_deposed_bring_up() -> Vec<(String, Judgment)> {
     assert_eq!(reread.shards[at].recoveries.len(), 2);
     let own = reread.shards[at].recoveries[1].tenure;
     assert!(reread.duties.lines.contains(&(shard.get(), own)));
+    let (_, versions) = &reread.evidence.histories[at];
+    let named = versions.iter().find(|version| names(version, deposed));
+    let named = named.expect("a version that names the fenced tenure");
+    let mark = mark_of(&reread, named.active, named.owner);
+    let looked = looks_of(&reread, shard.get(), deposed);
+    assert!(
+        mark > 1 && matches!(looked[..], [look] if mark <= look),
+        "{looked:?} behind {mark}"
+    );
     let refiled: Edit<'_> = &|report| {
         report
             .duties
@@ -1812,6 +1872,19 @@ fn misread_of_a_deposed_bring_up() -> Vec<(String, Judgment)> {
                     report.evidence.activations[fenced].3 = BringUp::Deposed;
                 },
                 failing(oracles::UNSERVED_RECOVERY, shard.get()),
+            ),
+            (
+                "the look of the tenure the fence ended, moved to the version ahead of the one that ended its host's attach",
+                &|report| relook(report, shard.get(), deposed, mark - 1),
+                unborne(shard.get(), deposed, BringUp::Fenced),
+            ),
+            (
+                "the look of the tenure the fence ended left out",
+                &|report| {
+                    let looks = &mut report.evidence.looks;
+                    looks.retain(|&(of, tenure, _)| (of, tenure) != (shard, deposed));
+                },
+                unborne(shard.get(), deposed, BringUp::Fenced),
             ),
         ],
     )
@@ -5201,15 +5274,12 @@ fn a_first_fresh_activation_ends_each_recovery_status_of_the_displaced_volume() 
             ),
             "the activation's own attempt"
         );
-        let mut stands = aged;
-        let enrolled = fleet.volume_now(0).enrolled(waiter);
-        let enrolled = enrolled.expect("H1's pair on s0");
-        stands.settle(enrolled, crate::failover::report::Barrier::Settled);
         assert_eq!(
-            fleet.cells[0].marked(waiter),
-            stands,
-            "another cell's volume"
+            fleet.volume_now(0).enrolled(waiter),
+            None,
+            "H3 keeps its standby role of s0 behind its hold, so the loop enrolls no pair of H1 there"
         );
+        assert_eq!(fleet.cells[0].marked(waiter), aged, "another cell's volume");
         Ok(())
     });
     ran.expect("a run inside the limits");
@@ -5398,9 +5468,9 @@ fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_ro
     assert_eq!(due, Some(expected));
     assert_eq!(
         beside,
-        Some((vec![0, 1], vec![])),
-        "H3 holds s3 on the lost volume and reads unhealthy, so the loop named other hosts standby of shards 1 \
-         and 2: H3's live attaches of their volumes stand outside those records' roles, and their end is due \
+        Some((vec![], vec![])),
+        "H3 holds s3 on the lost volume and reads healthy, so the records of shards 1 and 2 keep it standby: \
+         its live attaches of their volumes stand inside those records' roles, and no end of them is due \
          while H3 is down"
     );
 }

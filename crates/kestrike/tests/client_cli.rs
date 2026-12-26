@@ -1,4 +1,5 @@
-//! `kestrike-client` refuses its words before any effect, answers `check`
+//! `kestrike-client` refuses its words before any effect, and at 2 also
+//! where its error stream takes no byte, answers `check`
 //! with one line, written with no lock held, runs the stop's words
 //! whatever the records read and
 //! judges the end record behind them, ends a start that cannot run
@@ -419,7 +420,8 @@ fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
 /// on standard output and leaves the state directory it names as it was,
 /// the records an earlier start left there byte for byte: no
 /// first word, an unknown step, a start without one of its words, with an
-/// unknown word, with a word outside its grammar or with words behind `--`,
+/// unknown word, with a word outside its grammar, with a deadline word of
+/// zero or with words behind `--`,
 /// a stop without its words, and a check with a word it does not take or
 /// with a state directory that is no absolute path.
 #[test]
@@ -597,6 +599,13 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
     let mut malformed = good.clone();
     malformed[at + 1] = "4K".as_ref();
     lines.push(malformed);
+    // A start whose recovery or teardown deadline is zero: the word is refused where it is read, ahead of the locks and of the earlier start's records.
+    for deadline in ["--recovery-ms", "--teardown-ms"] {
+        let mut zero = good.clone();
+        let word = good.iter().position(|word| *word == deadline).unwrap();
+        zero[word + 1] = "0".as_ref();
+        lines.push(zero);
+    }
     let mut behind = start("start-fail", &dir, &mappings);
     behind.extend(["--", "true"].map(OsStr::new));
     lines.push(behind);
@@ -611,6 +620,37 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
         assert!(output.stdout.is_empty(), "{line:?}");
         assert_eq!(entries(&dir), ["end", "ready"], "{line:?}");
         assert_eq!(files(&dir), stood, "{line:?}");
+    }
+    // `--recovery-ms` and `--teardown-ms` accept 1000 through 86400000 milliseconds inclusive. A leading `+`
+    // or a leading zero makes `--port` invalid; a leading `+` also makes the port in `--peer` invalid.
+    let outside = [
+        ("--recovery-ms", "0"),
+        ("--recovery-ms", "999"),
+        ("--recovery-ms", "86400001"),
+        ("--teardown-ms", "0"),
+        ("--teardown-ms", "999"),
+        ("--teardown-ms", "86400001"),
+        ("--port", "+9000"),
+        ("--port", "09000"),
+        ("--peer", "10.0.2.7:+9000"),
+    ];
+    for step in ["serve", "start-fail"] {
+        for (name, value) in outside {
+            let mut line = start(step, &dir, &mappings);
+            let at = line.iter().position(|word| *word == name).unwrap();
+            line[at + 1] = value.as_ref();
+            let output = client(&line);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let row = format!("{step} {name} {value}: {stderr}");
+            assert_eq!(output.status.code(), Some(2), "{row}");
+            let named = format!(
+                "kestrike-client: {name} does not take \"{value}\"\nusage: kestrike-client serve|start-fail"
+            );
+            assert!(stderr.starts_with(&named), "{row}");
+            assert!(output.stdout.is_empty(), "{row}");
+            assert_eq!(entries(&dir), ["end", "ready"], "{row}");
+            assert_eq!(files(&dir), stood, "{row}");
+        }
     }
     let _ = fs::remove_dir_all(&dir);
 }
@@ -865,7 +905,8 @@ fn a_refused_state_directory_names_the_check_its_path_failed() {
         (
             looped.clone(),
             format!(
-                "{looped:?} could not be resolved: its canonical form, the current directory or a link's target is unreadable, or the path passes more links than the kernel follows"
+                "{looped:?} could not be resolved: its canonical form, the current directory or a link's target is unreadable, or the path passes more links than the kernel follows: {}",
+                std::io::Error::from_raw_os_error(libc::ELOOP)
             ),
         ),
         (
@@ -1345,6 +1386,11 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
             "kestrike-client: the mappings: {record:?}: the file holds no line of the format this build reads and writes\n"
         );
         refused(step, &state, &record, &unversioned);
+        written(&record, "format=3\nan earlier build's record\n");
+        let other_build = format!(
+            "kestrike-client: the mappings: {record:?}: the file holds mappings format 3 in its format= line, and this build reads and writes format 4 alone; this start counts as a hosted client's start on this boot, so no release and no bind of this host follows on this boot: run no reset, take no other state directory, withhold the host and escalate with this output to the owner of the host's bindings; step 9 of RB-wave states the crossing, in which the build that wrote the record releases it\n"
+        );
+        refused(step, &state, &record, &other_build);
         let unformed = format!(
             "kestrike-client: the mappings: {record:?}: the file is no regular file, is longer than a mappings file may be, was read short of its first length, or holds bytes that are no UTF-8\n"
         );
@@ -1798,6 +1844,59 @@ fn a_check_whose_output_takes_no_byte_holds_no_lock_against_a_start() {
     assert!(fill.iter().all(|byte| *byte == b'.'), "the fill");
     assert_eq!(String::from_utf8_lossy(&taken[filled..]), line);
     assert_eq!(check.wait().unwrap().code(), Some(0));
+}
+
+/// A refused command line ends at 2 though its error stream takes no
+/// byte: the usage is a best effort that the step waits on for a bound of
+/// its own, two seconds. A start with a recovery deadline of zero, whose
+/// error stream is a full pipe that this case does not read while the
+/// start runs, exits 2 inside this case's bound of thirty seconds, with
+/// nothing on standard output and no entry made in its state directory.
+/// The pipe ends with the process and holds its fill alone: no byte of the
+/// line went in.
+#[test]
+fn a_refused_command_line_whose_error_stream_takes_no_byte_still_exits_two() {
+    use std::io::Read;
+    let dir = scratch("unheard");
+    let mappings = dir.join("mappings");
+    let mut line = start("serve", &dir, &mappings);
+    let word = line.iter().position(|word| *word == "--recovery-ms");
+    line[word.unwrap() + 1] = "0".as_ref();
+    let (mut reader, writer) = full_pipe();
+    let (ended, output) = alone(|| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+        command
+            .env_clear()
+            .args(&line)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(writer);
+        let mut refused = command.spawn().unwrap();
+        // The command's own handle of the write end goes here, so the pipe ends with the child.
+        drop(command);
+        // Fifteen thousand pauses of two milliseconds: thirty seconds, fifteen times the bound the program gives the line.
+        let mut ended = None;
+        for _ in 0..15_000 {
+            ended = refused.try_wait().unwrap();
+            if ended.is_some() {
+                break;
+            }
+            pause(Duration::from_millis(2));
+        }
+        // A child that still stands at its write is ended here, so the case fails by its assertion and leaves no process.
+        if ended.is_none() {
+            refused.kill().unwrap();
+        }
+        (ended, refused.wait_with_output().unwrap())
+    });
+    let status = ended.and_then(|ended| ended.code());
+    assert_eq!(status, Some(2), "the refused line inside the bound");
+    assert!(output.stdout.is_empty(), "standard output");
+    assert!(entries(&dir).is_empty(), "the state directory");
+    let mut taken = Vec::new();
+    reader.read_to_end(&mut taken).unwrap();
+    assert!(taken.iter().all(|byte| *byte == b'.'), "the pipe's fill");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A state directory or a mappings' directory named through a
