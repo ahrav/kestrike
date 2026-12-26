@@ -31,7 +31,7 @@ use super::commands::{
 };
 use super::commands_tests::custody::Cycle;
 use super::commands_tests::{
-    Lingering, Raised, SECOND_BOOT, acts, judge, killed, rebooted, served,
+    Lingering, Raised, SECOND_BOOT, UNBOUNDED_US, acts, awaiting, judge, killed, rebooted, served,
 };
 use super::hold::{
     self, Armed, Arming, Header, PIECE, Recording, TRIP, Tenure, Trip, WRITES, Writes,
@@ -8523,11 +8523,13 @@ fn hung_by(
     }
     let mut recording = Recording::new(Doubled::new(), writes);
     let (pattern, dir) = (counted(&acts), setup.state.clone());
+    let ended = AtomicBool::new(false);
+    super::ops::PLANT.with(|planted| planted.borrow_mut().wait_us = Some(UNBOUNDED_US));
     let (tenured, filled) = std::thread::scope(|threads| {
         let client = (!instant.opens()).then(|| {
             threads.spawn(|| {
                 let _stop = Raised(&stop);
-                let mut remote = super::commands_tests::remote(&dir)?;
+                let mut remote = awaiting(&dir, &ended)?;
                 let opened = super::commands_tests::opening(&dir, 1);
                 let session = opened.session.ok_or("no session")?;
                 let ledger = super::commands_tests::header();
@@ -8541,10 +8543,14 @@ fn hung_by(
             patience_us: 200_000,
             ..Run::of(1)
         };
-        let tenured = tenured_by(rig, &mut recording, setup, run);
+        let tenured = {
+            let _ended = Raised(&ended);
+            tenured_by(rig, &mut recording, setup, run)
+        };
         let filled = client.map(|client| client.join().expect("the client's thread"));
         (tenured, filled)
     });
+    super::ops::PLANT.with(|planted| planted.borrow_mut().wait_us = None);
     assert!(!recording.latched(), "{tenured:?}");
     let at_park = found.borrow_mut().take();
     if let Some(Err(why)) = filled {
