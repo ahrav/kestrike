@@ -1,24 +1,29 @@
-//! The lock of a hosted handle: one mutex over the completion table with its inbox, one condition for the polling thread and one for each entry, and one timer for the clock and every timed wait. Beside it stands the word a start's polling thread tells its starter, under a mutex and a condition of its own.
+//! The lock of a hosted handle: one mutex over the completion table with its inbox, one condition for the polling thread and one for each entry, one mark for each entry that a take reads with no lock, and one timer for the clock and every timed wait. Beside it stands the word a start's polling thread tells its starter, under a mutex and a condition of its own.
 //!
 //! Invariants owned by this module:
 //!
 //! - ONE LOCK: every read and write of the table runs under the one mutex. A section is bounded by the table's entries, copies no object byte, since a buffer moves with its request, and makes no blocking call but a wait on a condition of this module, which releases the lock. No method takes a callback, so no driver turn and no stop runs under it.
 //! - NO LOST WAKE: a call that queues a request, hands a start back, cancels a request or closes admission signals the polling condition where the polling thread is parked, and a call that writes, takes or discards a request's terminal signals the waiters parked on its entry. Each waiter checks its condition under the lock ahead of each wait.
-//! - A SIGNAL GOES WHERE A THREAD IS PARKED: the lock counts its sleepers under the mutex: whether the polling thread is parked in its idle, and for each entry the callers parked in a wait. A sleeper marks itself with the table locked, ahead of its wait, which releases the lock, and unmarks itself with the table relocked behind it. A call that would signal a condition reads the mark inside the section that changed the table, and signals only where it read a sleeper, so a call that finds none makes no system call for a wake. NO LOST WAKE holds as before: a sleeper that marked itself ahead of a section is signalled behind it, and a thread that comes behind the section reads the changed table ahead of its wait and does not park. The marks are atomic words for the shared fields' sake alone: the mutex orders every read and write of them, and no read of one stands outside it.
+//! - A SIGNAL GOES WHERE A THREAD IS PARKED: the lock counts its sleepers under the mutex: whether the polling thread is parked in its idle, and for each entry the callers parked in a wait. A sleeper marks itself with the table locked, ahead of its wait, which releases the lock, and unmarks itself with the table relocked behind it. A call that would signal a condition reads the mark inside the section that changed the table, and signals only where it read a sleeper, so a call that finds none makes no system call for a wake. NO LOST WAKE holds as before: a sleeper that marked itself ahead of a section is signalled behind it, and a thread that comes behind the section reads the changed table ahead of its wait and does not park. The sleepers' marks are atomic words for the shared fields' sake alone: the mutex orders every read and write of them, and no read of one stands outside it.
 //! - AN EMPTY TURN TAKES NO LOCK: the lock keeps one word beside the table, whether the table has work for the polling side: a cancel, a queued request or the close of admission. A section that can change that answer writes the word where it changed it, ahead of its release, and touches no line of the word otherwise: one that queues a request, cancels one or hands a start back, and one that can only take such work away, a take or a wait that ends a queued request at its deadline and a publication that retires a request whose cancel no turn took. So a call the table refused leaves the word's line to the turn, and so do a take and a wait but one that ends at its deadline the last queued request of a table that holds no cancel and is open, which stores. The close, the stop and the turn's own section, which takes the work, write the word from the table whatever it was. So the word's last store is the table's own answer at each release. The polling thread reads the word with no lock, twice in a turn that takes none: ahead of its read of the clock and behind it. A turn that reads it false both times takes no work, starts no request and answers with that time, as the turn's section would have done ahead of the section that wrote the word true, and a later turn takes that work; of that time's order against that section's release the rule claims what its bounds below say for the target, and no more; a turn that reads it true at either read takes its section. A turn with no report takes no lock to publish none, and an idle whose time has come returns ahead of the lock. Every store of the word and the turn's second read are sequentially consistent, so they stand in one order, which for the stores is the order of their sections. A second read that is false read the last store ahead of it in that order, a section's that left the table no work, or the word's first value where no store stands ahead of it. So each store behind that one stands behind that read, a close's among them, since admission stays closed and no store behind a close's is false; and so each stands behind the read of the turn's time: a processor may run a later load ahead of an earlier read of its counter, so the turn holds its second read behind the clock's sample by the storage clock's own serialization, [`serialize_after_sample`]. What that call holds differs by target, and this rule claims no more than the function's own text records: on x86-64 its `lfence` holds the second read behind the sample, where that instruction is dispatch serializing, the condition that text names; on AArch64 the order of the counter's read ahead of later loads is assumed there, from the clock call's path in the vDSO and from the exception return of its system call, and the `isb` does not prove it; under Miri, and on a target where the function's body is empty, the rule claims nothing of that order. The first read is relaxed: it chooses the turn's path and nothing rests on it. No ordering sets those reads and stores against a clock. That is the platform's, and it differs by target; a clock read behind another reads no less on each. On x86-64 a sequentially consistent store is complete when it has returned, so every such read that begins behind it reads it. On AArch64 a store that has returned can stand in its processor's buffer, and a read on another processor that begins while it stands there misses it. So the close and the stop call the storage clock's barrier, [`serialize_before_sample`], directly behind their store of the word, with the table still locked: as that function's own text records, on AArch64 its `dsb sy` waits until the store completes in the full system domain and its `isb` starts the release after it, and on x86-64 its fences stand behind a store that is complete already; under Miri, and on a target where the function's body is empty, the rule claims nothing of that completion. On these rest the rule's two bounds. A turn that answers open read its time ahead of the release of every close's and every stop's section whose store stands behind the one its second read took, on x86-64 and on AArch64, which is the bound the stop needs: its second read missed that store, so the read began ahead of the store's completion and so ahead of that release, and the turn's time was sampled ahead of the read. Ahead of the release of another section whose store stands behind that one, the turn read its time on x86-64; on AArch64 the rule claims for such a section the one order of the stores and the reads alone, and no order against the clock. Of a store ahead of the one its second read took the two reads say nothing: one section can give the table work and another take it away between them, and the turn that reads false twice may have read its time behind the first's release. And a turn whose second read begins behind a section's release reads the word as that section left it, or as a later one did, on x86-64, and behind a close's or a stop's release on AArch64 as well, so there the turn under way at the release is the one turn that takes no work behind it. On AArch64 a turn whose second read begins while another section's store stands in its processor's buffer reads the word as it stood ahead of that store: where the section gave the table work the turn takes none, as the turn under way at the release does, and a later turn takes it; where the section took the last work away the turn takes its section and finds none. The language bounds no count of the turns under way at a release, and the rule none of the turns that begin while a store stands in a buffer. The word and the timer, which such a turn reads, stand apart from the mutex and the table on cache lines of their own, so a section that leaves the word, a lend and its return among them, takes no line from the turn, and the turn none from it. The polling thread parks in its idle alone, behind a read of the table itself under the lock, so NO LOST WAKE reads no word of this rule.
 //! - THE DEADLINE IS THE CALLER'S: [`Shared::wait`] returns at its request's deadline on the timer's clock whether or not the polling thread runs, and writes `Expired` there unless a terminal stands.
-//! - INSTANTS: a call reads its `attempted_us` at its entry, ahead of the lock. The polling thread's turn time is read inside the section that takes the turn's work, so it is at or after the `attempted_us` of every request that turn starts; a turn that reads the word false on both sides of its time's read starts none, and reads that time with no lock: ahead of the release of every close's and every stop's section whose store of the word stands behind the one its second read took, on x86-64 and, by the barrier those two sections hold behind their store, on AArch64; and ahead of the release of every other such section on x86-64, where on AArch64 the rule claims no order against the clock. A terminal's `end_us`, and both instants of a terminal that a wait, a take or the stop writes, are read under the lock, so each is at or after every instant published before it.
+//! - INSTANTS: a call reads its `attempted_us` at its entry, ahead of the lock. The polling thread's turn time is read inside the section that takes the turn's work, so it is at or after the `attempted_us` of every request that turn starts; a turn that reads the word false on both sides of its time's read starts none, and reads that time with no lock: ahead of the release of every close's and every stop's section whose store of the word stands behind the one its second read took, on x86-64 and, by the barrier those two sections hold behind their store, on AArch64; and ahead of the release of every other such section on x86-64, where on AArch64 the rule claims no order against the clock. A terminal's `end_us`, and both instants of a terminal that a wait, a take or the stop writes, are read under the lock, so each is at or after every instant published before it. A take that answers `Pending` from its entry's mark reads its clock with no lock and writes no instant.
+//! - PENDING NEEDS NO LOCK: beside the table stands one mark for each entry: the generation and the deadline of the request the entry holds queued or driven, as [`Table::pending`] reads them, and a generation of zero, which no ticket of the table names, for an entry that holds none. Each section that moves an entry into or out of such a request writes that entry's mark from the table ahead of its release of the lock, the deadline and then the generation for a request and the zero otherwise: a submit and a put that queue one, a cancel, a take and a wait that read a terminal, a turn that ends a queued request at its deadline, a publication that writes a terminal, and the stop. [`Shared::take`] reads the mark first, generation, deadline, generation. Where both reads of the generation name the ticket's and the clock stands ahead of the deadline read between them, the take answers `Pending` with that deadline and takes no lock. Every other answer of a take, every [`Shared::wait`] and every write stay under the lock: a take reads nothing of the table without it and writes no terminal without it, and a deadline that has passed is answered under it. A TAKE THAT FOLLOWS A REQUEST'S END NEVER ANSWERS PENDING FOR IT: the section that writes or removes the request's terminal, or cancels it, writes the zero ahead of its release, so a take which that section happens before, through the lock, a join, a channel or its own thread, reads the zero or a later generation and asks the table. A take with no such order to the section may still read the ticket's generation, and answers `Pending` as a take ahead of the section would have; the hardware bounds that stretch and no ordering of the marks does. A PENDING NAMES ITS OWN REQUEST'S DEADLINE: an entry's generations only rise, each is stored once, and the marks are written release and read acquire, so a read of a generation reads the deadline stored ahead of it or a later one, and a read of a later request's deadline reads, at the second read of the generation, the zero stored ahead of that deadline or a later generation. That holds for a ticket its caller made up as for one a submit issued, which is why the deadline is stored ahead of the generation. A mark of a new lock reads zero, so a take asks the table until a section has written the entry's mark.
 //! - THE START'S WORD: [`Tell`] holds a started thread's one word and whether that thread's closure has ended, under a mutex that no section of the table's lock takes and that is held for those two writes, the starter's reads and its take of the word alone. NO LOST WAKE holds for it by the same rule: the thread writes its word, and the drop of the closure's [`Ending`] the end, under that mutex and signals behind the write, and the starter checks both under the mutex ahead of each wait. The closure owns its `Ending`, so the drop runs behind every frame of the closure's body, by a return or by an unwind, and with a closure that is dropped uncalled. So a starter returns where the thread told and where the closure ended with no word. The wait is a condition's: the standard library's on Linux parks on the condition's own word, asks the Rust runtime for no handle of the waiting thread and allocates nothing, so it keeps nothing for that thread behind its return.
 
+#[cfg(not(all(test, loom)))]
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{
     AtomicBool, AtomicU32,
-    Ordering::{Relaxed, SeqCst},
+    Ordering::{Acquire, Relaxed, Release, SeqCst},
 };
 use std::sync::{Arc, PoisonError};
 #[cfg(not(all(test, loom)))]
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+#[cfg(all(test, loom))]
+use loom::sync::atomic::AtomicU64;
 #[cfg(all(test, loom))]
 use loom::sync::{Condvar, Mutex, MutexGuard};
 
@@ -43,7 +48,7 @@ type Word = loom::sync::atomic::AtomicBool;
 #[cfg(not(all(test, loom)))]
 type Word = AtomicBool;
 
-/// A value alone on two cache lines, so that no adjacent-line prefetch of a neighbour brings its line along: the word and the timer of AN EMPTY TURN TAKES NO LOCK.
+/// A value alone on two cache lines, so that no adjacent-line prefetch of a neighbour brings its line along: the word and the timer of AN EMPTY TURN TAKES NO LOCK, and the box of the marks of PENDING NEEDS NO LOCK.
 #[repr(align(128))]
 struct Apart<V>(V);
 
@@ -231,13 +236,29 @@ pub(crate) struct Shared<T> {
     polling_parked: AtomicBool,
     /// For each entry, the callers parked on its condition in [`wait`](Self::wait). Written and read with the table locked.
     parked: Box<[AtomicU32]>,
+    /// For each entry, the mark of PENDING NEEDS NO LOCK. Written with the table locked, by the section that changed the entry's request; [`take`](Self::take) reads it with no lock. The box stands apart from the mutex: a take reads the box's place ahead of the mark, and beside the mutex every section of every caller would write the line it reads it from.
+    marks: Apart<Box<[Mark]>>,
     /// Whether the table has work for the polling side, as the last released section left it. Written with the table locked; the polling thread reads it with no lock.
     waiting: Apart<Word>,
     timer: Apart<T>,
 }
 
-/// The bytes the allocator is asked for one entry's waiter: the condition its waits block on, at the size this build gives the condition type this module uses, and the count of the callers parked on it. A caller that charges the lock's memory counts it once for each entry of the table it wraps.
-pub(crate) const WAITER_BYTES: usize = size_of::<Condvar>() + size_of::<AtomicU32>();
+/// One entry's mark, on a cache line of its own, so a caller that polls its ticket reads a line that no section writes for another entry. Under Loom its words are Loom's atomics, so the model's schedules hold a switch at each read and each write of one.
+#[repr(align(64))]
+struct Mark {
+    /// The generation of the entry's request while it stands queued or driven; zero, which no ticket of the table names, for an entry with no such request.
+    generation: AtomicU64,
+    /// That request's deadline, written ahead of its generation.
+    deadline_us: AtomicU64,
+}
+
+// The start charges one cache line an entry for its mark; Loom's atomics are larger and are charged to no budget.
+#[cfg(not(all(test, loom)))]
+const _: () = assert!(size_of::<Mark>() == 64 && align_of::<Mark>() == 64);
+
+/// The bytes the allocator is asked for one entry's waiter: the condition its waits block on, at the size this build gives the condition type this module uses, the count of the callers parked on it, and the entry's mark. A caller that charges the lock's memory counts it once for each entry of the table it wraps.
+pub(crate) const WAITER_BYTES: usize =
+    size_of::<Condvar>() + size_of::<AtomicU32>() + size_of::<Mark>();
 
 impl<T: Timer> Shared<T> {
     pub(crate) fn new(table: Table, timer: T) -> Self {
@@ -245,6 +266,14 @@ impl<T: Timer> Shared<T> {
             waiters: (0..table.entries()).map(|_| Condvar::new()).collect(),
             polling_parked: AtomicBool::new(false),
             parked: (0..table.entries()).map(|_| AtomicU32::new(0)).collect(),
+            marks: Apart(
+                (0..table.entries())
+                    .map(|_| Mark {
+                        generation: AtomicU64::new(0),
+                        deadline_us: AtomicU64::new(0),
+                    })
+                    .collect(),
+            ),
             waiting: Apart(Word::new(table.waiting())),
             table: Mutex::new(table),
             polling: Condvar::new(),
@@ -287,6 +316,29 @@ impl<T: Timer> Shared<T> {
         if has != had {
             self.waiting.store(has, SeqCst);
         }
+    }
+
+    /// PENDING NEEDS NO LOCK: writes entry `at`'s mark from the table, inside the section that moved the entry into or out of a request with no terminal and ahead of that section's release: `locked` is the proof. A request is marked by its deadline and then its generation, so a read of the generation finds that request's deadline behind it; any other state is marked zero.
+    fn mark(&self, locked: &MutexGuard<'_, Table>, at: u32) {
+        let mark = &self.marks[at as usize];
+        match locked.pending(at) {
+            Some((generation, deadline_us)) => {
+                mark.deadline_us.store(deadline_us, Release);
+                mark.generation.store(generation, Release);
+            }
+            None => mark.generation.store(0, Release),
+        }
+    }
+
+    /// The deadline of `ticket`'s request where its entry's mark names that request at both reads of its generation, read with no lock; `None` where the mark names no request or another one, or the ticket an entry past the table, and the caller then asks the table.
+    fn pending(&self, ticket: Ticket) -> Option<u64> {
+        let mark = self.marks.get(ticket.entry as usize)?;
+        let named = |generation: u64| generation != 0 && generation == ticket.generation;
+        if !named(mark.generation.load(Acquire)) {
+            return None;
+        }
+        let deadline_us = mark.deadline_us.load(Acquire);
+        named(mark.generation.load(Acquire)).then_some(deadline_us)
     }
 
     /// Parks the calling thread on entry `entry`'s condition until a signal or `until_us` on the timer's clock, counted as a sleeper of that entry from ahead of the wait, with the table locked, until behind it, with the table relocked.
@@ -356,6 +408,9 @@ impl<T: Timer> Shared<T> {
         let had = table.waiting();
         let queued = table.put(lent, key, request, intended_us, deadline_us, now_us);
         self.note_changed(&table, had);
+        if let Ok(ticket) = &queued {
+            self.mark(&table, ticket.entry);
+        }
         let parked = self.polling_parked(&table);
         drop(table);
         self.queued(queued, attempted_us, parked)
@@ -378,6 +433,9 @@ impl<T: Timer> Shared<T> {
         let had = table.waiting();
         let queued = table.submit(key, request, intended_us, deadline_us, attempted_us);
         self.note_changed(&table, had);
+        if let Ok(ticket) = &queued {
+            self.mark(&table, ticket.entry);
+        }
         let parked = self.polling_parked(&table);
         drop(table);
         self.queued(queued, attempted_us, parked)
@@ -403,13 +461,22 @@ impl<T: Timer> Shared<T> {
         })
     }
 
-    /// Reads and removes the terminal of `ticket`'s request without waiting, as [`Table::take`] does at this call's clock read.
+    /// Reads and removes the terminal of `ticket`'s request without waiting, as [`Table::take`] does at this call's clock read. PENDING NEEDS NO LOCK: a ticket whose entry's mark names its request is answered `Pending` ahead of the deadline read from the mark, with no lock taken; every other answer is the table's, under the lock.
     pub(crate) fn take(&self, ticket: Ticket) -> Taken {
+        if let Some(deadline_us) = self.pending(ticket)
+            && self.timer.now_us() < deadline_us
+        {
+            return Taken::Pending { deadline_us };
+        }
         let mut table = self.lock();
         let had = table.waiting();
         let taken = table.take(ticket, self.timer.now_us());
         self.note_changed(&table, had);
-        let parked = matches!(taken, Taken::Done(_)) && self.entry_parked(&table, ticket.entry);
+        let done = matches!(taken, Taken::Done(_));
+        if done {
+            self.mark(&table, ticket.entry);
+        }
+        let parked = done && self.entry_parked(&table, ticket.entry);
         drop(table);
         self.taken(ticket, taken, parked)
     }
@@ -426,6 +493,9 @@ impl<T: Timer> Shared<T> {
                 taken => {
                     self.note_changed(&table, had);
                     let done = matches!(taken, Taken::Done(_));
+                    if done {
+                        self.mark(&table, ticket.entry);
+                    }
                     let parked = done && self.entry_parked(&table, ticket.entry);
                     drop(table);
                     return self.taken(ticket, taken, parked);
@@ -453,6 +523,9 @@ impl<T: Timer> Shared<T> {
         let had = table.waiting();
         let cancelled = table.cancel(ticket);
         self.note_changed(&table, had);
+        if cancelled {
+            self.mark(&table, ticket.entry);
+        }
         let waiters = cancelled && self.entry_parked(&table, ticket.entry);
         let polling = cancelled && self.polling_parked(&table);
         drop(table);
@@ -470,7 +543,7 @@ impl<T: Timer> Shared<T> {
         self.lock().counters()
     }
 
-    /// Whether the polling thread is marked parked, and how many callers are counted parked on `entry`, read with the table locked, for a case of the marks.
+    /// Whether the polling thread is marked parked, and how many callers are counted parked on `entry`, read with the table locked, for a case of the sleepers' marks.
     #[cfg(all(test, not(loom)))]
     pub(crate) fn sleepers(&self, entry: u32) -> (bool, u32) {
         let table = self.lock();
@@ -493,6 +566,7 @@ impl<T: Timer> Shared<T> {
         while let Some(next) = table.next(now_us) {
             match next {
                 Work::Expired { entry } => {
+                    self.mark(&table, entry);
                     if self.entry_parked(&table, entry) {
                         self.waiters[entry as usize].notify_all();
                     }
@@ -529,6 +603,9 @@ impl<T: Timer> Shared<T> {
                 Report::Ended { started, terminal } => {
                     match table.publish(started, terminal, end_us) {
                         Ok(wrote) => {
+                            if wrote {
+                                self.mark(&table, started.entry);
+                            }
                             if wrote && self.entry_parked(&table, started.entry) {
                                 reports[refused + noted] = Report::Retired { started };
                                 noted += 1;
@@ -616,6 +693,9 @@ impl<T: Timer> Shared<T> {
         table.stop(self.timer.now_us());
         self.note_waiting(&table);
         serialize_before_sample();
+        for at in 0..table.entries() {
+            self.mark(&table, at);
+        }
         for (waiter, parked) in self.waiters.iter().zip(&self.parked) {
             if parked.load(Relaxed) > 0 {
                 waiter.notify_all();
