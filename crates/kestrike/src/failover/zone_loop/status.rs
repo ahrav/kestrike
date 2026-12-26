@@ -104,7 +104,8 @@ pub enum ShardState {
     Protected,
     /// The store holds no shard record and the census no slot for the shard, or the record is at `E = 0`.
     Initial,
-    /// Enrollment covers both the standby and the fresh-host need.
+    /// Enrollment covers the standby need, the fresh-host need, and the attach request of a named standby whose
+    /// instance a complete listing of the active volume omits.
     Enrolling {
         need: Need,
         phase: EnrollPhase,
@@ -228,11 +229,12 @@ pub enum Blocker {
     /// `ZoneLoop::silent` returned the shard for the survey. The row carries it through the enrollment of a
     /// successor, until the record names another standby.
     StandbySilent,
+    ForeignVolume,
 }
 
 impl Blocker {
     /// The number of blockers.
-    pub const COUNT: usize = 20;
+    pub const COUNT: usize = 21;
 
     /// Every blocker, at its [`Blocker::position`].
     pub const ALL: [Self; Self::COUNT] = [
@@ -256,6 +258,7 @@ impl Blocker {
         Self::QuorumUnreachable,
         Self::RestartHeld,
         Self::StandbySilent,
+        Self::ForeignVolume,
     ];
 
     /// The blocker's position in [`Blocker::ALL`], the closed table the reconciler status counts blockers by. The
@@ -283,6 +286,7 @@ impl Blocker {
             quorum_unreachable,
             restart_held,
             standby_silent,
+            foreign_volume,
         ] = positions::<{ Self::COUNT }>();
         match self {
             Self::CensusFull => census_full,
@@ -305,6 +309,7 @@ impl Blocker {
             Self::QuorumUnreachable => quorum_unreachable,
             Self::RestartHeld => restart_held,
             Self::StandbySilent => standby_silent,
+            Self::ForeignVolume => foreign_volume,
         }
     }
 }
@@ -363,6 +368,16 @@ impl VerdictCounts {
     }
 }
 
+/// The clock of one shard's time without service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unserved {
+    pub counted_us: u64,
+    /// Whether the shard is down and `counted_us` exceeds the unserved bound.
+    pub past: bool,
+    /// Whether this survey read the shard.
+    pub judged: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShardStatus {
     pub shard: Shard,
@@ -379,6 +394,8 @@ pub struct ShardStatus {
     pub exposure_us: Option<u64>,
     /// The open exposure is strictly past `standby_target_us`.
     pub overdue: bool,
+    /// `Some` means the loop holds a clock for the shard.
+    pub unserved: Option<Unserved>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -725,6 +725,7 @@ pub(super) fn readmit(world: &mut World, host: Host) {
     use crate::failover::attachments::Peer;
     use crate::failover::reconcile::{Binding, Listing, Settle, StandbyGate, enroll_standby};
     use crate::failover::records::ERA;
+    use crate::failover::standbys::Zone;
     use crate::failover::takeover::tests::{instance_of, successor_record};
     let (_, local) = world.host(host);
     let local = local.0.expect("the returning host's local record");
@@ -738,7 +739,7 @@ pub(super) fn readmit(world: &mut World, host: Host) {
     let (gate, volume_id) = (StandbyGate::qualified(), restart_tests::volume_id());
     let tenure = record_now(world);
     let mut reconciler = Reconciling::new(store_client(&world.records));
-    let witness = reconciler.detachable(&tenure, volume_id, host, &[], &[]);
+    let witness = reconciler.detachable(Zone(1), &tenure, volume_id, host, &[], &[]);
     let witness = witness.expect("the fenced entry's detach witness");
     let held = volume_now(world);
     let listed: Vec<String> = (held.live_hosts())
@@ -1836,13 +1837,14 @@ fn released(
 ) -> bool {
     use crate::failover::reconcile::{Listing, ReconcileError, Settle, StandbyGate};
     use crate::failover::records::EventKind;
+    use crate::failover::standbys::Zone;
     let volume_id = restart_tests::volume_id();
     let tenure = record_now(world);
     let bound = volume_now(world)
         .event(seq)
         .and_then(|entry| entry.instance);
     let unreleased = "the replaced host was not detached and released";
-    let witness = match reconciler.detachable(&tenure, volume_id, replaced, &[], &[]) {
+    let witness = match reconciler.detachable(Zone(1), &tenure, volume_id, replaced, &[], &[]) {
         Ok(witness) => witness,
         Err(error) => {
             let at = format!("{at}: detachable: {error:?}");
@@ -2816,6 +2818,11 @@ fn sampled(
 /// tenure's own events. The oracle admits at most `MAX_KEYS` keys and a bounded number of rows a history, so a run
 /// is judged one tenure and one group at a time: an earlier tenure's activation, restores and reads are left out,
 /// and its effects stay as effects below the judged tenure, which is how the retained set reads them.
+///
+/// # Panics
+///
+/// When a drop row or a refusal row stands ahead of the window's end: the window leaves out the activation that
+/// qualifies it and the uses of the cut by other groups' objects.
 fn windowed(
     world: &World,
     group: &[u8],
@@ -2826,27 +2833,29 @@ fn windowed(
         if event.object().is_some_and(|n| !group.contains(&n)) {
             continue;
         }
-        assert!(!matches!(event, Event::Dropped { .. }), "{UNWINDOWED_DROP}");
+        let left = matches!(event, Event::Dropped { .. } | Event::LoadRefused { .. });
+        assert!(!left, "{UNWINDOWED}");
         if at >= window.start {
-            event.record(&mut script, true);
+            event.record(&mut script);
             continue;
         }
         match *event {
             Event::Read { .. } | Event::Activate { .. } | Event::Restore { .. } => {}
             Event::Publish { n, label, .. } => {
                 let tenure = None;
-                Event::Publish { n, label, tenure }.record(&mut script, true);
+                Event::Publish { n, label, tenure }.record(&mut script);
             }
             Event::Invalidate { n, .. } => {
-                Event::Invalidate { n, tenure: None }.record(&mut script, true)
+                Event::Invalidate { n, tenure: None }.record(&mut script)
             }
-            _ => event.record(&mut script, true),
+            _ => event.record(&mut script),
         }
     }
     script.finish()
 }
 
-const UNWINDOWED_DROP: &str = "a seeded cycle's world records no checkpoint drop";
+const UNWINDOWED: &str =
+    "a seeded cycle's world records no checkpoint drop and no load refused on a journal block";
 
 /// The oracle's judgment of a run.
 struct Judgment {

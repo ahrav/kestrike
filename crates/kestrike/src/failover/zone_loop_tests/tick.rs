@@ -91,7 +91,7 @@ fn each_tick_builds_its_part_from_its_own_survey_rows() {
         1,
         "no owner entry at the record's tenure"
     );
-    designate_all(&fixture);
+    designate_all(&mut fixture);
     let second = tick(&mut fixture, START + 210 * S);
     assert_eq!(
         second.survey.status().shards[0].state,
@@ -702,7 +702,7 @@ fn history(arm: Arm) -> (Keys, Vec<Event>) {
             }
         }
         if at == 20 {
-            designate_all(&fixture);
+            designate_all(&mut fixture);
         }
     }
     (store_state(&fixture), fixture.world.events())
@@ -1449,6 +1449,40 @@ fn an_enrollment_up_to_the_stuck_bound_counts_nothing_and_fires_no_row() {
     assert_eq!(fired_on_parts(ENROLLING_PAST, &parts), 1);
 }
 
+#[test]
+fn a_named_standby_s_attachment_missing_past_the_stuck_bound_fires_the_enrolling_row() {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    use crate::failover::zone_loop::status::EnrollPhase;
+    let mut fixture = roomy_fixture(4, 1);
+    fixture.waiting = true;
+    warm(&mut fixture, 12);
+    designate_all(&mut fixture);
+    let stuck_us = fixture.zone.bounds.config().attach_stuck_us;
+    let listed = tick(&mut fixture, ENROLLING_FROM);
+    let row = listed.survey.status().shards[0];
+    assert_eq!((row.state, row.exposure_us), (ShardState::Protected, None));
+    assert_eq!(listed.part.standby, [1, 0, 0, 0, 0]);
+    fixture
+        .world
+        .detach(volume(1), super::directory::instance(3));
+    let from = ENROLLING_FROM + 10 * S;
+    let omitted = tick(&mut fixture, from).part;
+    assert_eq!(omitted.standby, [0, 1, 0, 0, 0]);
+    assert_eq!(enrolling_past(&omitted), 0);
+    let past = tick(&mut fixture, from + stuck_us + 10 * S);
+    let requesting = ShardState::Enrolling {
+        need: crate::failover::standbys::Need::Standby,
+        phase: EnrollPhase::Recorded,
+        host: host(3),
+    };
+    let row = past.survey.status().shards[0];
+    assert_eq!(row.state, requesting);
+    assert_eq!(row.exposure_us, Some(stuck_us + 10 * S));
+    assert_eq!(enrolling_past(&past.part), 1);
+    let parts = [listed.part, omitted, past.part];
+    assert_eq!(fired_on_parts(ENROLLING_PAST, &parts), 1);
+}
+
 /// An enrollment that lands clears the count: once the standby's own host enrolls its pair for the live attach, the
 /// next tick reads the shard `Protected` with its exposure clock closed and a named standby, counts no shard
 /// enrolling past the bound, and `enrolling-past-stuck-bound`, which fired on the status before the enrollment,
@@ -1460,7 +1494,7 @@ fn an_enrollment_that_lands_clears_the_count_past_the_stuck_bound() {
     let first = tick(&mut fixture, ENROLLING_FROM).part;
     let past = tick(&mut fixture, ENROLLING_FROM + stuck_us + 10 * S).part;
     assert_eq!(enrolling_past(&past), 1);
-    super::deploy::enroll_standbys(&fixture);
+    super::deploy::enroll_standbys(&mut fixture);
     let landed = tick(&mut fixture, ENROLLING_FROM + stuck_us + 20 * S);
     let row = landed.survey.status().shards[0];
     assert_eq!((row.state, row.exposure_us), (ShardState::Protected, None));

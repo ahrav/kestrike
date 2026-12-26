@@ -60,6 +60,11 @@ impl PrivateDir {
         &self.0
     }
 
+    #[cfg(test)]
+    pub(crate) fn unchecked(dir: HeldDir) -> Self {
+        Self(dir)
+    }
+
     /// Takes the directory's exclusive `flock`, which this handle holds
     /// until it drops.
     ///
@@ -1524,7 +1529,7 @@ impl HeldDir {
     /// `command` starts its child in the held directory.
     pub(crate) fn spawn_leader(
         &self,
-        command: impl Into<sys::Passed>,
+        command: sys::Passed,
     ) -> Result<std::process::Child, sys::Unstarted> {
         sys::spawn_leader_held(command, self.0.try_clone()?)
     }
@@ -1955,6 +1960,11 @@ impl<'a> ListFile<'a> {
 
     pub fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.append_within(bytes, u64::MAX)
+    }
+
+    pub fn sync(&self) -> io::Result<()> {
+        step::call(Step::Sync, || self.file.sync_all())?;
+        self.named()
     }
 
     /// # Errors

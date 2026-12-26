@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 25 |
+| Revision | 26 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost or its reads fail checks, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -79,7 +79,8 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   | 12 | None of rows 1, 2, 4 and 9 holds, every shard record reads and decodes, and every volume of S is listed in state `in-use` or `available` with a status of `ok`, or has left S by row 10 or 11 | Record the condition as ended. |
 
   Row 12 is this page's one end. While a shard record cannot be read or decoded, no page reaches row 12: a
-  volume of S in state `error` goes by row 5 and a listing with none goes by row 9, each to the escalation. A
+  volume of S in state `error` goes by row 5 where its status reads `ok`, `warning` or `impaired` and by row 6 where its status is
+  missing or reads `insufficient-data`, and a listing with none goes by row 9, each to the escalation. A
   shard row whose read prints `no item` has no record where the decoded census `standbys#<zone>` holds no
   `slot:` line for its shard, or where the census's own read prints `no item`, which the reconciler reads as an
   empty census: it names no volume active, and rows 9, 10 and 12 read it as a record that decodes. Where six reads of this

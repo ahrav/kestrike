@@ -110,7 +110,6 @@ impl std::error::Error for RunFailure {
             | Self::Step { error, .. }
             | Self::Stream(error) => error.source(),
             Self::Case(error) => error.source(),
-            Self::Decode { error, .. } => error.source(),
             _ => None,
         }
     }
@@ -119,6 +118,15 @@ impl std::error::Error for RunFailure {
 impl From<Error> for RunFailure {
     fn from(error: Error) -> Self {
         Self::Case(error)
+    }
+}
+
+impl From<crate::ownership::PathError> for RunFailure {
+    fn from(error: crate::ownership::PathError) -> Self {
+        Self::IoAt {
+            path: error.path().to_owned(),
+            error: error.into_error(),
+        }
     }
 }
 
@@ -168,24 +176,28 @@ pub(super) fn sole_entry(jar: &Path) -> Result<(), RunFailure> {
     Ok(())
 }
 
+/// # Errors
+///
+/// `read_limited` returns [`RunFailure::IoAt`] with `path` if the read fails and
+/// [`RunFailure::Limit`] with `name` if the read yields more than `limit` bytes.
 pub(super) fn read_limited(
     reader: impl Read,
     limit: u64,
-    name: &str,
-    failed: impl FnOnce(io::Error) -> RunFailure,
+    name: &dyn fmt::Display,
+    path: &Path,
 ) -> Result<Vec<u8>, RunFailure> {
     let mut bytes = Vec::new();
     reader
         .take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(failed)?;
+        .map_err(at(path))?;
     if bytes.len() as u64 > limit {
         return Err(over_limit(name, limit));
     }
     Ok(bytes)
 }
 
-fn over_limit(name: &str, limit: u64) -> RunFailure {
+fn over_limit(name: &dyn fmt::Display, limit: u64) -> RunFailure {
     RunFailure::Limit(format!("{name} is larger than {limit} bytes"))
 }
 
@@ -209,7 +221,7 @@ fn copied(case: &Case, source: &Path, directory: &Path, limit: u64) -> Result<Ob
         if !meta.is_file() {
             return Err(RunFailure::Invalid(format!("{key} is no regular file")));
         }
-        let bytes = read_limited(input, limit, &key.to_string(), at(&path))?;
+        let bytes = read_limited(input, limit, &key, &path)?;
         let output = directory.join(&name);
         let copy = OpenOptions::new()
             .create_new(true)
@@ -338,9 +350,22 @@ const CAPTURE_JOIN: Duration = Duration::from_secs(1);
 /// `REAP` bounds the polls for Java's exit status after SIGKILL.
 const REAP: Duration = Duration::from_secs(5);
 
-fn now() -> Instant {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Observed {
+    Start,
+    Exit,
+    Deadline,
+    EndOfFile,
+    Cancelled,
+    /// The capture reader uses `Failed` for every error `drain` returns.
+    Failed,
+    /// `capture_end` uses `Lost` for a reader that dropped its handle before publishing a result.
+    Lost,
+}
+
+fn now(#[cfg_attr(not(test), expect(unused_variables))] observed: Observed) -> Instant {
     #[cfg(test)]
-    if let Some(held) = tests::held_clock() {
+    if let Some(held) = tests::held_clock(observed) {
         return held;
     }
     Instant::now()
@@ -373,8 +398,11 @@ impl Capture {
             #[cfg(test)]
             tests::adopt_clock(clock);
             before_read();
-            let result = drain(reader, limit, &name, &stopped);
-            let finished = now();
+            let (observed, result) = match drain(reader, limit, &name, &stopped) {
+                Ok((bytes, observed)) => (observed, Ok(bytes)),
+                Err(error) => (Observed::Failed, Err(error)),
+            };
+            let finished = now(observed);
             *publish
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((finished, result));
@@ -411,7 +439,7 @@ fn capture_end(result: &CaptureResult) -> Option<CaptureEnd> {
     slot.take().or_else(|| {
         (Arc::strong_count(result) == 1).then(|| {
             (
-                now(),
+                now(Observed::Lost),
                 Err(RunFailure::Io(io::Error::other(
                     "the Java capture reader exited without a result",
                 ))),
@@ -425,14 +453,14 @@ fn drain(
     limit: u64,
     name: &str,
     cancel: &AtomicBool,
-) -> Result<Vec<u8>, RunFailure> {
+) -> Result<(Vec<u8>, Observed), RunFailure> {
     let mut bytes = Vec::new();
     let mut buf = [0; 8192];
     while !cancel.load(Ordering::Relaxed) {
         match reader.read(&mut buf) {
-            Ok(0) => break,
+            Ok(0) => return Ok((bytes, Observed::EndOfFile)),
             Ok(count) if (bytes.len() as u64).saturating_add(count as u64) > limit => {
-                return Err(over_limit(name, limit));
+                return Err(over_limit(&name, limit));
             }
             Ok(count) => bytes.extend_from_slice(&buf[..count]),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -442,7 +470,7 @@ fn drain(
             Err(error) => return Err(during("the read of", name)(error)),
         }
     }
-    Ok(bytes)
+    Ok((bytes, Observed::Cancelled))
 }
 
 fn wait_for_pipe(reader: &impl AsRawFd) -> io::Result<()> {
@@ -680,7 +708,7 @@ impl Java<'_> {
             },
         )
         .map_err(at(Path::new("java")))?;
-        let started = now();
+        let started = now(Observed::Start);
         let descriptor = match pin(child.id()) {
             Ok(descriptor) => descriptor,
             Err(error) => {
@@ -705,6 +733,15 @@ impl Java<'_> {
         launched: &mut LaunchedJava,
         capture: Option<&CaptureResult>,
     ) -> Result<(ExitStatus, Option<Vec<u8>>), RunFailure> {
+        self.supervise_with(launched, capture, LaunchedJava::end)
+    }
+
+    fn supervise_with(
+        &self,
+        launched: &mut LaunchedJava,
+        capture: Option<&CaptureResult>,
+        end: impl FnOnce(&mut LaunchedJava) -> io::Result<()>,
+    ) -> Result<(ExitStatus, Option<Vec<u8>>), RunFailure> {
         let mut status = None;
         let outcome = self.observe(
             launched.started,
@@ -721,7 +758,7 @@ impl Java<'_> {
         );
         if outcome.is_err() {
             let ended = if status.is_none() {
-                launched.end()
+                end(launched)
             } else {
                 Ok(())
             };
@@ -737,7 +774,7 @@ impl Java<'_> {
         status: &mut Option<(ExitStatus, Instant)>,
         mut poll: impl FnMut() -> io::Result<Option<ExitStatus>>,
         capture: Option<&CaptureResult>,
-        (mut now, mut wait): (impl FnMut() -> Instant, impl FnMut(bool, Duration)),
+        (mut now, mut wait): (impl FnMut(Observed) -> Instant, impl FnMut(bool, Duration)),
     ) -> Result<(ExitStatus, Option<Vec<u8>>), RunFailure> {
         let mut pause = process::FIRST_PAUSE;
         let mut bytes = None;
@@ -745,7 +782,7 @@ impl Java<'_> {
             if status.is_none() {
                 *status = poll()
                     .map_err(during("the wait for", "java"))?
-                    .map(|status| (status, now()));
+                    .map(|status| (status, now(Observed::Exit)));
             }
             check_interrupt(self.interrupt)?;
             if let Some((_, observed)) = *status {
@@ -765,7 +802,7 @@ impl Java<'_> {
             }
             let left = self
                 .limit
-                .saturating_sub(now().saturating_duration_since(started));
+                .saturating_sub(now(Observed::Deadline).saturating_duration_since(started));
             if left.is_zero() {
                 break;
             }
@@ -1084,7 +1121,7 @@ pub(super) fn run_with(
         )));
     }
     log.seek(SeekFrom::Start(0)).map_err(at(&path))?;
-    let bytes = read_limited(&log, limits.log, "tlc.log", at(&path));
+    let bytes = read_limited(&log, limits.log, &"tlc.log", &path);
     let closed = close(log).map_err(at(&path));
     let bytes = bytes.and_then(|bytes| closed.map(|()| bytes))?;
     let code = process::exit_code(status);

@@ -23,6 +23,7 @@ const TICK: u64 = 10 * S;
 /// One report period and one tick period of the default configuration.
 const PERIOD: u64 = 2 * TICK;
 const SILENT: u64 = 60 * S;
+const AGE: u64 = 4 * S;
 /// `LONG` models a tick that exceeds one report period and one tick period.
 const LONG: u64 = 21_007 * MS;
 
@@ -165,17 +166,18 @@ fn steps(seen: &Fence) -> Steps {
     [seen.planned, seen.ended, seen.detached, seen.marked]
 }
 
-/// Survey 3, the first survey after the detach, starts the settling period. The mark waits for two listings, each
-/// at least `detach_settle_us` (300 s) after its predecessor.
+/// Survey 3, the first survey after the detach, starts the settling period.
 fn fenced(spacing_us: u64) -> Steps {
     let settled = (300 * S).div_ceil(spacing_us) as usize;
-    [Some(1), Some(1), Some(2), Some(3 + 2 * settled)]
+    let first_listing = 3 + settled;
+    let dated = first_listing + 1;
+    [Some(1), Some(1), Some(2), Some(dated + settled)]
 }
 
 #[test]
 fn a_nomination_is_read_where_surveys_start_at_most_two_tick_periods_apart() {
     for owner in OWNERS {
-        for (spacing_us, mark) in [(10 * S, 63), (15 * S, 43), (20 * S, 33)] {
+        for (spacing_us, mark) in [(10 * S, 64), (15 * S, 44), (20 * S, 34)] {
             let seen = fence(spacing_us, &[spacing_us], owner, 90);
             let row = format!("{owner:?} at {spacing_us}");
             assert_eq!(fenced(spacing_us)[3], Some(mark), "{row}");
@@ -215,8 +217,9 @@ fn ticks_that_ran_over_fence_at_the_first_survey_up_to_the_age_bound_and_never_p
             let row = format!("{owner:?} at {spacing_us}");
             assert_eq!(steps(&seen), [None; 4], "{row}");
             assert_eq!((seen.measured, seen.live), (90, 90), "{row}");
-            let alarmed = 90 - (900 * S).div_ceil(spacing_us) as usize;
-            assert_eq!((seen.alarms, seen.overdue), (alarmed, 0), "{row}");
+            // The standing nomination's wait alarms once it reaches the fence's bound of 900 s.
+            let waited = (900 * S).div_ceil(spacing_us) as usize;
+            assert_eq!((seen.alarms, seen.overdue), (90 - waited, 0), "{row}");
             assert_eq!(seen.rows, protected, "{row}");
         }
     }
@@ -257,12 +260,12 @@ fn reading(survey: &Survey, owner: Host, standby: Host) -> (Option<u64>, bool) {
 #[test]
 fn a_gap_above_one_report_period_and_one_tick_counts_as_age_of_the_nomination() {
     let rows = [
-        (PERIOD, SILENT, true),
-        (PERIOD, SILENT + 1, false),
-        (30 * S, SILENT - 10 * S, true),
-        (30 * S, SILENT - 10 * S + 1, false),
-        (LONG, SILENT - 1_007 * MS, true),
-        (LONG, SILENT - 1_007 * MS + 1, false),
+        (PERIOD, AGE, true),
+        (LONG, AGE, true),
+        (PERIOD + SILENT - AGE, AGE, true),
+        (PERIOD + SILENT - AGE + 1, AGE, false),
+        (PERIOD + SILENT - S, S, true),
+        (PERIOD + SILENT - S, S + 1, false),
     ];
     for (spacing_us, age_us, ends) in rows {
         let (mut cell, owner, standby) = planning(spacing_us);
@@ -283,16 +286,16 @@ fn a_gap_above_one_report_period_and_one_tick_counts_as_age_of_the_nomination() 
 #[test]
 fn an_end_behind_a_long_gap_goes_out_within_the_budget_the_gap_leaves_and_waits_past_it() {
     for late in [false, true] {
-        let (mut cell, owner, standby) = planning(30 * S);
+        let (mut cell, owner, standby) = planning(75 * S);
         cell.ends = true;
-        let entry = nomination(&cell, Some(45 * S));
+        let entry = nomination(&cell, Some(2 * S));
         let survey = cell.survey_of(|number| match number == standby.get() {
             true => vec![entry],
             false => Vec::new(),
         });
         assert!(plans_end(&survey, owner), "late {late}");
-        let budget_us = SILENT - 45 * S - (30 * S - PERIOD);
-        assert_eq!(budget_us, 5 * S);
+        let budget_us = SILENT - 2 * S - (75 * S - PERIOD);
+        assert_eq!(budget_us, 3 * S);
         cell.now_us += budget_us + u64::from(late);
         let outcomes = cell.actuate(&survey);
         let ended = outcomes.iter().any(advanced_end(owner));
@@ -319,6 +322,73 @@ fn a_report_that_skips_a_read_under_ticks_that_ran_over_nominates_nothing_until_
     let next = spaced(&mut cell, LONG, nominate);
     assert_eq!(reading(&next, owner, standby), measured, "the next advance");
     cell.clean();
+}
+
+#[test]
+fn a_report_that_skips_reads_at_short_ticks_behind_one_long_tick_nominates_nothing() {
+    let (mut cell, owner, standby) = planning(TICK);
+    let nominate = |cell: &mut Cell| nominated_tick(cell, standby, FRESH_US).0;
+    spaced(&mut cell, LONG, nominate);
+    let behind = spaced(&mut cell, TICK, nominate);
+    let measured = (Some(LONG), true);
+    assert_eq!(reading(&behind, owner, standby), measured, "the long tick");
+    cell.silent.push(standby.get());
+    for _ in 0..2 {
+        spaced(&mut cell, TICK, nominate);
+    }
+    cell.silent.clear();
+    let late = spaced(&mut cell, TICK, nominate);
+    let unread = (Some(3 * TICK), false);
+    assert_eq!(reading(&late, owner, standby), unread, "the late advance");
+    cell.clean();
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Read {
+    Repeated,
+    Absent,
+    Unusable,
+}
+
+#[test]
+fn a_held_nomination_ends_at_a_read_with_no_report_and_at_a_report_that_fails_its_check() {
+    for spacing_us in [TICK, LONG] {
+        let mut views = Vec::new();
+        for read in [Read::Repeated, Read::Absent, Read::Unusable] {
+            let row = format!("ticks of {spacing_us}, {read:?}");
+            let (mut cell, owner, standby) = planning(spacing_us);
+            let nominate = |cell: &mut Cell| nominated_tick(cell, standby, FRESH_US).0;
+            let first = spaced(&mut cell, spacing_us, nominate);
+            let measured = (Some(spacing_us), true);
+            assert_eq!(reading(&first, owner, standby), measured, "{row}");
+            cell.silent.push(standby.get());
+            let reports = &mut cell.fixture.world.reports;
+            let kept = match read {
+                Read::Repeated => None,
+                Read::Absent => reports.remove(&standby),
+                Read::Unusable => reports.insert(standby, vec![7; 64]),
+            };
+            let held = spaced(&mut cell, spacing_us, |cell| cell.tick().0);
+            let stands = read == Read::Repeated;
+            let expected = (stands.then_some(spacing_us), stands);
+            assert_eq!(reading(&held, owner, standby), expected, "{row}");
+            let view = view_of(&held, standby);
+            assert_eq!(view.verdict, HostEvidence::Live, "{row}");
+            assert!(view.answered, "{row}");
+            views.push((view.held_us, view.advanced_us, view.down));
+            cell.fixture
+                .world
+                .reports
+                .extend(kept.map(|kept| (standby, kept)));
+            cell.silent.clear();
+            spaced(&mut cell, spacing_us, nominate);
+            let next = spaced(&mut cell, spacing_us, nominate);
+            assert_eq!(reading(&next, owner, standby), measured, "{row}: next");
+            cell.clean();
+        }
+        assert_eq!(views[0], views[1], "ticks of {spacing_us}: no report");
+        assert_eq!(views[0], views[2], "ticks of {spacing_us}: a bad report");
+    }
 }
 
 #[test]
@@ -481,7 +551,7 @@ fn a_medium_that_serves_each_report_three_ticks_behind_its_seal_keeps_the_gap_an
     let mut times = Vec::new();
     for at in 0..8 {
         times.push(cell.now_us);
-        let entry = nomination(&cell, Some(SILENT));
+        let entry = nomination(&cell, Some(AGE));
         let entries = if at == 2 { vec![entry] } else { Vec::new() };
         sealed.push_back(cell.fixture.sealed(standby.get(), &entries));
         if sealed.len() > 3 {
@@ -493,7 +563,7 @@ fn a_medium_that_serves_each_report_three_ticks_behind_its_seal_keeps_the_gap_an
     }
     let delay_us = times[5] - times[2];
     assert_eq!(delay_us, 3 * TICK, "from the seal to the read");
-    assert!(SILENT + delay_us > SILENT + PERIOD, "the attempt's age");
+    assert!(delay_us > PERIOD, "the seal's age past the gap's bound");
     assert_eq!(read[5], (Some(TICK), true), "the nomination's report");
     for at in [3, 4, 6, 7] {
         assert!(!read[at].1, "survey {at}: {:?}", read[at]);
@@ -612,10 +682,10 @@ fn a_lost_standby_gets_a_successor_up_to_two_tick_periods_and_past_them_behind_i
     }
 }
 
-fn cell_at(tick_us: u64) -> (Cell, Host) {
+fn cell_at(tick_us: u64, report_period_us: u64) -> (Cell, Host) {
     let mut config = super::config::config_of(8);
     config.tick_us = tick_us;
-    config.report_period_us = tick_us;
+    config.report_period_us = report_period_us;
     let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
     cell.fixture.waiting = true;
     let enrolled = |cell: &Cell| {
@@ -638,15 +708,38 @@ fn the_bound_follows_the_configured_tick_and_report_period() {
     for tick_us in [10 * S, 15 * S, 30 * S] {
         let last = 6 * tick_us + 2 * tick_us - FRESH_US.unwrap();
         for spacing_us in [tick_us, 2 * tick_us, 2 * tick_us + 1, last] {
-            let (cell, owner) = cell_at(tick_us);
+            let (cell, owner) = cell_at(tick_us, tick_us);
             let seen = fence_in(cell, owner, spacing_us, &[spacing_us], Owner::Lost, 90);
             let row = format!("a tick period of {tick_us}, ticks of {spacing_us}");
             assert_eq!(steps(&seen), fenced(spacing_us), "{row}");
         }
-        let (cell, owner) = cell_at(tick_us);
+        let (cell, owner) = cell_at(tick_us, tick_us);
         let seen = fence_in(cell, owner, last + 1, &[last + 1], Owner::Lost, 90);
         let row = format!("a tick period of {tick_us}, ticks of {}", last + 1);
         assert_eq!(steps(&seen), [None; 4], "{row}");
         assert_eq!((seen.measured, seen.live), (90, 90), "{row}");
+    }
+}
+
+#[test]
+fn the_gap_s_excess_counts_above_one_report_period_and_one_tick_where_the_two_differ() {
+    for report_period_us in [30 * S, 50 * S] {
+        let (mut cell, owner) = cell_at(TICK, report_period_us);
+        let standby = cell.shard(1).standby.unwrap();
+        let silent_us = cell.bounds.silent_us();
+        assert_eq!(silent_us, 6 * report_period_us);
+        cell.ends = false;
+        let last = report_period_us + TICK + silent_us - FRESH_US.unwrap();
+        for (spacing_us, ends) in [(last, true), (last + 1, false)] {
+            for _ in 0..3 {
+                spaced(&mut cell, spacing_us, Cell::tick);
+            }
+            let nominate = |cell: &mut Cell| nominated_tick(cell, standby, FRESH_US).0;
+            let survey = spaced(&mut cell, spacing_us, nominate);
+            let row = format!("a report period of {report_period_us}, ticks of {spacing_us}");
+            let expected = (Some(spacing_us), ends);
+            assert_eq!(reading(&survey, owner, standby), expected, "{row}");
+        }
+        cell.clean();
     }
 }

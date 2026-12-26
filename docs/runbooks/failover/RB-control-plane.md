@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 32 |
+| Revision | 33 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -755,15 +755,20 @@
       reads `active` under another `InvocationID` than the ended run's.
     - `active (running)` with no new line: the branch below for a running unit that prints no line.
   - 1, or a stop: where the ended run's line reads `store table ...: DescribeTable call failed` with
-    `stage: Connect`, read the line's `step` ahead of any start and make the two reads of
+    `stage: Connect`, read the line's `step` with its `kind` ahead of any start and make the two reads of
     [RB-store-degraded step 1](RB-store-degraded.md#step-1-confirm-the-outage) on `{reconciler_host}`, a few
     times each: `time getent ahosts dynamodb.{region}.amazonaws.com` and the `openssl s_client` read of
-    [the reconciler guide](../../agents/reconciler.md#name-service-and-network-path). A `step` of `lookup`, or
-    a lookup of a second or more or with no address, names the host's name service. A `step` of
-    `unknown-issuer`, an issuer that is no public authority, or an `openssl` read that does not connect names
-    the host's network path. Escalate either to `{escalation_network}` with the line and the two readings, tell
-    `{escalation_owner}`, and issue no start while either is named: a start ends the same way while the fault
-    stands. Change no resolver file and no trust store under this runbook. In every other case:
+    [the reconciler guide](../../agents/reconciler.md#name-service-and-network-path). Read the `step`, its
+    `kind` and the two readings as that step's exit 1 branch does, and a `lookup` of another `kind` than
+    `WouldBlock` or a cause of the TLS handshake by
+    [its step H1](RB-store-degraded.md#step-h1-read-the-hosts-resolver-clock-and-peer). Where the line reads
+    `lookup` with `WouldBlock`, escalate to `{escalation_owner}` with the line. Where they name the
+    host's name service or its network path, escalate to `{escalation_network}` with the line and
+    the readings and tell `{escalation_owner}`; a referral to step H1 keeps the escalation that step
+    selects, `{escalation_owner}` for a host clock that reads wrong. In each of these cases issue no start
+    while the fault is
+    named: a start ends the same
+    way while it stands. Change no resolver file and no trust store under this runbook. In every other case:
     `sudo systemctl start kestrike-reconciler` (the unit restarts by itself after 75 s).
   - 2: the journal's line names the failed check after the path of `{config}`, and its prefix names the file. A
     line with the usage text under it is a command-line error: the unit's `ExecStart` is not the shipped one.
@@ -806,7 +811,7 @@
       and `run` refuse for each of the three files and that has no repair in this step. A
       `zone configuration refused: ...` line carries the name of the first check of the zone's values that
       failed (`ConfigRefusal`), which is not always a field of `{config}`. `Zero(<field>)`, `FreshPeriods`,
-      `LossTicks`, `TickFloor`, `DetachSettle`, `CreateAttempts`, `HostHold`, `PopulationCap` and `PairCap` each name one
+      `LossTicks`, `TickFloor`, `CreateAttempts`, `HostHold`, `PopulationCap` and `PairCap` each name one
       field; `PairCap` is the owners' `registrant_max` below 3, and `TickFloor` is a `tick_us` below 1000, a
       period written in another unit than microseconds. Its repair writes the approved period in
       microseconds, which is 1000 where one millisecond is the approved period, since the check admits a
@@ -816,7 +821,8 @@
       `{config}` only where the file holds `population_cap`: with the field absent the cap is the directory
       file's shard count, so the line names a directory file that lists no shard, and no change of `{config}`
       repairs it. Every other name states a relation between two or more values, such as `Tick` (`tick_us`
-      above `report_period_us`), `Calls`, `Backoff`, `Silence`, `SilentPeriods`, `AttachStuck`, `Dwell(...)`,
+      above `report_period_us`), `DetachSettle` (`detach_settle_us` at or below 120 s plus `tick_us`),
+      `Calls`, `Backoff`, `Silence`, `SilentPeriods`, `AttachStuck`, `Dwell(...)`,
       `Overflow`, `Bounds(...)` and `Layout(...)`, and neither the line nor this host says which
       of the values is the wrong one. A line of that kind, and a `Zero(PopulationCap)` beside a `{config}` with
       no `population_cap`, have no repair in this step: keep the unit stopped and escalate to

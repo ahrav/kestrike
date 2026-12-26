@@ -413,20 +413,17 @@ impl Run {
     fn reopen(&mut self, keep: bool, refused_once: bool) -> Result<(), String> {
         self.reopens += 1;
         let id = self.row.id;
-        let log: Vec<Action> = (self.gate.unreleased().copied())
+        let log: Vec<Action> = (self.gate.logged().into_iter())
             .filter(|action| keep || action.id != id)
             .collect();
-        let kept: Vec<Kept> = self.gate.kept().collect();
-        let members = self.gate.members();
+        let handed = self.gate.handover();
         let halted = self.gate.halt().is_some();
-        self.judge.report_against_handoff &= halted;
-        self.judge.wave_held &= halted;
-        if self.holds() && !keep {
+        if self.holds() && !keep && halted {
             let covered = std::mem::take(&mut self.judge.takeover_covered_by_handoff);
             self.judge.takeover_news |= covered;
             self.judge.ended_handoff_credit = true;
             self.judge.target_listed_at_drop = self.last_listed_owner[0] == host(TARGET);
-            self.judge.row_ended_by_rebuild = halted;
+            self.judge.row_ended_by_rebuild = true;
         }
         self.gate = Gate::succeeding(bounds(), &self.gate);
         let now_us = self.world.now_us;
@@ -435,7 +432,7 @@ impl Run {
                 seen: None,
                 ..self.row
             };
-            let refused = (self.gate).rebuild([unread], [], kept.clone(), members.clone(), now_us);
+            let refused = (self.gate).rebuild([unread], [], handed.clone(), now_us);
             if refused.is_ok() {
                 return Err("a rebuild takes a row with no admission report".into());
             }
@@ -443,7 +440,7 @@ impl Run {
             self.ticked(Vec::new())?;
             self.judge.ahead_of_first_rebuild = false;
         }
-        let rebuilt = self.gate.rebuild(log, [], kept, members, now_us);
+        let rebuilt = self.gate.rebuild(log, [], handed, now_us);
         rebuilt.map_err(|error| format!("the rebuild refuses the controller's record: {error:?}"))
     }
 

@@ -4,7 +4,7 @@
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use super::{Counters, Custody, Error, Launch, Timing};
@@ -299,7 +299,7 @@ impl Custody {
         )?;
         point(Step::Created)?;
         let before = group.snapshot()?;
-        let mut command = Command::new(launch.gate);
+        let mut command = sys::Passed::new(launch.gate);
         command
             .arg("gate")
             .arg("--")

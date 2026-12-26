@@ -169,6 +169,7 @@ fn an_end_binds_no_entry_by_a_row_that_a_fresh_report_contradicts() {
         let ended = reconciler(&store)
             .end_attach_bound(
                 &gate,
+                ZONE,
                 sid(),
                 active,
                 host(third),
@@ -387,6 +388,7 @@ fn a_host_s_own_statement_lifts_the_gone_entry_s_claim_on_its_row_s_instance_and
         let ended = reconciler(&store)
             .end_attach_bound(
                 &gate,
+                ZONE,
                 sid(),
                 active,
                 host(third),
@@ -436,6 +438,7 @@ fn a_host_that_states_another_instance_than_its_row_holds_no_relisted_instance_t
     let witness = |stated: &[Peer]| {
         reconciler(&store)
             .relisted(
+                ZONE,
                 &shard_held(&store),
                 active,
                 host(earlier),
@@ -505,6 +508,7 @@ fn a_live_host_s_statement_of_an_entry_s_instance_holds_its_detach_whatever_the_
     let relisted = |rows: &[Peer], stated: &[Peer]| {
         reconciler(&store)
             .relisted(
+                ZONE,
                 &shard_held(&store),
                 active,
                 host(earlier),
@@ -526,7 +530,7 @@ fn a_live_host_s_statement_of_an_entry_s_instance_holds_its_detach_whatever_the_
     let split = |rows: &[Peer], fresh: &[Peer], last: &[Peer]| {
         let record = shard_held(&store);
         let witness =
-            reconciler(&store).relisted(&record, active, host(earlier), rows, fresh, last);
+            reconciler(&store).relisted(ZONE, &record, active, host(earlier), rows, fresh, last);
         witness.map(|witness| (witness.seq(), witness.instance()))
     };
     assert_eq!(split(&alone, &[], &[peer(OWNER, own)]), held_back);
@@ -538,7 +542,14 @@ fn a_live_host_s_statement_of_an_entry_s_instance_holds_its_detach_whatever_the_
     let free = Ok((seq, own));
     let detachable = |rows: &[Peer], stated: &[Peer]| {
         reconciler(&store)
-            .detachable(&shard_held(&store), active, host(earlier), rows, stated)
+            .detachable(
+                ZONE,
+                &shard_held(&store),
+                active,
+                host(earlier),
+                rows,
+                stated,
+            )
             .map(|witness| (witness.seq(), witness.instance()))
     };
     assert_eq!(detachable(&alone, &[]), free);

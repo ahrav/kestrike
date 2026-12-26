@@ -1,7 +1,6 @@
 //! Context handles archive interruption signals before the build record commits.
 
 use std::cell::Cell;
-use std::process::Command;
 use std::time::Duration;
 
 use super::{Error, run};
@@ -41,10 +40,10 @@ impl Context {
 
     pub(super) fn run(
         &self,
-        command: Command,
+        command: sys::Passed,
         stderr: run::Stderr,
         deadline: Option<Duration>,
     ) -> Result<run::Ran, run::Failure> {
-        run::execute(command.into(), stderr, deadline, Some(self))
+        run::execute(command, stderr, deadline, Some(self))
     }
 }

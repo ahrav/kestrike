@@ -1884,13 +1884,7 @@ mod clock_probe {
         fs::write(fixture.segment(), segment()).unwrap();
         fs::write(fixture.marker(), device(MARKER)).unwrap();
         let floor = untrusted("NoWriterUpdate");
-        let waits = cfg!(target_arch = "x86_64")
-            || !kestrike::storage::portable::AUDITED_WRITERS.is_empty();
-        let third = if waits {
-            floor.replacen("read=3 ", "read=3 blocked ", 1)
-        } else {
-            floor.clone()
-        };
+        let third = floor.replacen("read=3 ", "read=3 blocked ", 1);
         assert_eq!(
             no_bound(&probe(&fixture, &words)),
             [

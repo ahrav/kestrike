@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 25 |
+| Revision | 26 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when its next incarnation reads its volume active and itself owner at `E > 0`, or its standby wait on that volume when it still reads the predecessor owner and itself standby after a takeover write; after a transfer write the target that reads itself owner on the active volume reaches its restart on rerun, or the withdrawn owner's transfer calls for one rerun if a view issued after the unknown outcome still names its tenure (the next incarnation reads its role again); a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md) while its request covers the record's tenure; on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again on a rerun as owner of the active volume at `E = 0`, continues a fresh acquisition on its own acknowledged bump to `E = 1` while that incarnation runs, or reaches its same-host restart on a new incarnation as owner of the active volume at `E > 0`; where step 3 cannot compare the held bump, the recorded owner's entry passes step 4's serving check; or step 3 records its later-tenure deviation and stops, or the procedure stops at the indicated handoff or escalation, including the [recovery blocker procedure](RB-blocker.md). No write is retried. |
 | Applies to / excludes | A restart's attempt bump, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
@@ -321,14 +321,17 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   step 1. Apply its missing- or unmatched-entry rule where needed and judge step 1's Deviation again.
 - **Expected invariant:** the record names one `(g, owner, E)` and at most one standby.
 - **Timeout:** the read's own deadline; repeat once after a store error.
-- **Deviation:** the read fails: the store is unavailable; follow [RB-store-degraded](RB-store-degraded.md) and
-  return here when reads succeed; the commands print `read failed` for it. They print `key refused`
+- **Deviation:** the commands print `read failed`, and the message on standard error names the store or the read's
+  deadline: the store is unavailable; follow [RB-store-degraded](RB-store-degraded.md) and
+  return here when reads succeed. They print `read failed` with any other message: the fault is of the
+  operator's side, a file the capture could not create or write, a profile that does not resolve or credentials
+  that have expired among them, and the record is unread; correct the fault, and read again. They print `key refused`
   or `no decoder`: the record is unread; correct the key or the decoder's build, and read again. On any
   shard-record read, distinguish an absent item from a malformed one: the commands print `no item` where no shard
-  record stands under the key, and they print `item unreadable`, or the decoder ends with another status than 0,
+  record stands under the key, and they print `item unreadable`, or end behind the `ver:` line with another status than 0, the decoder's or the conversion's,
   where the record is not decoded. For either, keep every reply, decide no tenure and stop at the header's
   Escalation, `{escalation_store}`, with the printed lines, the decoder's message among them and the `ver:` and
-  `val:` lines where the decoder refused the value, as
+  `val:` lines where the commands printed them, as
   [the store guide](RB-route-store.md#a-record-that-does-not-decode) does. The reply replaces no saved
   item, and no earlier item decides a tenure behind it. If a value fails to decode or names another shard, record
   which happened, keep the raw item with its read time and `ver`, and choose no entry from it. If a decode, target
@@ -337,7 +340,7 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   [RB-store-degraded](RB-store-degraded.md) if a restore is planned independently or its step 1 found a withdrawal
   that it routes there.
 - **Retry or reconcile:** a later read is allowed and preferred; a read issued before the unknown reply is no
-  evidence. A read made again after `key refused` or `no decoder` is made twice at most; where the
+  evidence. A read made again after `key refused`, `no decoder` or a `read failed` of the operator's side is made twice at most; where the
   third read leaves the record unread, whatever it prints, escalate to `{escalation_store}` with the printed lines.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the read time of each saved item or reply with no usable item, its `ver` where present and, for each item

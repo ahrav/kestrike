@@ -164,7 +164,7 @@ pub struct StopReport {
     pub outcome: u8,
 }
 
-/// One snapshot of the runtime's counters: `kestrike_counters_record`. The members `fetch_*` are the engine's fetch report, under `fetch_present`, and the members `refusals_*` its refusals of a get at admission, under `refusals_present`; an absent group's members read zero and say nothing.
+/// One snapshot of the runtime's counters: `kestrike_counters_record`. The members `fetch_*` are the engine's fetch report, under `fetch_present`, and the members `refusals_*` are the request driver's counts of the gets the engine refused at admission, a get once for a cause, under `refusals_present`; an absent group's members read zero and say nothing.
 ///
 /// Three members of the fetch report are not plain counts of one event. `fetch_gets_per_datagram[k - 1]` counts the datagrams the transport took that carried `k` GET frames. `fetch_first_send_us` is a sum, in microseconds and saturating, of the time from each GET's admission to the poll in which the transport took its first GET frame. `fetch_first_sends` counts those times by size: bucket `k` starts at `2^k` microseconds, bucket 0 also counts zero, and the last bucket counts every time at or above its start.
 #[repr(C)]

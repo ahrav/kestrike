@@ -81,7 +81,8 @@ impl Fence {
     /// The survey of the round one settle time behind the kept listing, whose release step writes the mark.
     /// Every release step of the owner before it waits `Settling` and writes none.
     fn mark_round(&mut self) -> Survey {
-        while self.cell.now_us < self.at + self.settle() {
+        let stamped = self.at + self.cell.bounds.config().tick_us;
+        while self.cell.now_us < stamped + self.settle() {
             let outcomes = self.round();
             let waited = self.release(&outcomes);
             assert_eq!(waited, Some(Verdict::Wait(Reason::Settling)));

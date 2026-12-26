@@ -352,7 +352,17 @@ fn an_accepted_removal_stands_through_an_install_decided_later_in_its_tick() {
     world.later(20);
     let commands = vec![removal(&world, 5), start(B, release(1, NEW))];
     let next = tick(&mut gate, &mut world, commands);
-    assert_eq!(next.decisions, [Decision::Accepted, Decision::Accepted]);
+    assert_eq!(
+        (read(&next), next.decisions),
+        (
+            DONE,
+            vec![Decision::Accepted, Decision::Refused(Reason::Order)]
+        ),
+        "the removal completes color A on this tick, which publishes its Done"
+    );
+    world.later(1);
+    let behind = tick(&mut gate, &mut world, vec![start(B, release(1, NEW))]);
+    assert_eq!(behind.decisions, [Decision::Accepted]);
 }
 
 #[test]
@@ -400,7 +410,7 @@ fn a_retired_host_s_held_entry_refuses_a_removal_until_a_fresh_report_reads_its_
     world.retired.push(host(4));
     world.unreported.push(shard(5));
     let mut gate = Gate::new(bounds());
-    gate.rebuild([], [], earlier.kept(), earlier.members(), world.now_us)
+    gate.rebuild([], [], earlier.handover(), world.now_us)
         .unwrap();
     world.later(20);
     let again = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
@@ -430,8 +440,8 @@ fn a_retired_host_s_held_entry_refuses_a_removal_until_a_fresh_report_reads_its_
     assert_eq!(kept_shards(&gate), [] as [u32; 0]);
     assert_eq!(
         admitted_pairs(&ended),
-        [(1, 1)],
-        "the name held host 1's restart"
+        [],
+        "the successor holds the full evidence of host 1's restart of shard 1"
     );
     let (reads, _) = run(&mut gate, &mut world, ended.admitted, 4);
     assert_eq!(reads.last(), Some(&DONE));
@@ -454,10 +464,13 @@ fn a_kept_name_refuses_a_removal_after_its_entries_leave_the_reports() {
         assert_eq!(kept_shards(&gate), [5]);
     }
     let mut anew = Gate::new(bounds());
-    anew.rebuild([], [], gate.kept(), gate.members(), world.now_us)
-        .unwrap();
+    anew.rebuild([], [], gate.handover(), world.now_us).unwrap();
     let command = removal(&world, 5);
-    let unnamed = tick(&mut anew, &mut world.clone(), vec![command]);
+    let mut later = world.clone();
+    let first = tick(&mut anew, &mut later, vec![command.clone()]);
+    assert_eq!(first.decisions, [Decision::Refused(Reason::Rebuilding)]);
+    later.later(20);
+    let unnamed = tick(&mut anew, &mut later, vec![command]);
     assert_eq!(unnamed.decisions, [Decision::Accepted]);
     world.unreported.clear();
     world.entry(5).volume_state = Some(VolumeState::Retired);
@@ -466,6 +479,69 @@ fn a_kept_name_refuses_a_removal_after_its_entries_leave_the_reports() {
     let ended = tick(&mut gate, &mut world, vec![command]);
     assert_eq!(ended.decisions, [Decision::Accepted]);
     assert_eq!(read(&ended), DONE);
+}
+
+#[test]
+fn a_removal_queued_ahead_of_a_reopen_is_refused_on_the_new_gate_s_first_tick() {
+    let (mut gate, mut world, _) = held_by_shard_5();
+    world.unreported.push(shard(5));
+    world.unlisted.push(shard(5));
+    world.later(20);
+    let command = removal(&world, 5);
+    let named = tick(&mut gate, &mut world, vec![command.clone()]);
+    assert_eq!(named.decisions, [Decision::Refused(Reason::Inventory)]);
+    let mut reopened = Gate::succeeding(bounds(), &gate);
+    let log = gate.unreleased().copied();
+    let rebuilt = reopened.rebuild(log, [], gate.handover(), world.now_us);
+    assert_eq!(rebuilt, Ok(()));
+    world.later(20);
+    let carried = tick(&mut reopened, &mut world, vec![command.clone()]);
+    assert_eq!(carried.decisions, [Decision::Refused(Reason::Rebuilding)]);
+    assert_eq!(kept_shards(&reopened), [5]);
+    world.later(20);
+    let behind = tick(&mut reopened, &mut world, vec![command]);
+    assert_eq!(behind.decisions, [Decision::Accepted]);
+    assert_eq!(kept_shards(&reopened), [] as [u32; 0]);
+}
+
+#[test]
+fn a_removal_queued_ahead_of_a_reopen_over_a_latched_halt_is_read_against_the_names_the_gate_keeps()
+{
+    let (mut gate, mut world, _) = held_by_shard_5();
+    world.unreported.push(shard(5));
+    world.unlisted.push(shard(5));
+    world.later(20);
+    let command = removal(&world, 5);
+    let named = tick(&mut gate, &mut world, vec![command.clone()]);
+    assert_eq!(named.decisions, [Decision::Refused(Reason::Inventory)]);
+    world.later(1);
+    world.inputs.store_alarm = true;
+    tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(gate.halt(), Some(Reason::StoreRegression));
+    world.inputs.store_alarm = false;
+    let mut reopened = Gate::succeeding(bounds(), &gate);
+    world.later(1);
+    let waiting = tick(&mut reopened, &mut world, vec![command.clone()]);
+    assert_eq!(
+        waiting.decisions,
+        [Decision::Refused(Reason::Rebuilding)],
+        "the kept gate decides no removal in its rebuild wait"
+    );
+    let log = gate.unreleased().copied();
+    let rebuilt = reopened.rebuild(log, [], gate.handover(), world.now_us);
+    assert_eq!(rebuilt, Ok(()));
+    world.later(20);
+    let on_replaced = tick(&mut gate, &mut world.clone(), vec![command.clone()]);
+    let behind = tick(&mut reopened, &mut world, vec![command]);
+    assert_eq!(
+        (behind.decisions.clone(), behind.decisions),
+        (
+            on_replaced.decisions,
+            vec![Decision::Refused(Reason::Inventory)]
+        ),
+        "on its first tick behind the rebuild the kept gate reads the removal against the names it kept"
+    );
+    assert_eq!(kept_shards(&reopened), [5]);
 }
 
 /// Host 4's report names volumes under a shard that no record holds. At `MAX_HOSTS` names the gate keeps each and
@@ -484,19 +560,6 @@ fn a_gate_whose_names_passed_their_bound_refuses_a_removal() {
         let command = removal(&world, 5);
         let removed = tick(&mut gate, &mut world, vec![command]);
         assert_eq!(removed.decisions, [expected], "{names} names");
-        let mut world = naming(names);
-        let member = owed(A, &[(9, 1)]);
-        let mut reopened = Gate::new(bounds());
-        reopened
-            .rebuild([], [], [], Some(member.clone()), world.now_us)
-            .unwrap();
-        tick(&mut reopened, &mut world, Vec::new());
-        world.later(20);
-        let command = removal(&world, 9);
-        let removed = tick(&mut reopened, &mut world, vec![command]);
-        assert_eq!(removed.decisions, [expected], "a member with no baseline");
-        let left = (expected == refused).then_some(member);
-        assert_eq!(reopened.members(), left, "{names} names");
     }
 }
 
@@ -638,7 +701,7 @@ fn a_successor_gate_takes_the_kept_baselines_from_the_controller() {
     let kept: Vec<Kept> = earlier.kept().collect();
     assert_eq!(kept_shards(&earlier), [5]);
     let mut gate = Gate::new(bounds());
-    gate.rebuild([], [], kept.clone(), None, world.now_us)
+    gate.rebuild([], [], Handover::owning(kept.clone()), world.now_us)
         .unwrap();
     assert_eq!(gate.kept().collect::<Vec<_>>(), kept);
     world.entry(5).volume_state = Some(VolumeState::Retired);
@@ -668,57 +731,10 @@ fn a_successor_gate_compares_a_shard_its_predecessor_listed_again_under_a_halt()
     assert_eq!(kept_shards(&earlier), [5]);
     world.inputs.store_alarm = false;
     let mut gate = Gate::new(bounds());
-    gate.rebuild([], [], earlier.kept(), None, world.now_us)
+    gate.rebuild([], [], Handover::owning(earlier.kept()), world.now_us)
         .unwrap();
     let (listed, _) = run(&mut gate, &mut world, Vec::new(), 1);
     assert_eq!(listed, [TAKEOVER]);
-}
-
-#[test]
-fn a_rebuild_refuses_kept_baselines_past_its_bound_and_a_shard_under_two_tenures() {
-    let row = |at: u32, owner: u64| {
-        let record = shard_record(at, owner, None);
-        Kept {
-            shard: record.shard,
-            owner: record.owner,
-            generation: record.generation,
-            attempts: record.attempts,
-            marked: true,
-            taken: None,
-        }
-    };
-    let rows = |count: usize| (1..=count as u32).map(move |at| row(at, 1));
-    let mut gate = Gate::new(bounds());
-    assert_eq!(gate.rebuild([], [], rows(MAX_KEPT), None, 0), Ok(()));
-    assert_eq!(gate.kept().count(), MAX_KEPT);
-    let mut gate = Gate::new(bounds());
-    let past = gate.rebuild([], [], rows(MAX_KEPT + 1), None, 0);
-    assert_eq!(past, Err(RebuildError::Length));
-    assert!(!gate.rebuilt());
-    assert_eq!(gate.kept().count(), 0);
-    let twice = gate.rebuild([], [], [row(7, 1), row(7, 2)], None, 0);
-    assert_eq!(twice, Err(RebuildError::Kept(shard(7))));
-    let at_bound = Kept {
-        attempts: crate::failover::records::ATTEMPTS_MAX,
-        ..row(8, 1)
-    };
-    let past = Kept {
-        attempts: at_bound.attempts + 1,
-        ..at_bound
-    };
-    let mut bounded = Gate::new(bounds());
-    let refused = bounded.rebuild([], [], [past], None, 0);
-    assert_eq!(refused, Err(RebuildError::Kept(shard(8))));
-    assert_eq!(bounded.kept().count(), 0);
-    assert_eq!(bounded.rebuild([], [], [at_bound], None, 0), Ok(()));
-    assert_eq!(
-        gate.rebuild([], [], [row(7, 1), row(7, 1)], None, 0),
-        Ok(())
-    );
-    assert_eq!(kept_shards(&gate), [7]);
-    assert_eq!(gate.rebuild([], [], [row(7, 2)], None, 0), Ok(()));
-    let held: Vec<Kept> = gate.kept().collect();
-    assert_eq!(held, [row(7, 1)]);
 }
 
 #[test]
@@ -880,14 +896,15 @@ fn a_first_rebuild_s_kept_baseline_replaces_what_the_gate_s_own_ticks_read() {
         marked(&gate).map(|kept| kept.owner).collect::<Vec<_>>(),
         [host(4)]
     );
-    gate.rebuild([], [], kept.clone(), None, world.now_us)
+    gate.rebuild([], [], Handover::owning(kept.clone()), world.now_us)
         .unwrap();
     assert_eq!(marked(&gate).collect::<Vec<_>>(), kept);
     let mine = Kept {
         owner: host(4),
         ..kept[0]
     };
-    gate.rebuild([], [], [mine], None, world.now_us).unwrap();
+    gate.rebuild([], [], Handover::owning([mine]), world.now_us)
+        .unwrap();
     assert_eq!(
         marked(&gate).collect::<Vec<_>>(),
         kept,
@@ -988,8 +1005,9 @@ fn a_kept_baseline_stands_over_a_restored_row_of_its_shard() {
         [host(3)]
     );
     let mut gate = Gate::new(bounds());
-    gate.rebuild([logged], [], kept.clone(), None, world.now_us)
-        .unwrap();
+    let taken = gate.rebuild([], [], Handover::owning(kept.clone()), world.now_us);
+    let restored = gate.rebuild([logged], [], None, world.now_us);
+    assert_eq!((taken, restored), (Ok(()), Ok(())));
     assert_eq!(gate.kept().collect::<Vec<_>>(), kept);
     take_over(&mut world, 1, 1);
     world.omitted.clear();
@@ -1006,18 +1024,17 @@ fn a_rebuilt_gate_keeps_its_own_record_through_a_failed_and_a_repeated_rebuild()
         ..kept[0]
     };
     let mut gate = Gate::new(bounds());
-    gate.rebuild([], [], kept.clone(), None, world.now_us)
+    gate.rebuild([], [], Handover::owning(kept.clone()), world.now_us)
         .unwrap();
-    let twice = gate.rebuild([], [], [kept[0], other], None, world.now_us);
-    assert_eq!(twice, Err(RebuildError::Kept(shard(5))));
-    assert!(!gate.rebuilt());
-    gate.rebuild([], [], [other], None, world.now_us).unwrap();
+    gate.rebuild([], [], Handover::owning([other]), world.now_us)
+        .unwrap();
     assert_eq!(gate.kept().collect::<Vec<_>>(), kept);
     world.omitted.clear();
     let (listed, _) = run(&mut gate, &mut world, Vec::new(), 1);
     assert_ne!(listed, [TAKEOVER]);
     assert_eq!(kept_shards(&gate), [] as [u32; 0]);
-    gate.rebuild([], [], kept, None, world.now_us).unwrap();
+    gate.rebuild([], [], Handover::owning(kept), world.now_us)
+        .unwrap();
     assert_eq!(
         kept_shards(&gate),
         [] as [u32; 0],
@@ -1045,19 +1062,29 @@ fn the_gate_holds_at_most_max_kept_owners_through_a_rebuild_and_a_tick() {
     }
     let mut ticked = Gate::new(bounds());
     tick(&mut ticked, &mut world, Vec::new());
-    let past = ticked.rebuild([], [], rows(), None, world.now_us);
-    assert_eq!(past, Err(RebuildError::Length));
+    let own: Vec<Kept> = ticked.kept().collect();
+    assert_eq!(own.len(), MAX_SLOTS + 5);
+    let past = ticked.rebuild([], [], Handover::owning(rows()), world.now_us);
+    assert_eq!(
+        (past, ticked.kept().collect::<Vec<_>>(), ticked.seeded()),
+        (Err(RebuildError::Length), own, false),
+        "the record's owners and the five the gate read alone pass the bound, and the refusal keeps \
+         the gate's own"
+    );
     let mut gate = Gate::new(bounds());
-    assert_eq!(gate.rebuild([], [], rows(), None, world.now_us), Ok(()));
+    assert_eq!(
+        gate.rebuild([], [], Handover::owning(rows()), world.now_us),
+        Ok(())
+    );
     let mut full = gate.clone();
-    let held = full.rebuild([logged(&world, 7, 100)], [], [], None, world.now_us);
+    let held = full.rebuild([logged(&world, 7, 100)], [], None, world.now_us);
     assert_eq!(held, Ok(()), "a restored row of a shard the gate holds");
     assert_eq!(
         (full.kept().count(), full.unreleased().count()),
         (MAX_KEPT, 1)
     );
     let mut full = gate.clone();
-    let past = full.rebuild([logged(&world, 8, 1)], [], [], None, world.now_us);
+    let past = full.rebuild([logged(&world, 8, 1)], [], None, world.now_us);
     assert_eq!(
         past,
         Err(RebuildError::Length),
@@ -1075,7 +1102,7 @@ fn the_gate_holds_at_most_max_kept_owners_through_a_rebuild_and_a_tick() {
     let mut overlapping = Gate::new(bounds());
     tick(&mut overlapping, &mut within, Vec::new());
     assert_eq!(overlapping.kept().count(), MAX_SLOTS);
-    let taken = overlapping.rebuild([], [], rows(), None, within.now_us);
+    let taken = overlapping.rebuild([], [], Handover::owning(rows()), within.now_us);
     assert_eq!(taken, Ok(()), "rows that overlap the gate's own owners");
     assert_eq!(overlapping.kept().count(), MAX_KEPT);
     let over = tick(&mut gate, &mut world, Vec::new());
@@ -1089,7 +1116,7 @@ fn the_gate_holds_at_most_max_kept_owners_through_a_rebuild_and_a_tick() {
     assert_ne!(read(&fits), HELD);
     assert!(gate.kept().count() <= MAX_KEPT);
     let mut successor = Gate::new(bounds());
-    let taken = successor.rebuild([], [], gate.kept(), None, world.now_us);
+    let taken = successor.rebuild([], [], Handover::owning(gate.kept()), world.now_us);
     assert_eq!(taken, Ok(()));
 }
 
@@ -1132,11 +1159,10 @@ fn a_reopened_gate_takes_the_installed_wave_s_owed_members() {
     let handed = earlier.members();
     let members = [(1, 1, true), (2, 2, false), (5, 1, true)];
     assert_eq!(handed, Some(membership(A, &members)));
-    for (members, read) in [(handed.clone(), MOVED), (None, DONE)] {
+    let owners = Handover::owning(earlier.kept());
+    for (record, recovered, read) in [(earlier.handover(), true, MOVED), (owners, false, DONE)] {
         let mut gate = Gate::new(bounds());
-        let recovered = members.is_some();
-        gate.rebuild([], [], earlier.kept(), members, world.now_us)
-            .unwrap();
+        gate.rebuild([], [], record, world.now_us).unwrap();
         assert_eq!(gate.members().is_some(), recovered);
         let mut world = world.clone();
         world.later(20);
@@ -1145,134 +1171,4 @@ fn a_reopened_gate_takes_the_installed_wave_s_owed_members() {
         let (reads, _) = run(&mut gate, &mut world, first.admitted, 12);
         assert_eq!(reads.last(), Some(&read), "recovered {recovered}");
     }
-    let later = owed(B, &[(3, 3)]);
-    let mut gate = Gate::new(bounds());
-    gate.rebuild([], [], [], Some(later), world.now_us).unwrap();
-    world.later(20);
-    let other = tick(&mut gate, &mut world, vec![start(A, release(2, NEW))]);
-    assert_eq!(other.decisions, [Decision::Accepted]);
-    assert_eq!(gate.members().map(|members| members.release), Some(2));
-    let (reads, _) = run(&mut gate, &mut world, other.admitted, 12);
-    assert_eq!(reads.last(), Some(&DONE));
-    assert_eq!(
-        gate.members(),
-        None,
-        "another release id ends the recovered members"
-    );
-}
-
-#[test]
-fn a_reopened_gate_holds_a_recovered_member_under_a_retired_owner_until_its_removal() {
-    let (earlier, mut world, _) = held_by_shard_5();
-    let handed = earlier.members();
-    assert_eq!(handed, Some(membership(A, &[(1, 1, true), (5, 1, false)])));
-    world.records.remove(&shard(1));
-    world.retired.push(host(1));
-    gone(&mut world, 5);
-    world.entries.remove(&shard(5));
-    let record = world.records.remove(&shard(5)).unwrap();
-    let mut gate = Gate::new(bounds());
-    gate.rebuild([], [], earlier.kept(), handed, world.now_us)
-        .unwrap();
-    world.later(20);
-    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
-    assert_eq!(first.decisions, [Decision::Accepted]);
-    assert_eq!(read(&first), HELD);
-    world.later(20);
-    let later = tick(&mut gate, &mut world, vec![start(B, release(1, NEW))]);
-    assert_eq!(later.decisions, [Decision::Refused(Reason::Order)]);
-    let command = Command::Removed {
-        shard: record.shard,
-        directory: world.directory,
-    };
-    world.later(20);
-    let removed = tick(&mut gate, &mut world, vec![command]);
-    assert_eq!(removed.decisions, [Decision::Accepted]);
-    assert_eq!(read(&removed), DONE);
-    assert_eq!(gate.members(), None);
-}
-
-/// A reopened gate takes shard 5 as an owed member with no kept baseline of it, and no tick lists the shard. The
-/// removal reads its proofs as it does for a shard with a baseline: a name of the shard's volume refuses it, also
-/// once the entry has left the reports, a stale host refuses it, and the accepted removal takes the shard out of
-/// the membership, so the color reads done.
-#[test]
-fn a_removal_of_a_recovered_member_with_no_baseline_reads_its_proofs_and_ends_the_membership() {
-    for stale in [true, false] {
-        let (earlier, mut world, _) = held_by_shard_5();
-        let handed = earlier.members();
-        world.records.remove(&shard(1));
-        world.retired.push(host(1));
-        world.entries.remove(&shard(5));
-        world.unlisted.push(shard(5));
-        let record = world.records.remove(&shard(5)).unwrap();
-        let mut gate = Gate::new(bounds());
-        gate.rebuild([], [], [], handed.clone(), world.now_us)
-            .unwrap();
-        world.later(20);
-        let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
-        assert_eq!(first.decisions, [Decision::Accepted]);
-        assert_eq!(read(&first), HELD);
-        assert_eq!(kept_shards(&gate), [] as [u32; 0]);
-        let command = Command::Removed {
-            shard: record.shard,
-            directory: world.directory,
-        };
-        world.departed.push((host(4), standby_entry(&record)));
-        world.later(20);
-        let named = tick(&mut gate, &mut world, vec![command.clone()]);
-        assert_eq!(named.decisions, [Decision::Refused(Reason::Inventory)]);
-        world.departed.clear();
-        world.later(20);
-        let kept = tick(&mut gate, &mut world, vec![command.clone()]);
-        assert_eq!(kept.decisions, [Decision::Refused(Reason::Inventory)]);
-        assert_eq!(gate.members(), handed);
-        let mut ended = standby_entry(&record);
-        ended.volume_state = Some(VolumeState::Retired);
-        world.departed.push((host(4), ended));
-        world.hosts.get_mut(&host(3)).unwrap().fresh = !stale;
-        world.later(20);
-        let removed = tick(&mut gate, &mut world, vec![command]);
-        if stale {
-            assert_eq!(removed.decisions, [Decision::Refused(Reason::Stale)]);
-            assert_eq!(gate.members(), handed);
-            continue;
-        }
-        assert_eq!(removed.decisions, [Decision::Accepted]);
-        assert_eq!(read(&removed), DONE);
-        assert_eq!(gate.members(), None);
-    }
-}
-
-#[test]
-fn a_rebuild_refuses_more_owed_members_than_its_bound() {
-    let listed =
-        |count: usize| -> Vec<(u32, u64)> { (1..=count as u32).map(|at| (at, 1)).collect() };
-    let mut gate = Gate::new(bounds());
-    let refused = gate.rebuild([], [], [], Some(owed(A, &listed(MAX_KEPT + 1))), 0);
-    assert_eq!(refused, Err(RebuildError::Length));
-    assert!(!gate.rebuilt());
-    let both = Members {
-        colors: vec![
-            (A, Vec::new()),
-            (B, owed(B, &listed(MAX_KEPT + 1)).colors.remove(0).1),
-        ],
-        ..owed(A, &[])
-    };
-    assert_eq!(
-        gate.rebuild([], [], [], Some(both), 0),
-        Err(RebuildError::Length)
-    );
-    let twice = Members {
-        colors: vec![(A, Vec::new()), (A, Vec::new())],
-        ..owed(A, &[])
-    };
-    let refused = gate.rebuild([], [], [], Some(twice), 0);
-    assert_eq!(refused, Err(RebuildError::Members(A)));
-    let repeated = gate.rebuild([], [], [], Some(owed(B, &[(7, 3), (7, 4)])), 0);
-    assert_eq!(repeated, Err(RebuildError::Members(B)));
-    assert!(!gate.rebuilt());
-    let fits = gate.rebuild([], [], [], Some(owed(A, &listed(MAX_KEPT))), 0);
-    assert_eq!(fits, Ok(()));
-    assert_eq!(gate.members(), Some(owed(A, &listed(MAX_KEPT))));
 }

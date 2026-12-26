@@ -15,7 +15,9 @@
 //! source whose reads failed in the tick, one line a source, so the tick's files are in place before a line waits
 //! on that stream; a tick that ends at a failed clock read names them ahead of its return. A line holds the store
 //! with the key and the fault of its first failed read, or a zone listing with the first failure it names, and the
-//! count where more than one read of the source failed ([`sources::Failures`](crate::sources::Failures)). Where
+//! count where more than one read of the source failed ([`sources::Failures`](crate::sources::Failures)). When
+//! the tick reports store calls that ended before a complete reply, the store's line ends with the fault from the
+//! first such call. Where
 //! every failed store read of the tick returned one fault, the tick's `status.json` names it in each row that
 //! reads `Unavailable` ([`status::Context::fault`]).
 //!
@@ -44,6 +46,7 @@ use kestrike::failover::zone_loop::observe::Source;
 use kestrike::failover::zone_loop::sources::{InstanceSource, Unreachable, VolumeSource};
 use kestrike::storage::store::dynamo::{Dynamo, Exchange};
 use kestrike::storage::store::{Client, WatermarkLog};
+use kestrike_aws::CallFaults;
 
 use crate::change::{self, Keyed};
 use crate::config::{ConfigError, Service};
@@ -197,15 +200,16 @@ fn loop_us(clock: &mut impl FnMut() -> io::Result<u64>, origin: u64) -> Result<u
 /// takes its watermark log and loads the watermark, then calls `table` for the store exchange, so a refused state
 /// directory or a watermark that fails to load ends the run before any store request. `clock` reads the loop's
 /// clock in microseconds; the binary passes [`signal::boot_us`].
-pub fn serve<X, I, V>(
+pub fn serve<X, F, I, V>(
     service: &Service,
-    table: impl FnOnce() -> Result<X, String>,
+    table: impl FnOnce() -> Result<(X, F), String>,
     instances: I,
     volumes: V,
     clock: impl FnMut() -> io::Result<u64>,
 ) -> Exit
 where
     X: Exchange,
+    F: FnMut() -> Option<CallFaults>,
     I: InstanceSource + Refused,
     V: VolumeSource + Refused,
 {
@@ -237,8 +241,8 @@ where
     if let Err(error) = log.unshared() {
         return Exit::State(error);
     }
-    let exchange = match table() {
-        Ok(exchange) => exchange,
+    let (exchange, faults) = match table() {
+        Ok(opened) => opened,
         Err(error) => return Exit::Open(error),
     };
     let (failures, marks) = (Failures::default(), Marks::new(clock));
@@ -251,7 +255,7 @@ where
         marks,
         late_us: late_us(service.bounds.config().tick_us),
     };
-    run(service, &directory, log, exchange, &mut sources)
+    run(service, &directory, log, (exchange, faults), &mut sources)
 }
 
 /// The store client uses `log` for its watermark. The loop publishes each tick's status to the state directory
@@ -263,15 +267,16 @@ where
 /// unchanged fails the same check on every tick. A tick refused by succession ends its observation before the
 /// store reads. Behind each tick's reads the loop takes `sources.failures`, and behind the tick's publish it
 /// reports one line for each source in it (READ-FAULT).
-fn run<X, I, V, C>(
+fn run<X, F, I, V, C>(
     service: &Service,
     state: &File,
     log: Watermarks,
-    exchange: X,
+    (exchange, mut faults): (X, F),
     sources: &mut Sources<NoReports, I, V, C>,
 ) -> Exit
 where
     X: Exchange,
+    F: FnMut() -> Option<CallFaults>,
     I: InstanceSource + Refused,
     V: VolumeSource + Refused,
     C: FnMut() -> io::Result<u64>,
@@ -326,10 +331,21 @@ where
             Err(unreachable) => (Err(unreachable), None),
         };
         let tick = zone_loop.tick(read, sources, now_us);
-        let failed = sources.failures.take();
+        let (failed, lost) = (sources.failures.take(), faults());
         let report_failed = || {
+            let number = tick.survey.status().tick;
+            let mut lost = lost.as_ref();
             for failed in &failed {
-                cli::report(format_args!("tick {}: {failed}", tick.survey.status().tick));
+                match lost.take_if(|_| failed.source == STORE) {
+                    Some(lost) => cli::report(format_args!(
+                        "tick {number}: {failed}; the first call that ended before a complete reply: {:?}",
+                        lost.first
+                    )),
+                    None => cli::report(format_args!("tick {number}: {failed}")),
+                }
+            }
+            if let Some(lost) = lost {
+                cli::report(format_args!("tick {number}: {lost}"));
             }
         };
         let fault = (failed.iter().find(|failed| failed.source == STORE))

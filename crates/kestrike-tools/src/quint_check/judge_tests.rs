@@ -2861,6 +2861,28 @@ fn a_lasso_s_event_is_the_record_of_its_state_outside_the_record_s_strings() {
         lasso(&log.replace(displaced, quoted)),
         refused("[]", "['c1']", "['c1']")
     );
+    for inside in [
+        "x, pendingForeign |-> TRUE, y",
+        "x, pendingForeign |-> TRUE ]",
+    ] {
+        let noted = format!("pendingForeign |-> FALSE, note |-> \"{inside}\" ]\n");
+        assert_eq!(
+            lasso(&log.replace(foreign, &noted)),
+            refused("['c1']", "['c1']", "[]"),
+            "{inside}"
+        );
+    }
+    for inside in [
+        "x, pendingDisplaced |-> TRUE, y",
+        "x, pendingDisplaced |-> TRUE ]",
+    ] {
+        let noted = format!("pendingDisplaced |-> FALSE, note |-> \"{inside}\" ]\n");
+        assert_eq!(
+            lasso(&log.replace(displaced, &noted)),
+            refused("[]", "['c1']", "['c1']"),
+            "{inside}"
+        );
+    }
     for note in [
         "note: pendingForeign |-> TRUE\n",
         "  pendingForeign |-> TRUE\n",
@@ -3903,4 +3925,652 @@ fn tlc_s_warning_below_the_stuttering_marker_is_report_output() {
         let states = format!("{trace}{under}{end}");
         assert_eq!(traced(&temporal, &states), hidden, "{under}");
     }
+}
+
+const ONE_THREAD: &str = "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s\n     \
+                          Running unittests src/lib.rs \
+                          (target/debug/deps/kestrike-05fa69ea44a95a61)\n\nrunning 1 test\ntest \
+                          failover::tenure_replay_tests::generated_tenure_traces_replay ... core \
+                          replay: traces=22 actions=226 agreement=all\nok\n\ntest result: ok. 1 \
+                          passed; 0 failed; 0 ignored; 0 measured; 5464 filtered out; finished in \
+                          15.77s\n\n";
+
+#[test]
+fn a_report_behind_libtest_s_start_of_its_test_is_the_replay_s_one_report() {
+    let core = recorded_row("a_bound_replay_reports_its_counts", "traces=22 actions=226");
+    let recorded = rejudged(core, text(get(core, "log")));
+    assert!(recorded.is_ok(), "{recorded:?}");
+    assert_eq!(rejudged(core, ONE_THREAD), recorded);
+    let unread = Err(Refused::Mismatch(
+        "tenure-replay: core replay failed or reported no agreement".into(),
+    ));
+    let started = "test failover::tenure_replay_tests::generated_tenure_traces_replay ... ";
+    let report = "core replay: traces=22 actions=226 agreement=all\n";
+    assert_eq!(ONE_THREAD.matches(&format!("{started}{report}")).count(), 1);
+    for other in [
+        "note ... ",
+        "test  failover::replay ... ",
+        "test failover::replay ...",
+        "test failover replay ... ",
+        "tested failover::replay ... ",
+        " test failover::replay ... ",
+        "test failover::replay ... test failover::replay ... ",
+    ] {
+        let renamed = ONE_THREAD.replace(started, other);
+        assert_eq!(rejudged(core, &renamed), unread, "{other:?}");
+    }
+    for second in [report.to_owned(), format!("{started}{report}")] {
+        let before = format!("{second}{ONE_THREAD}");
+        assert_eq!(rejudged(core, &before), unread, "{before}");
+        let behind = format!("{ONE_THREAD}{second}");
+        assert_eq!(rejudged(core, &behind), unread, "{behind}");
+    }
+    for damaged in ["agreement=none\n", "agreement=all and more\n", "\n"] {
+        let cut = ONE_THREAD.replace("agreement=all\n", damaged);
+        assert_eq!(rejudged(core, &cut), unread, "{damaged:?}");
+    }
+    let result = "test result: ok. 1 passed;";
+    let glued = ONE_THREAD.replace(&format!("\n{result}"), &format!("\n{started}{result}"));
+    assert_eq!(glued.matches(&format!("{started}{result}")).count(), 1);
+    assert_eq!(rejudged(core, &glued), unread);
+
+    let connect = recorded_row(
+        "the_connect_replay_reaches_every_action",
+        "0 failed; 0 ignored",
+    );
+    let log = text(get(connect, "log"));
+    let opener = "q1 connect replay: ";
+    assert_eq!(log.matches(opener).count(), 1);
+    let started = "test net::q1_replay_tests::connect_replays_generated_q1_traces ... ";
+    let moved = log.replace(opener, &format!("{started}{opener}"));
+    assert_eq!(rejudged(connect, &moved), rejudged(connect, log));
+}
+
+const MANY_THREADS: &str = "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s\n     \
+                            Running unittests src/lib.rs \
+                            (target/debug/deps/kestrike-05fa69ea44a95a61)\n\nrunning 1 test\ncore \
+                            replay: traces=22 actions=226 agreement=all\ntest \
+                            failover::tenure_replay_tests::generated_tenure_traces_replay ... \
+                            ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5464 \
+                            filtered out; finished in 15.80s\n\n";
+
+const RECORDED_TENURE: Family = Family {
+    binds_traces: Traces::Bound(|_| {
+        let core = recorded_row("a_bound_replay_reports_its_counts", "traces=22 actions=226");
+        let (_, steps, _) = dispatched(core);
+        let traces = steps?.into_iter().flatten().enumerate().map(|(at, steps)| {
+            let mut metadata = Object::new();
+            metadata.insert("steps", Value::Integer(steps));
+            Trace::new(format!("trace-{at}"), "tenure.qnt", metadata)
+        });
+        Declaration::new("traces", "meta", traces.collect::<Result<_, _>>()?)
+    }),
+    ..crate::quint_check::tenure::FAMILY
+};
+const RECORDED_REPLAYS: Dispatch = Dispatch(&[("tenure", &RECORDED_TENURE)]);
+
+#[test]
+fn a_replay_s_credit_holds_each_line_of_libtest_to_the_case_s_test() {
+    let session = recorded_session();
+    let core = recorded_row("a_bound_replay_reports_its_counts", "traces=22 actions=226");
+    let connect = recorded_row(
+        "the_connect_replay_reaches_every_action",
+        "0 failed; 0 ignored",
+    );
+    let judged = |row: &Value, log: &str| {
+        let tenure = case(row).fields().family == "tenure";
+        let dispatch = if tenure { &RECORDED_REPLAYS } else { &DISPATCH };
+        judge(dispatch, &case(row), log, get(row, "status"), &session)
+    };
+    let foreign = |name: &str, other: &str, own: &str| {
+        Err(Refused::Mismatch(format!(
+            "{name}: the log holds the line of the test {other}, and the case's test is {own}"
+        )))
+    };
+    let recorded = rejudged(core, text(get(core, "log")));
+    assert!(recorded.is_ok(), "{recorded:?}");
+    for written in [text(get(core, "log")), ONE_THREAD, MANY_THREADS] {
+        assert_eq!(judged(core, written), recorded, "{written}");
+    }
+    let own = "failover::tenure_replay_tests::generated_tenure_traces_replay";
+    let long = format!("{own}{}", "_".repeat(200));
+    let cut = format!(
+        "'{}' and {} more characters",
+        &long[..200],
+        long.len() - 200
+    );
+    for (other, shown) in [
+        (
+            "failover::reconcile_tests::creation_replay::generated_creation_traces_replay",
+            "'failover::reconcile_tests::creation_replay::generated_creation_traces_replay'",
+        ),
+        (
+            "failover::tenure_replay_tests::generated_tenure_traces_replay_twice",
+            "'failover::tenure_replay_tests::generated_tenure_traces_replay_twice'",
+        ),
+        (
+            "tenure_replay_tests::generated_tenure_traces_replay",
+            "'tenure_replay_tests::generated_tenure_traces_replay'",
+        ),
+        (long.as_str(), cut.as_str()),
+    ] {
+        let refused = foreign("tenure-replay", shown, own);
+        for written in [ONE_THREAD, MANY_THREADS] {
+            assert_eq!(written.matches(own).count(), 1);
+            let renamed = written.replace(own, other);
+            assert_eq!(judged(core, &renamed), refused, "{renamed}");
+            let beside = format!("{written}test {other} ... ok\n");
+            assert_eq!(judged(core, &beside), refused, "{beside}");
+        }
+    }
+
+    let log = text(get(connect, "log"));
+    let recorded = rejudged(connect, log);
+    assert!(recorded.is_ok(), "{recorded:?}");
+    assert_eq!(judged(connect, log), recorded);
+    let own = "net::q1_replay_tests::connect_replays_generated_q1_traces";
+    let named = format!("{log}\ntest {own} ... ok\n");
+    assert_eq!(judged(connect, &named), recorded);
+    let other = "net::q1_replay_tests::committed_q1_traces_replay";
+    let renamed = format!("{log}\ntest {other} ... ok\n");
+    let shown = format!("'{other}'");
+    assert_eq!(
+        judged(connect, &renamed),
+        foreign("connect-replay", &shown, own)
+    );
+}
+
+#[test]
+fn a_simulation_s_trace_lengths_stay_within_the_command_s_steps_and_around_their_average() {
+    let refused = |sentence: &str| Err(Refused::Mismatch(sentence.to_owned()));
+    let simulation = recorded_row("a_simulation_is_whole", "average=41.00\nWitnesses:");
+    let log = text(get(simulation, "log"));
+    let whole = rejudged(simulation, log);
+    assert!(whole.is_ok(), "{whole:?}");
+    let lengths = "Trace length statistics: max=41, min=41, average=41.00";
+    assert_eq!(log.matches(lengths).count(), 1);
+    let with = |max: &str, average: &str| {
+        let line = format!("Trace length statistics: max={max}, min=41, average={average}");
+        rejudged(simulation, &log.replace(lengths, &line))
+    };
+    assert_eq!(STEPS, "40");
+    for (longest, average) in [("42", "41.00"), ("42", "41.50"), ("4100", "41.00")] {
+        assert_eq!(
+            with(longest, average),
+            refused(&format!(
+                "simulation: the longest trace holds {longest} states, more than the 41 states of \
+                 40 steps"
+            )),
+            "{longest} {average}"
+        );
+    }
+    for (average, shown) in [
+        ("41.01", "41.01"),
+        ("40.99", "40.99"),
+        ("0.00", "0.0"),
+        ("4100", "4100.0"),
+        ("41.00000000000001", "41.00000000000001"),
+    ] {
+        assert_eq!(
+            with("41", average),
+            refused(&format!(
+                "simulation: the average trace holds {shown} states, outside its shortest, 41, \
+                 and its longest, 41"
+            )),
+            "{average}"
+        );
+    }
+    let length = |facts: Result<Object, Refused>| {
+        let facts = facts.unwrap_or_else(|refused| panic!("{refused:?}"));
+        object(facts.get("lengths").unwrap())
+            .get("average")
+            .cloned()
+    };
+    for average in ["41", "41.", "41.0", "41.000"] {
+        assert_eq!(
+            length(with("41", average)),
+            Some(Value::Float(41.0)),
+            "{average}"
+        );
+    }
+    let digits = format!("1{}", "0".repeat(309));
+    assert_eq!(
+        length(with("41", &digits)),
+        Some(Value::Float(f64::INFINITY))
+    );
+}
+
+#[test]
+fn a_refusal_cuts_each_number_name_and_label_of_the_log_at_200_characters() {
+    let digits = "7".repeat(4300);
+    let cut = format!("{} and 4100 more digits", &digits[..200]);
+    let refused = |sentence: String| {
+        assert!(sentence.len() < 1024, "{}", sentence.len());
+        Err(Refused::Mismatch(format!("stray: {sentence}")))
+    };
+    let (invariant, temporal) = (stray(true), stray(false));
+    let under = |case: &Case, states: &str| traced(case, &format!("{FIRST}{states}{COUNTS}"));
+    assert_eq!(
+        under(&invariant, &format!("State {digits}: <step>\n")),
+        refused(format!(
+            "the trace's state {cut} holds no state under its header"
+        ))
+    );
+    let marker = format!("State {digits}: Stuttering\n");
+    assert_eq!(
+        under(&invariant, &marker),
+        refused(format!(
+            "the trace of an invariant's violation holds the stuttering marker of state {cut}"
+        ))
+    );
+    assert_eq!(
+        under(&temporal, &marker),
+        refused(format!(
+            "the trace's stuttering marker is numbered {cut}, not one past the state before it"
+        ))
+    );
+    let behind = format!("State 2: Stuttering\nState {digits}: <step>\n/\\ x = 1\n");
+    assert_eq!(
+        under(&temporal, &behind),
+        refused(format!(
+            "the trace's state {cut} follows the stuttering marker of state 2"
+        ))
+    );
+    let ahead = format!("{marker}State 3: <step>\n/\\ x = 1\n");
+    assert_eq!(
+        under(&temporal, &ahead),
+        refused(format!(
+            "the trace's state 3 follows the stuttering marker of state {cut}"
+        ))
+    );
+    let second = "State 2: <step>\n/\\ x = 1\n";
+    let edge = format!("{second}Back to state {digits}: <step>\n");
+    assert_eq!(
+        under(&temporal, &edge),
+        refused(format!(
+            "the violation's trace ends in a back edge to state {cut}, and the trace holds no state \
+             {cut}"
+        ))
+    );
+    let third = format!("{second}\nState {digits}: <step>\n/\\ x = 2\n\n");
+    assert_eq!(
+        under(&invariant, &third),
+        refused(format!(
+            "the violation's trace holds 3 states labelled ['1', '2', '{}' and 4100 more \
+             characters], not states 1 to N in order",
+            &digits[..200]
+        ))
+    );
+    let counted = |summary: &str| searched(&format!("{COMPLETED}{summary}\n")).map(|_| None);
+    assert_eq!(
+        counted(&format!(
+            "1 states generated, {digits} distinct states found, 0 states left on queue."
+        )),
+        refused(format!(
+            "TLC reports 1 states generated, below its {cut} distinct states"
+        ))
+    );
+    assert_eq!(
+        counted(&format!(
+            "{digits} states generated, 7 distinct states found, {digits} states left on queue."
+        )),
+        refused(format!(
+            "the search stopped with {cut} states left on its queue"
+        ))
+    );
+    assert_eq!(
+        counted(&format!(
+            "{WHOLE}\nThe depth of the complete state graph search is {digits}."
+        )),
+        refused(format!("the search reached depth {cut}, not 17"))
+    );
+
+    let named = |name: &str, sentence: String| {
+        assert!(sentence.len() < 1024, "{}", sentence.len());
+        format!("{name}: {sentence}")
+    };
+    let simulation = recorded_row("a_simulation_is_whole", "average=41.00\nWitnesses:");
+    let log = text(get(simulation, "log"));
+    let lengths = "Trace length statistics: max=41, min=41, average=41.00";
+    assert_eq!(log.matches(lengths).count(), 1);
+    let with = |max: &str, min: &str, average: &str| {
+        let line = format!("Trace length statistics: max={max}, min={min}, average={average}");
+        rejudged(simulation, &log.replace(lengths, &line)).map(|_| ())
+    };
+    assert_eq!(
+        with("41", &digits, "41.00"),
+        Err(Refused::Mismatch(named(
+            "simulation",
+            format!("the longest trace holds 41 states, fewer than the shortest, {cut}")
+        )))
+    );
+    assert_eq!(
+        with(&digits, "41", "41.00"),
+        Err(Refused::Mismatch(named(
+            "simulation",
+            format!("the longest trace holds {cut} states, more than the 41 states of 40 steps")
+        )))
+    );
+    let dots = "1.".repeat(2500);
+    assert_eq!(
+        with("41", "41", &dots),
+        Err(Refused::Value(named(
+            "simulation",
+            format!(
+                "the average '{}' and 4800 more characters is no float",
+                &dots[..200]
+            )
+        )))
+    );
+    let total = " out of 400 explored";
+    assert!(log.contains(total));
+    let explored = log.replace(total, &format!(" out of {digits} explored"));
+    assert_eq!(
+        rejudged(simulation, &explored).map(|_| ()),
+        Err(Refused::Mismatch(named(
+            "simulation",
+            format!("the simulation explored {cut} traces of 400")
+        )))
+    );
+
+    let connect = recorded_row(
+        "the_connect_replay_reaches_every_action",
+        "0 failed; 0 ignored",
+    );
+    let log = text(get(connect, "log"));
+    for held in ["traces=60 ", "per_action=init:3,"] {
+        assert_eq!(log.matches(held).count(), 1, "{held}");
+    }
+    let word = "a".repeat(5000);
+    let pair = log.replace("per_action=init:3,", &format!("per_action={word},init:3,"));
+    assert_eq!(
+        rejudged(connect, &pair).map(|_| ()),
+        Err(Refused::Value(named(
+            "connect-replay",
+            format!(
+                "per_action holds '{}' and 4800 more characters in place of an action and its \
+                 count",
+                &word[..200]
+            )
+        )))
+    );
+    let times = log.replace("per_action=init:3,", &format!("per_action=init:{digits},"));
+    assert_eq!(
+        rejudged(connect, &times).map(|_| ()),
+        Err(Refused::Mismatch(named(
+            "connect-replay",
+            format!("the replay ran the action 'init' {cut} times, more than its 2050 actions")
+        )))
+    );
+    let traces = log.replace("traces=60 ", &format!("traces={digits} "));
+    let Err(Refused::Mismatch(ran)) = rejudged(connect, &traces) else {
+        panic!("a replay of {digits} traces is credited")
+    };
+    let opens = format!("connect-replay: the replay ran {cut} traces of 2050 actions reaching {{");
+    assert!(ran.starts_with(&opens) && ran.len() < 1024, "{ran}");
+    let Err(Refused::Mismatch(ran)) = rejudged(connect, &times.replace("traces=60 ", "traces=61 "))
+    else {
+        panic!("a replay of 61 traces is credited")
+    };
+    let opens = format!(
+        "connect-replay: the replay ran 61 traces of 2050 actions reaching {{'init': {cut}, \
+         'retry': 3, "
+    );
+    assert!(ran.starts_with(&opens) && ran.len() < 1024, "{ran}");
+
+    let row = recorded_row("a_lasso_is_one_loop", BACK_EDGE);
+    let log = text(get(row, "log"));
+    let repeated = "peer |-> \"c1\", verdict |-> \"confirm\" ]\n";
+    assert_eq!(log.matches(repeated).count(), 1);
+    let peer = "c".repeat(300);
+    let renamed = log.replace(repeated, &repeated.replace("c1", &peer));
+    let Err(Refused::Mismatch(shown)) = rejudged(row, &renamed) else {
+        panic!("a lasso of two peers is credited")
+    };
+    assert_eq!(
+        shown,
+        format!(
+            "no peer's lasso shows the displaced pending handshake (['c1']), a repeated CONFIRM \
+             (['{}' and 100 more characters]) and its mismatch under the foreign pending handshake \
+             (['c1'])",
+            &peer[..200]
+        )
+    );
+}
+
+#[test]
+fn libtest_s_notice_of_a_slow_test_is_held_to_the_case_s_test() {
+    let session = recorded_session();
+    let core = recorded_row("a_bound_replay_reports_its_counts", "traces=22 actions=226");
+    let status = get(core, "status");
+    let judged = |log: &str| judge(&RECORDED_REPLAYS, &case(core), log, status, &session);
+    let recorded = rejudged(core, text(get(core, "log")));
+    assert!(recorded.is_ok(), "{recorded:?}");
+    let own = "failover::tenure_replay_tests::generated_tenure_traces_replay";
+    let other = "failover::reconcile_tests::loss_replay::generated_loss_traces_replay";
+    let report = "core replay: traces=22 actions=226 agreement=all\n";
+    let named = format!("test {own} ... ok\n");
+    for held in [report, named.as_str()] {
+        assert_eq!(MANY_THREADS.matches(held).count(), 1, "{held}");
+    }
+    let notice = |name: &str| format!("test {name} has been running for over 60 seconds\n");
+    let foreign = Err(Refused::Mismatch(format!(
+        "tenure-replay: the log holds the line of the test '{other}', and the case's test is {own}"
+    )));
+    for written in [MANY_THREADS.to_owned(), MANY_THREADS.replace(&named, "")] {
+        let slow = written.replace(report, &format!("{}{report}", notice(own)));
+        assert_eq!(judged(&slow), recorded, "{slow}");
+        let late = written.replace(report, &format!("{report}{}", notice(own)));
+        assert_eq!(judged(&late), recorded, "{late}");
+        let swapped = written.replace(report, &format!("{}{report}", notice(other)));
+        assert_eq!(judged(&swapped), foreign, "{swapped}");
+    }
+}
+
+const QUIET: &str = "\nrunning 1 test\ncore replay: traces=22 actions=226 agreement=all\n.\ntest \
+                     result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5464 filtered out; \
+                     finished in 16.39s\n\n";
+
+#[test]
+fn a_replay_s_log_that_holds_libtest_s_count_of_its_tests_names_the_case_s_test() {
+    let session = recorded_session();
+    let core = recorded_row("a_bound_replay_reports_its_counts", "traces=22 actions=226");
+    let status = get(core, "status");
+    let judged = |log: &str| judge(&RECORDED_REPLAYS, &case(core), log, status, &session);
+    let recorded = rejudged(core, text(get(core, "log")));
+    assert!(recorded.is_ok(), "{recorded:?}");
+    assert!(!text(get(core, "log")).contains("running"));
+    let own = "failover::tenure_replay_tests::generated_tenure_traces_replay";
+    let unnamed = |ran: &str| {
+        Err(Refused::Mismatch(format!(
+            "tenure-replay: the log holds libtest's line '{ran}' and no line that names the case's \
+             test {own}"
+        )))
+    };
+    let count = "running 1 test\n";
+    assert_eq!(QUIET.matches(count).count(), 1);
+    assert_eq!(judged(QUIET), unnamed("running 1 test"));
+    let named = format!("test {own} ... ok\n");
+    assert_eq!(
+        judged(&QUIET.replace("\n.\n", &format!("\n{named}"))),
+        recorded
+    );
+    let notice = format!("test {own} has been running for over 60 seconds\n");
+    assert_eq!(
+        judged(&QUIET.replace("\n.\n", &format!("\n{notice}.\n"))),
+        recorded
+    );
+    for written in [ONE_THREAD, MANY_THREADS] {
+        assert_eq!(written.matches(count).count(), 1);
+        assert_eq!(judged(written), recorded, "{written}");
+    }
+    assert_eq!(MANY_THREADS.matches(&named).count(), 1);
+    assert_eq!(
+        judged(&MANY_THREADS.replace(&named, "")),
+        unnamed("running 1 test")
+    );
+    for ran in ["running 2 tests", "running 1 test (shuffle seed: 7)"] {
+        let counted = QUIET.replace(count, &format!("{ran}\n"));
+        assert_eq!(judged(&counted), unnamed(ran), "{ran}");
+    }
+    for other in [
+        "",
+        " running 1 test\n",
+        "running 1 test.\n",
+        "running tests\n",
+    ] {
+        let uncounted = QUIET.replace(count, other);
+        assert_eq!(judged(&uncounted), recorded, "{other:?}");
+    }
+
+    let connect = recorded_row(
+        "the_connect_replay_reaches_every_action",
+        "0 failed; 0 ignored",
+    );
+    let log = text(get(connect, "log"));
+    let credited = rejudged(connect, log);
+    assert!(credited.is_ok(), "{credited:?}");
+    let own = "net::q1_replay_tests::connect_replays_generated_q1_traces";
+    let judged = |log: &str| {
+        judge(
+            &DISPATCH,
+            &case(connect),
+            log,
+            get(connect, "status"),
+            &session,
+        )
+    };
+    assert_eq!(
+        judged(&format!("{count}{log}")),
+        Err(Refused::Mismatch(format!(
+            "connect-replay: the log holds libtest's line 'running 1 test' and no line that names \
+             the case's test {own}"
+        )))
+    );
+    assert_eq!(
+        judged(&format!("{count}{log}\ntest {own} ... ok\n")),
+        credited
+    );
+}
+
+#[test]
+fn a_tlc_case_s_log_is_of_the_module_its_command_names() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint");
+    let loaded = DISPATCH.load_cases(&source).unwrap();
+    let listed = |name: &str| {
+        let named = |case: &&Case| case.fields().name == name;
+        loaded.cases().iter().find(named).expect(name)
+    };
+    let session = SessionModel::no_session();
+    let judged = |case: &Case, status: u64, log: &str| {
+        let status = Value::Integer(Integer::from(status));
+        judge(&DISPATCH, case, log, &status, &session)
+    };
+    let foreign = |case: &Case, line: &str, main: &str| {
+        Err(Refused::Mismatch(format!(
+            "{}: the log's first 'Parsing file' line is '{line}', and the main module of the case's \
+             command is {main}",
+            case.fields().name
+        )))
+    };
+    let fill = listed("fill-run-exhausted-reached");
+    let put = listed("put-run-late-write-beside-successor-reached");
+    assert_eq!(fill.fields().recipe.len(), put.fields().recipe.len());
+    let states = fill.fields().recipe.len() + 1;
+    let trace = crate::quint_check::case_tests::violation(states);
+    let root = |module: &str| format!("Parsing file /scratch/quint-tlc-qRWE8G/{module}.tla");
+    for (case, own, other) in [(fill, "fillCase", "putCase"), (put, "putCase", "fillCase")] {
+        let credited = judged(case, 1, &trace);
+        assert!(credited.is_ok(), "{credited:?}");
+        let parsed = format!("{}\n{trace}", root(own));
+        assert_eq!(judged(case, 1, &parsed), credited, "{own}");
+        let swapped = format!("{}\n{trace}", root(other));
+        assert_eq!(
+            judged(case, 1, &swapped),
+            foreign(case, &root(other), own),
+            "{other}"
+        );
+    }
+    let library = "Parsing file /scratch/quint-tlc-qRWE8G/tlc-1/Integers.tla \
+                   (jar:file:/opt/apalache.jar!/tla2sany/StandardModules/Integers.tla)";
+    let below = format!(
+        "{}\n{library}\n{}\n{trace}",
+        root("fillCase"),
+        root("putCase")
+    );
+    assert_eq!(judged(fill, 1, &below), judged(fill, 1, &trace));
+    let linked = |resolved: &str, given: &str| {
+        format!(
+            "Parsing file /scratch/real/quint-tlc-qRWE8G/{resolved}.tla \
+             (file:/scratch/link/quint-tlc-qRWE8G/{given}.tla)"
+        )
+    };
+    let spaced = "Parsing file /scratch/re al(2)/quint-tlc-qRWE8G/fillCase.tla \
+                  (file:/scratch/sp%20ace(1)/quint-tlc-qRWE8G/fillCase.tla)";
+    for first in [linked("fillCase", "fillCase"), spaced.to_owned()] {
+        let parsed = format!("{first}\n{library}\n{trace}");
+        assert_eq!(judged(fill, 1, &parsed), judged(fill, 1, &trace), "{first}");
+    }
+    for first in [
+        library.to_owned(),
+        library.replace("Integers", "fillCase"),
+        linked("putCase", "fillCase"),
+        format!("{}.bak", linked("fillCase", "fillCase")),
+        format!("{} ", linked("fillCase", "fillCase")),
+        root("xfillCase"),
+        root("fillCase").replace("/fillCase", "/fillCase/x"),
+        format!("{}.bak", root("fillCase")),
+        format!("{} ", root("fillCase")),
+        root("fillCase").replace(".tla", ""),
+        "Parsing file ".to_owned(),
+    ] {
+        let parsed = format!("{first}\n{}\n{trace}", root("fillCase"));
+        assert_eq!(
+            judged(fill, 1, &parsed),
+            foreign(fill, &first, "fillCase"),
+            "{first}"
+        );
+    }
+    for unparsed in [
+        " Parsing file x.tla",
+        "Parsing files x.tla",
+        "parsing file x.tla",
+    ] {
+        let log = format!("{unparsed}\n{trace}");
+        assert_eq!(judged(fill, 1, &log), judged(fill, 1, &trace), "{unparsed}");
+    }
+    assert_eq!(
+        judged(fill, 1, &format!("Parsing file fillCase.tla\n{trace}")),
+        judged(fill, 1, &trace)
+    );
+
+    let progress = listed("progress");
+    let completed = format!("{COMPLETED}{WHOLE}\n{DEEP}\n");
+    let credited = judged(progress, 0, &completed);
+    assert!(credited.is_ok(), "{credited:?}");
+    let parsed = format!("{}\n{completed}", root("q1case"));
+    assert_eq!(judged(progress, 0, &parsed), credited);
+    let swapped = format!("{}\n{completed}", root("fillCase"));
+    assert_eq!(
+        judged(progress, 0, &swapped),
+        foreign(progress, &root("fillCase"), "q1case")
+    );
+
+    let mut tlc = 0;
+    for case in loaded.cases() {
+        let main = DISPATCH.main_module(case);
+        if case.fields().command != Command::Tlc {
+            assert_eq!(main, None, "{}", case.fields().name);
+            continue;
+        }
+        tlc += 1;
+        let quint = std::ffi::OsStr::new("quint");
+        let argv = loaded.command(case, quint, Path::new("/scratch"), Some(1));
+        let argv = argv.unwrap();
+        let named = argv.iter().position(|word| word == "--main").unwrap();
+        let word = argv[named + 1].to_str().map(str::to_owned);
+        assert!(word.is_some(), "{}", case.fields().name);
+        assert_eq!(main, word, "{}", case.fields().name);
+    }
+    assert!(tlc > 400, "{tlc}");
 }
