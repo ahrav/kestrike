@@ -1444,6 +1444,11 @@ fn a_member_published_behind_a_count_s_first_call_leaves_the_count_whole_and_not
     while dev.volume.count_members(&mut other) == Counted::More {}
     assert_eq!(admit(&dev.volume, Some(other)), uncounted, "other units");
     assert_eq!(admit(&dev.volume, None), uncounted);
+
+    super::super::owner_fixture::poison_pool(&storage);
+    let mut poisoned = MemberCount::over(1);
+    assert_eq!(dev.volume.count_members(&mut poisoned), Counted::Ended);
+    assert_eq!(admit(&dev.volume, Some(poisoned)), uncounted, "ended");
 }
 
 #[test]
