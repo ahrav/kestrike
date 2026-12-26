@@ -6,9 +6,7 @@ use std::process::{Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use super::surface::{ended, exited, listed};
-use super::{
-    COMPILED, GIT_SECONDS, INCLUDED, MANIFESTS, PACKAGES, build_sources, compiled_sources,
-};
+use super::{COMPILED, GIT_SECONDS, MANIFESTS, PACKAGES, build_sources, compiled_sources};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
 use crate::genmc::refusal::{Code, Error};
@@ -343,13 +341,14 @@ fn manifested(top: &Path, reached: &[&str]) {
 }
 
 #[test]
-fn a_listing_without_a_package_s_path_or_without_the_outside_file_is_a_tool_failure() {
-    let outside = INCLUDED[0];
+fn a_listing_without_a_package_s_path_or_without_a_path_the_build_read_is_a_tool_failure() {
+    let outside = "crates/kestrike-tools/src/measure/sha256.rs";
     let [package, dependency, further] = PACKAGES;
     let lacks =
         |package: &str| format!("git ls-files lists no file of the compiled package {package}");
     let unlisted = format!(
-        "git ls-files does not list {outside}, which a build of the compiled packages includes"
+        "the build read '{outside}' below the checkout, and Git tracks no file at or below it, \
+         so no receipt can bind that input"
     );
     let unreached = |package: &str| {
         format!(
@@ -401,7 +400,7 @@ fn a_listing_without_a_package_s_path_or_without_the_outside_file_is_a_tool_fail
         manifested(&scratch.0, reached);
         let printed: String = listing.iter().map(|name| format!("{name}\\0")).collect();
         let environ = stand_in(&scratch, &format!("printf '{printed}'"));
-        let sources = build_sources(&scratch.0, &environ);
+        let sources = build_sources(&scratch.0, &environ, &[outside.to_owned()]);
         match refusal {
             Some(refusal) => {
                 let (code, reason) = refused(sources);
@@ -421,6 +420,56 @@ fn a_listing_without_a_package_s_path_or_without_the_outside_file_is_a_tool_fail
             }
         }
     }
+}
+
+/// The stand-in returns `native-b/c.rs` and `taken.rs.orig` to test whether `build_sources`
+/// distinguishes path-component matches from string-prefix matches.
+#[test]
+fn the_listing_keeps_the_packages_files_and_those_at_or_below_a_path_the_build_read() {
+    let [package, dependency, further] = PACKAGES;
+    let scratch = Scratch::new("surface");
+    manifested(&scratch.0, &[dependency]);
+    let listing = [
+        "crates/other/native/a.patch".to_owned(),
+        "crates/other/native-b/c.rs".to_owned(),
+        "crates/other/src/taken.rs".to_owned(),
+        "crates/other/src/taken.rs.orig".to_owned(),
+        format!("{package}/src/lib.rs"),
+        format!("{dependency}/build.rs"),
+    ];
+    let printed: String = listing.iter().map(|name| format!("{name}\\0")).collect();
+    let environ = stand_in(
+        &scratch,
+        &format!("printf '%s\\n' \"$@\" > \"${{0%/*}}/../argv\"\nprintf '{printed}'"),
+    );
+    let read = [
+        "crates/other/native".to_owned(),
+        "crates/other/src/taken.rs".to_owned(),
+        format!("{package}/src/lib.rs"),
+    ];
+    let sources = build_sources(&scratch.0, &environ, &read).expect("the listing");
+    let wanted: Vec<PathBuf> = [
+        "Cargo.toml",
+        "crates/kestrike/Cargo.toml",
+        "crates/spdk-sys/Cargo.toml",
+        "crates/kestrike/src/lib.rs",
+        "crates/other/native/a.patch",
+        "crates/other/src/taken.rs",
+        "crates/spdk-sys/build.rs",
+    ]
+    .map(PathBuf::from)
+    .to_vec();
+    assert_eq!(sources, wanted);
+    let argv = fs::read_to_string(scratch.0.join("argv")).expect("the stand-in wrote its argv");
+    let top = scratch.0.to_str().expect("a UTF-8 scratch path");
+    let roots: String = [package, dependency, further, &read[0], &read[1]]
+        .iter()
+        .map(|root| format!("{top}/{root}\n"))
+        .collect();
+    assert_eq!(
+        argv,
+        format!("-C\n{top}\n--work-tree=.\nls-files\n-z\n--\n{roots}")
+    );
 }
 
 #[test]
