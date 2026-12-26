@@ -2236,7 +2236,11 @@ What the read does not see:
     the new bind reads the size the namespace then has and records it. Where the record's own `nvme.sector_size` and
     `nvme.capacity` lines are a geometry no attach accepts, make no release from this item and escalate to
     `{escalation_owner}` with the record's two lines, since a new bind puts the record right only if the namespace
-    then shows a geometry an attach accepts. In every other case, make the release as step 4 makes the
+    then shows a geometry an attach accepts. Where those two lines were not read whole from this binding's
+    record, the mappings file of `{bind_state_dir}`, or cannot be told to be this binding's, make no release
+    either and escalate the same way: the refusal's line alone does not tell a recorded geometry no attach
+    accepts from a namespace that changed. Only where the two lines were read and state a geometry an attach
+    accepts, make the release as step 4 makes the
     release behind a refused attach, under each of its conditions, with this line in the place of
     `ExtendedReportUnsupported`: a custody notice of the owner, or an owner process that still runs, bars it, as
     step 4's Deviation states, the owner's operator confirms the
@@ -2542,8 +2546,11 @@ What the read does not see:
   is not accounted for and a hold on new starts that cannot be kept are each a veto on the release.
   A release needs step 3's verified result for this binding as well: on the present boot
   the bind of `{bind_state_dir}` printed `bound` and exited 0, its read of the record and its devices printed
-  the lines of step 3's Expected invariant for this volume and this address, no item of step 3's Deviation
-  stands open on it, and no bind and no release of `{bind_state_dir}` ran since that read. It needs as well
+  the lines of step 3's Expected invariant for this volume and this address, each with the value it read, no
+  item of step 3's Deviation
+  stands open on it, and no bind and no release of `{bind_state_dir}` ran since that read. A line of that
+  read that holds `no answer inside the read's bound` or `unread:` in a value's place is a read that was not
+  made, under its `driver:` or `override:` label and at the inspector's exit 0 as well. It needs as well
   that the directory, its record and the device's assignment are vouched unreplaced from that read through
   the release's return: no restore and no maintenance of `{bind_state_dir}` or of its mappings file, no other
   write of them, and the volume attached at the address step 3's read named. Whoever can restore or maintain
@@ -2602,7 +2609,8 @@ What the read does not see:
     as its section states (The soak's inputs, refusals and verdict).
   - No custody notice and no owner process, a refusal this step makes a release for, and step 3's verified
     result does not stand for this binding: its read of the record and its devices was not made on the present
-    boot or printed other lines than the Expected invariant's, an item of step 3's Deviation stands open,
+    boot, printed other lines than the Expected invariant's or a line of no answer in a value's place, an item
+    of step 3's Deviation stands open,
     a bind or a release of `{bind_state_dir}` ran since that read, or the directory, its record and the
     device's assignment are not vouched unreplaced from that read through the release's return. Run no
     release, start no new bind, leave
