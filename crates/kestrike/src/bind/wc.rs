@@ -137,6 +137,8 @@ impl std::error::Error for WcError {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ManifestStep {
     Open,
+    /// `Identity` identifies a failed identity read during the pin check.
+    Identity,
     Fstatfs,
     Fstat,
     Read,
@@ -146,6 +148,7 @@ impl fmt::Display for ManifestStep {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Open => "open",
+            Self::Identity => "identity read",
             Self::Fstatfs => "fstatfs",
             Self::Fstat => "fstat",
             Self::Read => "read",
@@ -309,7 +312,7 @@ impl WcManifest {
             }
         };
         let mut file = super::held_directory::HeldDirectory::regular_at(path, false)
-            .map_err(failed(ManifestStep::Open))?;
+            .map_err(Self::unopened)?;
         let kind =
             super::binder::file_system_type(file.as_fd()).map_err(failed(ManifestStep::Fstatfs))?;
         if !super::local_fs::local(kind) {
@@ -326,6 +329,18 @@ impl WcManifest {
         file.read_to_string(&mut text)
             .map_err(failed(ManifestStep::Read))?;
         Self::parse(&text)
+    }
+
+    pub(super) fn unopened(error: io::Error) -> WcError {
+        let (step, kind) = match super::held_directory::Misplaced::of(&error) {
+            Some(super::held_directory::Misplaced::Unread(_, read))
+                if read.kind() != io::ErrorKind::Other =>
+            {
+                (ManifestStep::Identity, read.kind())
+            }
+            _ => (ManifestStep::Open, error.kind()),
+        };
+        WcError::ManifestFile { step, kind }
     }
 }
 
