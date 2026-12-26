@@ -346,6 +346,8 @@ fn a_reply_site_withholds_its_reply_behind_a_latched_device_loss_and_grants_it_w
 enum Step {
     Fail,
     Close,
+    /// The transport refuses the call as recovery due.
+    Due,
     Take(usize),
 }
 
@@ -545,6 +547,7 @@ impl<'a> crate::net::datagram::Datagrams<'a> for Scripted<'_> {
                 });
             }
             Some(Step::Close) => return Err(crate::net::datagram::DatagramError::Closed),
+            Some(Step::Due) => return Err(crate::net::datagram::DatagramError::RecoveryDue),
             Some(Step::Take(taken)) => taken.min(batch.len()),
             None => batch.len(),
         };
@@ -2404,5 +2407,65 @@ fn an_error_refused_as_recovery_due_at_the_last_send_sequence_leaves_under_it_be
         after,
         (true, 0, 0, (1, 1, Link::Up)),
         "the session is active, none ended by exhaustion, no send failed and one recovery left the link up"
+    );
+}
+
+/// What one poll of a round's frames over the scripted transport comes to: the count the send returns, each
+/// call's offers as (request, sequence), the requests taken, the sends counted failed and whether the session is
+/// active behind it.
+type Polled = (usize, Vec<Vec<(u64, u64)>>, Vec<u64>, u64, bool);
+
+fn polled(sent: &Sent) -> Polled {
+    let call = |(call, sequences): (&Vec<Seen>, &Vec<u64>)| {
+        let offers = call.iter().zip(sequences);
+        offers
+            .map(|(seen, sequence)| (seen.request, *sequence))
+            .collect()
+    };
+    let offers = sent.offered.iter().zip(&sent.sequences).map(call);
+    let taken = sent.taken.iter().map(|seen| seen.request).collect();
+    (
+        sent.consumed,
+        offers.collect(),
+        taken,
+        sent.failed,
+        sent.active,
+    )
+}
+
+/// The send round's rule for a call the transport refuses as recovery due, over the scripted transport, with the
+/// session two sequences from its end and an ERROR, a COMPLETE and a second ERROR to send, of which the third
+/// finds no sequence. A first call so refused is the one offer made of its frames: their sequences go back, and
+/// the next poll offers both frames under the same two sequences. Behind a failed call the frames that call
+/// offered keep their sequences, as behind any offer: a retry refused as recovery due gives none back, and the
+/// next poll's staging finds none and ends the session. The first row rejects a round that leaves the sequences
+/// of a refused first call spent, and the second a round that gives back a sequence an earlier call of the
+/// round offered.
+#[test]
+fn a_first_call_refused_as_recovery_due_gives_its_sequences_back_and_a_retry_so_refused_gives_none()
+{
+    let trio = [Kind::Error, Kind::Complete, Kind::Error].map(on);
+    let both = vec![(1, LAST - 1), (2, LAST)];
+    let two_polls = |script: &[Step]| {
+        run_two_polls(&trio, script, Latch::Unlatched, LAST - 1)
+            .map(|(first, second)| (polled(&first), polled(&second)))
+    };
+    assert_eq!(
+        two_polls(&[Step::Due]),
+        Ok((
+            (0, vec![both.clone()], vec![], 0, true),
+            (3, vec![both.clone()], vec![1, 2], 0, false),
+        )),
+        "a first call refused as recovery due returns no frame as consumed and counts none failed, and the \
+         next poll offers the two frames under the same sequences: (first poll, second poll)"
+    );
+    assert_eq!(
+        two_polls(&[Step::Fail, Step::Due]),
+        Ok((
+            (1, vec![both.clone(), vec![(2, LAST)]], vec![], 1, true),
+            (2, vec![], vec![], 0, false),
+        )),
+        "behind a failed call the COMPLETE keeps the sequence that call offered it under, so the next poll's \
+         staging finds none and ends the session: (first poll, second poll)"
     );
 }
