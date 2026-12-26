@@ -7,8 +7,8 @@
 //! stage attached its controller ahead of the records connects through the installs of the `withheld` module, which
 //! attach nothing and answer the same [`Connected`].
 //!
-//! PROVEN-STOP (`NoPredecessorEffectAfterFB`): [`stop`] quiesces the controller until it reports `Stopped` within the
-//! patience, takes the stop proof, records the device stopped in the registration, unregisters the arena under a
+//! PROVEN-STOP (`NoPredecessorEffectAfterFB`): [`stop`] quiesces the controller until it reports `Stopped`,
+//! takes the stop proof, records the device stopped in the registration, unregisters the arena under a
 //! watchdog and detaches. A stop that stays unproven parks the thread with the controller attached and the arena
 //! registered (`hold`), since a command the controller still owns may write its buffer.
 
@@ -506,7 +506,7 @@ pub(crate) fn parking_reserved(
 }
 
 /// Ends a fencer's table that still owns a command through PROVEN-STOP: quiesces it until every command of the table
-/// ended, within `patience`, then ends its driver through [`stop`] with the patience left. A quiesce still unproven
+/// ended, then ends its driver through [`stop`] with the patience left. A quiesce still unproven
 /// after `patience` parks the thread with the table, its buffers and `registration` held, since a command the
 /// controller still owns may write its buffer.
 ///
