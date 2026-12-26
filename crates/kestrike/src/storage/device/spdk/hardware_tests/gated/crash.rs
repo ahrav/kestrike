@@ -592,6 +592,11 @@ fn worded(given: &Given, armed: Option<&Armed>) -> String {
     }
 }
 
+pub(super) fn unarmed_behind(given: &Given, armed: Option<&Armed>, last: u64) -> String {
+    let name = worded(given, armed);
+    format!("{name}: start {last} stands behind an earlier start of the cycle and arms no hold")
+}
+
 pub(super) fn armed_as(given: &Given, armed: Option<&Armed>) -> Result<(), String> {
     let same = match armed {
         None => given.instant.is_none(),
@@ -657,10 +662,7 @@ pub(super) fn filling_with<C: Call>(
         Err(why) => return usage(&why),
     };
     if behind_earlier && given.instant.is_some_and(Instant::held) {
-        let name = worded(given, armed.as_ref());
-        return usage(&format!(
-            "{name}: start {last} stands behind an earlier start of the cycle and arms no hold"
-        ));
+        return usage(&unarmed_behind(given, armed.as_ref(), last));
     }
     let noted = Noted {
         call: RefCell::new(None),
