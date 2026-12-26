@@ -1213,6 +1213,18 @@ pub(crate) enum LastRead<C> {
 /// last suffix only below its certified end (CLOSED-TAIL in `storage::recovery::delta_replay`) and leave out a
 /// record the predecessor landed at or past that end.
 ///
+/// Two forms that no writer of the tree leaves at this read still pass it. No journal writer and no checkpoint
+/// publisher of the sequence's tenure runs ahead of this read, so the standby and the spare are the only fields
+/// a writer of the tree changes there; the rule is the one for a serving tenure's later writes and admits more.
+/// A changed checkpoint passes where its `(session, capture)` is later than `committed`'s and its session is an
+/// activated one of the record's generation at or below the current session: one of an earlier session than the
+/// sequence's own is among them, which no publisher names, since a publisher names its own tenure's session. No
+/// served byte was traced from it: the pages the record counts are fenced under the sequence's session, and the
+/// warm load checks each unit it reads by identity and checksum. And a suffix that ends inside the bound passes
+/// whatever its length: a writer of the tree bounds a suffix to the volume's delta region when it reserves it,
+/// this read does not, and the warm load fails closed on a suffix recorded longer than that region
+/// (`storage::recovery::delta_replay::region_end`). A restart's step 1 admits both forms as well.
+///
 /// # Errors
 ///
 /// The first that applies: [`LastRead::PastLimit`], [`LastRead::SuffixOnly`], [`LastRead::Completion`] with the
