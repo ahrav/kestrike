@@ -10,6 +10,10 @@
 //!   Packet paths rely on that single check. A refused construction returns
 //!   the untouched port and its addressing to the caller, who chooses how the
 //!   port stops.
+//! - [`Burst::over`] refuses, ahead of that check, a recovery watch whose
+//!   worker did not start, since no recovery of it could arm its watchdog.
+//!   [`Burst::new`] takes such a watch as it is: the first recovery of a
+//!   burst built so is refused at its arm and loses the link.
 //! - A transmit chain is one header mbuf from the header pool, holding the
 //!   wire headers, the frame headers and any inline pieces, followed by at
 //!   most two payload descriptors, each holding one device reference to a
@@ -375,6 +379,8 @@ enum Unbuilt {
 /// Why burst logic was not built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BurstError {
+    /// The recovery watch's worker did not start, so no recovery could arm its watchdog.
+    Watch,
     /// The port holds no device lease, or its lease is not the device the header pool serves.
     Port,
     /// A pool is not of the role its argument names or of its siblings' device, the device is not `registration`'s lease, or the header pool's stride has no packet layout.
@@ -488,6 +494,8 @@ impl<'a, P: Port> Burst<'a, P> {
     /// [`BurstRefusal`], holding the port and `wire`, before anything is
     /// allocated, with:
     ///
+    /// - [`BurstError::Watch`] when `watch`'s worker did not start, ahead of
+    ///   every other check.
     /// - [`BurstError::Port`] when the port holds no lease or its lease is
     ///   not the header pool's device.
     /// - [`BurstError::Pools`] when the payload or receive pool serves another
@@ -509,7 +517,9 @@ impl<'a, P: Port> Burst<'a, P> {
     ) -> Result<Self, BurstRefusal<'a, P>> {
         let [header, payload, receive] = pools;
         let device = header.device();
-        let error = if port.device_lease().map(DeviceLease::device) != Some(device) {
+        let error = if !watch.started() {
+            Some(BurstError::Watch)
+        } else if port.device_lease().map(DeviceLease::device) != Some(device) {
             Some(BurstError::Port)
         } else if payload.device() != device
             || receive.device() != device
@@ -540,6 +550,8 @@ impl<'a, P: Port> Burst<'a, P> {
     ///
     /// The caller vouches that the pools and `registration` serve the port's
     /// leased device; [`Burst::over`] is the entry point that checks it.
+    /// `new` reads nothing of `watch`: where its worker did not start, the
+    /// burst's first recovery is refused at its arm.
     ///
     /// # Errors
     ///
