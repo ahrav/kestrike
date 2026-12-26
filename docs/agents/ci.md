@@ -5881,7 +5881,11 @@ tip reaches and the destination is not known to hold. The destination holds
 the remote commit of the ref line and each commit that a remote-tracking ref
 of REMOTE reaches, as of this clone's last fetch or push. REMOTE is the hook's
 first argument, the name of the remote the push goes to; a URL or a missing
-name selects no remote-tracking ref, and the remote commit alone bounds the
+name selects no remote-tracking ref. In a clone where
+`git remote get-url origin` prints a URL of this repository, the object of
+`refs/remotes/origin/main` bounds the history too, for every destination: the
+project's main branch holds what that ref reaches. Where neither gives a
+bound, the remote commit alone bounds the
 history. The refs of another remote whose name starts with `REMOTE/` are left
 out, and a REMOTE whose own name starts with another remote's name and `/`
 selects no remote-tracking ref either. A refused record in a commit the
@@ -6208,8 +6212,9 @@ the weakened-test scan. A Git read of the sent commits that exits nonzero ends
 the push with exit 2 and Git's words, as the reads of the plan do apart from
 those the list of exit 2 below sets aside, `git remote get-url origin` among
 them; with
-`refs/remotes/origin/main` at an object the clone lacks, that read fails
-where the ref is a bound. A
+`refs/remotes/origin/main` at an object the clone lacks, the first read that
+names the object fails where the ref is a bound, which is the guard's list of
+record commits. A
 scan in flight runs to its end before a recorded signal ends the push with
 `128 + n`. The scan reads commits through Git alone and no
 file's content by its path; Git tests one name at the work tree's top, the

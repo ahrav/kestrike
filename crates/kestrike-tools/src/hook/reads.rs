@@ -274,7 +274,7 @@ fn place(url: &str) -> Option<(&str, &str)> {
 /// the path in another case, uses the bounds for other repositories: the destination's
 /// remote-tracking refs, which can be stale.
 /// `git remote set-url origin` with the manifest's spelling makes it a clone of the project again.
-fn project_origin(reads: Reads<'_>) -> Result<bool, Failure> {
+pub(super) fn project_origin(reads: Reads<'_>) -> Result<bool, Failure> {
     let shown = output(reads, &["remote", "get-url", "origin"])?;
     let url = String::from_utf8_lossy(&shown.stdout);
     let named = place(strip_str(&url)).zip(place(REPOSITORY));
@@ -296,6 +296,21 @@ fn oversized(local: &Text, count: usize, project: bool) -> Failure {
         "{local}: the push sends {count} commits that the destination is not known to hold, above \
          the bound of {SENT_LIMIT} commits; push the range in parts, or {fetch}"
     ))
+}
+
+pub(super) fn origin_main_object(reads: Reads<'_>) -> Result<Option<OsString>, Failure> {
+    let listed = git(
+        reads,
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/remotes/origin/main",
+        ],
+    )?;
+    let main = listed
+        .lines()
+        .find_map(|line| line.strip_prefix("refs/remotes/origin/main "));
+    Ok(main.map(OsString::from))
 }
 
 /// `sent_commits` returns the commits the push of `local` sends that are not in `earlier`, the commits
@@ -332,18 +347,7 @@ pub(super) fn sent_commits(
     let project = project_origin(reads)?;
     let mut bounds: Vec<OsString> = held.map(argument).into_iter().collect();
     if project {
-        let listed = git(
-            reads,
-            &[
-                "for-each-ref",
-                "--format=%(refname) %(objectname)",
-                "refs/remotes/origin/main",
-            ],
-        )?;
-        let main = listed
-            .lines()
-            .filter_map(|line| line.strip_prefix("refs/remotes/origin/main "));
-        bounds.extend(main.map(OsString::from));
+        bounds.extend(origin_main_object(reads)?);
     } else {
         bounds.extend(tracked.iter().cloned());
     }

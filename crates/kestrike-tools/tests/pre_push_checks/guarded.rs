@@ -5,10 +5,12 @@ use std::fs;
 
 use super::chaos_checks::{CONTRACT_CHECK, RUN, contract};
 use super::push::{Fixture, ZERO, finished, top};
-use super::sent::tracks_an_unrelated_root;
+use super::sent::{PROJECT, pushed_to, tracks_an_unrelated_root};
 
 const REFUSED: &str = "holds what may be an AWS account number";
 const LEAK: &str = r#"{"account": 123456789012}"#;
+const HOSTED: &str = "holds what may be an absolute path or a user's number";
+const PLACED: &str = r#"{"commands": {"sweep": ["--root", "/@worker/run"]}}"#;
 
 fn failed(path: &str, commit: &str, said: &str) -> String {
     format!("failed: {path} at {} {said}", &commit[..12])
@@ -202,6 +204,38 @@ fn the_history_guard_skips_the_records_of_commits_the_destination_holds() {
     let run = fx.push(&[(&new, ZERO), (&merged, &old)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+}
+
+fn new_branch_above_a_placed_record_of_main(fx: &Fixture) -> String {
+    contract(fx);
+    let main = fx.commit(&[("chaos/runs/old/run.json", PLACED)]);
+    fx.git(&["update-ref", "refs/remotes/origin/main", &main]);
+    fx.git(&["config", "remote.origin.url", PROJECT]);
+    fx.commit(&[("crates/plain.rs", "a new branch\n")])
+}
+
+#[test]
+fn a_new_branch_pushed_by_a_url_passes_over_a_refused_record_that_main_holds() {
+    let fx = Fixture::new();
+    let head = new_branch_above_a_placed_record_of_main(&fx);
+    let run = pushed_to(&fx, &format!("{PROJECT}.git"), &[(&head, ZERO)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let old = "chaos/runs/old/run.json at";
+    assert!(!run.stderr.contains(old), "{}", run.stderr);
+}
+
+#[test]
+fn a_new_branch_pushed_by_a_url_is_refused_for_a_new_record_with_an_absolute_path() {
+    let fx = Fixture::new();
+    new_branch_above_a_placed_record_of_main(&fx);
+    let placed = r#"{"commands": {"sweep": ["--root", "/@worker/new"]}}"#;
+    let head = fx.commit(&[("chaos/runs/new/run.json", placed)]);
+    let run = pushed_to(&fx, &format!("{PROJECT}.git"), &[(&head, ZERO)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    let line = failed("chaos/runs/new/run.json", &head, HOSTED);
+    assert!(run.stderr.contains(&line), "{line}: {}", run.stderr);
+    let old = "chaos/runs/old/run.json at";
+    assert!(!run.stderr.contains(old), "{}", run.stderr);
 }
 
 #[test]

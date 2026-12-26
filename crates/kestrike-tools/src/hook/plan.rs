@@ -15,8 +15,8 @@ use crate::text::{Text, words};
 use super::guard::{pushed_records, read_records, record_pathspecs, tip_records};
 use super::reads::{
     Probe, Reads, admission_base, changes_ignore, comparison_base, contract_paths,
-    destination_refs, git, holds_check, holds_links_registry, links, null_id, sent_commits,
-    sources,
+    destination_refs, git, holds_check, holds_links_registry, links, null_id, origin_main_object,
+    project_origin, sent_commits, sources,
 };
 use super::table::{
     JUDGES_SOURCES, cell_starts_input, cell_starts_own, chaos_change, gameday_input,
@@ -357,19 +357,26 @@ impl Plan {
     /// destination is not known to hold: those the remote-tracking refs of the destination reach, and `held`
     /// and its ancestors, the remote commit of a line whose comparison base it is.
     fn record_commits(&self, local: &Text, held: Option<&Text>) -> Result<Vec<Text>, Failure> {
+        let reads = self.reads();
+        let main = if project_origin(reads)? {
+            origin_main_object(reads)?
+        } else {
+            None
+        };
         let mut args = vec![
             OsString::from("rev-list"),
             "--full-history".into(),
             argument(local),
         ];
-        if held.is_some() || !self.tracked.is_empty() {
+        if held.is_some() || !self.tracked.is_empty() || main.is_some() {
             args.push("--not".into());
             args.extend(held.map(argument));
             args.extend(self.tracked.iter().cloned());
+            args.extend(main);
         }
         args.push("--".into());
         args.extend(record_pathspecs());
-        Ok(words(&git(self.reads(), &args)?).map(Text::from).collect())
+        Ok(words(&git(reads, &args)?).map(Text::from).collect())
     }
 
     /// `guard` returns the chaos record guard's failures in order: each guarded tip's refused entries, then

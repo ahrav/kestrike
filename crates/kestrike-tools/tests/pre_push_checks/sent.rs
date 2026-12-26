@@ -107,7 +107,7 @@ fn failed(commit: &str) -> String {
 }
 
 /// `pushed_to` starts the tool with the destination `to`, where [`Fixture::push`] names `origin`.
-fn pushed_to(fx: &Fixture, to: &str, pairs: &[(&str, &str)]) -> Run {
+pub(crate) fn pushed_to(fx: &Fixture, to: &str, pairs: &[(&str, &str)]) -> Run {
     let mut command = fx.command(BINARY);
     command.arg(&fx.top).args(["pre-push-checks", to, "url"]);
     finished(spawn_with_input(&mut command, Fixture::input(pairs)))
@@ -957,7 +957,7 @@ fn a_commit_two_lines_send_is_scanned_once_in_first_seen_order() {
 
 /// In a clone whose `origin` has no URL, `refs/remotes/origin/main` is not read for a push to `fork`, and
 /// the push passes. In a clone of the project the ref is a bound, and the read that names its object
-/// fails: for `fork` the test that a bound names a commit, for `origin` the list of record commits.
+/// fails while listing record commits for either `fork` or `origin`.
 #[test]
 fn an_origin_main_at_a_missing_object_ends_a_push_that_holds_its_remote_commit_with_exit_2() {
     let fx = Fixture::new();
@@ -970,13 +970,11 @@ fn an_origin_main_at_a_missing_object_ends_a_push_that_holds_its_remote_commit_w
     assert_eq!(unread.code, Some(0), "{}", unread.stderr);
     assert_eq!(swept(&unread), [head[..12].to_owned()], "{}", unread.stderr);
     fx.git(&["config", "remote.origin.url", PROJECT]);
-    for (to, read) in [
-        ("fork", "pre-push: git rev-list --max-count=1 "),
-        ("origin", "pre-push: git rev-list --full-history "),
-    ] {
+    for to in ["fork", "origin"] {
         let run = pushed_to(&fx, to, &[(&head, &fx.base)]);
         assert_eq!(run.code, Some(2), "{to}: {}", run.stderr);
         let last = run.stderr.lines().last().unwrap_or_default();
+        let read = "pre-push: git rev-list --full-history ";
         assert!(last.starts_with(read), "{to}: {}", run.stderr);
         assert!(
             !run.stderr.contains("tool.sh scan-"),
