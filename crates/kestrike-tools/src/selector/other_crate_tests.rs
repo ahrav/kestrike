@@ -585,7 +585,7 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "activation_records::a_record_an_agent_signed_is_refused_by_the_signers_name",
     "activation_records::a_record_with_a_step_ahead_absent_is_refused_by_that_step_under_the_strict_check",
     "activation_records::each_fixture_of_the_table_ends_with_its_status_and_names_its_step_or_its_signer",
-    "activation_records::the_checkouts_runbook_marks_one_step_by_its_effect_item_and_refuses_every_signer",
+    "activation_records::the_checkouts_runbook_marks_one_step_by_its_effect_item_and_binds_its_signers_by_the_operator_file",
     "rust_lane_native::an_install_at_its_record_s_prefix_digests_as_its_raw_bytes",
     "rust_lane_native::an_install_that_differs_in_one_further_define_digests_otherwise_and_is_refused",
     "rust_lane_native::negative_control_a_digest_of_the_raw_bytes_is_refused_at_the_second_prefix",
