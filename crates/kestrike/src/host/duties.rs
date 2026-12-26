@@ -217,7 +217,7 @@ use crate::storage::checkpoint::{
 };
 use crate::storage::page_coverage::{Cover, Entry as CoverageEntry, PageRequest};
 use crate::storage::store::{AT_ONCE, Read, Store, StoreError, Tally, Version, WatermarkLog};
-use crate::storage::{Disk, Platform, PolledRefusal, PolledReport, Readiness};
+use crate::storage::{CaptureError, Disk, Platform, PolledRefusal, PolledReport, Readiness};
 
 /// `Viewing`, `Confirming` and `Opening` each cover both an outstanding job and the wait before its retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -753,11 +753,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             self.publish(owner, now, true);
             return Some(exit);
         }
-        if self.open == Open::Opened
-            && self.suffix_moved(now)
-            && !self.roll_sealed()
-            && self.needed()
-        {
+        if self.open == Open::Opened && self.suffix_moved(now) && !self.roll_sealed() {
             self.step(owner, now);
         }
         // The pass takes the set before the step on a turn both need it, so a step period at or below a lane round
@@ -1582,7 +1578,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let Some(read) = named.filter(|_| !closed_to_writes(owner)).cloned() else {
             return;
         };
-        self.step_from = Some((read.version(), now < self.step_at));
+        let early = now < self.step_at;
+        if early && !self.needed() {
+            return;
+        }
+        self.step_from = Some((read.version(), early));
         let job = Job::Step {
             possible: self.take_set(),
             read,
@@ -1616,13 +1616,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let storage = self.lane.storage();
         let stamp = storage.suffix_stamp();
         let SuffixBounds { step, margin, .. } = self.bounds;
-        let needed = storage.suffix_read(|log| {
+        let needed = storage.with_suffix_counted(|log| {
             log.extension(step, margin).is_some() || log.certification_due(margin)
         });
-        if needed == Some(false) {
+        if !matches!(needed, Ok(true) | Err(CaptureError::Unavailable)) {
             self.suffix_seen = stamp;
         }
-        needed == Some(true)
+        needed == Ok(true)
     }
 
     /// Adopts a step's completion. A store error may follow a request that committed, so the next view's read of

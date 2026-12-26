@@ -850,18 +850,9 @@ impl<P: Platform> Storage<P> {
     /// uncounted lock: producing a report's entry changes no counter of the owner's report, so a try here that finds
     /// the mutex held raises nothing of the pool's count of lost tries.
     pub(crate) fn suffix_backlog(&self) -> Option<super::recovery::suffix::SuffixBacklog> {
-        self.suffix_read(|log| log.backlog(|| self.platform.now_ticks()))?
-    }
-
-    /// Runs `f` over the tenure's suffix log under one try of the `capture` mutex. Returns `None` during
-    /// finalization and when `capture` is held or poisoned.
-    pub(crate) fn suffix_read<T>(
-        &self,
-        f: impl FnOnce(&super::recovery::suffix::SuffixLog) -> T,
-    ) -> Option<T> {
         let pool = self.live_pool()?;
         let capture = pool.capture_lock().ok()?;
-        Some(f(&capture.suffix))
+        capture.suffix.backlog(|| self.platform.now_ticks())
     }
 
     /// `suffix_stamp` reads the published `log.ends_stamp()` with a relaxed atomic load and returns `0` during
