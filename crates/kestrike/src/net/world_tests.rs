@@ -1984,6 +1984,7 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
         } else {
             self.read.clone()
         };
+        // A decided GET leaves the client's table ahead of the next one, so the next finds its wire slot; a GET whose CANCEL is unsent stays.
         if let Some(decided) = self.gets[client]
             .as_ref()
             .filter(|get| get.outcome.is_some())

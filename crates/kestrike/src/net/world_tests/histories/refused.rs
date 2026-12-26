@@ -12,16 +12,19 @@
 //! `row` raises "a refused GET's wire identity stayed unsettled" when the
 //! slot's watermark is unset or below the refused generation.
 //!
-//! Both histories run the single-owner world, in which a peer's share is
-//! two requests. Client 1 is the peer that reads. Key 1 holds the resident
-//! object.
+//! Both histories run the single-owner world under `FOUR_SLOTS`, in which a
+//! peer's share is four requests. Client 1 is the peer that reads. Key 1
+//! holds the resident object.
 //!
 //! - `rf1-get-refused-then-retransmitted`: the device holds reads, and the
-//!   client issues two GETs of key 1 that fill its share. It then issues a
-//!   third GET on a free wire slot, and the link delays an ERROR of the
+//!   client cancels two GETs of key 1 whose reads the device holds, so their
+//!   records drain, and issues two more GETs of key 1; the four fill its
+//!   share. It then issues a
+//!   further GET on a free wire slot, and the link delays an ERROR of the
 //!   third GET's identity toward the client by 300 link turns and a START of
 //!   it by 600, so the client retransmits the GET before it learns of the
-//!   refusal. The held reads are then released. The step `room` runs when
+//!   refusal. The held reads are released once the owner's serve report
+//!   counts a refusal for the peer's share. The step `room` runs when
 //!   the owner first charges the client less than its share and keeps the
 //!   link's count of the third GET's ERRORs at that moment. Once the client
 //!   decided the third GET, the premise `REFUSED` forms when the outcome is
@@ -125,7 +128,7 @@ fn hold_reads(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     mark(world, HELD)
 }
 
-/// The owner charges the client its whole share, and the device holds both reads.
+/// The owner charges the client its whole share, and the device holds a read for each charged record.
 fn share_held(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
     charged(world) >= world.plan.peer_share() && reads_held(world, now)
 }

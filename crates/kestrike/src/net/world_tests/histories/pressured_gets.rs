@@ -7,8 +7,9 @@
 //! with that refusal typed `Status::RequestPressure`: the rule UNTYPED below, which `i4-get-share` of
 //! `histories/incidents.rs` judges over the same saturated share.
 //!
-//! Both histories run the single-owner world. Client 1 fills its share with two GETs of key 1 whose reads
-//! the device holds, then issues a third GET of key 1 with the wait `WAIT_US`, which the owner refuses with
+//! Both histories run the single-owner world under `FOUR_SLOTS`. Client 1 fills its share of four: two
+//! cancelled GETs whose records drain with their held reads, and two GETs of key 1 whose reads
+//! the device holds. It then issues a further GET of key 1 with the wait `WAIT_US`, which the owner refuses with
 //! an ERROR, again for each retransmission. The judging step runs once the third GET decided or the world
 //! time passed the issue plus `WAIT_US`, and fails with the rule in the second case, decided or not. The two
 //! saturating GETs wait three times as long, so they hold the share for the third GET's whole life; that
@@ -68,7 +69,7 @@ pub(super) fn arm_reads(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     mark(world, READS_ARMED)
 }
 
-/// One of the two GETs that fill client 1's share. Each waits `3 * WAIT_US`, past the deadline of the
+/// One of the two live GETs that fill client 1's share behind its draining records. Each waits `3 * WAIT_US`, past the deadline of the
 /// GET issued beyond them, and completes once the history releases its read.
 fn saturate_long(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     if !share_left_two(world, 1, now) {

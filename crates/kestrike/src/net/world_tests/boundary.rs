@@ -80,6 +80,9 @@ fn unknown_then_decided(world: &Mixed<'_, '_, '_>) -> bool {
             .is_some_and(|put| put.outcome == Some(UploadOutcome::Unknown))
 }
 
+/// The upload and the first GET hold the session's two wire slots, so the GET past the share takes the first GET's
+/// wire slot once the client collected it, while the link withholds that GET's transmit references and the owner's
+/// record of it drains.
 const TINY_STEPS: [super::Step; 4] = [
     super::Step {
         name: "reserved-get",

@@ -5,10 +5,11 @@
 //! ends at A's client with the typed outcome `Pressure(RequestPressure)`. The rule this file judges is
 //! UNTYPED below.
 //!
-//! Both histories run the single-owner world, in which a peer's share is two requests. Client 0 is peer A
-//! and uploads; client 1 is peer B. Key 1 holds the resident object.
+//! Both histories run the single-owner world under `FOUR_SLOTS`, in which a peer's share is four requests.
+//! Client 0 is peer A and uploads; client 1 is peer B. Key 1 holds the resident object.
 //!
-//! - `fs1-get-past-a-full-share`: A issues a GET of key 1 whose read the device holds, then
+//! - `fs1-get-past-a-full-share`: two draining records of A, cancelled GETs whose reads the device holds,
+//!   leave two places of A's share. A issues a GET of key 1 whose read the device holds, then
 //!   begins and prepares an upload that it does not supply. Once the owner began the upload, the premise
 //!   FULL forms when `Owner::peer_census` reads A's charge equal to the share and the upload is undecided.
 //!   A then issues one more GET of key 1 with the wait `WAIT_US`. The step `a-capped` runs once A's client

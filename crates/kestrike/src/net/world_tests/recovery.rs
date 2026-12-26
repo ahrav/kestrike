@@ -113,14 +113,20 @@ pub(crate) fn recovered_answer(outcome: Option<Outcome>, bytes: &[u8]) -> Option
     }
 }
 
+/// The client that reads the workload's keys behind a recovery.
 const READER: usize = 1;
 
+/// A round's length in scene time.
 const ROUND_US: u64 = 100;
 
+/// The rounds one call of the lookup drives for one key.
 const LOOKUP_ROUNDS: u64 = 4_000;
 
+/// A lookup GET's wait, and the scene time behind a key's first refusal at which the key gets no answer.
 const LOOKUP_WAIT_US: u64 = 30_000_000;
 
+/// A Lookup turn's state across the calls a refused GET spreads it over: the keys read, whether one got no
+/// answer, the turn of the pending key's first refusal, and the undecided GETs the client still holds.
 #[derive(Default)]
 struct Looked {
     keys: usize,
@@ -129,12 +135,16 @@ struct Looked {
     undecided: Vec<RequestId>,
 }
 
+/// What one read of a key came to: a decided GET with its bytes, a GET still undecided behind its rounds with
+/// the bytes taken so far, or a GET the client refused.
 enum Read {
     Decided(Outcome, Vec<u8>),
     Undecided(RequestId, Vec<u8>),
     Refused,
 }
 
+/// One round of the scene with the reader as its one client: the links advance, the reader polls, the device
+/// ticks, the owner polls, and the scene's audit reads the owner.
 fn round_of(scene: &mut Scene<'_, '_>) {
     let turn = scene.turn;
     let now = turn * ROUND_US;
@@ -165,6 +175,8 @@ fn round_of(scene: &mut Scene<'_, '_>) {
     }
 }
 
+/// Reads key `name` through the reader's client over at most [`LOOKUP_ROUNDS`] rounds; a GET the client refuses
+/// starts no round.
 fn read_key(scene: &mut Scene<'_, '_>, name: u8) -> Read {
     let now = scene.turn * ROUND_US;
     let issued = scene.clients[READER].get(key(name), 0, 1 << 20, now, LOOKUP_WAIT_US);

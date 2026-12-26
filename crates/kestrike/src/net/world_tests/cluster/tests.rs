@@ -938,12 +938,12 @@ fn a_version_counter_at_its_end_refuses_without_wrapping() {
 /// through it, so the rested time never exceeds the clock's advance. The
 /// four-slot owner admits the upload of cell 0's first client beside that
 /// client's two GETs, so root 7 publishes it and reaches its first healthy
-/// phase between 251 and 275 turns; a limit of 275 ends the run inside the
-/// first rest.
+/// phase in its 270th turn; the turn behind it moves the clock through the
+/// whole rest, so a limit of 270 ends the run inside the first rest.
 #[test]
 fn rest_is_credited_as_virtual_time_passes() {
     let shape = shape("cluster-long").unwrap();
-    let ran = run_for(shape, 7, 275, &mut ());
+    let ran = run_for(shape, 7, 270, &mut ());
     assert_eq!(ran.reached.healthy, 1, "{:?}", ran.report.end);
     assert!(
         ran.rested_us < shape.gap_us,
@@ -3023,7 +3023,10 @@ fn every_cluster_candidate_names_its_operation() {
 /// coverage event counts equal the missing and refused results the turns
 /// record, and its hits and publications are among the complete reads and
 /// published uploads. Root 47 records a GET refused under pressure and
-/// failed GETs; root 1 records a failed upload.
+/// failed GETs; root 1 records a failed upload. A session's slot cap is at
+/// most its peer's share, so a client sends no request past its share while
+/// its requests are live; at root 47 the owner refuses a GET whose wire slot
+/// still binds the request its client retired.
 #[test]
 fn cluster_turns_record_the_results_their_reads_and_outcomes_collected() {
     let seen = cluster_observations("cluster-broad", 5);

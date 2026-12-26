@@ -3790,6 +3790,7 @@ fn nest<'c>(
             (storage, drawn)
         })
         .collect();
+    // Partitions run under `FOUR_SLOTS`: a profile's minima need two requests of one client live beside its setup GET.
     scenes_drawn(drawn, FOUR_SLOTS, &PRINCIPALS, |scenes| {
         let mut cells: Vec<Box<dyn Cell + '_>> = cells;
         for ((cell, setup), mut scene) in numbered().zip(scenes) {

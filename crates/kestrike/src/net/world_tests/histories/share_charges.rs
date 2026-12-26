@@ -3,7 +3,8 @@
 //! The rule this file judges is LEFT_SHARE below, under `Obligation::Resources`.
 //!
 //! - `sc1-get-past-a-held-share`: the GET client issues two GETs of key 1 while the owner's device
-//!   reads are held, which fills its share at the owner (`OwnerConfig::peer_requests`, 2 in the scene), and
+//!   reads are held, which fills its share at the owner (`OwnerConfig::peer_requests`, 4 under `FOUR_SLOTS`:
+//!   two draining records and the two live GETs), and
 //!   then a third GET past the share. Once the third GET was decided, or the device holds a third read, or
 //!   the bound since its issue passed, the `effect` step reads `Owner::peer_census` of that peer and fails
 //!   with LEFT_SHARE when active + draining exceeds the share or falls below the count of reads the
@@ -12,11 +13,11 @@
 //!   unsuccessful under that premise's name: the share was full at the owner before the third GET, the
 //!   client issued the third GET, and the device still holds the peer's reads at the judgment. The first
 //!   reads no census, which is the value the judgment compares: the share was full when the peer's client
-//!   holds both of its GETs undecided and the device holds a pending read for each, two reads of the
-//!   two GETs the owner admitted. The history then releases the reads and waits until every GET of the
+//!   holds both of its GETs undecided and the device holds a pending read for each record the owner
+//!   charges. The history then releases the reads and waits until every GET of the
 //!   peer was decided.
 //! - `sc1-get-share-held-full`: the same steps without the fault. It issues no GET past
-//!   the share, so the same judgment finds the peer charged its two held GETs.
+//!   the share, so the same judgment finds the peer charged its two draining records and its two held GETs.
 //!
 //! The judgment takes the charge it compares as an argument, and a control hands it the charge a defect
 //! would leave: `sc1-get-past-share-judged-admitted` one request above the share, as an owner that

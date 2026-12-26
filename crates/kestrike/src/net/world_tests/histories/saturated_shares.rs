@@ -9,10 +9,11 @@
 //! `Obligation::Progress`.
 //!
 //! SS1's histories run the steps of H4 for GET (`histories.rs`, `H4_GET`) with no
-//! link fault. The owner gives each of two peers a share of two requests in a table of four slots.
+//! link fault. The owner gives each of two peers a share of four requests in a table of eight slots.
 //!
-//! - `ss1-get-beside-a-saturated-share`: the device holds every read, the GET client issues two
-//!   GETs of key 1, which fill its share once both reads are held, and a third past the share. The other
+//! - `ss1-get-beside-a-saturated-share`: the device holds every read, the GET client fills its share
+//!   through the step `saturate`, two draining records and two
+//!   GETs of key 1, every read held, and issues a further GET past the share. The other
 //!   peer then issues one GET of the resident object. The judge step fails with the rule unless that GET
 //!   ends `Complete` with the resident's exact bytes within 200 ms of its issue; it runs while the device
 //!   still holds both saturating reads, which STILL_HELD witnesses, and `peer_exact` also requires each
@@ -449,6 +450,8 @@ fn setup_ended(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
     active_get(world, now) && (client.outcome(setup).is_some() || client.get_wire(setup).is_none())
 }
 
+/// The GET client retires the scene's setup GET, once decided, ahead of its first GET: a trade holds two GETs of
+/// the client live and the session has two wire slots.
 fn first_get(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let setup = world.scene.template_id(1);
     let _ = world.scene.clients[1].retire(setup);

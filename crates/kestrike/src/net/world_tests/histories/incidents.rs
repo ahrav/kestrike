@@ -3547,6 +3547,7 @@ fn many_begin_untapped(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 }
 
 fn many_get(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    // A decided upload leaves the client's table once the device returned its source slots, and its wire slot serves this GET.
     if let Some(put) = world.history.put {
         let _ = world.scene.clients[0].retire(put);
     }

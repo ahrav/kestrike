@@ -3,7 +3,9 @@
 //! Property: the owner charges each request to the share of the peer that sent it, and to no other
 //! peer's. The rule this file judges is MISCHARGED below, a rule text of `narrate/rules.rs`.
 //!
-//! Both histories run the single-owner world, in which a peer's share is two requests. Client 0 is peer A,
+//! Both histories run the single-owner world. The first history and its control run under `FOUR_SLOTS`, a
+//! share of four requests, because A holds a GET and an upload beside the scene's setup GET; the sibling
+//! runs under the standard share of two. Client 0 is peer A,
 //! which holds requests open; client 1 is peer B. Key 1 holds the resident object. Every judgment reads
 //! `Owner::peer_census` of both peers and compares each peer's `active + draining` with the requests that
 //! peer's own client holds undecided, which the history reads from the clients and the device, never from

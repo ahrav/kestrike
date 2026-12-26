@@ -503,6 +503,7 @@ fn invalidation_skipped(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 
 /// A GET of key 1 from the uploading client, which holds no other GET.
 fn fresh_get(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    // A decided upload leaves the client's table once the device returned its source slots, and its wire slot serves this GET.
     if let Some(put) = world.history.put {
         let _ = world.scene.clients[0].retire(put);
     }
@@ -4451,9 +4452,10 @@ const H3_GET_UNRECLAIMED: [Step; 9] = replaced(
     step("returned-unreclaimed", device_drained, released_unreclaimed),
 );
 
-/// H4 for GET: one peer's share saturated by two GETs whose reads stay
-/// held and a third issued past it, while the other peer's GET completes
-/// exactly within the bound; healed, the saturating GETs complete exactly.
+/// H4 for GET: one peer's share of four filled by two draining records and
+/// two GETs, every read held, and a further GET issued past it, while the
+/// other peer's GET completes exactly within the bound; healed, the
+/// saturating GETs complete exactly.
 const H4_GET: [Step; 10] = [
     step("arm", always, arm_duplicates),
     step("saturate", active_get, saturate),
@@ -5388,6 +5390,8 @@ const fn one_read_command(history: History) -> History {
     }
 }
 
+/// `history` under [`FOUR_SLOTS`](crate::net::owner_tests::FOUR_SLOTS): its script holds two requests of one
+/// client live beside the scene's setup GET.
 const fn four_slots(history: History) -> History {
     History {
         geometry: super::Geometry::FourSlots,
