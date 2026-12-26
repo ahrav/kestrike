@@ -141,6 +141,77 @@ fn a_complete_trace_keeps_only_standard_descriptors() {
 }
 
 #[test]
+fn two_tool_execs_in_one_trace_are_refused_over_their_one_census() {
+    let tool = |verb: &str, action: &str| {
+        format!(
+            "execve(\"/proc/self/fd/3\", [\"/proc/self/fd/3\", \"/top\", \"{verb}\", \"{action}\", \"--flag\"], 0x1) = 0 (DELAYED)\n"
+        )
+    };
+    let scratch = Scratch::new("measure-trace-shared");
+    fs::write(scratch.0.join("trace.100"), format!("{ROOT}{END}")).unwrap();
+    let both = [
+        tool("measure-tape", "tape"),
+        tool("measure-judge", "samples"),
+        END.to_owned(),
+    ];
+    fs::write(scratch.0.join("trace.200"), both.concat()).unwrap();
+    let census = trace::Census {
+        child: (0..3).map(|fd| (fd, PathBuf::from("/dev/null"))).collect(),
+        parent: BTreeMap::new(),
+    };
+    let stops = BTreeMap::from([(200, census)]);
+    let refused = trace::judge(&scratch.0, &stops).map_err(|e| e.to_string());
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|why| why.ends_with("trace.200\": two tool execs share one census")),
+        "the census of 200 stands for its first tool exec alone: {refused:?}"
+    );
+}
+
+#[test]
+fn a_root_exec_whose_path_holds_an_escaped_argument_boundary_is_read_whole() {
+    for path in [r#"/m\", [\"x"#, r#"/m\", ["#, r#"/m\\"#, r#"/m\\\", ["#] {
+        let named = format!("execve(\"{path}\", [\"{path}\", \"{MEASURE}\"], 0x1) = 0\n");
+        assert_eq!(judge_from(&named, END, "", false, false), Ok(()), "{path}");
+    }
+    let path = r#"/m\", [\"x"#;
+    let other = format!("execve(\"{path}\", [\"/m\", \"{MEASURE}\"], 0x1) = 0\n");
+    let inner = format!(
+        "execve(\"/m\\\", [\\\"/m\\\\\\\", \\\"{MEASURE}\\\"], \", [\"/other\"], 0x1) = 0\n"
+    );
+    for root in [other, inner] {
+        let judged = judge_from(&root, END, "", false, false).unwrap_err();
+        assert!(judged.contains("unexpected exec"), "{root}: {judged}");
+    }
+}
+
+#[test]
+fn a_tool_exec_whose_top_ends_with_an_escaped_quote_is_recognized() {
+    let tool = |verb: &str, action: &str| {
+        format!(
+            "execve(\"/proc/self/fd/3\", [\"/proc/self/fd/3\", \"/top\\\", \", \"{verb}\", \"{action}\", \"--flag\"], 0x1) = 0 (DELAYED)\n"
+        )
+    };
+    let scratch = Scratch::new("measure-trace-top");
+    fs::write(scratch.0.join("trace.100"), format!("{ROOT}{END}")).unwrap();
+    for (pid, verb, action) in [
+        (200, "measure-tape", "tape"),
+        (300, "measure-judge", "samples"),
+    ] {
+        let trace = format!("{}{END}", tool(verb, action));
+        fs::write(scratch.0.join(format!("trace.{pid}")), trace).unwrap();
+    }
+    let census = || trace::Census {
+        child: (0..3).map(|fd| (fd, PathBuf::from("/dev/null"))).collect(),
+        parent: BTreeMap::new(),
+    };
+    let stops = BTreeMap::from([(200, census()), (300, census())]);
+    let judged = trace::judge(&scratch.0, &stops).map_err(|e| e.to_string());
+    assert_eq!(judged, Ok(()));
+}
+
+#[test]
 fn a_socket_attempt_or_extra_exec_or_incomplete_trace_is_refused() {
     let libtest = concat!(
         "execve(\"/test\", [\"/test\", \"--exact\", ",

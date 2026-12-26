@@ -363,6 +363,8 @@ pub(crate) mod put_tests;
 #[cfg(test)]
 mod put_waiter_bound_tests;
 #[cfg(test)]
+mod read_answer_tests;
+#[cfg(test)]
 mod read_grant_bound_tests;
 #[cfg(test)]
 mod receipt_mask_tests;
@@ -541,6 +543,7 @@ pub use namespace::{
     Cached, Namespace, Operated, Operation, Refusal as NamespaceRefusal, Route, WireSlot,
 };
 pub(crate) use owner::INVALIDATIONS;
+pub(crate) use owner::events as tick_events;
 pub use owner::{
     Blockers, Bundle, DrainStage, DropReason, Handoff, Keys, Owner, OwnerCharges, OwnerConfig,
     OwnerError, OwnerRekeyError, OwnerReport, POLL_GAP_BUCKETS, Refused, RetainedCensus, Shutdown,

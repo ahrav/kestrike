@@ -83,6 +83,7 @@ struct Staying {
 
 /// A ring with the file at `path` registered, and that file.
 fn ring_holding(path: &Path) -> (OwnedFd, File) {
+    crate::exact_child::child_only();
     let file = File::create(path).unwrap();
     let mut params = [0u64; 15];
     // SAFETY: `params` is writable for the 120 bytes of `io_uring_params`.
@@ -118,6 +119,7 @@ fn ring_holding(path: &Path) -> (OwnedFd, File) {
 /// descriptor table of its own and holds there a ring with the file of that
 /// name, under `dir`, registered.
 fn staying(registered: Option<&'static str>, dir: &Path) -> Staying {
+    crate::exact_child::child_only();
     let (release, released) = mpsc::channel::<()>();
     let (started, start) = mpsc::channel();
     let dir = dir.to_owned();
@@ -126,11 +128,8 @@ fn staying(registered: Option<&'static str>, dir: &Path) -> Staying {
         .spawn(move || {
             let ring = registered.map(|name| {
                 // SAFETY: `unshare` takes no memory arguments.
-                assert_eq!(
-                    unsafe { libc::unshare(libc::CLONE_FILES) },
-                    0,
-                    "premise: unshare"
-                );
+                let unshared = unsafe { libc::unshare(libc::CLONE_FILES) };
+                assert_eq!(unshared, 0, "premise: unshare");
                 ring_holding(&dir.join(name))
             });
             // SAFETY: `gettid` takes no arguments.
@@ -227,7 +226,7 @@ fn shows(tid: u32, name: &str) -> bool {
 /// leader and one more, and every listing names a third beside them
 /// through a link. A run of the ring pass that lists the process fails for
 /// want of an exact pair.
-fn unpaired(fixture: &Fixture) {
+pub(in crate::bind) fn unpaired(fixture: &Fixture) {
     fixture.process(UNPAIRED);
     let task = fixture.host.proc.join(format!("{UNPAIRED}/task"));
     symlink(UNPAIRED.to_string(), task.join((UNPAIRED + 1).to_string())).unwrap();

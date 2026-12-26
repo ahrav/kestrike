@@ -6,7 +6,7 @@
 //! (`silent`). The actuation feeds each step's reservation, attach, reclamation, decision and
 //! create results and each `Reconciler` step error to the status's events. Each [`ZoneLoop::tick`] surveys
 //! the zone ([`plan`]) and builds the tick's part of the reconciler status from the survey's rows and the records and
-//! reports it read (`failover::report::status`). The caller's `now_us` supplies all loop times.
+//! reports it read (`failover::report::status`).
 //!
 //! REPORTS-CONFER-NO-AUTHORITY: a verdict changes no record. A fresh report the loop accepted makes its host read as
 //! live or in conflict on a tick with instance evidence for that host, and vetoes a host-lost verdict from silence.
@@ -52,6 +52,7 @@ pub mod replace;
 mod silent;
 pub mod sources;
 pub mod status;
+mod unserved;
 
 /// `ZoneLoop` retains one zone's observations across ticks.
 pub struct ZoneLoop<S, L> {
@@ -92,10 +93,12 @@ pub struct ZoneLoop<S, L> {
     actuated: u64,
     requests: actuate::Requests,
     clean: reclaim::Clean,
+    doubts: reclaim::Doubts,
     confirmed: reclaim::Confirmed,
     /// The loop's last create of each shard's replacement, which spaces its creates.
     creates: replace::Creates,
     called: replace::Called,
+    deferred: std::collections::BTreeSet<Shard>,
     unissued: replace::Unissued,
     hold_barred: replace::HoldBarred,
     /// The volumes each shard's flips displaced, until their retirements settle.
@@ -177,9 +180,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             actuated: 0,
             requests: actuate::Requests::new(),
             clean: reclaim::Clean::new(),
+            doubts: reclaim::Doubts::default(),
             confirmed: reclaim::Confirmed::new(),
             creates: replace::Creates::new(),
             called: replace::Called::new(),
+            deferred: std::collections::BTreeSet::new(),
             unissued: replace::Unissued::new(),
             hold_barred: replace::HoldBarred::new(),
             displaced: replace::Displaced::new(),

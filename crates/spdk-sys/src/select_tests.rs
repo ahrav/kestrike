@@ -4487,7 +4487,7 @@ fn copied_metadata(pc: &OsStr, modules: &Path, from: &str, to: &str) -> Result<(
                 .map_err(failed)?;
             owned(&rewritten)
                 .write_all(text.replace(from, to).as_bytes())
-                .map_err(failed)?;
+                .map_err(|error| std::format!("{}: {error}", rewritten.display()))?;
         }
     }
     Ok(())
@@ -4881,7 +4881,8 @@ fn a_warm_target_directory_links_the_checked_archives_until_a_changed_digest_rer
 }
 
 /// The build script rejects an install when its header digest differs from the digest in its
-/// record. The header digest covers `spdk/keyring.h`, which `spdk/nvme.h` includes.
+/// record, and its refusal names a digest other than the record's. The header digest covers
+/// `spdk/keyring.h`, which `spdk/nvme.h` includes.
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() {
@@ -4893,6 +4894,7 @@ fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() 
         let text = std::fs::read_to_string(native.join(source)).unwrap();
         assert!(!text.contains(included), "{source} names {included}");
     }
+    let (recorded, _) = crate::generated_tests::selected_digests();
     for (case, changed) in [
         ("warm-headers", "rte_build_config.h"),
         ("warm-included", included),
@@ -4915,10 +4917,14 @@ fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() 
             "{changed} with a further define builds:\n{}",
             refused.stderr
         );
+        let named = refused
+            .stderr
+            .split_once("the installed headers (digest ")
+            .and_then(|(_, rest)| rest.split_once(") differ from the ones "))
+            .map(|(digest, _)| digest);
         assert!(
-            refused.stderr.contains("the installed headers (digest ")
-                && refused.stderr.contains(") differ from the ones "),
-            "{changed}: {}",
+            named.is_some_and(|digest| digest.len() == recorded.len() && digest != recorded),
+            "{changed}: the refusal names no digest other than the record's {recorded}:\n{}",
             refused.stderr
         );
         assert!(
@@ -4926,6 +4932,55 @@ fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() 
             "{changed}: the refused run wrote a checked copy or the link plan"
         );
     }
+}
+
+/// A copy of the install under a second prefix whose metadata names another library directory
+/// for `spdk_nvme` is refused by the module link check's line. `pkg-config` adds to a module's
+/// search paths those of the modules it requires, so the changed file requires none. The same
+/// copy with the file as copied builds: the script names the install record that the crate's own
+/// build selected, and its pins line holds that record's header digest.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn the_build_script_accepts_the_install_under_a_second_prefix_and_refuses_a_module_that_links_elsewhere()
+ {
+    let warm = Warm::new("module-elsewhere");
+    let module = Path::new(&warm.modules).join("spdk_nvme.pc");
+    let copied = std::fs::read_to_string(&module).unwrap();
+    let (lib, elsewhere) = (warm.lib.to_str().unwrap(), warm.tree.0.join("elsewhere"));
+    let turned: String = copied
+        .replace(lib, elsewhere.to_str().unwrap())
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("Requires:"))
+        .collect();
+    std::fs::write(&module, turned).unwrap();
+    let refused = warm.cargo(&["build"], None::<&str>, None);
+    let refusal = std::format!("spdk_nvme does not link from libdpdk's libdir {lib}\n");
+    assert!(
+        !refused.passed && refused.stderr.contains(&refusal),
+        "spdk_nvme links from {} alone:\n{}",
+        elsewhere.display(),
+        refused.stderr
+    );
+    std::fs::write(&module, copied).unwrap();
+    let built = warm.cargo(&["build"], None::<&str>, None);
+    assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
+    let lines = built.script.unwrap().out.with_file_name("output");
+    let lines = std::fs::read_to_string(lines).unwrap();
+    let handed = |variable: &str| {
+        let lead = std::format!("cargo::rustc-env={variable}=");
+        lines.lines().find_map(|line| line.strip_prefix(&lead))
+    };
+    assert_eq!(
+        handed("SPDK_SYS_INSTALL"),
+        Some(env!("SPDK_SYS_INSTALL")),
+        "the copy's build selects another record than the crate's own"
+    );
+    let (recorded, _) = crate::generated_tests::selected_digests();
+    let recorded = std::format!(" header digest {recorded}, ");
+    assert!(
+        handed("SPDK_SYS_PINS").is_some_and(|pins| pins.contains(&recorded)),
+        "the copy's build hands Cargo no pins line with{recorded}among:\n{lines}"
+    );
 }
 
 #[cfg(not(spdk_sys_asan))]
@@ -7183,6 +7238,15 @@ fn the_sweep_waits_for_a_writer_s_rename_and_keeps_the_output_its_record_names()
     let held = lock_file(&tree_of);
     held.lock().unwrap();
     recording_flock(&stub);
+    executable(
+        &stub,
+        "rm",
+        "here=$(dirname \"$0\")\nPATH=${PATH#\"$here\":}\n\
+         [[ $(command -v rm) != \"$0\" ]] || exit 97\n\
+         case \"$*\" in *src/generated/outputs/*)\n\
+         if flock -n src/generated/lock true; then echo free; else echo held; fi \
+         >> \"$here/rm.lock\" ;;\nesac\nexec rm \"$@\"\n",
+    );
     let mut sweep = started(regenerating(&own, &stub, &[]));
     let waited = waits_at_the_lock(&mut sweep, &stub);
     std::fs::rename(&pending, tree_of.join("installs/second")).unwrap();
@@ -7197,6 +7261,12 @@ fn the_sweep_waits_for_a_writer_s_rename_and_keeps_the_output_its_record_names()
     );
     assert!(waited, "the sweep ran while the case held the lock");
     assert_eq!(standing, BTreeSet::from([first, second.to_string()]));
+    let locked = std::fs::read_to_string(stub.join("rm.lock")).unwrap_or_default();
+    assert_eq!(
+        locked, "held\n",
+        "(what a second open of the lock read at each removal of an output): the sweep's one \
+         removal, of {unnamed}, runs while the script holds the lock"
+    );
 }
 
 /// The reader holds the shared lock between its read of the records and its read of the
@@ -7592,6 +7662,21 @@ fn the_compile_reads_the_build_s_copy_of_an_output_the_sweep_removed_behind_the_
         copied(),
         chosen,
         "the handed files are the ones selected ahead of the sweep"
+    );
+    let (passed, _, stderr, again) = script();
+    assert!(
+        passed && again.as_ref() == Some(&handed),
+        "a second build into one OUT_DIR: {again:?} {stderr}"
+    );
+    let names = output_names(&krate);
+    let named = names.first().expect("the second regeneration's output");
+    let second = generated.join(OUTPUTS).join(named);
+    let renewed = files.map(|name| std::fs::read(second.join(name)).ok());
+    assert_ne!(renewed, chosen, "the record names another output");
+    assert_eq!(
+        copied(),
+        renewed,
+        "a second build replaces the copy with the output the record names now"
     );
 }
 

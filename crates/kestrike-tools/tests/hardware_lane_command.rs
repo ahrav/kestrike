@@ -4,6 +4,11 @@
 //! files on it. The case lays each input in a scratch directory, runs `bash scripts/tool.sh
 //! hardware-lane` there, and compares the four results with the row after the normalizations the
 //! document's head names.
+//!
+//! No row records a credit of `judge`: the script credited receipts that stood alone, and the
+//! judge credits a receipt only beside the files of its run. The launcher's credit is the case
+//! [`the_launcher_s_judge_credits_the_paired_receipts_beside_the_files_of_their_runs`], over the
+//! document's receipts laid as the lane lays a run.
 
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder};
@@ -22,8 +27,7 @@ use crate::scratch_support::scratch_root;
 const RECORDED: &str = include_str!("hardware_lane_command_recorded.json");
 
 /// The rows in the document's order.
-const ROWS: [&str; 8] = [
-    "judge: the receipts of both roles credit the profile",
+const ROWS: [&str; 7] = [
     "judge: receipts of another revision credit nothing",
     "run: an admitted role on an unsupported platform row is not credited",
     "run: a platform row the manifest lacks is refused",
@@ -33,8 +37,9 @@ const ROWS: [&str; 8] = [
     "platform: a row the committed manifest lacks",
 ];
 
-/// The subcommands the lane's starters call; each has two rows or more, with two exit statuses.
-const SUBCOMMANDS: [&str; 4] = ["judge", "run", "sweep", "platform"];
+/// The subcommands the lane's starters call that have two rows or more, with two exit statuses.
+/// `judge` has one row, of one exit status: the module's text says why no row records its credit.
+const SUBCOMMANDS: [&str; 3] = ["run", "sweep", "platform"];
 
 /// The commit of `main` at which the frozen script was recorded.
 const COMMIT: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
@@ -467,6 +472,82 @@ fn each_row_gives_the_frozen_script_s_streams_exit_and_files_through_the_launche
         executed += 1;
     }
     assert_eq!(executed, ROWS.len(), "the executed rows");
+}
+
+/// The case lays the document's manifest and its two paired receipts as a sweep's roles leave
+/// them: each receipt in a run directory of its own under one artifacts directory, beside the
+/// standard output and standard error transcripts of its case, which print what the receipt
+/// records, the case's summary lines on the one and each recorded witness on the other, and the
+/// exit event each case records under `end` in the observer's log `observer/<episode>.jsonl` of
+/// the artifacts directory.
+/// The launcher's `judge` credits the profile over the two receipt paths and leaves every laid
+/// file's bytes as they were laid, which a judge that truncates a transcript does not.
+#[test]
+fn the_launcher_s_judge_credits_the_paired_receipts_beside_the_files_of_their_runs() {
+    let document = document();
+    let inputs = object(&document, "inputs", "the document");
+    let word = |text: &str| Value::String(text.into());
+    let mut files = Object::new();
+    files.insert("manifest.json", word("@plain"));
+    let options = ["judge", "--profile", "host-pair", "--manifest"];
+    let mut argv: Vec<Value> = options.map(word).to_vec();
+    argv.push(word("manifest.json"));
+    let (mut log, mut events) = (String::new(), String::new());
+    for role in ["owner", "client"] {
+        let name = format!("paired-{role}");
+        let text = string(member(&document, "inputs", "the document"), &name, "inputs");
+        let receipt = json::parse(text).expect("the receipt is JSON");
+        let section = member(&receipt, "hardware", "the receipt");
+        let run = format!("artifacts/{role}");
+        if role == "owner" {
+            let revision = string(section, "revision", "the section");
+            argv.extend([word("--revision"), word(revision)]);
+            let episode = string(section, "episode", "the section");
+            log = format!("artifacts/observer/{episode}.jsonl");
+        }
+        for case in array(section, "cases", "the section") {
+            let id = string(case, "id", "a case");
+            let mut out = String::new();
+            for line in array(case, "summary", "a case") {
+                let Value::String(line) = line else {
+                    panic!("a summary line of a case is no text");
+                };
+                out.push_str(&format!("{line}\n"));
+            }
+            let mut err = String::new();
+            for (witness, count) in object(case, "witness_counts", "a case").iter() {
+                let count: usize = json::text(count).parse().expect("a count is a number");
+                err.push_str(&format!("{witness}\n").repeat(count));
+            }
+            for (extension, text) in [("stdout", out), ("stderr", err)] {
+                let transcript = format!("{run}/{}.{extension}", id.replace("::", "-"));
+                assert!(
+                    !text.is_empty(),
+                    "{transcript} prints what its receipt records"
+                );
+                files.insert(transcript, word(&text));
+            }
+            events.push_str(&json::line_sorted(member(case, "end", "a case")));
+            events.push('\n');
+        }
+        files.insert(format!("{run}/receipt.json"), word(&format!("@{name}")));
+        argv.push(word(&format!("{run}/receipt.json")));
+    }
+    files.insert(log, word(&events));
+    let mut row = Object::new();
+    row.insert(
+        "name",
+        word("judge: the paired receipts beside their runs' files"),
+    );
+    row.insert("argv", Value::Array(argv));
+    row.insert("env", Value::Object(Object::new()));
+    row.insert("files", Value::Object(files));
+    row.insert("exit", Value::Integer(0_u64.into()));
+    let credited = "host-pair: credited on platform row x86_64-nitro-ebs\n";
+    row.insert("stdout", word(credited));
+    row.insert("stderr", word(""));
+    row.insert("written", Value::Array(Vec::new()));
+    replay(&top(), inputs, &Value::Object(row));
 }
 
 fn laid(label: &str, files: &[(&str, &str)]) -> (Scratch, PathBuf, BTreeMap<String, String>) {

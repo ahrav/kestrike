@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 25 |
+| Revision | 27 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost or its reads fail checks, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -79,7 +79,8 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   | 12 | None of rows 1, 2, 4 and 9 holds, every shard record reads and decodes, and every volume of S is listed in state `in-use` or `available` with a status of `ok`, or has left S by row 10 or 11 | Record the condition as ended. |
 
   Row 12 is this page's one end. While a shard record cannot be read or decoded, no page reaches row 12: a
-  volume of S in state `error` goes by row 5 and a listing with none goes by row 9, each to the escalation. A
+  volume of S in state `error` goes by row 5 where its status reads `ok`, `warning` or `impaired` and by row 6 where its status is
+  missing or reads `insufficient-data`, and a listing with none goes by row 9, each to the escalation. A
   shard row whose read prints `no item` has no record where the decoded census `standbys#<zone>` holds no
   `slot:` line for its shard, or where the census's own read prints `no item`, which the reconciler reads as an
   empty census: it names no volume active, and rows 9, 10 and 12 read it as a record that decodes. Where six reads of this
@@ -158,12 +159,12 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   of the volume, or the volume itself once `kestrike-bind` has released it. A bound volume has no block device.
   The handover says what keeps the image unwritten while this step runs. With no image or no such word, record
   that and stop: this step makes none.
-- **Target proof:** the handover names the image and its source volume, and the source is the volume the
-  alarm's series names. Ahead of each scan the path is that image: for a volume, the serial of its controller
-  under `/sys/class/nvme/` reads the handed-over volume's id without its hyphen; for a file, the handover's
-  record of it. With a link missing or differing, stop.
-- **Action:** `kestrike-inspect --image <image>`, run alone, with each stream sent to a new file outside the
-  image; keep both files, the status the shell reports behind the scan and the inspector's SHA-256.
+- **Target proof:** the handover names the image, the alarm series' volume as its source, and the value the
+  scan compares: the handed-over EBS volume's id without its hyphen, an instance-storage device's stated
+  serial in its bind's record, or a file's SHA-256. With one missing, stop.
+- **Action:** `kestrike-inspect --image <image>` with `--serial <serial>` for a device or `--sha256 <digest>`
+  for a file, run alone under `set -C`, with each stream sent by `>` to a new file outside the image; keep
+  both files, the status the shell reports behind the scan and the inspector's SHA-256.
 - **Expected invariant:** the image keeps its bytes. A complete report ends with the lines `scanned`, `roots:`,
   `unseen:`, `authority:` and `mapper:`, and `failed:` ahead of `authority:` where a record failed.
 - **Timeout:** none; the scan's time grows with the image, and output that lacks the closing lines is no report.
@@ -179,4 +180,4 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   one inspector that differ outside the `image` line go to the escalation together; equal reports clear
   nothing.
 - **Rollback or roll-forward:** none.
-- **Evidence:** both stream files, the exit status, the inspector's SHA-256 and the target proof's readings.
+- **Evidence:** both stream files, the exit status, the inspector's SHA-256 and the handover's value.
