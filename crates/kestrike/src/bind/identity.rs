@@ -2417,15 +2417,15 @@ impl Host {
     /// rule passes a bind that shows no `sysfs`. The bases of
     /// [`Host::system`] stand apart, so no entry lies under both of them.
     ///
-    /// The answer assumes of its caller a base spelled as [`Host::system`]
-    /// spells it and an entry that is absolute, names no `..` and passes on
-    /// its lookup no link of `proc` that leads to a held place and not
-    /// along a path, as a descriptor link and a process's `cwd`, `root` and
-    /// `exe` links do. The rule walks the entry from its base's canonical
-    /// name and a link by its text, where the kernel starts an entry that
-    /// is not absolute at the working directory, steps up at a `..` into a
-    /// mount on the thread's root directory, and follows such a link to the
-    /// place it holds, not along the path it prints for that place.
+    /// The answer assumes of its caller an entry that is absolute, names no
+    /// `..` and passes on its lookup no link of `proc` that leads to a held
+    /// place and not along a path, as a descriptor link and a process's
+    /// `cwd`, `root` and `exe` links do. The rule walks the names of the
+    /// base as spelled, then the entry from its base's canonical name, and
+    /// a link by its text, where the kernel starts an entry that is not
+    /// absolute at the working directory, steps up at a `..` into a mount
+    /// on the thread's root directory, and follows such a link to the place
+    /// it holds, not along the path it prints for that place.
     ///
     /// # Errors
     ///
@@ -2687,6 +2687,12 @@ impl Host {
     /// mount point therefore counts as above the entry when it is at or
     /// above the entry's resolved path or one of its [`lookups`]: a name
     /// looked up inside a mount is the mount's entry, wherever it leads.
+    /// The kernel looks up the names of `base` as spelled ahead of the
+    /// entry's, so those are walked as the entry's are, from the root or,
+    /// for a `base` that is not absolute, from the working directory: a
+    /// mount below the canonical name of `base` that holds a link on the
+    /// way to `base` is a candidate for every entry. A `base` whose names
+    /// cannot be walked to their end counts as covered.
     fn covered(&self, mounts: &Mounts<'_>, base: &Path, own: &str, entry: &Path) -> bool {
         let resolved = entry.ancestors().find_map(|above| {
             let below = entry.strip_prefix(above).ok()?;
@@ -2731,13 +2737,19 @@ impl Host {
         let Ok(inside) = resolved.strip_prefix(&real) else {
             return true;
         };
-        let Some(lookups) = entry
-            .strip_prefix(base)
-            .ok()
-            .and_then(|below| lookups(&real, below))
-        else {
+        // The kernel looks up the names of `base` as spelled ahead of the
+        // entry's: from the root, or from the working directory for a base
+        // that is not absolute.
+        let start = match base.is_absolute() {
+            true => Some(PathBuf::from("/")),
+            false => std::env::current_dir().ok(),
+        };
+        let to_base = start.and_then(|start| lookups(&real, &start, base));
+        let below = (entry.strip_prefix(base).ok()).and_then(|below| lookups(&real, &real, below));
+        let (Some((mut lookups, true)), Some((below, _))) = (to_base, below) else {
             return true;
         };
+        lookups.extend(below);
         let judge =
             |named: &Path| self.covered_at(mounts, base, own, entry, named, inside, &lookups);
         if let Some(covered) = judge(&named) {
@@ -3671,18 +3683,23 @@ fn block_device(opened: &fs::Metadata, number: (u32, u32)) -> bool {
 /// path and returns `ELOOP` at the next one.
 pub(super) const LINKS_FOLLOWED: u32 = 40;
 
+/// The places below `real`, the canonical name of a base, where a name is
+/// looked up on the walk of `path` from `from`, each relative to `real`,
+/// and whether the walk reached the end of `path`. A place outside `real`
+/// is left out.
+///
 /// The walk returns `None` if reading a name or a link fails or if it follows
 /// more than [`LINKS_FOLLOWED`] links.
-fn lookups(real: &Path, below: &Path) -> Option<Vec<PathBuf>> {
+fn lookups(real: &Path, from: &Path, path: &Path) -> Option<(Vec<PathBuf>, bool)> {
     let mut places = Vec::new();
-    let mut at = real.to_path_buf();
+    let mut at = from.to_path_buf();
     let mut links = 0;
-    walk_names(below, &mut at, &mut links, &mut |place| {
+    let reached = walk_names(path, &mut at, &mut links, &mut |place| {
         if let Ok(inside) = place.strip_prefix(real) {
             places.push(inside.to_path_buf());
         }
     })?;
-    Some(places)
+    Some((places, reached))
 }
 
 /// The deepest lookup represents each uninterrupted descent: every earlier
