@@ -1161,3 +1161,37 @@ fn a_survey_that_cannot_read_the_census_keeps_the_displaced_clock() {
     assert_eq!(ended_us, Some(sighted_us + stuck_us));
     yields_to(&mut cell, first, next, writes);
 }
+
+#[test]
+fn a_capacity_end_gives_way_to_the_takeover_fence_s_end_of_the_same_host() {
+    use super::takeover_fence::{FRESH_US, nomination};
+    use crate::failover::records::MAX_ATTACHED;
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.waiting = true;
+    let (first, next) = moved_inside_the_designation(&mut cell);
+    let owner = cell.shard(1).owner;
+    let third = (1..=6)
+        .map(host)
+        .find(|host| ![owner, first, next].contains(host));
+    let third = third.unwrap();
+    super::takeover_set::attach(&mut cell, third);
+    assert_eq!(cell.volume(1).live_hosts().count(), MAX_ATTACHED);
+    let end = |fenced| Step::End {
+        shard: shard(1),
+        host: third,
+        fenced,
+    };
+    let ends = |survey: &Survey| -> Vec<Step> {
+        let steps = survey.plan().steps.iter().copied();
+        steps
+            .filter(|step| [end(true), end(false)].contains(step))
+            .collect()
+    };
+    assert_eq!(ends(&cell.survey()), [end(false)], "the capacity end alone");
+    let entry = nomination(&cell, FRESH_US);
+    let survey = cell.survey_of(|number| match number == first.get() {
+        true => vec![entry],
+        false => Vec::new(),
+    });
+    assert_eq!(ends(&survey), [end(true)], "the fence's end alone");
+}
