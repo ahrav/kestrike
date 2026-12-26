@@ -28,7 +28,13 @@ pub use client::{
     Tally, Tracked, Transferred,
 };
 pub use contract::{
+<<<<<<< HEAD
     ITEM_LIMIT, Item, Key, Outcome, ReadFailure, Refusal, Store, Unavailable, Version, Write,
+||||||| merged common ancestors
+pub use contract::{ITEM_LIMIT, Item, Key, Outcome, Refusal, Store, Unavailable, Version, Write};
+=======
+    ITEM_LIMIT, Instance, Item, Key, Outcome, Refusal, Store, Unavailable, Version, Write,
+>>>>>>> c3a8048656e545897d734f6150d7ac3e873f31c0
 };
 pub(crate) use watermark::FORMAT as WATERMARK_FORMAT;
 #[cfg(test)]

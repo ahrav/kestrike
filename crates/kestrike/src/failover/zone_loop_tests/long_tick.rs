@@ -370,26 +370,53 @@ fn the_end_of_a_tick_whose_listing_failed_leaves_the_next_listing_the_first_of_i
     assert_eq!(health(&fourth, 1), Some(Health::Lost), "a run of two");
 }
 
+fn stopped_for_us(service: &Service) -> u64 {
+    let zone = &service.fixture.zone;
+    match zone.instances.evidence(host(1), zone.ticks) {
+        InstanceEvidence::Listed { stopped_us, .. } => stopped_us,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn stop_first(service: &mut Service) {
+    let mut listed = service.fixture.world.instances.iter_mut();
+    let first = listed.find(|listed| listed.instance == instance(1));
+    *first.unwrap() = stopped();
+}
+
+#[test]
+fn a_repeated_survey_s_end_keeps_the_volume_run_and_the_stopped_dwell_across_long_ticks() {
+    let mut service = Service::warmed(3, 2, TICK, 3 * S);
+    stop_first(&mut service);
+    let directory = service.fixture.directory();
+    let world = &mut service.fixture.world;
+    (service.fixture.zone).survey(Ok(directory), world, service.now_us);
+    let counted = service.fixture.zone.ticks;
+    service.now_us += S;
+    let (repeat, _) = service.tick(0);
+    assert_eq!(service.fixture.zone.ticks, counted, "one numbered tick");
+    assert_eq!(repeat.status().tick, counted + 1, "two surveys");
+    assert_eq!(health(&repeat, 1), Some(Health::Impaired));
+    assert_eq!(stopped_for_us(&service), S, "from the first survey");
+    for listing in 1..=4 {
+        let started_us = service.now_us;
+        let (survey, _) = service.tick(0);
+        assert_eq!(service.now_us - started_us, 21 * S, "listing {listing}");
+        assert_eq!(health(&survey, 1), Some(Health::Lost), "listing {listing}");
+        let dwelt_us = S + listing * 2 * TICK;
+        assert_eq!(stopped_for_us(&service), dwelt_us, "listing {listing}");
+    }
+}
+
 #[test]
 fn a_late_listing_starts_its_own_run_or_dwell_anew_and_leaves_the_other_listing_s_as_it_stands() {
-    let stopped_us = |service: &Service| {
-        let zone = &service.fixture.zone;
-        match zone.instances.evidence(host(1), zone.ticks) {
-            InstanceEvidence::Listed { stopped_us, .. } => stopped_us,
-            other => panic!("{other:?}"),
-        }
-    };
     let (lost, impaired) = (Some(Health::Lost), Some(Health::Impaired));
     for late in [(false, false), (true, false), (false, true), (true, true)] {
         let mut service = Service::warmed(3, 2, TICK, 400 * MS);
-        let listed = &mut service.fixture.world.instances;
-        let first = listed
-            .iter_mut()
-            .find(|listed| listed.instance == instance(1));
-        *first.unwrap() = stopped();
+        stop_first(&mut service);
         let (first, _) = service.tick(0);
         assert_eq!(health(&first, 1), impaired, "{late:?}");
-        assert_eq!(stopped_us(&service), 0, "{late:?}");
+        assert_eq!(stopped_for_us(&service), 0, "{late:?}");
         service.fixture.world.faults.late = late;
         let (second, _) = service.tick(0);
         let (run, dwell_us) = (
@@ -397,14 +424,20 @@ fn a_late_listing_starts_its_own_run_or_dwell_anew_and_leaves_the_other_listing_
             if late.0 { 0 } else { TICK },
         );
         assert_eq!(health(&second, 1), run, "{late:?}");
-        assert_eq!(stopped_us(&service), dwell_us, "{late:?}");
+        assert_eq!(stopped_for_us(&service), dwell_us, "{late:?}");
         service.fixture.world.faults.late = (false, false);
         let (third, _) = service.tick(0);
         assert_eq!(health(&third, 1), lost, "{late:?}");
+<<<<<<< HEAD
         let dwell_us = if late.0 { 0 } else { 2 * TICK };
         assert_eq!(stopped_us(&service), dwell_us, "{late:?}");
         service.tick(0);
         assert_eq!(stopped_us(&service), dwell_us + TICK, "{late:?}");
+||||||| merged common ancestors
+        assert_eq!(stopped_us(&service), dwell_us + TICK, "{late:?}");
+=======
+        assert_eq!(stopped_for_us(&service), dwell_us + TICK, "{late:?}");
+>>>>>>> c3a8048656e545897d734f6150d7ac3e873f31c0
     }
 }
 

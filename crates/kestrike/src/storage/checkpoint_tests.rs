@@ -27,6 +27,81 @@ pub(crate) fn tenure_of(possible: &PossiblyNamed) -> (Shard, u64) {
     possible.tenure
 }
 
+/// [`super::open_suffix`] for a case that reads no count of lost tries, which this call drops.
+pub(crate) fn open_suffix<S: Store, L: WatermarkLog, P: crate::storage::Platform>(
+    client: &mut Client<S, L>,
+    possible: &mut PossiblyNamed,
+    held: (Read<ShardRecord>, Target),
+    log: (&crate::storage::Storage<P>, &[(u64, u64)]),
+    bounds: SuffixBounds,
+) -> (Result<(Read<ShardRecord>, bool), WriteRefused>, bool) {
+    let lost = &mut LostTries::default();
+    super::open_suffix(client, possible, held, log, bounds, lost)
+}
+
+/// [`super::suffix_step`] for a case that reads no count of lost tries, which this call drops.
+pub(crate) fn suffix_step<S: Store, L: WatermarkLog, P: crate::storage::Platform>(
+    client: &mut Client<S, L>,
+    possible: &mut PossiblyNamed,
+    held: (Read<ShardRecord>, Target),
+    storage: &crate::storage::Storage<P>,
+    bounds: SuffixBounds,
+) -> (Result<Read<ShardRecord>, WriteRefused>, Option<SuffixDue>) {
+    let lost = &mut LostTries::default();
+    super::suffix_step(client, possible, held, storage, bounds, lost)
+}
+
+/// `LostTries::add` adds each count to the count of its own kind, and a count stops at its ceiling apart from the
+/// others: of six counts near the ceiling, the one at it stays, three cross it and stop there, one reaches it
+/// exactly, and one stays below it at its exact sum.
+#[test]
+fn lost_tries_add_each_kind_to_its_own_and_saturate() {
+    let more = LostTries {
+        sample: 1,
+        continuation: 2,
+        certification: 3,
+        extension: 4,
+        placement: 5,
+        open: 6,
+    };
+    let mut sum = LostTries {
+        sample: 10,
+        continuation: 20,
+        certification: 30,
+        extension: 40,
+        placement: 50,
+        open: 60,
+    };
+    sum.add(more);
+    let added = LostTries {
+        sample: 11,
+        continuation: 22,
+        certification: 33,
+        extension: 44,
+        placement: 55,
+        open: 66,
+    };
+    assert_eq!(sum, added);
+    let mut near = LostTries {
+        sample: u64::MAX,
+        continuation: u64::MAX - 1,
+        certification: u64::MAX - 2,
+        extension: u64::MAX - 3,
+        placement: u64::MAX - 5,
+        open: u64::MAX - 7,
+    };
+    near.add(more);
+    let stopped = LostTries {
+        sample: u64::MAX,
+        continuation: u64::MAX,
+        certification: u64::MAX,
+        extension: u64::MAX,
+        placement: u64::MAX,
+        open: u64::MAX - 1,
+    };
+    assert_eq!(near, stopped);
+}
+
 /// A reader whose decode jobs run inline as each read completes.
 pub(crate) trait Inline {
     fn complete(&mut self, range: DeviceRange, bytes: &[u8]);

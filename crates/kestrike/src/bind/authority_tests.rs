@@ -18,6 +18,7 @@ pub(crate) struct Setup {
     pub(crate) lock: OwnerLock,
     host: Fixture,
     root: PathBuf,
+    parent: PathBuf,
     pub(crate) state: PathBuf,
     /// When present, `stand_in` holds the calling thread's registration of stand-in volatile roots.
     stand_in: Option<Roots>,
@@ -34,7 +35,8 @@ impl Setup {
         let host = Fixture::new(512);
         let root = fs::canonicalize(&host.root).unwrap();
         let owner = fs::metadata("/proc/self").unwrap().uid();
-        let state = crate::scratch::own_dir(&states(owner), "state", 0o700);
+        let parent = crate::scratch::own_dir(&states(owner), "s", 0o700);
+        let state = parent.join("s");
         super::prepare_state_dir(&state, owner).unwrap();
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
         let stand_in = stand_in_roots(&state);
@@ -51,6 +53,7 @@ impl Setup {
         Self {
             host,
             root,
+            parent,
             state,
             lock,
             stand_in,
@@ -73,9 +76,10 @@ impl Setup {
 impl Drop for Setup {
     /// A panicking test keeps its own panic: the removal's error is checked only outside an unwind.
     fn drop(&mut self) {
-        let removed = fs::remove_dir_all(&self.state);
+        let state = fs::remove_dir_all(&self.state);
+        let parent = fs::remove_dir_all(&self.parent);
         if !std::thread::panicking() {
-            removed.unwrap();
+            state.and(parent).unwrap();
         }
     }
 }
@@ -124,6 +128,21 @@ impl Metadata for Placement {
             _ => panic!("unexpected metadata path"),
         })
     }
+}
+#[test]
+fn a_teardown_whose_state_path_holds_no_entry_panics_and_removes_the_setup_s_own_directory() {
+    let setup = Setup::new();
+    let own = setup.parent.clone();
+    let moved = setup.state.with_extension("moved");
+    fs::rename(&setup.state, &moved).unwrap();
+    let torn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(setup)));
+    let left = fs::symlink_metadata(&own).map(drop);
+    assert_eq!(
+        (torn.is_err(), left.map_err(|error| error.kind())),
+        (true, Err(io::ErrorKind::NotFound)),
+        "(the teardown panics, the setup's own directory {})",
+        own.display()
+    );
 }
 #[test]
 fn fresh_records_activate_without_assignment_admission() {
@@ -1239,7 +1258,7 @@ fn refusal_marker_blocks_delayed_unknown_bump_rerun_and_post_fb_restart() {
                 Check::Persist(AdmissionError::Retained)
             }
         );
-        let rerun_request = again.retirement(tests::holder().volume);
+        let rerun_request = again.retirement(shard(), tests::holder().volume);
         assert_eq!(rerun_request.is_some(), !post_fb);
         if !post_fb {
             assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 1);
@@ -1258,7 +1277,7 @@ fn refusal_marker_blocks_delayed_unknown_bump_rerun_and_post_fb_restart() {
             .unwrap();
         assert_eq!(current.value().attempts, 1);
         assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 2);
-        let request = refused.retirement(tests::holder().volume).unwrap();
+        let request = refused.retirement(shard(), tests::holder().volume).unwrap();
         assert!(request.admit(current.value()).is_ok());
         if let Some(rerun_request) = rerun_request {
             assert!(
@@ -1606,7 +1625,7 @@ fn a_failed_retention_whose_removal_also_fails_keeps_the_local_record_and_the_re
         ),
         (false, Ok(tests::local_record()))
     );
-    let request = refused.retirement(tests::holder().volume).unwrap();
+    let request = refused.retirement(shard(), tests::holder().volume).unwrap();
     let read = |store: &crate::storage::store::sim::Shared| {
         let record = client(store).read::<ShardRecord>(Key::Shard(shard()));
         *record.unwrap().value()
@@ -6357,7 +6376,8 @@ fn the_directory_check_refuses_a_locked_directory_under_run_whose_ancestor_names
     let mut elsewhere = Setup::new();
     drop(elsewhere.stand_in.take());
     let name = elsewhere.state.file_name().unwrap().to_owned();
-    let base = PathBuf::from(format!("/run/user/{owner}")).join(&name);
+    let own = elsewhere.parent.file_name().unwrap();
+    let base = PathBuf::from(format!("/run/user/{owner}")).join(own);
     if let Err(error) = fs::DirBuilder::new().mode(0o700).create(&base) {
         use std::io::Write;
         let _written = writeln!(

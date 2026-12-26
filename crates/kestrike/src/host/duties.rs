@@ -473,9 +473,9 @@ pub struct Duties<'l, S, L, P: Platform> {
     /// A suffix step holds the set on the lane.
     stepping: bool,
     /// The signals of the last suffix step that returned them. `due` is `None` until a step returns them, and after a
-    /// step that fails to acquire the capture mutex on its single try, whose storage or opened log belongs to a
-    /// different pair than the set, or whose read the set does not hold under `own`. A Publish that commits after
-    /// that step clears the publication bit ([`Duties::publication_settled`]).
+    /// step whose sample fails its one try of the capture mutex or finds the storage in finalization, whose storage
+    /// or opened log belongs to a different pair than the set, or whose read the set does not hold under `own`. A
+    /// Publish that commits after that step clears the publication bit ([`Duties::publication_settled`]).
     due: Option<SuffixDue>,
     /// The refusal of the last step adopted, `None` once a step committed.
     #[cfg(test)]
@@ -860,7 +860,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 possible,
                 opened,
                 spent,
+                lost,
             } => {
+                owner.lane_lost(lost);
                 self.returned(possible);
                 let ended = write_withdrew(owner, &opened, now);
                 self.settle((opened, spent), Open::Opened, now);
@@ -872,7 +874,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 possible,
                 stepped,
                 due,
+                lost,
             } => {
+                owner.lane_lost(lost);
                 let ended = write_withdrew(owner, &stepped, now);
                 self.stepped(possible, stepped, due);
                 if ended {
@@ -900,7 +904,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 let ended = write_withdrew(owner, &certified, now);
                 let storage = owner.storage();
                 self.roll_certified(possible, end, certified, |end| {
-                    let _ = storage.with_suffix(|log| log.certified(end));
+                    let _ = storage.with_suffix_counted(|log| log.certified(end));
                 });
                 if ended {
                     return Some(Exit::Rerun(Rerun::Withdrawn));

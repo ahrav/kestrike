@@ -58,6 +58,7 @@ use kestrike::failover::zone_loop::status::Blocker;
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::dynamo::{Exchange, Fault};
 use kestrike::storage::store::{Item, Version, Watermark, Write};
+use kestrike_aws::{CallFaults, Fault as CallFault, Stage, Step};
 use kestrike_reconciler::sources::Refused;
 use kestrike_reconciler::{config, part, process, run, signal};
 use serde_json::{Value, json};
@@ -71,6 +72,7 @@ const SCENARIO: &str = "KESTRIKE_RECONCILER_SCENARIO";
 const LISTING: &str = "KESTRIKE_RECONCILER_LISTING";
 /// The tick in whose volume listing the `steady` child waits for the parent's stop signal.
 const PAUSED_TICK: usize = 3;
+const FAULTED_TICK: usize = 2;
 const NAMESPACE: Namespace = Namespace::new([7; 16]).unwrap();
 /// The largest backward step of the wall clock during a run that the cases accept, in microseconds.
 const WALL_STEP_US: u64 = 60_000_000;
@@ -1054,7 +1056,11 @@ mod runs {
         let state = scratch.join("state");
         let mut block = None;
         let pause = match scenario.as_str() {
-            "steady" => Some(PAUSED_TICK),
+            "steady" | "faulted" => Some(PAUSED_TICK),
+            "faulted-shards" => {
+                table.faults.push(("shard#", Fault::Unsent));
+                Some(PAUSED_TICK)
+            }
             "regression" => {
                 table.once.push("shard#1".to_owned());
                 None
@@ -1154,7 +1160,28 @@ mod runs {
             unlisted: scenario.starts_with("unlisted") || scenario == "uncaused",
             uncaused: scenario == "uncaused",
         };
+<<<<<<< HEAD
         let instances = FakeInstances(log.clone(), scenario.starts_with("unlisted"));
+||||||| merged common ancestors
+        let instances = FakeInstances(log.clone(), scenario == "unlisted");
+=======
+        let instances = FakeInstances(log.clone(), scenario == "unlisted");
+        let mut asked = 0;
+        let faulted = scenario.starts_with("faulted");
+        let faults = move || {
+            asked += 1;
+            (faulted && asked == FAULTED_TICK).then_some(CallFaults {
+                count: 2,
+                first: CallFault {
+                    action: "GetItem",
+                    stage: Stage::Connect,
+                    step: Some(Step::Lookup),
+                    kind: std::io::ErrorKind::TimedOut,
+                    elapsed: Duration::from_secs(1),
+                },
+            })
+        };
+>>>>>>> c3a8048656e545897d734f6150d7ac3e873f31c0
         let opener = || {
             log.borrow_mut().push("DescribeTable".to_owned());
             match scenario.as_str() {
@@ -1166,9 +1193,9 @@ mod runs {
                     // raises SIGTERM.
                     assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
                     assert!(signal::stopping());
-                    Ok(table)
+                    Ok((table, faults))
                 }
-                _ => Ok(table),
+                _ => Ok((table, faults)),
             }
         };
         // The `clock` and `withdrawn-clock` scenarios fail each clock read after the second read of shard 1's
@@ -1422,6 +1449,54 @@ mod runs {
     }
 
     #[test]
+    fn a_tick_names_its_lost_store_calls_on_standard_error_once() {
+        let scratch = Scratch::new("faulted");
+        let mut child = spawn(&scratch, "faulted");
+        await_pause(&scratch, &mut child);
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+        let named: Vec<&str> = (log.lines())
+            .filter(|line| line.contains("store calls"))
+            .collect();
+        let line = format!(
+            "kestrike-reconciler: tick {FAULTED_TICK}: store calls that ended before a complete reply: 2; the first: \
+             Fault {{ action: \"GetItem\", stage: Connect, step: lookup, kind: TimedOut, elapsed: 1s }}"
+        );
+        assert_eq!(named, [line], "{log}");
+    }
+
+    #[test]
+    fn a_tick_adds_the_stage_of_its_first_lost_call_to_the_line_of_its_failed_store_reads() {
+        let scratch = Scratch::new("faulted-shards");
+        let mut child = spawn(&scratch, "faulted-shards");
+        await_pause(&scratch, &mut child);
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+        let named: Vec<&str> = (log.lines())
+            .filter(|line| line.contains(": store"))
+            .collect();
+        let failed = |tick: usize| {
+            let shard = 2 - tick % 2;
+            format!(
+                "kestrike-reconciler: tick {tick}: store: GetItem of shard#{shard} returned Unsent; 2 reads of this \
+                 source failed in the tick"
+            )
+        };
+        let lost = "; the first call that ended before a complete reply: Fault { action: \"GetItem\", stage: \
+                    Connect, step: lookup, kind: TimedOut, elapsed: 1s }";
+        let expected: Vec<String> = (1..=PAUSED_TICK)
+            .map(|tick| match tick {
+                FAULTED_TICK => failed(tick) + lost,
+                _ => failed(tick),
+            })
+            .collect();
+        assert_eq!(named, expected, "{log}");
+        assert!(!log.contains("store calls that ended"), "{log}");
+    }
+
+    #[test]
     fn a_run_prints_the_schema_it_seals_once_ahead_of_its_first_status_line() {
         let scratch = Scratch::new("schema-line");
         let mut child = spawn(&scratch, "steady");
@@ -1489,7 +1564,7 @@ mod runs {
             let sealed = fs::read(sealed).unwrap();
             let status =
                 (reader.accept(&sealed, |host| (host.get() == 900).then_some(key))).unwrap();
-            assert_eq!(document["format"], json!(6));
+            assert_eq!(document["format"], json!(7));
             assert_eq!(
                 document["owed"],
                 json!(0),
@@ -2694,7 +2769,8 @@ mod long_ticks {
             }
             Ok(now)
         };
-        let exit = run::serve(&service, || Ok(table), instances, volumes, clock);
+        let none = || None::<CallFaults>;
+        let exit = run::serve(&service, || Ok((table, none)), instances, volumes, clock);
         std::process::exit(i32::from(exit.code()));
     }
 

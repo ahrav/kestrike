@@ -445,6 +445,7 @@ The listing gap is LISTING-FRESH (`gap_origin` in
 `crates/kestrike/src/failover/zone_loop/evidence.rs`). A complete listing
 continues the dwells and runs of the previous complete listing when it is
 read at most `LISTING_GAP_TICKS` (2) tick periods behind that listing or,
+<<<<<<< HEAD
 behind a tick that ran over, at most one tick period behind that tick's
 end, and at or after that end. The run reports each tick's end to the loop
 (`ZoneLoop::ended`) with the identity of the observation it ends, and the
@@ -462,9 +463,37 @@ overrun line on every tick and the gap line on none, and its loss evidence
 grows from tick to tick. A loop that stood still between two ticks prints
 the gap line: for more
 than one tick period behind a tick that ran over, or so that two tick
+||||||| merged common ancestors
+behind a tick that ran over, at most one tick period behind that tick's
+end, and at or after that end. The run reports each tick's end to the loop
+with the tick's number (`ZoneLoop::ended`): the reading it takes behind
+the tick's publish, the print of its lines and the line on a slow publish,
+ahead of its wait. An end for another tick than the last complete
+listing's changes nothing, and a second end for one tick changes nothing.
+A tick's own length therefore leaves
+its listing inside the gap. A zone whose every tick runs over prints the
+overrun line on every tick and the gap line on none, and its loss evidence
+grows from tick to tick. A loop that stood still between two ticks prints
+the gap line: for more
+than one tick period behind a tick that ran over, or so that two tick
+=======
+behind a tick that ran over, at most one tick period behind that tick's end,
+and at or after that end. The run reports each tick's end to the loop with
+the number of the tick's survey, `tick` of its status (`ZoneLoop::ended`):
+the reading it takes behind the tick's publish, the print of its lines and
+the line on a slow publish, ahead of its wait. The loop takes the first end
+under the number of its last survey. An end under another number, that of an
+earlier survey which a repeat inside half a tick period followed among them,
+and a second end change nothing, for the listings and for the spacing of the
+hosts' reports alike. A tick's own length therefore leaves its listing
+inside the gap. A zone whose every tick runs over prints the overrun line on
+every tick and the gap line on none, and its loss evidence grows from tick
+to tick. A loop that stood still between two ticks prints the gap line: for
+more than one tick period behind a tick that ran over, or so that two tick
+>>>>>>> c3a8048656e545897d734f6150d7ac3e873f31c0
 starts stand more than two tick periods apart behind one that did not. A
-failed listing and one that names a row in two forms restart the dwells
-and runs at once, whatever the times.
+failed listing and one that names a row in two forms restart the dwells and
+runs at once, whatever the times.
 
 The run tells a tick that worked from one that stood still by the tick's
 marks of progress. It reads the loop's clock behind each store read and
@@ -517,51 +546,89 @@ The gap between two advances of a host's reports dates a standby's
 nomination for the takeover fence (REPORT-GAP in
 `crates/kestrike/src/failover/zone_loop/evidence.rs`, `nominated` in
 `crates/kestrike/src/failover/zone_loop/plan.rs`). The gap runs from the
-host's previous advance, or from its baseline before the first one. A
-call marks every host's read unanswered, which leaves each host's next
-advance with no measured gap, where the call starts more than two tick
-periods behind the origin a listing counts from: the start of the call
-before it or, behind a tick that ran over, one tick period before the
-end the run reported for that tick's survey. Behind a tick that ran over
-and reported its end, a tick that starts at most one tick period behind
-that end therefore keeps each gap measured. The loop then admits a gap
-of at most one report period, one tick period and the time that tick ran
-past its period, and counts the part of the gap above one report period
-and one tick period as age of the nomination. That age, with the
-attempt's age at its seal, the time the loop has held the report and the
-time from the survey to the call that acts on it, stays within the
-silent window (`silent=` of the run's first line, 60 s at a report
-period of 10 s). At ticks of 21.007 s the gap adds 1.007 s there. A gap
-of at most one report period and one tick period adds nothing. The loop
-reads the gap's length, the overrun and whether each read answered, and
-no cause of a late report: a gap above that bound nominates nothing, as
-where a read between two advances showed the earlier report across a
-tick that ran over, and a late report whose gap fits the bound nominates
-with its excess counted. The dating rests on the report source
-returning the newest report its host has sealed, which the loop does not
-check. A gap is also unmeasured behind a tick over two tick periods that
-reported no end, or reported it under another survey's number or behind
-the next tick's start, as a tick that stood still or a run that ended
-inside its tick gives, behind a failed read, a refused duplicate and a
-tick whose directory was unread or refused, and at a host's first
-report, the first report of a new boot of its agent and the first
-report a new run reads. A zone whose ticks start more than
-`silent_us + report_period_us + tick_us` apart, 80 s at a report period
-of 10 s and the default `tick_us`, reads no nomination and so starts no
-takeover fence, and it says so by the overrun line,
-`tick <n> took <d> us, longer than tick_us (<t> us)`, whose `<d>` is
-above that sum on every tick
-([a late status](../runbooks/failover/RB-control-plane.md#a-late-status)).
-The spacing of two tick starts is the difference of `observed_us` in two
-consecutive documents of one run, and `<d>` is a lower reading of it.
-No alarm row and no field of the status names that state, and the
-shard's row reads `Protected`. `status-late` fires once for each spacing
-of accepted statuses above its window, which such a zone opens on every
-status where that sum is at least the window, as at the default
-`tick_us`; the row also fires far below that spacing, so it shows a late
-status and no cutoff. A loop that acts meets an earlier limit: TICK-ORDER
-refuses an actuation one tick period or more behind its survey's time,
-so a survey whose own reads take that long plans a step and acts on
+host's previous advance, or from its baseline before the first one. A call
+marks every host's read unanswered, which leaves each host's next advance
+with no measured gap, where the call starts more than two tick periods
+behind the origin a listing counts from: the start of the call before it or,
+behind a tick that ran over, one tick period before the end the run reported
+for that tick's survey. Behind a tick that ran over and reported its end, a
+tick that starts at most one tick period behind that end therefore keeps
+each gap measured. The loop then admits a gap of at most one report period,
+one tick period and the time that tick ran past its period, and counts the
+part of the gap above one report period and one tick period as age of the
+nomination. That age, with the attempt's age at its seal, the time the loop
+has held the report and the time from the survey to the end's last reading
+of the clock ahead of its write, stays within the silent window (`silent=`
+of the run's first line, 60 s at a report period of 10 s).
+
+The standby's agent says at the seal whether the nomination still stands
+(`Agent::seal` in `crates/kestrike/src/host/agent.rs`). It keeps the age of
+a refused takeover only while its failure detector stands behind a
+nomination of that shard at that `(g, owner, E)`, and the loop ends no owner
+on a refusal with no age. The reading (`Watch::stands` in
+`crates/kestrike/src/failover/detect/host.rs`) asks what a new witness asks,
+with one difference: where the quorum of the probers has lapsed, the
+nomination stands while the probe cycle that reached the quorum holds, the
+host reads itself healthy, its clock is trusted, neither the agent's own
+suspicion of the owner nor a vote that still counts needs a second observer
+class, and no healthy heartbeat of the owner reached the agent within about
+one detector window (`Watch::hears`). It is a reading alone: it mints no
+witness and starts no takeover. A vote that reads the owner alive, a
+detector window that reads it alive and an unobserved window each end the
+cycle, and the owner's heartbeats turn the suspicion gray, which one
+observer class does not nominate on. The reading therefore ends with the
+owner's first healthy heartbeat where the quorum has lapsed, and about two
+detector windows behind its return where the quorum stands, later where
+messages are lost. The owner keeps its attach on every report sealed from
+then on.
+
+Two limits stay. An owner that is heard again behind the seal, or so shortly
+ahead of it that the reading still stands, is ended on that report. A
+standby that hears neither the owner nor a prober, while too few hosts are
+suspected for its agent to suspect itself, keeps the age until the attempt
+passes the silent window.
+
+Behind the owner's ended entry the end of another displaced host needs the
+standby's refusal alone, with an age or without one, in a report whose gap
+the loop measured. An agent of a build that seals the age always leaves the
+silent window as the one bound on an owner's end: an owner that is heard
+again can then be ended for up to that window.
+
+At ticks of 21.007 s the gap adds 1.007 s to the nomination's age. A gap of
+at most one report period and one tick period adds nothing. The loop reads
+the gap's length, the overrun and whether each read answered, and no cause
+of a late report: a gap above that bound nominates nothing, as where a read
+between two advances showed the earlier report across a tick that ran over,
+and a late report whose gap fits the bound nominates with its excess
+counted. The dating rests on a premise that the loop does not check: a read
+of the report source returns the newest report its host has sealed. A read
+that finds no report behind one that was read, and a report that fails its
+check, leave the held report's gap unmeasured until the host's next advance,
+and they change no other reading of the host. A gap is also unmeasured
+behind a tick over two tick periods that reported no end, or reported it
+under another survey's number or behind the next tick's start, as a tick
+that stood still or a run that ended inside its tick gives, behind a failed
+read, a refused duplicate and a tick whose directory was unread or refused,
+and at a host's first report, the first report of a new boot of its agent
+and the first report a new run reads. A zone whose ticks start more than
+`silent_us + report_period_us + tick_us` apart, 80 s at a report period of
+10 s and the default `tick_us`, reads no nomination and so starts no
+takeover fence. The spacing of two tick starts is the difference of
+`observed_us` in two consecutive documents of one run. An overrun line,
+`tick <n> took <d> us, longer than tick_us (<t> us)`, whose `<d>` is above
+that sum on every tick shows this state ([a late
+status](../runbooks/failover/RB-control-plane.md#a-late-status)). A shorter
+`<d>`, or no such line, does not rule it out: `<d>` leaves out the publish,
+the print and the wait for the next start. No field of the status names that
+state, and the shard's row reads `Protected`. Where the loop acts and the
+standby's nomination stands, the End it awaits alarms `Fence` once it has
+waited `ZoneBounds::fence_us`, and `fence-overdue` fires. `status-late`
+fires once for each spacing of accepted statuses above its window, which
+such a zone opens on every status where that sum is at least the window, as
+at the default `tick_us`; the row also fires far below that spacing, so it
+shows a late status and no cutoff. A loop that acts meets an earlier limit:
+TICK-ORDER refuses an actuation one tick period or more behind its survey's
+time, so a survey whose own reads take that long plans a step and acts on
 none.
 
 The silent standby's rule (SILENT-STANDBY in
@@ -852,8 +919,8 @@ deploy controller served goes back to `Controller::Absent` only while the
 controller's record holds no standing move. A loop under
 `Controller::Serves` gives no host a new role and flips no replacement
 until its controller has opened the deploy phase and rebuilt it from its
-action log, its standing moves, its record of the gate's kept owners and the
-whole last `ZoneLoop::members` reading (SERVED in
+action log, its standing moves and the
+whole last `ZoneLoop::handover` reading (SERVED in
 `crates/kestrike/src/failover/zone_loop/deploy.rs`). The change that gives
 the service a deploy controller adds the field to the file.
 `calls_per_tick` must be above `enroll_inflight_max` (the defaults are 8
@@ -884,9 +951,9 @@ A field whose name ends in `_us` is a time in microseconds:
 `"tick_us": 10000000` is 10 s. The four times of `owner` (`window`,
 `report_deadline`, `report_period`, `clock_error`) share the owners'
 serving-clock unit, and the service checks them among themselves. The
-checks hold the times to each other and hold two of them to a fixed bound:
-`detach_settle_us` above 120 s, and `tick_us` at 1000, one millisecond, or
-more. A `tick_us` of 10, ten seconds written as a count of seconds, is
+checks hold the times to each other and hold two of them to a bound:
+`detach_settle_us` above 120 s plus `tick_us`, and `tick_us` at 1000, one
+millisecond, or more. A `tick_us` of 10, ten seconds written as a count of seconds, is
 refused with `zone configuration refused: TickFloor`. A time written in
 milliseconds can pass every check: a `tick_us` of 10000 is admitted as
 10 ms. `init` prints one line of the times in force on standard output,
@@ -1667,7 +1734,7 @@ neither the state directory nor the reconciler key.
 
 The files:
 
-- `status.json`, `"format": 6`: the tick's `ZoneStatus`. Per zone: `zone`
+- `status.json`, `"format": 7`: the tick's `ZoneStatus`. Per zone: `zone`
   (the zone's number), `tick`,
   `started_us` (the run's first tick), `observed_us` (the tick's start)
   and `ended_us` (the tick's end, read after its survey and seal) on the
@@ -1691,16 +1758,32 @@ The files:
   `Enrolling`; `phase` and `volume` for `Replacing`; `source`, `error` and
   `ticks` for `Unobserved`), `blocker`, `closed` (for a shard that reads `Closed`
   on its active volume's attach bound, the bound: `LiveCap`, `EntryCap`,
+<<<<<<< HEAD
   `PairCap`, `OwnEntry` or `KeyTaken`; `EntryCap` for a shard that reads
   `Protected` while its record has no row for a mark the takeover fence
   owes; `null` otherwise), `target`
   (`generation`, `owner`, `attempts`), `exposure_us`, `overdue` and `class`
+||||||| merged common ancestors
+  `PairCap`, `OwnEntry` or `KeyTaken`; `null` otherwise), `target`
+  (`generation`, `owner`, `attempts`), `exposure_us`, `overdue` and `class`
+=======
+  `PairCap`, `OwnEntry` or `KeyTaken`; `null` otherwise), `target`
+  (`generation`, `owner`, `attempts`), `exposure_us`, `overdue`,
+  `unserved_us` (the time the loop has counted with nobody serving the
+  shard, `null` where it holds no count: it has not judged the shard yet,
+  or 30 surveys have read it served, with none between them that read it
+  down; the count needs a source of host reports, and this service
+  installs none, so every document it writes prints `null`),
+  `unserved_past` (whether nobody serves the shard and that time is past
+  the bound of the alarm `shard-unserved`) and `class`
+>>>>>>> c3a8048656e545897d734f6150d7ac3e873f31c0
   (the serving class the tick's status builder counted for the shard:
   `Served`, `Recovering`, `Withdrawn`, `Blocked`, `Silent`, `Cold` or
   `Fresh`). The rows of one class number what the same tick's
   `status.sealed` holds for that class under `zones.classes`, whose labels
   are the same names in lower case; the service computes no class of its
-  own. A document carries `class` from format 4 on. An `Unobserved` shard's
+  own. A document carries `class` from format 4 on, and `unserved_us` and
+  `unserved_past` from format 7 on. An `Unobserved` shard's
   `error` is the store error for source `Store` (`Unavailable`, the error
   of a read that failed, reads `Unavailable(<fault>)` where every failed
   store read of the tick returned one fault, the word of that tick's
@@ -1871,14 +1954,20 @@ delay.
 
 `status.sealed` starts with the four bytes `RSTS` and, in the two bytes
 behind them, its schema as a big-endian number:
-`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 5` for schema 5. A
+`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 7` for schema 7. A
 build seals one schema, the `schema` of the
 `crates/kestrike/src/failover/report/status_contract.json` it ships, and a
 reader built for one schema accepts that schema alone: it refuses a status
 of another by name, `Schema { found: <n> }`, ahead of the key lookup and
 the tag. The status line and `status.json` carry the same fields under
-every schema, and the `format` of `status.json` numbers that document
-alone.
+every schema but for the member `part` of `status.json`, which holds the
+members of the schema that the writing build seals: a build that seals
+schema 7 prints `part.owners_lost_unfenced` and
+`part.owners_lost_unfenced_replaced`, and a document that lacks them was
+written by a build of an earlier schema, between an upgrade and the new
+run's first publish or behind a rollback, so a reader takes an absent
+member as unread and never as zero. The `format` of `status.json` numbers
+that document alone and does not step with the schema.
 
 Each run prints the schema it seals once, as the line `status_schema=<n>`
 on standard output, ahead of the status line of the first tick whose
@@ -1902,6 +1991,7 @@ among them, until a later tick replaces or removes it.
 A start on a build that seals another schema than the evaluator's reader
 accepts runs as every other start: the unit starts, prints its line at
 every tick and writes a fresh and complete `status.json`. The evaluator
+<<<<<<< HEAD
 accepts no status of the zone from that start on, so in a zone whose status
 it accepted before `status-late` and
 `status-absent` fire after their windows, each at severity `ticket`, and
@@ -1926,13 +2016,81 @@ the running invocation's line waives the reader check, what a stopped
 unit takes, the order of the install, and the record that reads the
 schema of a replaced file that has no `--version`. It gates an install
 and holds no start. The reader comes with the alarm catalog of the same
+||||||| merged common ancestors
+accepts no status of the zone from that start on, so `status-absent` fires
+after its window and every other row that reads the status stays quiet,
+the pages among them, as each row's `missing` member states. Before the
+first start of a reconciler executable in a zone, read the schema that
+executable seals from that executable, with `--version` run from the file
+ahead of its install (its line `family=status.sealed writes=<n>-<n>` names
+the schema at both ends), and see
+that the evaluator holds a
+reader for it, built from the status contract of that executable's build,
+beside its reader for the schema the running service seals
+([RB-activation step 11](../runbooks/failover/RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
+makes this a check ahead of the install and holds the install until the
+reader is shown; it holds no start). The reader comes with the alarm catalog of the same
+=======
+accepts no status of the zone from that start on. Where it accepted a
+status of that writer and zone ahead of the start, `status-absent` fires
+after its window; at a zone's first start it stays quiet, so the row's
+silence shows no reader. Every other row that reads the status stays quiet,
+the pages among them, as each row's `missing` member states. Before the
+first start of a reconciler executable in a zone, read the schema that
+executable seals from that executable, with `--version` run from the file
+ahead of its install (its line `family=status.sealed writes=<n>-<n>` names
+the schema at both ends), and see
+that the evaluator holds a
+reader for it, built from the status contract of that executable's build,
+beside its reader for the schema the running service seals
+([RB-activation step 11](../runbooks/failover/RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
+makes this a check ahead of the install and holds the install until the
+reader is shown; it holds no start). The reader comes with the alarm catalog of the same
+>>>>>>> c3a8048656e545897d734f6150d7ac3e873f31c0
 build, which pins that build's status contract by path, schema and SHA-256
 (`contracts.status` of `crates/kestrike/src/failover/report/alarms.json`):
 a catalog's rows read the fields of the contract it pins. A waived check
 covers the reader alone: it reads no alarm catalog at an equal schema, and
+<<<<<<< HEAD
 two builds of one schema can carry two catalogs.
 
 The evaluator keeps the earlier reader until no reconciler process that runs
+||||||| merged common ancestors
+two builds of one schema can carry two catalogs. A start behind a stop, a
+failure or a boot takes no reader check: it runs the file at the unit's
+path, and it is a first start only where the same change placed another
+file there. Where the evaluator holds no reader of the schema a run
+seals, `status-absent` fires and the service keeps running. An executable
+that answers `--version` with `unknown command` and exit 2 is of a build
+earlier than that answer, and its schema is unread from the file. The one
+other read of such a file's schema is made while it runs: the SHA-256 of
+the running executable beside the running invocation's line, which the
+status reader entry of RB-activation step 11 keeps as a running-file
+record. Without that record a retained file of such a build is no rollback
+target under the entry. The `schema` of
+a checkout's `status_contract.json` is no read of the schema an
+executable seals. The
+evaluator keeps the earlier reader until no reconciler process that runs
+=======
+two builds of one schema can carry two catalogs. A start behind a stop, a
+failure or a boot takes no reader check: it runs the file at the unit's
+path, and it is a first start only where the same change placed another
+file there. Where the evaluator holds no reader of the schema a run
+seals, the service keeps running, and `status-absent` fires only for a
+writer and zone of which the evaluator accepted a status ahead of the
+silence, so the check ahead of the install is the one guard at a zone's
+first start. An executable
+that answers `--version` with `unknown command` and exit 2 is of a build
+earlier than that answer, and its schema is unread from the file. The one
+other read of such a file's schema is made while it runs: the SHA-256 of
+the running executable beside the running invocation's line, which the
+status reader entry of RB-activation step 11 keeps as a running-file
+record. Without that record a retained file of such a build is no rollback
+target under the entry. The `schema` of
+a checkout's `status_contract.json` is no read of the schema an
+executable seals. The
+evaluator keeps the earlier reader until no reconciler process that runs
+>>>>>>> c3a8048656e545897d734f6150d7ac3e873f31c0
 seals its schema, a process started from a file that was since replaced or
 removed among them, no reconciler executable that a
 zone's deployment can start seals it, the installed executable of
@@ -1987,10 +2145,26 @@ read every shard can print a `store:` line.
   call that ended before its first request byte, at the credential read or
   at the connect; or `Transport`, a call that may have reached the store
   and ended at its 1 s deadline, in transport, or with a 5xx or another
+<<<<<<< HEAD
   reply the client cannot use. `Unsent` and `Transport` name no further
   cause. An error code that is itself spelled `Transport` or `Unsent`
   prints with its `#` ahead of it, as `#Transport`, so the bare words
   name the exchange's own faults alone. The tick's duration gives one bound: a tick shorter than one
+||||||| merged common ancestors
+  reply the client cannot use. `Unsent` and `Transport` name no further
+  cause. The tick's duration gives one bound: a tick shorter than one
+=======
+  reply the client cannot use. Where a call of the tick ended before a
+  complete reply, the line ends with the first such call, as
+  `; the first call that ended before a complete reply: Fault { action: "GetItem", stage: <stage>, step: <step>, kind: <kind>, elapsed: <time> }`,
+  whose `stage`, `step` and `kind` read as at a start
+  ([Name service and network path](#name-service-and-network-path)); a
+  reply that carries an error code is a complete reply and adds no such
+  words. A tick whose store client counted such a call beside no failed
+  store read prints
+  `tick <n>: store calls that ended before a complete reply: <count>; the first: Fault { ... }`
+  in the line's place. The tick's duration gives one bound: a tick shorter than one
+>>>>>>> c3a8048656e545897d734f6150d7ac3e873f31c0
   second for each read the line counts rules out that every counted read
   ran to its deadline. A longer tick shows neither a silent store nor a
   slow one, and the count holds the failed reads of every fault.
@@ -2001,7 +2175,8 @@ read every shard can print a `store:` line.
   `the listing failed and names no cause`. A listing that returned its
   rows and that the loop's read then refused prints no line.
 
-A line holds a key, an action and a fault, and no record value and no
+A line holds a key, an action, a fault and, for the store, the first lost
+call's action, stage, step, I/O kind and time, and no record value and no
 reply body. The loop's decisions read a failed store read as `Unavailable`
 and a failed listing as `Unlisted`, with or without the line. `status.json`
 carries the store's fault in the `error` of each row that reads
@@ -2758,22 +2933,35 @@ What a failure of the name service or of the path reads as:
   - `lookup`: the lookup of the name. `TimedOut`: it had no answer
     inside the call's second. `Uncategorized`: the name did not resolve,
     by a missing resolver file, an unreachable name server or a negative
-    answer.
+    answer. `WouldBlock`: the lookup did not start, since the unit's task
+    limit let no lookup thread start or lookups that had not returned
+    held the client's four lookup threads.
   - `connect`: the TCP connect to a resolved address. `TimedOut`,
     `ConnectionRefused` and `NetworkUnreachable` name the connect's own
     end.
   - `handshake`: the TLS handshake. `TimedOut`: the peer stalled.
-    `InvalidData`: the peer answered with something other than TLS, or
-    presented a certificate the run refuses for another cause than its
-    issuer. `UnexpectedEof`: the peer closed the connection.
+    `InvalidData`: the peer answered with something other than TLS.
+    `UnexpectedEof`: the peer closed the connection.
   - `unknown-issuer`: the TLS handshake ended at a certificate that no
-    trust anchor of the build signs. Its `kind` reads `InvalidData`.
+    trust anchor of the build signs. Its `kind` reads `InvalidData`, as
+    does that of each cause below.
+  - `expired`, `not-valid-yet`: the TLS handshake ended at a certificate
+    whose dates do not hold the host's wall clock. A host whose clock is
+    wrong reads a sound certificate so.
+  - `not-valid-for-name`: the certificate names another host than the
+    endpoint. `bad-certificate`: it fails another check.
+  - `alert-<code>`: the peer ended the handshake with the fatal alert of
+    that code in the TLS alert registry. 40, `handshake_failure`, is a
+    peer that accepted no set of the parameters the run offered, as one
+    that shares no cipher suite with it.
 
   A line with `stage: Connect` and no `step` names no part of the setup:
   the call ended before its lookup, or at a setup error that carries no
   step. A `TimedOut` names the step in which the call's one deadline ran
   out, and the steps ahead of it drew on the same deadline.
-- Under a run nothing is printed for a failed read. The status line
+- Under a run the tick's line of the store's failed reads ends with its
+  first call that ended before a complete reply, with the same `stage`,
+  `step` and `kind` ([Failed reads](#failed-reads)). The status line
   leaves the source out of `complete=`, the shards whose reads failed
   read `Unobserved` with the blocker `StoreUnavailable`. A tick that
   lasts longer than `tick_us`, by a lookup wait or by any other cause,

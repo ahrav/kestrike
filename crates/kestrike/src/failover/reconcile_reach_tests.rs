@@ -6,7 +6,7 @@
 use super::*;
 use crate::failover::poll::Holder;
 use crate::failover::reconcile::{
-    Displacement, Fence, StandbyRefusal, enroll_standby, records_admit_standby,
+    Displacement, Fence, Readiness, StandbyRefusal, enroll_standby, records_admit_standby,
 };
 use crate::failover::records::{CodecError, Enrollment, Execution, Reach};
 use crate::failover::takeover::tests::rewrite;
@@ -58,6 +58,7 @@ fn fixture(reach: Reach, attempts: u32) -> (Shared, Inputs) {
         instance: crate::failover::sim::instance_of_host(host(SPARE)),
     };
     let request = Retirement::new(
+        sid(),
         active,
         Role::Active,
         Target::of(&stored),
@@ -200,7 +201,7 @@ fn each_guarded_entry_refuses_a_single_reach_shard_before_any_write() {
             let behind = run(&store, &inputs, "flip", true);
             assert_eq!(behind.answer, Answer::Step(Err(ReconcileError::Stale)));
             let ready = reconciler(&store).standby_ready(sid(), record().active, host(SPARE));
-            assert_eq!(ready, Ok(false), "{reach:?}, E = {attempts}");
+            assert_eq!(ready, Ok(Readiness::Refused), "{reach:?}, E = {attempts}");
         }
     }
 }
@@ -218,6 +219,7 @@ fn the_flip_guard_stands_behind_its_callers_past_stale_and_spare_checks() {
             let recorder = Recorder::new(&store);
             let before = all_commits(&store);
             let behind = Retirement::new(
+                sid(),
                 inputs.request.volume,
                 Role::Active,
                 stale(&store),
@@ -364,7 +366,7 @@ fn each_guarded_entry_refuses_a_shared_shard_of_format_5_or_6_before_any_write()
             ..ending_at(record, NARROW_END + 1)
         });
         let ready = reconciler(&store).standby_ready(sid(), record().active, host(SPARE));
-        assert_eq!(ready, Ok(false), "format {format}");
+        assert_eq!(ready, Ok(Readiness::Refused), "format {format}");
     }
     for name in ENTRIES {
         let (store, inputs) = fixture(Reach::Shared, 2);
@@ -776,6 +778,7 @@ fn an_end_that_binds_refuses_a_single_reach_shard_behind_its_shard_read() {
             let recorder = Recorder::new(&store);
             let answer = recorded(&recorder).end_attach_bound(
                 &gate,
+                ZONE,
                 sid(),
                 active,
                 host(SPARE),
@@ -898,7 +901,13 @@ fn reclaimed(reach: Reach, gone: bool) -> (Shared, Detachable) {
         .unwrap();
     drop_ended_pair(&store, SPARE);
     let witness = reconciler(&store)
+<<<<<<< HEAD
         .detachable(&shard_held(&store), record().active, host(SPARE), &[], &[])
+||||||| merged common ancestors
+        .detachable(&shard_held(&store), record().active, host(SPARE), &[])
+=======
+        .detachable(ZONE, &shard_held(&store), record().active, host(SPARE), &[])
+>>>>>>> c3a8048656e545897d734f6150d7ac3e873f31c0
         .unwrap();
     if gone {
         detach_and_release(&store, SPARE);
@@ -929,7 +938,13 @@ fn each_reclaim_step_refuses_a_single_reach_shard_with_no_store_request() {
 
             let recorder = Recorder::new(&store);
             let detach =
+<<<<<<< HEAD
                 recorded(&recorder).detachable(&shard_held(&store), active, host(SPARE), &[], &[]);
+||||||| merged common ancestors
+                recorded(&recorder).detachable(&shard_held(&store), active, host(SPARE), &[]);
+=======
+                recorded(&recorder).detachable(ZONE, &shard_held(&store), active, host(SPARE), &[]);
+>>>>>>> c3a8048656e545897d734f6150d7ac3e873f31c0
             let expected = match (single, gone) {
                 (true, _) => Err(ReconcileError::SingleReach),
                 (false, true) => Err(ReconcileError::Conflict),
@@ -944,6 +959,7 @@ fn each_reclaim_step_refuses_a_single_reach_shard_with_no_store_request() {
             );
 
             let recorder = Recorder::new(&store);
+<<<<<<< HEAD
             let relist = recorded(&recorder).relisted(
                 &shard_held(&store),
                 active,
@@ -952,6 +968,13 @@ fn each_reclaim_step_refuses_a_single_reach_shard_with_no_store_request() {
                 &[],
                 &[],
             );
+||||||| merged common ancestors
+            let relist =
+                recorded(&recorder).relisted(&shard_held(&store), active, host(SPARE), &[]);
+=======
+            let relist =
+                recorded(&recorder).relisted(ZONE, &shard_held(&store), active, host(SPARE), &[]);
+>>>>>>> c3a8048656e545897d734f6150d7ac3e873f31c0
             let expected = match (single, gone) {
                 (true, _) => Err(ReconcileError::SingleReach),
                 (false, true) => Ok(()),
@@ -1105,7 +1128,7 @@ fn each_retirement_refuses_a_shard_record_of_format_5_or_6_before_its_volume_or_
         assert_eq!(active, Err(refusal), "format {format}");
         let displaced = reconciler.retire(sid(), vol("vol-0e")).map(drop);
         let after_displaced = all_commits(&store);
-        let request = drop_request(vol("vol-0b"), target);
+        let request = drop_request(sid(), vol("vol-0b"), target);
         let spare = reconciler.retire_spare(sid(), &request).map(drop);
         let after_spare = all_commits(&store);
         match format {

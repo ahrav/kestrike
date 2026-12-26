@@ -380,6 +380,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
                                 None => reconciler.end_attach(&gate, sid(), volume, target, seq),
                                 Some(_) => reconciler.end_attach_bound(
                                     &gate,
+                                    super::ZONE,
                                     sid(),
                                     volume,
                                     target,
@@ -409,9 +410,21 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
                             let mut reconciler =
                                 Reconciler::new(Client::open(proxy, MemLog::default()).unwrap());
                             let witness = if driver == Driver::ForgedWitness {
-                                Detachable::forged(volume, target, latest, instance_of_host(target))
+                                Detachable::forged(
+                                    super::ZONE,
+                                    volume,
+                                    target,
+                                    latest,
+                                    instance_of_host(target),
+                                )
                             } else {
+<<<<<<< HEAD
                                 match reconciler.detachable(&tenure, volume, target, &[], &[]) {
+||||||| merged common ancestors
+                                match reconciler.detachable(&tenure, volume, target, &[]) {
+=======
+                                match reconciler.detachable(super::ZONE, &tenure, volume, target, &[]) {
+>>>>>>> c3a8048656e545897d734f6150d7ac3e873f31c0
                                     Ok(witness) => witness,
                                     Err(error) => return failure(error, "nowitness"),
                                 }

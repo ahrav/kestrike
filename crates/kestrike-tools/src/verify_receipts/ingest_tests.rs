@@ -128,7 +128,7 @@ fn a_barrier_artifact_is_judged_from_its_scan_and_never_from_its_saved_receipt()
     // With no report.json the saved receipt stands under one refusal, as the lane's own with
     // no module, whichever of the name and the receipt's job marks the artifact as the barrier
     // lane's and whether or not the event selects the lane.
-    let refused = r#""refusals": [{"code": "unbound-input", "record": null, "reason": "the barrier lane's artifact holds no report.json to judge its scan from"}]}"#;
+    let refused = r#""refusals": [{"code": "unbound-input", "record": null, "reason": "the barrier lane's artifact holds no report.json to judge its scan from", "more": 0}]}"#;
     let moduled = r#"{"job": "barriers", "executions": 1, "module": "x"}"#;
     for (artifact, receipt, rewritten) in [
         (
@@ -175,21 +175,24 @@ fn a_barrier_artifact_is_judged_from_its_scan_and_never_from_its_saved_receipt()
         let Some(Value::Array(refusals)) = document.get("refusals") else {
             panic!("no refusals");
         };
-        let reasons: Vec<String> = refusals.iter().map(json::line).collect();
-        reasons
-            .iter()
-            .map(|row| row.split('"').nth(3).unwrap().to_owned())
-            .collect::<Vec<_>>()
+        let counted = |row: &Value| {
+            let Value::Object(row) = row else {
+                panic!("no row");
+            };
+            let [code, more] = ["code", "more"].map(|name| json::line(row.get(name).unwrap()));
+            format!("{} and {more} more", code.trim_matches('"'))
+        };
+        refusals.iter().map(counted).collect::<Vec<_>>()
     };
-    let scanned = ["raw-failed", "identity", "identity"];
+    let scanned = ["raw-failed and 0 more", "identity and 1 more"];
     assert_eq!(codes(None), scanned);
     assert_eq!(
         codes(Some(saved)),
-        [&scanned[..], &["unbound-input"]].concat()
+        [&scanned[..], &["unbound-input and 0 more"]].concat()
     );
     assert_eq!(
         codes(Some("null")),
-        [&scanned[..], &["unbound-input"]].concat()
+        [&scanned[..], &["unbound-input and 0 more"]].concat()
     );
     // A derived receipt of no shape leaves the artifact unread.
     let unshaped = r#"{"credited": false, "identity": {"revision": 3}}"#;
@@ -236,7 +239,7 @@ fn a_selected_barrier_scan_is_judged_by_the_judging_read_alone_and_only_from_a_r
     for reading in [CLASSIFYING, JUDGING] {
         let kept = read(&scratch.0, &evidence, reading).unwrap();
         assert!(
-            kept.ends_with(r#""reason": "the barrier lane's artifact holds no report.json to judge its scan from"}]}"#),
+            kept.ends_with(r#""reason": "the barrier lane's artifact holds no report.json to judge its scan from", "more": 0}]}"#),
             "{kept}"
         );
     }

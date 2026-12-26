@@ -620,6 +620,13 @@ impl ReportMemory {
         }
     }
 
+    /// `unmeasured` clears `gap_us` for `host`'s held report and preserves the host's answered window.
+    pub fn unmeasured(&mut self, host: Host) {
+        if let Some(seen) = self.hosts.get_mut(&host) {
+            seen.gap_us = None;
+        }
+    }
+
     /// For a tracked `host`, `restart` sets `now_us` as a lower bound on the start of the answered window. The held
     /// report keeps its [`ReportMemory::gap_us`], and the host's next advance measures its gap.
     pub fn restart(&mut self, host: Host, now_us: u64) {
@@ -639,12 +646,18 @@ impl ReportMemory {
         self.hosts.get(&host).map_or(0, |seen| seen.over_us)
     }
 
+<<<<<<< HEAD
     /// Records a read of `host`'s report source at `now_us` that returned bytes the reader refused. The read
     /// ages the statement of the held report as an answered read does ([`ReportMemory::stated`]).
     pub fn refused(&mut self, host: Host, now_us: u64) {
         if let Some(seen) = self.hosts.get_mut(&host) {
             seen.refused_us = Some(now_us);
         }
+||||||| merged common ancestors
+=======
+    pub(crate) fn read_at(&self, host: Host, now_us: u64) -> bool {
+        (self.hosts.get(&host)).is_none_or(|seen| seen.read_us == Some(now_us))
+>>>>>>> c3a8048656e545897d734f6150d7ac3e873f31c0
     }
 
     pub(crate) fn preceded_us(&self, host: Host) -> Option<u64> {

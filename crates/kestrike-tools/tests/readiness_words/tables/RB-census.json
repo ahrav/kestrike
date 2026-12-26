@@ -77,7 +77,13 @@
   {"case": "a_committed_cap_raise_proves_the_directory_file_by_its_time_its_version_and_no_refusal",
    "document": "docs/runbooks/failover/RB-census.md",
    "region": [{"row": "Revision"}],
+<<<<<<< HEAD
    "equals": "38"},
+||||||| merged common ancestors
+   "equals": "33"},
+=======
+   "equals": "34"},
+>>>>>>> c3a8048656e545897d734f6150d7ac3e873f31c0
   {"case": "a_committed_cap_raise_restores_the_previous_configuration_only_behind_the_line_of_a_check_its_edit_failed",
    "document": "docs/runbooks/failover/RB-census.md",
    "region": [{"step": "3", "field": "Deviation"}],

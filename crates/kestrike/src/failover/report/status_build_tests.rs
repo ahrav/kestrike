@@ -73,6 +73,7 @@ fn row(number: u32, state: ShardState, exposure_us: Option<u64>) -> ShardStatus 
         closed: None,
         exposure_us,
         overdue: false,
+        unserved: None,
     }
 }
 
@@ -173,13 +174,14 @@ fn build_fed(
     bounds: &Bounds,
     now_us: u64,
 ) -> ZonePart {
-    build_classed(hosts, shards, memory, bounds, now_us).0
+    build_classed(hosts, shards, &[], memory, bounds, now_us).0
 }
 
 /// The part [`build_fed`] builds, beside the class `Builder::shard` returned for each of `shards`, in their order.
 fn build_classed(
     hosts: &[(&HostView, bool)],
     shards: &[(ShardStatus, Option<ShardRecords>)],
+    page_zero: &[(Shard, Target)],
     memory: &mut Memory,
     bounds: &Bounds,
     now_us: u64,
@@ -196,6 +198,7 @@ fn build_classed(
     };
     let fed = hosts.iter().copied();
     let mut builder = Builder::new((Zone(1), &status), fed, memory, bounds, store, clock);
+    builder.page_zero(page_zero.iter().copied().collect());
     let classes = (shards.iter())
         .map(|(row, records)| builder.shard(row, records.as_ref(), false))
         .collect();
@@ -312,7 +315,8 @@ fn the_class_a_shard_returns_is_the_class_the_part_counts_for_it() {
         let read = records.is_some();
         let shards = [(row(1, state, None), records)];
         let fed = [(&host, false)];
-        let (part, returned) = build_classed(&fed, &shards, &mut Memory::default(), &wide(), 5);
+        let (part, returned) =
+            build_classed(&fed, &shards, &[], &mut Memory::default(), &wide(), 5);
         let mut counted = [0; CLASSES.len()];
         counted[at_code(CLASSES, expected)] = 1;
         assert_eq!(part.classes, counted, "{state:?}, records read: {read}");
@@ -346,7 +350,7 @@ fn the_class_a_shard_returns_is_its_own_tick_s_under_a_memory_that_holds_another
         let records = entries.map(|entries| records(1, v3(), entries));
         let shards = [(row(1, state, None), records)];
         let fed = [(&host, false)];
-        let (part, returned) = build_classed(&fed, &shards, &mut memory, &wide(), now_us);
+        let (part, returned) = build_classed(&fed, &shards, &[], &mut memory, &wide(), now_us);
         let mut counted = [0; CLASSES.len()];
         counted[at_code(CLASSES, expected)] = 1;
         assert_eq!(part.classes, counted, "{state:?} at {now_us}");
@@ -380,7 +384,7 @@ fn each_shard_of_one_build_returns_the_class_the_part_counts_for_it() {
         (row(5, ShardState::Initial, None), None),
     ];
     let fed = [(&host, false)];
-    let (part, returned) = build_classed(&fed, &shards, &mut Memory::default(), &wide(), 5);
+    let (part, returned) = build_classed(&fed, &shards, &[], &mut Memory::default(), &wide(), 5);
     let expected = [
         Class::Blocked,
         Class::Served,
@@ -2700,4 +2704,278 @@ fn a_volume_last_read_lost_counts_as_lost_through_failed_listings_and_the_first_
             );
         }
     }
+}
+
+fn begun_over(raised: impl Fn(u64) -> bool, ticks: u64) -> Vec<ZonePart> {
+    use crate::failover::report::status::Alarmed;
+    let mut memory = Memory::default();
+    let mut parts = Vec::new();
+    for tick in 1..=ticks {
+        let mut zone = zone_status(Vec::new());
+        zone.tick = tick;
+        let clock = Clock {
+            now_us: tick * 10_000_000,
+            fresh_us: 30_000_000,
+            stuck_us: 900_000_000,
+        };
+        let bounds = wide();
+        let builder = Builder::new(
+            (Zone(1), &zone),
+            [],
+            &mut memory,
+            &bounds,
+            (Alarm::Clear, &Tally::default()),
+            clock,
+        );
+        parts.push(builder.finish());
+        for _host in 0..if raised(tick) { 2 } else { 0 } {
+            memory.alarmed((Alarmed::Fence, shard(1)), (tick, clock.now_us), true);
+        }
+    }
+    parts
+}
+
+#[test]
+fn an_alarm_that_flaps_each_tick_begins_once_and_one_behind_thirty_clear_ticks_begins_anew() {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    let pages =
+        |raised: &dyn Fn(u64) -> bool| fired_on_parts("fence-overdue", &begun_over(raised, 100));
+    assert_eq!(
+        pages(&|tick| tick % 2 == 0),
+        1,
+        "raised on every other tick"
+    );
+    assert_eq!(pages(&|tick| [10, 40].contains(&tick)), 1, "29 clear ticks");
+    assert_eq!(pages(&|tick| [10, 41].contains(&tick)), 2, "30 clear ticks");
+    assert_eq!(pages(&|_| false), 0);
+}
+
+fn unfenced_counts(
+    hosts: &[HostView],
+    shards: &[(ShardStatus, Option<ShardRecords>)],
+    page_zero: &[(Shard, Target)],
+) -> (u32, u32) {
+    let fed: Vec<(&HostView, bool)> = hosts.iter().map(|view| (view, false)).collect();
+    let (part, _) = build_classed(&fed, shards, page_zero, &mut Memory::default(), &wide(), 5);
+    (
+        part.owners_lost_unfenced,
+        part.owners_lost_unfenced_replaced,
+    )
+}
+
+fn at_attempt(number: u32, attempts: u32) -> ShardRecords {
+    let mut held = records(number, v3(), Vec::new());
+    held.record.attempts = attempts;
+    held
+}
+
+fn replaced_at(number: u32, attempts: u32) -> ShardRecords {
+    use crate::failover::records::VolumeId;
+    let mut held = at_attempt(number, attempts);
+    held.record.active = VolumeId::new(&format!("vol-{:02x}", 0x40 + number)).unwrap();
+    held.active.volume = held.record.active;
+    held.active.shard = Some(shard(number));
+    let mut receipt = crate::failover::loss::tests::receipt();
+    receipt.request.generation = held.record.generation;
+    receipt.phase = crate::failover::loss::Phase::Created(held.record.active);
+    held.receipt = Some(receipt);
+    held
+}
+
+const COLD: [ShardState; 3] = [
+    ShardState::Replacing {
+        phase: crate::failover::loss::Phase::Open,
+    },
+    ShardState::ReplacementHeld,
+    ShardState::ReplacementExhausted,
+];
+
+const BLOCKED: [ShardState; 2] = [ShardState::VolumeImpaired, ShardState::LossUnconfirmed];
+
+#[test]
+fn a_record_at_e_0_counts_unfenced_only_under_an_owner_the_tick_reads_lost() {
+    let initial = row(1, ShardState::Initial, None);
+    let count = |hosts: &[HostView], records: Option<ShardRecords>| {
+        unfenced_counts(hosts, &[(initial, records)], &[])
+    };
+    for (verdict, counted) in [
+        (HostEvidence::Lost, 1),
+        (HostEvidence::Live, 0),
+        (HostEvidence::Unknown, 0),
+        (HostEvidence::Conflict, 0),
+    ] {
+        let hosts = [host_view(11, verdict, None)];
+        assert_eq!(
+            count(&hosts, Some(at_attempt(1, 0))),
+            (counted, 0),
+            "{verdict:?}"
+        );
+    }
+    let other = [host_view(12, HostEvidence::Lost, None)];
+    assert_eq!(
+        count(&other, Some(at_attempt(1, 0))),
+        (0, 0),
+        "a tick that fed no view of the owner reads it unknown"
+    );
+    let lost = [host_view(11, HostEvidence::Lost, None)];
+    assert_eq!(count(&lost, None), (0, 0), "a shard with no record read");
+    let live = [host_view(11, HostEvidence::Live, None)];
+    let class_of = |state: ShardState, class: Class| {
+        let shards = [(row(1, state, None), Some(at_attempt(1, 0)))];
+        let part = build(&lost, &shards, &mut Memory::default(), &wide(), 5);
+        assert_eq!(part.classes[at_code(CLASSES, class)], 1, "{state:?}");
+        shards
+    };
+    for state in BLOCKED {
+        let shards = class_of(state, Class::Blocked);
+        assert_eq!(unfenced_counts(&lost, &shards, &[]), (1, 0), "{state:?}");
+        assert_eq!(unfenced_counts(&live, &shards, &[]), (0, 0), "{state:?}");
+    }
+    for state in COLD {
+        let shards = class_of(state, Class::Cold);
+        assert_eq!(
+            unfenced_counts(&lost, &shards, &[]),
+            (0, 0),
+            "{state:?}: a lost active volume's replacement"
+        );
+    }
+}
+
+#[test]
+fn a_record_past_e_0_counts_unfenced_only_at_the_target_the_builder_took_for_its_shard() {
+    let state = ShardState::Enrolling {
+        need: Need::Fresh,
+        phase: EnrollPhase::Reserved,
+        host: host(13),
+    };
+    let held = at_attempt(1, 1);
+    let read = Target::of(&held.record);
+    let count = |state: ShardState, hosts: &[HostView], page_zero: &[(Shard, Target)]| {
+        let shards = [(row(1, state, Some(0)), Some(held.clone()))];
+        unfenced_counts(hosts, &shards, page_zero).0
+    };
+    let lost = [host_view(11, HostEvidence::Lost, None)];
+    assert_eq!(count(state, &lost, &[]), 0, "no target for the shard");
+    assert_eq!(count(state, &lost, &[(shard(1), read)]), 1);
+    let later = Target {
+        attempts: 2,
+        ..read
+    };
+    let other = Target {
+        owner: host(12),
+        ..read
+    };
+    let next = Target {
+        generation: ShardGeneration::new(read.generation.get() + 1).unwrap(),
+        ..read
+    };
+    for (stale, why) in [
+        (later, "a target of another attempt"),
+        (other, "a target of another owner"),
+        (next, "a target of another generation"),
+    ] {
+        assert_eq!(count(state, &lost, &[(shard(1), stale)]), 0, "{why}");
+    }
+    assert_eq!(
+        count(state, &lost, &[(shard(2), read)]),
+        0,
+        "a target of another shard"
+    );
+    for verdict in [
+        HostEvidence::Live,
+        HostEvidence::Unknown,
+        HostEvidence::Conflict,
+    ] {
+        let hosts = [host_view(11, verdict, None)];
+        assert_eq!(count(state, &hosts, &[(shard(1), read)]), 0, "{verdict:?}");
+    }
+    for blocked in BLOCKED {
+        assert_eq!(count(blocked, &lost, &[(shard(1), read)]), 1, "{blocked:?}");
+    }
+    for cold in COLD {
+        assert_eq!(count(cold, &lost, &[(shard(1), read)]), 0, "{cold:?}");
+    }
+}
+
+#[test]
+fn a_counted_shard_counts_as_replaced_only_behind_a_named_volume_and_a_created_receipt_of_its_generation()
+ {
+    use crate::failover::loss::Phase as ReceiptPhase;
+    let initial = row(1, ShardState::Initial, None);
+    let counts = |verdict: HostEvidence, change: &dyn Fn(&mut ShardRecords)| {
+        let mut held = replaced_at(1, 0);
+        change(&mut held);
+        let hosts = [host_view(11, verdict, None)];
+        unfenced_counts(&hosts, &[(initial, Some(held))], &[])
+    };
+    let replaced = |change: &dyn Fn(&mut ShardRecords)| counts(HostEvidence::Lost, change);
+    assert_eq!(replaced(&|_| {}), (1, 1));
+    assert_eq!(
+        counts(HostEvidence::Live, &|_| {}),
+        (0, 0),
+        "a shard the first count leaves out"
+    );
+    let unnamed = |held: &mut ShardRecords| held.active.shard = None;
+    assert_eq!(replaced(&unnamed), (1, 0), "a volume that names no shard");
+    let foreign = |held: &mut ShardRecords| held.active.shard = Some(shard(2));
+    assert_eq!(replaced(&foreign), (1, 0), "a volume of another shard");
+    let bare = |held: &mut ShardRecords| held.receipt = None;
+    assert_eq!(replaced(&bare), (1, 0), "no receipt");
+    let later = |held: &mut ShardRecords| {
+        let next = ShardGeneration::new(held.record.generation.get() + 1).unwrap();
+        held.receipt.as_mut().unwrap().request.generation = next;
+    };
+    assert_eq!(replaced(&later), (1, 0), "a receipt of the next generation");
+    let issued =
+        |held: &mut ShardRecords| held.receipt.as_mut().unwrap().phase = ReceiptPhase::Issued;
+    assert_eq!(replaced(&issued), (1, 0), "an issued receipt");
+    assert_ne!(v3().volume, replaced_at(1, 0).record.active);
+    let elsewhere = |held: &mut ShardRecords| {
+        held.receipt.as_mut().unwrap().phase = ReceiptPhase::Created(v3().volume);
+    };
+    assert_eq!(
+        replaced(&elsewhere),
+        (1, 0),
+        "a receipt that created another volume"
+    );
+}
+
+#[test]
+fn several_shards_under_one_lost_owner_count_once_each_and_a_live_owner_s_shard_counts_nothing() {
+    let initial = |number: u32| row(number, ShardState::Initial, None);
+    let enrolling = ShardState::Enrolling {
+        need: Need::Fresh,
+        phase: EnrollPhase::Reserved,
+        host: host(13),
+    };
+    let bumped = replaced_at(2, 1);
+    let read = Target::of(&bumped.record);
+    let mut unreplaced = at_attempt(3, 0);
+    unreplaced.record.active = crate::failover::records::VolumeId::new("vol-53").unwrap();
+    let mut lives = replaced_at(4, 0);
+    lives.record.owner = host(12);
+    let shards = [
+        (initial(1), Some(replaced_at(1, 0))),
+        (row(2, enrolling, Some(0)), Some(bumped)),
+        (initial(3), Some(unreplaced)),
+        (initial(4), Some(lives)),
+    ];
+    let actives: std::collections::BTreeSet<_> = (shards.iter())
+        .map(|(_, held)| held.as_ref().unwrap().record.active)
+        .collect();
+    assert_eq!(actives.len(), 4, "each shard on a volume of its own");
+    let hosts = [
+        host_view(11, HostEvidence::Lost, None),
+        host_view(12, HostEvidence::Live, None),
+    ];
+    assert_eq!(
+        unfenced_counts(&hosts, &shards, &[(shard(2), read)]),
+        (3, 2),
+        "three shards of the lost owner, two of them behind a replacement"
+    );
+    assert_eq!(
+        unfenced_counts(&hosts, &shards, &[]),
+        (2, 1),
+        "the bumped shard with no reading of its page 0"
+    );
 }

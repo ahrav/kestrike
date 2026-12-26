@@ -19,6 +19,12 @@ mod local_fs;
 #[path = "support/file_size_limit.rs"]
 mod file_size_limit;
 
+<<<<<<< HEAD
+||||||| merged common ancestors
+=======
+use file_size_limit::capped;
+
+>>>>>>> c3a8048656e545897d734f6150d7ac3e873f31c0
 #[path = "support/version.rs"]
 #[allow(
     dead_code,
@@ -549,7 +555,13 @@ fn a_refused_line_keeps_the_exit_status() {
             .unwrap()
     };
     let help: [&OsStr; 3] = ["--state-dir".as_ref(), state.as_os_str(), "--help".as_ref()];
+<<<<<<< HEAD
     let output = file_size_limit::capped(command(&help).current_dir(&dir).stdout(file("help")), 0)
+||||||| merged common ancestors
+    let output = capped(command(&help).current_dir(&dir).stdout(file("help")))
+=======
+    let output = capped(command(&help).current_dir(&dir).stdout(file("help")), 0)
+>>>>>>> c3a8048656e545897d734f6150d7ac3e873f31c0
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -566,7 +578,13 @@ fn a_refused_line_keeps_the_exit_status() {
     assert!(stderr.ends_with('\n'), "{stderr}");
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
     assert!(fs::read(dir.join("help")).unwrap().is_empty());
+<<<<<<< HEAD
     let status = file_size_limit::capped(command(&help).current_dir(&dir).stdout(full()), 0)
+||||||| merged common ancestors
+    let status = capped(command(&help).current_dir(&dir).stdout(full()))
+=======
+    let status = capped(command(&help).current_dir(&dir).stdout(full()), 0)
+>>>>>>> c3a8048656e545897d734f6150d7ac3e873f31c0
         .stderr(file("help-error"))
         .status()
         .unwrap();
@@ -600,15 +618,31 @@ fn a_refused_line_keeps_the_exit_status() {
                     alias.as_ref(),
                 ],
             ] {
+<<<<<<< HEAD
                 let output =
                     file_size_limit::capped(command(args).current_dir(&dir).stderr(refuse()), 0)
                         .output()
                         .unwrap();
+||||||| merged common ancestors
+                let output = capped(command(args).current_dir(&dir).stderr(refuse()))
+                    .output()
+                    .unwrap();
+=======
+                let output = capped(command(args).current_dir(&dir).stderr(refuse()), 0)
+                    .output()
+                    .unwrap();
+>>>>>>> c3a8048656e545897d734f6150d7ac3e873f31c0
                 assert_eq!(output.status.code(), Some(2), "{stderr}: {args:?}");
                 assert!(output.stdout.is_empty(), "{stderr}: {args:?}");
             }
         }
+<<<<<<< HEAD
         let status = file_size_limit::capped(command(&bind).current_dir(&dir).stderr(refuse()), 0)
+||||||| merged common ancestors
+        let status = capped(command(&bind).current_dir(&dir).stderr(refuse()))
+=======
+        let status = capped(command(&bind).current_dir(&dir).stderr(refuse()), 0)
+>>>>>>> c3a8048656e545897d734f6150d7ac3e873f31c0
             .status()
             .unwrap();
         assert_eq!(status.code(), Some(1), "{stderr}: {status:?}");
@@ -649,7 +683,13 @@ fn a_refused_cause_or_remedy_line_keeps_the_exit_status() {
     for (bytes, kept) in [(0, ""), (bound, first.as_str())] {
         let name = format!("slip-{bytes}");
         let file = fs::File::create(dir.join(&name)).unwrap();
+<<<<<<< HEAD
         let status = file_size_limit::capped(command(&args).current_dir(&dir).stderr(file), bytes)
+||||||| merged common ancestors
+        let status = capped_at(command(&args).current_dir(&dir).stderr(file), bytes)
+=======
+        let status = capped(command(&args).current_dir(&dir).stderr(file), bytes)
+>>>>>>> c3a8048656e545897d734f6150d7ac3e873f31c0
             .status()
             .unwrap();
         assert_eq!(status.code(), Some(2), "limit {bytes}: {status:?}");

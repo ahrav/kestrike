@@ -161,7 +161,13 @@ fn owning() -> ShardRecord {
 
 fn witness() -> Detachable {
     let witness = reconciler(EventKind::Ended)
+<<<<<<< HEAD
         .detachable(&owning(), volume(), host(), &[], &[])
+||||||| merged common ancestors
+        .detachable(&owning(), volume(), host(), &[])
+=======
+        .detachable(ZONE, &owning(), volume(), host(), &[])
+>>>>>>> c3a8048656e545897d734f6150d7ac3e873f31c0
         .unwrap();
     assert_eq!(
         (witness.volume(), witness.instance()),
@@ -1809,7 +1815,13 @@ fn a_detach_names_the_instance_without_force_and_maps_its_replies() {
 
 fn relisted() -> Relisted {
     let witness = reconciler(EventKind::Gone)
+<<<<<<< HEAD
         .relisted(&owning(), volume(), host(), &[], &[], &[])
+||||||| merged common ancestors
+        .relisted(&owning(), volume(), host(), &[])
+=======
+        .relisted(ZONE, &owning(), volume(), host(), &[])
+>>>>>>> c3a8048656e545897d734f6150d7ac3e873f31c0
         .unwrap();
     assert_eq!(
         (witness.volume(), witness.instance()),

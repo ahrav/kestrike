@@ -45,6 +45,7 @@ fn leader_lookup() -> Result<(), IdentityError> {
 }
 
 fn thread_lookups(view: &Path) -> i32 {
+    crate::exact_child::child_only();
     let Ok(leader) = fs::read("/proc/self/mountinfo") else {
         return NO_LEADER_TABLE;
     };
@@ -118,6 +119,7 @@ fn thread_lookups(view: &Path) -> i32 {
 }
 
 fn in_user_namespace(view: &Path) -> i32 {
+    crate::exact_child::child_only();
     // SAFETY: both calls read this process's credentials.
     let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
     // SAFETY: `unshare` takes its flags by value, and the forked copy has
@@ -189,6 +191,7 @@ fn a_lookup_on_a_thread_with_its_own_root_judges_a_miss_by_that_thread_s_table()
 }
 
 fn found_in_its_own_mount_namespace(planted: &Path) -> i32 {
+    crate::exact_child::child_only();
     // SAFETY: `unshare` takes its flags by value.
     if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
         return NO_MOUNT_NAMESPACE;
