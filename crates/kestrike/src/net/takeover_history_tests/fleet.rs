@@ -1539,7 +1539,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v113-an-end-of-a-paired-attach-waits-for-the-owner-s-service-and-a-standby-takes-over-at-the-mark-with-no-attempt-of-its-own";
+    b"fleet-v114-each-look-that-ends-a-bring-up-names-the-store-version-of-its-volume-s-record";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -1832,6 +1832,7 @@ pub(crate) struct Evidence {
     /// the stranded scan, `Fleet::volume_record` or `Fleet::volume_read` are not logged.
     pub(crate) pair_reads: Vec<oracles::PairRead>,
     pub(crate) activations: Vec<(crate::net::ownership::Shard, Tenure, Host)>,
+    pub(crate) looks: Vec<(crate::net::ownership::Shard, Tenure, u64)>,
     pub(crate) volumes: Volumes,
     /// Each committed census version's entry count, zone by zone, and the entries the zones' censuses list when the
     /// run ends.
@@ -2415,7 +2416,11 @@ fn judge(
         let accounted = shard.recoveries.iter().all(listed)
             && shard.unserved.iter().all(|&(tenure, _)| swept_by(tenure));
         let backed = sweeps.eq(row.sweeps.iter().copied());
-        lined && taken && counted && backed && sourced && accounted
+        let fenced = (shard.fenced_rising.iter()).all(|&tenure| {
+            let versions = history.unwrap_or_default();
+            oracles::fenced_at_each_look(evidence, versions, (row.shard, tenure))
+        });
+        lined && taken && counted && backed && sourced && accounted && fenced
     };
     let retained = match oracles::retained(&evidence.retention) {
         failed @ Verdict::Fail(..) => failed,
@@ -2937,6 +2942,7 @@ struct Cell {
     /// latest entry `Ended` (`Fleet::step_rises`). The retained-set check exempts each such tenure from the sweep
     /// (`Retention::activations`).
     fenced_rising: Vec<Tenure>,
+    looks: Vec<(Tenure, u64)>,
     /// Each entry pairs a sweep's tenure with an eligible object that the sweep's exact count excludes.
     unserved: Vec<(Tenure, u8)>,
     /// Each tenure that attached, a load that did not open included.
@@ -3240,6 +3246,7 @@ impl Cell {
             recoveries: Vec::new(),
             dropped_rising: Vec::new(),
             fenced_rising: Vec::new(),
+            looks: Vec::new(),
             unserved: Vec::new(),
             charges: Vec::new(),
             blockers: Vec::new(),
@@ -3493,6 +3500,15 @@ impl Cell {
             .and_then(|volume| volume.latest_entry(record.owner));
         own && ended
             .is_some_and(|(_, entry)| entry.kind == crate::failover::records::EventKind::Ended)
+    }
+
+    pub(super) fn look(&mut self, tenure: Tenure) {
+        let active = self.record_read().active;
+        let store = self.world.records.0.borrow();
+        let stored = store.current(&Key::Volume(active));
+        let version = stored.map_or(0, |item| item.version.get());
+        drop(store);
+        self.looks.push((tenure, version));
     }
 
     /// The shard's current record, read with no store request.
@@ -6476,6 +6492,12 @@ impl<'c> Fleet<'c> {
         let volume_histories = self.volume_histories();
         let attached = self.attached(&volume_histories);
         let standby_local = self.standby_local();
+        let looks: Vec<_> = (self.cells.iter())
+            .flat_map(|cell| {
+                let shard = cell.placement.shard;
+                (cell.looks.iter()).map(move |&(tenure, version)| (shard, tenure, version))
+            })
+            .collect();
         let activations: Vec<_> = (self.activations.iter())
             .map(|&(at, tenure, host)| (self.cells[at].placement.shard, tenure, host))
             .collect();
@@ -6579,6 +6601,7 @@ impl<'c> Fleet<'c> {
             volume_histories,
             pair_reads: Vec::new(),
             activations,
+            looks,
             volumes: self.volumes(),
             censuses,
             census_entries: (1..=self.config.shape.zones)

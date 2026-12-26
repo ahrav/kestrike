@@ -263,6 +263,33 @@ pub(crate) fn retained(shards: &[Retention]) -> Verdict {
     Verdict::Pass
 }
 
+pub(crate) fn fenced_at_each_look(
+    evidence: &super::Evidence,
+    versions: &[ShardRecord],
+    (shard, tenure): (Shard, Tenure),
+) -> bool {
+    use crate::failover::records::EventKind;
+    use crate::failover::retire::Target;
+    let names = |version: &&ShardRecord| super::owners::tenure_at(Target::of(version)) == tenure;
+    let ended_at = |look: u64| {
+        versions.iter().filter(names).any(|version| {
+            let mut volumes = evidence.volume_histories.iter();
+            let held = volumes.find(|(volume, _)| *volume == version.active);
+            let held = held.and_then(|(_, records)| records.iter().find(|(at, _)| *at == look));
+            let entry = held.and_then(|(_, record)| record.latest_entry(version.owner));
+            entry.is_some_and(|(_, entry)| entry.kind == EventKind::Ended)
+        })
+    };
+    let own = |look: &&(Shard, Tenure, u64)| (look.0, look.1) == (shard, tenure);
+    let mut looks = evidence
+        .looks
+        .iter()
+        .filter(own)
+        .map(|look| look.2)
+        .peekable();
+    looks.peek().is_some() && looks.all(ended_at)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Settle {
     pub(crate) shard: Shard,

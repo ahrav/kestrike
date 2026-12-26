@@ -996,6 +996,7 @@ impl Fleet<'_> {
             let Some(serving) = held else {
                 if fenced {
                     self.cells[at].fenced_rising.push(tenure);
+                    self.cells[at].look(tenure);
                 }
                 self.rises.remove(index);
                 self.restart_risen(at, tenure, false);

@@ -6676,6 +6676,7 @@ impl<'c> Fleet<'c> {
         rounds: u64,
         (after_loss, lost_tenure): (bool, bool),
     ) -> Result<(), Stopped> {
+        self.cells[at].look(tenure);
         let retained = match self.cells[at].cold || self.cells[at].dropped {
             true => 0,
             false => self.config.shape.objects,

@@ -321,6 +321,7 @@ fn a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies(
         b"fleet-v110-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail",
         b"fleet-v111-a-takeover-waits-for-the-fence-mark-a-held-successor-s-label-a-drawn-stall-s-takeovers-and-a-recovery-s-second-read-of-its-suffix-s-tail",
         b"fleet-v112-a-tenure-s-suffix-step-of-six-blocks-and-a-recovery-read-of-four-blocks-where-the-host-share-admits-it",
+        b"fleet-v113-an-end-of-a-paired-attach-waits-for-the-owner-s-service-and-a-standby-takes-over-at-the-mark-with-no-attempt-of-its-own",
     ] {
         let fenceless = Recording {
             identity: config.identity_tagged(tag),
@@ -1174,6 +1175,34 @@ fn names(version: &ShardRecord, tenure: Tenure) -> bool {
     super::owners::tenure_at(crate::failover::retire::Target::of(version)) == tenure
 }
 
+fn looks_of(report: &Report, shard: u32, tenure: Tenure) -> Vec<u64> {
+    let looks = report.evidence.looks.iter();
+    let own = looks.filter(|(of, named, _)| (of.get(), *named) == (shard, tenure));
+    own.map(|&(.., version)| version).collect()
+}
+
+fn mark_of(report: &Report, volume: crate::failover::records::VolumeId, host: Host) -> u64 {
+    use crate::failover::records::EventKind;
+    let mut histories = report.evidence.volume_histories.iter();
+    let (_, versions) = histories
+        .find(|(of, _)| *of == volume)
+        .expect("the volume's history");
+    let mut ended = versions.iter().filter(|(_, held)| {
+        (held.latest_entry(host)).is_some_and(|(_, entry)| entry.kind == EventKind::Ended)
+    });
+    let first = ended
+        .next()
+        .expect("a version that holds the host's entry ended");
+    first.0
+}
+
+fn relook(report: &mut Report, shard: u32, tenure: Tenure, version: u64) {
+    let looks = report.evidence.looks.iter_mut();
+    for look in looks.filter(|(of, named, _)| (of.get(), *named) == (shard, tenure)) {
+        look.2 = version;
+    }
+}
+
 fn unname_the_loaded_checkpoint(report: &mut Report, at: usize, tenure: Tenure) {
     let (_, versions) = &mut report.evidence.histories[at];
     let first = versions.iter_mut().find(|version| names(version, tenure));
@@ -1700,12 +1729,26 @@ fn misread_of_a_host_loss() -> Vec<(String, Judgment)> {
     };
     let booted = hosted.shards[0].recoveries[0].host;
     let taker = hosted.shards[0].recoveries[1].tenure;
+    let mark = mark_of(&hosted, hosted.shards[0].placement.volume, booted);
+    let swept = looks_of(&hosted, 1, boot);
+    assert!(
+        matches!(swept[..], [look] if look < mark),
+        "{swept:?} ahead of {mark}"
+    );
     misread(
         &hosted,
         &[
             (
                 "a boot recovery and its sweep left out of a row that counts one activation fewer, beside a shard row that lists the boot tenure as fenced ahead of its sweep",
                 fenced_out,
+                unbacked(1),
+            ),
+            (
+                "that report with the boot tenure's look moved to the version that ended its host's attach",
+                &|report| {
+                    fenced_out(report);
+                    relook(report, 1, boot, mark);
+                },
                 (Verdict::Pass, Verdict::Pass),
             ),
             (
@@ -1783,6 +1826,15 @@ fn misread_of_a_deposed_bring_up() -> Vec<(String, Judgment)> {
     assert_eq!(reread.shards[at].recoveries.len(), 2);
     let own = reread.shards[at].recoveries[1].tenure;
     assert!(reread.duties.lines.contains(&(shard.get(), own)));
+    let (_, versions) = &reread.evidence.histories[at];
+    let named = versions.iter().find(|version| names(version, deposed));
+    let named = named.expect("a version that names the fenced tenure");
+    let mark = mark_of(&reread, named.active, named.owner);
+    let looked = looks_of(&reread, shard.get(), deposed);
+    assert!(
+        mark > 1 && matches!(looked[..], [look] if mark <= look),
+        "{looked:?} behind {mark}"
+    );
     let refiled: Edit<'_> = &|report| {
         report
             .duties
@@ -1805,6 +1857,19 @@ fn misread_of_a_deposed_bring_up() -> Vec<(String, Judgment)> {
                     refiled(report);
                     report.shards[at].fenced_rising.clear();
                     report.hosts.deposed_unopened.push((shard.get(), deposed));
+                },
+                unbacked(shard.get()),
+            ),
+            (
+                "the look of the tenure the fence ended, moved to the version ahead of the one that ended its host's attach",
+                &|report| relook(report, shard.get(), deposed, mark - 1),
+                unbacked(shard.get()),
+            ),
+            (
+                "the look of the tenure the fence ended left out",
+                &|report| {
+                    let looks = &mut report.evidence.looks;
+                    looks.retain(|&(of, tenure, _)| (of, tenure) != (shard, deposed));
                 },
                 unbacked(shard.get()),
             ),
