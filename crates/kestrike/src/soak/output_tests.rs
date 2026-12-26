@@ -371,6 +371,7 @@ fn a_line_for_a_stream_socket_lands_while_the_socket_reports_no_room() {
         "a line for a socket that reports no room and takes a send that does not wait"
     );
     drop(out);
+    peer.set_read_timeout(Some(SETTLED)).unwrap();
     let mut left = Vec::new();
     peer.read_to_end(&mut left).unwrap();
     assert_eq!(left.len(), fill + line.len());
