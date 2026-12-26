@@ -146,7 +146,7 @@ macro_rules! drop_refused_outcome {
 const DROP_REFUSED_OUTCOME: &str = drop_refused_outcome!();
 const DROP_KEEPS_FLOOR_OUTCOME: &str = concat!(
     drop_refused_outcome!(),
-    " and floor == {ck: {at: 1, n: 1}, e: 2} and logFloor == floor and pres == {ck: {at: 1, n: 1}, e: 2}"
+    " and floor == {ck: {at: 1, n: 1}, e: 2} and logFloor == floor and pres == {ck: {at: 1, n: 1}, e: 2} and obs"
 );
 const REFUSAL_LOSES_FLOOR: forms::Mutation = (
     r#"ev' = {act: "dropPass", res: "Refused"}, unchangedStore, unchangedHost, unjudged"#,
@@ -188,7 +188,7 @@ const DROP_TIMEOUT_OUTCOME: &str = concat!(
     r#"ev == {act: "dropTimeoutCommit", res: "Unknown"} and not(withdrawn) and not(grew) "#,
     "and hist.length() == 5 and held == {ver: 4, e: 2, ck: {at: 1, n: 1}} and hist[4] == 2 ",
     "and cks[4] == {at: 1, n: 1} and mark == {ver: 4, e: 2} and floor == {ck: {at: 1, n: 1}, e: 2} ",
-    "and logFloor == floor and pres == {ck: {at: 1, n: 1}, e: 2}"
+    "and logFloor == floor and pres == {ck: {at: 1, n: 1}, e: 2} and obs"
 );
 
 /// A `Run` lists the run name, recipe, outcome, and mutations of its model copy.
@@ -307,8 +307,13 @@ const MUTANTS: [(&str, &str, forms::Mutation); 12] = [
         (r#"otherNames("otherDrops", UNNAMED)"#, r#"otherNames("otherDrops", cks[hist.length() - 1])"#)),
 ];
 
+const FLOOR_BINDS_EVERY_GENERATION: forms::Mutation = (
+    "f.ck.n > 0 and sameGeneration(got.e, f.e) and (",
+    "f.ck.n > 0 and (",
+);
+
 #[rustfmt::skip]
-const FLOOR_MUTANTS: [(&str, &str, &[&str], &[forms::Mutation]); 18] = [
+const FLOOR_MUTANTS: [(&str, &str, &[&str], &[forms::Mutation]); 19] = [
     ("floor-admits-any-clear", "ClearFollowsPresence", ANY_CLEAR,
         &[(CLEARS, "pure def clears(c: Ck, e: int): bool = true")]),
     ("clear-erases-floor", "NoAdoptionBelowFloor", OLDER_BEHIND_CLEAR,
@@ -342,7 +347,7 @@ const FLOOR_MUTANTS: [(&str, &str, &[&str], &[forms::Mutation]); 18] = [
         &[CLEARS_NOTHING]),
     ("floor-binds-every-generation", "ClearIsAdmitted",
         &["other", "otherPublishes", "readPass", "bumpPass", "otherFlips", "readPass"],
-        &[("f.ck.n > 0 and sameGeneration(got.e, f.e) and (", "f.ck.n > 0 and (")]),
+        &[FLOOR_BINDS_EVERY_GENERATION]),
     ("drop-clears-an-unactivated-capture", "DropClearsActivated",
         &["otherPublishes", "readPass", "bumpPass", "dropPass"], &[CLEARS_IGNORES_ACTIVATION]),
     ("drop-clears-a-capture-at-the-flips-zero", "DropClearsActivated",
@@ -350,13 +355,15 @@ const FLOOR_MUTANTS: [(&str, &str, &[&str], &[forms::Mutation]); 18] = [
     ("drop-clears-at-the-capturing-value", "DropClearsActivated",
         &["other", "otherPublishes", "readPass", "dropPass"],
         &[(CLEARS, "pure def clears(c: Ck, e: int): bool = activated(c.at) and sameGeneration(e, c.at)")]),
+    ("floor-binds-every-generation-behind-a-restart", "ClearIsAdmitted",
+        &["other", "otherPublishes", "readPass", "bumpPass", "restart", "otherFlips", "readPass"],
+        &[FLOOR_BINDS_EVERY_GENERATION]),
 ];
 
 const FLOOR_IGNORES_UNNAMED: forms::Mutation = (EARLY, "val early = false");
 
 /// A `Safety` row's invariant `runSafety` requires `safety` on every turn and the run's outcome when
 /// `turn == recipe.len()`. An `Outcome` row's invariant `runOutcome` requires that outcome alone.
-#[derive(Clone, Copy)]
 enum Holds {
     Safety,
     Outcome,

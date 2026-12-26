@@ -4147,6 +4147,40 @@ fn due_frames_timers_and_bulk_endings() {
     assert_eq!(client.deadline(), None);
 }
 
+/// An ERROR `RequestPressure` marks the GET's wire slot, so the session's next GET takes slot 1. `end_session` clears the mark, and the first GET of the session that follows takes slot 0.
+#[test]
+fn a_session_s_end_clears_the_refusal_mark_of_its_refused_get() {
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 4, 2, 8);
+    let get = |client: &mut Fetcher<'_>, session: Admitted| {
+        let id = client
+            .fetch(session, [7; 32], 0, 1 << 20, 0, 1_000_000)
+            .unwrap();
+        (id, RequestId::from_wire(client.wire(id).unwrap()).slot())
+    };
+    let (refused, slot) = get(&mut client, SESSION);
+    assert_eq!(slot, 0);
+    let error = Header {
+        status: Status::RequestPressure as u16,
+        ..header(Kind::Error, client.wire(refused).unwrap(), [7; 32])
+    };
+    client.error(SESSION, &error);
+    assert_eq!(
+        client.outcome(refused),
+        Some(Outcome::Pressure(Status::RequestPressure))
+    );
+    assert!(client.close(refused));
+    let (passing, slot) = get(&mut client, SESSION);
+    assert_eq!(slot, 1, "premise: the refused GET marked slot 0");
+    client.end_session(SESSION.epoch, Status::SessionMismatch);
+    assert!(client.close(passing));
+    let next = Admitted {
+        epoch: SESSION.epoch + 1,
+        ..SESSION
+    };
+    assert_eq!(get(&mut client, next).1, 0);
+}
+
 /// A frame handed out for a request reaches no successor in its table slot. Request A's GET frame is kept, A is
 /// cancelled, its CANCEL goes out and A retires; request B then takes A's table slot under another wire request ID
 /// and its GET is handed out. Putting A's frame back leaves B with no frame due, and a taken datagram of A's frame
