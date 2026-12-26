@@ -13079,6 +13079,19 @@
       "reference": "fixed counts and predicates the tests set directly"
     },
     {
+      "id": "isa-writer-order-verdict-aarch64",
+      "property": "isa-writer-order-verdict",
+      "transition": "The case compiles on AArch64 alone. The production reader is the reader of the clock daemon's shared segment. The case opens it on a synchronized v2 segment file and a matching marker file with scale `UtcSmeared`, refreshes the segment at `CLOCK_MONOTONIC` with `void_after` 100 s later, and takes its first reading on the host's realtime, monotonic and boottime clocks. The case prints one line, behind its assertion, formed from the reading it took: `isa: writer-order read UnorderedWriter; aarch64 ordered=false`, with the cause printed from the reading and the rest literal.",
+      "invariant": "On an AArch64 build, the production reader's reading of a fresh segment on the host's own clocks passes the earlier checks and is untrusted as `UnorderedWriter`. Class: a simulation result of one case on an AArch64 host, with the clock daemon represented by a fixture and the host's clocks taken as given. Limits: one reading; the record assumes a host that has not suspended since boot and has no admitted writer for the fixture segment. While the receipt policy lists the lane's job as pending for want of a runner, no run of the workflow credits the row. Row `aarch64-writer-order` needs one pass and one anchored match to the test's own output line, not a kernel count.",
+      "job": "isa-aarch64",
+      "tests": [
+        "storage::portable::segment_v2_tests::the_production_reader_withholds_trust_from_a_fresh_segment_on_aarch64"
+      ],
+      "controls": [],
+      "no_control": "The production host reports the daemon's stores as ordered on x86-64 by the build configuration; on AArch64 it requires a root-owned record matching the boot, segment and living process, with a digest in the one-entry production table. A committed test on the same AArch64 build can make the host answer ordered with its own record path, expected owner, named process and digest list, but this case supplies no matching record at its production constructor's fixed path. The scripted reference supplies its own host's answer. The opposite production-host answer is a mutant comparison for the pull request, not a control of this job.",
+      "reference": "A standing case holds the rule on a scripted host that reports no order; the case compiles on both architectures. `storage::portable::segment_v2_tests::an_unordered_writer_withholds_trust_after_every_other_cause` checks `UnorderedWriter` for the synchronized image, `NoWriterUpdate` for the pre-construction image and `Disrupted` for status 3."
+    },
+    {
       "id": "isolation-histories-serve-beside-a-stopped-owner-and-replay",
       "property": "S3-D-11",
       "transition": "each scripted H6 history under the turn controller: the scripted owner holds a read, and for PUT an upload's write, through an unproven stop while a peer owner of its configuration, over its own storage, device, links and clients and under the same chooser, registry and event log, serves its own client",

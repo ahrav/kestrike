@@ -809,9 +809,11 @@ fn the_production_reader_trusts_a_fresh_segment_on_the_host_clocks() {
 #[cfg(target_arch = "aarch64")]
 #[test]
 fn the_production_reader_withholds_trust_from_a_fresh_segment_on_aarch64() {
-    assert_eq!(
-        cause(production_reading_of_a_fresh_segment()),
-        Some(Untrusted::UnorderedWriter)
+    let cause = cause(production_reading_of_a_fresh_segment());
+    assert_eq!(cause, Some(Untrusted::UnorderedWriter));
+    println!(
+        "isa: writer-order read {:?}; aarch64 ordered=false",
+        cause.unwrap()
     );
 }
 

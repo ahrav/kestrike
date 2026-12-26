@@ -11712,6 +11712,16 @@
           "witnesses": [
             "^isa: entropy-svc ran [1-9][0-9]* times; aarch64 svc=true$"
           ]
+        },
+        {
+          "id": "aarch64-writer-order",
+          "kind": "isa",
+          "tests": [
+            "storage::portable::segment_v2_tests::the_production_reader_withholds_trust_from_a_fresh_segment_on_aarch64"
+          ],
+          "witnesses": [
+            "^isa: writer-order read UnorderedWriter; aarch64 ordered=false$"
+          ]
         }
       ]
     }
