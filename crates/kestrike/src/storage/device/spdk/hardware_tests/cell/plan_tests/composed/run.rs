@@ -465,7 +465,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             return Err(Cut::new(format!("{name}: a span past the clock")));
         }
         let admitted = |row: &Row| match self.member {
-            Some(member) => member.admits(row.request.op),
+            Some(member) => member.admits(row.request.op, row.request.key < plan.population),
             None => row.request.op == Op::Get,
         };
         if !fits(plan, tape) || !tape.open().iter().all(admitted) {

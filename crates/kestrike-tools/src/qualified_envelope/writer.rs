@@ -140,14 +140,9 @@ pub struct Run {
 /// # Errors
 ///
 /// `envelope` returns the sentence of the first check the run fails, or the fault of the check at
-/// which an input prevents evaluation. The order for `asan`: the measurement, the runtime archive, the
-/// lineage, the record's and the bindings' lines, the target, the resolution of the
-/// record's path, the deadlines, the runtime's digest. For `qemu`: the measurement, the artifact
-/// reference, the lineage, the record's and the bindings' lines, the target, the
-/// resolution of the record's path, the
-/// deadlines, the host and then the guest settings, and the digests of the inputs file, the executable
-/// and the initrd. A `qemu` run whose run minutes are a positive integer reads the inventory, and a
-/// fault of the deadline rule stands in place of the deadline gaps found ahead of it.
+/// which an input prevents evaluation. A `qemu` run whose run minutes are a positive integer
+/// reads the inventory, and a fault of the deadline rule stands in place of the deadline gaps found
+/// ahead of it.
 pub fn envelope(args: &Args, top: &Path, run: &Run, measurement: &Text) -> Result<Value, Refusal> {
     let (domain, rows) = match args {
         Args::Asan(args) => (Domain::Asan, &args.archive_rows),
