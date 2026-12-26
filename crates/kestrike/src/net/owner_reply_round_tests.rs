@@ -7,8 +7,8 @@
 use super::tests::{install_view, query_body, session_header, token};
 use super::*;
 use crate::net::link::Faults;
-use crate::net::owner_tests::{ONE_REPLY_RING, PRINCIPALS, payload};
-use crate::net::put_tests::{Scene, keep_answers, request, scene_with};
+use crate::net::owner_tests::{ONE_REPLY_RING, OWNER, PRINCIPALS, payload};
+use crate::net::put_tests::{Scene, acknowledged_answers, keep_answers, request, scene_with};
 
 /// The control replies the owner holds for its two peers: each peer's bootstrap reply slot with the count of waiting slots, and each peer's ownership reply with the count of queued ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,4 +192,101 @@ fn a_control_reply_whose_link_takes_no_frame_holds_back_no_other_peer_s_answers_
             );
         });
     }
+}
+
+/// The owner's receive step alone over what stands on both links, so no send stands between a frame's taking and the reading of its reply.
+fn receive(scene: &mut Scene<'_, '_>) {
+    for net in &scene.nets {
+        net.borrow_mut().advance(scene.turn);
+    }
+    scene.owner.receive_batch(scene.turn * 100);
+}
+
+/// BOUNDED, and no reply lost, under a transport that takes no frame for either peer. At a batch of four a turn has two control credits and leaves the data round two sends. A CHALLENGE and a HOLDER wait for each peer, four control replies, and three INVALIDATED wait in peer 1's ring of eight. Each of two turns, in one of which the ownership reply leads and in the other the bootstrap replies, makes three transport calls: one for each control credit, each of one datagram, and one of the data round, which carries the two datagrams the control visits left of the batch. Behind each turn every control reply waits whole where it waited. Once the links take frames again each peer receives its CHALLENGE and its HOLDER once, and peer 1 its three INVALIDATED in order.
+#[test]
+fn a_transport_that_takes_no_frame_is_offered_a_turn_s_budget_and_loses_no_reply() {
+    /// The owner's batch in this case.
+    const BATCH: u32 = 4;
+    // From the configuration: the control classes take half the batch, and the data round what they leave.
+    let (credits, left) = (u64::from(BATCH / 2), (BATCH - BATCH / 2) as usize);
+    let config = OwnerConfig {
+        batch: BATCH,
+        ..OWNER
+    };
+    scene_with(config, &PRINCIPALS, |mut scene| {
+        install_view(&mut scene);
+        let (_covered, asked) = acknowledged_answers(&mut scene, 3);
+        let asked: Vec<u64> = asked.iter().map(|(_, frame)| frame.request).collect();
+        // From the frames each peer sends: its CHALLENGE names the epoch behind the last one the owner issued it and echoes its HELLO's sequence, and its HOLDER carries its question's epoch and sequence.
+        let replies = [0, 1].map(|peer| {
+            let issued = scene.owner.sessions.view(PeerId(peer as u16)).issued;
+            let challenge = (
+                Kind::Challenge,
+                issued + 1,
+                hello(&mut scene, peer).sequence,
+            );
+            let question = who_holds(&mut scene, peer);
+            vec![challenge, (Kind::Holder, question.epoch, question.sequence)]
+        });
+        receive(&mut scene);
+        let waited = slots(&scene);
+        assert_eq!(
+            (
+                [0, 1].map(|peer| waited.of(peer)),
+                waited.held(),
+                scene.owner.kept_invalidated().len()
+            ),
+            (replies.clone(), 4, 0),
+            "premise: a CHALLENGE and a HOLDER wait for each peer, and peer 1's ring holds its three INVALIDATED"
+        );
+        let refused_calls = |scene: &Scene<'_, '_>| refused(scene, 0) + refused(scene, 1);
+        for peer in [0, 1] {
+            set_refusing(&scene, peer, true);
+        }
+        for turn in 0..2 {
+            let offered = refused_calls(&scene);
+            scene.owner.transport.largest_batch = 0;
+            scene.turns(1);
+            assert_eq!(
+                (
+                    refused_calls(&scene) - offered,
+                    scene.owner.transport.largest_batch
+                ),
+                (credits + 1, left),
+                "turn {turn}: one call for each control credit and one of the data round, which carries what the control visits left of the batch"
+            );
+            assert_eq!(
+                slots(&scene),
+                waited,
+                "turn {turn}: every control reply waits whole where it waited"
+            );
+        }
+        for peer in [0, 1] {
+            set_refusing(&scene, peer, false);
+        }
+        let mut toward = [Vec::new(), Vec::new()];
+        for _ in 0..8 {
+            scene.turns(1);
+            for peer in [0, 1] {
+                toward[peer].extend(left_toward(&mut scene, peer));
+            }
+        }
+        for peer in [0, 1] {
+            let control = [Kind::Challenge, Kind::Holder].map(|kind| of_kind(&toward[peer], kind));
+            assert_eq!(
+                control.concat(),
+                replies[peer],
+                "peer {peer} receives its CHALLENGE and its HOLDER once each"
+            );
+        }
+        assert_eq!(
+            (
+                invalidated(&toward[0]),
+                invalidated(&toward[1]),
+                slots(&scene).held()
+            ),
+            (Vec::new(), asked, 0),
+            "peer 1 receives its three INVALIDATED in order, and no control reply waits"
+        );
+    });
 }
