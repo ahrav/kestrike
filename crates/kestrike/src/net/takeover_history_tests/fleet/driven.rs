@@ -1212,6 +1212,7 @@ fn a_published_capture_records_its_checkpoints_entries_after_the_resident_set_ch
                         label,
                         units,
                         cut: of,
+                        ..
                     } if *of == cut => Some((*n, *label, *units)),
                     _ => None,
                 })
@@ -1521,6 +1522,63 @@ fn a_takeover_from_a_checkpoint_published_after_the_fill_sweeps_the_filled_objec
     assert_eq!(
         report.verdicts.one_owner,
         Verdict::Pass,
+        "{}",
+        report.summary()
+    );
+}
+
+#[test]
+fn a_restart_sweeps_an_object_filled_at_a_later_version_behind_its_invalidate() {
+    use super::super::{Event, readmitted};
+    const AT: usize = 0;
+    const LATER: crate::oracle::Label = crate::oracle::Label(101);
+    let config = Config::fallback(1, hosts::Fallback::Intact);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.capturing = vec![AT];
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        let recaptured = |fleet: &Fleet<'_>| {
+            fleet.cells[AT].world.events.iter().any(|event| {
+                matches!(
+                    event,
+                    Event::Captured {
+                        n: BOOT_INVALIDATE,
+                        label: LATER,
+                        version: 1,
+                        ..
+                    }
+                )
+            })
+        };
+        assert!(fleet.cells[AT].invalidated.contains(&BOOT_INVALIDATE));
+        let serving = live[AT].as_mut().expect("the boot tenure");
+        let world = &mut fleet.cells[AT].world;
+        assert!(readmitted::fill_as(
+            world,
+            serving,
+            BOOT_INVALIDATE,
+            1,
+            LATER
+        ));
+        let mut rounds = 0;
+        while !recaptured(fleet) {
+            assert!(rounds < 2_000, "no capture of the later version");
+            fleet.turn(live);
+            rounds += 1;
+        }
+        let serving = live[AT].as_mut().expect("the boot tenure");
+        serving.duty_exit = Some(crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn));
+        fleet.run_hosts(live, slots)
+    });
+    let report = ran.expect("a run inside the limits");
+    let shard = &report.shards[AT];
+    let sweeps: Vec<_> = shard.recoveries.iter().map(|r| r.sweep).collect();
+    assert_eq!(
+        (sweeps, report.hosts.stale_hits, shard.judged),
+        (vec![Some((8, 8)), Some((9, 9))], 0, Judged::Passed),
         "{}",
         report.summary()
     );
@@ -2067,7 +2125,7 @@ fn a_hold_after_a_recovery_that_served_counts_both_attempts() {
             let live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
             for attempts in [2, 3] {
                 fleet.held(0, member, super::volumes::Held::of_restart(Some(refusal)));
-                let (_, held, _) = fleet.holds(&live, member).next().expect("the hold");
+                let (_, held) = fleet.holds(&live, member).next().expect("the hold");
                 assert_eq!(held.status().recovery(0).attempts, Some(attempts));
             }
         },
@@ -2099,7 +2157,7 @@ fn a_hold_after_its_hosts_crash_counts_from_one() {
             let idle: Live<'_> = fleet.cells.iter().map(|_| None).collect();
             let held = |fleet: &mut Fleet<'_>| {
                 fleet.held(0, member, super::volumes::Held::of_restart(Some(refusal)));
-                let (_, held, _) = fleet.holds(&idle, member).next().expect("the hold");
+                let (_, held) = fleet.holds(&idle, member).next().expect("the hold");
                 held.status().recovery(0).attempts
             };
             assert_eq!(held(fleet), Some(2), "the boot recovery and the hold");

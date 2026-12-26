@@ -3431,15 +3431,10 @@ fn loads(directory: &Path, parents: &mut Parents) -> Result<Loads, Error> {
     Ok(found)
 }
 
-/// `path_mounted` reads the files of `unreached`, the files below `directory` that [`may_keep`]
-/// accepts and [`chain`] classifies as `Absent`. It returns each one that defines a
-/// `unit_test!` and that the walk of [`loads`] identifies as a possible module target, with its
-/// definitions and the problem. `path_mounted` reads files only when `unreached` contains a
-/// candidate.
 fn path_mounted(
     exempt: &Exempt,
     directory: &Path,
-    unreached: Vec<String>,
+    unreached: Vec<(String, Text)>,
     parents: &mut Parents,
 ) -> Result<Vec<(String, Vec<UnitTest>, Text)>, Error> {
     if unreached.is_empty() {
@@ -3448,7 +3443,7 @@ fn path_mounted(
     let loads = loads(directory, parents)?;
     let source = directory.parent().unwrap_or(directory);
     let mut found = Vec::new();
-    for file in unreached {
+    for (file, link) in unreached {
         let name = stem(&file).rsplit('/').next().unwrap_or_default();
         let problem = if let Some((parent, words)) = loads.files.get(&file) {
             declares_keeper(&format!("{NET}{parent}"), name, words)
@@ -3469,18 +3464,24 @@ fn path_mounted(
                 }
                 call = Some((holder, called));
             }
-            let Some((holder, called)) = call else {
-                continue;
-            };
-            text!(
-                NET,
-                holder,
-                " calls the macro ",
-                called,
-                " beside or above the keeper ",
-                name,
-                MACRO_MOUNT
-            )
+            match call {
+                Some((holder, called)) => text!(
+                    NET,
+                    holder,
+                    " calls the macro ",
+                    called,
+                    " beside or above the keeper ",
+                    name,
+                    MACRO_MOUNT
+                ),
+                None => text!(
+                    "the keeper ",
+                    NET,
+                    file,
+                    " has no mount this check reads: ",
+                    link
+                ),
+            }
         };
         let path = directory.join(&file);
         let items = unit_tests(&path, &rust_source(&path)?)?;
@@ -3979,8 +3980,8 @@ fn net_library(loaded: &Loaded) -> Result<Result<NetLibrary, Text>, Error> {
             return Ok(false);
         }
         Ok(match chain(&tree, stem(file), file, &mut parents)? {
-            Mount::Absent(_) => {
-                unreached.push(file.to_owned());
+            Mount::Absent(link) => {
+                unreached.push((file.to_owned(), link));
                 false
             }
             Mount::Declared(problem) => {
@@ -4093,7 +4094,7 @@ fn marked(path: &Path) -> Result<bool, Error> {
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path);
-    let mut file = match opened {
+    let file = match opened {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(unread(error.to_string())),
@@ -4105,8 +4106,13 @@ fn marked(path: &Path) -> Result<bool, Error> {
     if status.len() > READ_BYTES {
         return Err(unread(format!("over {READ_BYTES} bytes")));
     }
+    marked_in(file, path)
+}
+
+fn marked_in(source: impl Read, path: &Path) -> Result<bool, Error> {
+    let unread = |words: String| fault(format!("{}: {words}", path.display()));
     let mut bytes = Vec::new();
-    (&mut file)
+    source
         .take(READ_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| unread(error.to_string()))?;

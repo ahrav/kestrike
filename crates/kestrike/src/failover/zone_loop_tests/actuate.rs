@@ -759,7 +759,7 @@ impl Cell {
         panic!("no survey within 60 ticks plans the step");
     }
 
-    fn move_slot(&self, from: Host) -> Host {
+    pub(super) fn move_slot(&self, from: Host) -> Host {
         let gate = StandbyGate::qualified();
         let mut other = Reconciler::new(reconciler_client(self.store()));
         let next = if from == host(1) { host(3) } else { host(1) };
@@ -1118,6 +1118,7 @@ fn owner_and_standby_loss_designates_a_fresh_host_on_the_retained_volume() {
     let release = crate::failover::reconcile::OperatorRelease::diagnosed();
     let record = cell.shard(2);
     let request = crate::failover::retire::Retirement::new(
+        shard(2),
         record.active,
         crate::failover::retire::Role::Active,
         Target::of(&record),

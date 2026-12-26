@@ -763,8 +763,8 @@ over the production host agent, owner processes, serving duties and zone
 loop, with doubles for the store, the devices and the control plane. Every
 tenure's serving duties hold a capture policy and a roll cap, as a deployed
 owner's do (`Fleet::duties_of`); `Scenario::ColdFallback` names its faulted
-cell in `Fleet::plain`, and a case that needs an owner with neither names
-its cell there. A
+cell in `Fleet::plain` for the cells `Intact` and `Damaged`, and a case that
+needs an owner with neither names its cell there. A
 scenario is a fault script and the outcome it requires, and
 `fleet::catalog` lists, with that outcome, the scenarios `catalog::catalog`
 names and each cell of the crash, replacement, unknown-reply, restart,
@@ -1010,9 +1010,14 @@ and two error types are two findings. The report stands in
 the output's last 64 KiB, in `runs/N/merge.stderr` of the run that
 `record.json` names, while that run is one of the 16 the root keeps; step 2's rerun starts the worker with no `PATH`, so its
 own report names no frame.
-The key `worker: input without a claim` is the exception: the worker
-kept the input as a failure and its claim file is missing, and
-`stderr.tail` can hold the worker's line for it.
+A key `worker: input without a claim: <SHA-256 of the input>` is the
+exception: the worker kept the input as a failure, its claim file is
+missing or empty, and the output that intake read holds no
+`fuzz: audited and tore down` line for the input. Where intake's rerun
+kept a claim, read it in `rerun/first-failure.claim` of the finding's
+directory. A root that an earlier `campaign` wrote can hold the key
+`worker: input without a claim` with no digest, under which that build
+counted every such input.
 
 1. Read `record.json`: the key, the run, the build digest, the revision,
    `dirty` and `untracked`, and the rerun's result. A revision from a
@@ -1057,7 +1062,9 @@ kept the input as a failure and its claim file is missing, and
    The rerun repeats the key when `$OUT/first-failure.claim` and
    `failures/$ID/claim` hold one text through the bytes of its JSON form
    that the key keeps: 256, or 249 for a claim keyed with the `claim: `
-   prefix. For a finding with no `claim`, it repeats the
+   prefix. For a panic at a known place, compare the first lines of
+   the two claims with each value read as `#`, as the key table
+   states. For a finding with no `claim`, it repeats the
    key when the worker ran the input, ended nonzero and wrote no claim;
    a worker whose output shows that it ended before it ran the input
    gives no result. The stored `rerun` also compares the two runs'

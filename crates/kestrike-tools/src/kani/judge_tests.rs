@@ -7,13 +7,39 @@ use super::{committed, derive, judge, judge_sources};
 use crate::genmc::refusal::lookup;
 use crate::json::{self, Object, Value};
 use crate::kani::RUN_RECORD;
+use crate::kani::built::{LISTED, batch_record};
 use crate::kani::declaration::{Declaration, batch_files, batches, declaration};
+use crate::kani::evidence::Evidence;
 use crate::kani::identity::{Host, identity, sha256};
-use crate::kani::surface::{INCLUDED, compiled_sources};
+use crate::kani::surface::compiled_sources;
 use crate::paths::tests::Scratch;
 use crate::text::Text;
 
 pub(crate) const REVISION: &str = "0000000000000000000000000000000000000000";
+
+/// A file the `crates/spdk-sys` build script includes from outside the judge's packages: first
+/// as Cargo's record spells it below the top, then as Git tracks it.
+pub(crate) const TAKEN: [&str; 2] = [
+    "crates/spdk-sys/../kestrike-tools/src/measure/sha256.rs",
+    "crates/kestrike-tools/src/measure/sha256.rs",
+];
+
+/// `recorded` returns a dependency record that names each of `files` below `top` and one
+/// absolute path outside it.
+pub(crate) fn recorded(top: &Path, files: &[&str]) -> String {
+    let spelled = |path: String| path.replace(' ', "\\ ");
+    let mut rule = "/target/kani/host/debug/libkestrike.rlib:".to_owned();
+    for file in files {
+        rule.push(' ');
+        rule.push_str(&spelled(top.join(file).display().to_string()));
+    }
+    rule.push_str(" /target/kani/host/debug/build/spdk-sys/out/generated.rs\n");
+    rule
+}
+
+pub(crate) fn built(top: &Path) -> String {
+    recorded(top, &["crates/kestrike/src/lib.rs", TAKEN[0]])
+}
 
 pub(crate) fn checkout() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -91,8 +117,12 @@ impl Fixture {
             json::line(&listed_by_source(&expected)),
         )
         .expect("the listing is written");
+        let built = built(&checkout());
+        fs::write(self.evidence.join(LISTED), &built).expect("the record is written");
         let planned = batches(&expected, Some(profile)).expect("the profile cuts");
         for (batch, files) in planned.iter().zip(batch_files(planned.len())) {
+            fs::write(self.evidence.join(batch_record(files.stem())), &built)
+                .expect("the batch's record is written");
             fs::write(
                 self.evidence.join(&files.argv),
                 format!("{}\n", command(&expected.cbmc, batch).join("\n")),
@@ -326,7 +356,20 @@ fn a_complete_run_credits_the_profile_and_its_receipt_binds_each_hashed_source_o
             assert_eq!(inputs.get(name), Some(&string(&digest)), "{name}");
         }
     }
-    let files = committed(&top).expect("the committed files list");
+    for record in std::iter::once(LISTED.to_owned()).chain(
+        batch_files(planned.len())
+            .iter()
+            .map(|files| batch_record(files.stem())),
+    ) {
+        let digest = sha256(&fixture.evidence.join(&record)).expect("the record hashes");
+        assert_eq!(
+            inputs.get(record.as_str()),
+            Some(&string(&digest)),
+            "{record}"
+        );
+    }
+    let files =
+        committed(&top, &Evidence::new(&fixture.evidence)).expect("the committed files list");
     let listing = |extra: &[&str]| -> Vec<PathBuf> {
         compiled_sources(&top, &std::env::vars_os().collect(), extra)
             .expect("the compiled sources list")
@@ -339,7 +382,7 @@ fn a_complete_run_credits_the_profile_and_its_receipt_binds_each_hashed_source_o
     let further: Vec<&str> = reached[2..]
         .iter()
         .map(String::as_str)
-        .chain(INCLUDED)
+        .chain([TAKEN[1]])
         .collect();
     let mut compiled: Vec<PathBuf> = std::iter::once(top.join("Cargo.toml"))
         .chain(
@@ -349,10 +392,12 @@ fn a_complete_run_credits_the_profile_and_its_receipt_binds_each_hashed_source_o
         )
         .collect();
     compiled.extend_from_slice(&listing(&further)[3..]);
-    let included = top.join("crates/kestrike-tools/src/measure/sha256.rs");
+    let included = top.join(TAKEN[1]);
     assert!(included.is_file(), "{}", included.display());
     assert_eq!(files.iter().filter(|file| **file == included).count(), 1);
     assert!(!listing(&[]).contains(&included));
+    let digest = sha256(&included).expect("the taken file hashes");
+    assert_eq!(inputs.get(TAKEN[1]), Some(&string(&digest)));
     let tail: Vec<String> = files[files.len() - sources.len()..]
         .iter()
         .map(|path| {
@@ -440,7 +485,8 @@ fn the_committed_list_names_each_local_package_that_a_path_dependency_reaches() 
         reached.contains(&"crates/kept-threads".to_owned()),
         "the premise: the package names crates/kept-threads by a path, {reached:?}"
     );
-    let files = committed(&top).expect("the committed files list");
+    let absent = Fixture::new();
+    let files = committed(&top, &Evidence::new(&absent.evidence)).expect("the files list");
     for package in reached {
         for name in ["Cargo.toml", "src/lib.rs"] {
             let file = top.join(&package).join(name);
@@ -549,7 +595,23 @@ type Plant = (&'static str, fn(&Path), &'static str);
 #[test]
 fn each_planted_fault_of_the_bound_files_the_listing_or_the_record_refuses_by_its_own_rule() {
     let top = checkout();
-    let plants: [Plant; 9] = [
+    let plants: [Plant; 11] = [
+        (
+            "listing record absent",
+            |evidence| fs::remove_file(evidence.join("kani-list.d")).expect("removed"),
+            "the evidence holds no kani-list.d, Cargo's record of the inputs to the listing's \
+             build",
+        ),
+        (
+            "listing record names a path Git does not track",
+            |evidence| {
+                let read = [ROOT, "crates/kestrike/src/a_file_git_does_not_track.rs"];
+                fs::write(evidence.join("kani-list.d"), recorded(&checkout(), &read))
+                    .expect("written");
+            },
+            "the build read 'crates/kestrike/src/a_file_git_does_not_track.rs' below the \
+             checkout, and Git tracks no file at or below it, so no receipt can bind that input",
+        ),
         (
             "pins absent",
             |evidence| fs::remove_file(evidence.join("pins.txt")).expect("removed"),
@@ -665,6 +727,128 @@ fn each_planted_fault_of_the_bound_files_the_listing_or_the_record_refuses_by_it
     }
 }
 
+fn rerecorded(evidence: &Path, count: usize, read: &[&str]) {
+    let built = recorded(&checkout(), read);
+    fs::write(evidence.join("kani-list.d"), &built).expect("the record is written");
+    for files in batch_files(count) {
+        fs::write(evidence.join(format!("{}.d", files.stem())), &built)
+            .expect("the batch's record is written");
+    }
+}
+
+fn outcome(fixture: &Fixture) -> (Value, Value, Object) {
+    let (report, receipt) = derive(
+        &checkout(),
+        &fixture.evidence,
+        Some(REVISION),
+        Some("pr"),
+        &fixture.host(),
+    )
+    .expect("the judgment derives");
+    let member = |key: &str| lookup(&report, key).expect("an object").cloned();
+    let Some(Value::Object(inputs)) = lookup(&receipt, "inputs").expect("an object").cloned()
+    else {
+        panic!("the receipt binds its inputs");
+    };
+    (
+        member("code").expect("a code"),
+        member("reason").unwrap_or(Value::Null),
+        inputs,
+    )
+}
+
+#[test]
+fn a_tracked_file_the_build_read_outside_the_packages_is_bound_and_scanned() {
+    let top = checkout();
+    let fixture = Fixture::new();
+    fixture.identify();
+    fixture.write_runs("pr", |names| verified(names, None));
+    let expected = declaration(&top).expect("the declaration loads");
+    let count = batches(&expected, Some("pr"))
+        .expect("the profile cuts")
+        .len();
+    let plain = "crates/unit-test-attribute/src/lib.rs";
+    rerecorded(&fixture.evidence, count, &[ROOT, plain]);
+    let (code, reason, inputs) = outcome(&fixture);
+    assert_eq!((code, reason), (Value::Integer(0u64.into()), Value::Null));
+    let digest = sha256(&top.join(plain)).expect("the file hashes");
+    assert_eq!(inputs.get(plain), Some(&string(&digest)));
+    let spelling = "crates/kestrike-tools/src/kani/surface.rs";
+    let text = fs::read_to_string(top.join(spelling)).expect("the source reads");
+    let line = 1 + text
+        .lines()
+        .position(|line| line.contains("compiled(\"kanitool\")"))
+        .expect("the source rule's code spells the namespace in one string");
+    rerecorded(&fixture.evidence, count, &[ROOT, spelling]);
+    let (code, reason, _) = outcome(&fixture);
+    assert_eq!(code, Value::Integer(2u64.into()));
+    assert_eq!(
+        reason,
+        string(&format!(
+            "{spelling}:{line} spells kanitool, the attribute namespace Kani's macros expand to, \
+             which reaches Kani without an admitted kani:: name"
+        ))
+    );
+}
+
+type Rewrite = fn(&Path) -> Option<String>;
+
+#[test]
+fn a_batch_whose_record_is_absent_or_names_another_input_refuses_by_the_batch() {
+    let top = checkout();
+    let expected = declaration(&top).expect("the declaration loads");
+    let count = batches(&expected, Some("pr"))
+        .expect("the profile cuts")
+        .len();
+    let last = batch_files(count).pop().expect("a batch");
+    let name = format!("{}.d", last.stem());
+    let place = crate::kani::located_batch(count, count);
+    let other = "crates/kestrike/src/lib.rs.orig";
+    let plants: [(Rewrite, String); 2] = [
+        (
+            |_| None,
+            format!(
+                "the evidence holds no {name}, Cargo's record of the inputs to the batch's \
+                 build{place}"
+            ),
+        ),
+        (
+            |top| {
+                Some(recorded(
+                    top,
+                    &[ROOT, TAKEN[0], "crates/kestrike/src/lib.rs.orig"],
+                ))
+            },
+            format!(
+                "{name} and kani-list.d name different inputs: '{}' stands in one of them \
+                 alone, so the batch's build read other files than the listing's build{place}",
+                top.join(other).display()
+            ),
+        ),
+    ];
+    for (plant, refusal) in plants {
+        let fixture = Fixture::new();
+        fixture.identify();
+        fixture.write_runs("pr", |names| verified(names, None));
+        let (code, reason, _) = outcome(&fixture);
+        assert_eq!((code, reason), (Value::Integer(0u64.into()), Value::Null));
+        let path = fixture.evidence.join(&name);
+        fs::remove_file(&path).expect("the batch's record is removed");
+        if let Some(text) = plant(&top) {
+            fs::write(&path, text).expect("the batch's record is written");
+        }
+        let (code, reason, inputs) = outcome(&fixture);
+        assert_eq!(
+            (code, reason),
+            (Value::Integer(2u64.into()), string(&refusal))
+        );
+        assert!(
+            inputs.get("kani-list.d").is_some(),
+            "a refused receipt binds the record"
+        );
+    }
+}
+
 #[test]
 fn a_failed_check_in_a_later_batch_is_a_mismatch_that_names_the_batch_and_credits_no_harness() {
     let fixture = Fixture::new();
@@ -769,4 +953,53 @@ fn a_judgment_away_from_the_host_reads_no_install_and_one_on_the_host_refuses_an
         reason.to_string().starts_with("the Kani identity names "),
         "{reason}"
     );
+}
+
+#[test]
+fn a_judgment_that_cannot_read_a_manifest_derives_a_report_and_a_receipt_of_what_it_can_read() {
+    let scratch = Scratch::new("kani-judge-unread");
+    let top = scratch.0.join("top");
+    for name in [
+        crate::kani::EXPECTED,
+        crate::kani::VERUS,
+        crate::kani::INVENTORY,
+    ] {
+        let to = top.join(name);
+        fs::create_dir_all(to.parent().expect("a declaration has a directory"))
+            .expect("the directory is made");
+        fs::copy(checkout().join(name), &to).expect("the declaration is copied");
+    }
+    fs::create_dir(top.join("Cargo.toml")).expect("a directory takes the manifest's name");
+    let evidence = scratch.0.join("evidence");
+    let (report, receipt) = derive(&top, &evidence, Some(REVISION), Some("pr"), &Host::Away)
+        .expect("a refused judgment derives its report");
+    assert_eq!(
+        lookup(&report, "code").expect("an object"),
+        Some(&Value::Integer(2u64.into()))
+    );
+    let Some(Value::Object(inputs)) = lookup(&receipt, "inputs").expect("an object") else {
+        panic!("the receipt binds its inputs");
+    };
+    let bound: Vec<String> = inputs.iter().map(|(name, _)| name.to_string()).collect();
+    assert_eq!(
+        bound,
+        [
+            crate::kani::EXPECTED,
+            crate::kani::VERUS,
+            crate::kani::INVENTORY
+        ]
+    );
+    let credited = inputs_of(&top, &evidence, true);
+    assert!(
+        matches!(credited, Err(crate::genmc::refusal::Error::Os(_))),
+        "a credited receipt binds every committed input: {credited:?}"
+    );
+}
+
+fn inputs_of(
+    top: &Path,
+    evidence: &Path,
+    credited: bool,
+) -> Result<Object, crate::genmc::refusal::Error> {
+    super::inputs(top, &Evidence::new(evidence), credited)
 }

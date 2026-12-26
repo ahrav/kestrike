@@ -207,6 +207,13 @@ fn count(value: &Value) -> u64 {
     value.as_u64().unwrap_or_else(|| panic!("a count: {value}"))
 }
 
+fn null_span(line: &Value) -> bool {
+    let members = line.as_object().expect("a phase line");
+    let span = members.get("elapsed_us");
+    span.unwrap_or_else(|| panic!("the line holds no elapsed_us: {line}"))
+        .is_null()
+}
+
 fn refused(phased: &Value) -> Vec<(String, u64)> {
     let causes = phased["refused"].as_object().expect("the causes");
     (causes.iter())
@@ -271,7 +278,8 @@ fn a_full_volume_at_the_rule_s_population_acks_each_fill_replace_and_invalidatio
         assert!(count(&steady["ended"][word]["acked"]) > 0, "{steady}");
     }
     let invalidated = count(&steady["ended"]["invalidate"]["acked"]);
-    assert!(count(&steady["absent"]) <= invalidated, "{steady}");
+    let looked = count(&steady["held"]) + count(&steady["absent"]);
+    assert!(looked <= invalidated, "{steady}");
     for phase in ["load", "refill"] {
         let acked = count(&phased(&ran, phase)["ended"]["fill"]["acked"]);
         assert_eq!(acked, population, "{phase}");
@@ -295,6 +303,7 @@ fn a_full_volume_at_the_rule_s_population_acks_each_fill_replace_and_invalidatio
     let absent = count(&restart["absent"]);
     assert_eq!(acked, [0, 0, absent], "{restart}");
     assert!(absent > 0, "{restart}");
+    assert_eq!(count(&restart["held"]), 0, "{restart}");
     assert_eq!(count(&restart["evicted"]), 0);
 }
 
@@ -395,6 +404,7 @@ fn the_composed_text_states_the_run_s_figures_each_phase_s_open_and_counts_and_e
     assert_eq!(run["workload_sha256"], digest.as_str());
 
     let mut rows = 0;
+    let mut by_word = std::collections::BTreeMap::<(String, String), u64>::new();
     let mut phases = Vec::new();
     for line in &lines[1..] {
         if let Some(row) = line.as_array() {
@@ -402,6 +412,8 @@ fn the_composed_text_states_the_run_s_figures_each_phase_s_open_and_counts_and_e
             assert!(["replace", "invalidate"].contains(&word), "{line}");
             assert!(["acked", "refused", "error"].contains(&row[6].as_str().unwrap()));
             assert!(count(&row[1]) <= count(&row[2]), "{line}");
+            let ended = (word.to_owned(), row[6].as_str().unwrap().to_owned());
+            *by_word.entry(ended).or_default() += 1;
             rows += 1;
             continue;
         }
@@ -411,6 +423,17 @@ fn the_composed_text_states_the_run_s_figures_each_phase_s_open_and_counts_and_e
             .map(count)
             .sum();
         assert_eq!(mutated, rows, "{line}");
+        for word in ["replace", "invalidate"] {
+            for (outcome, times) in line["ended"][word].as_object().unwrap() {
+                let rows = by_word.remove(&(word.to_owned(), outcome.clone()));
+                assert_eq!(
+                    count(times),
+                    rows.unwrap_or(0),
+                    "the phase's rows of {word} that end {outcome}: {line}"
+                );
+            }
+        }
+        assert!(by_word.is_empty(), "{by_word:?}");
         rows = 0;
         phases.push(line.clone());
     }
@@ -423,8 +446,24 @@ fn the_composed_text_states_the_run_s_figures_each_phase_s_open_and_counts_and_e
     let opens: Vec<u64> = phases.iter().map(|line| count(&line["open"])).collect();
     assert_eq!(opens, [0, 0, 0, 1, 2]);
     assert_eq!(ran.cell.opens.len(), 3);
+    let marks: Vec<Value> = (ran.cell.samples.text().lines())
+        .filter(|line| line.starts_with("{\"phase\":"))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let marked = |phase: &str, member: &str| {
+        let mut of_the_phase = marks.iter().filter(|mark| mark["phase"] == phase);
+        of_the_phase.find_map(|mark| mark[member].as_u64())
+    };
     for line in &phases {
         let phase = line["phase"].as_str().unwrap();
+        let span = marked(phase, "end_us")
+            .zip(marked(phase, "begin_us"))
+            .map(|(end_us, begin_us)| end_us - begin_us);
+        assert_eq!(
+            line["elapsed_us"].as_u64(),
+            span,
+            "{phase}: the span between the phase's two markers in the samples"
+        );
         let members: Vec<&str> = (line.as_object().unwrap().keys())
             .map(String::as_str)
             .collect();
@@ -433,6 +472,7 @@ fn the_composed_text_states_the_run_s_figures_each_phase_s_open_and_counts_and_e
             "elapsed_us",
             "ended",
             "evicted",
+            "held",
             "history",
             "issued",
             "maintained",
@@ -482,7 +522,7 @@ fn the_composed_text_states_the_run_s_figures_each_phase_s_open_and_counts_and_e
 const GOLDEN_SAMPLES: &str = include_str!("fixtures/samples.jsonl");
 const GOLDEN_COMPOSED: &str = include_str!("fixtures/composed.jsonl");
 
-fn fixture_run() -> Ran {
+pub(super) fn fixture_run() -> Ran {
     use super::input_tests::{TAPE, WORKLOAD};
     let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
     let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
@@ -551,19 +591,47 @@ fn a_run_s_attaches_are_charged_against_the_budget_less_the_invalidation_history
 }
 
 #[test]
+fn a_run_charges_each_attach_for_the_population_s_history_where_the_tape_s_keys_pass_a_doubling() {
+    use super::input::history;
+    let groups = |groups: usize| groups * 392 + 65_535 * 9;
+    assert_eq!(
+        (history(895), history(896)),
+        (Some(groups(128)), Some(groups(256))),
+        "895 keys are the most that 128 groups hold"
+    );
+    super::rig::attached_under();
+    let (plan, ran) = full_run(895, 531, 8);
+    assert_eq!(ran.cell.cut, None);
+    assert_eq!(plan.population, 895);
+    assert!(
+        plan.shape.keys > 895,
+        "the tape adds keys: {}",
+        plan.shape.keys
+    );
+    let under = super::rig::attached_under();
+    assert_eq!(
+        under,
+        vec![268_435_456 - groups(128); ran.cell.opens.len()],
+        "each attach is charged for the population's keys, and the plan holds {}",
+        plan.shape.keys
+    );
+    assert_eq!(under.len(), 3);
+}
+
+#[test]
 fn a_run_cuts_at_its_tape_where_a_row_s_word_has_a_share_of_zero_or_no_member_stands() {
     use super::input_tests::{TAPE, WORKLOAD};
     let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
     let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
     let plan = (composed.workload).plan("made-run-1", FULL_BYTES, 3_600_000_000);
     let plan = composed.sized(&plan, &tape).unwrap();
-    let cut = |member: Option<Member>| {
+    let cut = |member: Option<Member>, tape: &Taped| {
         let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
         let mut rig = Sim::shaped(&arena, &plan.shape);
         let mut now = FIRST_US;
         let given = Given {
             plan: &plan,
-            tape: &tape,
+            tape,
             member,
         };
         let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
@@ -573,19 +641,117 @@ fn a_run_cuts_at_its_tape_where_a_row_s_word_has_a_share_of_zero_or_no_member_st
         (ran.cell.cut.map(|cut| cut.what), ran.cell.opens.len())
     };
     let member = composed.member;
-    assert_eq!(cut(Some(member)).0, None);
+    assert_eq!(cut(Some(member), &tape).0, None);
     let at_the_tape = (Some("tape".to_owned()), 0);
     let unshared = Member {
         invalidate_share: (0, 1),
         ..member
     };
-    assert_eq!(cut(Some(unshared)), at_the_tape);
+    assert_eq!(cut(Some(unshared), &tape), at_the_tape);
     let unshared = Member {
         replace_share: (0, 10),
         ..member
     };
-    assert_eq!(cut(Some(unshared)), at_the_tape);
-    assert_eq!(cut(None), at_the_tape);
+    assert_eq!(cut(Some(unshared), &tape), at_the_tape);
+    assert_eq!(cut(None, &tape), at_the_tape);
+    let whole = Member {
+        invalidate_share: (1, 2),
+        replace_share: (5, 10),
+        ..member
+    };
+    assert_eq!(
+        cut(Some(whole), &tape),
+        at_the_tape,
+        "the tape gets loaded keys, and shares that sum to 1 leave the writer no such row"
+    );
+    let reworded: String = (TAPE.lines())
+        .map(|line| {
+            let key = line
+                .split(',')
+                .nth(2)
+                .and_then(|key| key.parse::<u64>().ok());
+            let loaded = !line.starts_with("[null") && key.is_some_and(|key| key < 8);
+            match loaded {
+                true => line.replacen("\"get\"", "\"invalidate\"", 1) + "\n",
+                false => format!("{line}\n"),
+            }
+        })
+        .collect();
+    assert_eq!(reworded.matches("\"invalidate\"").count(), 3 + 7);
+    let no_loaded_get = Taped::read(&reworded, Some(composed.workload.tape_rows())).unwrap();
+    assert_eq!(
+        cut(Some(whole), &no_loaded_get).0,
+        None,
+        "a tape whose gets are of new keys alone runs at shares that sum to 1"
+    );
+}
+
+#[test]
+fn a_phase_line_states_each_count_of_its_tally_under_its_own_member() {
+    use super::file::{Figures, Lines, Phased};
+    use super::ops::Tally;
+    let tape = Taped::read(super::input_tests::TAPE, None).unwrap();
+    let figures = Figures {
+        retired_units: 1,
+        reserve_units: 1,
+        low_units: 1,
+        attach_budget: 1,
+    };
+    let mut tally = Tally {
+        issued: [1, 2, 3, 4],
+        history: 5,
+        held: 17,
+        absent: 6,
+        restarted: 7,
+        writes_failed: 8,
+        ..Tally::default()
+    };
+    tally.ended = [
+        [20, 21, 22, 23, 24, 25],
+        [30, 31, 32, 33, 34, 35],
+        [40, 41, 42, 43, 44, 45],
+        [50, 51, 52, 53, 54, 55],
+    ];
+    tally.refused.insert("revoked".to_owned(), 11);
+    tally.maintained.insert("open", (12, 13));
+    let phased = Phased {
+        phase: "steady",
+        open: 14,
+        tally,
+        evicted: 15,
+        elapsed_us: Some(16),
+    };
+    let mut lines = Lines::begun(tape.header(), "run", &figures);
+    assert_eq!(lines.phase(&phased), Ok(()));
+    let text = lines.into_text();
+    let line: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    let ended = |hit: u64| {
+        serde_json::json!({
+            "hit": hit,
+            "miss": hit + 1,
+            "acked": hit + 2,
+            "refused": hit + 3,
+            "error": hit + 4,
+            "mismatched": hit + 5,
+        })
+    };
+    let stated = serde_json::json!({
+        "phase": "steady",
+        "open": 14,
+        "rows": 0,
+        "issued": {"get": 1, "fill": 2, "invalidate": 3, "replace": 4},
+        "ended": {"get": ended(20), "fill": ended(30), "invalidate": ended(40), "replace": ended(50)},
+        "refused": {"revoked": 11},
+        "history": 5,
+        "held": 17,
+        "absent": 6,
+        "restarted": 7,
+        "evicted": 15,
+        "writes_failed": 8,
+        "maintained": {"open": {"calls": 12, "us": 13}},
+        "elapsed_us": 16,
+    });
+    assert_eq!(line, stated);
 }
 
 #[test]
@@ -601,7 +767,16 @@ fn the_composed_text_takes_a_line_that_ends_at_its_limit_and_keeps_nothing_of_a_
         low_units: 1,
         attach_budget: 1,
     };
-    let begun = |limit: usize| Lines::within(tape.header(), "run", &figures, limit);
+    let seal_bytes = 2 * 20 + 2 * 64 + 3;
+    assert_eq!(super::file::SEAL_BYTES, seal_bytes);
+    let begun = |limit: usize| {
+        Lines::within(
+            tape.header(),
+            "run",
+            &figures,
+            limit.saturating_add(seal_bytes),
+        )
+    };
     let sample = Sample {
         intended_us: 1,
         start_us: 2,
@@ -631,7 +806,10 @@ fn the_composed_text_takes_a_line_that_ends_at_its_limit_and_keeps_nothing_of_a_
 
     let mut exact = begun(head.len() + row.len());
     assert_eq!(exact.row(Word::Replace, &sample), Ok(()));
-    let over = |limit: usize| Cut::new(format!("composed: the file would pass {limit} bytes"));
+    let over = |limit: usize| {
+        let limit = limit + seal_bytes;
+        Cut::new(format!("composed: the file would pass {limit} bytes"))
+    };
     assert_eq!(exact.phase(&phased), Err(over(head.len() + row.len())));
     assert_eq!(exact.into_text(), format!("{head}{row}"));
     let mut short = begun(head.len() + row.len() - 1);
@@ -644,7 +822,14 @@ fn the_composed_text_takes_a_line_that_ends_at_its_limit_and_keeps_nothing_of_a_
     let mut exact = begun(whole.len());
     assert_eq!(exact.row(Word::Replace, &sample), Ok(()));
     assert_eq!(exact.phase(&phased), Ok(()));
-    assert_eq!(exact.into_text(), whole);
+    let mut sealed = exact.into_text();
+    assert_eq!(sealed, whole);
+    assert_eq!(super::file::seal(&mut sealed, &"0".repeat(64)), Ok(()));
+    assert_eq!(
+        sealed.len(),
+        whole.len() + seal_bytes,
+        "the digest line ends the file at its limit"
+    );
     let mut short = begun(whole.len() - 1);
     assert_eq!(short.row(Word::Replace, &sample), Ok(()));
     assert_eq!(short.phase(&phased), Err(over(whole.len() - 1)));
@@ -657,6 +842,44 @@ fn lines_head(tape: &Taped) -> String {
         "{{\"attach_budget_bytes\":1,\"form\":1,\"kind\":\"{}\",\"low_units\":1,\"reserve_units\":1,\"retired_units\":1,\"run\":\"run\",\"seed\":{},\"workload_sha256\":\"{}\"}}",
         header.kind, header.seed, header.workload_sha256
     )
+}
+
+#[test]
+fn a_run_whose_clock_fails_at_a_reading_of_steady_is_cut_clock_and_ends_its_text_with_an_open_steady_line()
+ {
+    use super::input_tests::{TAPE, WORKLOAD};
+    let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
+    let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
+    let plan = (composed.workload).plan("made-run-1", FULL_BYTES, 3_600_000_000);
+    let plan = composed.sized(&plan, &tape).unwrap();
+    let given = Given {
+        plan: &plan,
+        tape: &tape,
+        member: Some(composed.member),
+    };
+    for later in 0..48u64 {
+        let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+        let mut rig = Sim::shaped(&arena, &plan.shape);
+        let mut now = FIRST_US;
+        let fails_at = FIRST_US + 500_000 + later * STEP_US;
+        let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
+            now += STEP_US;
+            (now < fails_at).then_some(now)
+        });
+        assert_eq!(
+            ran.cell.cut.as_ref().map(|cut| cut.what.as_str()),
+            Some("clock"),
+            "the reading at {fails_at} fails"
+        );
+        let lines = lines(&ran);
+        let phases: Vec<(&str, bool)> = (lines.iter())
+            .filter_map(|line| Some((line["phase"].as_str()?, null_span(line))))
+            .collect();
+        assert_eq!(phases, [("load", false), ("steady", true)], "{fails_at}");
+        let steady = lines.last().unwrap();
+        let rows = lines.iter().filter(|line| line.is_array()).count() as u64;
+        assert_eq!(count(&steady["rows"]), rows, "{steady}");
+    }
 }
 
 #[test]
@@ -684,7 +907,7 @@ fn a_run_with_a_member_that_its_limit_cuts_in_steady_ends_its_text_with_an_open_
     );
     let lines = lines(&ran);
     let phases: Vec<(&str, bool)> = (lines.iter())
-        .filter_map(|line| Some((line["phase"].as_str()?, line["elapsed_us"].is_null())))
+        .filter_map(|line| Some((line["phase"].as_str()?, null_span(line))))
         .collect();
     assert_eq!(phases, [("load", false), ("steady", true)]);
     let steady = lines.last().unwrap();
@@ -732,8 +955,29 @@ fn the_digest_line_names_the_bytes_ahead_of_it_and_the_samples_as_the_sealed_gol
     assert_eq!(sha256_of(GOLDEN_SAMPLES.as_bytes()), samples);
     assert_eq!(seal(&mut text, samples), Ok(()));
     assert_eq!(text, include_str!("fixtures/composed-sealed.jsonl"));
+    let mut short = GOLDEN_COMPOSED.to_owned();
+    assert_eq!(
+        seal(&mut short, &samples[1..]),
+        Err("cell-composed: its digest line holds 170 bytes in place of 171".to_owned())
+    );
+    assert_eq!(short, GOLDEN_COMPOSED);
+    let mut of_a_cut_run = GOLDEN_COMPOSED.to_owned();
+    assert_eq!(
+        super::file::closing(&mut of_a_cut_run, samples, true),
+        Ok(())
+    );
+    assert_eq!(
+        of_a_cut_run, GOLDEN_COMPOSED,
+        "a cut run's text takes no digest line"
+    );
+    let mut of_a_whole_run = GOLDEN_COMPOSED.to_owned();
+    assert_eq!(
+        super::file::closing(&mut of_a_whole_run, samples, false),
+        Ok(())
+    );
+    assert_eq!(of_a_whole_run, text);
     let line = text.strip_prefix(GOLDEN_COMPOSED).unwrap();
-    let composed = "a0971d9d0dfe6c8a78c88a886e15c72012b9907d7c3d3fcac55bf09fb7b64df1";
+    let composed = "57be633baa9c062e6960938f1c41eda0493dc49d6d098cf01d1729bfc1ec4dbd";
     let stated =
         format!("{{\"composed_sha256\":\"{composed}\",\"samples_sha256\":\"{samples}\"}}\n");
     assert_eq!(line, stated);

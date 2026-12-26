@@ -777,6 +777,29 @@ fn pinned_has_no_verdict_for_a_tree_entry_whose_name_holds_a_slash() {
 }
 
 #[test]
+fn pinned_has_no_verdict_for_a_root_entry_named_as_a_path_below_a_directory() {
+    let fixture = fixture("record-places-slash-behind");
+    let repo = &fixture.repo;
+    let first = repo.blob(AT_COMMIT.as_bytes());
+    let second = repo.blob(b"fn two() {}\n");
+    let source = repo.tree(&[("100644", b"a.rs", first.as_str())]);
+    let entries: [(&str, &[u8], &str); 2] = [
+        ("40000", b"src", source.as_str()),
+        ("100644", b"src/b.rs", second.as_str()),
+    ];
+    let root = repo.tree(&entries);
+    let commit = repo.git(&["commit-tree", "-m", "a tree", root.as_str()]);
+    for name in RECORDS {
+        let text = record(&commit, "`src/b.rs`, `two`: \"fn two() {}\"\n");
+        repo.write(name.as_bytes(), text.as_bytes());
+    }
+    let (code, stdout, stderr) = fixture.run("pinned");
+    assert_eq!((code, stdout.as_str()), (Some(2), ""), "{stderr}");
+    let opening = format!("{NAME}: git rev-parse --verify --end-of-options {commit}:src/b.rs: ");
+    assert!(stderr.starts_with(&opening), "{stderr}");
+}
+
+#[test]
 fn moved_runs_with_sigchld_ignored_and_pinned_refuses_it() {
     let fixture = fixture("record-places-sigchld");
     let window = |reading: &str| {
