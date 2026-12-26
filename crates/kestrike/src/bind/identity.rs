@@ -629,6 +629,61 @@ impl Host {
         fs::metadata(path).is_ok_and(|now| (now.dev(), now.ino()) == (opened.st_dev, opened.st_ino))
     }
 
+    /// `true` certifies that the kernel's listing of PCI functions,
+    /// `bus/pci/devices` under `sys`, holds no entry named `bdf`: the
+    /// function has left the host. `false` covers both a listed `bdf` and
+    /// an inconclusive scan: a failed, covered or partial read of the
+    /// listing leaves `bdf`'s status uncertain.
+    ///
+    /// A listing removed after its open reads as an empty one, so the
+    /// answer is `true` only where, at the scan's end, the listing's path
+    /// and `bus/pci/devices` relative to the held sysfs root both still
+    /// name the opened directory by device and inode.
+    pub(super) fn function_left(&self, bdf: &str) -> bool {
+        if !canonical_bdf(bdf) {
+            return false;
+        }
+        let devices = self.sys.join("bus/pci/devices");
+        let Ok(text) = self.mount_table() else {
+            return false;
+        };
+        let Ok(mounts) = Mounts::of(&text, self) else {
+            return false;
+        };
+        let opened = self.shown(&mounts, &devices).and_then(|listing| {
+            CString::new(listing.as_os_str().as_bytes())
+                .map_err(io::Error::from)
+                .and_then(|path| Directory::open(libc::AT_FDCWD, &path))
+        });
+        let Ok(listing) = opened else {
+            return false;
+        };
+        let Ok(at_open) = listing.status() else {
+            return false;
+        };
+        let mut listed = false;
+        let mut records = vec![0; RECORDS];
+        let read = listing.rest(&mut records, |name| {
+            listed |= name.to_bytes() == bdf.as_bytes();
+        });
+        if read.is_err() || listed {
+            return false;
+        }
+        let Ok(name) = CString::new(bdf) else {
+            return false;
+        };
+        let absent = (listing.entry_stat_of(&name))
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+        if !absent || !Self::names_opened(&devices, &at_open) {
+            return false;
+        }
+        let Some(Ok(held)) = self.held_sysfs(&mounts, &devices) else {
+            return false;
+        };
+        held.stat_of(c"bus/pci/devices")
+            .is_ok_and(|now| (now.st_dev, now.st_ino) == (at_open.st_dev, at_open.st_ino))
+    }
+
     /// The one controller of `listed`, the controller listing's entries in
     /// the order it yields them, whose `serial` attribute `identity` reads as
     /// `serial`, answered only after every entry was read. A caller passes
@@ -4187,3 +4242,7 @@ pub(super) fn unescaped(path: &str) -> Option<Cow<'_, Path>> {
     }
     Some(Cow::Owned(PathBuf::from(OsString::from_vec(bytes))))
 }
+
+#[cfg(test)]
+#[path = "function_left_tests.rs"]
+mod function_left_tests;

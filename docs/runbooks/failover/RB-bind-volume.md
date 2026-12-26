@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 60 |
+| Revision | 61 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals, and a release, whose procedure this runbook does not hold. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its reads, its move and its sync alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -764,6 +764,12 @@ statements, and what does not:
   directory of a bound volume, and 0 runs on an ext4 mount with its barriers off, with no replay of its journal
   or with a superblock whose defaults set either. No run recorded here shows what the options file holds on such
   a mount.
+- A release of a record whose controller's function has left (step 3's Rollback): the repository records 0
+  runs of it on a host. The cases of `bind/attachment_change_tests.rs` run that release on the bind module's
+  fixture, a file tree and a fake kernel. The rows DETACH-RELEASE and FENCE-EXCLUSION of
+  `docs/storage-assumptions.md` record detaches of a volume whose device a process held through `vfio-pci`, by
+  the volume's listing and the holder's commands, and neither states what the kernel left at the function's
+  address.
 - The volume type for a bind of kind `hdd` (Entry conditions, step 1): step 1's read ran 0 times against an `st1` or
   an `sc1` volume, so no run shows the line step 1 expects for that bind. That the owner of kind `hdd` sends no
   reservation command is the acceptance table's code, which gives that kind the mechanism of a single reach in the
@@ -2380,7 +2386,11 @@ What the read does not see:
     lines other than three, four or six; another exit status than 0; or a word that has not returned three minutes
     behind its start. Make no release, start no bind in that directory, and escalate to `{escalation_owner}` with
     the bind's refusal and the read's whole output, which holds both reads, of the record and of each device's
-    driver; behind a word that has not returned, leave its shell as it is and escalate from another. Behind this
+    driver; behind a word that has not returned, leave its shell as it is and escalate from another. A record
+    of this boot whose controller's `driver:` line holds `unread:` is what a detach of the volume inside the
+    boot leaves, among other states: this step makes no release over it, and where a detach of
+    [RB-retirement step 7](RB-retirement.md#step-7-detach-a-stray-attachment-that-no-entry-binds) stands behind
+    it, that step names the release and the escalation that rules on it. Behind this
     refusal the
     tool prints a `remedy:` line that names a release, `kestrike-bind --release` with this directory and with
     `--other-state-dir` for each other owner's state directory, for a record that names this bind's devices and no
@@ -2773,6 +2783,22 @@ What the read does not see:
 - **Retry or reconcile:** each run of this step follows a fresh read of step 2.
 - **Rollback or roll-forward:** `kestrike-bind --release --state-dir {bind_state_dir}`, with
   `--other-state-dir {other_state_dir}` for each other owner as in the bind, returns the controller to `nvme`.
+  Where the recorded controller's PCI function has left `{bind_host}`, as behind a detach of the volume inside
+  the boot, the same command returns no controller: it writes nothing at the recorded address, restores the
+  record's ENI where it names one, removes the record, prints `released` and exits 0. It takes the function as
+  gone only where the recorded address fails the release's device check, an identity row of the host admits
+  the recorded kind and PCI pair, and the kernel's listing of PCI functions holds no entry of the recorded
+  address, by its read to its end and by a lookup of the name: `/sys/bus/pci/devices` under a whole `/sys`,
+  with no mount over the listing, inside it or under `/sys/devices` (`Host::function_left` in
+  `bind/identity.rs`). Where the listing shows the function or was not certified so, the release refuses with
+  `NotRecorded(...)` and keeps the record, so that refusal does not show that a function stands at the
+  address. A controller of the recorded PCI pair that stands at the address on `nvme`, on `vfio-pci` or on no
+  driver passes the device check, whichever volume it serves: the release reads no serial, restores it as the
+  record's own and prints `released` as well. So `released` alone does not show that nothing was written at
+  the address. This runbook runs no such release:
+  [RB-retirement step 7](RB-retirement.md#step-7-detach-a-stray-attachment-that-no-entry-binds) names the
+  release behind a detach and the conditions its escalation rules on, beside the conditions this field sets
+  ahead of every release.
   Over a record of another boot of this instance, which the Deviation's item on `AlreadyBound` tells by the
   read's line `record: of another boot`, the same command restores no device: it clears the record, prints
   `cleared the record of the earlier boot <boot>` and exits 0, or refuses and keeps it, as that item states; where

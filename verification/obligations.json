@@ -4980,6 +4980,47 @@
       "reference": "raw record bytes, the fixture's driver links and overrides and the fake kernel's write and command logs"
     },
     {
+      "id": "binder-release-skips-a-controller-that-left",
+      "property": "binder-release-skips-a-controller-that-left",
+      "transition": "Binder::release and Binder::bind over the bind fixture behind a detach inside the boot, which removes the recorded controller's PCI function with its controller, namespace, IOMMU group and VFIO group entries: the address left empty, the volume back at another address, and an ENI recorded beside the controller; that release under a mount over the listing of PCI functions, under a seccomp listener that fails the listing's second read, by a host whose identity rows admit no row for the recorded pair, with the recorded ENI's VFIO group held, and with the ENI's bind write to ena failing once; a release of a record whose controller stands with another PCI device ID under a seccomp listener that ends the listing's first read with no entry and no error; that release with another volume's controller at the address, with two records of the address, with a held VFIO group, under a later boot ID, with the recorded ENI's function removed in the controller's place, and with both functions removed; that release of each of two records that name one address, the binding owner's own and another owner's, between two tries of the in-use check of a bind's second check and inside its second try, with the address's PCI function removed ahead of the first of them and the volume's node opened by a process ahead of the second try; and Host::function_left over the fixture's listing under a whole sysfs, under a mount at the listing and at each of two directories above it, with no sysfs at the base, with a subtree of sysfs at the base, and for a listed function spelled in capitals",
+      "invariant": "the release removes a record and writes a driver only for an address whose function the kernel's own listing shows left, or at which a function passes the release's device check: over an empty address the release answers ok with no driver write and no command and removes the record, with the other owner's directory listed and not, and the bind that the record refused as AlreadyBound then binds the volume at its present address; beside a recorded ENI the release writes at the ENI alone, which returns to ena with its recorded override, replays the ENI's link, address and route commands, and removes the record; a listing under a mount, a listing whose second read fails behind a first read that returned its entries, a listing whose read omits a function that a lookup of its name finds, and a recorded pair that no identity row of the host admits each keep NotRecorded with no write, no command and the record's bytes as they stood, and the release removes the record once its thread reads the listing to its end or its host admits the pair; behind the skip a held ENI group refuses as VfioInUse with the record's bytes kept, and a failed ENI driver write fails the release with the record's bytes kept for a next release that restores the ENI and removes the record; Host::function_left answers true only for a canonical address that the uncovered listing of a whole sysfs omits; and a function that passes the device check, an earlier boot and a left ENI keep their answers: the stale release writes the override of another volume's controller of the recorded pair on nvme at the address and removes the record, two records of one address refuse each listed call as AlreadyBound or OtherOwner with nothing changed, a held VFIO group refuses the unlisted stale release as VfioInUse, a record of an earlier boot whose controller left is refused as EarlierBoot with the record's bytes kept, and a record whose ENI left keeps NotRecorded, with the controller standing and with the controller gone as well; and while the tries of a bind's second check run, the release of each record that names the address answers Lock with no write, no command and the record's bytes as they stood, the bind then refuses InUse behind one retry with no driver write and removes its own record, and the other owner's release behind the bind removes the other record",
+      "job": "workspace",
+      "tests": [
+        "bind::attachment_change_tests::a_release_removes_the_record_of_a_controller_that_left_the_host",
+        "bind::attachment_change_tests::a_volume_that_returns_at_another_address_binds_behind_the_release",
+        "bind::attachment_change_tests::a_release_behind_a_left_controller_restores_the_recorded_eni_and_the_volume_binds_again",
+        "bind::attachment_change_tests::a_release_keeps_the_record_where_a_mount_covers_the_listing_of_pci_functions",
+        "bind::attachment_change_tests::a_release_keeps_the_record_where_the_listing_of_pci_functions_cannot_be_read_to_its_end",
+        "bind::attachment_change_tests::a_release_keeps_the_record_where_the_listing_omits_a_function_that_stands",
+        "bind::attachment_change_tests::a_release_keeps_the_record_of_a_left_controller_whose_pair_the_host_admits_no_row_for",
+        "bind::attachment_change_tests::a_release_behind_a_left_controller_refuses_while_the_eni_s_group_is_held",
+        "bind::attachment_change_tests::a_failed_eni_restore_behind_a_left_controller_keeps_the_record_for_the_next_release",
+        "bind::attachment_change_tests::a_stale_release_at_an_address_another_volume_took_writes_that_controller_s_override",
+        "bind::attachment_change_tests::listed_calls_refuse_while_two_records_name_one_address",
+        "bind::attachment_change_tests::an_unlisted_stale_release_moves_another_owner_s_controller_unless_its_group_is_held",
+        "bind::attachment_change_tests::a_release_of_an_earlier_boot_s_record_keeps_it_where_the_controller_left",
+        "bind::attachment_change_tests::a_release_keeps_the_record_where_the_recorded_eni_left",
+        "bind::attachment_change_tests::a_release_keeps_the_record_where_the_controller_and_the_recorded_eni_both_left",
+        "bind::attachment_change_tests::a_release_keeps_the_record_of_a_left_controller_until_a_bind_s_last_try_has_ended",
+        "bind::identity::function_left_tests::a_function_has_left_only_under_a_whole_sysfs_whose_listing_no_mount_covers"
+      ],
+      "controls": [
+        {
+          "test": "bind::attachment_change_tests::negative_control_a_release_that_reads_no_listing_fails_the_covered_listing_check",
+          "violation": "a covered listing: Outcome { answer: \"ok\""
+        },
+        {
+          "test": "bind::attachment_change_tests::negative_control_a_release_that_takes_no_lock_fails_the_check_beside_a_bind_s_tries",
+          "violation": "between two tries, A: Outcome { answer: \"ok\""
+        },
+        {
+          "test": "bind::identity::function_left_tests::negative_control_a_judgment_from_the_function_s_attributes_alone_fails_the_table",
+          "violation": "a mount at /sys/bus/pci/devices"
+        }
+      ],
+      "reference": "each call's answer, the fake kernel's logs of driver writes and of command lines, the record's bytes read before and behind each refusal, the fixture's driver links and overrides, and the count of the listing's reads that the seccomp listener judged; the fixture is a file tree and a fake kernel, and no device, kernel driver or provider stands behind a row: the case of an omitted entry shows the answer to an omission and reproduces no kernel's listing race. The case beside a bind's tries removes the PCI function's entries alone and leaves the namespace's, so that a try can still read the volume in use while the address reads no function; both releases run on the bind's own thread at a step of its check, through their own opens of the locks' files. The first control runs the covered-listing check over a release that discards the record once the recorded address reads no PCI pair, the second runs the check beside a bind's tries over that same release, which acquires neither the owner lock nor the device lock, and the third runs the table over a judgment from the function's attributes alone"
+    },
+    {
       "id": "binder-restart-release-convergence",
       "property": "binder-restart-release-convergence",
       "transition": "a fresh release in a new process after each cut, including a release killed mid network batch after a killed bind",
