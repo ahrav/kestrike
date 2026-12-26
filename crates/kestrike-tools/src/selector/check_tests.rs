@@ -8284,10 +8284,6 @@ fn a_command_module_s_unit_test_behind_a_test_or_in_an_inline_module_is_a_proble
             inline("cfg(test)"),
             " stands in another module than the one whose tests it keeps",
         ),
-        (
-            inline("cfg(all(test, loom))"),
-            " stands in another module than the one whose tests it keeps",
-        ),
     ];
     for (planted, words) in rows {
         let scratch = Top::new();
@@ -8302,6 +8298,160 @@ fn a_command_module_s_unit_test_behind_a_test_or_in_an_inline_module_is_a_proble
             "{planted}"
         );
     }
+}
+
+#[test]
+fn a_loom_guarded_unit_test_on_a_command_module_is_refused_for_its_build() {
+    const ROOT: &str = "#[cfg(test)]\nmacro_rules! unit_test {\n    ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };\n}\n";
+    const GUARDED: &str = "#[cfg(all(test, loom))]\nmod inner {\n    macro_rules! unit_test {\n        ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };\n    }\n}\n";
+    for (tree, file) in [
+        ("batch", "judged.rs"),
+        ("cell", "commands.rs"),
+        ("gated", "commands.rs"),
+    ] {
+        let scratch = Top::new();
+        let trees = with_storage(&scratch).join(CELL_TREES);
+        assert_eq!(rule(&scratch, super::cell_unit_cited), [""; 0]);
+        let path = trees.join(tree).join(file);
+        let source = fs::read_to_string(&path).expect("the source reads");
+        let root = if source.contains(ROOT) {
+            ROOT
+        } else {
+            ROOT.strip_prefix("#[cfg(test)]\n").expect("the attribute")
+        };
+        replace_in(&path, root, GUARDED);
+        let shown = format!("the unit_test! of {SHOWN_TREES}/{tree}/{file}");
+        assert_eq!(
+            rule(&scratch, super::cell_unit_cited),
+            [
+                format!("{shown} stands in another module than the one whose tests it keeps"),
+                format!(
+                    "{shown} stands in a module of another build than the one that compiles its tests"
+                ),
+            ],
+            "{tree}/{file}"
+        );
+    }
+}
+
+#[test]
+fn the_bare_name_of_a_tree_of_cell_unit_is_a_name_the_target_builds() {
+    const INVENTORY: &str = "scripts/test-inventory.json";
+    let lists = [
+        (
+            "the library's tests",
+            &["ordinary", "kestrike", "required", "kestrike", "tests"][..],
+        ),
+        (
+            "the library's asan tests",
+            &["asan", "required", "kestrike", "tests"],
+        ),
+    ];
+    let roots = [BATCH_MODULE, CELL_MODULE, GATED_MODULE];
+    let trees: Vec<&str> = super::CELL_UNIT.iter().map(|tree| tree.module).collect();
+    assert_eq!(trees, roots);
+    for (tree, root) in super::CELL_UNIT.iter().zip(roots) {
+        let prefixes = tree.prefixes();
+        assert!(prefixes.names_tree(&Text::from(root)), "{root}");
+        assert!(!prefixes.builds(&Text::from(root)), "{root}");
+        let beside = format!("{root}_beside");
+        assert!(
+            !prefixes.names_tree(&Text::from(beside.as_str())),
+            "{beside}"
+        );
+        for (list, path) in lists {
+            let scratch = Top::new();
+            scratch.edit(INVENTORY, |inventory| push_name(inventory, path, root));
+            assert_eq!(
+                rule(&scratch, super::cell_unit_cited),
+                [format!(
+                    "{list} in scripts/test-inventory.json name {root}, which cell_unit builds"
+                )],
+                "{root}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_command_s_own_name_is_a_problem_in_the_library_s_tests_and_none_in_its_asan_tests() {
+    const INVENTORY: &str = "scripts/test-inventory.json";
+    let lists = [
+        (
+            "the library's tests",
+            &["ordinary", "kestrike", "required", "kestrike", "tests"][..],
+        ),
+        (
+            "the library's asan tests",
+            &["asan", "required", "kestrike", "tests"],
+        ),
+    ];
+    let commands = [
+        format!("{BATCH_MODULE}::judged::a_case_no_source_defines"),
+        format!("{CELL_MODULE}::commands::a_case_no_source_defines"),
+        format!("{GATED_MODULE}::commands::a_case_no_source_defines"),
+    ];
+    for command in &commands {
+        for (list, path) in lists {
+            let named = |test: &str| {
+                format!("{list} in scripts/test-inventory.json name {test}, which cell_unit builds")
+            };
+            let own = if path[0] == "asan" {
+                Vec::new()
+            } else {
+                vec![named(command)]
+            };
+            let scratch = Top::new();
+            scratch.edit(INVENTORY, |inventory| {
+                push_name(inventory, path, command);
+            });
+            assert_eq!(
+                rule(&scratch, super::cell_unit_cited),
+                own,
+                "{list}: {command}"
+            );
+            let nested = command.replace("::a_case", "::tests::a_case");
+            let scratch = Top::new();
+            scratch.edit(INVENTORY, |inventory| {
+                push_name(inventory, path, &nested);
+            });
+            assert_eq!(
+                rule(&scratch, super::cell_unit_cited),
+                [named(&nested)],
+                "{list}: {nested}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_command_s_asan_row_of_cell_unit_is_held_to_a_source_attribute_as_its_ordinary_row_is_not() {
+    let owner = format!("{CELL_MODULE}::commands::owner");
+    let scratch = Top::new();
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        name_cell_unit(inventory, &[BATCH_MODULE, CELL_MODULE, GATED_MODULE]);
+    });
+    assert_eq!(rule(&scratch, super::registry_causes), [""; 0]);
+    let mut cause = String::new();
+    scratch.edit("scripts/test-registry.json", |registry| {
+        let twin = rows(registry)
+            .iter_mut()
+            .find(|row| {
+                field(row, "cfg") == "ordinary"
+                    && field(row, "target") == "cell_unit"
+                    && field(row, "id") == owner
+            })
+            .expect("the command's row of cell_unit");
+        cause = field(twin, "cause").to_owned();
+        set(twin, "cfg", "asan");
+    });
+    let shown = Text::from(cause.as_str()).repr();
+    assert_eq!(
+        rule(&scratch, super::registry_causes),
+        [format!(
+            "ordinary: the registry's cause {shown} of owner repeats no source ignore attribute"
+        )]
+    );
 }
 
 #[test]
@@ -9140,6 +9290,9 @@ fn a_name_on_a_command_of_several_targets_is_held_to_the_ones_that_build_it() {
     let command = format!(
         "the test {COMMAND} of {CELL_MODULE} that a lane runs in storage_unit by name builds in the library's target and cell_unit"
     );
+    let tree = format!(
+        "the test {CELL_MODULE} of {CELL_MODULE} that a lane runs in the library's target by name builds in cell_unit"
+    );
     let rows = [
         (
             format!("-p kestrike --lib --test storage_unit -- --exact {MOVED_CASE}"),
@@ -9195,6 +9348,54 @@ fn a_name_on_a_command_of_several_targets_is_held_to_the_ones_that_build_it() {
         (
             format!("-p kestrike --test storage_unit -- --ignored --exact {COMMAND}"),
             vec![command],
+        ),
+        (
+            format!("-p kestrike --lib -- {CELL_MODULE}"),
+            vec![tree.clone()],
+        ),
+        (
+            format!("-p kestrike --lib -- --exact {CELL_MODULE}"),
+            vec![tree],
+        ),
+        (
+            format!("-p kestrike --lib -- {CELL_MODULE}::"),
+            vec![format!(
+                "the test {CELL_MODULE}:: of {CELL_MODULE} that a lane runs in the library's target by name builds in cell_unit"
+            )],
+        ),
+        (
+            format!("-p kestrike --test cell_unit -- {CELL_MODULE}"),
+            vec![],
+        ),
+        (
+            format!("-p kestrike --lib -- {CELL_MODULE}::plan_tests::"),
+            vec![format!(
+                "the test {CELL_MODULE}::plan_tests:: of {CELL_MODULE} that a lane runs in the library's target by name builds in cell_unit"
+            )],
+        ),
+        (
+            format!("-p kestrike --lib -- {GATED_MODULE}::crash::"),
+            vec![format!(
+                "the test {GATED_MODULE}::crash:: of {GATED_MODULE} that a lane runs in the library's target by name builds in cell_unit"
+            )],
+        ),
+        (
+            format!("-p kestrike --lib -- {BATCH_MODULE}::judged"),
+            vec![format!(
+                "the test {BATCH_MODULE}::judged of {BATCH_MODULE} that a lane runs in the library's target by name builds in cell_unit"
+            )],
+        ),
+        (
+            format!("-p kestrike --test cell_unit -- {CELL_MODULE}::plan_tests::"),
+            vec![],
+        ),
+        (
+            format!("-p kestrike --lib --test cell_unit -- {GATED_MODULE}::crash::"),
+            vec![],
+        ),
+        (
+            format!("-p kestrike --lib -- --ignored {COMMAND}"),
+            vec![],
         ),
     ];
     let found: Vec<_> = rows

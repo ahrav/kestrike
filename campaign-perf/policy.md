@@ -357,9 +357,19 @@ holds.
   directory as `cell-discard`, the name the cell's discard moves the record to ahead of
   its removal: `check verify` and the driver
   start no measure while a run directory holds such a record of the current boot, or of
-  no boot, until the cell's pass that empties that directory or a reboot ends it. Each
+  no boot, until the cell's pass that empties that directory or a reboot ends it. A
+  reboot ends the hold of a mark or a record that states one well-formed boot ID, and of
+  no other entry: a mark or a record that states none, a record that states two or runs
+  past the cell's record bound, and an entry at one of those names that is no regular
+  file hold through a reboot, until the run directory is archived and removed behind
+  that reboot. The cell's pass refuses, and leaves in place, an entry at `cell-discard`
+  that it cannot read as a record or that stands beside a `mappings` file: with no
+  command of the cell running, the operator moves that entry to a free name outside the
+  state directory, leaves `mappings` where it stands and runs the pass again. Each
   reads a mark or a record through one descriptor opened without blocking and refuses one
-  whose device and inode differ from the entry it typed.
+  whose device and inode differ from the entry it typed. The scan of a run directory and
+  the cell's renames share no lock: the scan reads `mappings`, `cell-discard` and
+  `mappings` again, which holds a record that one rename moves between the two names.
 - A run directory that holds no stop mark and no bind record may be archived and removed
   between sessions; one that holds either stays until the host has rebooted or the cell's
   pass has emptied it. `check verify` starts no measure while the state root's file

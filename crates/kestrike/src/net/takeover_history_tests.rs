@@ -3799,11 +3799,10 @@ fn open<'w>(
 fn boot_nonce(
     served: u8,
     side: u8,
-) -> impl FnOnce(&mut [u8; 16]) -> Result<(), super::auth::EntropyError> {
-    move |nonce: &mut [u8; 16]| {
-        nonce[..2].copy_from_slice(&[served, side]);
-        Ok(())
-    }
+) -> impl FnMut(&mut [u8; 16]) -> Result<(), super::auth::EntropyError> {
+    let mut nonce = [0; 16];
+    nonce[..2].copy_from_slice(&[served, side]);
+    crate::entropy::fixed_draws(nonce)
 }
 
 impl<'w> Serving<'w> {

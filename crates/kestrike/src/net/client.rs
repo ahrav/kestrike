@@ -37,8 +37,8 @@ use super::fetch::{
     FragmentLease, Outcome, Releases, Terminal, Wanted,
 };
 use super::frame::{
-    Direction, Frame, Header, Kind, MAX_SLOT_CAP, MAX_WINDOW, Status, encode, encode_with_body_crc,
-    mac_input_for, parse, seal,
+    DATA_DIGEST_LEN, Direction, Frame, FrameError, Header, Kind, MAX_SLOT_CAP, MAX_WINDOW,
+    OtherVersion, Status, VERSION, encode, encode_with_body_crc, mac_input_for, parse, seal,
 };
 use super::ownership::{OwnershipBody, Shard, Tenure};
 use super::packet::{PacketLease, PacketPool};
@@ -92,6 +92,32 @@ pub struct ClientConfig {
     pub batch: u32,
 }
 
+impl ClientConfig {
+    /// Holds the fetch and the upload retry interval to at least one microsecond each, the fetch interval first. Each core sets a request's next retry a multiple of its interval behind the time at which it sets it, so an interval of zero removes the wait and each poll finds the retry due again with no time passed: an unanswered GET, or an upload whose control sends are taken and unanswered, can then exhaust its retries in consecutive polls ahead of its deadline, the GET ending as one whose owner does not answer and the upload `Unknown`. The check sets no upper end and reads no other field, `bootstrap_retry_us` among them: the request driver's session policy holds that interval above zero, and a client built without the driver takes it as given. [`Client::initialize`] runs it ahead of every other check.
+    ///
+    /// # Errors
+    ///
+    /// The field of the interval that is zero.
+    pub const fn check_retry_intervals(&self) -> Result<(), ClientConfigField> {
+        if self.fetch.retry_us == 0 {
+            return Err(ClientConfigField::FetchRetryUs);
+        }
+        if self.upload.retry_us == 0 {
+            return Err(ClientConfigField::UploadRetryUs);
+        }
+        Ok(())
+    }
+}
+
+/// The field of [`ClientConfig`] that [`ClientConfig::check_retry_intervals`] refuses, which [`ClientError::Config`] carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientConfigField {
+    /// `fetch.retry_us`.
+    FetchRetryUs,
+    /// `upload.retry_us`.
+    UploadRetryUs,
+}
+
 /// The memory a client borrows or takes: the receive pool and release board outlive it, and the request table moves into it.
 pub struct ClientMemory<'m> {
     pub receive: &'m PacketPool<'m>,
@@ -109,6 +135,8 @@ pub enum ClientError {
     Keys(KeyError),
     Fetch(FetchCoreError),
     Budget(EngineBudgetExceeded),
+    /// A retry interval is under its minimum of one microsecond, as [`ClientConfig::check_retry_intervals`] judges it; the field names the interval.
+    Config(ClientConfigField),
     /// The batch is zero.
     Batch,
     /// A session cap lies outside the wire's range: slots in `1..=MAX_SLOT_CAP`, window in `1..=MAX_WINDOW`.
@@ -184,6 +212,8 @@ pub struct PollReport {
     pub blocked: bool,
     /// The transport failed the receive or a send, or a frame failed to encode or tag; the error number of the last failure, when it had one.
     pub failed: Option<Option<i32>>,
+    /// `other_version` records the wire versions from the last `FrameError::Version` for an owner datagram in this poll: `found` comes from the datagram and `spoken` is `VERSION`. The datagram also counts in `dropped`.
+    pub other_version: Option<OtherVersion>,
     /// GETs this poll decided, whose terminal observations [`Client::terminal`] then gives. A GET that
     /// [`Client::cancel`] or [`Client::close`] ends counts in the fetch report's outcomes alone.
     /// The close consumes the client with that report, so callers read [`Client::fetch_report`] before closing.
@@ -279,7 +309,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     ///
     /// # Errors
     ///
-    /// `Batch` for a zero batch, `Caps` for a session cap outside the wire's range, `Pool` for a receive pool whose data cap is below `fetch.boxes`, whose control reserve is below the transport's [`rx_ring`](Datagrams::rx_ring) plus `batch`, or whose data room is shorter than [`MAX_DATAGRAM`], `Entropy` when no boot nonce is available, `Keys` for a refused key set, `Fetch` when the request structures are refused, or `Budget`; `budget` is unchanged on every error.
+    /// `Config` for a fetch or an upload retry interval under one microsecond, naming its field, as [`ClientConfig::check_retry_intervals`] judges the two ahead of every other check, `Batch` for a zero batch, `Caps` for a session cap outside the wire's range, `Pool` for a receive pool whose data cap is below `fetch.boxes`, whose control reserve is below the transport's [`rx_ring`](Datagrams::rx_ring) plus `batch`, or whose data room is shorter than [`MAX_DATAGRAM`], `Entropy` when no boot nonce is available, `Keys` for a refused key set, `Fetch` when the request structures are refused, or `Budget`; `budget` is unchanged on every error.
     pub fn initialize(
         config: ClientConfig,
         memory: ClientMemory<'m>,
@@ -295,8 +325,8 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
 
     /// [`initialize`](Self::initialize) with the boot nonce filled by
     /// `nonce` where `initialize` reads the operating system's entropy:
-    /// `nonce` runs only after the `Batch`, `Caps` and `Pool` checks pass
-    /// and before the keys load.
+    /// `nonce` runs only after the `Config`, `Batch`, `Caps` and `Pool` checks
+    /// pass and before the keys load.
     ///
     /// # Errors
     ///
@@ -310,6 +340,9 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         budget: &mut EngineBudget,
         nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), EntropyError>,
     ) -> Result<Self, ClientError> {
+        config
+            .check_retry_intervals()
+            .map_err(ClientError::Config)?;
         if config.batch == 0 {
             return Err(ClientError::Batch);
         }
@@ -852,6 +885,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             withheld,
             session_wires,
             unrouted: 0,
+            other_version: None,
         };
         // Datagrams go two at a time, their tags verified together; a datagram without a parsed partner is verified alone.
         let got = got.min(scratch.len());
@@ -923,6 +957,12 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             report.dropped += u32::from(!accepted);
         }
         report.unrouted += inbox.unrouted;
+        if let Some(found) = inbox.other_version {
+            report.other_version = Some(OtherVersion {
+                found,
+                spoken: VERSION,
+            });
+        }
     }
 
     /// Resends the bootstrap frame of an opening that went unanswered, or fails the opening once its resends are spent. The resend is the pending handshake's CONFIRM while [`Sessions::confirm`] grants a repeat, and a fresh HELLO otherwise.
@@ -1327,15 +1367,23 @@ struct Inbox<'c, 'm> {
     withheld: &'c mut bool,
     session_wires: &'c mut u64,
     unrouted: u32,
+    other_version: Option<u16>,
 }
 
 impl<'m> Inbox<'_, 'm> {
     /// The datagram parsed, when it came from the owner and parses.
-    fn parsed<'b>(&self, lease: &'b PacketLease<'m>, meta: Received) -> Option<Frame<'b>> {
+    fn parsed<'b>(&mut self, lease: &'b PacketLease<'m>, meta: Received) -> Option<Frame<'b>> {
         if meta.peer != Some(OWNER) {
             return None;
         }
-        parse(self.crc, lease.bytes(), meta.truncated).ok()
+        match parse(self.crc, lease.bytes(), meta.truncated) {
+            Ok(frame) => Some(frame),
+            Err(FrameError::Version { found }) => {
+                self.other_version = Some(found);
+                None
+            }
+            Err(_) => None,
+        }
     }
 
     /// One parsed datagram authenticated alone; `None` for a frame that failed to authenticate. The caller dispatches and completes it as it does each frame of a verified pair, decoding the header `finish` takes from the authenticated frame at the call site.
@@ -1601,7 +1649,11 @@ pub(super) fn seal_data(
     frames: &mut [[u8; HEADER_LEN]],
     (staged, slots): (&[Staged], &[SourceSlot<'_>]),
 ) -> usize {
-    seal_tagged(ring, endpoint, frames, |at| {
+    if frames.is_empty() {
+        return 0;
+    }
+    let mut digests = [[0; DATA_DIGEST_LEN]; GROUP];
+    seal_tagged(ring, endpoint, frames, &mut digests, |at| {
         staged[at]
             .2
             .and_then(|slot| slots.get(usize::from(slot)))
@@ -1614,7 +1666,7 @@ fn seal_headers(ring: &KeyRing, endpoint: u32, frames: &mut [[u8; HEADER_LEN]]) 
     if let [frame] = frames {
         return usize::from(tag_frame(ring, endpoint, &[], frame));
     }
-    seal_tagged(ring, endpoint, frames, |_| Some(&[]))
+    seal_tagged(ring, endpoint, frames, &mut [], |_| Some(&[]))
 }
 
 /// Whether a [`KeyRing::tags`] call of sixteen frames gives its last frame to the next call, given the `after` frames that follow it: when exactly one follows and `vector` reports no vector pass, so the last call tags a pair together. With the pass the call keeps its sixteenth frame, which fills a lane the pass runs whatever the count, and the frame that follows hashes alone. `vector` is asked only when one frame follows.
@@ -1623,14 +1675,17 @@ pub(super) fn yields_a_frame(after: usize, vector: impl FnOnce() -> bool) -> boo
     after == 1 && !vector()
 }
 
+/// [`seal_tagged`] passes at most `GROUP` frames to each [`KeyRing::tags`] call.
+const GROUP: usize = 16;
+
 /// Tags each frame of `frames` over the body `body` returns for its index, up to sixteen frames to one [`KeyRing::tags`] call. A call of sixteen that one frame follows [`yields_a_frame`] to it. The return value counts frames tagged consecutively from the start of `frames`.
 fn seal_tagged<'b>(
     ring: &KeyRing,
     endpoint: u32,
     frames: &mut [[u8; HEADER_LEN]],
+    digests: &mut [[u8; DATA_DIGEST_LEN]],
     body: impl Fn(usize) -> Option<&'b [u8]>,
 ) -> usize {
-    const GROUP: usize = 16;
     let mut sealed = 0;
     while sealed < frames.len() {
         let mut end = frames.len().min(sealed + GROUP);
@@ -1639,18 +1694,25 @@ fn seal_tagged<'b>(
         }
         let mut tags = [[0; TAG_LEN]; GROUP];
         let mut taken = 0;
-        let input = |at: usize| {
-            mac_input_for(
-                &frames[at],
-                [body(at)?, &[]],
-                endpoint,
-                Direction::ClientToOwner,
-            )
+        let mut scratch = digests.iter_mut();
+        let mut input = |at: usize| {
+            let payload = [body(at)?, &[]];
+            match scratch.next() {
+                Some(digest) => ring.mac_input(
+                    OWNER,
+                    &frames[at],
+                    payload,
+                    (endpoint, Direction::ClientToOwner),
+                    digest,
+                ),
+                None => mac_input_for(&frames[at], payload, endpoint, Direction::ClientToOwner),
+            }
         };
         if let Some(first) = input(sealed) {
             // `MacInput` has no empty value, so the first input fills the array before each slot takes its own.
             let mut inputs = [first; GROUP];
-            for at in sealed..end {
+            taken = 1;
+            for at in sealed + 1..end {
                 let Some(input) = input(at) else {
                     break;
                 };

@@ -12232,6 +12232,10 @@ pub(crate) fn with_private_descriptor_table<T: Send + 'static>(
     let number = witness.as_raw_fd();
     let unshared = move || {
         let mut quiet = super::binding::spawn_quiet();
+        if cfg!(kestrike_tsan) {
+            eprintln!("not run: ThreadSanitizer reads one descriptor table for the whole process");
+            return None;
+        }
         // SAFETY: A successful `unshare(CLONE_FILES)` gives the calling thread a private file descriptor table.
         if unsafe { super::binding::unshared(&mut quiet, libc::CLONE_FILES) } != 0 {
             eprintln!("not run: this host refuses `unshare(CLONE_FILES)`");
@@ -19805,7 +19809,7 @@ fn the_ebs_stop_takes_its_refusal_and_its_serial_from_one_call_of_the_reader() {
         assert_eq!(body("\nfn read_whole"), Some(whole));
         assert_eq!(body("\nfn parsed"), Some(parsed));
         assert_eq!(whole.matches("Mappings::read").count(), 1, "{whole}");
-        assert_eq!(form.matches("read_whole").count(), 2, "one use");
+        assert_eq!(form.matches("read_whole").count(), 3, "two uses");
         let restated = body("\nfn restated").unwrap();
         assert_eq!(restated.matches("Mappings::").count(), 0, "{restated}");
         assert_eq!(restated.matches("path").count(), 0, "{restated}");

@@ -71,6 +71,7 @@ pub(super) struct Tally {
     pub(super) ended: [[u64; 6]; 4],
     pub(super) refused: BTreeMap<String, u64>,
     pub(super) history: u64,
+    pub(super) held: u64,
     pub(super) absent: u64,
     pub(super) restarted: u64,
     pub(super) maintained: BTreeMap<&'static str, (u64, u64)>,
@@ -112,7 +113,8 @@ struct Flight {
     word: Word,
     /// `invalidated` records whether the phase has accepted an invalidation of `request.key` since the current attempt began.
     invalidated: bool,
-    absent: bool,
+    /// `start` uses the prepared `held` result only when `probed == request`. On invalidation acknowledgment, `Some(true)` counts as held and `Some(false)` as absent. A lookup error yields `None` and contributes to neither count.
+    held: Option<bool>,
     floor: u64,
 }
 
@@ -128,7 +130,7 @@ pub(super) struct Counted<'c, 's, O> {
     flights: Vec<Flight>,
     again: Vec<u64>,
     early: Vec<(u64, Outcome, Word, u64)>,
-    probed: Option<(Request, bool)>,
+    probed: Option<(Request, Option<bool>)>,
     evicted: u64,
     unread: bool,
     cut_us: u64,
@@ -195,10 +197,6 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             Err(LookupError::Missing | LookupError::Expired) => Ok(false),
             Err(error) => Err(error),
         }
-    }
-
-    fn absent(&mut self, key: u64) -> bool {
-        matches!(self.held(key), Ok(false))
     }
 
     fn unrecording(&self) -> bool {
@@ -309,8 +307,12 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
                 return None;
             }
         }
-        if (word, outcome, flight.absent) == (Word::Invalidate, Outcome::Acked, true) {
-            self.tally.absent = self.tally.absent.saturating_add(1);
+        if (word, outcome) == (Word::Invalidate, Outcome::Acked) {
+            match flight.held {
+                Some(true) => self.tally.held = self.tally.held.saturating_add(1),
+                Some(false) => self.tally.absent = self.tally.absent.saturating_add(1),
+                None => {}
+            }
         }
         let count = &mut self.tally.ended[word as usize][outcome_at(outcome)];
         *count = count.saturating_add(1);
@@ -376,7 +378,7 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
         self.called();
         if !self.stopped {
             let invalidation = Word::of(&request) == Word::Invalidate;
-            self.probed = invalidation.then(|| (request, self.absent(request.key)));
+            self.probed = invalidation.then(|| (request, self.held(request.key).ok()));
             self.ops.prepare(request);
         }
     }
@@ -389,16 +391,17 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
         let word = Word::of(&request);
         let issued = &mut self.tally.issued[word as usize];
         *issued = issued.saturating_add(1);
-        let absent = match self.probed.take() {
-            Some((probed, absent)) if probed == request => absent,
-            _ => word == Word::Invalidate && self.absent(request.key),
+        let held = match self.probed.take() {
+            Some((probed, held)) if probed == request => held,
+            _ if word == Word::Invalidate => self.held(request.key).ok(),
+            _ => None,
         };
         let flight = Flight {
             id,
             request,
             word,
             invalidated: false,
-            absent,
+            held,
             floor: self.replaced.get(&request.key).copied().unwrap_or(0),
         };
         let started = self.ops.start(id, request);

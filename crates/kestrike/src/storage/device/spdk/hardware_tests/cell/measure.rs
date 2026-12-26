@@ -767,6 +767,7 @@ pub(crate) fn device_of(
         None => binding::held_state(lock),
     };
     marked(&state, &boot)?;
+    binding::discard_vacant(lock).map_err(|refused| format!("the mappings file: {refused}"))?;
     let held = kind.held(lock, (&instance, &boot))?;
     let named = host.sys().join("block").join(&namespace);
     if let Some((nvme, true)) = &held {
