@@ -53,17 +53,6 @@ fn last_host(report: &Report, shard: u32) -> u64 {
     activated.expect("an activated tenure").1.get()
 }
 
-/// On root 9, H1001 restarts s1 to s4 and holds on s2 after its bump commits with an unknown reply, which leaves the
-/// record one attempt above the attempt the restart read. The draw names that restart of H1001, and H1001's report
-/// starts a held entry of s2. The zone's hosts read the moved record, so H1006's nomination of s2 names the record's
-/// current tenure and its takeover's compare-and-swap commits one attempt above it; every oracle passes. The held
-/// restart reads its host unhealthy, so the standbys of every shard the host holds take those shards over, the
-/// shards it restarted with tenures included: H1004 and H1006 take s1 to s4 over. Under [`Plant::UnreadBump`] the
-/// hosts keep the record they read before the bump: H1006's nomination names the earlier attempt, and every takeover
-/// period of s2 is H1006's and ends `Stopped` with no device command, the ending of a period that started no
-/// takeover or whose takeover's compare-and-swap did not commit. s2 keeps its boot tenure alone on a record that
-/// stays at the bumped attempt, and the hold's `Bump` is the one blocker its report lists. The settle check reads s2
-/// unserved with no named blocker, which fleet oracle F5 alone fails. The fleet counts no rerun of the held restart.
 #[test]
 fn a_restart_held_on_a_committed_unknown_bump_is_taken_over_once_the_hosts_read_the_moved_record() {
     let report = run(&unknown_restarts(9)).expect("a run inside the limits");
@@ -98,21 +87,19 @@ fn a_restart_held_on_a_committed_unknown_bump_is_taken_over_once_the_hosts_read_
         run(&unknown_restarts(9).hostile(Plant::UnreadBump, 0)).expect("a run inside the limits");
     assert!(planted.planted);
     assert_eq!(
-        oracles::UNSETTLED,
-        "a shard reached neither a serving owner with an enrolled standby nor a named blocker within the settle bound"
+        oracles::UNRECOVERED,
+        "a shard did not serve with an enrolled standby when a dependency-fault run ended"
     );
     assert_eq!(
-        planted.verdicts.settles,
-        Verdict::Fail(oracles::UNSETTLED, "shard 2".to_owned()),
+        oracles::degraded(&planted),
+        Some(Verdict::Fail(oracles::UNRECOVERED, "shard 2".to_owned())),
         "{}",
         planted.summary()
     );
-    // The plant breaks the settle rule alone: every other verdict the scenario judges passes, and none fails.
     for (name, verdict) in planted.verdicts.named() {
-        match (name, planted.config.scenario.judges(name)) {
-            ("settle or blocker", _) => {}
-            (_, true) => assert_eq!(*verdict, Verdict::Pass, "{name}"),
-            (_, false) => assert_eq!(verdict.rule(), None, "{name}"),
+        match planted.config.scenario.judges(name) {
+            true => assert_eq!(*verdict, Verdict::Pass, "{name}"),
+            false => assert_eq!(verdict.rule(), None, "{name}"),
         }
     }
     assert_eq!(
@@ -151,6 +138,9 @@ fn a_restart_held_on_a_committed_unknown_bump_is_taken_over_once_the_hosts_read_
 #[test]
 fn a_restart_held_on_an_unknown_bump_charges_the_slots_of_the_standbys_that_take_its_host_s_shards()
 {
+    use crate::failover::report::{
+        RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
+    };
     let report = run(&unknown_restarts(124)).expect("a run inside the limits");
     let drawn = report.cycles.kinds.iter();
     let restarts = drawn.filter(|(kind, _)| *kind == Kind::RestartUnknown);
@@ -163,6 +153,30 @@ fn a_restart_held_on_an_unknown_bump_charges_the_slots_of_the_standbys_that_take
     assert_eq!(held, [6]);
     let blockers = &shard(&report, 6).blockers;
     assert_eq!(*blockers, ["Bump"], "the run records the hold once");
+    // The script arms the bump of that restart, H1003's as member 2 of the layout, with an unknown reply to a write
+    // that does not commit.
+    let arms: Vec<_> = (report.cycles.script.iter())
+        .filter_map(|(action, reach, _)| match action {
+            super::faults::Action::RestartArm(arm) => Some((arm, reach)),
+            _ => None,
+        })
+        .collect();
+    let uncommitted = crate::storage::store::sim::Arm::Timeout { commit: false };
+    let member = super::faults::Reach::Listed(vec![2]);
+    assert_eq!(arms, [(&uncommitted, &member)]);
+    // H1003's report starts the run's one held entry, of s6, with the recovery of a restart whose bump refused as a
+    // hold under the store class of an unknown reply: the reply the restart met, where the script holds the one asked.
+    let unknown = (
+        Some(RecoveryKind::Restart),
+        Some(RecoveryOutcome::Refused),
+        Some(RecoveryCheck::Bump),
+        Some(RecoveryNext::Hold),
+        Some(StoreClass::Unknown),
+    );
+    let held: Vec<_> = (report.hosts.held.iter().zip(&report.hosts.held_recovery))
+        .map(|(&(_, host, shard), recovery)| (host, shard, *recovery))
+        .collect();
+    assert_eq!(held, [(1003, 6, unknown)]);
     // H1006 takes s6 over on attempt 6, right after H1003's boot tenure on attempt 5, and serves it again on
     // attempt 7.
     assert_eq!(tenures(&report, 6), [(10, 1003), (12, 1006), (14, 1006)]);
@@ -208,12 +222,12 @@ fn the_quorum_loss_s_sixth_shard_is_taken_over_behind_its_fence_s_mark() {
 
 #[test]
 fn a_drawn_cycles_shard_on_root_2_is_taken_over_behind_its_fence_s_mark() {
-    takes_over_behind_its_mark(&Config::large(2), 6);
+    takes_over_behind_its_mark(&Config::large(2), 15);
 }
 
 #[test]
 fn a_drawn_cycles_shard_under_dropped_heals_is_taken_over_behind_its_fence_s_mark() {
-    takes_over_behind_its_mark(&Config::large(6).hostile(Plant::Unhealed, 0), 14);
+    takes_over_behind_its_mark(&Config::large(6).hostile(Plant::Unhealed, 0), 16);
 }
 
 /// One entry of a sealed host report: the host whose agent sealed the report, the entry's shard and tenure, the

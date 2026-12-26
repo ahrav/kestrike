@@ -14,7 +14,7 @@ use crate::storage::recovery::delta::{Packer, UNIT_LEN as BLOCK_LEN};
 use crate::storage::recovery::io_share::{HostShare, IoShare, RESERVE};
 use crate::storage::recovery::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
 use crate::storage::recovery::suffix_tests::take;
-use crate::storage::recovery::{CaptureError, LSN_SHIFT, reusable};
+use crate::storage::recovery::{CaptureError, LSN_SHIFT, SideMark, Unvisited, reusable};
 use crate::storage::volume::PlacementRefusal;
 
 /// The message `run` panics with, or `None` when it returns.
@@ -687,8 +687,11 @@ fn a_side_list_at_its_cap_abandons_the_pass_and_keeps_the_named_checkpoint_case(
     assert_eq!(s.capture_side_len(counter), Ok(1), "the side list is full");
     s.remove(&key(2), members[1], TRIES, &mut budget()).unwrap();
     assert_eq!(
-        s.capture_visit(counter, 4, |_| {}),
-        Err(CaptureError::Abandoned),
+        s.capture_visit_marked(counter, 4, |_| {}),
+        Err(Unvisited {
+            error: CaptureError::Abandoned,
+            side_list: SideMark::Overflowed,
+        }),
         "a removal past the side-list cap abandons the pass"
     );
     assert_eq!(s.capture_saved(counter), Err(CaptureError::Abandoned));

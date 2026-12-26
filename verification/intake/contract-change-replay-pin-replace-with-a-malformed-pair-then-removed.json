@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-replay-pin-replace-with-a-malformed-pair-then-removed",
+  "kind": "contract-change",
+  "changed": "The entry check of the suffix replay (ranged of crates/kestrike/src/storage/recovery/delta_replay.rs). Before, the replay admitted an INSERT, or the new entry of a REPLACE, of the incarnation 0 or with an expiry pair that is neither absent nor well-formed, and read the pair for the class of another failure alone. Such an insert with the absent pair and the incarnation 0 took a sound checkpoint entry of another key out of the load by its slot and was then omitted by the conversion ahead of the install's incarnation check, and one with a malformed pair that a later record removed left no trace in the report. Now the replay leaves a content hole for such an insert, which is damage. The load ends StaleWrite where the stage chooses no earlier refusal, and its cause reads Saved where the insert is the first failed record of the block that holds its suffix's first hole. A REPLACE that decoded whole still excludes its old identity, a REMOVE is judged as before, and (0, 0) stays the absent pair. The record's subject changes from the pinned admission to the refusal. The slot decode makes no such check of a checkpoint row: a row of this kind takes no entry of another key out of a load that opens, so the row alone is omitted or the whole load refuses, and the record states the ends it takes. The conversion (convert of crates/kestrike/src/storage/volume/warm.rs) now refuses a kept row of the incarnation 0 Unrestorable with the cause Saved, ahead of any table write, where the install refused it Slot with no cause behind the allocator's hold.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "replay-pin-replace-with-a-malformed-pair-then-removed",
+    "reason": "The record's invariant states the refusal at the replay and over one warm tenure, what stays admitted, the ends of a checkpoint row of the same kind and the two readings by which its controls fail, and its tests name each case. Before the change the replay returned the insert live or named no hole, and the tenure's load opened with neither the sound entry nor the planted one."
+  }
+}
