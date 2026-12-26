@@ -66,9 +66,16 @@ pub(super) fn delivered<W: Output>(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Pipe,
+    Socket,
+    Polled,
+}
+
 pub(super) struct Descriptor {
     file: std::fs::File,
-    nowait: Option<bool>,
+    kind: Option<Kind>,
     empties: bool,
     #[cfg(test)]
     ahead: std::cell::RefCell<Option<Ahead>>,
@@ -97,7 +104,7 @@ impl Descriptor {
     pub(super) fn new(file: std::fs::File) -> Self {
         Self {
             file,
-            nowait: None,
+            kind: None,
             empties: false,
             #[cfg(test)]
             ahead: std::cell::RefCell::new(AHEAD.take()),
@@ -119,6 +126,31 @@ impl Descriptor {
             Some(ahead) => ahead(attempt),
             None => Ok(()),
         }
+    }
+
+    fn writable(&self) -> std::io::Result<bool> {
+        // SAFETY: `self.file` supplies a live descriptor, and `fcntl` requires only the descriptor and command for
+        // `F_GETFL`.
+        let flags = unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_GETFL) };
+        if flags == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(flags & libc::O_ACCMODE != libc::O_RDONLY)
+    }
+
+    fn sent(&self, part: &[u8]) -> std::io::Result<usize> {
+        let flags = libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL;
+        // SAFETY: `self.file` supplies a live descriptor, and `part.as_ptr()` remains valid for reads of up to
+        // `part.len()` bytes during the call.
+        let taken = unsafe {
+            libc::send(
+                self.file.as_raw_fd(),
+                part.as_ptr().cast(),
+                part.len(),
+                flags,
+            )
+        };
+        usize::try_from(taken).map_err(|_| std::io::Error::last_os_error())
     }
 
     fn polled(&self, wait: libc::c_int) -> std::io::Result<bool> {
@@ -149,12 +181,21 @@ impl Write for Descriptor {
 impl Output for Descriptor {
     fn attempt(&mut self, part: &[u8]) -> std::io::Result<usize> {
         use std::os::unix::fs::FileTypeExt;
-        let Some(nowait) = self.nowait else {
+        let Some(kind) = self.kind else {
             #[cfg(test)]
             self.reached(Attempt::Kind)?;
-            let kind = self.file.metadata()?.file_type();
-            self.nowait = Some(kind.is_fifo());
-            self.empties &= kind.is_file();
+            let file = self.file.metadata()?.file_type();
+            if !self.writable()? {
+                return Err(std::io::Error::from_raw_os_error(libc::EBADF));
+            }
+            self.kind = Some(if file.is_fifo() {
+                Kind::Pipe
+            } else if file.is_socket() {
+                Kind::Socket
+            } else {
+                Kind::Polled
+            });
+            self.empties &= file.is_file();
             return Err(std::io::ErrorKind::Interrupted.into());
         };
         if self.empties {
@@ -166,7 +207,10 @@ impl Output for Descriptor {
         }
         #[cfg(test)]
         self.reached(Attempt::Part)?;
-        if nowait {
+        if kind == Kind::Socket {
+            return self.sent(part);
+        }
+        if kind == Kind::Pipe {
             let vector = libc::iovec {
                 iov_base: part.as_ptr().cast_mut().cast(),
                 iov_len: part.len(),
@@ -189,7 +233,7 @@ impl Output for Descriptor {
             if !matches!(error.raw_os_error(), Some(libc::EOPNOTSUPP | libc::ENOSYS)) {
                 return Err(error);
             }
-            self.nowait = Some(false);
+            self.kind = Some(Kind::Polled);
         }
         if self.polled(0)? {
             self.file.write(part)
@@ -201,7 +245,7 @@ impl Output for Descriptor {
     fn ready(&self, until: Instant) -> std::io::Result<bool> {
         // A pipe write with `RWF_NOWAIT` can append to a mergeable last page even when every slot is occupied;
         // `poll` reports `POLLOUT` only when a slot is free.
-        let unwaited = self.nowait == Some(true);
+        let unwaited = matches!(self.kind, Some(Kind::Pipe | Kind::Socket));
         loop {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {

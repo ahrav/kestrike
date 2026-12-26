@@ -351,6 +351,51 @@ fn a_fifo_that_refuses_a_write_that_does_not_wait_takes_a_line_by_a_plain_write_
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn a_line_for_a_stream_socket_lands_while_the_socket_reports_no_room() {
+    let line = "kestrike-soak: line\n";
+    let (mut peer, socket) = std::os::unix::net::UnixStream::pair().unwrap();
+    let socket = std::fs::File::from(OwnedFd::from(socket));
+    let mut filler = socket.try_clone().unwrap();
+    let mut fill = 0;
+    while polled(&socket, libc::POLLOUT, Duration::ZERO) != 0 {
+        filler.write_all(&[FILL; 1024]).unwrap();
+        fill += 1024;
+    }
+    drop(filler);
+    let mut out = Threaded::new(Descriptor::new(socket), SLACK).unwrap();
+    assert_eq!(
+        out.print(line.to_owned())
+            .map_err(|error| error.to_string()),
+        Ok(()),
+        "a line for a socket that reports no room and takes a send that does not wait"
+    );
+    drop(out);
+    let mut left = Vec::new();
+    peer.read_to_end(&mut left).unwrap();
+    assert_eq!(left.len(), fill + line.len());
+    assert!(left[..fill].iter().all(|byte| *byte == FILL));
+    assert_eq!(left[fill..], *line.as_bytes());
+}
+
+#[test]
+fn a_descriptor_open_for_reading_alone_returns_the_write_s_refusal_where_its_poll_reports_no_room()
+{
+    let mounts = std::fs::File::open("/proc/self/mounts").unwrap();
+    if polled(&mounts, libc::POLLOUT, Duration::ZERO) & libc::POLLOUT != 0 {
+        return eprintln!("not run: the mount table of this kernel reports room for a write");
+    }
+    let mut out = Threaded::new(Descriptor::new(mounts), SLACK).unwrap();
+    let printing = Instant::now();
+    let printed = out.print("record\n".to_owned());
+    assert_eq!(
+        printed.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::EBADF)),
+        "a line for a descriptor that is open for reading alone"
+    );
+    assert!(printing.elapsed() < SLACK, "{:?}", printing.elapsed());
+}
+
 enum Step {
     Refuse(std::io::ErrorKind),
     Zero,
