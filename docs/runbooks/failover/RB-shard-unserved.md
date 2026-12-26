@@ -110,7 +110,10 @@ shard, and hears nothing of it while its clock stands still.
   ([reading a store record](README.md#reading-a-store-record)). Where its `shard:` line names another shard, go to
   [step 3](#step-3-read-a-volume-record-that-names-another-shard) and take no line of the table: twelve blockers stand
   ahead of `ForeignVolume` on such a row (`ShardPlan::name_foreign` in `failover/zone_loop/plan.rs`), and nine of them
-  have a line below. A record that cannot be read or decoded shows no name: record it and go on.
+  have a line below. Where it names no shard, each start of the owner refuses the volume for the missing name. A row
+  whose blocker or state fits a line of the table keeps that line, and in place of a line for the row's class open
+  [the section on a fresh acquisition that refused](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request),
+  which states the way out. A record that cannot be read or decoded shows no name: record it and go on.
   Then take the first line of the table below that fits the row: the blocker first, then the state, then the
   alarm `owner-lost-unfenced`, then the class. The attempts are the `attempts:` line of the shard record. A blocker that the table leaves out says why the
   shard has no standby: take the class for what holds the owner, and

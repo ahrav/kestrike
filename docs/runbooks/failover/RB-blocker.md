@@ -2855,7 +2855,9 @@ and step 3 routes it by its labels. A fresh acquisition that refuses with no fli
   backoff of 1 s that doubles to 8 s (EVERY-END-RESTARTS of `supervise::Core`), and each start ends
   `Deposed` again. No final status states it, since a refusal that ends `Deposed` hands over none
   (`fresh_rerun_status` in `host/recover.rs`), so `fresh-refused` cannot fire for it and no alarm row reads
-  it. It shows in the owner unit's own output: the lab build's word `run` of `kestrike-owner` ends each such
+  its cause. `shard-unserved` pages once nobody has served the shard for longer than the bound of
+  [RB-shard-unserved](RB-shard-unserved.md), where the loop reads host reports, and names neither the shard nor
+  the cause. The refusal shows in the owner unit's own output: the lab build's word `run` of `kestrike-owner` ends each such
   incarnation with one line on standard error, which reads `ended deposed: Deposed` behind the word's prefix,
   and with exit status 5, whose usage text names a later tenure for this cause as well. Under a supervisor the
   line repeats for each incarnation, 8 s or a little more apart once the backoff stands at its cap. The

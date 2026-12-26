@@ -21,6 +21,8 @@
    "region": [{"step": "2", "field": "Action"}],
    "starts": "read the active volume's record first, whatever the row's blocker reads:",
    "in": ["Where its `shard:` line names another shard, go to [step 3](#step-3-read-a-volume-record-that-names-another-shard) and take no line of the table",
+          "Where it names no shard, each start of the owner refuses the volume for the missing name.",
+          "in place of a line for the row's class open [the section on a fresh acquisition that refused](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request), which states the way out",
           "For a row of class `Served`, read the owner's entry of the shard first"],
    "order": ["Where its `shard:` line names another shard", "Then take the first line of the table below that fits the row"]},
   {"case": "a_committed_unserved_procedure_reads_each_stop_of_the_clock_and_proves_service_by_the_directory_it_counted_under",
