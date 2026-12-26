@@ -40,9 +40,9 @@ use crate::failover::takeover::tests::{
     fence_owner, rewrite, stored_c, takeover_of,
 };
 use crate::host::renewal::Renewal;
+use crate::storage::checkpoint::tests::open_suffix;
 use crate::storage::checkpoint::{
-    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, certify, open_suffix,
-    reserve_unbound,
+    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, certify, reserve_unbound,
 };
 use crate::storage::device::sim::{Captured, Fault, Media, SimControl};
 use crate::storage::device::{BlockWrite, DeviceStatus, Disk, Operation};

@@ -82,6 +82,12 @@ pub enum Step {
     Connect,
     Handshake,
     UnknownIssuer,
+    Expired,
+    NotValidYet,
+    NotValidForName,
+    /// `BadCertificate` is the fallback category for certificate faults.
+    BadCertificate,
+    Alert(u8),
 }
 
 impl fmt::Display for Step {
@@ -91,6 +97,11 @@ impl fmt::Display for Step {
             Self::Connect => "connect",
             Self::Handshake => "handshake",
             Self::UnknownIssuer => "unknown-issuer",
+            Self::Expired => "expired",
+            Self::NotValidYet => "not-valid-yet",
+            Self::NotValidForName => "not-valid-for-name",
+            Self::BadCertificate => "bad-certificate",
+            Self::Alert(code) => return write!(f, "alert-{code}"),
         })
     }
 }

@@ -129,9 +129,10 @@ use sha2::{Digest, Sha256};
 use super::config::{Config, user};
 use super::keys::{KeysError, PrincipalKeys};
 use crate::bind::{
-    ASSIGNMENT_NAME, AUTHORITY_NAME, Family, HOST_KEY_NAME, HeldDirectory, Host, LOCK_NAME,
-    MAPPINGS_NAME, Mappings, MappingsError, OwnerLock, REFUSAL_PREFIX, STAGING_SUFFIX, Taken,
-    UNCONFIRMED_PREFIX, check_record_name, identity_reach, private_canonical_outside_proc, sweep,
+    ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, Family, HOST_KEY_NAME, HeldDirectory, Host,
+    LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, OwnerLock, REFUSAL_PREFIX, STAGING_SUFFIX,
+    Taken, UNCONFIRMED_PREFIX, check_record_name, identity_reach, private_canonical_outside_proc,
+    sweep,
 };
 use crate::entropy::EntropyError;
 use crate::failover::admission::{AdmissionError, admit};
@@ -269,8 +270,9 @@ impl fmt::Display for Unplaced {
 }
 
 /// Whether `name` is an entry the owner uses in its state directory, in any ASCII case: the owner lock's file,
-/// the host key, the assignment, the authority record, the mappings, the store directory, or a retained record
-/// by its prefix. A record's staging name is refused ahead of this, wherever its file stands.
+/// the host key, the assignment, the authority record, the mappings, the store directory, or by its prefix a
+/// retained record, the mark of the boot or an entry that a removal of the mark set aside. A record's staging
+/// name is refused ahead of this, wherever its file stands.
 fn entry(name: &OsStr) -> bool {
     let name = name.as_bytes();
     let own = [
@@ -286,7 +288,9 @@ fn entry(name: &OsStr) -> bool {
     };
     own.iter()
         .any(|entry| name.eq_ignore_ascii_case(entry.as_bytes()))
-        || [REFUSAL_PREFIX, UNCONFIRMED_PREFIX].iter().any(opens)
+        || [REFUSAL_PREFIX, UNCONFIRMED_PREFIX, BOOT_MARK_NAME]
+            .iter()
+            .any(opens)
 }
 
 /// A directory's or a file's identity: its device and its inode, whatever spelling reached it.

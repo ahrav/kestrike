@@ -315,7 +315,7 @@ pub(crate) fn coverage_saturated() -> Twin<Gauge> {
     }
 }
 
-/// Held INVALIDATEs at the owner's hold bound of 64, and none.
+/// The gauge of invalidations at its bound of 64, and at none.
 pub(crate) fn mutation_backlog_full() -> Twin<Gauge> {
     let bound = 64;
     Twin {
@@ -422,6 +422,11 @@ pub(crate) fn quorum_unreachable() -> Twin<u32> {
 
 /// One shard whose named standby no accepted report shows waiting, and none.
 pub(crate) fn standby_silent() -> Twin<u32> {
+    Twin { fault: 1, clean: 0 }
+}
+
+/// The fault twin counts one shard whose owner reads as lost at an unfenced generation; the clean twin counts zero.
+pub(crate) fn owner_lost_unfenced() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
 }
 
@@ -804,7 +809,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 78] = [
+    let rows: [(&'static str, Build); 79] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1278,6 +1283,13 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             entries(span(row), |_, e| {
                 e.metadata = metadata_unsupported().pick(f);
                 (e.serving, e.phase) = (Some(State::Recovering), Some(Phase::Recovering));
+            })
+        }),
+        ("owner_lost_unfenced", |row, f| {
+            let unfenced = owner_lost_unfenced().pick(f);
+            zones(span(row), |_, z| {
+                z.flags.instances = true;
+                z.owners_lost_unfenced = unfenced
             })
         }),
     ];
