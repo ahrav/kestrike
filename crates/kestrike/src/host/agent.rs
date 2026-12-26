@@ -57,13 +57,13 @@
 //!   reads any reply. After an accepted sync moves or removes a prober, its bindings pass only an ALIVE reply, so
 //!   a DEAD or UNKNOWN reading counts only in the partition where the probe was requested. [`Watch::probe`] takes
 //!   that ALIVE veto while the last sync places the prober outside the suspect's partition and refuses it otherwise.
-//! - HELD-RESTART-LATCH: the final status of a restart held after a bump whose reply is unknown
+//! - HELD-RESTART-LATCH: the final status of a restart that ended held at a named check
 //!   ([`held_status`](super::recover::held_status)) latches for its volume, outside the freshness rule, and each
 //!   report seals its diagnostic entry while the latch stands; the entry seals from the latch alone and credits no
 //!   owned role in the producer-missing gauge, since its process has ended. The final status of a bring-up held on
 //!   a refused warm load ([`held_load_status`](super::recover::held_load_status)) latches by the same rule, and its
 //!   entry, at the tenure its incarnation activated, seals and counts the same way. The latch clears on a later status of
-//!   the volume that passes INCARNATION-ORDER and the replay checks, a new incarnation's `Starting` status included
+//!   the volume that passes INCARNATION-ORDER and the replay checks
 //!   (STARTING-ORDER in [`super`]); on a sync that lists no record of the shard, or lists one at or past the
 //!   status's target unless it names this host owner of the volume at the target or one attempt above it; and with
 //!   the agent, which keeps it in memory only. The agent judges a final status against its last sync alone, and a
@@ -100,8 +100,8 @@ use crate::failover::detect::host::{
 use crate::failover::detect::probe::{self, Keyed, Message, ProbeError, ProbeKey};
 use crate::failover::records::{self, Host, ShardRecord, VolumeId};
 use crate::failover::report::{
-    BuildIdentity, Detector, Ended, Gauge, Headroom, Health, HostState, MAX_ENTRIES, Members,
-    Phase, RecordedRole, RecoveryCheck, RecoveryOutcome, SealError, VolumeEntry, Writer,
+    BuildIdentity, Detector, Ended, Gauge, Headroom, Health, HeldShape, HostState, MAX_ENTRIES,
+    Members, Phase, RecordedRole, RecoveryCheck, RecoveryOutcome, SealError, VolumeEntry, Writer,
     held_tenure, producer_missing,
 };
 use crate::failover::retire::Target;
@@ -360,6 +360,7 @@ pub struct Agent {
     /// The final statuses of incarnations whose restart held after a bump whose reply is unknown, one per volume,
     /// under HELD-RESTART-LATCH.
     latched: Vec<Status>,
+    carried: Vec<(VolumeId, u64)>,
     /// For each volume, the greatest incarnation of a status the agent took, kept while the agent runs
     /// (INCARNATION-ORDER).
     newest: Vec<(VolumeId, Incarnation)>,
@@ -437,6 +438,7 @@ impl Agent {
             writer,
             build,
             latched: Vec::new(),
+            carried: Vec::new(),
             newest: Vec::new(),
             synced: None,
         })
@@ -460,6 +462,7 @@ impl Agent {
         {
             out.refused.push(refusal);
         }
+        self.expire(now);
         self.receive(inputs.statuses, now);
         self.turned_at = now;
         let kept_for = self.watch.reach().saturating_add(self.h);
@@ -666,8 +669,16 @@ impl Agent {
         let standing = move |held: &&Status| {
             !planted || (agent.fresh(now)).any(|status| status.volume == held.volume)
         };
+        let latched = |status: &&Status| {
+            let of_volume = |held: &&Status| held.volume == status.volume;
+            self.latched
+                .iter()
+                .filter(standing)
+                .any(|held| of_volume(&held))
+        };
         let sealed = || {
             (self.fresh(now).filter(|status| !Self::final_held(status)))
+                .filter(|status| !latched(status))
                 .chain(self.latched.iter().filter(standing))
         };
         let entries: Vec<VolumeEntry> = (sealed().filter(listed))
@@ -715,9 +726,11 @@ impl Agent {
                 (entries.iter()).any(|entry| {
                     (entry.shard, entry.volume) == (shard, volume)
                         && entry.phase != Some(Phase::Standby)
-                        && !entry.held_restart()
-                        && (held_credited || !entry.held_unsent())
-                        && (held_credited || !entry.held_load())
+                        && match entry.held_shape() {
+                            None => true,
+                            Some(HeldShape::BumpUnsent | HeldShape::Load) => held_credited,
+                            Some(_) => false,
+                        }
                         && !ended_early(entry)
                 })
             }))
@@ -758,7 +771,7 @@ impl Agent {
                     && status
                         .target
                         .is_some_and(|target| entry.tenure == held_tenure(target))
-                    && (entry.held_restart() || entry.held_unsent() || entry.held_load())
+                    && entry.held_shape().is_some()
             }
             None if status.phase == Phase::Standby && entry.tenure.is_some() => {
                 entry.waiting_takeover()
@@ -787,23 +800,44 @@ impl Agent {
             && Self::own_entry(status).is_some_and(|entry| entry.tenure.is_some())
     }
 
-    /// HELD-RESTART-LATCH for one received status that passed INCARNATION-ORDER and the replay checks: a final held
-    /// status latches, replacing its volume's latch, and every other status of the volume, a `Starting` one
-    /// included, clears the volume's latch. A final held status that no record of the last sync supports
-    /// ([`Agent::stands`]) sets no latch and clears the volume's, as that sync would have cleared it; before the first
-    /// sync every final held status the agent takes latches. `receive` calls this for a status that names no tenure
-    /// and [`Agent::unlatch`] for a status that names one, which is no final held status.
-    fn latch(&mut self, status: &Status) {
+    fn diagnostic(status: &Status) -> bool {
+        let shape = status.entry.and_then(|entry| entry.held_shape());
+        let refusal = matches!(shape, Some(HeldShape::Lineage | HeldShape::Refusal));
+        refusal && Self::final_held(status)
+    }
+
+    fn latch(&mut self, status: &Status, now: u64) {
         let at = (self.latched.iter()).position(|held| held.volume == status.volume);
         let stands = |view: &Vec<Listed>| view.iter().any(|listed| Self::stands(status, listed));
         let latches = Self::final_held(status) && self.synced.as_ref().is_none_or(stands);
+        let starting = status.phase == Phase::Starting && status.entry.is_none();
+        let carries = |held: &Status| {
+            starting && status.ended == Some(Ended::Held) && status.incarnation > held.incarnation
+        };
         match (latches, at) {
-            (true, Some(at)) => self.latched[at] = *status,
-            (true, None) => self.latched.push(*status),
-            (false, Some(at)) => {
-                self.latched.swap_remove(at);
+            (true, Some(at)) => {
+                self.latched[at] = *status;
+                self.carried.retain(|&(volume, _)| volume != status.volume);
             }
+            (true, None) => self.latched.push(*status),
+            (false, Some(at)) if carries(&self.latched[at]) => {
+                if !(self.carried.iter()).any(|&(volume, _)| volume == status.volume) {
+                    self.carried.push((status.volume, now));
+                }
+            }
+            (false, Some(_)) => self.unlatch(status.volume),
             (false, None) => {}
+        }
+    }
+
+    fn expire(&mut self, now: u64) {
+        let grace = self.grace();
+        let expired: Vec<VolumeId> = (self.carried.iter())
+            .filter(|&&(_, at)| now.saturating_sub(at) > grace)
+            .map(|&(volume, _)| volume)
+            .collect();
+        for volume in expired {
+            self.unlatch(volume);
         }
     }
 
@@ -812,6 +846,7 @@ impl Agent {
         if let Some(at) = (self.latched.iter()).position(|held| held.volume == volume) {
             self.latched.swap_remove(at);
         }
+        self.carried.retain(|&(of, _)| of != volume);
     }
 
     /// Whether a record of the last sync supports the latch of `held`: it lists this host owner of the latch's
@@ -834,7 +869,11 @@ impl Agent {
             let older = newest.is_some_and(|at| status.incarnation < self.newest[at].1);
             #[cfg(test)]
             let older = older && !tests::unordered(older);
-            if older {
+            let latched = (self.latched.iter()).find(|held| held.volume == status.volume);
+            let replayed = status.phase == Phase::Starting
+                && status.entry.is_none()
+                && latched.is_some_and(|held| held.incarnation == status.incarnation);
+            if older || replayed {
                 continue;
             }
             // Every baseline holds a tenure, so the replay checks read the volume's baseline for a status that names
@@ -859,11 +898,12 @@ impl Agent {
                 Some(at) => self.newest[at].1 = status.incarnation,
                 None => self.newest.push((status.volume, status.incarnation)),
             }
+            let stood = latched.is_some();
             match status.tenure {
                 // A status without a tenure counts no tenure's progress and leaves the baseline and the totals to
                 // the last tenure's status: a replay of that status then reads as the same sample. It alone can
                 // be a final held status.
-                None => self.latch(status),
+                None => self.latch(status, now),
                 // A status that names a tenure clears its volume's latch. A `Standby` one counts no progress
                 // either and leaves the baseline and the totals the same way.
                 Some(tenure) => {
@@ -888,13 +928,25 @@ impl Agent {
                     }
                 }
             }
+            let row = (self.statuses.iter_mut()).find(|kept| kept.status.volume == status.volume);
+            let mut taken = *status;
+            if Self::diagnostic(status) {
+                let own = |kept: &&mut Received| kept.status.incarnation == status.incarnation;
+                if row.as_ref().is_some_and(own) {
+                    continue;
+                }
+                taken = Status {
+                    ended: stood.then_some(Ended::Held),
+                    ..Status::idle(status.shard, status.volume, status.run(), Phase::Starting)
+                };
+            }
             // The row is built behind the checks, so a status they drop is copied nowhere.
             let received = Received {
-                status: *status,
+                status: taken,
                 at: now,
                 published_after: self.turned_at,
             };
-            match (self.statuses.iter_mut()).find(|kept| kept.status.volume == status.volume) {
+            match row {
                 Some(kept) => *kept = received,
                 None => self.statuses.push(received),
             }
@@ -940,6 +992,8 @@ impl Agent {
         };
         view.extend(sync.records.iter().map(listed));
         (self.latched).retain(|held| view.iter().any(|listed| Self::stands(held, listed)));
+        let latched = &self.latched;
+        (self.carried).retain(|&(volume, _)| latched.iter().any(|held| held.volume == volume));
         self.synced = Some(view);
         let mut owned = self.owned.take().unwrap_or_default();
         owned.clear();
@@ -951,7 +1005,7 @@ impl Agent {
         let (roles, latched, grace) = (&self.roles, &self.latched, self.grace());
         self.statuses.retain(|kept| {
             roles.contains(&(kept.status.shard, kept.status.volume))
-                || latched.iter().any(|held| held.volume == kept.status.volume)
+                || latched.contains(&kept.status)
                 || now.saturating_sub(kept.at) <= grace
         });
         // A standby-named role that stays named and unreported keeps its original `since`, so repeated syncs

@@ -102,33 +102,62 @@ fn a_single_reach_gate_passes_the_pending_value_the_authority_holds() {
     assert_eq!(control.refused(Origin::Model), 0);
 }
 
+struct At(u64);
+impl super::ServingClock for At {
+    fn now_us(&self) -> Option<u64> {
+        Some(self.0)
+    }
+}
+
+const SAMPLE: u64 = 7;
+
+fn under_a_pending_fence(
+    record: bool,
+    event: crate::failover::serving::Event,
+) -> (Option<u64>, u64) {
+    let (arena, storage) = (arena(), plain(2));
+    let (disk, _control) = device_with(7, BUFFER);
+    let mut authority = ServingAuthority::fixture_pre_boundary();
+    let own = super::gate_fixture::own();
+    authority.pending_fence = Some(match record {
+        true => Fenced::assumed_record_for(own),
+        false => Fenced::assumed_for(own),
+    });
+    let mut volume = attach_with(&storage, &arena, disk, authority);
+    volume.set_serving_clock(Box::new(At(SAMPLE)));
+    volume.authority_event(event);
+    let (_, _, expired) = volume.serving_window();
+    (expired, volume.serving_sample())
+}
+
 #[test]
 fn a_future_expiry_under_a_pending_record_fence_is_held_to_the_authority_s_sample() {
     use crate::failover::serving::Event;
-    for record in [true, false] {
-        let (arena, storage) = (arena(), plain(2));
-        let (disk, _control) = device_with(7, BUFFER);
-        let mut authority = ServingAuthority::fixture_pre_boundary();
-        let own = super::gate_fixture::own();
-        authority.pending_fence = Some(match record {
-            true => Fenced::assumed_record_for(own),
-            false => Fenced::assumed_for(own),
-        });
-        let mut volume = attach_with(&storage, &arena, disk, authority);
-        volume.authority_event(Event::Expire { now: u64::MAX });
-        let (_, _, expired) = volume.serving_window();
-        match record {
-            true => assert!(
-                expired.is_some_and(|at| at < u64::MAX),
-                "a pending record fence holds the expiry to the authority's sample: {expired:?}"
-            ),
-            false => assert_eq!(
-                expired,
-                Some(u64::MAX),
-                "control: a pending report fence keeps the expiry's stamp as the recorded close"
-            ),
-        }
-    }
+    assert_eq!(
+        under_a_pending_fence(true, Event::Expire { now: u64::MAX }),
+        (Some(SAMPLE), SAMPLE),
+        "a pending record fence records the close at the authority's sample"
+    );
+    assert_eq!(
+        under_a_pending_fence(false, Event::Expire { now: u64::MAX }),
+        (Some(u64::MAX), SAMPLE),
+        "control: a pending report fence keeps the expiry's stamp as the recorded close"
+    );
+}
+
+#[test]
+fn a_future_failed_read_under_a_pending_record_fence_records_the_close_at_the_authority_s_sample() {
+    use crate::failover::serving::Event;
+    assert_eq!(
+        under_a_pending_fence(true, Event::ReadFailed { sent_at: u64::MAX }),
+        (Some(SAMPLE), SAMPLE),
+        "a pending record fence steps the failed read and its expiry at the authority's sample"
+    );
+    assert_eq!(
+        under_a_pending_fence(false, Event::ReadFailed { sent_at: u64::MAX }),
+        (None, SAMPLE),
+        "control: a pending report fence steps the failed read as given, which records no close"
+    );
 }
 
 /// In `PreBoundary` with `pending_fence` set to `None`, the dispatcher reads the driver's single-reach statement once per `Expire`. A statement present at that read holds a future expiry to the authority's sample even if the statement ends immediately afterward; a statement that ended before the read leaves the expiry at its supplied stamp.
@@ -139,7 +168,7 @@ fn a_future_expiry_with_no_fence_reads_the_driver_s_single_reach_statement_once(
     impl crate::storage::ServingClock for EndsReach {
         fn now_us(&self) -> Option<u64> {
             self.0.end_single_reach();
-            Some(0)
+            Some(SAMPLE)
         }
     }
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -174,11 +203,14 @@ fn a_future_expiry_with_no_fence_reads_the_driver_s_single_reach_statement_once(
             Ends::InsidePass => volume.set_serving_clock(Box::new(EndsReach(control.clone()))),
             Ends::Ahead => control.end_single_reach(),
         }
+        if ends != Ends::InsidePass {
+            volume.set_serving_clock(Box::new(At(SAMPLE)));
+        }
         let reads = control.statement_reads();
         volume.authority_event(Event::Expire { now: u64::MAX });
         let (_, _, expired) = volume.serving_window();
         let own = volume.serving_sample();
-        assert!(own < u64::MAX, "premise: the stamp lies ahead of {own}");
+        assert_eq!(own, SAMPLE, "premise: the pass took the clock's reading");
         assert_eq!(
             (control.statement_reads() - reads, expired),
             (1, Some(if ends_behind_read { own } else { u64::MAX })),
@@ -563,15 +595,18 @@ fn negative_control_a_failed_read_held_to_the_own_sample_with_no_expiry_keeps_a_
 fn a_clock_fault_s_second_reading_past_the_last_sample_records_the_close_there_and_becomes_the_own_sample()
  {
     use crate::failover::serving::{Event, OwnReport};
-    struct UnreadableOnceThenSixty(std::cell::Cell<bool>);
-    impl super::ServingClock for UnreadableOnceThenSixty {
+    struct UnreadableUntilAcknowledged(bool);
+    impl super::ServingClock for UnreadableUntilAcknowledged {
         fn now_us(&self) -> Option<u64> {
-            self.0.replace(true).then_some(60)
+            self.0.then_some(60)
+        }
+        fn clear_suspend(&mut self) {
+            self.0 = true;
         }
     }
     on_a_record_window_opened_at_ten(|volume| {
         let token = volume.serving_token().expect("a serving token");
-        volume.authority.clock = Box::new(UnreadableOnceThenSixty(std::cell::Cell::new(false)));
+        volume.authority.clock = Box::new(UnreadableUntilAcknowledged(false));
         volume.authority_event(Event::OwnHolder(OwnReport {
             pair: super::gate_fixture::own(),
             lineage: token.lineage,
@@ -581,8 +616,9 @@ fn a_clock_fault_s_second_reading_past_the_last_sample_records_the_close_there_a
         assert_eq!(
             (volume.serving_window(), volume.serving_sample()),
             ((Some(10), Some(10), Some(60)), 60),
-            "the fault's pass cuts the window's end to the last sample 10 and records the close at the second \
-             reading 60, which becomes the own sample"
+            "the fault's pass cuts the window's end to the last sample 10, acknowledges the fault to its clock, \
+             which reads 60 only behind that acknowledgement, and records the close at that second reading, \
+             which becomes the own sample"
         );
     });
 }
@@ -593,15 +629,26 @@ fn an_own_holder_report_is_rejected_in_each_state(dispatch: Dispatch) {
     };
     on_a_record_window_opened_at_ten(|volume| {
         let token = volume.serving_token().expect("a serving token");
-        let report = Event::OwnHolder(OwnReport {
-            pair: super::gate_fixture::own(),
-            lineage: token.lineage,
-            submitted_at: 10,
-            certified_at: 10,
+        let now = std::rc::Rc::new(std::cell::Cell::new(10));
+        volume.authority.clock = Box::new(super::gate_fixture::OwnerClock {
+            strategy: super::gate_fixture::Strategy::Honest {
+                offset_us: 0,
+                error_us: 0,
+            },
+            now: std::rc::Rc::clone(&now),
         });
-        let judge = |volume: &mut super::volume_tests::TestVolume<'_, '_>| {
+        let report = |at| {
+            Event::OwnHolder(OwnReport {
+                pair: super::gate_fixture::own(),
+                lineage: token.lineage,
+                submitted_at: at,
+                certified_at: at,
+            })
+        };
+        let judge = |volume: &mut super::volume_tests::TestVolume<'_, '_>, at| {
+            now.set(at);
             let (state, window) = (volume.authority_state(), volume.serving_window());
-            let outcome = dispatch(volume, report);
+            let outcome = dispatch(volume, report(at));
             let kept = (volume.authority_state(), volume.serving_window()) == (state, window);
             (state, outcome, kept)
         };
@@ -610,18 +657,18 @@ fn an_own_holder_report_is_rejected_in_each_state(dispatch: Dispatch) {
             Serving::Recovering,
             "premise: the crossing left the machine recovering"
         );
-        let mut judged = vec![judge(volume)];
+        let mut judged = vec![judge(volume, 11)];
         let ready = volume.authority_event(Event::Readiness(Readiness::ReadReady { token }));
         assert_eq!(
             volume.authority_state(),
             Serving::Serving,
             "premise: the read readiness under the same token moved the machine to Serving: {ready:?}"
         );
-        judged.push(judge(volume));
+        judged.push(judge(volume, 12));
         volume.authority_event(Event::Withdraw(Cause::Planned));
-        judged.push(judge(volume));
+        judged.push(judge(volume, 13));
         volume.authority_event(Event::Close);
-        judged.push(judge(volume));
+        judged.push(judge(volume, 14));
         let rejected = |state| {
             (
                 state,
@@ -637,10 +684,28 @@ fn an_own_holder_report_is_rejected_in_each_state(dispatch: Dispatch) {
                 rejected(Serving::Withdrawn),
                 rejected(Serving::Closed)
             ],
-            "(state, outcome, window and state kept) of each own-holder Report: the record-basis dispatcher rejects \
-             every own-holder Report as unsupported in each state past the crossing"
+            "(state, outcome, window and state kept) of each own-holder Report, each submitted at a sample of \
+             its own past the window's opening sample, which the serving clock reads at its dispatch: the \
+             record-basis dispatcher rejects every own-holder Report as unsupported in each state past the \
+             crossing"
         );
     });
+}
+
+fn renewed_at_the_own_sample(
+    volume: &mut super::volume_tests::TestVolume<'_, '_>,
+    event: crate::failover::serving::Event,
+) -> crate::failover::serving::Outcome {
+    use crate::failover::serving::{Event, Outcome, Rejection};
+    let Event::OwnHolder(report) = event else {
+        return volume.authority_event(event);
+    };
+    volume.authority_deadlines();
+    let state = volume.authority_state();
+    let at = report.submitted_at.min(volume.serving_sample());
+    volume.authority.machine.step(Event::Refresh { at });
+    volume.authority_effects();
+    Outcome::Rejected(Rejection::Unsupported { state })
 }
 
 #[test]
@@ -652,6 +717,12 @@ fn a_record_basis_dispatcher_rejects_an_own_holder_report_in_each_state_past_the
 #[should_panic(expected = "the record-basis dispatcher rejects every own-holder Report")]
 fn negative_control_an_own_holder_report_stepped_as_given_stays_in_withdrawn_and_closed() {
     an_own_holder_report_is_rejected_in_each_state(stepped_as_given);
+}
+
+#[test]
+#[should_panic(expected = "the record-basis dispatcher rejects every own-holder Report")]
+fn negative_control_an_own_holder_report_that_renews_at_the_own_sample_moves_the_window() {
+    an_own_holder_report_is_rejected_in_each_state(renewed_at_the_own_sample);
 }
 
 #[test]
