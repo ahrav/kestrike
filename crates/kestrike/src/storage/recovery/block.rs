@@ -20,7 +20,7 @@ use crate::failover::records::MAX_ROOT_UNIT;
 pub(crate) const MAGIC: [u8; 8] = *b"IMGCMETA";
 /// The largest recorded unit, in bytes, that [`Fold::begin`] admits.
 pub(crate) const WIDER_READ: u32 = 262_144;
-/// The encoding version. A set high bit marks a provisional encoding, which only builds of the same version read; every version keeps the issuance prefix's offsets and the crc field. Both bootstraps probe the two root slots and decode it: a cold one before it decides the RESET, a warm one before its first slot read.
+/// Cold and warm bootstraps check the version in both root slots: cold before deciding whether to write RESET roots, warm before the first slot or delta read.
 pub(crate) const VERSION: u16 = 0x8004;
 /// [`seal_sectored`] writes [`SECTORED`] to identify roots whose sectors carry the header's write identity.
 pub(crate) const SECTORED: u16 = 0x8005;
