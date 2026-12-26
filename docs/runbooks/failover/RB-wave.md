@@ -1298,10 +1298,12 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   the roll starts reports the flag unavailable or false until it reaches a bound of its own. An owner built
   without `Duties::capturing` or `Duties::rolling` starts no roll, and no turn of its tenure lowers
   `entries.roll_due` (ROLL-START in `host/duties_roll.rs`), so a `roll` on that flag stands until the tenure ends.
-  An owner whose duties also hold the composition of its next start starts its bound roll only once that
-  composition passes its start admission: while the admission refuses, the owner starts no roll and asks again
-  once per view period, so a `roll` on that flag stands until a composition passes or the tenure ends
-  ([RB-blocker](RB-blocker.md#a-planned-restart-held-on-the-next-starts-composition)).
+  An owner whose duties also hold the composition of its next start starts its bound roll only once its next
+  composition and the clock pass its start admission, which judges that composition and one reading of a
+  clock reader opened for the next start: while the admission refuses, the owner starts no roll and asks again
+  once per view period, so a `roll` on that flag stands until both pass or the tenure ends. The section of
+  [RB-blocker](RB-blocker.md#a-planned-restart-held-on-the-next-starts-composition) takes the clock probe's
+  three reads ahead of any change of the configuration.
   The `handoff-due` row of the deploy guide [RB-route-deploy](RB-route-deploy.md) tells an owner with no capture
   policy by its `entries.captures.refused`, which reads unavailable; no report field shows a missing roll cap.
   [RB-activation](RB-activation.md#step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake)
