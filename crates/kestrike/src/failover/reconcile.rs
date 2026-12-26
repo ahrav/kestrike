@@ -2884,7 +2884,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             if PageZero::read(page, record) != PageZero::Unfenced {
                 return Ok(None);
             }
-            let run = prior.map_or(0, |prior| prior.cause.run()).saturating_add(1);
+            let run = prior.map_or(0, |prior| prior.cause.run()).checked_add(1);
+            let run = run.ok_or(ReconcileError::Conflict)?;
             let cause = Cause::OwnerLostUnfenced {
                 owner: record.owner,
                 attempts: record.attempts,

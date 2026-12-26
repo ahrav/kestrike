@@ -1131,6 +1131,28 @@ fn a_receipt_of_the_exit_encodes_format_three_with_its_owner_attempts_and_run() 
 }
 
 #[test]
+fn a_receipt_of_the_exit_decodes_only_with_a_run_its_generation_allows() {
+    let at = |generation: u64, run: u32| {
+        let mut caused = receipt();
+        caused.request.generation = ShardGeneration::new(generation).unwrap();
+        caused.cause = exit(run);
+        (Receipt::decode(&caused.encode()), caused)
+    };
+    for (generation, run) in [(3, 1), (4, 1), (4, 2)] {
+        let (decoded, caused) = at(generation, run);
+        assert_eq!(decoded, Ok(caused), "generation {generation}, run {run}");
+    }
+    for (generation, run) in [(2, 1), (3, 2), (4, 3), (4, u32::MAX)] {
+        let refused = Err(CodecError::Field);
+        assert_eq!(
+            at(generation, run).0,
+            refused,
+            "generation {generation}, run {run}"
+        );
+    }
+}
+
+#[test]
 fn a_receipt_of_the_exit_follows_the_replaced_generation_s_receipt_one_run_above_it() {
     let made = Receipt {
         phase: created("vol-0c"),

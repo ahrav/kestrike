@@ -722,7 +722,8 @@ impl Record for Receipt {
         let cause = match version {
             RECEIPT_CAUSE_VERSION => {
                 let (owner, attempts, run) = (r.host()?, r.u32()?, r.u32()?);
-                if attempts > ATTEMPTS_MAX || run == 0 {
+                let replaced = request.generation.get().saturating_sub(2);
+                if attempts > ATTEMPTS_MAX || run == 0 || u64::from(run) > replaced {
                     return Err(CodecError::Field);
                 }
                 Cause::OwnerLostUnfenced {
