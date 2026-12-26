@@ -75,7 +75,7 @@ use std::sync::Arc;
 
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::Health;
-use crate::failover::records::{Host, VolumeId};
+use crate::failover::records::{Host, Reach, VolumeId};
 use crate::failover::report::{BOOTS, BootAdmission, HostReport, Phase, RecordedRole, VolumeEntry};
 use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::directory::{Directory, DirectoryState, HostEntry};
@@ -1038,8 +1038,7 @@ impl VolumeMemory {
             .filter(|(_, (condition, _))| condition.state == ListedVolumeState::Error)
             .map(|(volume, _)| {
                 let before = failed.get(volume).copied().unwrap_or(0);
-                let views = before.saturating_add(u32::from(!repeat));
-                (*volume, views.max(1))
+                (*volume, before.saturating_add(u32::from(!repeat)))
             })
             .collect();
         self.volumes = next;
@@ -1077,7 +1076,8 @@ impl VolumeMemory {
 
     pub(crate) fn error_views(&self, volume: VolumeId, tick: u64) -> Option<u32> {
         self.current(tick)?;
-        Some(self.failed.get(&volume).copied().unwrap_or(0))
+        let views = |run: &u32| (*run).max(1);
+        Some(self.failed.get(&volume).map_or(0, views))
     }
 
     /// `errored` yields IDs from the complete listing for `tick` when `state` is `ListedVolumeState::Error`, for
@@ -1105,12 +1105,12 @@ impl VolumeMemory {
         tick: u64,
     ) -> VolumeJudgement {
         let own = BTreeSet::from([volume]);
-        self.judge_each(&[(volume, own)], named, tick)[0]
+        self.judge_each(&[(volume, own, Reach::Shared)], named, tick)[0]
     }
 
     pub fn judge_each(
         &self,
-        subjects: &[(VolumeId, BTreeSet<VolumeId>)],
+        subjects: &[(VolumeId, BTreeSet<VolumeId>, Reach)],
         named: &BTreeSet<VolumeId>,
         tick: u64,
     ) -> Vec<VolumeJudgement> {
@@ -1127,14 +1127,22 @@ impl VolumeMemory {
             })
         };
         let (impaired_total, missing_total) = count(&mut health.values().copied());
+        let failed: BTreeSet<VolumeId> = (health.iter())
+            .filter(|(other, seen)| seen.is_none() && self.error_views(**other, tick) > Some(0))
+            .map(|(&other, _)| other)
+            .collect();
         let current = self.current(tick).is_some();
-        let judged = |(volume, own): &(VolumeId, BTreeSet<VolumeId>)| {
+        let judged = |(volume, own, reach): &(VolumeId, BTreeSet<VolumeId>, Reach)| {
+            let beside = match reach {
+                Reach::Attached => failed.difference(own).count(),
+                Reach::Shared | Reach::Instance => 0,
+            };
             let mut own_health = own.iter().filter_map(|other| health.get(other).copied());
             let (own_impaired, own_missing) = count(&mut own_health);
             VolumeJudgement {
                 health: self.health(*volume, tick),
-                others: impaired_total - own_impaired,
-                complete: current && missing_total == own_missing,
+                others: impaired_total - own_impaired + beside,
+                complete: current && missing_total == own_missing + beside,
                 streak: 0,
                 confirmed: false,
             }

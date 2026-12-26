@@ -1122,7 +1122,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.metadata.warm_source.is_some()
     }
 
-    /// After probing slot A, the bootstrap probes slot B. A warm bootstrap then uses `warm_gate_under` in `recovery::root` to decide the pair; on a sealed area under a label other than `Labeled::Shared`, two invalid nominal slots first enter `Phase::Widen` for a held longer slot A read, or `Phase::Scan` with the gate's outcome. A sealed cold bootstrap enters `Phase::Scan` before writing a RESET or returning `Unformatted`.
+    /// After probing slot A, the bootstrap probes slot B. A warm bootstrap then uses `warm_gate_under` in `recovery::root` to decide the pair; on a sealed area under a label other than `Labeled::Shared`, two invalid nominal slots first enter `Phase::Widen` for a held longer slot A read, or `Phase::Scan` with the gate's outcome. A pair that `warm_gate_under` refuses `OtherDevice` under a committed label enters `Phase::Scan` as well, and so does a pair that `decide_under` refuses `OtherDevice` there on a cold bootstrap. A sealed cold bootstrap enters `Phase::Scan` before writing a RESET or returning `Unformatted`.
     fn probed(&mut self, slot: Slot, probed: Probed) {
         debug_assert!(
             !matches!(self.metadata.phase, Phase::Scan { .. }),

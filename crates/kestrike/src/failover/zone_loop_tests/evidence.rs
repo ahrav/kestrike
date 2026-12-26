@@ -3,7 +3,7 @@ use std::num::NonZeroU64;
 
 use crate::failover::attachments::Unlisted;
 use crate::failover::loss::Health;
-use crate::failover::records::{ERA, Host, VolumeId};
+use crate::failover::records::{ERA, Host, Reach, VolumeId};
 use crate::failover::report::tests as report_tests;
 use crate::failover::report::{
     BOOTS, BootAdmission, BuildIdentity, Gauge, HostReport, Reader, ReportKey, VolumeEntry, Writer,
@@ -1414,6 +1414,7 @@ fn a_second_listing_in_one_tick_extends_no_error_run() {
     assert_eq!(memory.error_views(volume(1), 1), Some(1));
     observe(&mut memory, &error, 2);
     assert!(memory.erring(volume(1), 2));
+    assert_eq!(memory.error_views(volume(1), 2), Some(1));
 }
 
 #[test]
@@ -1450,6 +1451,12 @@ fn a_failed_listing_and_a_gap_each_start_the_run_of_error_views_again_whatever_t
             memory.error_views(volume(1), far),
             Some(1),
             "{status:?}: behind a gap"
+        );
+        observe(&mut memory, &[], far + 1);
+        assert_eq!(
+            memory.error_views(volume(1), far + 1),
+            Some(0),
+            "{status:?}: a whole listing without the volume"
         );
     }
 }
@@ -1926,11 +1933,11 @@ fn judging_every_volume_at_once_leaves_each_shards_own_volumes_out() {
     };
     let own = |volumes: &[u8]| named(volumes);
     let subjects = [
-        (volume(1), own(&[1])),
-        (volume(1), own(&[1, 5])),
-        (volume(4), own(&[4])),
-        (volume(2), own(&[2])),
-        (volume(7), own(&[7])),
+        (volume(1), own(&[1]), Reach::Shared),
+        (volume(1), own(&[1, 5]), Reach::Shared),
+        (volume(4), own(&[4]), Reach::Shared),
+        (volume(2), own(&[2]), Reach::Shared),
+        (volume(7), own(&[7]), Reach::Shared),
     ];
     let expected = [
         judged(Some(Health::Lost), 2, false),
@@ -1946,7 +1953,7 @@ fn judging_every_volume_at_once_leaves_each_shards_own_volumes_out() {
     let peer = memory.judge(volume(2), &named(&[2, 4]), 1);
     assert_eq!(peer, judged(Some(Health::Available), 0, false));
     assert_eq!(memory.observe(Err(Unlisted), 2, at(2)), Err(Unlisted));
-    let failed = memory.judge_each(&[(volume(2), own(&[2]))], &named(&[2]), 2);
+    let failed = memory.judge_each(&[(volume(2), own(&[2]), Reach::Shared)], &named(&[2]), 2);
     assert_eq!(failed, [judged(None, 0, false)]);
 }
 

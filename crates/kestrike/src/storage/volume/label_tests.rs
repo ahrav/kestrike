@@ -158,7 +158,7 @@ mod grids {
         outcome, pairs, root, slot,
     };
     use super::super::super::volume_fixture::OneBlock;
-    use super::super::sealed_sim_tests::sectored;
+    use super::super::sealed_sim_tests::{sectored, wide_root};
     use super::*;
 
     const UNIT: usize = LAYOUT.unit as usize;
@@ -170,7 +170,7 @@ mod grids {
             BlockWrite::Sealed => {
                 let (clock, feed) = (crate::storage::TEST_CLOCK, crate::storage::TEST_FEED);
                 let reset = Root::reset(generation, clock.encode(), feed.encode());
-                let of = |format| sectored(format, &reset, at);
+                let of = |format| sectored(LAYOUT.metadata_units, format, &reset, at);
                 held_over(held, of(FORMAT), of(OTHER))
             }
         }
@@ -220,9 +220,15 @@ mod grids {
 
     #[test]
     fn a_cold_attach_over_another_device_s_root_pair_reads_the_own_root_at_another_position() {
+        let far = root(FORMAT, below(), LAYOUT.metadata_units, Slot::B, 16_384);
+        far_root(BlockWrite::Atomic, 16_384, &far);
+        let _facts = OneBlock::hold(BlockWrite::Sealed);
+        far_root(BlockWrite::Sealed, 8192, &wide_root(8192, false, Slot::B));
+    }
+
+    fn far_root(write: BlockWrite, at_far: usize, far: &[u8]) {
         let label = Labeled::Committed(FORMAT);
         let stale = crate::storage::session_at(1, 7).get();
-        let far = root(FORMAT, below(), LAYOUT.metadata_units, Slot::B, 16_384);
         for (held_a, held_b) in [
             (Held::Other, Held::Zero),
             (Held::Zero, Held::Other),
@@ -232,26 +238,26 @@ mod grids {
                 let store = media(MEDIA);
                 for (at, held) in [(Slot::A, held_a), (Slot::B, held_b)] {
                     let start = at.block() as usize * UNIT;
-                    let bytes = image(held, generation, at, BlockWrite::Atomic).expect("bytes");
+                    let bytes = image(held, generation, at, write).expect("bytes");
                     store.borrow_mut()[start..start + UNIT].copy_from_slice(&bytes);
                 }
-                let row = format!("{held_a:?} in A, {held_b:?} in B at {generation}");
+                let row = format!("{write:?}: {held_a:?} in A, {held_b:?} in B at {generation}");
                 assert_eq!(
                     opened(&store, label),
                     (MetadataOutcome::OtherDevice, 0),
                     "{row}: no root of the label at another position"
                 );
                 assert_eq!(
-                    opened_at(&store, label, Some(16_384)),
+                    opened_at(&store, label, Some(at_far as u64)),
                     (MetadataOutcome::SlotUnreadable { slot: Slot::B }, 0),
                     "{row}: another position unread"
                 );
-                store.borrow_mut()[16_384..32_768].copy_from_slice(&far);
+                store.borrow_mut()[at_far..at_far + far.len()].copy_from_slice(far);
                 let before = store.borrow().clone();
                 assert_eq!(
                     opened(&store, label),
                     (MetadataOutcome::FormatMismatch, 0),
-                    "{row}: the label's own root at byte 16,384"
+                    "{row}: the label's own root at byte {at_far}"
                 );
                 assert!(*store.borrow() == before, "{row}: the medium");
             }

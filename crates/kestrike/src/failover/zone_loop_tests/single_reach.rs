@@ -482,15 +482,21 @@ fn a_failed_volume_with_no_status_is_evidence_behind_its_run_and_beside_a_second
     let row = "an ended instance beside a whole volume";
     none_over(&mut cell, None, 2 * TICKS, row);
 
-    for (ended, failed) in [
-        (true, unvalued()),
-        (false, unvalued()),
-        (true, error()),
-        (false, error()),
+    for (ended, failed, neighbor) in [
+        (true, unvalued(), error()),
+        (false, unvalued(), error()),
+        (true, error(), error()),
+        (false, error(), error()),
+        (true, unvalued(), unvalued()),
+        (false, unvalued(), unvalued()),
     ] {
         let mut cell = single_cell(Reach::Attached, committed);
         let own = (!ended).then(|| parked(&cell, Metadata::BlankDevice));
-        let row = format!("beside the ended instance: {ended}, {:?}", failed.status);
+        let row = format!(
+            "beside the ended instance: {ended}, {:?} beside {:?}",
+            failed.status, neighbor.status
+        );
+        let valued = neighbor.status != VolumeStatus::InsufficientData;
         if ended {
             listed(&mut cell, owner_host(), InstanceState::Terminated);
         }
@@ -499,7 +505,7 @@ fn a_failed_volume_with_no_status_is_evidence_behind_its_run_and_beside_a_second
             ..own
         });
         none_over(&mut cell, entry, 30, &row);
-        cell.fixture.world.volume(volume(2), error());
+        cell.fixture.world.volume(volume(2), neighbor);
         none_over(&mut cell, entry, 4, &format!("{row}: the volume whole"));
         cell.fixture.world.volume(volume(1), failed);
         let beside = |cell: &mut Cell| {
@@ -514,7 +520,10 @@ fn a_failed_volume_with_no_status_is_evidence_behind_its_run_and_beside_a_second
         };
         for view in 1..3 {
             let (early, streak) = beside(&mut cell);
-            assert!(streak > 3, "{row}: premise: the views alone fill a run");
+            assert!(
+                streak > 3 || !valued,
+                "{row}: premise: the views alone fill a run"
+            );
             assert!(early.is_none(), "{row}: view {view}");
         }
         let (held, _) = beside(&mut cell);

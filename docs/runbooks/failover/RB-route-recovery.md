@@ -244,8 +244,9 @@ or at a longer layout's slot B position, whose crc matched. On a shard of single
 admitted as atomic the label also reads where a root at another layout's position in the root area, the device's
 first 32,768 bytes, verifies and carries the format ID of the record's pending or committed label, or another
 format ID beside a nominal slot that holds a committed label's own valid root: a cold attach
-that would format or reset, a warm attach over two invalid nominal slots and a warm attach under a committed
-label whose valid nominal root carries the label's format ID each check those positions first, as
+that would format or reset, a warm attach over two invalid nominal slots, a warm attach under a committed
+label whose valid nominal root carries the label's format ID and an attach under a committed label whose nominal
+pair reads as another device each check those positions first, as
 [RB-blocker's single-reach section](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states. On
 a shard of shared reach a warm attach's root gate
 does not refuse on it and goes on to its load. On a shard of single reach a warm attach refuses on it at the two

@@ -51,9 +51,9 @@ loop's last survey (`ZoneLoop::evidence` in `failover/zone_loop/plan.rs`):
   `other-device` or `blank-device`, from a host that reads `Live`, on `Instance` and `Attached` reach. Under a
   committed label the loop has also known that owner at that attempt for `stopped_dwell_us`, 300 s by default: that
   time is a person's to undo a wrong bind. A raised attempt and a new loop start it again. Under a pending label or
-  none the entry counts at once. On `Attached` reach the tick's listing is also whole, and shows the active volume in
-  no `error` or in `error` for the whole run below: a listing that failed and a run that is short give no evidence,
-  since the hold beside another impaired volume cannot be judged on either;
+  none the entry counts at once. On `Attached` reach the tick's listing of volumes is also whole, and it does not show
+  the active volume in `error`, or it has shown it so for the whole run below: a listing that failed and a run that is
+  short give no evidence, since the hold beside another impaired volume cannot be judged on either;
 - a `terminated` row, on this tick's whole and timely listing, of the instance that the record's binding names or,
   at attempt 0, that the volume's one attach event names. On `Instance` reach it counts by itself. On `Attached`
   reach it counts only beside the active volume in state `error` on a run of complete listings and complete views as
@@ -63,8 +63,9 @@ Every other evidence retains the tenure, for however long it lasts: an instance 
 `shutting-down`, impaired checks, silence, absence from a listing, a listing that failed or came late, a retired
 directory row, a terminated row of another instance, an entry of another attempt or of a host that no longer reads
 `Live`, `slot-unreadable`, a record with no binding above attempt 0, and a volume in `error` by itself, since a guest
-beside it can still answer from memory. On `Instance` reach a person who wants the shard to move ends the instance,
-behind the reads that [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states.
+beside it can still answer from memory. On `Instance` reach the act that moves the shard is the end of the
+instance, which reads `TBD - BLOCKS EXECUTION` until a loop acts on the evidence:
+[RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states its checks and its approvals.
 
 The evidence names the tenure it was built from: shard, generation, active volume, owner, attempt and whether the
 label reads committed. The rule retains a shard record that differs in any of them. At the last generation a session

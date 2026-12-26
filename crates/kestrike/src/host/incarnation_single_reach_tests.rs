@@ -527,12 +527,12 @@ fn invalidating(replace: SuffixRecord, entries: &[CaptureEntry]) -> Vec<SuffixRe
     ]
 }
 
-fn warm_single() -> (Shared, Media, ShardRecord) {
+fn warm_single(reach: Reach) -> (Shared, Media, ShardRecord) {
     let (store, device, _) = warm_volume_holding((1, 1), false, invalidating);
     let label = committed(&device);
     crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord {
         label,
-        ..single(record, instance())
+        ..single(record, reach)
     });
     let before = shard_now(&store);
     assert!(
@@ -544,7 +544,7 @@ fn warm_single() -> (Shared, Media, ShardRecord) {
 
 #[test]
 fn a_restart_behind_an_owner_that_ended_with_a_suffix_open_opens_warm_and_keeps_its_invalidation() {
-    let (store, device, before) = warm_single();
+    let (store, device, before) = warm_single(instance());
     let mut local = holding();
     let handed = (Handed::Single(instance()), false);
     let gets = Drive::Gets(&[2, 3, 1]);
@@ -581,7 +581,7 @@ fn a_restart_behind_an_owner_that_ended_with_a_suffix_open_opens_warm_and_keeps_
 
 #[test]
 fn a_serving_single_reach_tenure_answers_a_hit_behind_the_end_of_its_first_window() {
-    let (store, device, _) = warm_single();
+    let (store, device, _) = warm_single(instance());
     let mut local = holding();
     let handed = (Handed::Single(instance()), false);
     let late = Drive::Late(&[2]);
