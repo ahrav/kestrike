@@ -1274,11 +1274,16 @@ place.
    command, which `retire` then ends: a cut listing is an error of its
    row, and a cut `dispose` is exit 10. The listings of one document
    hold at most 268,435,456 bytes together, the bound of one listing.
+   A listing that `retire` rejects, such as one without its two
+   arrays, counts no byte toward the total.
    The root whose listing takes the total past that figure, and each
    root behind it, carries an `error` that names the bytes held and the
-   figure, no command starts for a root behind it, and the exit is 1:
-   resolve the roots listed ahead of it, and list again once the runner
-   has deleted them. Each row
+   figure, no command starts for a root behind it, and the exit is 1.
+   The `error` ends with the command that lists that root by itself,
+   the build's own `campaign findings` on the root's `confirm/state`.
+   Run it as `sim` only behind a call of step 1 that printed its
+   document, since the command makes none of the checks of step 1;
+   step 2 takes such a root as it takes any other. Each row
    under `findings` of a listing holds the finding's `id`, `resolved`,
    true or false, `blocker`, true while the finding counts against a
    release, which an unresolved violation, panic or abort does by

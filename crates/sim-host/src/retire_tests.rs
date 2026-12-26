@@ -969,22 +969,26 @@ fn the_listings_of_one_call_stay_under_one_total_and_a_root_past_it_names_both_f
         !complete,
         "a document that left two roots out reads as complete"
     );
-    let past = |phrase: &str| {
+    let program = build::campaign(&fixture.state, &fixture.build);
+    let past = |phrase: &str, state: &Path| {
         json!(format!(
-            "the listings of this call hold 76 bytes {phrase}, past their total of 75: resolve \
-             the roots listed ahead of it and list again"
+            "the listings of this call hold 76 bytes {phrase}, past their total of 75: list \
+             this root by itself with {} findings --state {}",
+            program.display(),
+            state.display()
         ))
     };
     let rows = document["roots"].as_array().expect("the rows");
     assert_eq!(rows.len(), 3, "every root keeps its row");
     assert!(rows[0]["listing"].is_object() && rows[0]["error"].is_null());
-    for (row, phrase) in rows[1..]
+    for ((row, phrase), state) in rows[1..]
         .iter()
         .zip(["with this root's", "ahead of this root"])
+        .zip(&states[1..])
     {
         assert_eq!(
             (&row["error"], &row["listing"]),
-            (&past(phrase), &Value::Null),
+            (&past(phrase, state), &Value::Null),
             "a listing kept past the total"
         );
     }
@@ -995,6 +999,33 @@ fn the_listings_of_one_call_stay_under_one_total_and_a_root_past_it_names_both_f
             .map(|state| format!("findings --state {}", state.display()))
             .collect::<Vec<_>>(),
         "a child started for a root behind the one that passed the total"
+    );
+    fixture.remove();
+}
+
+#[test]
+fn a_listing_that_is_rejected_for_its_shape_takes_no_bytes_of_the_total() {
+    let bare = "1".repeat(32);
+    let body = format!("case \"$3\" in *{bare}*) echo '{{}}';; *) {NO_FINDINGS};; esac");
+    let fixture = Fixture::new("retire-total-shape", &body);
+    let roots = ['1', '2'].map(|digit| root(digit, INSTANCE, &fixture.build));
+    fixture.record(Some(&fixture.copy), None, &roots);
+    for digit in ['1', '2'] {
+        fixture.confirm_state(&key(digit, INSTANCE));
+    }
+    let checked = moved(&fixture.state, &fixture.build, INSTANCE).expect("the checks pass");
+    // The stand-in prints 38 bytes for the second root, the whole total.
+    let (document, complete) = listed(&checked, 38);
+    assert!(!complete, "the first root's listing lacks its arrays");
+    let rows = document["roots"].as_array().expect("the rows");
+    assert_eq!(
+        rows[0]["error"],
+        json!("campaign findings printed no findings and release_blockers arrays")
+    );
+    assert!(
+        rows[1]["listing"].is_object() && rows[1]["error"].is_null(),
+        "the bytes of a listing that the document leaves out count toward its total: {}",
+        rows[1]
     );
     fixture.remove();
 }

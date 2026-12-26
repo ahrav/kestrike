@@ -198,16 +198,22 @@ impl Moved {
 /// including a root whose confirmed count or listing fails: that row
 /// carries the error in the listing's place and clears the flag.
 fn listed(moved: &Moved, bound: u64) -> (Value, bool) {
+    let program = build::campaign(&moved.dir, &moved.build);
     let mut complete = true;
     let mut held: u64 = 0;
     let roots: Vec<Value> = moved
         .roots()
         .into_iter()
         .map(|(campaign, root)| {
+            let state = state::roots(&moved.dir)
+                .join(campaign)
+                .join("confirm/state");
             let past = |held: u64, phrase: &str| {
                 format!(
                     "the listings of this call hold {held} bytes {phrase}, past their total of \
-                     {bound}: resolve the roots listed ahead of it and list again"
+                     {bound}: list this root by itself with {} findings --state {}",
+                    program.display(),
+                    state.display()
                 )
             };
             let listing = unstopped()
@@ -220,15 +226,17 @@ fn listed(moved: &Moved, bound: u64) -> (Value, bool) {
                 })
                 .and_then(|()| moved.listing(campaign))
                 .and_then(|(bytes, listing)| {
+                    if snapshot::arrays(&listing).is_none() {
+                        return Err(
+                            "campaign findings printed no findings and release_blockers arrays"
+                                .to_owned(),
+                        );
+                    }
                     held = held.saturating_add(bytes.len() as u64);
                     if held > bound {
                         return Err(past(held, "with this root's"));
                     }
-                    let shaped = snapshot::arrays(&listing).is_some();
-                    shaped.then_some(listing).ok_or_else(|| {
-                        "campaign findings printed no findings and release_blockers arrays"
-                            .to_owned()
-                    })
+                    Ok(listing)
                 });
             let mut row = json!({
                 "campaign": campaign,
