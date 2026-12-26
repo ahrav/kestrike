@@ -368,7 +368,7 @@ fn preflight_under(
     machine: &str,
     lineage: &str,
     patches: Option<&[(&str, &str)]>,
-    pins: &[(&str, &str)],
+    pins: &[(&str, Option<&str>)],
 ) -> (Run, PathBuf, PathBuf) {
     let root = lane.path("root");
     let evidence = lane.path("evidence");
@@ -401,8 +401,13 @@ fn preflight_under(
     command
         .env("STUB_EXIT", "0")
         .env("STUB_ENV_DUMP", lane.path("cargo-env"))
-        .env("GITHUB_OUTPUT", lane.path("github-output"))
-        .envs(pins.iter().copied());
+        .env("GITHUB_OUTPUT", lane.path("github-output"));
+    for (name, value) in pins {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
     (lane.run_within(command, PREFLIGHT), record, evidence)
 }
 
@@ -721,17 +726,19 @@ fn preflight_refuses_a_metadata_path_with_an_entry_that_is_no_absolute_path() {
     let absolute = lane.path("pkgconfig");
     let absolute = absolute.to_str().expect("the scratch path is UTF-8");
     for value in [
-        "pkgconfig".to_owned(),
-        format!("{absolute}:pkgconfig"),
-        format!("{absolute}:"),
-        String::new(),
+        Some("pkgconfig".to_owned()),
+        Some(format!("{absolute}:pkgconfig")),
+        Some(format!("{absolute}:")),
+        Some(String::new()),
+        None,
     ] {
-        let metadata = [("SPDK_PKG_CONFIG_PATH", value.as_str())];
+        let metadata = [("SPDK_PKG_CONFIG_PATH", value.as_deref())];
         let (step, _, evidence) = preflight_under(lane, machine, lineage, None, &metadata);
         assert_eq!(step.code, Some(1), "{value:?}: {}", step.stderr);
-        let failure = kept(&evidence.join("failure.txt"), &step, &value);
+        let failure = kept(&evidence.join("failure.txt"), &step, &format!("{value:?}"));
         let reason = format!(
-            "SPDK_PKG_CONFIG_PATH is `{value}`; each of its entries must be an absolute path"
+            "SPDK_PKG_CONFIG_PATH is `{}`; each of its entries must be an absolute path",
+            value.as_deref().unwrap_or_default()
         );
         assert!(failure.contains(&reason), "{value:?}: {failure}");
         assert!(
@@ -1931,8 +1938,8 @@ fn a_part_0xd84_build_keeps_and_passes_the_record_of_a_part_0xd4f_build() {
     let built: String = built.map(|line| format!("{line}\n")).collect();
     assert_eq!(built.lines().count(), 2, "{other_recorded}");
     let pins = [
-        ("SPDK_COMMIT", rig.spdk.as_str()),
-        ("DPDK_COMMIT", rig.dpdk.as_str()),
+        ("SPDK_COMMIT", Some(rig.spdk.as_str())),
+        ("DPDK_COMMIT", Some(rig.dpdk.as_str())),
     ];
     let (step, record, evidence) =
         preflight_under(&lane, &rig.machine, &built, Some(&one_patch), &pins);

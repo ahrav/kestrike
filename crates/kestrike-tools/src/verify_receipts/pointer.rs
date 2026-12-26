@@ -28,7 +28,7 @@ use super::pointer_sides::{Tree, plain};
 use super::pointer_standing as standing;
 use super::quint_cases::{Listed, Runner};
 use super::report::{Refusal, TOOL};
-use super::row::{reported, unexpected};
+use super::row::{formed, reported, unexpected};
 use super::row_loom::{LOOM, library};
 use super::row_tlc::TLC;
 use super::shared::nonblank;
@@ -44,6 +44,8 @@ const NO_LINK: &str = "ledger-no-link";
 const HELD: &str = "ledger-held";
 /// The notice of the properties the rule leaves to the formal validator.
 const LEFT: &str = "ledger-left";
+/// `WORD` identifies notices for bare catalog record IDs.
+const WORD: &str = "ledger-word";
 /// A verification ledger's project file that is missing or gives no list to compare.
 const PROJECT_FILE: &str = "ledger-project";
 /// A row selects `workspace` tests by id in a target that `row` can map to the judge's package.
@@ -287,6 +289,7 @@ fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Optio
         Some(Value::Object(mutant)) => text(mutant, "expect").and_then(unexpected),
         _ => None,
     };
+    let unformed = formed(row).err();
     let reason = if named.ledger != ledger.path {
         format!("its judge names the ledger {}, not its own", named.ledger)
     } else if named.row != id {
@@ -295,6 +298,8 @@ fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Optio
         format!("its judge names the project file {project}, which is no file of the tree")
     } else if let Some(why) = unexpected {
         format!("the command row takes no rejection by its mutant.expect: it holds a mutant {why}")
+    } else if let Some(why) = unformed {
+        format!("the command row gives no verdict on the row: it {why}")
     } else {
         match named.selection {
             Selection::Record(linked) if held != Some(job) => format!(
@@ -774,6 +779,43 @@ fn property_gap<'a>(
     Ok(held.map(|reason| Gap::Refused(HELD, reason)))
 }
 
+/// `worded` returns a notice for each bare catalog record ID among a row's `assumptions` or in
+/// a property's `intent.ref`. Each notice states [`REF_FORM`].
+fn worded(
+    tree: &Registered,
+    ledger: &Ledger,
+    id: &str,
+    entry: &Object,
+) -> Result<Vec<String>, Fault> {
+    let (held, lead, form) = match ledger.kind {
+        Kind::Verification => (
+            texts(entry.get("assumptions")).unwrap_or_default(),
+            "its assumptions hold",
+            "which names no record to the rule: a row assumes a record as",
+        ),
+        Kind::Formal => (
+            reference(entry)
+                .and_then(Text::to_str)
+                .into_iter()
+                .collect(),
+            "its intent.ref is",
+            "which links no record: a property links its record as",
+        ),
+    };
+    let mut lines = Vec::new();
+    for word in held {
+        if valued(word) && tree.record(word)?.is_some() {
+            lines.push(format!(
+                "{TOOL}: {WORD}: {}: {} {id}: {lead} {}, the id of a record of {CATALOG} in one word, {form} `{REF_FORM}<record id>`",
+                ledger.path,
+                ledger.kind.word(),
+                shown(word)
+            ));
+        }
+    }
+    Ok(lines)
+}
+
 /// `head` adds the refusals and the notice of `ledger` at the head. A verification ledger is
 /// refused where the project file beside it gives no `frozen_paths` that a later comparison
 /// against this head could read, and where a project file that the judge of a row names, by
@@ -795,6 +837,8 @@ fn head<'a>(head: &mut Head<'a>, ledger: &'a Ledger, pointed: &mut Pointed) -> R
             }
             None => (),
         }
+        let noted = worded(head.registered, ledger, id, held)?;
+        pointed.notices.extend(noted);
     }
     let project = project_beside(ledger);
     let named = standing::named_projects(ledger);

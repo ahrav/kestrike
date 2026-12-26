@@ -1687,7 +1687,7 @@ fn a_credited_row_s_blocked_cases_behind_a_link_are_the_rule_s_own_crash() {
     let checked = case("twice", "a", r#""invariant": "Inv""#);
     let quint = listing(&listed, &format!("[{checked}]"));
     let row = format!(
-        r#"{{"rows": [{{"id": "r", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row r --job quint --record m"}}]}}"#
+        r#"{{"rows": [{{"id": "r", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row r --job quint --record m", "statement": {{"path": "s.md"}}, "mutant": {{"path": "t.rs", "old": "a", "new": "b", "expect": "c"}}}}]}}"#
     );
     let withheld = format!(
         r#"ledger-link: {LINE}: row r: its record m holds a blocked case, which the lane withholds from credit: "twice" of 1 such cases"#
@@ -1802,7 +1802,7 @@ fn the_frozen_paths_are_compared_with_a_base_alike_under_each_pathspec_mode() {
     const CATALOG: &str =
         r#"{"records": [{"id": "unit-one", "job": "workspace", "tests": [], "controls": []}]}"#;
     const FROZEN: &str = "verification/e/statements/one.md";
-    let row = br#"{"rows": [{"id": "r", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row r --job workspace --record unit-one"}]}"#;
+    let row = br#"{"rows": [{"id": "r", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row r --job workspace --record unit-one", "statement": {"path": "s.md"}, "mutant": {"path": "t.rs", "old": "a", "new": "b", "expect": "c"}}]}"#;
     let files: [(&str, &[u8]); 4] = [
         (LINE, row),
         (
@@ -1857,7 +1857,7 @@ fn the_frozen_comparison_starts_no_git_child_for_a_listed_file() {
     const CATALOG: &str =
         r#"{"records": [{"id": "unit-one", "job": "workspace", "tests": [], "controls": []}]}"#;
     const NAMES: [&str; 3] = ["one.md", "two words.md", "three.md"];
-    let row = br#"{"rows": [{"id": "r", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row r --job workspace --record unit-one"}]}"#;
+    let row = br#"{"rows": [{"id": "r", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row r --job workspace --record unit-one", "statement": {"path": "s.md"}, "mutant": {"path": "t.rs", "old": "a", "new": "b", "expect": "c"}}]}"#;
     let frozen = NAMES.map(|name| format!("verification/e/statements/{name}"));
     let mut files: Vec<(&str, &[u8])> = vec![
         (LINE, row),
@@ -1941,7 +1941,7 @@ fn a_ledger_whose_parse_finds_no_room_is_a_crash_and_never_a_side_with_no_ledger
     const NO_KIND: &str = "verification/e/no-kind.json";
     const CUT: &str = "verification/e/cut.json";
     let row = format!(
-        r#"{{"id": "r", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row r --job workspace --record unit-one"}}"#
+        r#"{{"id": "r", "status": "credited", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row r --job workspace --record unit-one", "statement": {{"path": "s.md"}}, "mutant": {{"path": "t.rs", "old": "a", "new": "b", "expect": "c"}}}}"#
     );
     let ledger = format!(r#"{{"rows": [{row}], "samples": {}}}"#, wide("0", "0"));
     let no_json = format!(r#"{{"rows": [{row}], "samples": {}}}"#, wide("NaN", "0"));
@@ -2028,7 +2028,7 @@ fn a_ledger_whose_parse_finds_no_room_is_a_crash_and_never_a_side_with_no_ledger
     assert_eq!(said(), Ok(Vec::new()));
     let (judged, refused) = refusals(|| limited(ROOM, said));
     assert_eq!((judged, refused), (Err(working), 1));
-    let rewritten = row.replace(r#""id": "r""#, r#""id": "r", "statement": "another""#);
+    let rewritten = row.replace(r#""path": "s.md""#, r#""path": "another.md""#);
     let heads = [
         (r#"{"rows": []}"#.to_owned(), "the head holds no such row"),
         (
@@ -2284,7 +2284,7 @@ fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s
     for status in ["open", "credited"] {
         let row = |(id, words, ..): &(&str, String, &str, String)| {
             format!(
-                r#"{{"id": "{id}", "status": "{status}", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row {id} {words}"}}"#
+                r#"{{"id": "{id}", "status": "{status}", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row {id} {words}", "statement": {{"path": "s.md"}}, "mutant": {{"path": "t.rs", "old": "a", "new": "b", "expect": "c"}}}}"#
             )
         };
         let ledger = rows.iter().map(row).collect::<Vec<_>>().join(", ");
@@ -2345,7 +2345,7 @@ fn a_judge_s_value_that_opens_with_a_slash_or_holds_one_behind_a_colon_is_refuse
         ];
         for (id, judge, members, reason) in places {
             rows.push(format!(
-                r#"{{"id": "{id}", "status": "open", "judge": "{judge}"{members}}}"#
+                r#"{{"id": "{id}", "status": "open", "judge": "{judge}", "statement": {{"path": "s.md"}}, "mutant": {{"path": "t.rs", "old": "a", "new": "b", "expect": "c"}}{members}}}"#
             ));
             if rooted.contains(&value) {
                 expected.push(format!("ledger-no-link: {LINE}: row {id}: {reason}"));
@@ -2413,7 +2413,7 @@ fn the_rule_reads_a_loom_row_s_link_and_holds_its_exact_tests_to_the_module_s_li
     );
     let row = |(id, words, _): &(&str, &str, Option<&str>)| {
         format!(
-            r#"{{"id": "{id}", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row {id} --job loom --module credit_model {words}"}}"#
+            r#"{{"id": "{id}", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row {id} --job loom --module credit_model {words}", "statement": {{"path": "s.md"}}, "mutant": {{"path": "t.rs", "old": "a", "new": "b", "expect": "c"}}}}"#
         )
     };
     let ledger = rows.iter().map(row).collect::<Vec<_>>().join(", ");
@@ -2476,7 +2476,7 @@ fn the_rule_reads_a_tlc_row_s_link_to_a_record_of_its_own_profile_and_no_exact_t
     );
     let row = |(id, words, _): &(&str, &str, Option<&str>)| {
         format!(
-            r#"{{"id": "{id}", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row {id} --job tlc {words}"}}"#
+            r#"{{"id": "{id}", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row {id} --job tlc {words}", "statement": {{"path": "s.md"}}, "mutant": {{"path": "t.rs", "old": "a", "new": "b", "expect": "c"}}}}"#
         )
     };
     let ledger = rows.iter().map(row).collect::<Vec<_>>().join(", ");
