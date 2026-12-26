@@ -288,7 +288,12 @@ Pull requests and pushes to `main` run, in dependency order:
    in `scripts/rust-lane.sh` (11264 MiB) or whose record holds no row, at
    that step and ahead of the next one, and the line of a figure above
    the bound names the remedy; on
-   another count it states the figure and goes on.
+   another count it states the figure and goes on. A build step whose
+   command fails, as it does where the kernel kills a compiler, prints the
+   verdict of its record in the lane's output, with the remedy above the
+   bound on two workers, ahead of the line of the step's failure; a step
+   that left no record prints that instead, and a check of the record that
+   gives no verdict inside 30 seconds prints that it gave none.
    [Runner capacity and isolation](#runner-capacity-and-isolation) states
    what the bound is for. The listing judge refuses a listing in which
    two of the library's target, `net_unit`, `failover_unit`, `storage_unit` and `cell_unit`, the crate's
@@ -663,7 +668,10 @@ selects the full suite.
 
 `bash scripts/rust-lane.sh rc11` runs two declared sets of litmus tests under
 the pinned herd7 and judges each with `bash scripts/tool.sh judge-rc11`. The
-lane fails where either judgment refuses.
+lane fails where either judgment refuses. It judges the set `rc11` last, so
+that set's `report.json` and `receipt.json`, which the lane's summary and
+`bash scripts/tool.sh verify-receipts credit` read, stand only once the
+judgment of every other set has passed.
 
 | Set | Declaration and litmus files | Model | Evidence |
 | --- | --- | --- | --- |
@@ -680,25 +688,64 @@ and under each other name; the
 recorded identity equals the declaration, each recorded command is the
 identified herd7 with exactly the declared options on the set's committed
 litmus file, each test has one completed result with the declared header,
-condition and outcome over one final state at least, and the base and variant
-rules of
-`crates/kestrike-tools/src/rc11/relation.rs` hold. A base is declared `Never`,
+condition and outcome over one final state at least, and over two for
+`Sometimes`, which herd7 prints where one final state satisfies the condition
+and another fails it, and the base and variant rules of
+`crates/kestrike-tools/src/rc11/relation.rs` hold. The condition line of each
+litmus file is its test's declared condition, in the words herd7 prints for
+it, with white space set aside; another line is a relation defect. A base is
+declared `Never`,
 each of its fences is dropped alone by a variant, and one variant at least is
 `Sometimes`. A fence is an `atomic_thread_fence` statement in a C test and a
-`DMB` instruction in an AArch64 test. To add a set, add its row to `SETS` and
-its name to `SET_NAMES` of `crates/kestrike-tools/src/rc11/mod.rs`, to the
-help of `crates/kestrike-tools/src/rc11/command.rs` and to `RC11_SETS` of
-`scripts/rust-lane.sh`; a case of `rc11_declaration` holds the script's list
-equal to `SETS`.
+`DMB` instruction in an AArch64 test.
+
+The identity step takes the closure as the model, `stdlib.cat` and each file
+that an `include "NAME"` at a line's start of one of them names. A closure
+file that holds the word `include` in another place ends the step with exit 2
+and one line that names the file and the word's line.
+
+To add a set:
+
+1. Add its declaration and its litmus files as
+   `verification/<name>/expected.json` and `verification/<name>/litmus/`. The
+   lane reads the litmus files at that path by the set's name.
+2. Add its row to `SETS` and its name to `SET_NAMES` of
+   `crates/kestrike-tools/src/rc11/mod.rs`, and its name to the two `--set`
+   lists in the help of `crates/kestrike-tools/src/rc11/command.rs` and to
+   the usage that `TOOL_USAGE` of
+   `crates/kestrike-tools/src/rc11/replay_tests.rs` expects. A set in a litmus
+   language other than C and AArch64 also needs its `Form` with that form's
+   syntax rules in `crates/kestrike-tools/src/rc11/reader.rs`.
+3. Add its name to `RC11_SETS` of `scripts/rust-lane.sh` behind the first
+   name. The first set's evidence is the lane's evidence directory, and each
+   later set's is the directory of its name below it. The lane judges the
+   first set last. A case of
+   `crates/kestrike-tools/tests/rc11_declaration/mod.rs` holds the script's
+   list equal to `SETS` and each row's paths to the set's name; add the name
+   to that case's list and the outcomes of the set's tests to a case of that
+   file.
+4. Add its model to `herd_library` and its row to the set rows of
+   `crates/kestrike-tools/tests/rust_lane_checkers/rc11.rs`.
+5. Add its row to the table above, and state below what a pass of the set
+   shows and leaves out.
 
 The lane unlinks its own `exit.txt` with its judged records ahead of its stop
-handler. Ahead of each set's runs the lane unlinks that set's `herd-*`
+handler, and with them the evidence's own `summary.md` where
+`GITHUB_STEP_SUMMARY` is unset or holds that path as the lane spells it. The
+lane owns that
+summary: a refusal unlinks the name and writes its red line into a new file,
+and writes no line where that unlink fails. A set's evidence directory that
+is a symbolic link ends the lane behind that unlink, ahead of the stop
+handler and of every run, with exit 2 and one line on standard error that
+names the set and the path; the lane unlinks no name behind the link.
+Ahead of each set's runs the lane unlinks that set's `herd-*`
 records, its `exit.txt`, the identity step's log and a link at its graph
 directory, and ahead of each test's run that test's graph file, so a
 record of an earlier run, a link or a FIFO left at one of those names is gone
 before the lane opens the name. A set's evidence directory that the lane
-cannot list ends the lane ahead of that set's runs, with one sentence in
-`failure.txt`. A name made while the run goes is opened as
+cannot list, and an unlink of a set's records or of the link at its graph
+directory that fails, each end the lane ahead of that set's runs, with one
+sentence in `failure.txt`. A name made while the run goes is opened as
 it stands.
 
 Each judgment writes `report.json` and `receipt.json` into its set's evidence
@@ -758,13 +805,15 @@ wall time in three runs under herd7 7.58, of the lane's limit of 1 minute a
 test, and each other test of the set under 1 second. Both hold the body as
 one
 word: with two words the first ran 27.70, 27.72 and 27.74 seconds there, close to
-half the limit. Where a test of the set `aarch64` meets the limit and the
-judgment of the set `rc11` passes, the lane records exit 124 for the test,
-the judge reads the run as incomplete and exits 3, and the lane fails with
+half the limit. Where a test of the set `aarch64` meets the limit, the lane
+records exit 124 for the test,
+the judge reads the run as incomplete and exits 3, and the lane fails ahead
+of the judgment of the set `rc11` with
 `the aarch64 judgment refused: <test> was interrupted (exit 124)` in
 `failure.txt` and in its summary; `aarch64/report.json` holds the verdict
-`incomplete` and `aarch64/receipt.json` the completion `timeout`, and the
-lane's `exit.txt` and `aarch64/exit.txt` hold 3. The judge names its first
+`incomplete` and `aarch64/receipt.json` the completion `timeout`, the
+lane's `exit.txt` and `aarch64/exit.txt` hold 3, and the set `rc11` has no
+report and no receipt. The judge names its first
 refusal alone; a later test that met the limit holds 124 in its
 `herd-<test>.exit` record. That is a run to repeat on a
 faster host or with a longer limit, and no finding against the tests. No x64
@@ -1838,13 +1887,15 @@ when the step's test selection or the nightly pin changes.
   0.33.0 and Apalache 0.62.1 with the 32-vCPU host's aarch64 builds of
   Node.js v24.22.3 and Temurin 21.0.12.1, `watermark-safety` 57 seconds
   there for 3,659,341 distinct states, where the entries behind this one
-  name the 16-vCPU host again as that host, and the 17 watermark cases of
+  name the 16-vCPU host again as that host, and 17 of the 18 watermark cases of
   `added_cases.json`, which that run does not hold and which took 97
-  case-seconds, 5 to 9 each, in one run of the family's 150 cases at eight
+  case-seconds, 5 to 9 each, in one run of 150 of the family's cases at eight
   workers one case at a time on such a 32-vCPU host under those builds,
   beside other work on the host, a run whose 1,075 case-seconds are the 97
   and the 978 that the 133 recorded cases took in it, each a sum of
-  case-seconds on a development host and no shard's elapsed time,
+  case-seconds on a development host and no shard's elapsed time, and the
+  eighteenth, which took 5 case-seconds in one run of eight of the family's
+  cases on such a host under those builds,
   the 225 standbys
   cases with the planned transfer, model-attachment-authority-ended's storm instance and its review
   fixes, each case's instance pruned to what the case reaches, which took
@@ -3457,7 +3508,19 @@ that is `DIR` itself included, in either of two forms: as its path is written
 and made absolute by its text, which a link inside `DIR` that leads out of it
 has, or once the path is resolved with its links. Of these a `--package`
 path passes where it is written as `DIR/package.json`, or is written outside
-`DIR` and leads to that file. The judge admits no file
+`DIR` and leads to that file. It also refuses one of those paths that, as
+written, leads through an entry below `DIR`, whatever that entry is and
+whether the path then leaves `DIR` by `..` or returns to its `package.json`:
+each prefix of the path that ends ahead of a slash is made absolute by its
+text and compared with `DIR` in both forms, a relative path takes the working
+directory as its first prefix, so `../../operator.json` given from a
+directory below `DIR` is refused, and a path through `DIR` itself,
+as `DIR/../operator.json`, passes. The rule exists for a link or another
+entry that the judge refuses there, which the operator removes; a path
+through `records/` or `injection/` is refused as well and is named again
+without them. Ahead of that comparison it refuses one of those paths longer
+than 4095 bytes, the longest the system opens, which bounds the comparison's
+work. The judge admits no file
 outside its layout there. It
 aborts on the judge's pre-stop reach conditions (`roles_reach`) and on an
 alarm that is not
@@ -3504,13 +3567,17 @@ the end of `detail` because the layout fixes the mark's four keys. After an
 abort, `restore` needs the operator's reviewed record of those steps, the text
 with that digest whatever the catalog holds when `restore` runs,
 kept outside `DIR` since the judge admits no file outside its layout,
-in both of the forms the run's inputs are compared in,
+in both of the forms the run's inputs are compared in, named by a path
+that leads through no entry below `DIR`, and of at most 4095 bytes,
 and keeps its digest in `restoration.json`. A `restore` of an abort with no
 `--reviewed` ends its refusal with the form of that record,
 `{"abort_sha256": ..., "steps": ..., "reviewer": "<the reviewer's name>", "time": <the POSIX second the steps were done, from the abort's time T to the start of the restore that reads this record>}`,
 with the digest of the `abort.json` it read, the catalog's steps as a JSON
 string and T written out, and the reviewer and the time left for the
-operator to fill in; the form is no JSON until its time is a number. Where
+operator to fill in; the form is no JSON until its time is a number, and
+`restore` refuses a record whose reviewer is still the text
+`<the reviewer's name>`, the one open place of the form that a JSON record
+can hold. Where
 the catalog's steps are no longer those whose digest ends the mark's
 `detail`, the form leaves `steps` open as well and says to copy them whole,
 line breaks included, from the text the aborted run printed behind
@@ -3519,7 +3586,13 @@ line breaks included, from the text the aborted run printed behind
 is given, the refusal ends with that reason and no form. A `restore` of a
 run that left neither `stopped.json` nor `abort.json`, as a killed run does,
 refuses and ends its line with GD-2's restoration steps as the catalog holds
-them at that restore. `restore` serves runs of this
+them at that restore. Each command refuses a catalog whose GD-2 restoration
+steps hold a control character other than a line break (U+0000 to U+001F but
+U+000A, and U+007F to U+009F), which a terminal
+does not print as written: the abort path and `restore` print the steps for
+the operator to follow and to copy. The operator takes the character out of
+the catalog and runs the command again, and a review of the steps the
+aborted run printed is admitted as before. `restore` serves runs of this
 controller: it refuses an abort mark whose `detail` ends otherwise, which
 includes one another writer made, such as the simulation export's.
 `restore` writes the mark once a status read shows the target running with
@@ -3550,17 +3623,35 @@ unless the abort mark's `detail` opens with `no stop request was sent` and
 `; `. The abort path opens the `detail` with one of three texts, and
 `restore` reads a request that was sent and answered, one that may have left
 and a `detail` that opens with none of the three alike: as a request that can
-still take effect. Within the clock error a launch dated up to
-`SKEW_SECONDS` after the time `stop.json` holds can lie before the request,
-so there only a launch dated more than `SKEW_SECONDS` after that time dates
-a return, and at its bound `restore` ends the line
+still take effect. `stop.json` holds the time of the check ahead of the
+request, which leaves up to half of `effect_timeout_seconds` later, so a
+launch dated after that time can lie before the request. The abort path
+dates the abort mark after the stop call returned, at the later of its wall
+reading and the time `stop.json` holds plus the monotonic seconds since that
+time's check, so a wall clock set back behind the stop call dates the mark
+no earlier than the call's start on the clock of `stop.json`'s time. That
+time so lies
+behind the request, and within the clock error a launch dated up to
+`SKEW_SECONDS` after it can lie before it,
+so there only a launch dated more than `SKEW_SECONDS` after the abort's time
+dates a return, and at its bound `restore` ends the line
 of exit 1, behind what its last read showed, by saying that the stop's
 outcome is open until a read shows a launch more than `SKEW_SECONDS` after
-the request, and what
-the operator does: where the instance was started that long after the
-request, run `restore` again; otherwise see the instance stop and start it,
+the abort, and what
+the operator does: where AWS dates the instance's last launch
+(`LaunchTime`) that long after the abort, run `restore` again; otherwise see
+the instance stop and start it,
 or stop and start it
-by hand, then run `restore` again. A read that shows the instance running,
+by hand, starting it more than `2 * SKEW_SECONDS + 1` seconds after the
+abort on this host's clock, then run `restore` again. A stop call that ends with an error, a
+refusal by the service for a missing permission among them, reads as a
+request that may have left: the controller keeps a failed call's exit code
+and the end of its standard error, reads no error code of the service from
+them, and so takes no failed stop call as proof that the request had no
+effect. The run goes on to its polls, which can still show a stop. An
+operator who reads in an abort mark's `detail` that the service
+refused the request still stops and starts the instance by hand before
+`restore` records a return, as after a lost reply. A read that shows the instance running,
 and a wait, show nothing about a request that left, so `restore` records a
 restoration only where the record shows a start behind the last stop request
 that left, or where none left. A start behind the request shows that the
@@ -3615,7 +3706,11 @@ that stands, so an operator who started the target before the seal runs
 before any call, refuses a package other than the approval's and any evidence
 the judge's loader refuses of the directory as it stands (a seal that leaves
 out a collected file, `coverage.json` or a standing mark, a sealed file that
-is missing or holds other bytes, a file outside the layout), and writes
+is missing or holds other bytes, a file outside the layout), takes
+`stopped.json` and `abort.json`, and whether each stands, from the bytes that
+read held to the seal, refuses where that read holds other bytes for
+`stop.json` than the file it read before its lock, or holds no `stop.json`,
+and writes
 the restoration with its true time; one dated less than `clock_error_seconds`
 after the run window's end exits 1, since the seal must name it (the judge's
 `must_be_sealed`), and
@@ -5687,7 +5782,13 @@ A change to that helper alone does not select the TLC hook row. The workspace te
 runs those cases when its workflow is enabled.
 TLC recordings that remain in the tree
 are historical inputs. To regenerate a historical recording, find the runner blob and command in
-its `recorded` header and run that command from the revision that holds the named inputs. At the
+its `recorded` header and run that command from the revision that holds the named inputs.
+`crates/kestrike-tools/src/tla_check/loss_fence_recorded.json` is no historical input: its cases hold
+it to the present files. After a change to one of the four files that its `recorded.inputs` names,
+write that file's `git hash-object` there. After a change to a case or a table of `loss_fence.rs`,
+write its new line as `each_case_is_its_recorded_line_in_order` or
+`each_table_holds_its_recorded_value` prints it on the declared side, with the escapes of the printed
+string undone. At the
 current revision, the Rust tests replay the retained rows and use made inputs for the live runner.
 A case of
 `crates/kestrike-tools/tests/pre_push_checks/functions.rs` checks that

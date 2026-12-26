@@ -79,6 +79,7 @@ pub(crate) fn bounds(hosts: u8) -> Bounds {
         rounds(400),
         rounds(40),
         0,
+        u64::MAX,
     );
     bounds.expect("the wave's gate bounds")
 }
@@ -1864,9 +1865,11 @@ pub(crate) fn fault_witnesses(
     let mut witnesses = vec![(met, FAULT_MET)];
     match fault {
         HandoffFault::Refused => {
-            // The tenure's ledger bound the one request `Stale`, and the reports show no exit status.
-            let stale = log.bound == [crate::failover::planned::Binding::Stale];
-            witnesses.push((stale && statuses().next().is_none(), REQUEST_REFUSED));
+            // The refusal witness requires the request and its resent copy, a `Stale` binding in the tenure's ledger
+            // for each.
+            let stale = crate::failover::planned::Binding::Stale;
+            let refused = log.bound.len() > 1 && log.bound.iter().all(|bound| *bound == stale);
+            witnesses.push((refused && statuses().next().is_none(), REQUEST_REFUSED));
         }
         HandoffFault::Deadline
         | HandoffFault::Unpublished

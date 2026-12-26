@@ -64,7 +64,7 @@ use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::storage::store::sim::MemLog;
 use crate::storage::store::{Client, Key, Store, WatermarkLog};
 
-use super::actuate::Cell as Actuated;
+use super::actuate::{Cell as Actuated, Stalled};
 use super::directory::{host_key, instance};
 use super::observe::{Fixture, S, START, ZONE, entry, error, in_use, volume};
 use super::replace::{receipt, warning};
@@ -129,7 +129,7 @@ fn deadline() -> NonZeroU32 {
 }
 
 fn gate_bounds() -> Bounds {
-    Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap()
+    Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap()
 }
 
 impl Zone {
@@ -396,6 +396,31 @@ fn an_admitted_transfer_sends_one_request_to_the_owner_bound_to_its_record_and_n
         )
         .is_err()
     );
+}
+
+#[test]
+fn a_deploy_phase_whose_clock_reads_a_tick_past_its_survey_delivers_nothing_and_keeps_its_action() {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    let command = zone.handoff(7);
+    zone.fixture.zone.command(command).unwrap();
+    let gate = StandbyGate::qualified();
+    for _ in 0..4 {
+        zone.publish();
+        let survey = zone.survey();
+        one_gate_answer(&zone.fixture.zone, &survey, zone.now_us);
+        let clock = Stalled::new(zone.now_us, Some(zone.now_us + 10 * S));
+        let world = &mut zone.fixture.world;
+        (zone.fixture.zone)
+            .actuate(&gate, &survey, clock, world)
+            .unwrap();
+        zone.now_us += 10 * S;
+    }
+    assert!(zone.fixture.world.requests.is_empty());
+    assert_eq!(zone.unreleased(), 1);
+    zone.step();
+    assert_eq!(zone.requests().len(), 1);
 }
 
 fn unknown_delivery_failures() -> (Vec<&'static str>, Vec<Sequence>) {
@@ -1107,13 +1132,83 @@ fn a_reopened_phase_keeps_the_queued_commands_and_a_resend_past_the_progress_bou
         "{answered:?}"
     );
     let gate = StandbyGate::qualified();
-    let short = Bounds::new(1, 1, S, 15 * S, 300 * S, 30 * S, 0).unwrap();
+    let short = Bounds::new(1, 1, S, 15 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let refused = (zone.fixture.zone).open_served(&gate, short, deadline(), 300);
     assert_eq!(
         refused,
         Err(crate::failover::zone_loop::deploy::OpenRefusal::RetryWindow)
     );
     assert_eq!(zone.unreleased(), 1);
+}
+
+#[test]
+fn an_open_whose_longest_life_is_at_most_one_tick_is_refused_and_leaves_the_phase_closed() {
+    use crate::failover::zone_loop::deploy::OpenRefusal;
+    let mut zone = Zone::new();
+    let gate = StandbyGate::qualified();
+    let with_life =
+        |life_us: u64| Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, life_us).unwrap();
+    let refused = (zone.fixture.zone).open_served(&gate, with_life(10 * S), deadline(), 100);
+    assert_eq!(
+        (refused, zone.fixture.zone.rebuilt()),
+        (Err(OpenRefusal::Life), None),
+        "a longest life of one tick: an authorization taken on one tick has ended by the next"
+    );
+    let opened = (zone.fixture.zone).open_served(&gate, with_life(10 * S + 1), deadline(), 100);
+    assert_eq!((opened, zone.fixture.zone.rebuilt()), (Ok(()), Some(false)));
+}
+
+#[test]
+fn a_start_under_a_finite_authorization_sends_its_restart_inside_the_longest_life() {
+    fn until(zone: &Zone, until_us: u64) -> Command {
+        match zone.start() {
+            Command::Start {
+                release,
+                authorization,
+            } => Command::Start {
+                release,
+                authorization: crate::failover::rollout::Authorization {
+                    until_us,
+                    ..authorization
+                },
+            },
+            other => other,
+        }
+    }
+    let life_us = 60 * S;
+    let mut zone = Zone::new();
+    for number in 1..=zone.fixture.hosts {
+        zone.fixture.digests.insert(number, OLD);
+    }
+    let gate = StandbyGate::qualified();
+    let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, life_us).unwrap();
+    let opened = (zone.fixture.zone).open_served(&gate, bounds, deadline(), 100);
+    assert_eq!(opened, Ok(()));
+    zone.rebuild(Vec::new());
+    zone.step();
+    let beyond = until(&zone, zone.now_us + life_us + 1);
+    zone.fixture.zone.command(beyond).unwrap();
+    zone.step();
+    let refused = zone.fixture.zone.deployed().unwrap().clone();
+    assert_eq!(
+        refused.decisions,
+        [Decision::Refused(Reason::Authorization)],
+        "one microsecond beyond the longest life above the deciding tick's clock"
+    );
+    let inside = until(&zone, zone.now_us + life_us);
+    zone.fixture.zone.command(inside).unwrap();
+    zone.step();
+    let started = zone.fixture.zone.deployed().unwrap().clone();
+    assert_eq!(started.decisions, [Decision::Accepted]);
+    for _ in 0..2 {
+        zone.step();
+    }
+    let kinds: Vec<Kind> = zone.requests().iter().map(|request| request.kind).collect();
+    assert_eq!(
+        kinds,
+        [Kind::Restart],
+        "the restart's first copy reaches the sink while the authorization is current"
+    );
 }
 
 /// A later directory omits the zone's one shard, whose stored record still names its owner. The loop's view holds
@@ -1255,7 +1350,7 @@ fn a_reopened_phase_decides_a_queued_handoff_behind_the_controller_s_standing_mo
 fn a_handoff_beside_a_restored_move_is_refused_store_on_the_loop_s_view() {
     let mut zone = Zone::new();
     let gate = StandbyGate::qualified();
-    let two_hosts = Bounds::new(2, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let two_hosts = Bounds::new(2, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let opened = (zone.fixture.zone).open_served(&gate, two_hosts, deadline(), 100);
     assert_eq!(opened, Ok(()));
     let moved = host(BYSTANDER);
@@ -1293,7 +1388,7 @@ fn a_handoff_beside_a_restored_move_is_refused_store_on_the_loop_s_view() {
 fn a_restored_transfer_beside_a_restored_move_is_sent_only_after_the_move_ends() {
     let mut zone = Zone::new();
     let gate = StandbyGate::qualified();
-    let two_hosts = Bounds::new(2, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let two_hosts = Bounds::new(2, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let opened = (zone.fixture.zone).open_served(&gate, two_hosts, deadline(), 100);
     assert_eq!(opened, Ok(()));
     zone.rebuild(Vec::new());
@@ -2538,7 +2633,7 @@ fn a_served_loop_gives_no_host_a_role_until_its_controller_s_open_phase_has_rebu
 #[test]
 fn a_loop_no_controller_serves_refuses_the_open_and_gives_no_host_a_role_from_the_refusal() {
     use crate::failover::zone_loop::actuate::Discard;
-    let short = Bounds::new(1, 1, 10 * S, 30 * S, 300 * S, 30 * S, 0).unwrap();
+    let short = Bounds::new(1, 1, 10 * S, 30 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     for bounds in [gate_bounds(), short] {
         let mut cell = Actuated::new(6, 1);
         let start_us = cell.now_us;
@@ -2666,7 +2761,7 @@ fn actuate_refuses_a_survey_taken_before_a_reopen_of_the_deploy_phase() {
     let standing = cell.survey();
     let stale = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
     assert_eq!(stale, Err(OpenRefusal::Stale));
-    let short = Bounds::new(1, 1, 10 * S, 30 * S, 300 * S, 30 * S, 0).unwrap();
+    let short = Bounds::new(1, 1, 10 * S, 30 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let unfit = cell.zone.open_deploy(&gate, short, deadline(), 200);
     assert_eq!(unfit, Err(OpenRefusal::RetryWindow));
     let twice = vec![
@@ -2754,7 +2849,7 @@ fn actuate_refuses_a_survey_taken_before_a_successful_rebuild_of_the_gate() {
         )
     );
     cell.lose(target.get());
-    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let reopened = cell.zone.open_deploy(&gate, bounds, deadline(), 200);
     assert_eq!(reopened, Ok(()));
     let short = cell
@@ -3381,7 +3476,7 @@ fn shared_candidate() -> Actuated {
         (Some(host(1)), Some(host(5)))
     );
     let gate = StandbyGate::qualified();
-    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let opened = cell.zone.open_served(&gate, bounds, deadline(), 100);
     assert_eq!(opened, Ok(()));
     assert_eq!(
@@ -3622,7 +3717,7 @@ fn a_survey_reads_an_owner_in_flight_by_its_unreleased_action_and_by_its_wave_sl
         cell.fixture.digests.insert(number, OLD);
     }
     let gate = StandbyGate::qualified();
-    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let opened = cell.zone.open_served(&gate, bounds, deadline(), 100);
     assert_eq!(opened, Ok(()));
     assert_eq!(
@@ -4578,7 +4673,7 @@ fn an_open_is_refused_unless_a_resend_of_a_copy_sent_one_tick_after_its_admissio
     let mut zone = Zone::new();
     let gate = StandbyGate::qualified();
     let progress =
-        |progress_us| Bounds::new(1, 1, 10 * S, progress_us, 300 * S, 30 * S, 0).unwrap();
+        |progress_us| Bounds::new(1, 1, 10 * S, progress_us, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     // An admission at T sends its first copy at T + 10 s, and the resend interval of this loop is 20 s.
     let refused = (zone.fixture.zone).open_served(&gate, progress(30 * S), deadline(), 100);
     assert_eq!(
@@ -4692,7 +4787,7 @@ impl Zone {
 fn admitted_under_a_short_bound() -> Zone {
     let mut zone = Zone::new();
     let gate = StandbyGate::qualified();
-    let bounds = Bounds::new(1, 1, 10 * S, 60 * S, 300 * S, 30 * S, 0).unwrap();
+    let bounds = Bounds::new(1, 1, 10 * S, 60 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let opened = (zone.fixture.zone).open_served(&gate, bounds, deadline(), 100);
     assert_eq!(opened, Ok(()));
     zone.rebuild(Vec::new());
@@ -4909,7 +5004,7 @@ fn lost_under_a_wave() -> Actuated {
         turn_over(&mut cell, None);
     }
     let gate = StandbyGate::qualified();
-    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let opened = cell.zone.open_served(&gate, bounds, deadline(), 100);
     assert_eq!(opened, Ok(()));
     assert_eq!(
@@ -4949,7 +5044,7 @@ fn lost_under_a_transfer() -> Actuated {
         turn_over(&mut cell, None);
     }
     let gate = StandbyGate::qualified();
-    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0, u64::MAX).unwrap();
     let opened = cell.zone.open_served(&gate, bounds, deadline(), 100);
     assert_eq!(opened, Ok(()));
     assert_eq!(
@@ -6595,6 +6690,7 @@ fn a_reopen_under_bounds_that_a_halted_gate_s_state_does_not_fit_is_refused_and_
             300 * S,
             30 * S,
             spacing_us,
+            u64::MAX,
         )
         .unwrap()
     };
@@ -6749,7 +6845,7 @@ fn a_resume_that_the_gate_has_read_ends_the_resend_of_its_operation_on_that_gate
         (outcome.state, outcome.reason)
     };
     let resumed = (State::Held, Some(Reason::Resumed));
-    let patient = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 400 * S, 0).unwrap();
+    let patient = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 400 * S, 0, u64::MAX).unwrap();
     let gate = StandbyGate::qualified();
     let mut zone = Zone::new();
     let opened = (zone.fixture.zone).open_served(&gate, patient, deadline(), 100);
