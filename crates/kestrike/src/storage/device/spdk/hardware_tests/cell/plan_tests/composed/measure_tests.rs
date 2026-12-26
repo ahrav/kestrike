@@ -1,0 +1,776 @@
+use std::collections::HashMap;
+
+use super::cell::binding::{self, BOOT, OwnerLock, RecordStep, Scripted};
+use super::cell::binding_tests::{Bound, RESTORED, SERIAL};
+use super::cell::commands_tests::listed;
+use super::cell::inputs::Inputs;
+use super::cell::inputs_tests::{admitted, given};
+use super::cell::measure::{
+    Admitted, Claim, Device, admit_by, claimed, clock_us, finished, published_pinned,
+    sealing_inputs, unwound,
+};
+use super::cell::measure_steps_tests::identity_of;
+use super::cell::measure_tests::{
+    clock, inputs, invocations, on_low_cpus, provenance, sh, shell_word, stand_in,
+};
+use super::cell::owner_tests::{Scratch, scripted};
+use super::cell::record::{Binding, Unjudged, cell_ended, identity};
+use super::cell::state;
+use super::cell::tools::sha256_of;
+use super::file::COMPOSED;
+use super::input::Composed;
+use super::input_tests::{TAPE, WORKLOAD};
+use super::measure::{
+    USAGE, begun_composed, captured_in, checked, judged, of_run, published, retired, taped,
+};
+use super::tape::Taped;
+
+const PLAIN: &str = include_str!("../../fixtures/workload.json");
+const MEASURED: &str =
+    r#"MEASURE {"target": "made-composed.steady-p99", "value": 2, "low": 1, "high": 3}"#;
+
+fn composed_inputs(scratch: &Scratch) -> HashMap<String, String> {
+    let workload = scratch.path().join("composed.json");
+    std::fs::write(&workload, WORKLOAD).unwrap();
+    let changes = [("WORKLOAD", workload.to_str().unwrap()), ("SEED", "34")];
+    given(&admitted(scratch), &changes)
+}
+
+fn refusal(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> String {
+    let changed = given(whole, changes);
+    let read = on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)));
+    match read {
+        Ok(_) => panic!("the input check takes {changes:?}"),
+        Err(refused) => refused,
+    }
+}
+
+#[test]
+fn the_input_check_takes_a_composed_file_and_refuses_a_plain_file_a_step_gate_and_an_input_at_the_composed_file_s_name()
+ {
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
+        .unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(read.composed.sha256, sha256_of(WORKLOAD.as_bytes()));
+    assert_eq!(read.composed.member.retired_units, 150);
+    assert_eq!((read.plan.shape.bytes, read.plan.population), (1 << 30, 8));
+    assert_eq!(read.inputs.seed, 34);
+
+    let plain = scratch.path().join("plain.json");
+    std::fs::write(&plain, PLAIN).unwrap();
+    assert_eq!(
+        refusal(&whole, &[("WORKLOAD", plain.to_str().unwrap())]),
+        "KESTRIKE_CELL_WORKLOAD: composition: the key is missing"
+    );
+    assert_eq!(
+        refusal(&whole, &[("STEP", "3,4")]),
+        "KESTRIKE_CELL_STEP: the composed measure takes no step gate"
+    );
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let vacant = state.join("vacant");
+    let unread = given(&whole, &[("WC_MANIFEST", vacant.to_str().unwrap())]);
+    let taken = on_low_cpus(|| checked(&|name| unread.get(name).cloned().map(Into::into)));
+    assert!(
+        taken.is_ok(),
+        "the control: the input check reads no manifest, so a vacant name passes it"
+    );
+    for name in [COMPOSED.to_owned(), format!("{COMPOSED}.tmp")] {
+        let kept = state.join(name);
+        assert_eq!(
+            refusal(&whole, &[("WC_MANIFEST", kept.to_str().unwrap())]),
+            "KESTRIKE_CELL_WC_MANIFEST",
+            "a reserved name that holds no entry yet"
+        );
+        std::fs::write(&kept, WORKLOAD).unwrap();
+        let kept = kept.to_str().unwrap();
+        assert_eq!(refusal(&whole, &[("TOP", kept)]), "KESTRIKE_CELL_TOP");
+        assert_eq!(
+            refusal(&whole, &[("WORKLOAD", kept)]),
+            "KESTRIKE_CELL_WORKLOAD"
+        );
+    }
+    assert_eq!(refusal(&whole, &[("SEED", "6")]), "KESTRIKE_CELL_SEED");
+    assert_eq!(
+        refusal(&whole, &[("BYTES", "2147483648")]),
+        "KESTRIKE_CELL_BYTES"
+    );
+}
+
+#[test]
+fn the_input_check_refuses_an_input_that_crosses_a_link_at_the_composed_file_s_name() {
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let [state, outside, plain, alias] =
+        ["state", "outside", "plain", "alias"].map(|name| scratch.path().join(name));
+    std::fs::create_dir(&state).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("composed.json"), WORKLOAD).unwrap();
+    let check = |through: &std::path::Path| {
+        let workload = through.join("composed.json");
+        let changed = given(&whole, &[("WORKLOAD", workload.to_str().unwrap())]);
+        on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)).map(drop))
+    };
+    std::os::unix::fs::symlink(&outside, &plain).unwrap();
+    assert_eq!(check(&plain), Ok(()), "the control: an unreserved link");
+    for name in [COMPOSED.to_owned(), format!("{COMPOSED}.tmp")] {
+        let link = state.join(&name);
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        std::os::unix::fs::symlink(format!("state/{name}"), &alias).unwrap();
+        let refused = Err("KESTRIKE_CELL_WORKLOAD".to_owned());
+        assert_eq!(check(&link), refused, "through the link at {name}");
+        assert_eq!(check(&alias), refused, "through a link to {name}");
+        std::fs::remove_file(&link).unwrap();
+        std::fs::remove_file(&alias).unwrap();
+    }
+}
+
+#[test]
+fn the_input_check_of_the_command_holds_the_file_s_population() {
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let check = |from: &str, to: &str| {
+        assert_eq!(WORKLOAD.matches(from).count(), 1, "{from}");
+        let workload = scratch.path().join("other.json");
+        std::fs::write(&workload, WORKLOAD.replace(from, to)).unwrap();
+        let changed = given(&whole, &[("WORKLOAD", workload.to_str().unwrap())]);
+        on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)).map(drop))
+    };
+    let population = "\"population_objects\": 8";
+    assert_eq!(check(population, "\"population_objects\": 7008"), Ok(()));
+    let refused = check(population, "\"population_objects\": 20000").unwrap_err();
+    assert!(
+        refused.starts_with(
+            "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: its 20000 objects charge "
+        ),
+        "{refused}"
+    );
+}
+
+/// `checked` treats a dangling link at `cell-record.tmp` as occupied because publication needs that staging name.
+#[test]
+fn the_input_check_refuses_an_entry_at_the_samples_or_the_record_s_staging_name_and_leaves_it() {
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let check =
+        || on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)).map(drop));
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let earlier = ["cell-composed", "cell-record", "cell-samples"];
+    for name in earlier {
+        std::fs::write(state.join(name), "an earlier run's\n").unwrap();
+    }
+    assert_eq!(
+        check(),
+        Ok(()),
+        "the control: no staging name holds an entry"
+    );
+
+    let (record, samples) = (
+        state.join("cell-record.tmp"),
+        state.join("cell-samples.tmp"),
+    );
+    std::os::unix::fs::symlink(scratch.path().join("absent"), &record).unwrap();
+    let refused = "KESTRIKE_CELL_STATE: cell-record.tmp: the staging name is occupied or unread";
+    assert_eq!(check(), Err(refused.to_owned()));
+    let link = identity_of(&record);
+    std::fs::write(&samples, "another writer's staging\n").unwrap();
+    let staged = identity_of(&samples);
+    let refused = "KESTRIKE_CELL_STATE: cell-samples.tmp: the staging name is occupied or unread";
+    assert_eq!(check(), Err(refused.to_owned()));
+
+    assert_eq!(
+        (identity_of(&record), identity_of(&samples)),
+        (link, staged)
+    );
+    let kept = std::fs::read_to_string(&samples).unwrap();
+    assert_eq!(kept, "another writer's staging\n");
+    for name in [record, samples] {
+        std::fs::remove_file(name).unwrap();
+    }
+    assert_eq!(
+        check(),
+        Ok(()),
+        "the control: both staging names are vacant again"
+    );
+    for owned in ["cell-owner-scope.tmp", "cell-owner.tmp"] {
+        let staging = state.join(owned);
+        std::fs::write(&staging, "another writer's staging\n").unwrap();
+        let staged = identity_of(&staging);
+        let refused =
+            format!("KESTRIKE_CELL_STATE: {owned}: the staging name is occupied or unread");
+        assert_eq!(check(), Err(refused));
+        assert_eq!(identity_of(&staging), staged);
+        std::fs::remove_file(&staging).unwrap();
+    }
+    for name in earlier {
+        let kept = std::fs::read_to_string(state.join(name)).unwrap();
+        assert_eq!(kept, "an earlier run's\n", "{name}");
+    }
+    assert_eq!(listed(&state), earlier);
+}
+
+#[test]
+fn the_composed_file_is_published_under_its_name_with_a_sealed_copy_and_an_earlier_one_is_removed()
+{
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    assert_eq!(retired(dir), Ok(()));
+    let text = "{\"form\":1}\n";
+    let copy = published(dir, text).unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join(COMPOSED)).unwrap(), text);
+    assert_eq!(copy.sha256(), sha256_of(text.as_bytes()));
+    assert_eq!(std::fs::read_to_string(copy.path()).unwrap(), text);
+    assert_eq!(retired(dir), Ok(()));
+    assert!(!dir.join(COMPOSED).exists());
+    std::fs::create_dir(dir.join(COMPOSED)).unwrap();
+    assert_eq!(retired(dir), Err(format!("{COMPOSED}: no regular file")));
+    let refused = published(dir, text).map(drop).unwrap_err();
+    assert!(
+        refused.starts_with("cell-composed was not published: "),
+        "{refused}"
+    );
+    assert!(dir.join(COMPOSED).is_dir());
+}
+
+/// When only another writer's regular file occupies `COMPOSED.tmp`, `published` creates `COMPOSED` and preserves the staging file's inode and contents.
+#[test]
+fn a_publication_leaves_an_entry_at_the_composed_name_s_staging_name() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let text = "{\"form\":1}\n";
+    let staged = dir.join(format!("{COMPOSED}.tmp"));
+    std::fs::write(&staged, "another writer's staging\n").unwrap();
+    let staging = identity_of(&staged);
+    let copy = published(dir, text).map(|copy| copy.sha256().to_owned());
+    let kept = std::fs::read_to_string(&staged).ok();
+    assert_eq!(kept.as_deref(), Some("another writer's staging\n"));
+    assert_eq!(identity_of(&staged), staging, "by its inode");
+    assert_eq!(copy, Ok(sha256_of(text.as_bytes())));
+    assert_eq!(std::fs::read_to_string(dir.join(COMPOSED)).unwrap(), text);
+    assert_eq!(listed(dir), ["cell-composed", "cell-composed.tmp"]);
+}
+
+/// If the directory sync after installation fails, `published` returns an error and removes `COMPOSED` if the name still identifies the installed file. If another writer replaces `COMPOSED` before the sync, `published` preserves the replacement's inode and contents.
+#[test]
+fn a_failed_publication_removes_its_own_file_and_leaves_one_that_took_the_composed_name() {
+    let text = "{\"form\":1}\n";
+    let unsynced = || vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let failed = (RecordStep::DirectorySync, Some(Scripted::Errno(libc::EIO)));
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let publish = || published(dir, text).map(drop);
+    let (refused, reached) = scripted(unsynced(), Box::new(|_| {}), publish);
+    assert!(reached.contains(&failed), "premise: {reached:?}");
+    assert_eq!(listed(dir), [""; 0], "the publication's own file");
+    let refused = refused.unwrap_err();
+    assert!(
+        refused.starts_with("cell-composed was not published: "),
+        "{refused}"
+    );
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let (named, side) = (dir.join(COMPOSED), dir.join("side"));
+    std::fs::write(&side, "another writer's lines\n").unwrap();
+    let theirs = identity_of(&side);
+    let mut arrived = false;
+    let arrive = {
+        let named = named.clone();
+        move |step: RecordStep| {
+            if step == RecordStep::DirectorySync && !arrived {
+                arrived = true;
+                std::fs::rename(&side, &named).unwrap();
+            }
+        }
+    };
+    let publish = || published(dir, text).map(drop);
+    let (refused, reached) = scripted(unsynced(), Box::new(arrive), publish);
+    assert!(reached.contains(&failed), "premise: {reached:?}");
+    let kept = std::fs::read_to_string(&named).ok();
+    assert_eq!(kept.as_deref(), Some("another writer's lines\n"));
+    assert_eq!(identity_of(&named), theirs, "by its inode");
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(listed(dir), [COMPOSED]);
+}
+
+#[test]
+fn a_retirement_that_finds_no_composed_file_syncs_the_directory_and_leaves_a_file_that_arrives() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let (named, side) = (dir.join(COMPOSED), dir.join("side"));
+    std::fs::write(&side, "another writer's lines\n").unwrap();
+    let theirs = identity_of(&side);
+    let mut arrived = false;
+    let arrive = {
+        let named = named.clone();
+        move |_: RecordStep| {
+            if !arrived {
+                arrived = true;
+                std::fs::rename(&side, &named).unwrap();
+            }
+        }
+    };
+    let (retired_ahead, reached) = scripted(vec![], Box::new(arrive), || retired(dir));
+    let synced = (RecordStep::DirectorySync, None);
+    assert!(reached.contains(&synced), "{reached:?}");
+    let kept = std::fs::read_to_string(&named).ok();
+    assert_eq!(kept.as_deref(), Some("another writer's lines\n"));
+    assert_eq!(identity_of(&named), theirs, "by its inode");
+    assert_eq!(retired_ahead, Ok(()));
+    assert_eq!(listed(dir), [COMPOSED]);
+
+    let scratch = Scratch::new();
+    let unsynced = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let (refused, _) = scripted(unsynced, Box::new(|_| {}), || retired(scratch.path()));
+    let refused = refused.unwrap_err();
+    assert!(refused.starts_with("cell-composed: "), "{refused}");
+}
+
+#[test]
+fn a_retirement_whose_composed_file_goes_behind_its_open_syncs_the_directory() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let named = dir.join(COMPOSED);
+    std::fs::write(&named, "an earlier run's lines\n").unwrap();
+    state::TAKING.set(Some(Box::new(move || {
+        std::fs::remove_file(&named).unwrap()
+    })));
+    let (retired, reached) = scripted(vec![], Box::new(|_| {}), || retired(dir));
+    let went = state::TAKING.take().is_none();
+    assert!(went, "premise: the file went inside the removal");
+    let synced = (RecordStep::DirectorySync, None);
+    assert!(reached.contains(&synced), "{reached:?}");
+    assert_eq!(retired, Ok(()));
+    assert_eq!(listed(dir), [""; 0]);
+}
+
+#[test]
+fn a_reuse_that_cannot_retire_the_composed_file_hands_its_binding_back_and_ends_1_with_a_record() {
+    let _quiet = binding::spawn_quiet();
+    let bound = Bound::on("nvme");
+    let state = bound.state.as_path();
+    let inputs = inputs(state);
+    let line = identity(&inputs.base(), SERIAL, "nvme1n1");
+    std::fs::write(state.join("cell-identity"), &line).unwrap();
+    for name in ["cell-record", "cell-samples"] {
+        std::fs::write(state.join(name), "an earlier run's\n").unwrap();
+    }
+    std::fs::create_dir(state.join(COMPOSED)).unwrap();
+    let reused = |_: &OwnerLock| {
+        Ok(Device {
+            serial: SERIAL.to_owned(),
+            namespace: "nvme1n1".to_owned(),
+            size: inputs.bytes + 4096,
+            step: Binding::Reuse,
+            bound: Some(bound.recorded.clone()),
+            resolved: None,
+            boot: BOOT.to_owned(),
+        })
+    };
+    let user = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(state).unwrap());
+    let Admitted { device, lock, left } = admit_by(&inputs.base(), user, reused, claimed).unwrap();
+    assert_eq!(left, None, "the admission");
+    let began = begun_composed(&binding::held_state(&lock), &device, left);
+    let claim = Claim::of(&lock).unwrap();
+    drop(lock);
+    let (cut, standing) = began.expect_err("the beginning is refused");
+    assert!(
+        bound.record().is_some(),
+        "premise: the reused record stands"
+    );
+
+    let limit_us = clock_us().unwrap() + 200_000;
+    let released = unwound(&device, standing, &bound.binder(), limit_us);
+    assert_eq!(
+        bound.record(),
+        None,
+        "the release removed the reused record"
+    );
+    assert_eq!(bound.overrides().0, RESTORED, "and restored the override");
+    let why = format!("KESTRIKE_CELL_STATE: {COMPOSED}: no regular file");
+    assert_eq!(cut, why);
+
+    let (sealing, copy) = published_pinned(&inputs.state, &claim, &mut None, None);
+    assert!(sealing.is_some() && copy.is_err());
+    let judge = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
+    let run = (&inputs, "made-composed");
+    let end = cell_ended(run, Err(cut), released.clone(), judge, provenance());
+    let sealed_in = sealing_inputs(&inputs, sealing.as_ref());
+    assert_eq!(finished(&sealed_in, end, true, &mut Vec::new()), 1);
+    let saved = state::read(state, "cell-record").unwrap().unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    let ended = (saved["exit"].as_i64(), saved["cut"].as_str());
+    assert_eq!(ended, (Some(1), Some(why.as_str())));
+    let handed = (saved["kernel_read"].as_str(), saved["release"].as_str());
+    let returned = released.as_ref().map_err(String::as_str);
+    assert_eq!(handed, (returned.ok().map(String::as_str), returned.err()));
+    assert!(state.join(COMPOSED).is_dir(), "the directory stays");
+    assert!(!state.join("cell-samples").exists(), "the earlier samples");
+}
+
+#[test]
+fn a_tape_of_another_file_kind_or_seed_is_refused() {
+    let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
+    let tape = Taped::read(TAPE, None).unwrap();
+    assert_eq!(of_run(&tape, &composed, 34), Ok(()));
+    let other = "the tape is of another workload, kind or seed: ";
+    assert!(of_run(&tape, &composed, 35).unwrap_err().starts_with(other));
+    let spaced = Composed::parse(format!("{WORKLOAD} ").as_bytes()).unwrap();
+    assert!(of_run(&tape, &spaced, 34).unwrap_err().starts_with(other));
+    let renamed = TAPE.replacen("\"kind\":\"made-composed\"", "\"kind\":\"made-other\"", 1);
+    assert_ne!(renamed, TAPE);
+    let renamed = Taped::read(&renamed, None).unwrap();
+    assert!(
+        of_run(&renamed, &composed, 34)
+            .unwrap_err()
+            .starts_with(other)
+    );
+}
+
+#[test]
+fn the_tape_and_the_judge_start_measure_composed_with_their_words_and_refuse_a_nonzero_exit() {
+    let scratch = Scratch::new();
+    let mut inputs = inputs(scratch.path());
+    inputs.seed = 34;
+    let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
+    let golden = scratch.path().join("golden");
+    std::fs::write(&golden, TAPE).unwrap();
+    let printed = format!("cat {}", shell_word(&golden));
+    stand_in(&inputs, &printed);
+    let tape = taped((&inputs, &sh()), &composed, (&mut clock(), u64::MAX));
+    assert_eq!(tape, Taped::read(TAPE, None));
+    stand_in(&inputs, &format!("{printed}; exit 2"));
+    let refused = taped((&inputs, &sh()), &composed, (&mut clock(), u64::MAX));
+    assert_eq!(refused, Err("measure-composed tape exited 2".to_owned()));
+
+    let line = r#"MEASURE {"target": "made-composed.steady-p99", "value": 2, "low": 1, "high": 3}"#;
+    let [samples, lines, targets] =
+        ["samples", "lines", "targets"].map(|name| scratch.path().join(name));
+    let judge = |inputs: &Inputs| {
+        let files = (samples.as_path(), lines.as_path());
+        judged(
+            (inputs, &sh()),
+            "made-composed",
+            files,
+            (&mut clock(), u64::MAX),
+        )
+    };
+    stand_in(&inputs, &format!("echo '{line}'"));
+    assert_eq!(judge(&inputs), Ok(vec![line.to_owned()]));
+    let targeted = Inputs {
+        targets: Some(targets.clone()),
+        ..inputs.clone()
+    };
+    assert_eq!(judge(&targeted), Ok(vec![line.to_owned()]));
+    stand_in(&inputs, &format!("echo '{line}'; exit 2"));
+    let refused = judge(&inputs);
+    assert_eq!(refused, Err("measure-composed judge exited 2".to_owned()));
+
+    let word = |path: &std::path::Path| path.to_str().unwrap().to_owned();
+    let workload = word(&inputs.workload);
+    let tape = [
+        "measure-composed",
+        "tape",
+        "--workload",
+        &workload,
+        "--seed",
+        "34",
+    ];
+    let (samples, lines, targets) = (word(&samples), word(&lines), word(&targets));
+    let judge = ["measure-composed", "judge", "--workload", &workload];
+    let judge = [&judge[..], &["--samples", &samples, "--composed", &lines]].concat();
+    let targeted = [&judge[..], &["--targets", &targets]].concat();
+    let handed = [&tape[..], &tape[..], &judge[..], &targeted[..], &judge[..]];
+    let calls = invocations(&scratch.path().join("words"));
+    assert_eq!(calls, handed);
+}
+
+#[test]
+fn the_digest_line_is_written_for_a_run_whose_record_states_no_cut_and_for_no_other() {
+    use super::cell::ops::Drained;
+    use super::cell::owner::Cut;
+    use super::cell::record::Provenance;
+    use super::measure::{closed_for, completed};
+    use super::run_tests::fixture_run;
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let whole = fixture_run().cell;
+    assert_eq!(whole.cut, None, "premise: no cut ends the fixture's run");
+    let probed = provenance().generator;
+    let mut cut = fixture_run().cell;
+    cut.cut = Some(Cut::new("limit"));
+    let mut drained = fixture_run().cell;
+    let reported = Drained { hit: 1, other: 0 };
+    drained.drained.push(("steady", reported));
+    let unprobed = serde_json::Value::Null;
+    let hit = "steady: 1 of its hits reported from the draining state";
+    let runs = [
+        (&whole, &probed, None),
+        (&whole, &unprobed, Some("generator")),
+        (&cut, &probed, Some("limit")),
+        (&drained, &probed, Some(hit)),
+    ];
+    let samples = "0".repeat(64);
+    let unsealed = "the run's lines\n";
+    for (ran, generator, stated) in runs {
+        let provenance = Provenance {
+            generator: generator.clone(),
+            ..provenance()
+        };
+        let judge = || Ok(Vec::new());
+        let run = (&inputs, "made-composed");
+        let end = cell_ended(run, Ok(ran), Ok("read".to_owned()), judge, provenance);
+        assert_eq!(end.record["cut"].as_str(), stated, "the record's cut");
+        assert_eq!(completed(ran, generator), stated.is_none(), "{stated:?}");
+        let mut text = unsealed.to_owned();
+        assert_eq!(
+            closed_for(&mut text, Some(ran), generator, &samples),
+            Ok(())
+        );
+        match stated {
+            Some(cut) => assert_eq!(text, unsealed, "a run cut {cut} takes no digest line"),
+            None => {
+                let line = text.strip_prefix(unsealed).expect("the lines stand");
+                let closes = format!("\",\"samples_sha256\":\"{samples}\"}}\n");
+                assert!(line.len() == 171 && line.ends_with(&closes), "{line}");
+            }
+        }
+    }
+    let mut text = unsealed.to_owned();
+    assert_eq!(closed_for(&mut text, None, &probed, &samples), Ok(()));
+    assert_eq!(text, unsealed, "a run that was refused ahead of its phases");
+}
+
+#[test]
+fn a_judge_that_prints_no_measure_line_fails_the_judgment_where_no_targets_file_is_given() {
+    let scratch = Scratch::new();
+    let mut inputs = inputs(scratch.path());
+    inputs.seed = 34;
+    let [samples, lines, targets] =
+        ["samples", "lines", "targets"].map(|name| scratch.path().join(name));
+    let judge = |inputs: &Inputs| {
+        let files = (samples.as_path(), lines.as_path());
+        judged(
+            (inputs, &sh()),
+            "made-composed",
+            files,
+            (&mut clock(), u64::MAX),
+        )
+    };
+    stand_in(&inputs, "true");
+    assert_eq!(inputs.targets, None);
+    assert_eq!(
+        judge(&inputs),
+        Err("measure-composed judge printed no MEASURE line".to_owned())
+    );
+    let targeted = Inputs {
+        targets: Some(targets.clone()),
+        ..inputs.clone()
+    };
+    assert_eq!(
+        judge(&targeted),
+        Ok(Vec::new()),
+        "a targets file that holds no row of the kind gives no line"
+    );
+}
+
+#[test]
+fn the_tape_s_capture_and_parse_take_the_workload_s_bounds_and_the_judge_s_capture_its_own() {
+    let scratch = Scratch::new();
+    let mut inputs = inputs(scratch.path());
+    inputs.seed = 34;
+    let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
+    let golden = scratch.path().join("golden");
+    std::fs::write(&golden, TAPE).unwrap();
+    let printed = format!("cat {}", shell_word(&golden));
+    let bound = (8 + 18 + 8) * 64 + 4096;
+    let padded = |lines: usize| format!("{printed}; printf '%{lines}s' '' | tr ' ' '\\n'");
+    let tape = |inputs: &Inputs| taped((inputs, &sh()), &composed, (&mut clock(), u64::MAX));
+    stand_in(&inputs, &padded(bound - TAPE.len() + 1));
+    assert_eq!(
+        tape(&inputs),
+        Err("cell-tape: printed more than 6272 bytes".to_owned()),
+        "one byte past 64 bytes a row of the workload's three sections and 4096 for the head"
+    );
+    stand_in(&inputs, &padded(bound - TAPE.len()));
+    let parsed = tape(&inputs).unwrap_err();
+    assert!(
+        parsed.ends_with(": a line behind the last section"),
+        "a capture at the bound reaches the parse: {parsed}"
+    );
+
+    let shorter = TAPE
+        .replacen("[2833333,\"replace\",1,1,19]\n", "", 1)
+        .replacen("\"rows\":18", "\"rows\":17", 1);
+    assert_eq!(shorter.lines().count() + 1, TAPE.lines().count());
+    assert_eq!(
+        Taped::read(&shorter, None).map(drop),
+        Ok(()),
+        "the text is a tape of 17 open rows"
+    );
+    let other = scratch.path().join("shorter");
+    std::fs::write(&other, &shorter).unwrap();
+    stand_in(&inputs, &format!("cat {}", shell_word(&other)));
+    let counted = tape(&inputs).unwrap_err();
+    assert!(
+        counted.contains("section open declares 17 rows"),
+        "the parse holds the tape to the workload's 18 open rows: {counted}"
+    );
+
+    stand_in(&inputs, &printed);
+    let late = taped((&inputs, &sh()), &composed, (&mut || Some(100), 100));
+    assert_eq!(
+        late,
+        Err("cell-tape: the limit passed ahead of its start".to_owned())
+    );
+
+    let [samples, lines] = ["samples", "lines"].map(|name| scratch.path().join(name));
+    let files = (samples.as_path(), lines.as_path());
+    stand_in(&inputs, "printf '%65537s' ''");
+    let over = judged(
+        (&inputs, &sh()),
+        "made-composed",
+        files,
+        (&mut clock(), u64::MAX),
+    );
+    assert_eq!(
+        over,
+        Err("cell-measures: printed more than 65536 bytes".to_owned())
+    );
+    stand_in(&inputs, &format!("echo '{MEASURED}'"));
+    let late = judged(
+        (&inputs, &sh()),
+        "made-composed",
+        files,
+        (&mut || Some(100), 100),
+    );
+    assert_eq!(
+        late,
+        Err("cell-measures: the limit passed ahead of its start".to_owned())
+    );
+}
+
+#[test]
+fn the_tape_and_the_judge_read_the_bytes_the_input_check_read_behind_an_edit_and_a_replacement() {
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
+        .unwrap_or_else(|why| panic!("{why}"));
+    let source = scratch.path().join("composed.json");
+    std::fs::create_dir(&read.inputs.state).unwrap();
+    let [golden, seen, other] = ["golden", "seen", "other"].map(|name| scratch.path().join(name));
+    std::fs::write(&golden, TAPE).unwrap();
+    let copied = format!(
+        "while [ $# -gt 1 ]; do [ \"$1\" = --workload ] && cat \"$2\" > {}; shift; done",
+        shell_word(&seen)
+    );
+    let handed = |body: &str| {
+        let _ = std::fs::remove_file(&seen);
+        stand_in(&read.inputs, &format!("{copied}; {body}"));
+    };
+    let opened = || std::fs::read_to_string(&seen).ok();
+    let edit = || std::fs::write(&source, format!("{WORKLOAD} ")).unwrap();
+    let replace = || {
+        std::fs::write(&other, PLAIN).unwrap();
+        std::fs::rename(&other, &source).unwrap();
+    };
+    let changes: [&dyn Fn(); 2] = [&edit, &replace];
+    for change in changes {
+        change();
+        assert_ne!(std::fs::read_to_string(&source).unwrap(), WORKLOAD);
+        handed(&format!("cat {}", shell_word(&golden)));
+        let tape = taped(
+            (&read.inputs, &sh()),
+            &read.composed,
+            (&mut clock(), u64::MAX),
+        );
+        assert_eq!(opened().as_deref(), Some(WORKLOAD), "the tape's word");
+        assert_eq!(tape, Taped::read(TAPE, None));
+        handed(&format!("echo '{MEASURED}'"));
+        let files = (golden.as_path(), golden.as_path());
+        let judging = (&read.inputs, &sh());
+        let lines = judged(judging, "made-composed", files, (&mut clock(), u64::MAX));
+        assert_eq!(opened().as_deref(), Some(WORKLOAD), "the judge's word");
+        assert_eq!(lines, Ok(vec![MEASURED.to_owned()]));
+    }
+}
+
+#[test]
+fn a_tool_s_capture_stages_in_the_admitted_directory_where_the_state_path_names_another() {
+    let scratch = Scratch::new();
+    let under = std::fs::canonicalize(scratch.path()).unwrap();
+    let [state, aside, golden, seen] =
+        ["state", "aside", "golden", "seen"].map(|name| under.join(name));
+    std::fs::create_dir(&state).unwrap();
+    let mut inputs = inputs(&state);
+    (inputs.seed, inputs.top) = (34, under.join("script"));
+    std::fs::write(&golden, TAPE).unwrap();
+    let held = std::fs::File::open(&state);
+    let admitted = identity_of(&state);
+    std::fs::rename(&state, &aside).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    let staging = captured_in(&inputs, &held, admitted).unwrap();
+
+    let stages = format!(
+        "for fd in /proc/$PPID/fd/*; do link=$(readlink \"$fd\"); case \"$link\" in {}/*'.out (deleted)') echo \"$link\" >> {};; esac; done",
+        shell_word(&under),
+        shell_word(&seen)
+    );
+    let stand_in = |body: &str| {
+        let script = format!("#!/bin/sh\n{stages}\n{body}\n");
+        std::fs::write(&inputs.top, script).unwrap();
+    };
+    let staged = |name: &str| {
+        let noted = std::fs::read_to_string(&seen).unwrap_or_default();
+        let _ = std::fs::remove_file(&seen);
+        let held = format!("{}/.{name}.", aside.display());
+        let stood = !noted.is_empty() && noted.lines().all(|line| line.starts_with(&held));
+        assert!(stood, "{name}: {noted:?}");
+    };
+    let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
+    stand_in(&format!("cat {}", shell_word(&golden)));
+    let tape = taped((&staging, &sh()), &composed, (&mut clock(), u64::MAX));
+    staged("cell-tape");
+    assert_eq!(tape, Taped::read(TAPE, None));
+    stand_in(&format!("echo '{MEASURED}'"));
+    let files = (golden.as_path(), golden.as_path());
+    let lines = judged(
+        (&staging, &sh()),
+        "made-composed",
+        files,
+        (&mut clock(), u64::MAX),
+    );
+    staged("cell-measures");
+    assert_eq!(lines, Ok(vec![MEASURED.to_owned()]));
+    assert_eq!((listed(&state), listed(&aside)), (Vec::new(), Vec::new()));
+
+    let other = captured_in(&inputs, &std::fs::File::open(&state), admitted);
+    let another = "KESTRIKE_CELL_STATE: the held directory is another than the admitted one";
+    assert_eq!(other.map(drop), Err(another.to_owned()));
+    let unopened = Err(std::io::ErrorKind::NotFound.into());
+    let unread = "KESTRIKE_CELL_STATE: the admitted directory is unread: NotFound";
+    let refused = captured_in(&inputs, &unopened, admitted);
+    assert_eq!(refused.map(drop), Err(unread.to_owned()));
+}
+
+#[test]
+fn the_usage_text_names_the_case_s_path_the_member_s_keys_and_the_budget_s_range() {
+    let module = module_path!();
+    let module = module.split_once("::").unwrap().1;
+    let case = module.replace("measure_tests", "measure::measure");
+    assert!(USAGE.contains(&format!("--ignored --exact {case} --nocapture")));
+    for stated in [
+        "retired_units",
+        "invalidate_share",
+        "replace_share",
+        "attach_budget_bytes (a power of two from 268435456 to\n4294967296)",
+        "Each attach takes as its budget attach_budget_bytes less the invalidation history, the bytes of a\ncoverage table of one entry for each key of sizes.population_objects",
+        "command holds the plan that the tape's new keys size to its watermarks and to the dry charge",
+        "refuses a set KESTRIKE_CELL_STEP",
+        "KESTRIKE_CELL_TOOLS\nnames a build that holds measure-composed with its words tape and judge",
+    ] {
+        assert!(USAGE.contains(stated), "{stated}");
+    }
+}

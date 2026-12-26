@@ -220,9 +220,15 @@ fn the_soak_admits_no_mapping_of_a_single_reach_row_while_the_recovery_block_wri
     );
     let versions = FormatSet::current().versions(Family::RecoveryBlock);
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
+    let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
+    let written = if cfg!(feature = "measure") {
+        sealed
+    } else {
+        atomic
+    };
     assert_eq!(
         versions.writes,
-        (atomic, atomic),
-        "the recovery block's declared write range leaves the sealed version out, beside a soak that opens no store for a single-reach row"
+        (atomic, written),
+        "the recovery block's declared write range holds the sealed version with the feature `measure` alone, beside a soak that opens no store for a single-reach row"
     );
 }

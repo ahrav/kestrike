@@ -152,47 +152,58 @@ fn a_tree_without_a_record_names_no_pin_of_it() {
 }
 
 #[test]
-fn a_record_that_holds_its_pin_other_than_once_is_refused_by_name() {
+fn a_malformed_record_is_refused_by_its_fault_and_a_well_formed_one_by_the_pin_it_holds_other_than_once()
+ {
     let held = acceptance(&sha(WORKSHEET_TEXT));
     let twice = held.replacen("\"sizing\":", "\"sizing\": \"\", \"sizing\":", 1);
     let unheld = held.replacen("\"sizing\":", "\"other\":", 1);
-    let rows: [(&str, Vec<u8>); 10] = [
-        ("a pin held twice", twice.into_bytes()),
-        ("no pin", unheld.into_bytes()),
+    let unclosed = held.trim_end().trim_end_matches('}');
+    let unpinned = format!("acceptance record {ACCEPTANCE} holds records.sizing other than once");
+    let repeated = "acceptance record repeats an object key".to_owned();
+    let malformed =
+        |reason: &str, at: usize| format!("acceptance record is not JSON: {reason} at byte {at}");
+    let rows: [(&str, Vec<u8>, String); 10] = [
+        ("a pin held twice", twice.into_bytes(), repeated.clone()),
+        ("no pin", unheld.into_bytes(), unpinned.clone()),
         (
             "a second closing brace behind the object",
             format!("{}}}\n", held.trim_end()).into_bytes(),
+            malformed("text after the value", held.trim_end().len()),
         ),
         (
             "a second value behind the object",
             format!("{held}[]").into_bytes(),
+            malformed("text after the value", held.len()),
         ),
         (
             "an object that does not close",
-            held.trim_end().trim_end_matches('}').as_bytes().to_vec(),
+            unclosed.as_bytes().to_vec(),
+            malformed("expected ',' or '}'", unclosed.len()),
         ),
         (
             "two owners",
             format!("{{\"records\": {{}}, {}", &held[1..]).into_bytes(),
+            repeated,
         ),
-        ("an owner that is no object", b"{\"records\": 3}".to_vec()),
-        ("no object", b"[]".to_vec()),
-        ("no text", Vec::new()),
+        (
+            "an owner that is no object",
+            b"{\"records\": 3}".to_vec(),
+            unpinned.clone(),
+        ),
+        ("no object", b"[]".to_vec(), unpinned),
+        ("no text", Vec::new(), malformed("expected a value", 0)),
         (
             "no UTF-8",
             b"{\"records\": {\"sizing\": \"\xff\"}}".to_vec(),
+            "acceptance record is not JSON: the bytes are not UTF-8 from byte 24".to_owned(),
         ),
     ];
-    for (name, bytes) in rows {
+    for (name, bytes, sentence) in rows {
         let tree = pinned();
         written(&tree.0, ACCEPTANCE, &bytes);
         let refusal = moved(&tree.0, &sha(WORKSHEET_TEXT)).expect_err(name);
         assert_eq!(refusal.kind(), Kind::Refused, "{name}");
-        assert_eq!(
-            refusal.sentence().to_string(),
-            format!("acceptance record {ACCEPTANCE} holds records.sizing other than once"),
-            "{name}"
-        );
+        assert_eq!(refusal.sentence().to_string(), sentence, "{name}");
     }
     let tree = pinned();
     written(&tree.0, READINESS, b"{\"pins\": {}}");
@@ -238,7 +249,8 @@ fn a_record_that_repeats_a_key_outside_its_pin_is_refused_as_its_consuming_reade
         assert_eq!(refusal.kind(), Kind::Refused, "{what}");
         assert_eq!(
             refusal.sentence().to_string(),
-            format!("{what} {path} holds {pin} other than once")
+            format!("{what} repeats an object key"),
+            "{path} names {pin} once"
         );
     }
 }
