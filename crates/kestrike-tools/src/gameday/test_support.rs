@@ -153,9 +153,9 @@ pub(crate) enum Stale {
 
 /// `watch_for` builds a two-read watch mark from a stopped report of the target's instance. The
 /// mark spans from the report's time to the later of that time and the run window's end plus
-/// `clock_error_seconds`. It returns `None` where the report is absent, names another instance or
-/// state, or `watch_for` cannot read a required field or parse `time`, `end`, or
-/// `clock_error_seconds` with `exact`.
+/// `clock_error_seconds`, and holds the report's `launch`. It returns `None` where the report is
+/// absent, names another instance or state, or `watch_for` cannot read a required field or parse
+/// `time`, `end`, or `clock_error_seconds` with `exact`.
 pub(crate) fn watch_for(files: &BTreeMap<String, Value>) -> Option<Value> {
     let member = |rel: &str, key: &str| match files.get(rel)? {
         Value::Object(file) => file.get(key),
@@ -170,6 +170,7 @@ pub(crate) fn watch_for(files: &BTreeMap<String, Value>) -> Option<Value> {
         return None;
     }
     let from = member(stopped, "time")?;
+    let launch = member(stopped, "launch")?;
     let end = match member("package.json", "run")? {
         Value::Object(run) => run.get("end")?,
         _ => return None,
@@ -187,6 +188,7 @@ pub(crate) fn watch_for(files: &BTreeMap<String, Value>) -> Option<Value> {
     watch.insert("from", from.clone());
     watch.insert("to", to);
     watch.insert("reads", int(2));
+    watch.insert("launch", launch.clone());
     Some(Value::Object(watch))
 }
 

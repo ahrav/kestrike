@@ -703,7 +703,7 @@ fn restore_refuses_a_stopped_mark_that_does_not_show_the_stop() {
             "",
             NOW,
             Err(
-                "injection/stopped.json holds the keys [], not ['instance', 'request', 'state', 'time']",
+                "injection/stopped.json holds the keys [], not ['instance', 'launch', 'request', 'state', 'time']",
             ),
         ),
         (
@@ -759,7 +759,8 @@ fn restore_refuses_a_stopped_mark_that_does_not_show_the_stop() {
     let stop = stop();
     for (name, key, new, now, expected) in rows {
         let scratch = scratch("stopped");
-        let mut mark = value(r#"{"instance": "i-h1", "state": "stopped", "time": 108.5}"#);
+        let mut mark =
+            value(r#"{"instance": "i-h1", "state": "stopped", "time": 108.5, "launch": 20}"#);
         set(&mut mark, &["request"], value(STOP));
         if key.is_empty() {
             mark = Value::Object(Object::new());

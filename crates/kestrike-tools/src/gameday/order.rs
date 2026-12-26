@@ -286,6 +286,17 @@ fn check_watch(
     need(follows, || {
         said!("injection/watch.json follows no stopped report of its instance")
     })?;
+    let last_launch = checked_field(watch, "launch");
+    let same = stopped
+        .is_some_and(|stopped| number(checked_field(stopped, "launch")) == number(last_launch));
+    need(same, || {
+        said!(
+            "injection/watch.json dates the target's last launch at ",
+            repr(last_launch),
+            ", another time than the launch injection/stopped.json holds, so its reads show no \
+             stop that held since that report"
+        )
+    })?;
     need(number(to) <= number(sealed), || {
         said!(
             "injection/watch.json reads to ",

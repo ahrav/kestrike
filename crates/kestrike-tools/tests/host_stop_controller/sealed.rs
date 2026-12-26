@@ -40,7 +40,7 @@ fn sealed_with(names: &[&str]) -> Vec<String> {
 
 /// The SHA-256 of `collected.json` for this fixture's clean run, restored after the run window and
 /// sealed at 430.0 under the fake clock: a known answer taken from outside this crate.
-const CLEAN_SEAL: &str = "ca116abda338449ddce105e4f5835c77ca7566bfef5bc0542468d17aea0968dc";
+const CLEAN_SEAL: &str = "77c81c016a632a896227e1def9dce51a4ba5a36b991d89825f06129e6544a701";
 
 /// A clean run restored after the run window loads, and its restoration ends no observation. The
 /// seal's bytes hash to [`CLEAN_SEAL`].

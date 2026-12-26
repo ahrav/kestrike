@@ -2334,6 +2334,19 @@ fn watched_to(to: Value) -> impl Fn(&mut Fixture) {
     }
 }
 
+fn one_read_at_400(launch: Value) -> impl Fn(&mut Fixture) {
+    move |fixture: &mut Fixture| {
+        fixture.apply(Edit::Keep(Stale::Watch));
+        let changes = [
+            ("from", int(400)),
+            ("to", int(400)),
+            ("reads", int(1)),
+            ("launch", launch.clone()),
+        ];
+        update(fixture.file("injection/watch.json"), &changes);
+    }
+}
+
 /// The fixture's stop is at 112 and its run window ends at 400. A watch whose last read, less the
 /// clock error, is at or after 400 earns HELD with no restoration. A missing watch (even with a
 /// restoration after 400) or a watch ending at 132 leaves each rule that reads to the window's end
@@ -2385,6 +2398,13 @@ fn a_staging_day_is_held_only_where_the_target_is_read_stopped_to_the_end_of_obs
     }
     let reached = planted(&[&erred, &watched_to(int(402))]);
     judging.assert_pair(&reached, "COMPLETED", "HELD");
+    let late = planted(&[&unrestored, &one_read_at_400(int(-3600))]);
+    judging.assert_pair(&late, "COMPLETED", "HELD");
+    let relaunched = planted(&[&unrestored, &one_read_at_400(int(300))]);
+    let other_launch = "injection/watch.json dates the target's last launch at 300, another time \
+                        than the launch injection/stopped.json holds, so its reads show no stop \
+                        that held since that report";
+    judging.assert_refused(&relaunched, other_launch, None);
     let simulated = planted(&[&simulation, &unwatched]);
     judging.assert_pair(&simulated, "COMPLETED", "HELD");
     let contradicted = planted(&[&unwatched, &control("no-generation-change")]);

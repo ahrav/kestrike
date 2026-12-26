@@ -7,7 +7,7 @@ use std::fs;
 use std::rc::Rc;
 
 use kestrike_tools::gameday::{judge, parse_input};
-use kestrike_tools::host_stop::{Record, SKEW_SECONDS, Signal};
+use kestrike_tools::host_stop::{Record, Signal};
 use kestrike_tools::host_stop_controller::{Command, entry};
 use kestrike_tools::json::Value;
 use kestrike_tools::python::repr_float;
@@ -109,7 +109,9 @@ fn watch_reads_the_stopped_target_to_the_run_windows_end_and_writes_its_mark_onc
         panic!("the watch is an object")
     };
     let keys: Vec<String> = fields.iter().map(|(key, _)| key.to_string()).collect();
-    assert_eq!(keys, ["from", "instance", "reads", "state", "to"]);
+    assert_eq!(keys, ["from", "instance", "launch", "reads", "state", "to"]);
+    assert_eq!(member(watch, "launch"), &Value::Float(0.0));
+    assert_eq!(member(&marks["stopped"], "launch"), &Value::Float(0.0));
     assert_eq!(text_of(watch, "instance"), TARGET);
     assert_eq!(text_of(watch, "state"), "stopped");
     let log = case.log();
@@ -484,42 +486,6 @@ fn a_wall_reading_that_is_not_at_or_after_the_stopped_report_ends_the_watch() {
 }
 
 #[test]
-fn a_launch_is_before_the_stopped_report_where_its_whole_second_ends_the_skew_ahead_of_it() {
-    let skew = SKEW_SECONDS as f64;
-    for (label, ahead, counted) in [
-        ("watch-launch-edge", skew + 1.0, true),
-        ("watch-launch-inside", skew + 0.75, false),
-    ] {
-        let mut case = Case::new(label);
-        case.plane.borrow_mut().call_seconds = 0.25;
-        assert_eq!(case.run(), 0, "{}", case.output());
-        let stopped = time(&case.marks()["stopped"]);
-        case.plane
-            .borrow_mut()
-            .instances
-            .get_mut(TARGET)
-            .expect("the target")
-            .launched = stopped - ahead;
-        let calls = case.log().len();
-        if counted {
-            assert_eq!(case.watch(), 0, "{label}: {}", case.output());
-            assert!(case.marks().contains_key("watch"), "{label}");
-            continue;
-        }
-        let (end, error) = window_end();
-        let seen = format!(
-            "the target's record dates its last launch at {}, less than {} s before the stopped \
-             report at {}",
-            repr_float(stopped - ahead),
-            SKEW_SECONDS + 1,
-            repr_float(stopped)
-        );
-        case.assert_unwritten(&unread(end + error), &seen);
-        assert_eq!(status_reads(&case, calls).len(), 1, "{}", case.output());
-    }
-}
-
-#[test]
 fn the_watch_ends_at_the_exact_sum_of_the_run_windows_end_and_the_clock_error() {
     let mut case = Case::new("watch-exact");
     case.repackage(|p| set(p, &["clock_error_seconds"], value("0.10000000000000002")));
@@ -570,10 +536,39 @@ fn a_watch_started_behind_the_cutoff_ends_within_deadline_seconds_of_its_start()
     let watch = &marks["watch"];
     assert_eq!(member(watch, "reads"), &Value::Integer(1_usize.into()));
     assert_eq!(time_of(watch, "from"), time_of(watch, "to"));
+    assert_eq!(member(watch, "launch"), member(&marks["stopped"], "launch"));
+    let judged = case.record();
+    for rule in OPEN {
+        assert_eq!(
+            text_of(member(member(&judged, "rules"), rule), "result"),
+            "held",
+            "{rule}"
+        );
+    }
+    assert_eq!(text_of(&judged, "verdict"), "HELD");
+
+    let mut case = Case::new("watch-late-relaunched");
+    assert_eq!(case.run(), 0, "{}", case.output());
+    let stopped = time(&case.marks()["stopped"]);
+    case.advance_to(end + error + 50.0);
+    case.plane
+        .borrow_mut()
+        .instances
+        .get_mut(TARGET)
+        .expect("the target")
+        .launched = stopped + 30.0;
+    let calls = case.log().len();
+    let seen = format!(
+        "the target's record dates its last launch at {}, another time than the launch 0.0 that \
+         injection/stopped.json holds, so it shows no stop that held since that report",
+        repr_float(stopped + 30.0)
+    );
+    case.assert_unwritten(&unread(end + error), &seen);
+    assert_eq!(status_reads(&case, calls).len(), 1, "{}", case.output());
 }
 
 #[test]
-fn a_wall_clock_stepped_ahead_ends_no_watch_before_the_monotonic_clock_nears_the_cutoff() {
+fn a_wall_clock_stepped_ahead_ends_no_watch_before_the_monotonic_clock_reaches_the_cutoff() {
     let mut case = Case::new("watch-stepped");
     assert_eq!(case.run(), 0, "{}", case.output());
     let stepped = Action::Hook(Box::new(|plane: &mut State| {
@@ -587,7 +582,7 @@ fn a_wall_clock_stepped_ahead_ends_no_watch_before_the_monotonic_clock_nears_the
     let (end, error) = window_end();
     let ended = case.plane.borrow().t;
     assert!(
-        ended >= end + error - SKEW_SECONDS as f64,
+        ended >= end + error,
         "the watch ended at {ended} on the plane's clock"
     );
 }

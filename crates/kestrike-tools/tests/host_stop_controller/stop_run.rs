@@ -128,6 +128,11 @@ fn a_clean_run_sends_the_five_calls_in_order_writes_three_marks_and_exits_0() {
     assert_eq!(text_of(stopped, "instance"), TARGET);
     assert_eq!(text_of(stopped, "state"), "stopped");
     assert_eq!(member(stopped, "request"), stop);
+    assert_eq!(
+        member(stopped, "launch"),
+        &Value::Float(0.0),
+        "the plane launched the target at 0"
+    );
     let log = case.log();
     let first_alarms = log.iter().find(|l| l.op == ALARMS).expect("an alarm read");
     assert!(
@@ -176,7 +181,8 @@ fn a_clean_run_sends_the_five_calls_in_order_writes_three_marks_and_exits_0() {
     let ended = format!(
         "host-stop-controller: {TARGET} stopped and observed for 45 s; the restoration is \
          pending, and from here no command reads the alarms: run watch now, which reads the \
-         target's state, and no alarm, to the run window's end; start the instance and run \
+         target's state, and no alarm, to the run window's end; where an alarm fires, end watch \
+         and follow GD-2's restoration steps before any start; start the instance and run \
          restore once watch has exited 0 and {wait:.0} s have passed. {bound} before the run \
          window's end. The wait counts from this line on this host's wall clock, and the bound \
          is a POSIX second on that clock\n"
@@ -288,16 +294,21 @@ fn an_evidence_directory_that_does_not_hold_the_packages_bytes_is_refused_with_n
     assert_eq!(fs::read(&case.package).expect("the copy reads"), package());
 }
 
-/// A record read whose instance row names no `LaunchTime` still shows the stop, read once.
 #[test]
-fn a_record_that_names_no_launch_time_still_shows_the_stop() {
+fn a_record_that_names_no_launch_time_shows_no_stop() {
     let mut case = Case::new("no-launch");
     record_rows(&case, |row| {
         row.remove("LaunchTime");
     });
-    let code = case.run();
-    assert_eq!(code, 0, "{}", case.output());
-    assert_eq!(case.ops().iter().filter(|op| *op == RECORD).count(), 1);
+    case.assert_aborted(
+        "stop-not-shown",
+        &["roles", "stop", "abort"],
+        None,
+        Some(
+            "the target reads stopped and its record dates no launch: LaunchTime None is no UTC \
+             time",
+        ),
+    );
 }
 
 /// An approval that lapses at 399 s, the skew past the run's deadline at 394 s, admits the run.

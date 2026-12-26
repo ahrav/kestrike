@@ -175,7 +175,7 @@ fn held_directory_loads_with_its_digests_and_indices() {
     );
     assert_eq!(
         evidence.seal_sha256(),
-        "6afe3703e637b1d3e52a258198ee6d005d9bb168660573931b709cedff065922"
+        "c18cfd4e78f79adf6ae6938ca282b94211cf6e3fa052329dec5c86a239eafbe8"
     );
     let anchors: Vec<(String, Option<usize>)> = evidence
         .anchors()
@@ -512,7 +512,7 @@ fn an_empty_root_and_a_load_without_a_seal_are_refused() {
     let loaded = load_evidence(&files, &bounds()).expect("the held bytes load");
     assert_eq!(
         loaded.seal_sha256(),
-        "6afe3703e637b1d3e52a258198ee6d005d9bb168660573931b709cedff065922"
+        "c18cfd4e78f79adf6ae6938ca282b94211cf6e3fa052329dec5c86a239eafbe8"
     );
     files.remove(&Text::from("injection/collected.json"));
     let refused = load_evidence(&files, &bounds()).expect_err("a load without the seal");
@@ -628,7 +628,7 @@ fn watch(old: &'static str, new: &'static str) -> Op {
 fn each_order_rule_reads_each_mark_it_names() {
     let precedes = "injection/restoration.json precedes the stop request, the stopped report or the \
                     abort mark";
-    let refused: [(&str, Vec<Op>, &str); 12] = [
+    let refused: [(&str, Vec<Op>, &str); 13] = [
         (
             "a restoration of the target after a stop of another instance",
             vec![STOP_OF_H2],
@@ -699,6 +699,13 @@ fn each_order_rule_reads_each_mark_it_names() {
             "a watch that reads past the seal at 430",
             vec![watch("\"to\": 400,", "\"to\": 430.5,")],
             "injection/watch.json reads to 430.5, after the seal's time 430",
+        ),
+        (
+            "a watch that dates a later launch than the stopped report's -3600",
+            vec![watch("\"launch\": -3600", "\"launch\": 300")],
+            "injection/watch.json dates the target's last launch at 300, another time than the \
+             launch injection/stopped.json holds, so its reads show no stop that held since that \
+             report",
         ),
     ];
     for (row, ops, expected) in refused {
@@ -1015,7 +1022,7 @@ fn each_file_is_read_through_the_directory_that_listed_it() {
     let evidence = evidence.expect("the deep copy loads");
     assert_eq!(
         evidence.seal_sha256(),
-        "6afe3703e637b1d3e52a258198ee6d005d9bb168660573931b709cedff065922"
+        "c18cfd4e78f79adf6ae6938ca282b94211cf6e3fa052329dec5c86a239eafbe8"
     );
     assert!(deep.join("injection/collected.json").as_os_str().len() > 4095);
 }

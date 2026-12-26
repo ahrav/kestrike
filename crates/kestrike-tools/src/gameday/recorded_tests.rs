@@ -18,6 +18,37 @@ use crate::text::Text;
 
 const SEAL: &str = "injection/collected.json";
 const WATCH: &str = "injection/watch.json";
+const STOPPED: &str = "injection/stopped.json";
+
+const REFERENCE_STOPPED_SHA256: &str =
+    "9a7d8ac4b27c39627c06d259fa45e12c2e4634e2d265b33e649c0d2f25e42160";
+
+fn launched(files: &mut BTreeMap<Text, Vec<u8>>, launch: &Value) {
+    let parsed = |rel: &str| {
+        let data = files.get(&Text::from(rel))?;
+        parse_strict(std::str::from_utf8(data).ok()?).ok()
+    };
+    let Some(Value::Object(mut stopped)) = parsed(STOPPED) else {
+        return;
+    };
+    let data = files[&Text::from(STOPPED)].clone();
+    let (old, new) = if stopped.get("launch").is_some() {
+        (text(REFERENCE_STOPPED_SHA256), data)
+    } else {
+        stopped.insert("launch", launch.clone());
+        let new = encoded(STOPPED, &Value::Object(stopped));
+        (text(&hexdigest(&data)), new)
+    };
+    if let Some(Value::Object(mut seal)) = parsed(SEAL)
+        && let Some(Value::Object(mut sealed)) = seal.get("files").cloned()
+        && sealed.get(STOPPED) == Some(&old)
+    {
+        sealed.insert(STOPPED, text(&hexdigest(&new)));
+        seal.insert("files", Value::Object(sealed));
+        files.insert(Text::from(SEAL), encoded(SEAL, &Value::Object(seal)));
+    }
+    files.insert(Text::from(STOPPED), new);
+}
 
 /// If `watch_for` returns `None`, the seal fails to parse as an object, or `seal.files` is missing
 /// or has another type, `watched` leaves `WATCH` absent and preserves the original seal bytes.
@@ -76,6 +107,12 @@ const ESCAPED: (&str, &str) = ("\\\\u0378", "\\u0378");
 fn each_recorded_evidence_is_judged_to_the_result_the_reference_gives() {
     let [blocked, set] = Judging::both();
     let held = Fixture::held().bytes();
+    let launch = match parse_strict(
+        std::str::from_utf8(&held[&Text::from(STOPPED)]).expect("the held report is UTF-8"),
+    ) {
+        Ok(Value::Object(stopped)) => stopped.get("launch").expect("a launch").clone(),
+        other => panic!("the held stopped report is an object: {other:?}"),
+    };
     let Value::Array(rows) = field(&RECORDED, "rows") else {
         panic!("the recorded rows are a list");
     };
@@ -99,6 +136,7 @@ fn each_recorded_evidence_is_judged_to_the_result_the_reference_gives() {
                 other => panic!("row {at} holds {other:?} for {rel}"),
             }
         }
+        launched(&mut files, &launch);
         watched(&mut files);
         let mut expected = Object::new();
         for key in ["code", "record", "refusal"] {

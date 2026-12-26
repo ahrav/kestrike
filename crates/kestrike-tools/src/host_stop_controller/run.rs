@@ -30,9 +30,9 @@ use crate::gameday::{FleetBounds, TBD, exact, roles_reach, shown};
 use crate::host_stop::{
     DETAIL_MAX, Departure, Files, Links, LockError, Number, ProbeError, Run, SKEW_SECONDS, SPENT,
     STEPS_LINE, Seam, Step, USER_SHUTDOWN, USER_STOP, Unwritten, build_roles, check_run, encoded,
-    gd2_of, in_memory, kept_outside, lock, package_placed, posix_seconds, probe, publish,
-    read_bytes, read_json, read_operator, read_snapshot, stands, steps_tail, sync_directory,
-    within,
+    gd2_of, in_memory, kept_outside, launch_time, lock, package_placed, posix_seconds, probe,
+    publish, read_bytes, read_json, read_operator, read_snapshot, stands, steps_tail,
+    sync_directory, within,
 };
 use crate::json::{Object, Value};
 use crate::plants::files::strerror;
@@ -584,7 +584,8 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         line.push_str(&format!(
             " stopped and observed for {} s; the restoration is pending, and from here no \
              command reads the alarms: run watch now, which reads the target's state, and no \
-             alarm, to the run window's end; {ahead}",
+             alarm, to the run window's end; where an alarm fires, end watch and follow GD-2's \
+             restoration steps before any start; {ahead}",
             self.operator.observe_seconds()
         ));
         self.cx.say(Stream::Out, &line);
@@ -745,11 +746,21 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
                 break;
             }
             if self.confirms(&record, seconds(requested)) {
+                let last_launch = match launch_time(record.launch()) {
+                    Ok(last_launch) => last_launch,
+                    Err(failed) => {
+                        seen =
+                            Text::from("the target reads stopped and its record dates no launch: ");
+                        seen.push_text(&failed.sentence());
+                        continue;
+                    }
+                };
                 let mut stopped = Object::new();
                 stopped.insert("instance", Value::String(instance.clone()));
                 stopped.insert("state", Value::String(Text::from("stopped")));
                 stopped.insert("time", Value::Float(at));
                 stopped.insert("request", request.clone());
+                stopped.insert("launch", last_launch.value());
                 return Ok(Value::Object(stopped));
             }
             seen = Text::from("the target reads stopped and its record ");

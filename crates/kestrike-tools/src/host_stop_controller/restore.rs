@@ -433,6 +433,7 @@ struct Watched {
     from: f64,
     to: f64,
     reads: u64,
+    launch: Number,
 }
 
 impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
@@ -505,11 +506,18 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         )
         .expect("the package check admitted the clock error");
         let until = &end + &error;
-        let path = beside(within, "stopped.json");
-        let stopped_at = check_stopped(&path, &stop, Number::from(origin.0), "watch", limit)?;
+        let what = Text::from("injection/stopped.json");
+        let report = read_bytes(&beside(within, "stopped.json"), &what, limit)?;
+        let stopped_at = check_stopped_loaded(&report, &stop, Number::from(origin.0), "watch")?;
+        let recorded = match parsed(&report, &what)? {
+            Value::Object(report) => report.get("launch").and_then(Number::of),
+            _ => None,
+        }
+        .expect("the stopped report's check admitted its launch");
         self.injection = Some(injection);
         let mut seen = Text::from("no status read was made");
-        let watched = self.armed(|c| c.watching(&instance, stopped_at, &until, origin, &mut seen));
+        let stopped = (stopped_at, recorded);
+        let watched = self.armed(|c| c.watching(&instance, stopped, &until, origin, &mut seen));
         self.deadline = None;
         let opening = match watched {
             Ok(Some(watched)) => return self.write_watch(&instance, &watched, &until),
@@ -547,6 +555,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         mark.insert("from", Value::Float(watched.from));
         mark.insert("to", Value::Float(watched.to));
         mark.insert("reads", Value::Integer(Integer::from(watched.reads)));
+        mark.insert("launch", watched.launch.value());
         if let Err(failed) = self.mark("watch", &Value::Object(mark)) {
             self.failed_write("watch.json", failed)?;
             return Ok(1);
@@ -568,7 +577,7 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
     fn watching(
         &mut self,
         instance: &Text,
-        stopped_at: Number,
+        stopped: (Number, Number),
         until: &Decimal,
         origin: (f64, f64),
         seen: &mut Text,
@@ -581,17 +590,19 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         self.require_caller()?;
         let mut watched: Option<Watched> = None;
         while self.monotonic() < deadline {
-            match self.stopped_read(instance, stopped_at, seen) {
-                Ok(Some((at, read_at))) => {
+            match self.stopped_read(instance, stopped, seen) {
+                Ok(Some((at, read_at, last_launch))) => {
                     let counted = watched.get_or_insert(Watched {
                         from: at,
                         to: at,
                         reads: 0,
+                        launch: last_launch,
                     });
                     counted.to = at;
                     counted.reads += 1;
+                    counted.launch = last_launch;
                     let reached = exact(&Value::Float(at)).is_some_and(|read| read >= *until);
-                    if reached && read_at >= ripe - SKEW_SECONDS as f64 {
+                    if reached && read_at >= ripe {
                         return Ok(watched);
                     }
                 }
@@ -615,9 +626,9 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
     fn stopped_read(
         &mut self,
         instance: &Text,
-        stopped_at: Number,
+        (stopped_at, recorded): (Number, Number),
         seen: &mut Text,
-    ) -> Result<Option<(f64, f64)>, Halt> {
+    ) -> Result<Option<(f64, f64, Number)>, Halt> {
         let states = self.statuses(std::slice::from_ref(instance), None)?;
         let status = states.get(instance).expect("the statuses name the target");
         let (at, read_at) = (self.wall(), self.monotonic());
@@ -641,20 +652,15 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
             seen.push_text(record.state());
             return Ok(None);
         }
-        let launch = launch_time(record.launch()).map_err(Halt::Failed)?;
-        let second_end = launch.plus(Number::from(SKEW_SECONDS + 1));
-        if !matches!(
-            second_end.partial_cmp(&stopped_at),
-            Some(Ordering::Less | Ordering::Equal)
-        ) {
+        let last_launch = launch_time(record.launch()).map_err(Halt::Failed)?;
+        if last_launch != recorded {
             *seen = Text::from(format!(
-                "the target's record dates its last launch at {launch}, less than {} s before \
-                 the stopped report at {stopped_at}, so it shows no stop that held since that \
-                 report",
-                SKEW_SECONDS + 1
+                "the target's record dates its last launch at {last_launch}, another time than \
+                 the launch {recorded} that injection/stopped.json holds, so it shows no stop \
+                 that held since that report"
             ));
             return Ok(None);
         }
-        Ok(Some((at, read_at)))
+        Ok(Some((at, read_at, last_launch)))
     }
 }
