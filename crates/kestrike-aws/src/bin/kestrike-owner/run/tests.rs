@@ -1142,9 +1142,9 @@ fn a_start_takes_an_assignment_that_permits_a_format_and_refuses_one_that_expect
 /// extent, as the plan lays it out: the plan builds no sequence arena, and the storage refuses each fill of
 /// two extents or more. The size is an extent's payload, 62 units of 4,096 bytes, less the 64 bytes an
 /// object's metadata may take: 253,888 bytes. The plan's layout holds an entry for each extent a key may
-/// have and one more a key, so the lab configuration's 1,024 keys lay out 2,048 entries, and the same keys
-/// with an object of one byte more, which spans two extents, lay out 3,072; both worked by hand. A lab
-/// configuration whose largest object spans two extents fails it.
+/// have and the spare's 131 beside them, so the lab configuration's 1,024 keys lay out 1,155 entries, and the
+/// same keys with an object of one byte more, which spans two extents, lay out 2,179; both worked by hand. A
+/// lab configuration whose largest object spans two extents fails it.
 #[test]
 fn the_lab_configuration_s_largest_object_rests_in_one_extent() {
     let (files, state, config) = lab_host("run-extent", None);
@@ -1155,12 +1155,12 @@ fn the_lab_configuration_s_largest_object_rests_in_one_extent() {
         let plan = Plan::of(config, recovery).map_err(|refused| refused.to_string());
         plan.map(|plan| plan.layout().entries)
     };
-    assert_eq!(entries(&loaded), Ok(2_048));
+    assert_eq!(entries(&loaded), Ok(1_155));
     let wider = Config {
         object_bytes: 253_889,
         ..loaded
     };
-    assert_eq!(entries(&wider), Ok(3_072));
+    assert_eq!(entries(&wider), Ok(2_179));
     removed([files, state]);
 }
 

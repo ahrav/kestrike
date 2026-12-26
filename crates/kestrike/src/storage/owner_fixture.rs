@@ -370,9 +370,17 @@ pub(crate) fn storage_marked(
 pub(crate) fn storage_watched(
     marks: impl FnOnce(super::VolumeWatermarks) -> Option<super::VolumeWatermarks>,
 ) -> Storage<TestPlatform> {
-    let mut config = sized_config((8, CHUNK_LEN, 0, 64), 4, FIXTURE);
+    storage_watched_as(FIXTURE, marks)
+}
+
+/// [`storage_watched`] over `shape`'s units and slots.
+pub(crate) fn storage_watched_as(
+    shape: Shape,
+    marks: impl FnOnce(super::VolumeWatermarks) -> Option<super::VolumeWatermarks>,
+) -> Storage<TestPlatform> {
+    let mut config = sized_config((8, CHUNK_LEN, 0, 64), 4, shape);
     config.volume.maintenance = config.volume.maintenance.and_then(marks);
-    indexed(&config, super::publish_tests::BATCH_MAX, FIXTURE.slots)
+    indexed(&config, super::publish_tests::BATCH_MAX, shape.slots)
 }
 
 /// The engine charges of [`storage`]'s configuration, and that storage

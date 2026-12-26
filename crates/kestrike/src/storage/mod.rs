@@ -547,7 +547,7 @@ mod fill_replay_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod fixture_ledger_tests;
 mod geometry;
-pub(crate) use geometry::EXTENT_PAYLOAD;
+pub(crate) use geometry::{EXTENT_CHARGE_LIMIT, EXTENT_PAYLOAD};
 #[cfg(all(test, loom, target_os = "linux", target_pointer_width = "64"))]
 mod durable_prefix_model;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
