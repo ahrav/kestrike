@@ -758,7 +758,17 @@ fn an_invalidate_recorded_above_a_closed_end_misses_across_a_restart_and_a_takeo
 
 #[test]
 fn control_with_the_page_cleared_in_the_store_a_start_serves_the_object_an_invalidate_covered() {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "the start serves the invalidated object from a payload unit that no tenure returned",
+    );
     for path in PATHS {
+        let mut standing = invalidated_above_a_closed_end();
+        let (hit, omitted, start) = start_behind(&mut standing, path);
+        assert_eq!(
+            (hit, omitted),
+            (false, 1),
+            "premise: with the page standing the same history misses the invalidated object: {start}"
+        );
         let mut world = invalidated_above_a_closed_end();
         let key = world.page_key(INVALIDATED);
         let (_, cleared) = cleared(&world);
