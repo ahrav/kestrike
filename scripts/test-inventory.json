@@ -5201,7 +5201,7 @@
             "net::takeover_history_tests::fleet::volume_tests::a_held_owner_s_rerun_wins_the_race_against_its_standby_s_takeover_in_either_order_while_no_fence_marks_the_owner",
             "net::takeover_history_tests::fleet::volume_tests::a_lone_loss_latches_no_hold_and_a_correlated_hold_named_for_its_shard_is_unexcused",
             "net::takeover_history_tests::fleet::volume_tests::a_loss_beside_an_impaired_volume_holds_until_the_operator_release",
-            "net::takeover_history_tests::fleet::volume_tests::a_replacement_volume_of_seeded_bytes_attaches_cold_and_formats_as_a_zeroed_one_does",
+            "net::takeover_history_tests::fleet::volume_tests::a_replacement_volume_of_seeded_bytes_is_held_back_unformatted_and_serves_no_tenure",
             "net::takeover_history_tests::fleet::volume_tests::a_reread_behind_a_held_restart_s_bump_lets_the_standby_take_the_shard_over_once",
             "net::takeover_history_tests::fleet::volume_tests::a_restart_whose_first_version_is_no_bump_of_the_version_ahead_of_it_fails_the_zone_rule",
             "net::takeover_history_tests::fleet::volume_tests::a_restarted_reconciler_repeats_the_receipts_token_and_gets_its_one_volume",

@@ -1113,7 +1113,53 @@ fn a_volume_lost_alone_is_replaced_once_at_the_next_generation_and_starts_cold_o
 
 const UNWRITTEN: u64 = 0xF1EE_7B10_5EED_0004;
 
-fn a_seeded_replacement_reports_as_a_zeroed_one() {
+fn a_seeded_replacement_is_held_back() {
+    let config = Config::lost_alone(1);
+    let seeded = {
+        let _seeded = super::volumes::Seeded::hold(UNWRITTEN);
+        run(&config)
+    };
+    let report = seeded.expect("the run over a seeded replacement ends");
+    let volumes = &report.volumes;
+    assert_eq!((&volumes.lost, volumes.made), (&vec![S3], 1));
+    let s3 = &report.shards[FAULTED];
+    let unformatted = s3.blockers.iter().any(|blocker| blocker == "Unformatted");
+    let served: Vec<u64> = s3.recoveries.iter().map(|served| served.tenure.g).collect();
+    let last = *report.evidence.histories[FAULTED].1.last().unwrap();
+    assert_eq!(
+        (
+            unformatted,
+            volumes.cold.as_slice(),
+            served.as_slice(),
+            (last.owner.get(), last.attempts)
+        ),
+        (true, &[][..], &[3][..], (H1, 1)),
+        "seed {UNWRITTEN:#x}: a replacement volume of seeded bytes is held back unformatted and serves no tenure (Plant::MagicAlone fails here)"
+    );
+}
+
+#[test]
+fn a_replacement_volume_of_seeded_bytes_is_held_back_unformatted_and_serves_no_tenure() {
+    let media = crate::storage::volume_fixture::seeded_media(UNWRITTEN);
+    let prefix = crate::storage::warm_sim::PREFIX as usize * crate::storage::IO_UNIT;
+    for block in media.borrow()[..prefix].chunks(crate::storage::IO_UNIT) {
+        assert!(
+            block.iter().any(|&byte| byte != 0),
+            "seed {UNWRITTEN:#x}: each block of the metadata prefix holds nonzero bytes"
+        );
+    }
+    a_seeded_replacement_is_held_back();
+    let failed = crate::storage::unwritten_armed(a_seeded_replacement_is_held_back);
+    assert!(
+        failed.contains(
+            "a replacement volume of seeded bytes is held back unformatted and serves no tenure (Plant::MagicAlone fails here)"
+        ),
+        "{failed}"
+    );
+}
+
+#[test]
+fn a_zeroed_replacement_volume_attaches_cold_formats_and_serves() {
     let config = Config::lost_alone(1);
     let shared = passing(&config);
     replaced_once(&shared, S3, &[]);
@@ -1123,35 +1169,6 @@ fn a_seeded_replacement_reports_as_a_zeroed_one() {
         zeroed.as_ref().ok(),
         Some(&shared),
         "a second run over a zeroed replacement"
-    );
-    let seeded = {
-        let _seeded = super::volumes::Seeded::hold(UNWRITTEN);
-        run(&config)
-    };
-    assert_eq!(
-        seeded.as_ref().ok(),
-        Some(&shared),
-        "seed {UNWRITTEN:#x}: a replacement volume of seeded bytes attaches cold and formats as a zeroed one does (Plant::MagicAlone fails here)"
-    );
-}
-
-#[test]
-fn a_replacement_volume_of_seeded_bytes_attaches_cold_and_formats_as_a_zeroed_one_does() {
-    let media = crate::storage::volume_fixture::seeded_media(UNWRITTEN);
-    let prefix = crate::storage::warm_sim::PREFIX as usize * crate::storage::IO_UNIT;
-    for block in media.borrow()[..prefix].chunks(crate::storage::IO_UNIT) {
-        assert!(
-            block.iter().any(|&byte| byte != 0),
-            "seed {UNWRITTEN:#x}: each block of the metadata prefix holds nonzero bytes"
-        );
-    }
-    a_seeded_replacement_reports_as_a_zeroed_one();
-    let failed = crate::storage::unwritten_armed(a_seeded_replacement_reports_as_a_zeroed_one);
-    assert!(
-        failed.contains(
-            "a replacement volume of seeded bytes attaches cold and formats as a zeroed one does (Plant::MagicAlone fails here)"
-        ),
-        "{failed}"
     );
 }
 

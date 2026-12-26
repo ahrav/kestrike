@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-never-written-block-reads-as-never-written-whatever-bytes-it-holds-held-back-start",
+  "kind": "contract-change",
+  "changed": "The invariant of a-never-written-block-reads-as-never-written-whatever-bytes-it-holds in verification/obligations.json, with the guard of a first format in crates/kestrike/src/host/serve.rs (turn_up) and crates/kestrike/src/storage/volume/metadata.rs. Case 4, the fleet's lone loss over a replacement volume of seeded bytes, stated that the run returns the report of a run over a zeroed replacement. The owner's start now holds the first format of such a volume back: both root slots read Invalid as before, the first block of a root slot is neither zero nor a reset root, the shard's status names Unformatted, no tenure serves the replacement, and the shard record stands at the activation's bump. Cases 1 to 3 stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-never-written-block-reads-as-never-written-whatever-bytes-it-holds",
+    "reason": "The record states the held-back start of case 4 and lists its test, a_replacement_volume_of_seeded_bytes_is_held_back_unformatted_and_serves_no_tenure, with Plant::MagicAlone as its control; a_zeroed_replacement_volume_attaches_cold_formats_and_serves of the same file holds the run over a zeroed replacement."
+  }
+}
