@@ -116,18 +116,21 @@ fn the_reader_passes_over_each_line_the_record_s_writer_does_not_write() {
     }
 }
 
-/// The read of a state directory takes its record by the record's name and reads its end alone: under a bound
-/// that begins inside the record's second line, that line is passed over and the third is the newest. A state
-/// directory with no record is refused as such, and the read takes no lock: it reads beside a holder of the
-/// supervisor's lock.
+/// The read of a state directory takes its record by the record's name and reads its end alone. The record's
+/// second line is a `line` whose text holds an end, and the bound begins at that text's first word: the cut
+/// line is passed over, so the read under that bound returns the third line's start and no end, where a tail
+/// read that kept its cut first line would return the end the text holds. A state directory with no record is
+/// refused as such, and the read takes no lock: it reads beside a holder of the supervisor's lock.
 #[test]
 fn the_read_of_a_state_directory_takes_the_record_s_end_and_refuses_a_directory_with_none() {
     let state = crate::scratch::own_dir(&temp_base(), "supervise-reader", 0o700);
     let absent = newest(&state).expect_err("a state directory with no record");
     assert_eq!(absent.kind(), std::io::ErrorKind::NotFound, "{absent}");
+    let text = "end volume=vol-0a incarnation=8 at_us=131 exit=3 label=rerun\n";
+    let cut = format!("line volume=vol-0a incarnation=8 at_us=130 text={text}");
     let lines = [
         "end volume=vol-0a incarnation=7 at_us=120 exit=4 label=held\n",
-        "end volume=vol-0a incarnation=8 at_us=130 exit=3 label=rerun\n",
+        cut.as_str(),
         "start volume=vol-0a incarnation=9 at_us=140 pid=45 started=none command=run\n",
     ];
     let record = Record::open(&state, volume()).expect("the record's open");
@@ -135,10 +138,10 @@ fn the_read_of_a_state_directory_takes_the_record_s_end_and_refuses_a_directory_
     fs::write(state.join(RECORD_NAME), lines.concat()).unwrap();
     let whole = Reading {
         start: Some(start(9, 140, 45)),
-        end: Some(end(8, 130, Waited::Exit(3), Some(Ended::Rerun))),
+        end: Some(end(7, 120, Waited::Exit(4), Some(Ended::Held))),
     };
     assert_eq!(newest(&state).unwrap(), whole);
-    let bound = (lines[2].len() + lines[1].len() - 1) as u64;
+    let bound = (lines[2].len() + text.len()) as u64;
     let tail = Reading {
         start: Some(start(9, 140, 45)),
         end: None,
