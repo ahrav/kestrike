@@ -1622,6 +1622,102 @@ fn the_holder_at_the_first_bring_up_report_decides_retire_or_hold() {
     }
 }
 
+/// REQUEST-PARK names one volume: a bring-up that ends short of `Live` with a request to retire builds the request's
+/// parked status only where the owner in custody names the hand-over's shard and volume. Each row restarts over the
+/// same records and meets an unrecorded holder at its first Report, so each ends `Exit::Retire` at the tenure with
+/// the owner in custody. In the second row two shards stand at one generation and epoch, the owner's and the
+/// hand-over's: a status built over the hand-over's shard would carry the owner's `(g, a)`, which the other shard's
+/// record can hold as well, so the zone loop's join by tenure would read it as that shard's request for a volume
+/// this owner never examined. The exit and the custody are the same in every row.
+#[test]
+fn a_bring_up_builds_its_request_to_retire_only_for_the_shard_and_volume_its_owner_names() {
+    use crate::failover::records::VolumeId;
+    use crate::failover::takeover::tests::holder_on;
+    use crate::net::ownership::Shard;
+    type Named = for<'w> fn(Handover<'w>) -> Handover<'w>;
+    let rows: [(&str, Named, bool); 3] = [
+        ("the owner's shard and volume", |held| held, true),
+        (
+            "another shard",
+            |held| Handover {
+                shard: Shard::new(held.shard.get() + 1).unwrap(),
+                ..held
+            },
+            false,
+        ),
+        (
+            "another volume",
+            |held| Handover {
+                holder: holder_on(
+                    VolumeId::new("vol-0fedcba9876543210").unwrap(),
+                    held.holder.host,
+                    held.holder.instance,
+                ),
+                ..held
+            },
+            false,
+        ),
+    ];
+    for (row, named, built) in rows {
+        let (store, media) = warm_volume();
+        let registry = own_holds();
+        let (arena, clock) = (arena_with(16, 9), Ticking::default());
+        let (acquired, control) = restarted((&store, &registry, &media), &arena, &clock);
+        let session = acquired.authority.session();
+        let (target, shard, volume) = (session.target(), session.shard(), session.active());
+        let tenure = (session.generation(), session.epoch());
+        registry.borrow_mut().entries =
+            vec![registrant(own(), 1, false), registrant(foreign(), 2, true)];
+        let volume_storage = storage(1);
+        let wire = Wire::new();
+        let receive = wire.pool();
+        let mut budget = EngineBudget::new(1 << 26);
+        let link = crate::host::link::Link::default();
+        let held = unread(&link);
+        assert_eq!(
+            (held.shard, held.holder.volume),
+            (shard, volume),
+            "{row}: the cases' hand-over names the owner's shard and volume"
+        );
+        let brought = inline(|| {
+            bring_up(
+                &HostGate::qualified(),
+                acquired,
+                attachment(&volume_storage),
+                endpoint(&wire, &receive),
+                &mut budget,
+                None,
+                turns(&control),
+                named(held),
+            )
+        });
+        let Err(unbrought) = brought else {
+            panic!("{row}: the bring-up reached Live");
+        };
+        let Unbrought {
+            exit,
+            custody,
+            requested,
+            ..
+        } = *unbrought;
+        assert_eq!(exit, Exit::Retire(target), "{row}");
+        assert_eq!(custody_reading(&custody).0, "owner", "{row}");
+        let names = requested.map(|status| {
+            let entry = status.entry.expect("a request's status carries its entry");
+            (
+                status.shard,
+                status.volume,
+                entry.shard,
+                entry.volume,
+                entry.tenure,
+            )
+        });
+        let expected = built.then_some((shard, volume, shard, volume, Some(tenure)));
+        assert_eq!(names, expected, "{row}");
+        drop(release(custody, &control));
+    }
+}
+
 /// LAPSE-UNVERIFIED before `Live`: the warm load's reads stay withheld while a non-holding unrecorded pair, deferred
 /// beside the own holder, stays listed past its deferral window. The lapsing Report withdraws the authority with
 /// `Cause::Unverified` and no flip request, and the bring-up ends `Held` at the tenure's `(g, owner, E)` with no
