@@ -190,8 +190,7 @@ pub use persisted::AreaRefusal;
 pub(crate) use persisted::{Area, Persisted, Recorded};
 pub(crate) use root::{
     Decision, Elsewhere, Labeled, Probe, Probed, ROOT_AREA, Root, StoreLabel, Wide, beside,
-    candidates, decide, decide_kept, decide_under, elsewhere, encode_in, probe, warm_gate_kept,
-    warm_gate_under,
+    candidates, decide, decide_kept, decide_under, elsewhere, encode_in, probe, warm_gate_under,
 };
 #[cfg(test)]
 pub(crate) use root::{decode, decode_written, encode};

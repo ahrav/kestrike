@@ -2,7 +2,7 @@ use super::block::FormatId;
 use super::block::Layout;
 use super::root::{
     self, Decision, Labeled, Probed, Root, StoreLabel, decide, decide_kept, decide_under,
-    warm_gate, warm_gate_kept, warm_gate_under,
+    warm_gate, warm_gate_under,
 };
 use super::unwritten_tests::{armed, atomic_area, led_root, probed, seed};
 use super::{MetadataOutcome, Slot, Undecodable};
@@ -548,42 +548,29 @@ fn every_row_of_the_store_label_table_holds() {
     let stale = above(OWN);
     let opens = reset(OWN, Slot::B);
     let rows = [
-        (Unstated, &own, opens, None),
-        (Unstated, &stale, refused(StaleSession), None),
-        (Nothing, &own, refused(OtherDevice), Some(OtherDevice)),
-        (Nothing, &stale, refused(OtherDevice), Some(OtherDevice)),
-        (Pending(OWN), &own, opens, None),
-        (
-            Pending(OTHER),
-            &own,
-            refused(OtherDevice),
-            Some(OtherDevice),
-        ),
-        (Committed(OWN), &own, opens, None),
-        (Committed(OWN), &stale, refused(StaleSession), None),
-        (
-            Committed(OTHER),
-            &stale,
-            refused(OtherDevice),
-            Some(OtherDevice),
-        ),
-        (Unrecorded, &own, opens, Some(OtherDevice)),
-        (Unrecorded, &odd, refused(OtherDevice), Some(OtherDevice)),
-        (Unrecorded, &elder, refused(OtherDevice), Some(OtherDevice)),
-        (Unrecorded, &stale, refused(StaleSession), Some(OtherDevice)),
+        (Unstated, &own, opens),
+        (Unstated, &stale, refused(StaleSession)),
+        (Nothing, &own, refused(OtherDevice)),
+        (Nothing, &stale, refused(OtherDevice)),
+        (Pending(OWN), &own, opens),
+        (Pending(OTHER), &own, refused(OtherDevice)),
+        (Committed(OWN), &own, opens),
+        (Committed(OWN), &stale, refused(StaleSession)),
+        (Committed(OTHER), &stale, refused(OtherDevice)),
+        (Unrecorded, &own, opens),
+        (Unrecorded, &odd, refused(OtherDevice)),
+        (Unrecorded, &elder, refused(OtherDevice)),
+        (Unrecorded, &stale, refused(StaleSession)),
     ];
     let blank = invalid();
-    for (label, a, cold, warm) in rows {
+    for (label, a, cold) in rows {
         let decided = decide(a, &blank, &session());
         let kept = decide_kept(decided, (a, &blank), &session(), label);
         assert_eq!(kept, cold, "{label:?} over {a:?}");
-        let gated = warm_gate_kept(a, &blank, &session(), label);
-        assert_eq!(gated, warm, "{label:?} over {a:?}");
     }
     for label in [Unstated, Unrecorded, Nothing, Pending(OWN), Committed(OWN)] {
         let kept = decide_kept(Decision::Unformatted, (&blank, &blank), &session(), label);
         assert_eq!(kept, Decision::Unformatted, "{label:?}");
-        assert_eq!(warm_gate_kept(&blank, &blank, &session(), label), None);
         let two = (&own, &valid(OTHER, session().get() - 4));
         let kept = decide_kept(refused(FormatMismatch), two, &session(), label);
         assert_eq!(kept, refused(FormatMismatch), "{label:?}");

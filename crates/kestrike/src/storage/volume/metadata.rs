@@ -29,7 +29,7 @@ use super::super::recovery::{
     Area, Decision, Elsewhere, FormatId, IoClass, Labeled, LoadRefusal, Looked, MetadataOutcome,
     Persisted, Probe, Probed, ROOT_AREA, Recorded, Root, Slot, StoreLabel, UNIT_BYTES, Undecodable,
     Wide, beside, candidates, decide, decide_kept, decide_under, elsewhere, encode_in, look,
-    occupied, probe, warm_gate_kept, warm_gate_under,
+    occupied, probe, warm_gate_under,
 };
 use super::attach::{Owner, Volume, map_token};
 use super::fence::{Fenced, GateStep};
@@ -1230,8 +1230,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let skips = false;
         let checks = label != Labeled::Shared && !skips;
         if self.warm_rooting() && !self.metadata.cold_reads {
-            let gated = warm_gate_under(&a, &probed, label)
-                .or_else(|| warm_gate_kept(&a, &probed, session, self.authority.store_label));
+            let gated = warm_gate_under(&a, &probed, label);
             if checks && invalid(&a) && invalid(&probed) {
                 if let Some(wide) = self.metadata.held.take() {
                     let unit = wide.unit().map_or(0, u64::from);

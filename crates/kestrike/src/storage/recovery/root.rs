@@ -571,9 +571,8 @@ pub(crate) fn warm_gate_under(a: &Probed, b: &Probed, label: Labeled) -> Option<
 /// `StoreLabel` represents the soak store's label state for a shared-reach volume. Under `Unstated`, every valid root
 /// passes the ownership check. Under `Unrecorded`, only roots from sessions that [`committed`] recognizes pass
 /// the check. Under `Nothing`, every valid root fails it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StoreLabel {
-    #[default]
     Unstated,
     Unrecorded,
     Nothing,
@@ -616,21 +615,6 @@ pub(crate) fn decide_kept(
         (_, Some(false)) => Decision::Refused(MetadataOutcome::OtherDevice),
         _ => decided,
     }
-}
-
-/// The warm gate's refusal under the store's label: `OtherDevice` for a valid root that `kept` does not own, and
-/// for every valid root under `Unrecorded`.
-pub(crate) fn warm_gate_kept(
-    a: &Probed,
-    b: &Probed,
-    session: &Session,
-    kept: StoreLabel,
-) -> Option<MetadataOutcome> {
-    let refused = match kept {
-        StoreLabel::Unrecorded => owned(a, b, session, kept).is_some(),
-        kept => owned(a, b, session, kept) == Some(false),
-    };
-    refused.then_some(MetadataOutcome::OtherDevice)
 }
 
 #[cfg(test)]
