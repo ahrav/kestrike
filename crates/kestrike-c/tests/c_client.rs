@@ -106,7 +106,7 @@ fn entries(directory: &Path) -> Vec<String> {
 /// library, each built under [`BUILD`] in the directory `own`: the stand-in
 /// under the library's file name, where the service's run path finds it.
 /// The stand-in's start answers with no runtime behind it, and its `poll`
-/// holds the service's first line back where a run's script says `late`.
+/// holds back the answer for the service's first line as a run's script says.
 fn scripted(own: &Path) -> PathBuf {
     let source = |name: &str| shipped::crate_dir().join(name);
     let compiler = || {
@@ -138,7 +138,8 @@ fn bound() -> Duration {
 }
 
 /// How far past its bound a late line is held: the service counts the time
-/// of a line in whole microseconds.
+/// of a line in whole microseconds, and the stand-in cuts its half of the
+/// bound to a whole millisecond.
 const PAST: Duration = Duration::from_millis(10);
 /// How long one look at the notify socket waits for a datagram.
 const TURN: Duration = Duration::from_millis(50);
@@ -172,13 +173,18 @@ fn stopped(id: u32) {
 /// with the stop. A run that told nothing is waited for with no stop: a
 /// start whose ready went unreported ends by itself.
 ///
-/// With `late`, the run's script is `late`: the stand-in fills the pipe
-/// between the service's wait for room and its write of the `READY` line.
-/// This call then reads one byte, the filler's first, which frees no room,
-/// and reads on only once `late` has passed on the monotonic clock since
-/// that byte. The service read its clock for the line ahead of the fill, so
-/// the line's write returns later than `late` behind that read, whatever
-/// the host's load makes of either process.
+/// Without `late`, the run's script is `inside`: the stand-in holds back
+/// its answer that standard output has room for a tenth of a second and
+/// fills nothing, so the `READY` line goes out that long behind its start.
+///
+/// With `late`, the run's script is `late`: the stand-in holds that answer
+/// back half the service's bound and then fills the pipe, between the
+/// service's wait for room and its write of the `READY` line. This call
+/// then reads one byte, the filler's first, which frees no room, and reads
+/// on only once `late` has passed on the monotonic clock since that byte.
+/// The service read its clock for the line ahead of the stand-in's half,
+/// so the line's write returns later than that half and `late` behind that
+/// read, whatever the host's load makes of either process.
 ///
 /// # Panics
 ///
@@ -202,9 +208,8 @@ fn served(scene: &Scene, service: &Path, late: Option<Duration>) -> Served {
     let mut run = Command::new(service);
     run.args(scene.words(&scene.key)).env_clear();
     run.env("NOTIFY_SOCKET", format!("@{name}"));
-    if late.is_some() {
-        run.env("KESTRIKE_SCRIPT_READY", "late");
-    }
+    let script = if late.is_some() { "late" } else { "inside" };
+    run.env("KESTRIKE_SCRIPT_READY", script);
     run.stdin(Stdio::null()).stdout(room).stderr(Stdio::piped());
     let mut unit = run.spawn().expect("the service starts");
     // The command holds the pipe's write end, and the pipe ends only without it.
@@ -618,20 +623,25 @@ mod program {
 
     /// The service tells the service manager that it is ready only behind
     /// a `READY` line whose write and flush returned inside the line's
-    /// bound. Both runs are a `serve` over the stand-in for the library,
-    /// whose start answers with no runtime behind it, as a unit whose
-    /// notify socket the case reads. The control's line goes out as the
-    /// service writes it: the datagram `READY=1` follows, and behind the
-    /// stop that answers it the `end` record reads `ready=true`. The late
-    /// run's line is held: the stand-in fills the pipe at standard output
-    /// between the service's wait for room and its write, and the case
-    /// reads the pipe on only once the bound has passed. That line goes
-    /// out whole, past its bound, and its start ends as one whose ready
-    /// went unreported: no datagram, no wait for a stop, status 1 and an
-    /// `end` record of `ready=false`. The control's status follows the
-    /// host's counts of free hugepages, so the case leaves it unread, and
-    /// its line rests on a service that runs from its read of the clock to
-    /// the flush's return inside the bound.
+    /// bound, one bound over its wait for room and its write. Both runs
+    /// are a `serve` over the stand-in for the library, whose start
+    /// answers with no runtime behind it, as a unit whose notify socket
+    /// the case reads. In the control the stand-in holds the answer that
+    /// standard output has room back a tenth of a second, so the line goes
+    /// out far inside the bound and far past a bound of as many
+    /// microseconds: the datagram `READY=1` follows, and behind the stop
+    /// that answers it the `end` record reads `ready=true`. In the late
+    /// run the stand-in holds that answer back half the bound and then
+    /// fills the pipe at standard output, between the service's wait for
+    /// room and its write, and the case reads the pipe on only once the
+    /// other half has passed: the wait and the write each stay inside the
+    /// bound, and the two together pass it. That line goes out whole, past
+    /// its bound, and its start ends as one whose ready went unreported: no
+    /// datagram, no wait for a stop, status 1 and an `end` record of
+    /// `ready=false`. The control's status follows the host's counts of
+    /// free hugepages, so the case leaves it unread, and its line rests on
+    /// a service that runs from its read of the clock to the flush's return
+    /// inside the bound.
     #[test]
     fn the_service_manager_is_told_ready_only_behind_a_line_that_went_out_inside_its_bound() {
         let scene = Scene::made();
@@ -650,7 +660,7 @@ mod program {
         assert_eq!(control.told, ["READY=1"], "the control: {control:?}");
         assert!(lined(&control), "the control's line: {control:?}");
         assert!(recorded("ready=true"), "the control's record: {control:?}");
-        let late = served(&scene, &service, Some(bound() + PAST));
+        let late = served(&scene, &service, Some(bound() / 2 + PAST));
         assert_eq!(late.told, [""; 0], "a late line was told: {late:?}");
         assert!(lined(&late), "the late line: {late:?}");
         assert!(recorded("ready=false"), "the late start's record: {late:?}");

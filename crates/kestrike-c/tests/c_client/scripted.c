@@ -11,15 +11,22 @@
  * and stopped with nothing held. The nine calls of a request refuse: the case
  * sends no request line.
  *
- * `poll` returns the C library's answer. Under the script `late`, the word
- * of KESTRIKE_SCRIPT_READY, it holds the service's first line back first:
- * behind the first answer that standard output has room it fills the pipe
- * there as a second writer does, through an open of its own that does not
- * block, with line feeds up to the pipe's capacity, and only then returns.
- * The write of the line then waits for the pipe's reader, which the case
- * holds back past the line's bound. Where the pipe could not be filled the
- * stand-in ends the process with SCRIPTED_UNFILLED, so the case reads no
- * line as late that nothing held.
+ * `poll` returns the C library's answer. Under a script, the word of
+ * KESTRIKE_SCRIPT_READY, it first holds back its first answer that standard
+ * output has room, which is the answer for the service's `READY` line:
+ *
+ * - `inside` holds the answer back INSIDE_MS and fills nothing, so the line
+ *   goes out a tenth of a second behind its start: inside the service's
+ *   bound, and past a bound read in a smaller unit.
+ * - `late` holds the answer back half of the call's timeout, the service's
+ *   bound, and then fills the pipe there as a second writer does, through an
+ *   open of its own that does not block, with line feeds up to the pipe's
+ *   capacity. The write of the line then waits for the pipe's reader, which
+ *   the case holds back for the bound's other half and a little more. So the
+ *   wait and the write pass the bound only together, and neither alone.
+ *
+ * Where the pipe could not be filled the stand-in ends the process with
+ * SCRIPTED_UNFILLED, so the case reads no line as late that nothing held.
  */
 
 #define _GNU_SOURCE
@@ -34,6 +41,8 @@
 #include <unistd.h>
 
 #define SCRIPTED_UNFILLED 79
+/* How long the script `inside` holds its answer back, in milliseconds. */
+#define INSIDE_MS 100
 
 int32_t kestrike_start(const kestrike_config *config,
 		       kestrike_start_result *result)
@@ -173,9 +182,30 @@ static void filled(void)
 }
 
 /*
- * The C library's `poll`, through its `ppoll`. Under the script `late`, the
- * first answer that standard output, asked alone, has room is followed by
- * the fill, so the line the service writes behind that answer finds none.
+ * Returns once `ms` milliseconds have passed on the monotonic clock, whatever
+ * signal arrives meanwhile: the wait is a lower bound.
+ */
+static void waited(long ms)
+{
+	struct timespec until;
+
+	clock_gettime(CLOCK_MONOTONIC, &until);
+	until.tv_sec += ms / 1000;
+	until.tv_nsec += ms % 1000 * 1000000L;
+	if (until.tv_nsec >= 1000000000L) {
+		until.tv_sec += 1;
+		until.tv_nsec -= 1000000000L;
+	}
+	while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, NULL) == EINTR)
+		;
+}
+
+/*
+ * The C library's `poll`, through its `ppoll`. Under a script, the first
+ * answer that standard output, asked alone, has room is held back as the
+ * script says: `inside` for INSIDE_MS, and `late` for half of the call's
+ * timeout and then for the fill, so the line the service writes behind that
+ * answer finds no room.
  */
 int poll(struct pollfd *fds, nfds_t nfds, int timeout)
 {
@@ -184,11 +214,15 @@ int poll(struct pollfd *fds, nfds_t nfds, int timeout)
 	const char *script = getenv("KESTRIKE_SCRIPT_READY");
 	int ready = ppoll(fds, nfds, timeout < 0 ? NULL : &wait, NULL);
 
-	if (ready > 0 && !held && nfds == 1 && fds[0].fd == STDOUT_FILENO &&
-	    (fds[0].revents & POLLOUT) != 0 && script != NULL &&
-	    strcmp(script, "late") == 0) {
+	if (ready > 0 && !held && script != NULL && nfds == 1 && fds[0].fd == STDOUT_FILENO &&
+	    (fds[0].revents & POLLOUT) != 0) {
 		held = 1;
-		filled();
+		if (strcmp(script, "inside") == 0)
+			waited(INSIDE_MS);
+		if (strcmp(script, "late") == 0) {
+			waited(timeout / 2);
+			filled();
+		}
 	}
 	return ready;
 }
