@@ -3,8 +3,8 @@
 //! in, and the sweeps over it. The list is kept by hand: [`every_scenario`] sweeps it, and [`root_digests`] passes it
 //! to [`digests`]. The deploy waves and their cases, the planned handoffs and their fault cells, `UnknownBump`,
 //! `Forged`, `ForeignAttach`, `RecordNamespace`, `SharedStall`, `EarlierFormat` and the two reconciler-read scenarios
-//! run on their own tests. The drawn cycles of `Config::large` are scheduled apart: [`root_digests`] ends with their
-//! digest line ([`cycles_digest`]), and `cycles::discovery` runs their roots.
+//! run on their own tests. The drawn cycles' row (`cycles::row_config`) is scheduled apart: [`root_digests`] ends with
+//! its digest line ([`cycles_digest`]), and `cycles::discovery` runs its roots.
 //!
 //! `Report::hosted_credit` returns the first failed verdict of `Report::failures` before calling
 //! `hosts::expected`, so for hosted scenarios [`Entry::met`] requires `hosts::expected(report).passed()` in addition
@@ -368,13 +368,13 @@ pub(crate) fn digests(entries: &[Entry], root: u64) -> Result<Vec<String>, Strin
     Ok(lines)
 }
 
-/// The digest line of `Config::large`'s drawn cycles on `root`, which [`root_digests`] ends with.
+/// The digest line of the drawn cycles' row (`cycles::row_config`) on `root`, which [`root_digests`] ends with.
 ///
 /// # Errors
 ///
 /// A run that stopped returns the name, the root and its `Stopped` value, a run without credit its report lines, and
 /// a replay that stopped or differs the name, the root and the replay's result, as `credited_replay` returns them.
 pub(crate) fn cycles_digest(root: u64) -> Result<String, String> {
-    let report = super::credited_replay("cycles", &Config::large(root), run)?;
+    let report = super::credited_replay("cycles", &super::cycles::row_config(root), run)?;
     Ok(digest_line("cycles", &report))
 }

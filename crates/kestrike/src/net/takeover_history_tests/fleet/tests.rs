@@ -479,7 +479,7 @@ fn fleet_plants_share_the_cycle_table_and_take_codes_2_13_to_74_80_to_90_95_to_1
 #[test]
 fn the_identity_changes_with_every_field_of_a_configuration() {
     let base = Config::six(1).hostile(Plant::TwinTenure, 0);
-    let edits: [fn(&mut Config); 18] = [
+    let edits: [fn(&mut Config); 19] = [
         |c| c.root = 2,
         |c| c.shape.zones = 2,
         |c| c.shape.partitions = 2,
@@ -501,6 +501,7 @@ fn the_identity_changes_with_every_field_of_a_configuration() {
             c.scenario = hosts::Scenario::Crash(cell);
         },
         |c| c.drawn = c.drawn.with(super::cycles::Kind::LinkDelay),
+        |c| c.drawn = c.drawn.spread(),
     ];
     let mut identities = BTreeSet::from([base.identity()]);
     for edit in edits {
@@ -508,7 +509,7 @@ fn the_identity_changes_with_every_field_of_a_configuration() {
         edit(&mut config);
         identities.insert(config.identity());
     }
-    assert_eq!(identities.len(), 19);
+    assert_eq!(identities.len(), 20);
     let cells = super::reconcile::CrashCell::all().into_iter();
     let crashes: BTreeSet<String> = cells
         .map(|cell| Config::crash(1, cell).identity())

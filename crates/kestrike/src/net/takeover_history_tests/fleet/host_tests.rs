@@ -7334,8 +7334,9 @@ fn a_drawn_loss_pause_or_isolation_targets_a_host_that_owns_a_shard() {
 }
 
 /// A drawn volume loss leaves its zone's hosts and volumes out of every later round, and lands on a shard whose boot
-/// tenure serves. On 64 roots of each kind set the long-run rows draw (the drawn kinds, and those with link delays or
-/// with device errors beside them), no round after the loss loses a second volume, restarts, loses, pauses, isolates,
+/// tenure serves. On 64 roots of each kind set the long-run rows draw (the drawn kinds with return and spread, and
+/// those with link delays or with device errors beside them), no round after the loss loses a second volume,
+/// restarts, loses, pauses, isolates,
 /// cuts or delays a host of the loss's zone, loses the zone, or stalls, impairs or errors a volume in it, and no
 /// earlier round restarted, lost, paused or isolated the lost shard's boot owner, stalled or errored the lost shard's
 /// volume, or lost its zone. The sets reach a link delay after a loss and a window of device errors before and after
@@ -7344,7 +7345,12 @@ fn a_drawn_loss_pause_or_isolation_targets_a_host_that_owns_a_shard() {
 fn a_drawn_volume_loss_leaves_its_zone_hosts_and_volumes_out_of_every_later_round() {
     use super::cycles::{DELAY_KINDS, ERROR_KINDS, Kind, Kinds};
     use super::topology::Topology;
-    let sets = [Kinds::DRAWN, DELAY_KINDS, ERROR_KINDS];
+    let sets = [
+        Kinds::DRAWN,
+        Kinds::DRAWN.spread(),
+        DELAY_KINDS,
+        ERROR_KINDS,
+    ];
     let (mut delayed_after, mut errored_before, mut errored_after) = (0, 0, 0);
     for drawn in sets {
         let mut losses = 0;

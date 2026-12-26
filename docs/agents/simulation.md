@@ -805,14 +805,15 @@ the zone loop's own tests judge the gone mark under the floor of 120 s. The
 to 16, replays each run from its identity and tape to an equal report,
 counts the runs that reached each situation the scenarios require, and has
 two fresh worker processes print the root-1 digest of every entry and of the
-drawn cycles of `Config::large` (`catalog::cycles_digest`). Every run
+drawn cycles' row (`catalog::cycles_digest`). Every run
 is a member of that row: its member expression accepts a legal entry's line
 with credit `pass` and a hostile entry's line with its required outcome, so
 a new hostile entry, or an entry frozen as a finding with its required
 failure, takes an alternative there. The lane's
 `fleet-cycles` row runs `Config::large`, two zones of six hosts and 16
 shards, on roots 1 to 8: each run's root draws 16 rounds of legal fault
-episodes, and before each round and after the last the fleet samples every
+episodes, spread, so that a round takes a legal kind its run has not taken
+while one is left (`cycles::Kinds::spread`), and before each round and after the last the fleet samples every
 serving tenure's transient counts and judges its storage tables with the
 conservation judge. A crash round fires at an offset it draws into its span,
 and each span runs a background GET, FILL and INVALIDATE workload on the
@@ -824,7 +825,8 @@ names. A kind held out of it runs only when a configuration names it: a fast
 test draws each such kind and asserts its episodes, and a case pinned to a
 root, such as the held restart's standby takeover on `large` root 6, names an
 explicit set of kinds of its own, so a kind that joins the draw leaves the
-pinned tape as it is. The drawn set plus the link
+pinned tape as it is. Such a case, and each set row below, draws with
+return: each round among every legal kind. The drawn set plus the link
 delay runs on roots 1 to 4 as the `long-run` row `fleet-cycles-delay`: each
 run that drew delays is credited when each delay held a pair of hosts
 delayed for 40 host rounds or more, counted apart, and a message was sent

@@ -212,7 +212,8 @@ impl Kind {
 /// restart with an unknown bump reply; the composed kinds `RestartOutage` and `LossUnknown` lie outside it. The link
 /// delay ([`delayed_discovery`]) and the window of device errors ([`errored_discovery`]) each run in a set of their
 /// own, since each moves the rounds of the requests the untouched-shards check needs. A case pinned to a root names an
-/// explicit set of its own, so a kind that joins `DRAWN` leaves its tape as it is.
+/// explicit set of its own, so a kind that joins `DRAWN` leaves its tape as it is. A set also says how [`draw`] takes
+/// its kinds: with return, each round among every legal kind, or spread ([`Kinds::spread`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Kinds(u32);
 
@@ -226,6 +227,8 @@ impl Kinds {
     /// The kinds of codes 1 to 11, the set the pinned cases of a restart held on an unknown bump reply draw from with
     /// that kind.
     pub(crate) const ELEVEN: Self = Self(0b0111_1111_1111);
+    /// The bit of a spread set, above the bit of every [`Kind::code`].
+    const SPREAD: u32 = 1 << 31;
 
     /// The set with `kind` added.
     pub(crate) const fn with(self, kind: Kind) -> Self {
@@ -235,6 +238,18 @@ impl Kinds {
     /// The set with `kind` removed.
     pub(crate) const fn without(self, kind: Kind) -> Self {
         Self(self.0 & !(1 << (kind.code() - 1)))
+    }
+
+    /// The set drawn spread: a round of [`draw`] takes a legal kind its run has not taken since the last round that
+    /// found every legal kind taken, so a run takes each kind that stays legal once before it takes any kind again,
+    /// as a crossover trial gives each subject every treatment once. The set's bits hold the choice, so
+    /// `Config::identity` tells a spread run from a run of the same kinds drawn with return.
+    pub(crate) const fn spread(self) -> Self {
+        Self(self.0 | Self::SPREAD)
+    }
+
+    const fn spreads(self) -> bool {
+        self.0 & Self::SPREAD != 0
     }
 
     pub(crate) const fn contains(self, kind: Kind) -> bool {
@@ -700,13 +715,22 @@ pub(super) fn draw(
     let mut ledger = Ledger::new(topology);
     ledger.reconcilers = u64::from(reconcilers.max(1));
     let (mut episodes, mut kinds) = (Vec::new(), Vec::new());
+    // The kinds a spread set's run took since the last round that found every legal kind taken.
+    let mut taken: Vec<Kind> = Vec::new();
     for round in 0..ROUNDS {
-        let open: Vec<(Kind, Vec<u64>)> = (Kind::ALL.into_iter())
+        let mut open: Vec<(Kind, Vec<u64>)> = (Kind::ALL.into_iter())
             .map(|kind| (kind, targets(kind, topology, (&ledger, drawn))))
             .filter(|(_, targets)| !targets.is_empty())
             .collect();
+        if drawn.spreads() {
+            if open.iter().all(|(kind, _)| taken.contains(kind)) {
+                taken.clear();
+            }
+            open.retain(|(kind, _)| !taken.contains(kind));
+        }
         let codes: Vec<u64> = open.iter().map(|(kind, _)| kind.code()).collect();
         let (kind, targets) = &open[draws.pick(draws::EPISODE, Tag::Kind, &codes)?];
+        taken.push(*kind);
         let target = draws.value(draws::EPISODE, Tag::Actor, targets)?;
         let commit = match kind {
             Kind::RestartUnknown | Kind::LossUnknown => {
@@ -1477,13 +1501,23 @@ pub(crate) fn census(reports: &[Ran]) -> Result<Vec<(Class, Site, Status)>, Refu
     census_of(&REQUIRED, &runs)
 }
 
-/// Runs the drawn cycles of `Config::large` on each of `roots`, as [`discover`] does.
+/// The configuration of the drawn cycles' row on `root`: the `large` layout under [`Kinds::DRAWN`], drawn spread, so
+/// each run meets every kind that stays legal and the row's runs meet the kinds in more orders than a draw with
+/// return gives them. A case that draws `Config::large` or names a set of its own keeps the draw with return.
+pub(crate) fn row_config(root: u64) -> Config {
+    Config {
+        drawn: Kinds::DRAWN.spread(),
+        ..Config::large(root)
+    }
+}
+
+/// Runs the drawn cycles of [`row_config`] on each of `roots`, as [`discover`] does.
 ///
 /// # Errors
 ///
 /// As [`discover`].
 pub(crate) fn discovery(roots: std::ops::RangeInclusive<u64>) -> Result<Vec<String>, String> {
-    discover(roots.map(Config::large))
+    discover(roots.map(row_config))
 }
 
 /// Runs and replays each of `configs` and returns one line a run, the crash-window census, the drawn kinds' counts
@@ -2620,5 +2654,77 @@ mod tests {
         let mut undropped = report;
         undropped.cycles.reconciler_crashes -= 1;
         assert_eq!(hosts::expected(&undropped), Verdict::Unrun(CYCLE_ROUNDS));
+    }
+
+    /// The kinds root `root` of the `large` layout draws from `drawn`, in round order.
+    fn kinds_of(root: u64, drawn: Kinds) -> Vec<Kind> {
+        let mut draws = Draws::record(root);
+        let shape = Config::large(root).shape;
+        let topology = Topology::draw(&shape, &mut draws).expect("a placement");
+        let (_, kinds) = draw((&topology, 1), &mut draws, drawn).expect("a drawn script");
+        kinds.into_iter().map(|(kind, _)| kind).collect()
+    }
+
+    /// A spread set's run takes each legal kind once before it takes one again. Each of the four kinds here names a
+    /// zone, a reconciler or a host and charges no slot, so each is legal at every round on the `large` layout. The
+    /// sixteen rounds of a spread run are therefore four runs of four rounds that each hold the four kinds, on every
+    /// root. The same set drawn with return repeats a kind inside such a run of four on one of the eight roots: a
+    /// draw with return fills one run of four with four kinds 24 times in 256.
+    #[test]
+    fn a_spread_set_takes_each_legal_kind_once_before_it_takes_one_again() {
+        let four = [
+            Kind::ReconcilerLatency,
+            Kind::DutyOutage,
+            Kind::DutyLatency,
+            Kind::LinkDrop,
+        ];
+        let set = four.iter().fold(Kinds(0), |set, &kind| set.with(kind));
+        let whole = |taken: &[Kind]| {
+            let mut taken = taken.to_vec();
+            taken.sort();
+            taken == four
+        };
+        for root in 1..=8 {
+            let kinds = kinds_of(root, set.spread());
+            assert_eq!(kinds.len(), ROUNDS);
+            assert!(kinds.chunks(4).all(whole), "root {root}: {kinds:?}");
+        }
+        let returned = (1..=8).any(|root| !kinds_of(root, set).chunks(4).all(whole));
+        assert!(returned, "a set drawn with return takes a kind again");
+    }
+
+    /// A kind that stops being legal holds no round of a spread run back. The `large` layout has two zones, and a run
+    /// draws at most one control-plane outage a zone, so the outage is legal until the run took it twice. Beside
+    /// three kinds that are legal at every round, the first eight rounds are two runs of four that each hold the four
+    /// kinds; from the ninth round the three legal kinds fill two runs of three, and the last two rounds take two of
+    /// them.
+    #[test]
+    fn a_spread_run_goes_on_over_the_kinds_that_stay_legal() {
+        let three = [Kind::DutyOutage, Kind::DutyLatency, Kind::LinkDrop];
+        let set = three.iter().fold(Kinds(0), |set, &kind| set.with(kind));
+        let set = set.with(Kind::PlaneOutage).spread();
+        let sorted = |taken: &[Kind]| {
+            let mut taken = taken.to_vec();
+            taken.sort();
+            taken
+        };
+        for root in 1..=8 {
+            let kinds = kinds_of(root, set);
+            for first in [0, 4] {
+                let mut four = three.to_vec();
+                four.push(Kind::PlaneOutage);
+                assert_eq!(
+                    sorted(&kinds[first..first + 4]),
+                    sorted(&four),
+                    "root {root}"
+                );
+            }
+            for first in [8, 11] {
+                assert_eq!(sorted(&kinds[first..first + 3]), three, "root {root}");
+            }
+            let last = &kinds[14..];
+            let legal = last.iter().all(|kind| three.contains(kind));
+            assert!(legal && last[0] != last[1], "root {root}: {kinds:?}");
+        }
     }
 }
