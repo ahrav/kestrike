@@ -4388,8 +4388,8 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
 
 /// Each completeness guard of a status row with more than one holds a gap tick by its own flag: a gap in which only
 /// that flag reads false, between two positive runs of complete records, leaves one firing, and the same row without
-/// that one guard fires twice. The row's `again` count of complete clean ticks in the same place ends the firing, so
-/// the row fires twice. A
+/// that one guard fires twice. The row's `again` count of complete clean ticks in the same place, and one where that
+/// count is zero, ends the firing, so the row fires twice. A
 /// positive run whose records all hold that one flag false still fires once. The guards come from a fixed table,
 /// which must list every catalog row with more than one completeness guard, so a guard removed from the catalog or a
 /// row that gains a second guard fails the test. An incomplete volume source reports no unnamed count, so a
@@ -4457,7 +4457,7 @@ fn each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone() {
         let control = controls::history(&row, row["control"].as_str().unwrap());
         let clean = || controls::history(&row, row["clean"].as_str().unwrap()).remove(0);
         let around = |gap: controls::Step| [control.clone(), vec![gap], control.clone()].concat();
-        let again = row[AGAIN]["reports"].as_u64().unwrap_or(1);
+        let again = row[AGAIN]["reports"].as_u64().unwrap_or(1).max(1);
         let zeros = vec![clean(); usize::try_from(again).unwrap()];
         assert_eq!(
             fired(&row, &[control.clone(), zeros, control.clone()].concat()).len(),
