@@ -3135,6 +3135,15 @@ fn a_slot_whose_end_the_plan_refuses_takes_no_attach_and_moves_to_another_host_a
     let own = contradict(&mut cell, candidate);
     cell.restart();
     let restarted = cell.now_us;
+    let of_candidate = |held: &VolumeRecord| {
+        let entry = held
+            .live(candidate)
+            .and_then(|seq| held.event(seq).cloned());
+        let pair = held.pairs.iter().find(|pair| pair.host == candidate);
+        (entry, pair.cloned())
+    };
+    let before = of_candidate(&cell.volume(1));
+    assert!(before.0.is_some());
     let end = Step::End {
         shard: shard(1),
         host: candidate,
@@ -3167,7 +3176,7 @@ fn a_slot_whose_end_the_plan_refuses_takes_no_attach_and_moves_to_another_host_a
     assert!(cell.shard(2).standby.is_some());
     let moved = slot(&cell, 1).map(|slot| slot.host);
     assert!(moved.is_some_and(|host| host != candidate), "{moved:?}");
-    assert!(cell.volume(1).live(candidate).is_some());
+    assert_eq!(of_candidate(&cell.volume(1)), before);
 
     cell.fixture.world.detach(volume(1), own);
     let (survey, outcomes) = cell.tick();
