@@ -256,7 +256,7 @@ const HELD: &str = "give --state-dir the directory that holds this binding's rec
 
 const UNREAD: &str = "where this is the state directory of this volume, escalate with this output to the owner of the host's bindings, and name no other directory in its place: its record and its lock were not read; where another directory was meant, give that one";
 
-const BOUND_BEFORE: &str = "where this state directory held a binding of this volume before, change nothing and escalate with this output to the owner of the host's bindings; otherwise ";
+const BOUND_BEFORE: &str = "where a bind of this volume was ever started with this state directory, whatever it printed, change nothing and escalate with this output to the owner of the host's bindings; otherwise ";
 
 fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<Slip> {
     let named = match release {
@@ -2383,8 +2383,9 @@ mod tests {
     #[test]
     fn a_bind_the_state_directory_rule_refuses_escalates_where_the_directory_held_the_volume_s_binding()
      {
-        let before = "where this state directory held a binding of this volume before, change \
-                      nothing and escalate with this output to the owner of the host's bindings";
+        let before = "where a bind of this volume was ever started with this state directory, whatever \
+                      it printed, change nothing and escalate with this output to the owner of the \
+                      host's bindings";
         let another = "name a --state-dir that root alone owns and can write";
         let faults = [
             PathFault::Owner(1000),
