@@ -1437,16 +1437,19 @@ Which unread unit or block holds (`records` in `storage/recovery/delta_replay.rs
   holds for the starts of a build with this rule; [RB-rollback](RB-rollback.md) states the order of the builds.
 
 The cost of the hold is the shard's warmth and its service together, for the length of a restart where the cause
-was one read. `entries.retention` counts the units and blocks in `unread_units` and `suffix_unread`, and no report
-field tells a failed read from two reads that differ. The open line of the held incarnation does: behind the
+was one read. `entries.retention` counts the units and blocks in `unread_units` and `suffix_unread`, and it tells a
+failed read from two reads that differ: `disputed_units` and `disputed_blocks` count the unread units and blocks
+whose two completed reads returned other bytes, and each other unread unit or block had a read that failed or came
+back short. A count of 65,534 reads that many or more, and a count that reads null is unknown. The open line of
+the held incarnation prints the same two counts beside what the report does not carry: behind the
 refusal's code it prints `unread_units`, `first_unread_unit`, `unread_blocks`, `first_unread_lsn`,
 `disputed_units`, `disputed_blocks` and `second_reads` (the type `Unread` of the storage's open reason). The line
 carries these fields only where the load counted a unit or a block unread. `unread_blocks` counts the blocks a
 read left unread, where `suffix_unread` also counts the region end of each suffix recorded past its region and
 the first LSN of a replay that refused its limits. `first_unread_unit`
 is the lowest unread unit of the named slot and `first_unread_lsn` the lowest unread LSN that a read of the load
-covered, each `-` where none is unread. `disputed_units` and `disputed_blocks` count the unread units and blocks
-whose two reads returned other bytes; each other unread unit or block had a read that failed or came back short.
+covered, each `-` where none is unread. The line's `disputed_units` and `disputed_blocks` are the account's two
+counts without the account's limit of 65,534.
 `second_reads` counts the second reads the load's decode asked for, one a slot window or suffix read.
 
 ### Step K1: Read the hold and escalate
@@ -1469,14 +1472,17 @@ whose two reads returned other bytes; each other unread unit or block had a read
   `kestrike-record 'shard#<shard>'` prints them in its `checkpoint:` and `cut:` lines and in one `suffix:`
   line for each suffix. While the record is unread those fields are unread, and so is the test of a suffix past
   the delta region. Read `entries.retention`: `unread_units` counts the slot's unread
-  units and `suffix_unread` the unread suffix blocks and the replay's unread markers. The account names neither the unit nor the LSN; the open
-  line of the held incarnation names the lowest of each and tells a failed read from two reads that differ,
+  units and `suffix_unread` the unread suffix blocks and the replay's unread markers, and `disputed_units` and
+  `disputed_blocks` count those of them whose two completed reads returned other bytes. A disputed count above
+  zero is a device that returned two answers to one read; an unread unit or block beyond the disputed count had
+  a read that failed or came back short. The account names neither the unit nor the LSN; the open
+  line of the held incarnation names the lowest of each,
   though where one unit or block failed its read and another differs it does not say which of the two the lowest
   is, and
   the command that shows an incarnation's open line reads `TBD - BLOCKS EXECUTION`: a kept `open` line that
   passes the line check of
-  [a record read failed or a host-local refusal](#a-record-read-failed-or-a-host-local-refusal) gives those
-  facts, and with no such line they are unread. The read of the device's error for a
+  [a record read failed or a host-local refusal](#a-record-read-failed-or-a-host-local-refusal) gives the
+  lowest unit and LSN, and with no such line they are unread. The read of the device's error for a
   warm load's read reads `TBD - BLOCKS EXECUTION`: no report field carries it, and `RB-route-device` reads the
   volume's state and the served reads' defects alone. Where a suffix's
   `end - start` is above the delta region's `M - (9 + K*S)` blocks (`delta_blocks` in `failover/records.rs`), the
