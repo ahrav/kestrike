@@ -990,6 +990,10 @@ const REFUSED: &[(&str, &str)] = &[
         "spdk_sys_asan",
         "the build script of spdk-sys sets it for a build under address sanitizer",
     ),
+    (
+        "target_feature",
+        "the compiler sets it from the target and its flags, which the lane's build leaves unread",
+    ),
 ];
 
 #[test]
