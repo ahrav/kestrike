@@ -342,8 +342,9 @@ use crate::failover::standbys::{self, Attach, Census, Closed, Need, lists_standb
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::config::{ZoneBounds, ZoneConfig};
 use crate::failover::zone_loop::directory::{
-    Directory, DirectoryState, HostEntry, ReconcilerProjection, ShardEntry,
+    Directory, DirectoryState, DiskEntry, HostEntry, ReconcilerProjection, ShardEntry,
 };
+use crate::failover::zone_loop::disks::{DiskRecords, NoDisk, pick};
 use crate::failover::zone_loop::evidence::{HostEvidence, VolumeJudgement, loss_run, waits};
 use crate::failover::zone_loop::observe::{
     Completeness, HostView, Observation, ShardRecords, ShardView, Source, ZoneView, active_in,
@@ -983,7 +984,7 @@ impl Tally {
     }
 }
 
-struct Zone<'a> {
+pub(super) struct Zone<'a> {
     view: &'a ZoneView,
     /// The view's shards, ascending by shard, which the standby credit looks a shard's record up in.
     ordered: &'a [&'a ShardView],
@@ -1029,7 +1030,7 @@ struct Zone<'a> {
 }
 
 impl<'a> Zone<'a> {
-    fn new(
+    pub(super) fn new(
         view: &'a ZoneView,
         ordered: &'a [&'a ShardView],
         census: &'a Census,
@@ -2638,11 +2639,7 @@ impl<'a> Zone<'a> {
         let placed = made(records);
         let extra = |host: Host| picked.get(&host).copied().unwrap_or_default();
         let eligible = |view: &&HostView| {
-            let era = view.report.as_ref().map(|report| report.host.build.era);
-            view.entry.state == DirectoryState::Active
-                && view.verdict == HostEvidence::Live
-                && !self.moving.holds(view.entry.host)
-                && era.is_some_and(|era| era >= MIN_ERA)
+            self.takes_owners(view)
                 && !self.holds_device(view.entry.host, records)
                 && self.attachable(view, placed, extra(view.entry.host))
         };
@@ -2662,6 +2659,38 @@ impl<'a> Zone<'a> {
             *picked.entry(chosen).or_default() += 1;
         }
         Some(chosen)
+    }
+
+    fn takes_owners(&self, view: &HostView) -> bool {
+        let era = view.report.as_ref().map(|report| report.host.build.era);
+        view.entry.state == DirectoryState::Active
+            && view.verdict == HostEvidence::Live
+            && !self.moving.holds(view.entry.host)
+            && era.is_some_and(|era| era >= MIN_ERA)
+    }
+
+    /// A listed disk already occupies an attachment slot, so its host needs only a recovery slot for selection.
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(super) fn disk(
+        &self,
+        (record, receipt): (&ShardRecord, &Receipt),
+        read: &DiskRecords,
+        (hosts, disks): (&mut BTreeMap<Host, usize>, &mut BTreeSet<VolumeId>),
+    ) -> Result<DiskEntry, NoDisk> {
+        let takes_role = |host: Host| {
+            let extra = hosts.get(&host).copied().unwrap_or_default();
+            self.hosts.get(&host).is_some_and(|view| {
+                let headroom = view.report.as_ref().map(|report| report.host.headroom);
+                self.takes_owners(view)
+                    && self.fits_owner(view, record.shard, extra)
+                    && headroom.is_some_and(|headroom| room(headroom.recovery, 0))
+            })
+        };
+        let listed = self.view.directory.disks();
+        let disk = pick(listed, read, (record, receipt), disks, takes_role)?;
+        disks.insert(disk.volume);
+        *hosts.entry(disk.host).or_default() += 1;
+        Ok(disk)
     }
 
     /// Whether `view`'s host can take one more role, the owner of a replacement volume: its roles, the unread shards

@@ -593,6 +593,40 @@ fn each_survey_state_fixes_its_class_or_defers_to_the_entry() {
     }
 }
 
+#[test]
+fn a_replacement_that_no_disk_fits_reads_blocked_and_every_other_one_cold() {
+    use crate::failover::loss::Phase as ReceiptPhase;
+    let hosts = [host_view(11, HostEvidence::Lost, None)];
+    let replacing = |phase| ShardState::Replacing { phase };
+    let (open, issued) = (
+        replacing(ReceiptPhase::Open),
+        replacing(ReceiptPhase::Issued),
+    );
+    let fits_none = Some(Blocker::NoEligibleHost);
+    for (state, blocker, class) in [
+        (open, fits_none, Class::Blocked),
+        (issued, fits_none, Class::Blocked),
+        (open, None, Class::Cold),
+        (issued, Some(Blocker::ForeignVolume), Class::Cold),
+        (ShardState::ReplacementHeld, fits_none, Class::Cold),
+        (ShardState::NoCandidate, fits_none, Class::Fresh),
+    ] {
+        let status = ShardStatus {
+            blocker,
+            ..row(1, state, None)
+        };
+        let shards = [(status, Some(records(1, v3(), vec![])))];
+        let part = build(&hosts, &shards, &mut Memory::default(), &wide(), 5);
+        let mut counted = [0; CLASSES.len()];
+        counted[at_code(CLASSES, class)] = 1;
+        assert_eq!(part.classes, counted, "{state:?} {blocker:?}");
+        let rows: Vec<(Shard, Class)> = (part.rows.iter())
+            .map(|row| (row.shard, row.class))
+            .collect();
+        assert_eq!(rows, [(shard(1), class)], "{state:?} {blocker:?}");
+    }
+}
+
 fn silent_shards(
     numbers: core::ops::RangeInclusive<u32>,
 ) -> Vec<(ShardStatus, Option<ShardRecords>)> {

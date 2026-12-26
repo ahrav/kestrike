@@ -1063,8 +1063,10 @@ outlasts a crash on a file system that honors the syncs
 `disks` lists the devices that one host alone reaches: a disk of an instance
 itself, or a volume attached to one instance. No listing of the volume
 service shows an instance disk, so a person lists them. The loop checks the
-list with the file and takes no step by it. The list is optional, and an
-entry holds four fields:
+list with the file. The pick of a disk for a shard's next generation goes over
+the list (`pick` in `crates/kestrike/src/failover/zone_loop/disks.rs`), and no
+tick of the loop calls that pick. The list is optional, and an entry holds four
+fields:
 
 | Field | Meaning |
 | --- | --- |
@@ -1103,7 +1105,9 @@ the open ends `other-device` and writes nothing to the device
 ([RB-blocker](../runbooks/failover/RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)).
 A blank device holds no root and so no format ID to compare. Ahead of the
 edit that lists a disk, a person therefore reads the disk blank on its host
-and binds it there under the volume ID that the entry names.
+and binds it there under the volume ID that the entry names. Two more rules
+for that person, on a disk's size and on how long it stays listed, stand with
+[the edit rules](../runbooks/failover/README.md#editing-the-directory-file).
 
 ## Status key file
 

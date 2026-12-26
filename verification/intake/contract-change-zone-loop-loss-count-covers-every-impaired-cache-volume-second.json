@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-loss-count-covers-every-impaired-cache-volume-second",
+  "kind": "contract-change",
+  "changed": "The record zone-loop-loss-count-covers-every-impaired-cache-volume changes its invariant in the clause on which volumes the count of other impaired volumes covers. The clause had each listed volume whose own record reads short of retired count beside every shard, also the shard that its record names. A looked-up volume whose record names a shard of Instance or Attached reach now counts beside every other shard and not beside the one it names (ZoneLoop::judge and Lookup::owned in crates/kestrike/src/failover/zone_loop/observe.rs). An Attached shard's new volume and its displaced one stand in the provider's listing between the create and the retirement, and each would else hold that shard's own replacement as a correlated loss. A Shared shard's count stands as it was. The record names one more test.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-loss-count-covers-every-impaired-cache-volume",
+    "reason": "Its invariant states the rule in the clause that begins \"except that a listed volume that no read record names\". failover::zone_loop::tests::single_reach::a_volume_that_names_an_attached_shard_counts_for_its_neighbor_and_not_for_its_own_shard reads the counts of two shards on one tick, by hand from the listing: beside shard 1's volume in error and an impaired volume that names shard 1, shard 1 counts none and shard 2 counts two, with the receipt at Issued and at Created; with shard 1 at Shared reach and its receipt at Issued, shard 1 counts one; and with the impaired volume displaced and shard 2's volume in error, each shard counts one. On a scratch copy the test fails where the volume counts beside its own shard, where it counts beside none, and where the rule covers a Shared shard too. One run of each on aarch64."
+  }
+}

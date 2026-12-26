@@ -42,6 +42,7 @@ pub mod actuate;
 pub mod config;
 pub mod deploy;
 pub mod directory;
+pub mod disks;
 pub mod evidence;
 #[cfg(kani)]
 mod evidence_kani;

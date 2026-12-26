@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use crate::failover::loss::{Decision, Evidence, Health, Phase, Receipt, single_reach};
-use crate::failover::records::{Reach, Record, ShardRecord};
+use crate::failover::records::{Reach, Record, ShardRecord, VolumeRecord};
 use crate::failover::report::VolumeEntry;
 use crate::failover::report::status::{BLOCKERS, STANDBYS, Standby};
 use crate::failover::standbys::{Attach, Census, Entry, Need, Population};
@@ -90,11 +90,11 @@ fn planned(survey: &Survey) -> Vec<String> {
     found
 }
 
-fn judgement(survey: &Survey) -> VolumeJudgement {
+pub(super) fn judgement(survey: &Survey) -> VolumeJudgement {
     records(survey, 1).judgement
 }
 
-fn loss_evidence(survey: &Survey, ticks: u32) -> Option<(ShardRecord, Evidence)> {
+pub(super) fn loss_evidence(survey: &Survey, ticks: u32) -> Option<(ShardRecord, Evidence)> {
     let zone = survey.observation().zone.as_ref().unwrap();
     let census = zone.census.as_ref().unwrap();
     let unread = (zone.shards.iter())
@@ -122,7 +122,7 @@ fn tick_with_neighbor_unread(cell: &mut Cell) -> Survey {
     survey
 }
 
-fn attached_pair(loss_ticks: u32) -> Cell {
+pub(super) fn attached_pair(loss_ticks: u32) -> Cell {
     let mut config = config_of(8);
     config.loss_ticks = loss_ticks;
     let mut cell = Cell::with(HOSTS, 2, true, config.validate().unwrap());
@@ -533,6 +533,49 @@ fn an_unlisted_or_impaired_attached_volume_holds_a_lost_shared_neighbor() {
         assert_eq!(cell.fixture.world.provider.calls, 0, "unlisted {unlisted}");
         cell.clean();
     }
+}
+
+#[test]
+fn a_volume_that_names_an_attached_shard_counts_for_its_neighbor_and_not_for_its_own_shard() {
+    use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
+    let impaired = condition(ListedVolumeState::InUse, VolumeStatus::Impaired);
+    let others = |cell: &mut Cell| {
+        let survey = cell.tick().0;
+        [1, 2].map(|number| records(&survey, number).judgement.others)
+    };
+    let beside_a_new_volume = |phase: Phase| {
+        let mut cell = attached_pair(3);
+        let layout = cell.bounds.config().replacement;
+        let mut reconciler = super::observe::reconciler(cell.store());
+        (reconciler.provision_for(id(1), volume(9), layout)).unwrap();
+        cell.fixture.world.volume(volume(9), impaired);
+        seed_receipt(&cell, phase);
+        cell
+    };
+    for phase in [Phase::Issued, Phase::Created(volume(9))] {
+        let mut cell = beside_a_new_volume(phase);
+        assert_eq!(others(&mut cell), [0, 2], "{phase:?}");
+    }
+    let mut shared = beside_a_new_volume(Phase::Issued);
+    with_reach(&shared, Reach::Shared);
+    assert_eq!(others(&mut shared), [1, 2], "a Shared shard counts it");
+
+    let mut flipped = beside_a_new_volume(Phase::Created(volume(9)));
+    rewrite::<VolumeRecord>(flipped.store(), Key::Volume(volume(1)), |held| {
+        VolumeRecord {
+            shard: Some(id(1)),
+            ..held
+        }
+    });
+    rewrite::<ShardRecord>(flipped.store(), Key::Shard(id(1)), |record| ShardRecord {
+        generation: ShardGeneration::new(record.generation.get() + 1).unwrap(),
+        active: volume(9),
+        ..record
+    });
+    flipped.fixture.world.volume(volume(9), in_use());
+    flipped.fixture.world.volume(volume(1), impaired);
+    flipped.fixture.world.volume(volume(2), error());
+    assert_eq!(others(&mut flipped), [1, 1], "the displaced volume");
 }
 
 #[test]

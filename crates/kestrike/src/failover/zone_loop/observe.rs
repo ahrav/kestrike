@@ -156,6 +156,7 @@ pub struct ShardRecords {
     /// An earlier restart's bump of unknown outcome can commit after the unsent hold, leaving `record.attempts` one
     /// higher than when the hold began.
     pub unsent: bool,
+    /// An `Instance` or `Attached` shard also owns each looked-up volume whose record names it.
     /// This shard's own volumes are its active volume and, beside a `Shared` record, the volume its receipt of a later
     /// generation records as created. `others` and `complete` assess every other volume a read record names before retirement, listed or
     /// not, and every other listed volume whose health reads impaired, lost or unvalued and whose own record shows it
@@ -319,7 +320,7 @@ impl RefusedReports {
 }
 
 /// A store read for an observation: `Ok(None)` for an absent record, `Err` for any other failure.
-fn present<R>(read: Result<Read<R>, StoreError>) -> Result<Option<R>, Source> {
+pub(super) fn present<R>(read: Result<Read<R>, StoreError>) -> Result<Option<R>, Source> {
     match read {
         Ok(read) => Ok(Some(read.into_value())),
         Err(StoreError::Absent) => Ok(None),
@@ -337,6 +338,8 @@ fn live(record: &VolumeRecord) -> bool {
 /// reread.
 struct Lookup {
     named: BTreeSet<VolumeId>,
+    /// The looked-up volumes in `named`, by the shard their record names.
+    owned: BTreeMap<Shard, BTreeSet<VolumeId>>,
     /// The looked-up volumes that read impaired or lost and whose record reads short of retired.
     unnamed: u32,
     /// A looked-up volume has no record in the store.
@@ -382,6 +385,7 @@ impl Lookup {
     ) -> Self {
         Self {
             named: Self::named(read, listed).0,
+            owned: BTreeMap::new(),
             unnamed: 0,
             recordless: false,
             undecoded: false,
@@ -945,9 +949,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// impaired volumes covers every cache volume of the tick's listing that reads impaired or lost
     /// (CORRELATED-HOLD): the volumes the read records name active, spare or as a later-generation receipt's created
     /// replacement, and the volumes [`Self::look_up`] finds.
-    /// Each shard's own volumes, its active volume and its receipt's created replacement, stay out of its own
-    /// count; the volume records name no shard, so a volume the shard's own create made before its receipt recorded
-    /// it counts for that shard as for every other.
+    /// Each shard counts volumes outside its own set. The set includes its active volume and, for `Shared`, the
+    /// replacement its receipt records as created; for `Instance` and `Attached`, it includes each looked-up volume
+    /// whose record names the shard. Until a `Shared` shard's receipt records its created replacement, that
+    /// replacement counts for every shard.
     ///
     /// [`Self::look_up`] runs only on a call where a read shard's active volume has an error run on the tick
     /// (`VolumeMemory::erring`), or a read `Shared` shard holds a receipt of a later generation: the calls whose
@@ -1000,7 +1005,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .map(|records| {
                 let record = &records.record;
                 let repair = created(record, records.receipt.as_ref());
+                let owned =
+                    (lookup.owned.get(&record.shard)).filter(|_| record.reach != Reach::Shared);
                 let own = [Some(record.active), repair].into_iter().flatten();
+                let own = own.chain(owned.into_iter().flatten().copied());
                 (record.active, own.collect())
             })
             .collect();
@@ -1117,6 +1125,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .filter(|volume| !named.contains(volume) && !settled.contains(volume))
             .collect();
         let (mut recordless, mut undecoded, mut answered) = (false, false, true);
+        let mut owned: BTreeMap<Shard, BTreeSet<VolumeId>> = BTreeMap::new();
         let mut orphans = 0u32;
         let unseen: Vec<Shard> = self.issuers.difference(listed).copied().collect();
         for shard in unseen {
@@ -1136,6 +1145,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             match present(self.reconciler.read::<VolumeRecord>(Key::Volume(volume))) {
                 Ok(Some(record)) if live(&record) => {
                     named.insert(volume);
+                    if let Some(shard) = record.shard {
+                        owned.entry(shard).or_default().insert(volume);
+                    }
                     orphans = orphans.saturating_add(u32::from(self.unsound(volume, tick)));
                 }
                 Ok(Some(_)) => {
@@ -1148,6 +1160,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         Lookup {
             named,
+            owned,
             unnamed: orphans,
             recordless,
             undecoded,

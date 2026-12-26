@@ -1048,6 +1048,14 @@ The rules below state what each part shows and where the edit stops:
   stands in the proof's place, for the repair that
   [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)
   approves and for no other edit.
+- An edit of `disks` keeps two rules that no check of the file holds. A disk's
+  `units`, of 4,096 bytes each, come to no less than the `volume_bytes` that
+  the owner of a shard on it is configured with. Each volume of reach
+  `instance` or `attached` in the zone, in service or free, stays in the list
+  until its volume record reads `Retired`, since a disk that a create left for
+  a shard is found among the listed disks alone. Step 3 of RB-control-plane
+  still takes entries out to repair a refused file, and a later edit lists them
+  again.
 - Write the new file with mode 0600, owned by `{reconciler_user}`, read it back
   and compare it with the current file, then rename it over the old one
   ([the reconciler guide](../../agents/reconciler.md#directory-file)). Parts 3

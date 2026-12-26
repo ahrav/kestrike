@@ -969,9 +969,9 @@
         condition fits, and for `DuplicateDisk(..)` each entry of that volume, since no field of the file shows
         which host holds the disk. Under the line for a file of format 2, take the whole list out and leave
         `format` as it is: format 3 waits until every loop of the zone runs a build that reads it
-        ([the zone's local disks](../../agents/reconciler.md#the-zones-local-disks)). No step of the loop reads the
-        list, so its removal changes no shard. A later edit lists the disk again, behind a reading of the disk on
-        its host.
+        ([the zone's local disks](../../agents/reconciler.md#the-zones-local-disks)). The pick of a disk for a
+        shard's next generation goes over the list, and no tick of the loop calls that pick, so a removal changes
+        no shard. A later edit lists the disk again, behind a reading of the disk on its host.
       - A key error has no repair in this step. It is every error of `report_keys`, of `request_keys` or of
         one of their entries: `the report key of host N` or `the request key of host N` (a key that is not 64
         lowercase hexadecimal digits); a parse error that names `report_keys` or `request_keys`; a missing or

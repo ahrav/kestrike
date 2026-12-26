@@ -69,16 +69,16 @@ fn hosts() -> Vec<HostEntry> {
 }
 
 pub(super) struct Scene {
-    listing: Listing,
-    verdicts: BTreeMap<u64, HostEvidence>,
-    reports: BTreeMap<u64, HostReport>,
+    pub(super) listing: Listing,
+    pub(super) verdicts: BTreeMap<u64, HostEvidence>,
+    pub(super) reports: BTreeMap<u64, HostReport>,
     /// The loop time of a host's last report advance; a host absent from the map stamps its advance in the survey
     /// that plans.
     advanced: BTreeMap<u64, Option<u64>>,
     /// The loop time of a host's last answered report read ahead of that advance; a host absent from the map
     /// answered in the survey that plans.
     preceded: BTreeMap<u64, Option<u64>>,
-    shards: Vec<ShardRecords>,
+    pub(super) shards: Vec<ShardRecords>,
     census: Census,
     volumes: Vec<ListedVolume>,
 }
@@ -268,7 +268,7 @@ impl Scene {
         )
     }
 
-    fn observation(&self) -> Observation {
+    pub(super) fn observation(&self) -> Observation {
         // `plan` reads each shard's `active` as the volume record of its record's active volume.
         for ShardRecords { record, active, .. } in &self.shards {
             assert_eq!(active.volume, record.active, "shard {}", record.shard.get());
