@@ -18,6 +18,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use kept_threads::{Kept, forget_payload};
 use sha2::{Digest, Sha256};
 
 use super::super::containment::{FRAME, read_frame};
@@ -936,7 +937,10 @@ fn pinned(held: &HeldDirectory, trusted: Trusted) -> std::io::Result<File> {
     Ok(pinned)
 }
 
-/// A connection to the socket `pinned` holds, through that descriptor, made by `until`: the socket reached is the entry that was read, whatever stands at its name by then. A stream socket's connect has no bound of its own and waits where the listener's queue is full, so it runs on a thread of its own, which holds the pin for it, and this call waits for what is left of the bound. A connect that comes behind the bound is dropped with its thread.
+/// The handles of the connect threads of [`dialed`], each kept from its thread's start. A later dial joins a handle here once its thread has finished, which waits for that thread's exit alone, and no handle here is dropped: no connect thread is detached while it may be exiting, and none is joined while it stands inside its connect. A process that exits with the handle of an ended connect thread still here has detached nothing and joined nothing inside a connect: that is the state this list keeps, though a thread sanitizer names such a thread leaked.
+static CONNECTS: Kept<()> = Kept::new();
+
+/// A connection to the socket `pinned` holds, through that descriptor, made by `until`: the socket reached is the entry that was read, whatever stands at its name by then. A stream socket's connect has no bound of its own and waits where the listener's queue is full, so it runs on a thread of its own, which holds the pin for it, and this call waits for what is left of the bound. A connect that comes behind the bound is left to its thread, which drops the pin and what the connect gave where this call's end of the channel is gone. The thread's handle goes to [`CONNECTS`] at the thread's start and is never dropped: the thread is left running where it has not returned by the bound, and is not joined while it runs.
 ///
 /// # Errors
 ///
@@ -949,17 +953,21 @@ fn dialed(pinned: File, until: Instant) -> std::io::Result<UnixStream> {
         drop(pinned);
         let _ = made.send(connected);
     };
+    // The connect threads of earlier dials that have finished are joined: each join waits for its thread's exit alone.
+    CONNECTS.join_finished(forget_payload);
     // A thread the system refuses fails the word, with a line that names the thread.
     let unstarted = |error| std::io::Error::other(format!("the connect's thread: {error}"));
-    std::thread::Builder::new()
+    let connecting = std::thread::Builder::new()
         .spawn(connect)
         .map_err(unstarted)?;
+    // The handle is kept from the thread's start, whatever the thread has done by now.
+    CONNECTS.keep([connecting]);
     let left = until.saturating_duration_since(Instant::now());
     let timed_out = |_| Err(std::io::ErrorKind::TimedOut.into());
     awaited.recv_timeout(left).unwrap_or_else(timed_out)
 }
 
-/// The asking side of ONE LINE EACH WAY: sends `line` to the service that listens in the state directory `state` and returns its reply's line. The entry `requests` is read through the directory as this call holds it and is held to the rule of owner `trusted`, which admitted the directory, and the connect runs through the entry as it was read, so a path of any length reaches its socket and a link or another user's socket reaches nothing. The whole exchange has one bound, `wait` from this call: the connect, the request's line and the reply each take what is left of it, so a service that accepts nothing, takes no line or sends no whole reply ends the call as timed out. A connect that comes behind the bound is dropped with its thread and writes nothing to the entry.
+/// The asking side of ONE LINE EACH WAY: sends `line` to the service that listens in the state directory `state` and returns its reply's line. The entry `requests` is read through the directory as this call holds it and is held to the rule of owner `trusted`, which admitted the directory, and the connect runs through the entry as it was read, so a path of any length reaches its socket and a link or another user's socket reaches nothing. The whole exchange has one bound, `wait` from this call: the connect, the request's line and the reply each take what is left of it, so a service that accepts nothing, takes no line or sends no whole reply ends the call as timed out. A connect that comes behind the bound is dropped unused and writes nothing to the entry.
 ///
 /// # Errors
 ///
