@@ -81,6 +81,10 @@ thread_local! {
     static FILL_AFTER_RESUME: Cell<bool> = const { Cell::new(false) };
     /// On its first served round, each harness tenure queues the reading held here once on its volume clock.
     static CLOCK_READS: Cell<Option<crate::storage::portable::Reading>> = const { Cell::new(None) };
+    /// When `LARGE_FILL` holds `(due, body)`, each harness tenure starts a FILL of [`LARGE`] with `body` body bytes
+    /// on the first turn where `due(duties)` returns true.
+    static LARGE_FILL: Cell<Option<(Due, usize)>> = const { Cell::new(None) };
+    static LARGE_FILLED: Cell<Option<bool>> = const { Cell::new(None) };
     /// The reclaim's end write of the target's attach, issued and not yet committed ([`Parking`]).
     static PARKED_END: std::cell::RefCell<Option<(crate::storage::store::Key, crate::storage::store::Write)>> =
         const { std::cell::RefCell::new(None) };
@@ -647,6 +651,8 @@ fn requested_with(
             let sessions = Cell::new((None::<u64>, None::<u64>));
             let filled = Cell::new(None::<bool>);
             let mut filling: super::tests::Filling<'_> = None;
+            let mut filling_large: super::tests::Filling<'_> = None;
+            LARGE_FILLED.set(None);
             let volume_clock = stage.clock.clone();
             let mut clocked = None;
             let (served, _) = stage.serve_until(
@@ -719,6 +725,22 @@ fn requested_with(
                     );
                     each(&mut slot);
                     let duties = slot.as_mut().expect("the harness keeps its duties");
+                    if let Some((due, body)) = LARGE_FILL.get()
+                        && LARGE_FILLED.get().is_none()
+                        && (filling_large.is_some() || due(duties))
+                    {
+                        let key = crate::storage::warm_sim::object_key(LARGE);
+                        let payload = [&key[..4], &vec![0x5a; body][..]].concat();
+                        let large = (LARGE, &payload[..]);
+                        let published = super::tests::fill_bytes_until(
+                            owner,
+                            storage,
+                            &mut filling_large,
+                            large,
+                            u64::MAX,
+                        );
+                        LARGE_FILLED.set(published.map(|published| published.is_ok()));
+                    }
                     let freeze = FREEZE_AT.with(Cell::get);
                     if freeze.is_some()
                         && duties.planned_state() == freeze
@@ -893,6 +915,10 @@ fn requested_with(
 
 /// The object the harness fills after a resume, which no warm object and no cycle key names.
 const FRESH: u8 = 77;
+
+const LARGE: u8 = 78;
+
+type Due = fn(&TestDuties<'_>) -> bool;
 
 /// Runs the standby's tenure over what `requested` left, its restart and its serve of every warm object; `Err` names
 /// the first object or step that failed.

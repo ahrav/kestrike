@@ -150,8 +150,10 @@ mod metadata_tests;
 #[cfg(test)]
 pub(crate) use metadata::{Forwarded, PLANT, Plant};
 mod next_start;
+pub(crate) use next_start::Counted;
 pub use next_start::{
-    ChainMember, ChainShort, NextStart, PlanMember, PlanShort, RecordShort, StartRefusal,
+    ChainMember, ChainShort, MemberCount, NextStart, PlanMember, PlanShort, RecordShort,
+    StartRefusal,
 };
 #[cfg(test)]
 pub(crate) mod next_start_tests;

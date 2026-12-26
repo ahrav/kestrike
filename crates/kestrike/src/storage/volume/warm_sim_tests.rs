@@ -266,6 +266,8 @@ thread_local! {
     /// [`storage_shaped`] copies this thread's `WRITE_JOIN` value into `volume.write_join` at construction.
     pub(crate) static WRITE_JOIN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     pub(crate) static MARKS: std::cell::Cell<Option<(u64, usize, u64)>> = const { std::cell::Cell::new(None) };
+    /// [`config_built`] sets this thread's `CAPS` value, a metadata cap and a body cap, on the configuration it builds.
+    pub(crate) static CAPS: std::cell::Cell<Option<(usize, usize)>> = const { std::cell::Cell::new(None) };
 }
 
 /// [`storage_with`] over `payload_units` payload units and two index shards that hold `shards` keys, under the
@@ -369,6 +371,9 @@ fn config_built(
         volume,
         ..super::super::super::publish_tests::storage_config(64)
     };
+    if let Some((metadata, body)) = CAPS.with(std::cell::Cell::get) {
+        super::super::next_start_tests::capped(&mut config, metadata, body);
+    }
     shape(&mut config);
     config
 }

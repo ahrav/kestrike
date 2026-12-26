@@ -4639,6 +4639,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         (self.volume).admit_restart(next, record, coverage)
     }
 
+    pub(crate) fn count_members(
+        &self,
+        count: &mut crate::storage::MemberCount,
+    ) -> crate::storage::Counted {
+        self.volume.count_members(count)
+    }
+
     pub(crate) fn warm_read(
         &mut self,
         _keeper: &crate::host::serve::Keeper,
