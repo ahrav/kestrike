@@ -40,8 +40,13 @@ fn a_wave_behind_a_released_handoff_reaches_its_last_done_where_a_status_goes_st
             let read = |status| log.exits.iter().any(|&(.., of)| of == status);
             if log.released.is_empty() {
                 assert!(!read(ExitStatus::Withdrawn), "{name}: {:?}", log.exits);
+                let last =
+                    (log.states.last()).map(|(_, _, state, reason)| (*state, reason.as_deref()));
+                let halted = (State::Halted, Some("ProgressUnverified"));
+                assert_eq!(last, Some(halted), "{name}");
                 continue;
             }
+            assert!(read(ExitStatus::Withdrawn), "{name}: {:?}", log.exits);
             assert_eq!(report.credit(), Verdict::Pass, "{name}");
             whole_wave(&report, &name);
             released += 1;
