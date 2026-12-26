@@ -488,9 +488,9 @@ and prints one status line, as
 [the reconciler guide](../../agents/reconciler.md#status-output) states. The
 document holds the zone's fields, among them `tick`, `observed_us`,
 `observed_at_us`, `run`, `directory_version`, `directory_read`, `client`,
-`store_alarm`, `census`, `cap`, `cap_below`, `inflight`, `owed`, `holds`, `verdicts`,
+`store_alarm`, `census`, `cap`, `cap_below`, `inflight`, `unit_holders`, `owed`, `holds`, `verdicts`,
 `complete`, `unnamed_volumes`, `gate` and `part`, and one row per shard under `shards`
-(`shard`, `state` and its fields, `blocker`, `closed`, `target`,
+(`shard`, `state` and its fields, `blocker`, `limit`, `closed`, `target`,
 `exposure_us`, `overdue`, `unserved_us`, `unserved_past`, `class`). The state and blocker names are those of
 `ShardState` and `Blocker` in
 `crates/kestrike/src/failover/zone_loop/status.rs`. A row's `class` is the
@@ -512,7 +512,14 @@ the two bounds as the loop uses them. `directory_read` states what became of the
 with the `kind` of the failed open or read
 ([the reconciler guide](../../agents/reconciler.md#status-output) states both). A document carries `run` and
 `directory_read` from `"format": 8` on; a document below it prints `null` for both, and `null` counts for
-nothing. `status.json` prints variant names
+nothing. A row's `limit` names
+the limit of the configuration that its shard's start or attach step waits
+behind, `AttachStartsPerWindow` or `EnrollInflightMax`, and reads `null` for
+every other row. `unit_holders` lists the shard and host of each unit the
+tick's admission counted against `enroll_inflight_max`
+([the reconciler guide](../../agents/reconciler.md#status-output) states both
+members). A document carries `limit` and
+`unit_holders` from `"format": 9` on. `status.json` prints variant names
 (`StoreUnavailable`, `Halted`, `ProgressUnverified`, `Blocked`); the sealed
 status and the alarm rows read the same values as kebab-case labels
 (`store-unavailable`, `halted`, `progress-unverified`, `blocked`). A runbook

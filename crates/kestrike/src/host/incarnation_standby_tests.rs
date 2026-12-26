@@ -1378,6 +1378,7 @@ fn a_standby_s_bring_up_is_handed_no_exit_label_and_a_restart_s_and_a_fresh_one_
     let target = Target::of(&shard_now(&World::fenced().store));
     let held = Some(Label::Held);
     assert_eq!(handed_label(Role::Standby { target }, held), None);
+    assert_eq!(handed_label(Role::Unnamed, held), None);
     assert_eq!(handed_label(Role::Restart, held), held);
     assert_eq!(handed_label(Role::Fresh, held), held);
     assert_eq!(handed_label(Role::Restart, None), None);
