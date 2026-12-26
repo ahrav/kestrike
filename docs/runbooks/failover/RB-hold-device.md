@@ -161,7 +161,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   bound the run's wait for the write and not its exit: a run whose output thread waits inside a write or a close
   that does not return shows no exit status until that wait ends, and it routes nothing and holds its device as
   any run that has not exited. The mode writes the log of its native startup to standard error as one record
-  under the same 30 seconds (`started` in `soak/acceptance.rs`), so a SIGTERM sent during that startup ends the
+  under the same 30 seconds (`started` in `soak/bound.rs`), so a SIGTERM sent during that startup ends the
   mode with status 2 once the startup has returned and that write has ended or met its bound. An output whose
   last line is not a device line that ends
   with a line feed, an output that lacks a line its device line stands below or holds a line beside them, and

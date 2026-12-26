@@ -1190,6 +1190,11 @@
      "path": "crates/kestrike/src/soak/output.rs",
      "symbol": "pub(super) fn delivered",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/soak/bound.rs",
+     "symbol": "pub(super) fn started",
+     "sha256": null
     }
    ],
    "alarms": [
