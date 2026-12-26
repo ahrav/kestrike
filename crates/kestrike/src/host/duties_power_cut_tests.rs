@@ -3286,12 +3286,20 @@ fn control_a_probe_whose_last_serving_turn_unwinds_fails_the_warm_sweep_at_every
 }
 
 #[test]
-fn control_a_capture_that_overflowed_fails_the_sweep_at_its_first_cut() {
+fn control_a_capture_that_overflowed_fails_the_sweep_at_the_first_cut_that_finds_a_write_waiting() {
+    let unplanted = swept(1, 0, 1, PLAIN, Base::Warm);
+    let waiting = (unplanted.rows.iter()).find(|row| !row.waits.is_empty());
+    let first = waiting.expect("a cut that finds a write waiting").round;
+    assert!(
+        first > unplanted.rows[0].round,
+        "cuts ahead of the first write"
+    );
     let warm = planted(Planted::Overflow, || {
         crate::host::serve::tests::inline(|| sweep(1, 0, 1, PLAIN, Base::Warm))
     });
     let failure = warm.expect_err("the capture of the planted tenure overflows");
-    assert!(failure.contains("the capture overflowed"), "{failure}");
+    let opening = format!("round {first} cut seed 0: the capture overflowed");
+    assert!(failure.starts_with(&opening), "{failure}");
 }
 
 #[test]
