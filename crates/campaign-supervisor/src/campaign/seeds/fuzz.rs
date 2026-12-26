@@ -222,8 +222,8 @@ struct Filing {
     /// directory exists waits on [`Session::stored`] until the entry
     /// leaves `storing`.
     storing: BTreeSet<(PathBuf, String)>,
-    /// `refused` records each (base, key) pair for which intake found a
-    /// different entry at `failures/ID` than the directory it staged.
+    /// `refused` holds the `(base, key)` pairs whose staging or publication
+    /// failed with `failures/ID` vacant or occupied by a different entry.
     refused: BTreeSet<(PathBuf, String)>,
     charged: BTreeSet<String>,
 }
